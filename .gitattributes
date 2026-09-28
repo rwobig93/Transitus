@@ -1,0 +1,16 @@
+# Normalise line endings across Windows and Linux contributors and CI
+# runners; text files are stored with LF in the repository and checked out
+# as LF everywhere except the Windows-only scripts below, which need CRLF.
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+
+# Binary fixtures and generated images are never diffed as text.
+*.png binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary

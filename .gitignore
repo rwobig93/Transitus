@@ -1,0 +1,4 @@
+# Agent temporary work
+temp/
+.claude/memories/*
+!.claude/memories/repo/

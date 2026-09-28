@@ -1,0 +1,18 @@
+# Config for `cargo about generate` (xtask third-party-notices / xtask package).
+#
+# Mirrors deny.toml's [licenses] allow-list (1-1); MPL-2.0 is accepted globally
+# here rather than per-crate (cargo-about's `accepted` list is not scoped per
+# crate the way deny.toml's `[[licenses.exceptions]]` is) because deny.toml's
+# own comment records that `serialport` is the only MPL-2.0 dependency in the
+# tree - if that stops being true, `cargo deny check licenses` will fail first
+# and this file must be revisited together with deny.toml.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+]

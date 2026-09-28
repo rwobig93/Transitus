@@ -1,0 +1,175 @@
+//! [`PackageLayout`]: the staging directory shared by every packager.
+//!
+//! Builds `transitus`/`transitus-cli`, then stages both binaries, the
+//! license, `THIRD-PARTY-NOTICES` and the bundled Python runtime into a
+//! working directory before any format-specific assembly (zip/deb/msi/…)
+//! happens. Every packager consumes the same [`PackageLayout`] rather than
+//! re-implementing this staging step (1-7 step 1).
+
+use super::{python_runtime, sha256sums::hash_file};
+use crate::commands::ThirdPartyNoticesCommand;
+use crate::commands::run_streaming;
+use anyhow::{Context, Result, bail};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The OS half of a package's `<os>-<arch>` naming component, and which
+/// binary/interpreter assets to stage (1-7 step 9's naming convention;
+/// `python-runtime`'s manifest keys on the same `windows`/`linux` labels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    Windows,
+    Linux,
+}
+
+impl TargetOs {
+    pub fn label(self) -> &'static str {
+        match self {
+            TargetOs::Windows => "windows",
+            TargetOs::Linux => "linux",
+        }
+    }
+
+    fn exe_suffix(self) -> &'static str {
+        match self {
+            TargetOs::Windows => ".exe",
+            TargetOs::Linux => "",
+        }
+    }
+}
+
+/// A staged, format-agnostic package directory: both binaries, the license,
+/// `THIRD-PARTY-NOTICES` and `python-runtime/` already in place. Kind-specific
+/// packagers (`MsiPackager`, `ZipPackager`, …) read from `dir` and assemble
+/// their own archive/installer format around it.
+pub struct PackageLayout {
+    pub dir: PathBuf,
+    pub workspace_root: PathBuf,
+    pub os: TargetOs,
+}
+
+impl PackageLayout {
+    /// The GUI binary's staged file name for `os` (e.g. `transitus.exe`).
+    pub fn app_binary_name(os: TargetOs) -> String {
+        format!("transitus{}", os.exe_suffix())
+    }
+
+    /// The CLI binary's staged file name for `os` (e.g. `transitus-cli`).
+    pub fn cli_binary_name(os: TargetOs) -> String {
+        format!("transitus-cli{}", os.exe_suffix())
+    }
+
+    /// Builds `transitus`/`transitus-cli` in release mode, then stages both
+    /// binaries, `LICENSE`, a freshly generated `THIRD-PARTY-NOTICES`, and
+    /// the pinned python-build-standalone runtime into
+    /// `target/package/stage/<kind_name>/`, replacing any prior contents of
+    /// that directory. `kind_name` is a short, stable label (e.g. `"zip"`,
+    /// `"deb"`) used only to keep concurrently-tested package kinds' staging
+    /// directories from colliding with each other.
+    pub fn stage(kind_name: &str, os: TargetOs) -> Result<Self> {
+        let workspace_root = crate::commands::workspace_root();
+        let dir = workspace_root
+            .join("target")
+            .join("package")
+            .join("stage")
+            .join(kind_name);
+        if dir.exists() {
+            fs::remove_dir_all(&dir)
+                .with_context(|| format!("failed to clear stale `{}`", dir.display()))?;
+        }
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create `{}`", dir.display()))?;
+
+        run_streaming(
+            "cargo",
+            &[
+                "build",
+                "--release",
+                "-p",
+                "transitus-app",
+                "-p",
+                "transitus-cli",
+            ],
+        )
+        .context("failed to build transitus-app/transitus-cli in release mode")?;
+
+        let target_release_dir = std::env::var("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| workspace_root.join("target"))
+            .join("release");
+
+        let app_name = Self::app_binary_name(os);
+        let cli_name = Self::cli_binary_name(os);
+        copy_built_binary(&target_release_dir, &app_name, &dir)?;
+        copy_built_binary(&target_release_dir, &cli_name, &dir)?;
+
+        let license_src = workspace_root.join("LICENSE");
+        fs::copy(&license_src, dir.join("LICENSE"))
+            .with_context(|| format!("failed to copy `{}`", license_src.display()))?;
+
+        let notices_path = dir.join("THIRD-PARTY-NOTICES");
+        ThirdPartyNoticesCommand::generate(&workspace_root, &notices_path)
+            .context("failed to generate THIRD-PARTY-NOTICES for packaging")?;
+
+        python_runtime::stage(
+            &workspace_root,
+            os.label(),
+            super::naming::host_arch(),
+            &dir,
+        )
+        .context("failed to stage the bundled python-runtime")?;
+
+        Ok(Self {
+            dir,
+            workspace_root,
+            os,
+        })
+    }
+
+    /// Verifies the two binaries staged in `dir` hash to non-empty content
+    /// (a cheap sanity check that the build actually produced something,
+    /// used by packagers before spending time on format-specific assembly).
+    pub fn assert_binaries_present(&self) -> Result<()> {
+        for name in [
+            Self::app_binary_name(self.os),
+            Self::cli_binary_name(self.os),
+        ] {
+            let path = self.dir.join(&name);
+            let hash = hash_file(&path)
+                .with_context(|| format!("staged binary `{}` is missing", path.display()))?;
+            if hash.is_empty() {
+                bail!(
+                    "staged binary `{}` hashed to an empty digest",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The staged `python-runtime/` directory, for packagers that need to
+    /// enumerate its files (e.g. the MSI's `<Files Include="…">` harvest
+    /// variable, or the AppImage's manual copy step).
+    pub fn python_runtime_dir(&self) -> PathBuf {
+        self.dir.join("python-runtime")
+    }
+}
+
+fn copy_built_binary(target_release_dir: &Path, name: &str, staging_dir: &Path) -> Result<()> {
+    let src = target_release_dir.join(name);
+    if !src.exists() {
+        bail!(
+            "`{}` was not produced by `cargo build --release`; expected it next to other \
+             release binaries in `{}`",
+            name,
+            target_release_dir.display()
+        );
+    }
+    fs::copy(&src, staging_dir.join(name)).with_context(|| {
+        format!(
+            "failed to copy `{}` into the staging directory",
+            src.display()
+        )
+    })?;
+    Ok(())
+}

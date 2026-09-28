@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Transitus
+Comment=Terminal, serial, SSH, Telnet and RDP client
+Exec=transitus
+Icon=transitus
+Categories=Network;
+Terminal=false

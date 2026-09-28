@@ -1,0 +1,8 @@
+# `cargo xtask <cmd>` alias, kept in lockstep with scripts/xtask.sh and
+# scripts/xtask.ps1. --target-dir target/xtask keeps the running xtask
+# binary out of the workspace's default target dir: xtask's `test` command
+# shells out to `cargo nextest run --workspace`, which rebuilds the xtask
+# crate (it has integration tests) and would otherwise try to overwrite the
+# exe that is currently executing it ("Access is denied" on Windows).
+[alias]
+xtask = "run -p xtask --target-dir target/xtask --"

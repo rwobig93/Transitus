@@ -1,0 +1,30 @@
+# Pinned python-build-standalone interpreter bundled into every package kind
+# (1-7 step 7a) for 8-7's Python script runner to invoke at runtime. Neither
+# the GUI (`transitus`) nor the CLI (`transitus-cli`) binary links or invokes
+# this interpreter directly.
+#
+# Release: https://github.com/astral-sh/python-build-standalone/releases/tag/20260924
+# `sha256` values below are copied verbatim from that release's own
+# `SHA256SUMS` asset (downloaded and diffed against each `.tar.gz`'s own
+# sha256sum on 2026-09-28 while implementing this file; re-verify both
+# against the new release's `SHA256SUMS` when bumping `release`).
+#
+# `install_only` (not `install_only_stripped`, `full`, or `debug`) is the
+# asset python-build-standalone itself recommends for redistribution: a
+# ready-to-run interpreter without the build artifacts needed to compile
+# further Python C extensions from source, which this project's bundled
+# runtime does not need to do.
+release = "20260924"
+python_version = "3.12.14"
+
+[[targets]]
+os = "windows"
+arch = "x86_64"
+asset = "cpython-3.12.14+20260924-x86_64-pc-windows-msvc-install_only.tar.gz"
+sha256 = "c5303174bc29f5205decf6721ac549d4eb41c448f9b8c46cbc562d00348865bb"
+
+[[targets]]
+os = "linux"
+arch = "x86_64"
+asset = "cpython-3.12.14+20260924-x86_64-unknown-linux-gnu-install_only.tar.gz"
+sha256 = "5eae8cf79dd47fc2496a4fccc892936be831ce7a84d984b2299dfb1cdb592682"

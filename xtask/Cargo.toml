@@ -1,0 +1,29 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+regex = "1.11"
+# Owned by 1-7 (packaging): archive/hash/manifest handling for `xtask package`
+# and `xtask third-party-notices`. Kept pure-Rust (no C toolchain, no system
+# zip/tar/openssl) so packaging builds identically on the Windows and Linux
+# CI runners.
+flate2 = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tar = "0.4"
+toml = "0.8"
+walkdir = "2.5"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.14"

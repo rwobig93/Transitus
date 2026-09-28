@@ -1,0 +1,238 @@
+//! `xtask third-party-notices`: generates `THIRD-PARTY-NOTICES`.
+//!
+//! Combines `cargo about`'s view of the workspace's Rust dependency tree
+//! (satisfying the license policy in `deny.toml`, 1-1) with a hand-maintained
+//! notice for the bundled python-build-standalone runtime (1-7 step 7),
+//! which is not a Rust crate and so `cargo-about` cannot see it.
+//!
+//! Exposed as a standalone `xtask` subcommand *and* as a reusable
+//! [`ThirdPartyNoticesCommand::generate`] associated function, so
+//! [`super::package`]'s [`super::package::layout::PackageLayout`] and 1-8's
+//! release manifest can both produce the same file without duplicating the
+//! `cargo about` invocation or the rendering logic.
+
+use super::{XtaskCommand, workspace_root};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+
+/// The pinned python-build-standalone interpreter's license. CPython itself,
+/// and python-build-standalone's own build scripts, are licensed under the
+/// PSF License Agreement; see `packaging/python-runtime/manifest.toml` for
+/// the pinned release this notice covers.
+const PYTHON_RUNTIME_NOTICE: &str = "\
+Python Standard Library / CPython runtime (bundled, not a Rust crate)
+Source: https://github.com/astral-sh/python-build-standalone
+License: PSF License Agreement - https://docs.python.org/3/license.html
+
+Copyright (c) 2001-2026 Python Software Foundation. All Rights Reserved.
+
+This distribution bundles a redistributable CPython runtime built by the
+python-build-standalone project (itself PSF-licensed, plus the licenses of
+the third-party libraries it statically links; see that project's own
+`LICENSE.rst` for the full list) for use by Transitus's Python script runner.
+See `packaging/python-runtime/manifest.toml` for the exact pinned release,
+per-platform asset name and sha256 this build was staged from.
+";
+
+/// A single license grouping from `cargo about generate --format json`
+/// (only the fields this renderer needs; the full schema has many more).
+#[derive(Debug, Deserialize)]
+struct AboutOutput {
+    licenses: Vec<LicenseGroup>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LicenseGroup {
+    name: String,
+    id: String,
+    text: String,
+    used_by: Vec<UsedBy>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsedBy {
+    #[serde(rename = "crate")]
+    krate: CrateInfo,
+}
+
+#[derive(Debug, Deserialize)]
+struct CrateInfo {
+    name: String,
+    version: String,
+}
+
+/// Generates `THIRD-PARTY-NOTICES` from the workspace's Rust dependency
+/// tree, `about.toml`, plus the bundled Python runtime's PSF notice.
+pub struct ThirdPartyNoticesCommand {
+    /// Where to write the generated file. Defaults to
+    /// `target/package/THIRD-PARTY-NOTICES` under the workspace root.
+    pub output: Option<PathBuf>,
+}
+
+impl ThirdPartyNoticesCommand {
+    /// Runs `cargo about generate --format json`, renders the result plus
+    /// the Python runtime notice as plain text, and writes it to `output`.
+    /// Returns `output` unchanged, for chaining into a staging directory.
+    pub fn generate(workspace_root: &Path, output: &Path) -> Result<PathBuf> {
+        let about_toml = workspace_root.join("about.toml");
+        if !about_toml.exists() {
+            bail!(
+                "`{}` not found; `cargo about` needs it to know the accepted license list",
+                about_toml.display()
+            );
+        }
+
+        let json_path = workspace_root
+            .join("target")
+            .join("package")
+            .join("about.json");
+        if let Some(parent) = json_path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create `{}`", parent.display()))?;
+        }
+
+        let status = Process::new("cargo")
+            .current_dir(workspace_root)
+            .args([
+                "about",
+                "generate",
+                "--workspace",
+                "--format",
+                "json",
+                "-c",
+                "about.toml",
+                "-o",
+            ])
+            .arg(&json_path)
+            .status()
+            .context("failed to spawn `cargo about generate`; is cargo-about installed?")?;
+        if !status.success() {
+            bail!("`cargo about generate` exited with {status}");
+        }
+
+        let json = fs::read_to_string(&json_path)
+            .with_context(|| format!("failed to read `{}`", json_path.display()))?;
+        let parsed: AboutOutput = serde_json::from_str(&json).with_context(|| {
+            format!(
+                "failed to parse `{}` as cargo-about JSON",
+                json_path.display()
+            )
+        })?;
+
+        let rendered = Self::render(&parsed);
+
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create `{}`", parent.display()))?;
+        }
+        fs::write(output, rendered)
+            .with_context(|| format!("failed to write `{}`", output.display()))?;
+
+        Ok(output.to_path_buf())
+    }
+
+    /// Renders the parsed `cargo about` output plus the Python runtime
+    /// notice as a single plain-text `THIRD-PARTY-NOTICES` document, one
+    /// license per section, crates listed alphabetically within a section.
+    fn render(parsed: &AboutOutput) -> String {
+        let mut out = String::new();
+        out.push_str("Transitus Third-Party Notices\n");
+        out.push_str("==============================\n\n");
+        out.push_str(
+            "This product bundles the third-party components listed below, each under its \
+             own license. Full license texts follow each component list.\n\n",
+        );
+
+        let mut groups: Vec<&LicenseGroup> = parsed.licenses.iter().collect();
+        groups.sort_by(|a, b| a.id.cmp(&b.id));
+
+        for group in groups {
+            let mut crates: Vec<String> = group
+                .used_by
+                .iter()
+                .map(|u| format!("{} {}", u.krate.name, u.krate.version))
+                .collect();
+            crates.sort();
+            crates.dedup();
+
+            out.push_str(&"-".repeat(70));
+            out.push('\n');
+            out.push_str(&format!("{} ({})\n", group.name, group.id));
+            out.push_str(&format!("Used by: {}\n\n", crates.join(", ")));
+            out.push_str(group.text.trim_end());
+            out.push_str("\n\n");
+        }
+
+        out.push_str(&"-".repeat(70));
+        out.push('\n');
+        out.push_str(PYTHON_RUNTIME_NOTICE);
+        out.push('\n');
+
+        out
+    }
+}
+
+impl XtaskCommand for ThirdPartyNoticesCommand {
+    fn name(&self) -> &'static str {
+        "third-party-notices"
+    }
+
+    fn run(&self) -> Result<()> {
+        let workspace_root = workspace_root();
+        let output = self
+            .output
+            .clone()
+            .unwrap_or_else(|| workspace_root.join("target/package/THIRD-PARTY-NOTICES"));
+        let written = Self::generate(&workspace_root, &output)?;
+        println!("wrote {}", written.display());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Command;
+    use crate::commands::dispatch;
+
+    #[test]
+    fn dispatch_maps_third_party_notices_variant() {
+        let command = dispatch(&Command::ThirdPartyNotices { output: None });
+        assert_eq!(command.name(), "third-party-notices");
+    }
+
+    #[test]
+    fn render_groups_by_license_and_includes_python_runtime_notice() {
+        let parsed = AboutOutput {
+            licenses: vec![LicenseGroup {
+                name: "MIT License".to_string(),
+                id: "MIT".to_string(),
+                text: "MIT license text".to_string(),
+                used_by: vec![
+                    UsedBy {
+                        krate: CrateInfo {
+                            name: "b-crate".to_string(),
+                            version: "1.0.0".to_string(),
+                        },
+                    },
+                    UsedBy {
+                        krate: CrateInfo {
+                            name: "a-crate".to_string(),
+                            version: "2.0.0".to_string(),
+                        },
+                    },
+                ],
+            }],
+        };
+
+        let rendered = ThirdPartyNoticesCommand::render(&parsed);
+
+        assert!(rendered.contains("MIT License (MIT)"));
+        assert!(rendered.contains("Used by: a-crate 2.0.0, b-crate 1.0.0"));
+        assert!(rendered.contains("MIT license text"));
+        assert!(rendered.contains("PSF License Agreement"));
+    }
+}

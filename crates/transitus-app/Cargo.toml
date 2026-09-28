@@ -1,0 +1,52 @@
+[package]
+name = "transitus-app"
+version = "0.1.0"
+description = "Transitus terminal, serial, SSH, Telnet and RDP client (GUI)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# The crate is named `transitus-app` (matching the workspace's `transitus-*`
+# crate-naming convention), but the packaged GUI binary is named `transitus`
+# (1-7's naming convention, and the overview's "transitus (GUI) and
+# transitus-cli binaries" description) - without this, cargo would default
+# the binary name to the crate name and `xtask package` would find no
+# `transitus[.exe]` to stage.
+[[bin]]
+name = "transitus"
+path = "src/main.rs"
+
+# Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
+# `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime
+# (produced by PackageLayout into target/package/stage/deb/, a fixed path
+# regardless of invocation CWD - see xtask's `workspace_root()`) are listed
+# here too because cargo-deb's asset list is per-manifest, not per-workspace,
+# and this is the one crate designated to own the Debian package.
+[package.metadata.deb]
+name = "transitus"
+maintainer = "Rick Wobig <rickwobig93@gmail.com>"
+copyright = "2026, Rick Wobig"
+license-file = ["../../LICENSE", "0"]
+extended-description = "Transitus is a terminal, serial, SSH, Telnet and RDP client."
+depends = "$auto"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/transitus", "usr/bin/transitus", "755"],
+    ["target/release/transitus-cli", "usr/bin/transitus-cli", "755"],
+    ["../../target/package/stage/deb/THIRD-PARTY-NOTICES", "usr/share/doc/transitus/THIRD-PARTY-NOTICES", "644"],
+    # Mode 755 (not the usual 644 for data files) is a deliberate,
+    # documented simplification: cargo-deb applies one mode per asset glob,
+    # and python-runtime/bin/python3.12 etc. must stay executable. A strict
+    # `lintian` run would flag the resulting non-executable files as
+    # `executable-not-elf`; that is a packaging-lint nit, not a functional
+    # problem, and is preferable to hand-splitting this glob into a dozen
+    # per-subdirectory entries that would silently go stale as
+    # python-build-standalone's own layout changes across releases.
+    ["../../target/package/stage/deb/python-runtime/**/*", "usr/lib/transitus/python-runtime/", "755"],
+]
+
+[dependencies]

@@ -1,0 +1,51 @@
+# Root GitLab CI entry point for Transitus.
+#
+# This file only declares pipeline-wide shape: workflow rules (avoiding duplicate
+# branch+MR pipelines), the fixed stages used across every phase-1 CI item, and the
+# single shared Linux image reference every Linux-tagged job pulls. Per-concern job
+# definitions live under ci/*.yml and are wired in via `include:` below.
+#
+# Each phase-1 item that adds jobs (1-4 quality, 1-5 commit-lint, 1-6 version/changelog,
+# 1-7 packaging, 1-8 release, 1-9 security hardening) owns its own `ci/<name>.yml` file and
+# appends exactly one `- local: ci/<name>.yml` line at the end of the `include:` list below.
+# Do not add job definitions directly in this file.
+
+workflow:
+  rules:
+    # One pipeline per change: run for merge requests, for pushes to the default branch, and
+    # for scheduled (nightly) pipelines. Suppress the separate "branch pipeline" that would
+    # otherwise also fire for a feature-branch push that already has an open MR pipeline, and
+    # suppress pipelines for feature-branch pushes with no MR open yet (open an MR to get CI).
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    # Tag pushes (e.g. release tags) have no $CI_COMMIT_BRANCH, so give them their own rule.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "push"
+      when: never
+
+variables:
+  # Linux CI image (1-3, ci/linux/Dockerfile), pinned by digest per the consumer-pinning
+  # convention in ci/linux/build-image.md - never a floating tag. Every Linux-tagged job in
+  # this pipeline (this file's includes, plus 1-7/1-8 later) references it as `image:
+  # $CI_LINUX_IMAGE` so the pin is updated in exactly one place.
+  #
+  # OPEN BLOCKER: the image has not been built+pushed to the registry yet (that is a manual,
+  # separate step per ci/linux/build-image.md), so no real digest exists. The value below is
+  # a placeholder and every Linux-tagged job will fail to pull an image until it is replaced.
+  CI_LINUX_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/ci-linux@sha256:0000000000000000000000000000000000000000000000000000000000000000" # replace with the digest published per ci/linux/build-image.md
+
+stages:
+  - lint
+  - test
+  - security
+  - build
+  - release
+
+include:
+  - local: ci/quality.yml
+  - local: ci/commit-lint.yml
+  - local: ci/package.yml
+  - local: ci/release.yml

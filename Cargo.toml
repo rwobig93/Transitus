@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/transitus-core",
+    "crates/transitus-vault",
+    "crates/transitus-term",
+    "crates/transitus-proto",
+    "crates/transitus-ssh",
+    "crates/transitus-telnet",
+    "crates/transitus-serial",
+    "crates/transitus-display",
+    "crates/transitus-rdp",
+    "crates/transitus-script",
+    "crates/transitus-import",
+    "crates/transitus-update",
+    "crates/transitus-app",
+    "crates/transitus-cli",
+    "xtask",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://gitlab.wobig.tech/applications/transitus"
+
+# A crate that needs `unsafe` (for example mlock handling or GPU shader
+# buffers) must add a crate-level `#![allow(unsafe_code)]` with a
+# `// SAFETY:` justification comment at each unsafe block. Do not relax
+# this lint at the workspace level.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = "warn"

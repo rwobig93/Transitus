@@ -1,0 +1,50 @@
+# This section is considered when running `cargo deny check advisories`.
+#
+# 1-9 audit note (cargo-deny 0.20.2, matching ci/linux/Dockerfile's CARGO_DENY_VERSION):
+# https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html (checked 2026-09-28)
+# confirms the 0.19+ schema: `vulnerability`, `unsound` (as a deny/warn/allow severity),
+# `notice` and `severity-threshold` were all removed and now unconditionally emit an error -
+# there is no config point to soften a vulnerability advisory except `ignore`, so none is set
+# here. `unmaintained` is no longer a severity either; it is a scope (`all`/`workspace`/
+# `transitive`/`none`) and its documented default is already `all` (strictest - any crate
+# matching an unmaintained advisory fails, not just direct workspace deps). The brief's
+# `unmaintained = "warn"` suggestion predates this schema and is no longer valid syntax; `all`
+# is set explicitly below so a future cargo-deny upgrade cannot silently loosen this policy by
+# changing its default. `version` is documented as "no longer used" in 0.20.x, so it is not
+# set - it would be a no-op.
+[advisories]
+ignore = []
+yanked = "deny"
+unmaintained = "all"
+unused-ignored-advisory = "deny"
+
+# This section is considered when running `cargo deny check licenses`.
+# Any license not in `allow` (and not covered by an exception) is denied by
+# default, so GPL-2.0, GPL-3.0, AGPL-3.0, LGPL-2.1 and LGPL-3.0 are rejected
+# without needing to be listed explicitly.
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "serialport"
+
+# This section is considered when running `cargo deny check bans`.
+[bans]
+multiple-versions = "warn"
+# No `version = "*"` dependency exists in the workspace today (grepped 2026-09-28); deny so one
+# is never added silently - https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html.
+wildcards = "deny"
+
+# This section is considered when running `cargo deny check sources`.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

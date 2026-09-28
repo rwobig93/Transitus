@@ -1,0 +1,106 @@
+# Building and publishing the Linux CI image
+
+This image is built and pushed manually or on a schedule, separately from application CI
+It is not triggered by every commit
+
+## Prerequisites
+
+- Docker (or a compatible builder) with access to `mcr.microsoft.com` and `github.com`
+- Push access to `registry.gitlab.wobig.tech/applications/transitus`, plus `docker login registry.gitlab.wobig.tech` completed beforehand
+
+## Build
+
+Run from the repository root:
+
+```bash
+docker build -t registry.gitlab.wobig.tech/applications/transitus/ci-linux:<tag> ci/linux
+```
+
+`<tag>` is a human-readable label (for example a date such as `2026-09-28` or the Rust channel such as `1.98.1`), not `latest`
+The build context is `ci/linux`, so the Dockerfile cannot read the repository-root `rust-toolchain.toml` directly
+Its `RUST_VERSION` build arg is a literal default that must be bumped by hand alongside `rust-toolchain.toml` (see the comment above `ARG RUST_VERSION` in `ci/linux/Dockerfile`)
+
+## Push
+
+```bash
+docker push registry.gitlab.wobig.tech/applications/transitus/ci-linux:<tag>
+```
+
+After pushing, resolve the digest for pinning:
+
+```bash
+docker inspect --format='{{index .RepoDigests 0}}' registry.gitlab.wobig.tech/applications/transitus/ci-linux:<tag>
+```
+
+## Consumer pinning convention
+
+CI jobs (1-4, 1-7, 1-8) pin the image by digest, never by a floating tag:
+
+```yaml
+image: registry.gitlab.wobig.tech/applications/transitus/ci-linux@sha256:<digest>
+```
+
+When this image is rebuilt with newer tool versions, update the pinned digest in each consuming job definition as a deliberate, reviewed change - do not let jobs silently pick up a new image build
+
+## Local verification (no push)
+
+To build and smoke-test the image without touching the registry:
+
+```bash
+docker build -t transitus-ci-linux:local -f ci/linux/Dockerfile ci/linux
+docker run --rm transitus-ci-linux:local rustc --version
+docker run --rm transitus-ci-linux:local cargo clippy --version
+docker run --rm transitus-ci-linux:local cargo nextest --version
+docker run --rm transitus-ci-linux:local cargo deny --version
+docker run --rm transitus-ci-linux:local cargo audit --version
+docker run --rm transitus-ci-linux:local git-cliff --version
+docker run --rm transitus-ci-linux:local cargo deb --version
+docker run --rm transitus-ci-linux:local cargo cyclonedx --version
+docker run --rm transitus-ci-linux:local linuxdeploy --appimage-extract-and-run --version
+docker run --rm transitus-ci-linux:local appimagetool --appimage-extract-and-run --version
+docker run --rm transitus-ci-linux:local cargo about --version
+docker run --rm transitus-ci-linux:local file --version
+docker run --rm transitus-ci-linux:local minisign -v
+docker run --rm transitus-ci-linux:local glab --version
+```
+
+`rustc --version` output must contain the channel pinned in `/rust-toolchain.toml`
+
+## Pinned versions and sources
+
+| Tool | Version | Source checked |
+|---|---|---|
+| Base image | `mcr.microsoft.com/devcontainers/base:ubuntu-22.04` | [devcontainers/images](https://github.com/devcontainers/images), tag list at `https://mcr.microsoft.com/v2/devcontainers/base/tags/list` |
+| Rust | 1.98.1 | `/rust-toolchain.toml` (1-1) |
+| cargo-nextest | 0.9.146 | [nextest-rs/nextest releases](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.146) |
+| cargo-deny | 0.20.2 | [EmbarkStudios/cargo-deny releases](https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2) |
+| cargo-audit | 0.22.2 | [rustsec/rustsec releases](https://github.com/rustsec/rustsec/releases/tag/cargo-audit%2Fv0.22.2) |
+| git-cliff | 2.14.2 | [orhun/git-cliff releases](https://github.com/orhun/git-cliff/releases/tag/v2.14.2) |
+| cargo-deb | 3.8.0 | [kornelski/cargo-deb releases](https://github.com/kornelski/cargo-deb/releases/tag/v3.8.0) |
+| cargo-cyclonedx | 0.5.9 | [CycloneDX/cyclonedx-rust-cargo releases](https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/tag/cargo-cyclonedx-0.5.9) |
+| linuxdeploy | `1-alpha-20251107-1` (dated release, not `continuous`) | [linuxdeploy/linuxdeploy releases](https://github.com/linuxdeploy/linuxdeploy/releases/tag/1-alpha-20251107-1) |
+| appimagetool | `continuous` tag, pinned by asset sha256 (no versioned release exists) | [AppImage/appimagetool releases](https://github.com/AppImage/appimagetool/releases/tag/continuous) |
+| cargo-about | 0.9.2 | [EmbarkStudios/cargo-about releases](https://github.com/EmbarkStudios/cargo-about/releases/tag/0.9.2) |
+| file | apt package, no separate version pin | Ubuntu 22.04 `file` package (installed alongside the other apt packages above; required by `appimagetool`) |
+| minisign | 0.12 | [jedisct1/minisign releases](https://github.com/jedisct1/minisign/releases/tag/0.12) |
+| glab | 1.119.0 | [gitlab-org/cli releases](https://gitlab.com/gitlab-org/cli/-/releases/v1.119.0) |
+
+All checksums are recorded as `ARG …_SHA256`/`…_SHA512` values in `ci/linux/Dockerfile` next to the version they verify
+They were computed by downloading each asset and comparing against the publisher's own checksum file where one exists (nextest, cargo-deny, cargo-cyclonedx: `.sha256`; git-cliff: `.sha512`; glab: `checksums.txt`)
+cargo-audit, cargo-deb, linuxdeploy, appimagetool, cargo-about and minisign publish no separate checksum file, so their pinned hash is self-computed from the exact asset downloaded on 2026-09-28 - re-verify against the same URL if you ever regenerate this table (minisign's asset was additionally checked against its own `.minisig` signature - see the comment above `ARG MINISIGN_VERSION` in `ci/linux/Dockerfile`)
+`file` is installed from the Ubuntu 22.04 apt repository, not a pinned upstream release, so it has no checksum to track here
+
+### Re-pinning appimagetool
+
+`appimagetool` has never cut a versioned GitHub release - only a rolling `continuous` tag whose asset is replaced in place. To bump it:
+
+1. Download `https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage`
+2. Compute `sha256sum` on the download
+3. Update `APPIMAGETOOL_SHA256` in `ci/linux/Dockerfile` to the new hash, and note the date of the change here or in the commit message
+
+### iced system dependencies
+
+`libxkbcommon-dev` and `libgtk-3-dev` are the only apt packages iced's own CI installs to build and test iced (checked at git tag `0.14.0` in `iced-rs/iced`: `.github/workflows/build.yml`, `lint.yml`, `test.yml`)
+winit/wgpu load Wayland, X11, Vulkan and GL libraries at runtime via `dlopen`, not at link time, so no further `-dev` packages are required to compile or run iced's (tiny-skia-backed) test suite
+This deliberately differs from the plan's assumed wayland/vulkan/x11/fontconfig/GL `-dev` list in `temp/todo/1-3-ci-linux-image.md` - see the comment in `ci/linux/Dockerfile` for detail
+If a later task needs to actually open a window (for example an `xvfb`-based smoke test), add the relevant runtime, non-`-dev` packages at that point

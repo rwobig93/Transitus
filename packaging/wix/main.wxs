@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Transitus Windows installer (MSI). Built by invoking `wix build` (WiX v5)
+  directly from xtask/src/commands/package/msi.rs, NOT via `cargo wix`.
+
+  Deviation from the plan's first guess, recorded per 1-7's brief: cargo-wix
+  0.3.9 *does* support the WiX v4+ ("modern") toolset via
+  `cargo wix` with its `toolset` flag set to `modern` (confirmed against
+  https://github.com/volks73/cargo-wix, src/toolset.rs and src/create.rs on
+  main as of 2026-09-28 - it shells out to `wix build` itself once that flag
+  is set). It is not used here because cargo-wix's binary/license harvesting
+  is scoped to a single crate's Cargo.toml ([package.metadata.wix]), and
+  this installer bundles two crates' binaries (transitus-app, transitus-cli)
+  plus a fetched python-runtime/ directory and a generated
+  THIRD-PARTY-NOTICES that come from neither crate's [[bin]] targets - that
+  harvesting model does not fit, not a WiX-v5-support gap in cargo-wix.
+
+  Preprocessor variables passed via `wix build -d Name=Value` (see msi.rs):
+    Version  - the resolved package version (xtask's naming::resolve_version).
+    StageDir - absolute path to this run's PackageLayout staging directory
+               (transitus.exe, transitus-cli.exe, LICENSE,
+               THIRD-PARTY-NOTICES, python-runtime\).
+
+  No explicit <Feature> is authored: when a WiX v5 <Package> has zero
+  authored Features, the compiler auto-creates one ("WixDefaultFeature")
+  and assigns every orphan <Component> - both the three hand-authored ones
+  below and the <Files>-harvested python-runtime\ ones, whose generated
+  Component IDs cannot be predicted ahead of time - to it. Verified against
+  the WiX v5 compiler source: AssignDefaultFeatureCommand.cs,
+  https://github.com/wixtoolset/wix/blob/main/src/wix/WixToolset.Core/AssignDefaultFeatureCommand.cs
+  (only runs when the package's sections contain zero FeatureSymbols).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+    <Package
+        Name="Transitus"
+        UpgradeCode="6f6e2f1a-6b0d-4f0e-9a7a-2f2f6e6f9c11"
+        Manufacturer="Rick Wobig"
+        Language="1033"
+        Codepage="1252"
+        Version="$(var.Version)"
+        Scope="perUserOrMachine"
+        InstallerVersion="500">
+        <!--
+          D13: a single dual-purpose package, per-user by default, per-machine
+          via an explicit override. Scope="perUserOrMachine" is the whole
+          mechanism - the WiX v5 compiler auto-adds the MSI properties
+          ALLUSERS=2 and MSIINSTALLPERUSER=1 for this exact scope value
+          (defaulting the effective install context to per-user). Do NOT
+          author <Property Id="ALLUSERS"/> or <Property Id="MSIINSTALLPERUSER"/>
+          manually here - doing so raises a duplicate-symbol build error
+          (https://github.com/orgs/wixtoolset/discussions/8151). Verified
+          directly against the compiler source, Compiler_Package.cs, the
+          `scope == WixPackageScope.PerUserOrMachine` branch:
+          https://github.com/wixtoolset/wix/blob/main/src/wix/WixToolset.Core/Compiler_Package.cs
+
+          Per-machine install override, from the command line:
+            msiexec /i transitus-<version>-windows-<arch>.msi ALLUSERS=1 MSIINSTALLPERUSER=""
+        -->
+
+        <SummaryInformation
+            Keywords="Installer"
+            Manufacturer="Rick Wobig"
+            Description="Transitus terminal, serial, SSH, Telnet and RDP client installer" />
+
+        <MajorUpgrade
+            Schedule="afterInstallInitialize"
+            DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
+
+        <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" />
+
+        <StandardDirectory Id="ProgramFiles6432Folder">
+            <Directory Id="APPLICATIONFOLDER" Name="Transitus">
+                <Component Id="AppExe" Guid="*">
+                    <File Id="AppExe" Name="transitus.exe" Source="$(var.StageDir)\transitus.exe" KeyPath="yes" />
+                </Component>
+                <Component Id="CliExe" Guid="*">
+                    <File Id="CliExe" Name="transitus-cli.exe" Source="$(var.StageDir)\transitus-cli.exe" KeyPath="yes" />
+                </Component>
+                <Component Id="LicenseFile" Guid="*">
+                    <File Id="LicenseFile" Name="LICENSE" Source="$(var.StageDir)\LICENSE" KeyPath="yes" />
+                </Component>
+                <Component Id="NoticesFile" Guid="*">
+                    <File Id="NoticesFile" Name="THIRD-PARTY-NOTICES" Source="$(var.StageDir)\THIRD-PARTY-NOTICES" KeyPath="yes" />
+                </Component>
+
+                <!--
+                  Mass-harvests every file under the staged python-runtime\
+                  directory into its own Components/Files, preserving the
+                  subdirectory layout under APPLICATIONFOLDER\python-runtime\.
+                  Replaces `heat.exe` (removed from the modern toolset); see
+                  https://github.com/wixtoolset/wix/blob/main/src/wix/WixToolset.Core/HarvestFilesAndPayloadsCommand.cs
+                  and the `case "Files":` handling in Compiler.cs for how
+                  `Subdirectory` and the enclosing <Directory> combine.
+                -->
+                <Files Include="$(var.StageDir)\python-runtime\**" Subdirectory="python-runtime" />
+            </Directory>
+        </StandardDirectory>
+    </Package>
+</Wix>

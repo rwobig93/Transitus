@@ -1,0 +1,17 @@
+Transitus - portable Linux tarball
+
+This archive carries no installer: extract it and run the binaries in
+place. It is the Linux counterpart of the Windows portable zip (see
+`packaging/deb/` and `packaging/appimage/` for the installed alternatives).
+
+Contents:
+  transitus              the GUI application
+  transitus-cli          the command-line client
+  python-runtime/         bundled interpreter used only by the Python
+                          script runner (8-7); not needed to run either
+                          binary above on its own
+  LICENSE                 Transitus's own license (MIT)
+  THIRD-PARTY-NOTICES      licenses of every bundled third-party component
+
+Usage: extract this archive anywhere writable and run ./transitus or
+./transitus-cli directly; no installation step is required.

@@ -1,0 +1,20 @@
+Transitus MSI (WiX v5)
+
+Built by `xtask package msi` (xtask/src/commands/package/msi.rs), which
+invokes `wix build` directly against main.wxs - see the comment block at
+the top of that file for the full rationale, the WiX v5 sources this was
+verified against, and why `cargo wix` is not used here.
+
+Install scope (D13): a single MSI, per-user by default, per-machine via an
+explicit command-line override:
+
+    msiexec /i transitus-<version>-windows-x86_64.msi
+    msiexec /i transitus-<version>-windows-x86_64.msi ALLUSERS=1 MSIINSTALLPERUSER=""
+
+There is no GUI-driven scope choice: main.wxs authors no WixUI dialog set,
+so `msiexec /i` shows only Windows Installer's default progress UI (no
+wizard, no per-user/per-machine radio button) rather than a full wizard.
+Choosing per-machine is only available via the `ALLUSERS`/`MSIINSTALLPERUSER`
+command-line override above. Adding a WixUI-based wizard (and its
+`WixToolset.UI.wixext` extension dependency) is future work if an
+interactive installer experience is wanted.

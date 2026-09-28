@@ -1,0 +1,62 @@
+//! `DebPackager`: the Debian/Ubuntu `.deb` package (1-7 step 4).
+//!
+//! Metadata (control fields, assets) lives in
+//! `crates/transitus-app/Cargo.toml`'s `[package.metadata.deb]` - `cargo-deb`
+//! only reads asset lists from a crate manifest, so it cannot be factored
+//! out into `packaging/deb/` the way the plan first suggested; see
+//! `packaging/deb/README` for why. The Linux desktop entry is bundled only
+//! by the AppImage packager, not here (see that README).
+
+use super::layout::{PackageLayout, TargetOs};
+use super::naming::{artifact_name, host_arch};
+use anyhow::{Context, Result, bail};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command as Process;
+
+pub struct DebPackager;
+
+impl DebPackager {
+    pub fn build(version: &str) -> Result<PathBuf> {
+        // Staged into target/package/stage/deb/, the exact path
+        // crates/transitus-app/Cargo.toml's `[package.metadata.deb].assets`
+        // entries for THIRD-PARTY-NOTICES/python-runtime point at.
+        let layout = PackageLayout::stage("deb", TargetOs::Linux)?;
+        layout.assert_binaries_present()?;
+
+        let dist_dir = layout
+            .workspace_root
+            .join("target")
+            .join("package")
+            .join("dist");
+        fs::create_dir_all(&dist_dir)
+            .with_context(|| format!("failed to create `{}`", dist_dir.display()))?;
+        let out_path = dist_dir.join(artifact_name(version, "linux", host_arch(), "deb"));
+
+        let status = Process::new("cargo")
+            .current_dir(&layout.workspace_root)
+            .args([
+                "deb",
+                "-p",
+                "transitus-app",
+                "--no-build",
+                "--deb-version",
+                version,
+                "-o",
+            ])
+            .arg(&out_path)
+            .status()
+            .context("failed to spawn `cargo deb`; is cargo-deb installed?")?;
+        if !status.success() {
+            bail!("`cargo deb` exited with {status}");
+        }
+        if !out_path.exists() {
+            bail!(
+                "`cargo deb` reported success but `{}` was not produced",
+                out_path.display()
+            );
+        }
+
+        Ok(out_path)
+    }
+}

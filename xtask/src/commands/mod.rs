@@ -1,0 +1,132 @@
+//! Shared [`XtaskCommand`] trait and the dispatch table mapping a parsed
+//! [`Command`] to the struct that implements it.
+//!
+//! Every subcommand is a small, independently constructible and testable
+//! unit rather than a free function, so `cargo xtask ci` and the standalone
+//! `cargo xtask <stage>` invocations share exactly one code path each.
+
+mod changelog;
+mod ci;
+mod commit_lint;
+mod deny;
+mod fmt_check;
+mod lint;
+mod package;
+mod release_manifest;
+mod release_notes;
+mod test;
+mod third_party_notices;
+mod version;
+
+pub use changelog::ChangelogCommand;
+pub use ci::CiCommand;
+pub use commit_lint::CommitLintCommand;
+pub use deny::DenyCommand;
+pub use fmt_check::FmtCheckCommand;
+pub use lint::LintCommand;
+pub use package::PackageCommand;
+pub use release_manifest::ReleaseManifestCommand;
+pub use release_notes::ReleaseNotesCommand;
+pub use test::TestCommand;
+pub use third_party_notices::ThirdPartyNoticesCommand;
+pub use version::VersionCommand;
+
+use crate::cli::Command;
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Stdio};
+
+/// A single, independently runnable and testable `xtask` subcommand.
+pub trait XtaskCommand {
+    /// Short, stable name used in stage/dispatch output and tests.
+    fn name(&self) -> &'static str;
+
+    /// Executes the command, streaming any child process output to this
+    /// process's own stdout/stderr.
+    fn run(&self) -> Result<()>;
+}
+
+/// Maps a parsed CLI [`Command`] to the [`XtaskCommand`] that implements it.
+pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
+    match command {
+        Command::Ci => Box::new(CiCommand),
+        Command::FmtCheck => Box::new(FmtCheckCommand),
+        Command::Lint => Box::new(LintCommand),
+        Command::Test => Box::new(TestCommand),
+        Command::Deny => Box::new(DenyCommand),
+        Command::Package { kind, version } => Box::new(PackageCommand {
+            kind: *kind,
+            version: version.clone(),
+        }),
+        Command::Version { action } => Box::new(VersionCommand {
+            action: action.clone(),
+        }),
+        Command::Changelog => Box::new(ChangelogCommand),
+        Command::CommitLint { ref_range, title } => Box::new(CommitLintCommand {
+            ref_range: ref_range.clone(),
+            title: title.clone(),
+        }),
+        Command::ReleaseNotes { tag, output, repo } => Box::new(ReleaseNotesCommand {
+            tag: tag.clone(),
+            output: output.clone(),
+            repo: repo.clone(),
+        }),
+        Command::ReleaseManifest {
+            dist,
+            version,
+            commit,
+            output_dir,
+        } => Box::new(ReleaseManifestCommand {
+            dist: dist.clone(),
+            version: version.clone(),
+            commit: commit.clone(),
+            output_dir: output_dir.clone(),
+        }),
+        Command::ThirdPartyNotices { output } => Box::new(ThirdPartyNoticesCommand {
+            output: output.clone(),
+        }),
+    }
+}
+
+/// Runs `program args…`, streaming the child's stdout/stderr to this
+/// process's own, and returns an error if the child fails to spawn or
+/// exits non-zero.
+pub(crate) fn run_streaming(program: &str, args: &[&str]) -> Result<()> {
+    let status = Process::new(program)
+        .args(args)
+        .status()
+        .with_context(|| format!("failed to spawn `{program} {}`", args.join(" ")))?;
+
+    if !status.success() {
+        bail!("`{program} {}` exited with {status}", args.join(" "));
+    }
+
+    Ok(())
+}
+
+/// Returns the workspace root (the directory containing the root
+/// `Cargo.toml`), resolved from this crate's own manifest directory at
+/// compile time rather than the process's current working directory.
+///
+/// `xtask` is always invoked as `cargo run -p xtask -- …` (directly, or via
+/// `scripts/xtask.sh`/`scripts/xtask.ps1`), which cargo will happily do from
+/// any directory inside the workspace, so child processes spawned by
+/// packaging/notices commands (`cargo build`, `cargo deb`, `wix build`, …)
+/// must not assume the inherited CWD is the workspace root.
+pub(crate) fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask/Cargo.toml always has a parent directory")
+        .to_path_buf()
+}
+
+/// Returns `true` if `cargo nextest` is installed and runnable.
+pub(crate) fn nextest_available() -> bool {
+    Process::new("cargo")
+        .args(["nextest", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}

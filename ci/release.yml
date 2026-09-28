@@ -1,0 +1,179 @@
+# Release pipeline (1-8): auto-tagging on the default branch, then a tag pipeline that
+# packages, signs and publishes. Full flow, human setup and verification steps:
+# docs/dev/release-process.md.
+#
+# Default-branch push pipeline (after lint/test/security/build and package:* all pass):
+#   plan-release   xtask version next -> target/release/next-version.txt (no secrets)
+#   tag-release    pushes annotated tag v<version> with RELEASE_TOKEN, or logs a no-op
+#
+# Protected vX.Y.Z tag pipeline (the tag push above, or a Maintainer's manual tag):
+#   package:*         ci/package.yml, unchanged (build stage, both runners)
+#   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json
+#   release-notes     xtask release-notes -> release-notes.md (git-cliff, this tag only)
+#   sign-manifest     minisign signature -> release-manifest.json.minisig
+#   publish-release   Generic Package Registry upload (CI_JOB_TOKEN) + glab release create
+#
+# Secret scoping. Protected variables reach *every* job on a protected ref, including the
+# package:* jobs that compile third-party crates. So each secret is additionally limited to
+# a GitLab environment scope, and only the one job that needs it declares that environment
+# (`action: prepare` grants environment-scoped variables without recording a deployment):
+#   RELEASE_TOKEN                                  -> environment `release-tagging`
+#   MINISIGN_SECRET_KEY_B64, MINISIGN_KEY_PASSWORD -> environment `release-signing`
+# Those two jobs also run no cargo/xtask build at all: the version and the manifest are
+# computed by the secret-free plan-release and merge-sha256sums jobs, and the secret-holding
+# jobs only run the git/minisign shell steps in scripts/release/.
+#
+# Re-tag loop guard: tag-release only matches branch push pipelines (a tag pipeline has no
+# CI_COMMIT_BRANCH), scripts/release/tag-release.sh refuses to run when CI_COMMIT_TAG is set,
+# and pushing a tag creates no commit on the default branch.
+
+# Default-branch push pipelines only (not schedules, not MRs), on a protected branch.
+.rules_release_main:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+
+# Protected, strictly vMAJOR.MINOR.PATCH tag pipelines only. Unprotected or oddly named v*
+# tags still run package:* (ci/package.yml) but never sign or publish.
+.rules_release_tag:
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $CI_COMMIT_REF_PROTECTED == "true"
+
+# Jobs that hold a secret or publish: Linux image, no cache (nothing compiled, and no cache
+# archive from another pipeline is restored next to a secret), never auto-cancelled midway.
+.release_secret_job:
+  image: $CI_LINUX_IMAGE
+  tags:
+    - general
+  stage: release
+  cache: []
+  interruptible: false
+
+# --- default branch: tag the next release ---------------------------------------------------
+
+plan-release:
+  extends:
+    - .linux_job
+    - .rules_release_main
+  stage: release
+  variables:
+    # `version next` walks history back to the latest v* tag.
+    GIT_DEPTH: "0"
+  script:
+    - git fetch --tags --force --quiet origin
+    - mkdir -p target/release
+    - bash scripts/xtask.sh version next > target/release/next-version.txt
+    - cat target/release/next-version.txt
+  artifacts:
+    paths:
+      - target/release/next-version.txt
+    expire_in: 7 days
+
+tag-release:
+  extends:
+    - .release_secret_job
+    - .rules_release_main
+  needs:
+    - job: plan-release
+      artifacts: true
+  # One tagger at a time, so two quick pushes to main cannot race for the same tag.
+  resource_group: release-tagging
+  environment:
+    name: release-tagging
+    action: prepare
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - bash scripts/release/tag-release.sh target/release/next-version.txt
+
+# --- protected tag: build the release --------------------------------------------------------
+
+merge-sha256sums:
+  extends:
+    - .linux_job
+    - .rules_release_tag
+  stage: release
+  # No cache restore: the dist dir must hold only this pipeline's package:* artifacts.
+  cache: []
+  needs:
+    - job: "package:msi"
+      artifacts: true
+    - job: "package:zip"
+      artifacts: true
+    - job: "package:deb"
+      artifacts: true
+    - job: "package:appimage"
+      artifacts: true
+    - job: "package:tarball"
+      artifacts: true
+  script:
+    - bash scripts/xtask.sh release-manifest --dist target/package/dist --output-dir target/release
+    - cat target/release/SHA256SUMS
+  artifacts:
+    paths:
+      - target/release/SHA256SUMS
+      - target/release/release-manifest.json
+    expire_in: 30 days
+
+release-notes:
+  extends:
+    - .linux_job
+    - .rules_release_tag
+  stage: release
+  needs: []
+  variables:
+    # Needs the previous v* tag and every commit since it.
+    GIT_DEPTH: "0"
+  script:
+    - git fetch --tags --force --quiet origin
+    - bash scripts/xtask.sh release-notes --output target/release/release-notes.md
+    - cat target/release/release-notes.md
+  artifacts:
+    paths:
+      - target/release/release-notes.md
+    expire_in: 30 days
+
+sign-manifest:
+  extends:
+    - .release_secret_job
+    - .rules_release_tag
+  needs:
+    - job: merge-sha256sums
+      artifacts: true
+  environment:
+    name: release-signing
+    action: prepare
+  script:
+    - bash scripts/release/sign-manifest.sh target/release/release-manifest.json
+  # The script's EXIT trap removes the decoded key; this removes the same mktemp pattern
+  # again if the script shell was killed before its trap could run.
+  after_script:
+    - rm -rf /dev/shm/transitus-sign.* /tmp/transitus-sign.*
+  artifacts:
+    paths:
+      - target/release/release-manifest.json
+      - target/release/release-manifest.json.minisig
+    expire_in: 30 days
+
+publish-release:
+  extends:
+    - .release_secret_job
+    - .rules_release_tag
+  needs:
+    - job: "package:msi"
+      artifacts: true
+    - job: "package:zip"
+      artifacts: true
+    - job: "package:deb"
+      artifacts: true
+    - job: "package:appimage"
+      artifacts: true
+    - job: "package:tarball"
+      artifacts: true
+    - job: merge-sha256sums
+      artifacts: true
+    - job: sign-manifest
+      artifacts: true
+    - job: release-notes
+      artifacts: true
+  script:
+    - bash scripts/release/publish-release.sh

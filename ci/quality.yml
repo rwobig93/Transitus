@@ -1,0 +1,173 @@
+# Quality pipeline: lint, test, security and a build-reachability smoke check, on both the
+# Linux Docker runner (tag `general`, image $CI_LINUX_IMAGE from the root file) and the
+# Windows shell runner (tag `windows`, see docs/dev/windows-runner.md). Every job drives
+# `cargo xtask` through scripts/xtask.sh or scripts/xtask.ps1 so CI and developers run the
+# exact same code path - the one documented exception is `cargo audit`, called directly
+# because xtask has no `audit` subcommand yet.
+#
+# GitLab Secret Detection is included below (free tier, self-managed and SaaS). GitLab SAST
+# (Semgrep analyzer) is deliberately NOT included - see the comment further down for the
+# confirmed coverage gap and sources checked at implementation time.
+
+include:
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+
+# The Secret-Detection template above ships with no `tags:`, so pin it to our Docker runner
+# instead of relying on an untagged/default runner that may not exist on this self-managed
+# instance.
+#
+# 1-9 audit note on the template's own analyzer image: it does not use $CI_LINUX_IMAGE (it is
+# a GitLab-managed job, not one of ours) and is not pinned by digest. Its image reference is
+# built from `$SECURE_ANALYZERS_PREFIX/secrets:$SECRETS_ANALYZER_VERSION$SECRET_DETECTION_IMAGE_SUFFIX`
+# (confirmed 2026-09-28 against `Jobs/Secret-Detection.gitlab-ci.yml` on
+# gitlab.com/gitlab-org/gitlab, and https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/
+# for the variable's semantics), where `SECRETS_ANALYZER_VERSION` defaults to the major version
+# `"7"` so the job always pulls the latest ruleset/patch within that major version. Deliberate
+# exception to this repo's "pin every image by exact digest" convention: unlike
+# $CI_LINUX_IMAGE (a build environment, where reproducibility matters), a secret-detection
+# analyzer's value comes from its up-to-date pattern database - pinning it to an exact digest
+# would silently stop catching newly added secret patterns. `SECRETS_ANALYZER_VERSION` is set
+# explicitly below (matching the template's own default) so the major-version pin is a visible,
+# reviewed choice in this file rather than an implicit template default.
+secret_detection:
+  tags:
+    - general
+  variables:
+    SECRETS_ANALYZER_VERSION: "7"
+
+# --- GitLab SAST / Semgrep: documented gap, not a silent no-op -------------------------------
+# Checked at implementation (2026-09-28) against docs.gitlab.com/user/application_security/sast/:
+# the Semgrep-based SAST analyzer (`Jobs/SAST.gitlab-ci.yml`) does NOT support Rust - Rust
+# appears only under "Languages with GitLab Advanced SAST support only", and Advanced SAST is
+# an Ultimate-tier feature (GITLAB_ADVANCED_SAST_ENABLED). Per D3 this pipeline assumes
+# Free-tier features only on a self-managed instance of unconfirmed paid-tier status, so
+# Advanced SAST cannot be assumed available. Including the standard SAST template against a
+# pure-Rust workspace would add a job that never actually analyzes any source file, giving a
+# false sense of coverage - so it is intentionally left out here. Re-evaluate if: (a) the
+# instance is confirmed Ultimate-tier (enable Advanced SAST for Rust), or (b) the workspace
+# gains a Semgrep-supported language (JS/TS/Python/etc.) worth scanning on its own.
+# cargo-deny (license/advisory/source policy) and cargo-audit (RustSec advisories) below are
+# this workspace's actual supply-chain security jobs for Rust code, run every pipeline plus
+# nightly per D3/security.md section 9.
+
+# --- Shared job templates ---------------------------------------------------------------------
+
+.linux_job:
+  image: $CI_LINUX_IMAGE
+  tags:
+    - general
+  variables:
+    # Override the image's default $CARGO_HOME (/usr/local/cargo, outside the project dir) so
+    # the registry/git/bin caches land inside $CI_PROJECT_DIR, where GitLab's Docker-executor
+    # `cache:` can actually upload/download them between pipeline runs.
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo/registry
+      - .cargo/git
+      - target
+    policy: pull-push
+
+# Windows runs on a persistent, shell-executor host (docs/dev/windows-runner.md): there is no
+# container to reset between jobs, so the Cargo registry cache and target/ directory already
+# survive on disk between pipeline runs without a GitLab `cache:` upload/download round-trip -
+# intentionally no `cache:` block here, just relying on the host's persistent working
+# directory. Script lines are plain PowerShell with no PS7-only syntax (no `??`, no `&&`
+# pipeline chaining) so they run unchanged whether the runner is registered with
+# `--shell powershell` (Windows PowerShell 5.1, the documented default) or `--shell pwsh`.
+.windows_job:
+  tags:
+    - windows
+
+.rules_mr_main:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# deny/audit run on every MR/main pipeline like everything else, plus again on the nightly
+# schedule pipeline (independent of MR/main activity) so newly published advisories are
+# caught even when no one is actively pushing code.
+.rules_mr_main_schedule:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+# --- lint ----------------------------------------------------------------------------------
+
+lint:linux:
+  extends:
+    - .linux_job
+    - .rules_mr_main
+  stage: lint
+  script:
+    - bash scripts/xtask.sh fmt-check
+    - bash scripts/xtask.sh lint
+
+lint:windows:
+  extends:
+    - .windows_job
+    - .rules_mr_main
+  stage: lint
+  script:
+    - .\scripts\xtask.ps1 fmt-check
+    - .\scripts\xtask.ps1 lint
+
+# --- test ------------------------------------------------------------------------------------
+
+test:linux:
+  extends:
+    - .linux_job
+    - .rules_mr_main
+  stage: test
+  script:
+    - bash scripts/xtask.sh test
+
+test:windows:
+  extends:
+    - .windows_job
+    - .rules_mr_main
+  stage: test
+  script:
+    - .\scripts\xtask.ps1 test
+
+# --- security --------------------------------------------------------------------------------
+
+deny:linux:
+  extends:
+    - .linux_job
+    - .rules_mr_main_schedule
+  stage: security
+  script:
+    - bash scripts/xtask.sh deny
+
+# xtask has no `audit` subcommand (owned by no phase-1 item yet), so this job calls
+# `cargo audit` directly rather than through scripts/xtask.sh, unlike every other job here.
+audit:linux:
+  extends:
+    - .linux_job
+    - .rules_mr_main_schedule
+  stage: security
+  script:
+    - cargo audit
+
+# --- build (reachability smoke check; full packaging is owned by 1-7) ------------------------
+
+build:linux:
+  extends:
+    - .linux_job
+    - .rules_mr_main
+  stage: build
+  script:
+    - cargo build --workspace --release
+
+build:windows:
+  extends:
+    - .windows_job
+    - .rules_mr_main
+  stage: build
+  script:
+    - cargo build --workspace --release

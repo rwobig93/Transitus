@@ -1,0 +1,135 @@
+//! Command-line surface for `xtask`.
+//!
+//! This module only declares the parsed shape of the CLI; dispatching a
+//! parsed [`Command`] to the struct that implements it lives in
+//! [`crate::commands::dispatch`].
+
+use clap::{Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+/// Repeatable build, test, package, version and release tooling for the
+/// Transitus workspace. CI and developers invoke the same code path
+/// through this binary.
+#[derive(Debug, Parser)]
+#[command(name = "xtask", about, version)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Top-level `xtask` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run fmt-check, lint, test and deny in order, stopping on first failure.
+    Ci,
+    /// Check formatting with `cargo fmt --all -- --check`.
+    FmtCheck,
+    /// Lint with `cargo clippy --workspace --all-targets -- -D warnings`.
+    Lint,
+    /// Run the workspace test suite (`cargo nextest`, falling back to `cargo test`).
+    Test,
+    /// Run `cargo deny check` (advisories, bans, licenses, sources).
+    Deny,
+    /// Build a distributable package.
+    Package {
+        /// Kind of package to build.
+        #[arg(value_enum)]
+        kind: PackageKind,
+        /// Overrides the package version instead of resolving it from
+        /// `CI_COMMIT_TAG`/`0.0.0-dev` (see `package::naming::resolve_version`).
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Compute or report the project version (owned by 1-6; stub until then).
+    Version {
+        #[command(subcommand)]
+        action: VersionAction,
+    },
+    /// Generate CHANGELOG.md from Conventional Commits (owned by 1-6; stub until then).
+    Changelog,
+    /// Lint a commit message, a git ref range, or an MR title against the
+    /// Conventional Commits header format (`type(scope)!: subject`).
+    CommitLint {
+        /// A `base..head` git ref range (range mode, for CI), or a
+        /// commit-message file path (message mode, for the `commit-msg`
+        /// hook). Omit both this and `--title` to read a single message
+        /// from stdin. Mutually exclusive with `--title`.
+        ref_range: Option<String>,
+        /// Lint a single literal header line (e.g. `$CI_MERGE_REQUEST_TITLE`
+        /// on a squash-enabled MR) instead of a ref range or message file.
+        /// Mutually exclusive with the positional argument.
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Generate release-notes markdown for one `v*` tag, scoped to the
+    /// commits since the previous `v*` tag (git-cliff + `cliff.toml`).
+    ReleaseNotes {
+        /// Tag to generate notes for. Defaults to `CI_COMMIT_TAG`.
+        #[arg(long)]
+        tag: Option<String>,
+        /// Write the notes to this file instead of stdout.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Repository root to run `git`/`git-cliff` in. Defaults to the
+        /// current directory; overridable so fixture tests can point at
+        /// throwaway repos.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Build the canonical release `SHA256SUMS` and `release-manifest.json`
+    /// from every package artifact of one version in a dist directory.
+    ReleaseManifest {
+        /// Directory holding the package artifacts (and any per-runner
+        /// `SHA256SUMS` fragment) to include.
+        #[arg(long, default_value = "target/package/dist")]
+        dist: PathBuf,
+        /// Release version. Defaults to `CI_COMMIT_TAG` (leading `v`
+        /// stripped); refuses to run without one.
+        #[arg(long)]
+        version: Option<String>,
+        /// Commit SHA recorded in the manifest. Defaults to `CI_COMMIT_SHA`.
+        #[arg(long)]
+        commit: Option<String>,
+        /// Where to write `SHA256SUMS` and `release-manifest.json`.
+        #[arg(long, default_value = "target/release")]
+        output_dir: PathBuf,
+    },
+    /// Generate `THIRD-PARTY-NOTICES` from the workspace dependency tree
+    /// (via `cargo-about`) plus the bundled Python runtime's PSF notice.
+    /// Also invoked internally by every `xtask package <kind>` run; exposed
+    /// standalone for 1-8's release manifest to reuse.
+    ThirdPartyNotices {
+        /// Where to write the generated file. Defaults to
+        /// `target/package/THIRD-PARTY-NOTICES`.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+}
+
+/// Package formats `xtask package <kind>` can produce.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PackageKind {
+    /// Windows MSI installer (WiX v5).
+    Msi,
+    /// Windows portable zip.
+    Zip,
+    /// Debian/Ubuntu `.deb` package.
+    Deb,
+    /// Linux AppImage.
+    #[value(name = "appimage")]
+    AppImage,
+    /// Portable tarball (Linux).
+    Tarball,
+}
+
+/// Actions supported by `xtask version`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum VersionAction {
+    /// Compute the next SemVer version from Conventional Commits.
+    Next {
+        /// Repository root to run `git` in. Defaults to the current directory;
+        /// overridable so fixture tests can point at throwaway repos.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+}

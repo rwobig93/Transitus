@@ -2,3 +2,9 @@
 temp/
 .claude/memories/*
 !.claude/memories/repo/
+
+# Rust build output
+/target
+crates/*/target
+xtask/target
+*.pdb

@@ -1,0 +1,84 @@
+# Windows shell-executor GitLab Runner setup
+
+Audience: developers/maintainers registering the `windows`-tagged GitLab Runner used by 1-4/1-7/1-8 for MSI packaging and Windows-target builds
+
+This runner uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX and git-cliff pre-installed once, ahead of time
+
+## Prerequisites
+
+- Windows 11 or Windows Server host with administrator access
+- [winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/) available (bundled with current Windows, or install "App Installer" from the Microsoft Store)
+- A checkout of this repository, so the setup script can read `rust-toolchain.toml`
+- [GitLab Runner](https://docs.gitlab.com/runner/install/windows.html) installed as a Windows service
+
+## 1. Run the host setup script
+
+From a checkout of this repository, in an elevated PowerShell session:
+
+```powershell
+scripts\setup-windows-runner.ps1
+```
+
+This installs (or repairs, if re-run):
+
+- `rustup` and the Rust channel pinned in `rust-toolchain.toml`, plus its `clippy`/`rustfmt` components
+- the Visual Studio Build Tools C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), and adds the resolved MSVC toolset's `bin\Hostx64\x64` directory to the machine `PATH` so `cl.exe` is directly resolvable without a Developer Command Prompt
+- the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --global wix` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
+- WiX v5 as a global `dotnet` tool
+- `git-cliff`, downloaded as a pinned, sha256-verified release binary
+
+The script is idempotent: re-running it after a partial or failed run only performs the steps still needed, and does not reinstall tools already at the pinned version
+
+To preview what the script would do without changing the host, run it with `-WhatIf`:
+
+```powershell
+scripts\setup-windows-runner.ps1 -WhatIf
+```
+
+After the script installs anything for the first time, open a new shell (or restart the `gitlab-runner` service) so the updated `PATH` is picked up
+
+## 2. Verify the toolchain
+
+In a new shell:
+
+```powershell
+rustup --version
+cargo --version
+rustc --version
+cl
+dotnet --list-sdks
+wix --version
+git-cliff --version
+```
+
+`rustc --version` must contain the channel pinned in `rust-toolchain.toml`. `cl` with no arguments prints the MSVC compiler banner if it resolved correctly
+
+## 3. Register the runner
+
+Register the GitLab Runner with the `windows` tag so 1-4/1-7/1-8 jobs targeting Windows land on this host:
+
+```powershell
+gitlab-runner register `
+  --url "https://gitlab.wobig.tech" `
+  --registration-token "<token from Settings > CI/CD > Runners>" `
+  --executor "shell" `
+  --shell "powershell" `
+  --tag-list "windows" `
+  --description "transitus-windows-runner"
+```
+
+Get the registration token from the project's **Settings > CI/CD > Runners** page in GitLab before running this command
+
+## 4. Confirm the runner is live
+
+- In GitLab, **Settings > CI/CD > Runners** should show the new runner online with the `windows` tag
+- Trigger (or wait for) a pipeline job tagged `windows` and confirm it picks up this runner and its build succeeds
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `cl` not found after setup | New MSVC PATH entry not yet picked up by the current shell/service | Open a new shell, or restart the `gitlab-runner` service |
+| `wix` not found after setup | `dotnet` tools directory not yet on the current shell's `PATH` | Open a new shell; the script adds it to the user `PATH` permanently |
+| `winget install` fails with a source/agreement prompt | First-ever `winget` run on the host needs the source agreements accepted interactively once | Run any `winget install` command manually once, accept the prompt, then re-run the setup script |
+| Setup script reports a Rust channel mismatch after a `rust-toolchain.toml` bump | The runner host has a stale toolchain | Re-run `scripts\setup-windows-runner.ps1`; it calls `rustup show` from the repo root, which installs whatever channel the checked-out `rust-toolchain.toml` currently pins |

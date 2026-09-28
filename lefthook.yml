@@ -1,0 +1,15 @@
+# Local git hooks (item 1-5). Not installed automatically - run `lefthook install` once after
+# cloning (see CONTRIBUTING.md). This is a developer convenience, not the sole enforcement:
+# D3 (Free-tier, self-managed instance of unconfirmed paid-tier status) means server-side push
+# rules are not assumed available, so the `commit-lint`/`commit-lint-title` CI jobs
+# (`ci/commit-lint.yml`) are what actually gates a merge request; this hook only catches a bad
+# commit message before it is even created, so it never lands on the CI job in the first place.
+
+commit-msg:
+  commands:
+    commit-lint:
+      # lefthook passes the commit-msg hook's own argument - the path to the file holding the
+      # commit message being validated - as `{1}`. The `cargo xtask` alias (`.cargo/config.toml`)
+      # forwards straight through to `cargo run -p xtask --target-dir target/xtask --`, so this
+      # runs the exact same Rust code path as the CI job and `scripts/xtask.sh`/`.ps1`.
+      run: cargo xtask commit-lint {1}

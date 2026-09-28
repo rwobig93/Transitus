@@ -1,0 +1,102 @@
+# Packaging pipeline (1-7): builds every package kind (MSI/zip on the Windows shell runner,
+# deb/AppImage/tarball on the Linux Docker runner) and uploads each artifact plus its
+# `SHA256SUMS` line. Every job drives `cargo xtask package <kind>` through
+# scripts/xtask.sh/.ps1, matching ci/quality.yml's convention of never duplicating
+# build/package logic in CI-only script lines.
+#
+# Gated to `main` and tag pipelines only (not every MR): packaging (especially the MSI/deb/
+# AppImage steps, which fetch and stage the ~50-70MB python-runtime and compress it into each
+# archive) is comparatively slow and produces artifacts nobody needs to review on every MR
+# diff - ci/quality.yml's lint/test/security jobs already gate MRs. `.rules_main_or_tag` below
+# is package.yml's own rule block (distinct from quality.yml's `.rules_mr_main*` family) for
+# exactly this reason.
+#
+# `.linux_job`/`.windows_job` are defined once in ci/quality.yml and reused here - GitLab
+# flattens every `include:`d file into one configuration before processing, so hidden jobs
+# from one included file are available to `extends:` in another.
+#
+# Each job below uploads `SHA256SUMS.<kind>`, not the shared `SHA256SUMS`: every package:*
+# job publishes its artifacts at the same path, so a later job (ci/release.yml's
+# merge-sha256sums, via `needs: ... artifacts: true` on all five) that pulls every job's
+# artifacts into one workspace would otherwise see only the last-downloaded `SHA256SUMS`
+# survive. `xtask package <kind>` (xtask/src/commands/package/mod.rs) writes both this
+# per-kind fragment and the unified `SHA256SUMS` (kept only for local, single-host
+# convenience); `xtask release-manifest` merges every kind's fragment back into the
+# canonical `SHA256SUMS`, failing closed if one is missing, if two fragments disagree on a
+# shared file name, or if a fragment's hash does not match the artifact on disk.
+
+.rules_main_or_tag:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v/
+
+# --- Windows (MSI needs the WiX v5 dotnet tool from scripts/setup-windows-runner.ps1; zip
+# needs nothing beyond the Rust toolchain already provisioned on that host) --------------------
+
+package:msi:
+  extends:
+    - .windows_job
+    - .rules_main_or_tag
+  stage: build
+  script:
+    - .\scripts\xtask.ps1 package msi
+  artifacts:
+    paths:
+      - target/package/dist/*.msi
+      - target/package/dist/SHA256SUMS.msi
+    expire_in: 30 days
+
+package:zip:
+  extends:
+    - .windows_job
+    - .rules_main_or_tag
+  stage: build
+  script:
+    - .\scripts\xtask.ps1 package zip
+  artifacts:
+    paths:
+      - target/package/dist/*.zip
+      - target/package/dist/SHA256SUMS.zip
+    expire_in: 30 days
+
+# --- Linux (deb/AppImage/tarball all run in $CI_LINUX_IMAGE, which already carries cargo-deb,
+# linuxdeploy, appimagetool and, as of this item, cargo-about) --------------------------------
+
+package:deb:
+  extends:
+    - .linux_job
+    - .rules_main_or_tag
+  stage: build
+  script:
+    - bash scripts/xtask.sh package deb
+  artifacts:
+    paths:
+      - target/package/dist/*.deb
+      - target/package/dist/SHA256SUMS.deb
+    expire_in: 30 days
+
+package:appimage:
+  extends:
+    - .linux_job
+    - .rules_main_or_tag
+  stage: build
+  script:
+    - bash scripts/xtask.sh package appimage
+  artifacts:
+    paths:
+      - target/package/dist/*.AppImage
+      - target/package/dist/SHA256SUMS.appimage
+    expire_in: 30 days
+
+package:tarball:
+  extends:
+    - .linux_job
+    - .rules_main_or_tag
+  stage: build
+  script:
+    - bash scripts/xtask.sh package tarball
+  artifacts:
+    paths:
+      - target/package/dist/*.tar.gz
+      - target/package/dist/SHA256SUMS.tarball
+    expire_in: 30 days

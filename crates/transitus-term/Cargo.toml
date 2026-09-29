@@ -14,3 +14,37 @@ workspace = true
 # release with UNICODE_VERSION = (18, 0, 0) (see crate docs in src/lib.rs).
 unicode-segmentation = { version = "1.13.3", git = "https://github.com/unicode-rs/unicode-segmentation", rev = "346f36a42592047c3f3f324141554f05ac0b5908" }
 unicode-width = { version = "0.2.2", git = "https://github.com/unicode-rs/unicode-width", rev = "5180748ec0cacabfad0478996e9a89a612274e8f", default-features = false }
+# VT state machine only (0.15.0 confirmed latest on crates.io 2026-09-28). Default
+# features stay off: `std` swaps the bounded OSC buffer for an unbounded Vec (see src/parser.rs).
+vte = { version = "0.15.0", default-features = false }
+base64 = "0.23.1"
+regex-automata = "0.4.18"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.1.6"
+# Session logging: UTC calendar fields only. Already in Cargo.lock (via tracing-appender);
+# 0.3.55 confirmed latest on crates.io 2026-09-28.
+time = { version = "0.3.55", default-features = false, features = ["std"] }
+# Osc52Policy and resolved settings for the escape-sequence policy (src/security_gate.rs)
+# and the session-logging admin policy (src/session_log.rs).
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "highlight_throughput"
+harness = false
+
+[[bench]]
+name = "parser_throughput"
+harness = false
+
+[[bench]]
+name = "scrollback_memory"
+harness = false
+
+[[bench]]
+name = "reflow_cost"
+harness = false

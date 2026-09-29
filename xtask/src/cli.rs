@@ -30,6 +30,32 @@ pub enum Command {
     Test,
     /// Run `cargo deny check` (advisories, bans, licenses, sources).
     Deny,
+    /// Build and run the cargo-fuzz targets in `fuzz/` for a bounded time
+    /// (needs a nightly toolchain and `cargo-fuzz`; not part of `ci`).
+    Fuzz {
+        /// Target to run, repeatable (a name under `fuzz/fuzz_targets/`).
+        /// Defaults to the terminal targets `vt_parser` and `grid_ops`.
+        #[arg(long = "target")]
+        targets: Vec<String>,
+        /// Fuzzing time per target, in seconds (libFuzzer `-max_total_time`).
+        #[arg(long, default_value_t = 300)]
+        seconds: u64,
+        /// Rustup toolchain for `cargo +<toolchain> fuzz`.
+        #[arg(long, default_value = "nightly")]
+        toolchain: String,
+        /// Fail a single input taking longer than this many seconds (`-timeout`).
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+        /// Fail when resident memory exceeds this many MiB (`-rss_limit_mb`).
+        #[arg(long, default_value_t = 2048)]
+        rss_limit_mb: u64,
+        /// Largest generated input in bytes (`-max_len`).
+        #[arg(long, default_value_t = 131_072)]
+        max_len: u64,
+        /// Only build the fuzz targets; do not run them.
+        #[arg(long)]
+        build_only: bool,
+    },
     /// Build a distributable package.
     Package {
         /// Kind of package to build.

@@ -1,0 +1,51 @@
+# Built-in highlight profile for network gear consoles (Cisco IOS/NX-OS style,
+# Junos, generic switch and router output). Loaded by
+# `HighlightProfile::network_gear`. Patterns are single-quoted TOML literals.
+
+name = "network-gear"
+
+[[rules]]
+name = "interface-up"
+pattern = '(?i)\b(?:up|connected)\b'
+priority = 40
+fg = "green"
+bold = true
+
+[[rules]]
+name = "interface-down"
+pattern = '(?i)\b(?:administratively down|down|notconnect|err-disabled)\b'
+priority = 40
+fg = "red"
+bold = true
+
+[[rules]]
+name = "error"
+pattern = '(?i)\b(?:errors?|fail(?:ed|ure|s)?|critical|denied|invalid|crc)\b'
+priority = 80
+fg = "bright-red"
+bold = true
+
+[[rules]]
+name = "warning"
+pattern = '(?i)\b(?:warn(?:ing)?s?|flapping|timeout|timed out)\b'
+priority = 70
+fg = "yellow"
+bold = true
+
+[[rules]]
+name = "ipv4"
+pattern = '\b(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\b'
+priority = 60
+fg = "cyan"
+
+[[rules]]
+name = "ipv6"
+pattern = '(?i)(?:\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|(?:\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\b)?)'
+priority = 60
+fg = "bright-cyan"
+
+[[rules]]
+name = "mac"
+pattern = '(?i)\b(?:[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}(?:\.[0-9a-f]{4}){2})\b'
+priority = 65
+fg = "magenta"

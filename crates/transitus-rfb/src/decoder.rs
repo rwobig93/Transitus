@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::error::RfbError;
 use crate::pixel_format::PixelFormat;
+use crate::pseudo::last_rect::LAST_RECT_ENCODING;
 
 /// Wire value of the Raw encoding (RFC 6143 section 7.7.1).
 pub const RAW_ENCODING: i32 = 0;
@@ -39,7 +40,7 @@ pub struct DecodedRectangle {
     pub data: Vec<u8>,
 }
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Decodes one rectangle's encoding-specific payload from the wire.
 ///
@@ -214,6 +215,12 @@ pub async fn read_framebuffer_update<S: AsyncRead + Unpin + Send>(
             height,
             encoding,
         };
+
+        // LastRect ends a batch whose header advertised a larger count; it
+        // carries no payload and needs no decoder.
+        if encoding == LAST_RECT_ENCODING {
+            break;
+        }
 
         let decoder = decoders
             .decoders

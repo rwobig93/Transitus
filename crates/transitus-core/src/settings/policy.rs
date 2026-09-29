@@ -6,7 +6,7 @@
 //! authoritative and marked locked by [`crate::settings::resolve_settings`].
 //!
 //! Value-mapping (registry values / TOML fields -> [`AdminPolicy`]) is kept
-//! separate from I/O ([`map_registry_policy`], [`parse_policy_toml`]) so it
+//! separate from I/O (`map_registry_policy`, [`parse_policy_toml`]) so it
 //! is unit-testable on any host OS without touching the real registry or
 //! filesystem locations; only the real I/O entry points
 //! (`windows_io::load_from_registry`, [`load_from_directory`]) are
@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(windows, test))]
+use super::user_settings::ProxyKind;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, ThemeChoice, TimeWindow, UpdateMode,
-    WindowMode,
+    LogLevel, Osc52Policy, ProxyConfig, ProxyMode, ThemeChoice, TimeWindow, UpdateMode, WindowMode,
 };
 
 /// One admin policy value that was present but invalid: rejected (the
@@ -189,7 +190,7 @@ where
     }
 }
 
-/// TOML counterpart of [`map_registry_policy`]'s `Auto` handling: decodes
+/// TOML counterpart of `map_registry_policy`'s `Auto` handling: decodes
 /// `update_mode`, then re-validates any `Auto` variant's `install_window`
 /// through the same [`TimeWindow::try_new`] range check the registry path
 /// uses, since `start_hour`/`start_minute`/etc. deserializing as valid `u8`s
@@ -222,7 +223,7 @@ fn toml_update_mode(
     }
 }
 
-/// TOML counterpart of [`map_registry_policy`]'s `Custom` proxy handling:
+/// TOML counterpart of `map_registry_policy`'s `Custom` proxy handling:
 /// decodes `proxy`, then rejects a `Custom` variant with an empty host or an
 /// invalid port (`0`, matching [`validate_port`]) instead of accepting it
 /// as-is.
@@ -415,6 +416,7 @@ pub fn load_from_directory(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
 /// Reads a single named value from an admin policy source, abstracted so
 /// [`map_registry_policy`] is unit-testable with a mock source that never
 /// touches the real registry.
+#[cfg(any(windows, test))]
 pub(crate) trait PolicySource {
     fn string(&self, name: &str) -> Option<String>;
     fn dword(&self, name: &str) -> Option<u32>;
@@ -426,6 +428,7 @@ pub(crate) trait PolicySource {
 /// Shared by every plain-enum registry value (`Theme`, `WindowMode`,
 /// `Osc52Policy`, `LogLevel`); `UpdateMode` and `ProxyMode` have extra
 /// dependent DWORDs/values so they're handled separately below.
+#[cfg(any(windows, test))]
 fn registry_enum<T>(
     source: &dyn PolicySource,
     issues: &mut Vec<PolicyIssue>,
@@ -448,6 +451,7 @@ fn registry_enum<T>(
     }
 }
 
+#[cfg(any(windows, test))]
 fn registry_update_mode(
     source: &dyn PolicySource,
     issues: &mut Vec<PolicyIssue>,
@@ -487,6 +491,7 @@ fn registry_update_mode(
     }
 }
 
+#[cfg(any(windows, test))]
 fn registry_custom_proxy(
     source: &dyn PolicySource,
     issues: &mut Vec<PolicyIssue>,
@@ -556,6 +561,7 @@ fn registry_custom_proxy(
     }))
 }
 
+#[cfg(any(windows, test))]
 fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> Option<ProxyMode> {
     let raw = source.string("ProxyMode")?;
     match raw.as_str() {
@@ -591,6 +597,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `LocalApiEnabled` (DWORD), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
 /// empty locks to auto-discovery).
+#[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
 
@@ -1026,8 +1033,8 @@ mod tests {
     /// the root-ownership check has no meaning on Windows, and a tempdir on
     /// this Windows host has no unix uid to assert against. When the test
     /// process itself runs as root (e.g. CI containers), `tempfile` hands
-    /// back a root-owned directory, which the check under test would honor
-    /// - so this reassigns ownership to a non-root uid first, proving the
+    /// back a root-owned directory, which the check under test would honor,
+    /// so this reassigns ownership to a non-root uid first, proving the
     /// check regardless of the running uid. Outside root this reassignment
     /// is a no-op path: the tempdir is already non-root-owned.
     #[test]

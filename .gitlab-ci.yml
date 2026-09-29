@@ -49,3 +49,4 @@ include:
   - local: ci/commit-lint.yml
   - local: ci/package.yml
   - local: ci/release.yml
+  - local: ci/fuzz-scheduled.yml

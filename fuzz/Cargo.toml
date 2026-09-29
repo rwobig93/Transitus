@@ -1,0 +1,67 @@
+# cargo-fuzz project for Transitus (3-5 terminal targets, 7-7 RFB decoder targets).
+#
+# Deliberately NOT a member of the root workspace: the empty `[workspace]` table below makes
+# this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, deny, all scoped to
+# the root workspace) never builds, lints or scans it. It needs a nightly toolchain and
+# `cargo-fuzz`, so it is built and run only through `cargo xtask fuzz` (CI: ci/fuzz-scheduled.yml).
+# Consequences: this directory has its own `Cargo.lock` (committed, for reproducible runs) and
+# `cargo-deny` / `cargo-audit` do not see `libfuzzer-sys` (licence `(MIT OR Apache-2.0) AND NCSA`).
+#
+# Versions confirmed on crates.io 2026-09-28: cargo-fuzz 0.13.2, libfuzzer-sys 0.4.13.
+# Rule from 3-2: never enable `vte/std` from any crate in this graph; it breaks the
+# transitus-term build on purpose (see crates/transitus-term/Cargo.toml).
+[package]
+name = "transitus-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+transitus-term = { path = "../crates/transitus-term" }
+transitus-rfb = { path = "../crates/transitus-rfb" }
+
+[workspace]
+
+# --- 3-5: terminal targets (input formats documented in src/vt_parser.rs and src/grid_ops.rs)
+
+[[bin]]
+name = "vt_parser"
+path = "fuzz_targets/vt_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grid_ops"
+path = "fuzz_targets/grid_ops.rs"
+test = false
+doc = false
+bench = false
+
+# --- 7-7: RFB decoder targets (registered here; scheduled by 7-10, not by ci/fuzz-scheduled.yml)
+
+[[bin]]
+name = "rfb_hextile"
+path = "fuzz_targets/rfb_hextile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_zrle"
+path = "fuzz_targets/rfb_zrle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_tight"
+path = "fuzz_targets/rfb_tight.rs"
+test = false
+doc = false
+bench = false

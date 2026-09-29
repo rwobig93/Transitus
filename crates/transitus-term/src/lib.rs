@@ -1,8 +1,10 @@
-//! Terminal grid, scrollback, reflow and selection anchors.
+//! Terminal grid, scrollback, reflow, selection anchors and the VT parser.
 //!
-//! The VT parser writes into a [`grid::Grid`] (printing, cursor movement,
-//! scrolling into a [`scrollback::Scrollback`]); renderers read rows back
-//! through the same types. Escape-sequence parsing lives elsewhere.
+//! The VT parser ([`parser::TermParser`]) writes into a [`grid::Grid`]
+//! (printing, cursor movement, scrolling into a [`scrollback::Scrollback`]);
+//! renderers read rows back through the same types. Security-sensitive
+//! sequences go through [`gate::SecurityGate`], replies through
+//! [`reply::ReplyChannel`].
 //!
 //! # Unicode data
 //!
@@ -44,6 +46,16 @@
 
 pub mod cell;
 pub mod grid;
+pub mod highlight;
 pub mod reflow;
 pub mod scrollback;
 pub mod selection;
+
+pub mod charset;
+pub mod csi;
+pub mod gate;
+pub mod osc;
+pub mod parser;
+pub mod reply;
+pub mod security_gate;
+pub mod session_log;

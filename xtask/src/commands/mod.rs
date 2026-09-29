@@ -10,6 +10,7 @@ mod ci;
 mod commit_lint;
 mod deny;
 mod fmt_check;
+mod fuzz;
 mod lint;
 mod package;
 mod release_manifest;
@@ -23,6 +24,7 @@ pub use ci::CiCommand;
 pub use commit_lint::CommitLintCommand;
 pub use deny::DenyCommand;
 pub use fmt_check::FmtCheckCommand;
+pub use fuzz::FuzzCommand;
 pub use lint::LintCommand;
 pub use package::PackageCommand;
 pub use release_manifest::ReleaseManifestCommand;
@@ -54,6 +56,23 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
         Command::Lint => Box::new(LintCommand),
         Command::Test => Box::new(TestCommand),
         Command::Deny => Box::new(DenyCommand),
+        Command::Fuzz {
+            targets,
+            seconds,
+            toolchain,
+            timeout,
+            rss_limit_mb,
+            max_len,
+            build_only,
+        } => Box::new(FuzzCommand {
+            targets: targets.clone(),
+            seconds: *seconds,
+            toolchain: toolchain.clone(),
+            timeout: *timeout,
+            rss_limit_mb: *rss_limit_mb,
+            max_len: *max_len,
+            build_only: *build_only,
+        }),
         Command::Package { kind, version } => Box::new(PackageCommand {
             kind: *kind,
             version: version.clone(),

@@ -195,6 +195,55 @@ impl Row {
         self.trim();
     }
 
+    /// Inserts `n` blanks carrying `attr` at `col`, shifting cells right;
+    /// cells pushed past the last column are lost (ICH). Clears the wrap flag.
+    pub fn insert_blanks(&mut self, col: usize, n: usize, attr: AttrId) {
+        let width = self.width();
+        if col >= width || n == 0 {
+            return;
+        }
+        let n = n.min(width - col);
+        self.break_wide_at(col);
+        if col < self.cells.len() {
+            self.cells
+                .splice(col..col, std::iter::repeat_n(Cell::blank(attr), n));
+            if self.cells.len() > width {
+                self.cells.truncate(width);
+                if let Some(last) = self.cells.last_mut().filter(|c| c.is_wide()) {
+                    *last = Cell::blank(last.attr());
+                }
+            }
+        } else if attr != AttrId::DEFAULT {
+            self.cells.resize(col, Cell::BLANK);
+            self.cells.extend(std::iter::repeat_n(Cell::blank(attr), n));
+        }
+        self.set_wrapped(false);
+        self.trim();
+    }
+
+    /// Deletes `n` cells at `col`, shifting the rest left and filling the
+    /// vacated right edge with blanks carrying `attr` (DCH). Clears the wrap
+    /// flag.
+    pub fn delete_cells(&mut self, col: usize, n: usize, attr: AttrId) {
+        let width = self.width();
+        if col >= width || n == 0 {
+            return;
+        }
+        let n = n.min(width - col);
+        self.break_wide_at(col);
+        self.break_wide_at(col + n);
+        if col < self.cells.len() {
+            let end = (col + n).min(self.cells.len());
+            self.cells.drain(col..end);
+        }
+        if attr != AttrId::DEFAULT {
+            self.cells.resize(width - n, Cell::BLANK);
+            self.cells.extend(std::iter::repeat_n(Cell::blank(attr), n));
+        }
+        self.set_wrapped(false);
+        self.trim();
+    }
+
     /// Cells of content for reflow: full width for wrapped rows (minus
     /// padding), stored length otherwise.
     pub(crate) fn content_width(&self) -> usize {
@@ -216,7 +265,7 @@ impl Row {
     }
 
     /// Column of the `g`-th grapheme; past the stored cells each grapheme is
-    /// one blank column.
+    /// one blank column, saturating at `usize::MAX`.
     pub(crate) fn col_of_grapheme(&self, g: usize) -> usize {
         let mut seen = 0;
         for (col, cell) in self.cells.iter().enumerate() {
@@ -228,7 +277,7 @@ impl Row {
             }
             seen += 1;
         }
-        self.cells.len() + (g - seen)
+        self.cells.len().saturating_add(g - seen)
     }
 
     /// Writes one grapheme at `col`, repairing any wide character it splits.
@@ -382,12 +431,31 @@ pub struct Cursor {
     pub pending_wrap: bool,
 }
 
+/// Which part of a line or display an erase covers (EL/ED parameter).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EraseMode {
+    /// From the cursor to the end (inclusive of the cursor cell).
+    ToEnd,
+    /// From the start to the cursor (inclusive of the cursor cell).
+    ToStart,
+    All,
+}
+
+/// Cursor state saved by DECSC / DECSET 1048 / 1049.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SavedCursor {
+    cursor: Cursor,
+    pen: AttrId,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Screen {
     pub(crate) lines: VecDeque<Row>,
     pub(crate) cursor: Cursor,
     /// Position of the last printed cell, for grapheme joining.
     pub(crate) last: Option<(usize, usize)>,
+    /// Per-screen saved cursor; the alternate screen starts with none.
+    saved: Option<SavedCursor>,
 }
 
 impl Screen {
@@ -396,8 +464,18 @@ impl Screen {
             lines: (0..rows).map(|_| Row::new(cols)).collect(),
             cursor: Cursor::default(),
             last: None,
+            saved: None,
         }
     }
+}
+
+/// A blank row whose cells carry `fill` (background color erase).
+fn blank_row(cols: usize, fill: AttrId) -> Row {
+    let mut row = Row::new(cols);
+    if fill != AttrId::DEFAULT {
+        row.erase(0, cols, fill);
+    }
+    row
 }
 
 /// The visible terminal grid: a primary screen whose rows scroll into a
@@ -412,6 +490,10 @@ pub struct Grid {
     pen: AttrId,
     pub(crate) selection: Option<Selection>,
     scratch: String,
+    /// Scroll region (DECSTBM), inclusive rows; shared by both screens.
+    region: (usize, usize),
+    /// Auto-wrap mode (DECAWM).
+    autowrap: bool,
 }
 
 impl Grid {
@@ -427,6 +509,8 @@ impl Grid {
             pen: AttrId::DEFAULT,
             selection: None,
             scratch: String::new(),
+            region: (0, rows - 1),
+            autowrap: true,
         }
     }
 
@@ -438,9 +522,11 @@ impl Grid {
         self.cols
     }
 
+    /// Records new dimensions; a resize resets the scroll region.
     pub(crate) fn set_dims(&mut self, rows: usize, cols: usize) {
         self.rows = rows;
         self.cols = cols;
+        self.region = (0, rows - 1);
     }
 
     pub fn cursor(&self) -> Cursor {
@@ -475,6 +561,11 @@ impl Grid {
 
     pub fn pen(&self) -> AttrId {
         self.pen
+    }
+
+    /// Interns `attrs` without changing the pen (for example an erase fill).
+    pub fn intern_attrs(&mut self, attrs: Attrs) -> AttrId {
+        self.attrs.intern(attrs)
     }
 
     pub fn is_alt(&self) -> bool {
@@ -583,6 +674,211 @@ impl Grid {
         }
     }
 
+    /// Scroll region (DECSTBM) as inclusive `(top, bottom)` rows.
+    pub fn scroll_region(&self) -> (usize, usize) {
+        self.region
+    }
+
+    /// Sets the scroll region to rows `top..=bottom`. Returns false and
+    /// leaves the region unchanged unless `top < bottom < rows`.
+    pub fn set_scroll_region(&mut self, top: usize, bottom: usize) -> bool {
+        if top >= bottom || bottom >= self.rows {
+            return false;
+        }
+        self.region = (top, bottom);
+        true
+    }
+
+    /// Restores the full-screen scroll region.
+    pub fn reset_scroll_region(&mut self) {
+        self.region = (0, self.rows - 1);
+    }
+
+    /// Auto-wrap mode (DECAWM); on by default.
+    pub fn autowrap(&self) -> bool {
+        self.autowrap
+    }
+
+    /// With auto-wrap off, printing at the last column overwrites it.
+    pub fn set_autowrap(&mut self, on: bool) {
+        self.autowrap = on;
+        if !on {
+            self.active_mut().cursor.pending_wrap = false;
+        }
+    }
+
+    /// Saves the cursor (including pending wrap) and pen for the active
+    /// screen (DECSC).
+    pub fn save_cursor(&mut self) {
+        let pen = self.pen;
+        let screen = self.active_mut();
+        screen.saved = Some(SavedCursor {
+            cursor: screen.cursor,
+            pen,
+        });
+    }
+
+    /// Restores the active screen's saved cursor and pen, clamped to the
+    /// current size; without a saved state, homes the cursor with the
+    /// default pen (DECRC).
+    pub fn restore_cursor(&mut self) {
+        let (rows, cols) = (self.rows, self.cols);
+        let saved = self.active().saved.unwrap_or_default();
+        self.pen = saved.pen;
+        let screen = self.active_mut();
+        let col = saved.cursor.col.min(cols - 1);
+        screen.cursor = Cursor {
+            row: saved.cursor.row.min(rows - 1),
+            col,
+            pending_wrap: saved.cursor.pending_wrap && saved.cursor.col == cols - 1,
+        };
+        screen.last = None;
+    }
+
+    /// Moves the cursor to exactly `cursor` (clamped), keeping its pending
+    /// wrap state only in the last column.
+    pub fn set_cursor_state(&mut self, cursor: Cursor) {
+        self.set_cursor(cursor.row, cursor.col);
+        let cols = self.cols;
+        let screen = self.active_mut();
+        screen.cursor.pending_wrap = cursor.pending_wrap && screen.cursor.col == cols - 1;
+    }
+
+    /// Moves up one row, scrolling the region down at its top margin (RI).
+    pub fn reverse_index(&mut self) {
+        let top = self.region.0;
+        let row = self.cursor().row;
+        if row == top {
+            self.scroll_region_down(1, AttrId::DEFAULT);
+        } else if row > 0 {
+            self.active_mut().cursor.row -= 1;
+        }
+        let screen = self.active_mut();
+        screen.cursor.pending_wrap = false;
+        screen.last = None;
+    }
+
+    /// Scrolls the scroll region up by `n` rows (SU, or a linefeed at the
+    /// bottom margin); new rows carry `fill`. Only a full-screen region on
+    /// the primary screen feeds `sb`.
+    pub fn scroll_region_up(&mut self, sb: &mut Scrollback, n: usize, fill: AttrId) {
+        let (top, bottom) = self.region;
+        let n = n.min(bottom - top + 1);
+        if n == 0 {
+            return;
+        }
+        if top == 0 && bottom == self.rows - 1 {
+            self.scroll_up(sb, n);
+            if fill != AttrId::DEFAULT {
+                let cols = self.cols;
+                let lines = &mut self.active_mut().lines;
+                let len = lines.len();
+                for row in lines.range_mut(len - n..) {
+                    *row = blank_row(cols, fill);
+                }
+            }
+            return;
+        }
+        self.rotate_rows(top, bottom, n, true, fill);
+    }
+
+    /// Scrolls the scroll region down by `n` rows (SD, or RI at the top
+    /// margin); new rows at the top carry `fill`.
+    pub fn scroll_region_down(&mut self, n: usize, fill: AttrId) {
+        let (top, bottom) = self.region;
+        self.rotate_rows(top, bottom, n, false, fill);
+    }
+
+    /// Inserts `n` blank rows at the cursor, pushing rows below it off the
+    /// bottom margin (IL). No-op when the cursor is outside the region.
+    pub fn insert_lines(&mut self, n: usize, fill: AttrId) {
+        let (top, bottom) = self.region;
+        let row = self.cursor().row;
+        if row < top || row > bottom {
+            return;
+        }
+        self.rotate_rows(row, bottom, n, false, fill);
+        self.active_mut().cursor.col = 0;
+    }
+
+    /// Deletes `n` rows at the cursor, pulling rows below it up from the
+    /// bottom margin (DL). No-op when the cursor is outside the region.
+    pub fn delete_lines(&mut self, n: usize, fill: AttrId) {
+        let (top, bottom) = self.region;
+        let row = self.cursor().row;
+        if row < top || row > bottom {
+            return;
+        }
+        self.rotate_rows(row, bottom, n, true, fill);
+        self.active_mut().cursor.col = 0;
+    }
+
+    /// Inserts `n` blank cells at the cursor (ICH).
+    pub fn insert_chars(&mut self, n: usize, fill: AttrId) {
+        self.edit_cursor_row(|row, col| row.insert_blanks(col, n, fill));
+    }
+
+    /// Deletes `n` cells at the cursor (DCH).
+    pub fn delete_chars(&mut self, n: usize, fill: AttrId) {
+        self.edit_cursor_row(|row, col| row.delete_cells(col, n, fill));
+    }
+
+    /// Erases `n` cells from the cursor without shifting (ECH).
+    pub fn erase_chars(&mut self, n: usize, fill: AttrId) {
+        self.edit_cursor_row(|row, col| row.erase(col, col.saturating_add(n), fill));
+    }
+
+    /// Erases part of the cursor row (EL).
+    pub fn erase_in_line(&mut self, mode: EraseMode, fill: AttrId) {
+        let cols = self.cols;
+        self.edit_cursor_row(|row, col| match mode {
+            EraseMode::ToEnd => row.erase(col, cols, fill),
+            EraseMode::ToStart => row.erase(0, col + 1, fill),
+            EraseMode::All => row.erase(0, cols, fill),
+        });
+    }
+
+    /// Erases part of the screen (ED 0-2); the cursor does not move.
+    pub fn erase_in_display(&mut self, mode: EraseMode, fill: AttrId) {
+        let cols = self.cols;
+        let cur = self.cursor().row;
+        let rows = match mode {
+            EraseMode::ToEnd => cur + 1..self.rows,
+            EraseMode::ToStart => 0..cur,
+            EraseMode::All => 0..self.rows,
+        };
+        for row in self.active_mut().lines.range_mut(rows) {
+            row.erase(0, cols, fill);
+        }
+        if mode != EraseMode::All {
+            self.erase_in_line(mode, fill);
+        }
+        let screen = self.active_mut();
+        screen.cursor.pending_wrap = false;
+        screen.last = None;
+    }
+
+    /// Fills every cell of the active screen with `c` (DECALN).
+    pub fn fill_screen(&mut self, c: char) {
+        let cols = self.cols;
+        let mut buf = [0; 4];
+        let text: &str = c.encode_utf8(&mut buf);
+        let screen = self.active_mut();
+        for row in &mut screen.lines {
+            row.set_wrapped(false);
+            for col in 0..cols {
+                row.put(col, text, AttrId::DEFAULT, false);
+            }
+        }
+        screen.last = None;
+    }
+
+    /// Position (row, column) of the most recently printed cell, while it can
+    /// still be joined.
+    pub(crate) fn last_printed(&self) -> Option<(usize, usize)> {
+        self.active().last
+    }
+
     pub fn selection(&self) -> Option<Selection> {
         self.selection
     }
@@ -674,6 +970,48 @@ impl Grid {
         self.alt.as_mut().unwrap_or(&mut self.primary)
     }
 
+    /// Applies `edit` to the cursor row at the cursor column, ending any
+    /// pending wrap and grapheme join.
+    fn edit_cursor_row(&mut self, edit: impl FnOnce(&mut Row, usize)) {
+        let screen = self.active_mut();
+        let cur = screen.cursor;
+        if let Some(row) = screen.lines.get_mut(cur.row) {
+            edit(row, cur.col);
+        }
+        screen.cursor.pending_wrap = false;
+        screen.last = None;
+    }
+
+    /// Rotates rows `top..=bottom` by `n` (up moves content toward `top`)
+    /// and blanks the rows that entered with `fill`. Screen content moves
+    /// under any selection, so the selection is dropped.
+    fn rotate_rows(&mut self, top: usize, bottom: usize, n: usize, up: bool, fill: AttrId) {
+        if top > bottom || bottom >= self.rows {
+            return;
+        }
+        let span = bottom - top + 1;
+        let n = n.min(span);
+        if n == 0 {
+            return;
+        }
+        let cols = self.cols;
+        let screen = self.active_mut();
+        let rows = &mut screen.lines.make_contiguous()[top..=bottom];
+        let fresh = if up {
+            rows.rotate_left(n);
+            span - n..span
+        } else {
+            rows.rotate_right(n);
+            0..n
+        };
+        for row in &mut rows[fresh] {
+            *row = blank_row(cols, fill);
+        }
+        screen.cursor.pending_wrap = false;
+        screen.last = None;
+        self.selection = None;
+    }
+
     /// Joins `c` onto the last printed cell when the result is still one
     /// grapheme cluster; re-places the cluster if its width changed.
     fn try_join(&mut self, sb: &mut Scrollback, c: char, scratch: &mut String) -> bool {
@@ -731,16 +1069,21 @@ impl Grid {
 
     fn place(&mut self, sb: &mut Scrollback, text: &str, w: usize, attr: AttrId) {
         let cols = self.cols;
-        if self.active().cursor.pending_wrap {
+        let autowrap = self.autowrap;
+        if self.active().cursor.pending_wrap && autowrap {
             self.wrap_line(sb);
         }
         if w == 2 && self.active().cursor.col + 2 > cols {
-            let cur = self.active().cursor;
-            if let Some(row) = self.active_mut().lines.get_mut(cur.row) {
-                row.put(cur.col, " ", AttrId::DEFAULT, false);
-                row.set_padded(true);
+            if autowrap {
+                let cur = self.active().cursor;
+                if let Some(row) = self.active_mut().lines.get_mut(cur.row) {
+                    row.put(cur.col, " ", AttrId::DEFAULT, false);
+                    row.set_padded(true);
+                }
+                self.wrap_line(sb);
+            } else {
+                self.active_mut().cursor.col = cols - 2;
             }
-            self.wrap_line(sb);
         }
         let screen = self.active_mut();
         let cur = screen.cursor;
@@ -751,7 +1094,7 @@ impl Grid {
         let next = cur.col + w;
         if next >= cols {
             screen.cursor.col = cols - 1;
-            screen.cursor.pending_wrap = true;
+            screen.cursor.pending_wrap = autowrap;
         } else {
             screen.cursor.col = next;
         }
@@ -767,14 +1110,17 @@ impl Grid {
         self.active_mut().cursor.col = 0;
     }
 
+    /// Moves down one row; at the bottom margin the scroll region scrolls,
+    /// and below the region the cursor stops at the last row.
     fn advance_row(&mut self, sb: &mut Scrollback) {
         let rows = self.rows;
+        let bottom = self.region.1;
         let screen = self.active_mut();
         screen.cursor.pending_wrap = false;
-        if screen.cursor.row + 1 < rows {
+        if screen.cursor.row == bottom {
+            self.scroll_region_up(sb, 1, AttrId::DEFAULT);
+        } else if screen.cursor.row + 1 < rows {
             screen.cursor.row += 1;
-        } else {
-            self.scroll_up(sb, 1);
         }
     }
 }
@@ -815,6 +1161,20 @@ mod tests {
             }
             assert_eq!(grid.cursor().row, grid.rows() - 1);
         }
+    }
+
+    #[test]
+    fn col_of_grapheme_saturates_for_huge_indexes() {
+        let (mut grid, mut sb) = setup(3, 10);
+        put_str(&mut grid, &mut sb, "a中b");
+        let row = grid.row(0).expect("row");
+        assert_eq!(row.col_of_grapheme(0), 0);
+        assert_eq!(row.col_of_grapheme(1), 1);
+        assert_eq!(row.col_of_grapheme(2), 3);
+        assert_eq!(row.col_of_grapheme(3), 4);
+        assert_eq!(row.col_of_grapheme(usize::MAX), usize::MAX);
+        let anchor = Anchor::new(0, usize::MAX);
+        assert_eq!(grid.resolve_anchor(&sb, anchor), Some((0, 10)));
     }
 
     #[test]
@@ -1007,6 +1367,211 @@ mod tests {
         });
         row.erase(0, 3, bg);
         assert_eq!(row.len(), 3);
+    }
+
+    fn texts(grid: &Grid) -> Vec<String> {
+        grid.visible_rows().map(Row::text).collect()
+    }
+
+    fn numbered(rows: usize, cols: usize) -> (Grid, Scrollback) {
+        let (mut grid, mut sb) = setup(rows, cols);
+        for r in 0..rows {
+            grid.set_cursor(r, 0);
+            put_str(&mut grid, &mut sb, &r.to_string());
+        }
+        (grid, sb)
+    }
+
+    #[test]
+    fn insert_and_delete_chars_shift_within_row() {
+        let (mut grid, mut sb) = setup(2, 6);
+        put_str(&mut grid, &mut sb, "abcdef");
+        grid.set_cursor(0, 1);
+        grid.insert_chars(2, AttrId::DEFAULT);
+        assert_eq!(grid.row(0).expect("row").text(), "a  bcd");
+        grid.delete_chars(3, AttrId::DEFAULT);
+        assert_eq!(grid.row(0).expect("row").text(), "acd");
+        grid.delete_chars(usize::MAX, AttrId::DEFAULT);
+        grid.insert_chars(usize::MAX, AttrId::DEFAULT);
+        assert_eq!(grid.row(0).expect("row").text(), "a");
+    }
+
+    #[test]
+    fn insert_and_delete_chars_repair_wide_characters() {
+        let (mut grid, mut sb) = setup(2, 6);
+        put_str(&mut grid, &mut sb, "中文x");
+        grid.set_cursor(0, 1);
+        grid.insert_chars(1, AttrId::DEFAULT);
+        let row = grid.row(0).expect("row");
+        assert_eq!(row.text(), "   文x", "split wide char blanks both halves");
+        assert!(row.cell(3).is_wide());
+        grid.set_cursor(0, 4);
+        grid.delete_chars(1, AttrId::DEFAULT);
+        let row = grid.row(0).expect("row");
+        assert_eq!(row.text(), "    x");
+        assert!(row.cells().iter().all(|c| !c.is_wide() && !c.is_spacer()));
+        grid.set_cursor(1, 0);
+        put_str(&mut grid, &mut sb, "abcd中");
+        grid.set_cursor(1, 0);
+        grid.insert_chars(1, AttrId::DEFAULT);
+        let row = grid.row(1).expect("row");
+        assert_eq!(
+            row.text(),
+            " abcd",
+            "wide char pushed half off the edge is dropped"
+        );
+        assert!(row.cells().iter().all(|c| !c.is_wide()));
+    }
+
+    #[test]
+    fn region_scroll_keeps_rows_outside_and_skips_history() {
+        let (mut grid, mut sb) = numbered(5, 4);
+        assert!(grid.set_scroll_region(1, 3));
+        grid.set_cursor(3, 0);
+        grid.linefeed(&mut sb);
+        assert_eq!(texts(&grid), ["0", "2", "3", "", "4"]);
+        assert_eq!(sb.len(), 0, "partial region never feeds history");
+        grid.set_cursor(1, 0);
+        grid.reverse_index();
+        assert_eq!(texts(&grid), ["0", "", "2", "3", "4"]);
+        grid.scroll_region_up(&mut sb, 2, AttrId::DEFAULT);
+        assert_eq!(texts(&grid), ["0", "3", "", "", "4"]);
+        grid.set_cursor(4, 0);
+        grid.linefeed(&mut sb);
+        assert_eq!(grid.cursor().row, 4, "below the region the cursor stops");
+        assert_eq!(texts(&grid), ["0", "3", "", "", "4"]);
+    }
+
+    #[test]
+    fn invalid_scroll_regions_are_rejected() {
+        let (mut grid, _sb) = setup(5, 4);
+        assert!(!grid.set_scroll_region(3, 3));
+        assert!(!grid.set_scroll_region(4, 1));
+        assert!(!grid.set_scroll_region(0, 5));
+        assert_eq!(grid.scroll_region(), (0, 4));
+    }
+
+    #[test]
+    fn full_region_scroll_feeds_history() {
+        let (mut grid, mut sb) = numbered(3, 4);
+        grid.scroll_region_up(&mut sb, 2, AttrId::DEFAULT);
+        assert_eq!(sb.len(), 2);
+        assert_eq!(texts(&grid), ["2", "", ""]);
+    }
+
+    #[test]
+    fn insert_and_delete_lines_stay_inside_region() {
+        let (mut grid, _sb) = numbered(5, 4);
+        grid.set_scroll_region(1, 3);
+        grid.set_cursor(2, 2);
+        grid.insert_lines(1, AttrId::DEFAULT);
+        assert_eq!(texts(&grid), ["0", "1", "", "2", "4"]);
+        assert_eq!(grid.cursor().col, 0);
+        grid.delete_lines(usize::MAX, AttrId::DEFAULT);
+        assert_eq!(texts(&grid), ["0", "1", "", "", "4"]);
+        grid.set_cursor(4, 0);
+        grid.insert_lines(1, AttrId::DEFAULT);
+        assert_eq!(
+            texts(&grid),
+            ["0", "1", "", "", "4"],
+            "outside region: no-op"
+        );
+    }
+
+    #[test]
+    fn scroll_fill_carries_background() {
+        let (mut grid, mut sb) = numbered(3, 4);
+        let fill = grid.intern_attrs(Attrs {
+            bg: crate::cell::Color::Indexed(4),
+            ..Attrs::default()
+        });
+        grid.scroll_region_up(&mut sb, 1, fill);
+        let row = grid.row(2).expect("row");
+        assert_eq!(row.len(), 4);
+        assert!(row.cells().iter().all(|c| c.attr() == fill));
+    }
+
+    #[test]
+    fn autowrap_off_overwrites_last_column() {
+        let (mut grid, mut sb) = setup(2, 4);
+        grid.set_autowrap(false);
+        put_str(&mut grid, &mut sb, "abcdef中");
+        assert_eq!(texts(&grid), ["ab中", ""]);
+        assert!(!grid.cursor().pending_wrap);
+        assert!(!grid.row(0).expect("row").is_wrapped());
+    }
+
+    #[test]
+    fn save_and_restore_cursor_per_screen() {
+        let (mut grid, mut sb) = setup(4, 8);
+        let bold = Attrs {
+            flags: crate::cell::AttrFlags::BOLD,
+            ..Attrs::default()
+        };
+        grid.set_pen(bold);
+        put_str(&mut grid, &mut sb, "abcdefgh");
+        grid.save_cursor();
+        grid.set_pen(Attrs::default());
+        grid.set_cursor(2, 1);
+        grid.swap_alt();
+        grid.restore_cursor();
+        assert_eq!(grid.cursor(), Cursor::default(), "alt has no saved cursor");
+        grid.swap_alt();
+        grid.restore_cursor();
+        assert_eq!(
+            grid.cursor(),
+            Cursor {
+                row: 0,
+                col: 7,
+                pending_wrap: true
+            }
+        );
+        assert_eq!(grid.attrs().get(grid.pen()), bold);
+        grid.resize(&mut sb, 2, 4);
+        grid.restore_cursor();
+        assert_eq!(grid.cursor().col, 3, "restored position is clamped");
+        assert!(!grid.cursor().pending_wrap);
+    }
+
+    #[test]
+    fn erase_in_line_and_display_modes() {
+        let (mut grid, mut sb) = setup(3, 4);
+        for r in 0..3 {
+            grid.set_cursor(r, 0);
+            put_str(&mut grid, &mut sb, "abcd");
+        }
+        grid.set_cursor(1, 1);
+        grid.erase_in_line(EraseMode::ToEnd, AttrId::DEFAULT);
+        assert_eq!(texts(&grid), ["abcd", "a", "abcd"]);
+        grid.set_cursor(2, 2);
+        grid.erase_in_line(EraseMode::ToStart, AttrId::DEFAULT);
+        assert_eq!(texts(&grid), ["abcd", "a", "   d"]);
+        grid.set_cursor(1, 0);
+        grid.erase_in_display(EraseMode::ToEnd, AttrId::DEFAULT);
+        assert_eq!(texts(&grid), ["abcd", "", ""]);
+        put_str(&mut grid, &mut sb, "xy");
+        grid.set_cursor(1, 0);
+        grid.erase_in_display(EraseMode::ToStart, AttrId::DEFAULT);
+        assert_eq!(texts(&grid), ["", " y", ""]);
+        grid.erase_chars(usize::MAX, AttrId::DEFAULT);
+        grid.erase_in_display(EraseMode::All, AttrId::DEFAULT);
+        assert!(grid.visible_rows().all(Row::is_empty));
+    }
+
+    #[test]
+    fn fill_screen_writes_every_cell() {
+        let (mut grid, mut sb) = setup(2, 3);
+        put_str(&mut grid, &mut sb, "中");
+        grid.fill_screen('E');
+        assert_eq!(texts(&grid), ["EEE", "EEE"]);
+    }
+
+    #[test]
+    fn resize_resets_scroll_region() {
+        let (mut grid, mut sb) = setup(5, 4);
+        grid.set_scroll_region(1, 2);
+        grid.resize(&mut sb, 8, 4);
+        assert_eq!(grid.scroll_region(), (0, 7));
     }
 
     #[test]

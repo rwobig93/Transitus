@@ -1,0 +1,715 @@
+//! The dock model: which panels are docked, collapsed, auto-hidden or focused, and how big each
+//! slot is. Plain data and plain methods with no iced types, so every rule is unit tested here
+//! and `view.rs` only turns a [`SlotPlan`] into widgets.
+//!
+//! # Rules
+//!
+//! - A panel is *docked* when it is pinned, not collapsed, and its slot is visible. Docked
+//!   panels occupy the slot's persistent area, so they resize the centre workspace.
+//! - Every other panel of a slot is an *edge tab* in the slot's thin strip: a collapsed pinned
+//!   panel (a click expands it) or an unpinned, auto-hidden one (a click slides it in).
+//! - An auto-hidden panel is shown as an *overlay* over the workspace while it is the overlay
+//!   panel. The overlay never changes any slot's [`SlotPlan::extent`], so the workspace does not
+//!   move. Only one overlay exists at a time.
+//! - Focus is either a panel or the workspace (`None`). Focusing an unpinned panel opens it as
+//!   the overlay; moving focus anywhere else closes it again.
+//! - The slot sizes and per-panel pin and collapse flags live in a [`PanelLayout`], the value
+//!   that is persisted.
+
+use std::collections::BTreeSet;
+
+use super::state::PanelLayout;
+use super::{PanelId, Slot};
+
+/// Thickness of the edge strip that holds the tabs of non-docked panels.
+pub const STRIP_THICKNESS: f32 = 26.0;
+
+/// Why a registration was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DockError {
+    /// A panel with this id is already registered.
+    Duplicate(PanelId),
+}
+
+/// What kind of edge tab a non-docked panel gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabKind {
+    /// A pinned panel the user collapsed, or one in a hidden slot; clicking docks it.
+    Collapsed,
+    /// An unpinned panel; clicking slides it in as an overlay.
+    AutoHide,
+}
+
+/// One tab in a slot's edge strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tab {
+    pub id: PanelId,
+    pub kind: TabKind,
+    /// The panel is currently shown as the overlay.
+    pub open: bool,
+}
+
+/// What to draw for one slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotPlan {
+    pub slot: Slot,
+    /// Docked panels in registration order; empty when the docked area is not shown.
+    pub docked: Vec<PanelId>,
+    /// Non-docked panels in registration order.
+    pub tabs: Vec<Tab>,
+    /// Width (left, right) or height (bottom) of the docked area.
+    pub size: f32,
+    /// The overlay panel if it belongs to this slot.
+    pub overlay: Option<PanelId>,
+}
+
+impl SlotPlan {
+    /// Space the slot takes from the window: the docked area plus the strip. The overlay is
+    /// deliberately not counted.
+    pub fn extent(&self) -> f32 {
+        let docked = if self.docked.is_empty() {
+            0.0
+        } else {
+            self.size
+        };
+        let strip = if self.tabs.is_empty() {
+            0.0
+        } else {
+            STRIP_THICKNESS
+        };
+        docked + strip
+    }
+
+    /// Whether the slot holds any panel at all.
+    pub fn is_empty(&self) -> bool {
+        self.docked.is_empty() && self.tabs.is_empty()
+    }
+}
+
+struct Entry {
+    id: PanelId,
+    slot: Slot,
+}
+
+/// An in-progress resize drag. The first pointer position becomes the origin, so the model needs
+/// no window geometry.
+struct Drag {
+    slot: Slot,
+    origin: Option<f32>,
+    start_size: f32,
+}
+
+/// The dock state; see the module docs for the rules.
+pub struct Dock {
+    layout: PanelLayout,
+    entries: Vec<Entry>,
+    overlay: Option<PanelId>,
+    focus: Option<PanelId>,
+    drag: Option<Drag>,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self::new(PanelLayout::default())
+    }
+}
+
+impl Dock {
+    pub fn new(layout: PanelLayout) -> Self {
+        Self {
+            layout: layout.sanitized(),
+            entries: Vec::new(),
+            overlay: None,
+            focus: None,
+            drag: None,
+        }
+    }
+
+    /// Replaces the persisted preferences, for example after loading the saved file. Panels that
+    /// are already registered pick the new flags up immediately.
+    pub fn apply_layout(&mut self, layout: PanelLayout) {
+        self.layout = layout.sanitized();
+        self.normalize();
+    }
+
+    /// The preferences to persist.
+    pub fn layout(&self) -> &PanelLayout {
+        &self.layout
+    }
+
+    /// Registers `id` in `slot`. Its pinned and collapsed flags come from the persisted layout,
+    /// or are pinned and expanded for a panel never seen before.
+    pub fn register(&mut self, id: PanelId, slot: Slot) -> Result<(), DockError> {
+        if self.entry(&id).is_some() {
+            return Err(DockError::Duplicate(id));
+        }
+        self.entries.push(Entry { id, slot });
+        Ok(())
+    }
+
+    /// Removes `id`. Its saved preferences are kept for the next time it registers.
+    #[allow(
+        dead_code,
+        reason = "API for panels registered later (per-session panels)"
+    )]
+    pub fn unregister(&mut self, id: &PanelId) {
+        self.entries.retain(|entry| entry.id != *id);
+        self.normalize();
+    }
+
+    pub fn is_registered(&self, id: &PanelId) -> bool {
+        self.entry(id).is_some()
+    }
+
+    pub fn slot_of(&self, id: &PanelId) -> Option<Slot> {
+        self.entry(id).map(|entry| entry.slot)
+    }
+
+    pub fn is_pinned(&self, id: &PanelId) -> bool {
+        self.layout.panel(id).pinned
+    }
+
+    pub fn is_collapsed(&self, id: &PanelId) -> bool {
+        self.layout.panel(id).collapsed
+    }
+
+    #[allow(dead_code, reason = "API for panels registered later")]
+    pub fn is_slot_visible(&self, slot: Slot) -> bool {
+        self.layout.slot(slot).visible
+    }
+
+    /// Whether `id` occupies its slot's persistent area.
+    pub fn is_docked(&self, id: &PanelId) -> bool {
+        self.entry(id).is_some_and(|entry| {
+            let pref = self.layout.panel(id);
+            pref.pinned && !pref.collapsed && self.layout.slot(entry.slot).visible
+        })
+    }
+
+    /// The panel currently shown as the overlay.
+    #[allow(dead_code, reason = "API for panels registered later")]
+    pub fn overlay(&self) -> Option<&PanelId> {
+        self.overlay.as_ref()
+    }
+
+    /// The focused panel, or `None` when the workspace has focus.
+    pub fn focus(&self) -> Option<&PanelId> {
+        self.focus.as_ref()
+    }
+
+    /// Every panel the user can currently see: docked panels and the overlay.
+    pub fn visible_panels(&self) -> BTreeSet<PanelId> {
+        self.entries
+            .iter()
+            .filter(|entry| self.is_docked(&entry.id))
+            .map(|entry| entry.id.clone())
+            .chain(self.overlay.clone())
+            .collect()
+    }
+
+    /// What to draw for `slot`.
+    pub fn plan(&self, slot: Slot) -> SlotPlan {
+        let mut docked = Vec::new();
+        let mut tabs = Vec::new();
+        for entry in self.entries.iter().filter(|entry| entry.slot == slot) {
+            if self.is_docked(&entry.id) {
+                docked.push(entry.id.clone());
+            } else {
+                tabs.push(Tab {
+                    id: entry.id.clone(),
+                    kind: if self.is_pinned(&entry.id) {
+                        TabKind::Collapsed
+                    } else {
+                        TabKind::AutoHide
+                    },
+                    open: self.overlay.as_ref() == Some(&entry.id),
+                });
+            }
+        }
+        let overlay = self
+            .overlay
+            .clone()
+            .filter(|id| self.slot_of(id) == Some(slot));
+        SlotPlan {
+            slot,
+            docked,
+            tabs,
+            size: self.layout.slot(slot).size,
+            overlay,
+        }
+    }
+
+    /// Pins (docks) or unpins (auto-hides) `id`. Pinning also expands the panel and shows its
+    /// slot. Unpinning the focused panel keeps it open as the overlay until focus moves away.
+    pub fn set_pinned(&mut self, id: &PanelId, pinned: bool) {
+        let Some(slot) = self.slot_of(id) else { return };
+        self.layout.panel_mut(id).pinned = pinned;
+        if pinned {
+            self.reveal(id, slot);
+        } else if self.focus.as_ref() == Some(id) {
+            self.overlay = Some(id.clone());
+        }
+        self.normalize();
+    }
+
+    /// Collapses a pinned panel to an edge tab, or expands it again. For an unpinned panel this
+    /// closes its overlay.
+    pub fn toggle_collapsed(&mut self, id: &PanelId) {
+        let Some(slot) = self.slot_of(id) else { return };
+        if self.is_pinned(id) {
+            if self.is_collapsed(id) {
+                self.reveal(id, slot);
+            } else {
+                self.layout.panel_mut(id).collapsed = true;
+            }
+        } else if self.overlay.as_ref() == Some(id) {
+            self.overlay = None;
+        }
+        self.normalize();
+    }
+
+    /// Shows or hides a slot's docked area; its edge strip stays.
+    pub fn toggle_slot(&mut self, slot: Slot) {
+        let visible = !self.layout.slot(slot).visible;
+        self.layout.slot_mut(slot).visible = visible;
+        if !visible
+            && self
+                .overlay
+                .as_ref()
+                .is_some_and(|id| self.slot_of(id) == Some(slot))
+        {
+            self.overlay = None;
+        }
+        self.normalize();
+    }
+
+    /// The user clicked the edge tab of `id`: a pinned panel docks and takes focus, an
+    /// auto-hidden one opens as the overlay, or closes if it already is.
+    pub fn tab_clicked(&mut self, id: &PanelId) {
+        if !self.is_registered(id) {
+            return;
+        }
+        if !self.is_pinned(id) && self.overlay.as_ref() == Some(id) {
+            self.dismiss_overlay();
+        } else {
+            self.set_focus(Some(id));
+        }
+    }
+
+    /// Moves focus to `target` (a panel) or to the workspace (`None`). Focusing an unpinned
+    /// panel opens it as the overlay; any other overlay closes. A pinned panel that is not
+    /// docked is expanded first.
+    pub fn set_focus(&mut self, target: Option<&PanelId>) {
+        let target = target.filter(|id| self.is_registered(id));
+        self.overlay = None;
+        if let Some(id) = target
+            && !self.is_docked(id)
+        {
+            if self.is_pinned(id) {
+                if let Some(slot) = self.slot_of(id) {
+                    self.reveal(id, slot);
+                }
+            } else {
+                self.overlay = Some(id.clone());
+            }
+        }
+        self.focus = target.cloned();
+        self.normalize();
+    }
+
+    /// Cycles focus through the docked and auto-hidden panels and then the workspace.
+    pub fn cycle_focus(&mut self, backwards: bool) {
+        let candidates: Vec<PanelId> = self
+            .entries
+            .iter()
+            .filter(|entry| self.is_docked(&entry.id) || !self.is_pinned(&entry.id))
+            .map(|entry| entry.id.clone())
+            .collect();
+        // Position 0 is the workspace, position n + 1 is candidate n.
+        let count = candidates.len() + 1;
+        let current = self
+            .focus
+            .as_ref()
+            .and_then(|focus| candidates.iter().position(|id| id == focus))
+            .map_or(0, |index| index + 1);
+        let next = if backwards {
+            (current + count - 1) % count
+        } else {
+            (current + 1) % count
+        };
+        let target = next.checked_sub(1).and_then(|index| candidates.get(index));
+        self.set_focus(target);
+    }
+
+    /// Closes the overlay, returning focus to the workspace if the overlay held it.
+    pub fn dismiss_overlay(&mut self) {
+        self.overlay = None;
+        self.normalize();
+    }
+
+    /// Starts a resize drag of `slot`'s docked area.
+    pub fn begin_resize(&mut self, slot: Slot) {
+        self.drag = Some(Drag {
+            slot,
+            origin: None,
+            start_size: self.layout.slot(slot).size,
+        });
+    }
+
+    /// The slot being resized, if a drag is in progress.
+    pub fn resizing(&self) -> Option<Slot> {
+        self.drag.as_ref().map(|drag| drag.slot)
+    }
+
+    /// Continues the drag with the pointer coordinate along the slot's axis (x for the side
+    /// slots, y for the bottom slot). The size is clamped to the slot's bounds.
+    pub fn resize_to(&mut self, coordinate: f32) {
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        if !coordinate.is_finite() {
+            return;
+        }
+        let origin = *drag.origin.get_or_insert(coordinate);
+        let delta = coordinate - origin;
+        // Dragging a left handle right grows the slot; the right and bottom handles grow it
+        // when dragged towards the window's centre (left, up).
+        let signed = match drag.slot {
+            Slot::Left => delta,
+            Slot::Right | Slot::Bottom => -delta,
+        };
+        let slot = drag.slot;
+        // Not `clamp_size`: that treats a non-positive value as "unset", but a drag past the
+        // edge means "as small as allowed".
+        let size = (drag.start_size + signed).clamp(slot.min_size(), slot.max_size());
+        self.layout.slot_mut(slot).size = size;
+    }
+
+    /// Ends the drag; returns whether one was in progress.
+    pub fn end_resize(&mut self) -> bool {
+        self.drag.take().is_some()
+    }
+
+    fn entry(&self, id: &PanelId) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.id == *id)
+    }
+
+    /// Expands `id` and shows its slot so a newly pinned or clicked panel actually appears.
+    fn reveal(&mut self, id: &PanelId, slot: Slot) {
+        self.layout.panel_mut(id).collapsed = false;
+        self.layout.slot_mut(slot).visible = true;
+    }
+
+    /// Restores the invariants after any change: the overlay is a registered, non-docked panel
+    /// and focus is on something the user can see.
+    fn normalize(&mut self) {
+        if let Some(id) = self.overlay.clone()
+            && (!self.is_registered(&id) || self.is_docked(&id))
+        {
+            self.overlay = None;
+        }
+        if let Some(id) = self.focus.clone()
+            && !(self.is_docked(&id) || self.overlay.as_ref() == Some(&id))
+        {
+            self.focus = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(name: &str) -> PanelId {
+        PanelId::new(name)
+    }
+
+    fn dock_with(panels: &[(&str, Slot)]) -> Dock {
+        let mut dock = Dock::default();
+        for (name, slot) in panels {
+            dock.register(id(name), *slot).expect("register");
+        }
+        dock
+    }
+
+    #[test]
+    fn a_registered_panel_is_docked_in_its_slot_and_can_collapse() {
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        assert!(dock.is_docked(&id("tree")));
+        assert_eq!(dock.plan(Slot::Left).docked, vec![id("tree")]);
+        assert!(dock.plan(Slot::Right).is_empty());
+
+        dock.toggle_collapsed(&id("tree"));
+
+        let plan = dock.plan(Slot::Left);
+        assert!(plan.docked.is_empty());
+        assert_eq!(
+            plan.tabs,
+            vec![Tab {
+                id: id("tree"),
+                kind: TabKind::Collapsed,
+                open: false
+            }]
+        );
+        assert_eq!(
+            plan.extent(),
+            STRIP_THICKNESS,
+            "only the thin strip remains"
+        );
+
+        dock.toggle_collapsed(&id("tree"));
+        assert!(dock.is_docked(&id("tree")));
+    }
+
+    #[test]
+    fn a_duplicate_id_is_refused() {
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        assert_eq!(
+            dock.register(id("tree"), Slot::Right),
+            Err(DockError::Duplicate(id("tree")))
+        );
+        assert_eq!(dock.slot_of(&id("tree")), Some(Slot::Left));
+    }
+
+    #[test]
+    fn unpinning_then_moving_focus_away_hides_the_panel_without_moving_the_workspace() {
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        dock.set_focus(Some(&id("tree")));
+        let docked_extent = dock.plan(Slot::Left).extent();
+
+        dock.set_pinned(&id("tree"), false);
+
+        // Unpinning the focused panel keeps it visible, as an overlay.
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+        assert!(dock.visible_panels().contains(&id("tree")));
+        let overlaid = dock.plan(Slot::Left);
+        assert_eq!(overlaid.overlay, Some(id("tree")));
+        assert_eq!(overlaid.extent(), STRIP_THICKNESS);
+        assert!(overlaid.extent() < docked_extent);
+
+        dock.set_focus(None);
+
+        let hidden = dock.plan(Slot::Left);
+        assert_eq!(dock.overlay(), None);
+        assert!(!dock.visible_panels().contains(&id("tree")));
+        assert_eq!(hidden.overlay, None);
+        assert_eq!(
+            hidden.extent(),
+            overlaid.extent(),
+            "showing or hiding the overlay never changes the space the slot takes"
+        );
+        assert_eq!(hidden.tabs[0].kind, TabKind::AutoHide);
+    }
+
+    #[test]
+    fn an_auto_hide_tab_toggles_the_overlay_and_moving_focus_closes_it() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        dock.set_pinned(&id("tree"), false);
+        dock.set_pinned(&id("cmd"), false);
+        assert_eq!(dock.overlay(), None);
+
+        dock.tab_clicked(&id("tree"));
+        assert_eq!(dock.overlay(), Some(&id("tree")));
+        assert_eq!(dock.focus(), Some(&id("tree")));
+
+        // Opening another one replaces the overlay.
+        dock.tab_clicked(&id("cmd"));
+        assert_eq!(dock.overlay(), Some(&id("cmd")));
+
+        // Clicking the open tab again closes it and drops focus.
+        dock.tab_clicked(&id("cmd"));
+        assert_eq!(dock.overlay(), None);
+        assert_eq!(dock.focus(), None);
+    }
+
+    #[test]
+    fn clicking_a_collapsed_pinned_tab_docks_and_focuses_it() {
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        dock.toggle_collapsed(&id("tree"));
+
+        dock.tab_clicked(&id("tree"));
+
+        assert!(dock.is_docked(&id("tree")));
+        assert_eq!(dock.focus(), Some(&id("tree")));
+        assert_eq!(dock.overlay(), None);
+    }
+
+    #[test]
+    fn pinning_a_panel_docks_it_and_reveals_a_hidden_slot() {
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        dock.set_pinned(&id("tree"), false);
+        dock.toggle_slot(Slot::Left);
+        assert!(!dock.is_slot_visible(Slot::Left));
+
+        dock.set_pinned(&id("tree"), true);
+
+        assert!(dock.is_slot_visible(Slot::Left));
+        assert!(dock.is_docked(&id("tree")));
+    }
+
+    #[test]
+    fn hiding_a_slot_leaves_only_the_strip_and_toggling_restores_it() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("bar", Slot::Left)]);
+        let shown = dock.plan(Slot::Left);
+        assert_eq!(shown.docked.len(), 2);
+        assert_eq!(shown.extent(), shown.size);
+
+        dock.toggle_slot(Slot::Left);
+        let hidden = dock.plan(Slot::Left);
+        assert!(hidden.docked.is_empty());
+        assert_eq!(hidden.tabs.len(), 2);
+        assert_eq!(hidden.extent(), STRIP_THICKNESS);
+
+        dock.toggle_slot(Slot::Left);
+        assert_eq!(dock.plan(Slot::Left).docked.len(), 2);
+    }
+
+    #[test]
+    fn hiding_a_slot_closes_its_overlay_and_drops_focus_from_its_docked_panels() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        dock.set_pinned(&id("cmd"), false);
+        dock.tab_clicked(&id("cmd"));
+        dock.toggle_slot(Slot::Bottom);
+        assert_eq!(dock.overlay(), None);
+        assert_eq!(dock.focus(), None);
+
+        dock.set_focus(Some(&id("tree")));
+        dock.toggle_slot(Slot::Left);
+        assert_eq!(dock.focus(), None);
+    }
+
+    #[test]
+    fn focus_cycles_through_visible_panels_and_the_workspace() {
+        let mut dock = dock_with(&[
+            ("tree", Slot::Left),
+            ("cmd", Slot::Bottom),
+            ("sftp", Slot::Right),
+        ]);
+        dock.toggle_collapsed(&id("cmd"));
+        dock.set_pinned(&id("sftp"), false);
+
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            dock.cycle_focus(false);
+            seen.push(dock.focus().cloned());
+        }
+        // The collapsed pinned panel is skipped; the auto-hidden one is reachable and opens.
+        assert_eq!(seen, vec![Some(id("tree")), Some(id("sftp")), None]);
+        assert_eq!(
+            dock.overlay(),
+            None,
+            "leaving the auto-hidden panel closes it"
+        );
+
+        dock.cycle_focus(true);
+        assert_eq!(dock.focus(), Some(&id("sftp")));
+        assert_eq!(dock.overlay(), Some(&id("sftp")));
+        dock.cycle_focus(true);
+        assert_eq!(dock.focus(), Some(&id("tree")));
+    }
+
+    #[test]
+    fn cycling_with_no_panels_keeps_focus_on_the_workspace() {
+        let mut dock = Dock::default();
+        dock.cycle_focus(false);
+        dock.cycle_focus(true);
+        assert_eq!(dock.focus(), None);
+    }
+
+    #[test]
+    fn resizing_follows_the_pointer_and_stays_in_bounds() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let start = dock.layout().left.size;
+
+        dock.begin_resize(Slot::Left);
+        assert_eq!(dock.resizing(), Some(Slot::Left));
+        dock.resize_to(100.0);
+        dock.resize_to(160.0);
+        assert_eq!(dock.layout().left.size, start + 60.0);
+
+        dock.resize_to(-1.0e6);
+        assert_eq!(dock.layout().left.size, Slot::Left.min_size());
+        dock.resize_to(1.0e6);
+        assert_eq!(dock.layout().left.size, Slot::Left.max_size());
+        assert!(dock.end_resize());
+        assert!(!dock.end_resize());
+
+        // The bottom edge grows when dragged up, and NaN input is ignored.
+        let bottom = dock.layout().bottom.size;
+        dock.begin_resize(Slot::Bottom);
+        dock.resize_to(500.0);
+        dock.resize_to(f32::NAN);
+        dock.resize_to(470.0);
+        assert_eq!(dock.layout().bottom.size, bottom + 30.0);
+    }
+
+    #[test]
+    fn a_right_handle_grows_when_dragged_left() {
+        let mut dock = dock_with(&[("sftp", Slot::Right)]);
+        let start = dock.layout().right.size;
+        dock.begin_resize(Slot::Right);
+        dock.resize_to(800.0);
+        dock.resize_to(740.0);
+        assert_eq!(dock.layout().right.size, start + 60.0);
+    }
+
+    #[test]
+    fn resizing_without_a_drag_does_nothing() {
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        let before = dock.layout().clone();
+        dock.resize_to(300.0);
+        assert_eq!(dock.layout(), &before);
+    }
+
+    #[test]
+    fn preferences_apply_to_registered_and_later_registered_panels() {
+        let mut saved = PanelLayout::default();
+        saved.panel_mut(&id("tree")).pinned = false;
+        saved.panel_mut(&id("late")).collapsed = true;
+        saved.left.size = 333.0;
+
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        dock.apply_layout(saved);
+        dock.register(id("late"), Slot::Left).expect("register");
+
+        assert!(!dock.is_pinned(&id("tree")));
+        assert!(dock.is_collapsed(&id("late")));
+        assert_eq!(dock.plan(Slot::Left).size, 333.0);
+    }
+
+    #[test]
+    fn the_layout_snapshot_round_trips_through_a_fresh_dock() {
+        let mut dock = dock_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        dock.set_pinned(&id("tree"), false);
+        dock.toggle_collapsed(&id("cmd"));
+        dock.toggle_slot(Slot::Right);
+        dock.begin_resize(Slot::Left);
+        dock.resize_to(10.0);
+        dock.resize_to(50.0);
+        dock.end_resize();
+
+        let mut restored = Dock::new(dock.layout().clone());
+        restored.register(id("tree"), Slot::Left).expect("register");
+        restored
+            .register(id("cmd"), Slot::Bottom)
+            .expect("register");
+
+        assert_eq!(restored.plan(Slot::Left), dock.plan(Slot::Left));
+        assert_eq!(restored.plan(Slot::Bottom), dock.plan(Slot::Bottom));
+        assert!(!restored.is_slot_visible(Slot::Right));
+        assert_eq!(restored.layout(), dock.layout());
+    }
+
+    #[test]
+    fn unregistering_clears_overlay_and_focus_but_keeps_preferences() {
+        let mut dock = dock_with(&[("tree", Slot::Left)]);
+        dock.set_pinned(&id("tree"), false);
+        dock.tab_clicked(&id("tree"));
+
+        dock.unregister(&id("tree"));
+
+        assert_eq!(dock.overlay(), None);
+        assert_eq!(dock.focus(), None);
+        assert!(!dock.is_pinned(&id("tree")));
+    }
+}

@@ -1,0 +1,735 @@
+//! The saved workspace layout: which tiles exist, how they are split, their labels and which
+//! tabs (kind, title, session key) each holds.
+//!
+//! [`SavedLayout`] is plain data with no iced types; [`SavedLayout::capture`] reads it from a
+//! [`Tiling`] and [`SavedLayout::into_tiling`] builds a tiling from it. [`WorkspaceStore`]
+//! saves it through 2-2's `SingletonStore` (atomic write, rotating backups, cross-process lock)
+//! and never fails startup: a missing, corrupt or unreadable file means "nothing to restore"
+//! plus a notice for the caller to report.
+//!
+//! The file holds no secrets and no terminal content: only titles, labels and opaque session
+//! keys. It is untrusted input (hand edited, or from another version), so [`sanitized`]
+//! bounds the tree depth, tile count and tab count (a file must not be able to open thousands
+//! of terminals), clamps ratios and strips control characters from every string.
+//!
+//! [`sanitized`]: SavedLayout::sanitized
+
+use std::fmt;
+use std::io;
+use std::path::Path;
+
+use iced::widget::pane_grid::{Axis, Configuration, Node};
+use serde::{Deserialize, Serialize};
+use transitus_core::storage::{LoadError, SingletonStore, StoreError, Versioned};
+
+use super::content::{MAX_TITLE_CHARS, Tab, sanitize_text};
+use super::tabs::Tile;
+use super::tiling::{MAX_RATIO, MIN_RATIO, Tiling};
+use crate::strings;
+
+/// File name inside the config directory.
+const LAYOUT_FILE_NAME: &str = "workspace-layout.toml";
+/// Rotating backups kept; the layout is cheap to recreate.
+const MAX_LAYOUT_BACKUPS: usize = 3;
+
+/// Deepest split nesting accepted from a file.
+pub const MAX_DEPTH: usize = 16;
+/// Most tiles accepted from a file.
+pub const MAX_TILES: usize = 32;
+/// Most tabs accepted from a file, across all tiles.
+pub const MAX_TABS: usize = 128;
+const MAX_KIND_CHARS: usize = 32;
+const MAX_SESSION_CHARS: usize = 256;
+/// Kind used for a saved tab whose kind is empty after cleaning.
+const UNKNOWN_KIND: &str = "unknown";
+
+/// The direction of a saved split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedAxis {
+    /// Two tiles side by side.
+    Vertical,
+    /// Two tiles one above the other.
+    Horizontal,
+}
+
+impl From<Axis> for SavedAxis {
+    fn from(axis: Axis) -> Self {
+        match axis {
+            Axis::Vertical => Self::Vertical,
+            Axis::Horizontal => Self::Horizontal,
+        }
+    }
+}
+
+impl From<SavedAxis> for Axis {
+    fn from(axis: SavedAxis) -> Self {
+        match axis {
+            SavedAxis::Vertical => Self::Vertical,
+            SavedAxis::Horizontal => Self::Horizontal,
+        }
+    }
+}
+
+/// One saved tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTab {
+    pub title: String,
+    /// What the tab hosts (`terminal`, later `rdp`, ...). A kind this build does not know
+    /// becomes a placeholder tab and is saved again unchanged.
+    pub kind: String,
+    /// The opaque session key the tab was bound to, if any.
+    pub session: Option<String>,
+}
+
+impl Default for SavedTab {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            kind: UNKNOWN_KIND.to_owned(),
+            session: None,
+        }
+    }
+}
+
+/// One saved tile.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTile {
+    pub label: Option<String>,
+    pub active: usize,
+    pub tabs: Vec<SavedTab>,
+}
+
+/// A saved split or tile.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "node", rename_all = "snake_case")]
+pub enum SavedNode {
+    Split {
+        axis: SavedAxis,
+        ratio: f32,
+        a: Box<SavedNode>,
+        b: Box<SavedNode>,
+    },
+    Tile(SavedTile),
+}
+
+/// Why a saved layout was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutError {
+    NestedTooDeeply,
+    TilesOverLimit,
+    TabsOverLimit,
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NestedTooDeeply => write!(f, "splits are nested deeper than {MAX_DEPTH}"),
+            Self::TilesOverLimit => write!(f, "more than {MAX_TILES} tiles"),
+            Self::TabsOverLimit => write!(f, "more than {MAX_TABS} tabs"),
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
+/// Everything the workspace persists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedLayout {
+    pub schema_version: u32,
+    pub root: SavedNode,
+}
+
+impl SavedLayout {
+    /// The current schema version of the file.
+    pub const LAYOUT_SCHEMA_VERSION: u32 = 1;
+
+    /// Reads the layout of `tiling`.
+    pub fn capture(tiling: &Tiling) -> Self {
+        fn node(tiling: &Tiling, layout: &Node) -> SavedNode {
+            match layout {
+                Node::Split {
+                    axis, ratio, a, b, ..
+                } => SavedNode::Split {
+                    axis: (*axis).into(),
+                    ratio: *ratio,
+                    a: Box::new(node(tiling, a)),
+                    b: Box::new(node(tiling, b)),
+                },
+                Node::Pane(pane) => SavedNode::Tile(
+                    tiling
+                        .tile(*pane)
+                        .map(|tile| SavedTile {
+                            label: tile.label().map(str::to_owned),
+                            active: tile.active_index(),
+                            tabs: tile
+                                .tabs()
+                                .iter()
+                                .map(|tab| SavedTab {
+                                    title: tab.title().to_owned(),
+                                    kind: tab.content().kind().to_owned(),
+                                    session: tab.session().map(str::to_owned),
+                                })
+                                .collect(),
+                        })
+                        .unwrap_or_default(),
+                ),
+            }
+        }
+        Self {
+            schema_version: Self::LAYOUT_SCHEMA_VERSION,
+            root: node(tiling, tiling.grid().layout()),
+        }
+    }
+
+    /// Checks the bounds and cleans every value. See the module docs.
+    pub fn sanitized(mut self) -> Result<Self, LayoutError> {
+        let mut counts = Counts::default();
+        sanitize_node(&mut self.root, 0, &mut counts)?;
+        Ok(self)
+    }
+
+    pub fn tile_count(&self) -> usize {
+        fn count(node: &SavedNode) -> usize {
+            match node {
+                SavedNode::Split { a, b, .. } => count(a) + count(b),
+                SavedNode::Tile(_) => 1,
+            }
+        }
+        count(&self.root)
+    }
+
+    pub fn tab_count(&self) -> usize {
+        fn count(node: &SavedNode) -> usize {
+            match node {
+                SavedNode::Split { a, b, .. } => count(a) + count(b),
+                SavedNode::Tile(tile) => tile.tabs.len(),
+            }
+        }
+        count(&self.root)
+    }
+
+    /// True when restoring would give the user something a fresh start does not: more than one
+    /// tab or tile, a label, or a tab bound to a session. A single unbound tab is what every
+    /// launch starts with, so offering to restore it would only be noise.
+    pub fn is_worth_restoring(&self) -> bool {
+        fn special(node: &SavedNode) -> bool {
+            match node {
+                SavedNode::Split { a, b, .. } => special(a) || special(b),
+                SavedNode::Tile(tile) => {
+                    tile.label.is_some() || tile.tabs.iter().any(|tab| tab.session.is_some())
+                }
+            }
+        }
+        self.tile_count() > 1 || self.tab_count() > 1 || special(&self.root)
+    }
+
+    /// Builds a tiling with this layout. `make_tab` creates the tab for each saved one (a new
+    /// terminal for `terminal`, a placeholder for a kind this build does not know). Tiles that
+    /// hold no tabs are dropped, except when nothing else is left.
+    pub fn into_tiling(self, make_tab: &mut dyn FnMut(&SavedTab) -> Tab) -> Tiling {
+        fn build(
+            node: SavedNode,
+            make_tab: &mut dyn FnMut(&SavedTab) -> Tab,
+        ) -> Configuration<Tile> {
+            match node {
+                SavedNode::Split { axis, ratio, a, b } => Configuration::Split {
+                    axis: axis.into(),
+                    ratio,
+                    a: Box::new(build(*a, make_tab)),
+                    b: Box::new(build(*b, make_tab)),
+                },
+                SavedNode::Tile(saved) => {
+                    let mut tile = Tile::new();
+                    if let Some(label) = &saved.label {
+                        tile.set_label(label);
+                    }
+                    for tab in &saved.tabs {
+                        tile.push(make_tab(tab));
+                    }
+                    tile.set_active_index(saved.active);
+                    Configuration::Pane(tile)
+                }
+            }
+        }
+        let mut tiling = Tiling::from_configuration(build(self.root, make_tab));
+        tiling.prune_empty();
+        tiling
+    }
+}
+
+impl Versioned for SavedLayout {
+    const SCHEMA_VERSION: u32 = SavedLayout::LAYOUT_SCHEMA_VERSION;
+
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    tiles: usize,
+    tabs: usize,
+}
+
+fn sanitize_node(
+    node: &mut SavedNode,
+    depth: usize,
+    counts: &mut Counts,
+) -> Result<(), LayoutError> {
+    if depth > MAX_DEPTH {
+        return Err(LayoutError::NestedTooDeeply);
+    }
+    match node {
+        SavedNode::Split { ratio, a, b, .. } => {
+            *ratio = if ratio.is_finite() {
+                ratio.clamp(MIN_RATIO, MAX_RATIO)
+            } else {
+                0.5
+            };
+            sanitize_node(a, depth + 1, counts)?;
+            sanitize_node(b, depth + 1, counts)?;
+        }
+        SavedNode::Tile(tile) => {
+            counts.tiles += 1;
+            if counts.tiles > MAX_TILES {
+                return Err(LayoutError::TilesOverLimit);
+            }
+            counts.tabs += tile.tabs.len();
+            if counts.tabs > MAX_TABS {
+                return Err(LayoutError::TabsOverLimit);
+            }
+            tile.label = tile
+                .label
+                .take()
+                .map(|label| sanitize_text(&label, MAX_TITLE_CHARS))
+                .filter(|label| !label.is_empty());
+            for tab in &mut tile.tabs {
+                tab.title = sanitize_text(&tab.title, MAX_TITLE_CHARS);
+                let kind = sanitize_text(&tab.kind, MAX_KIND_CHARS);
+                tab.kind = if kind.is_empty() {
+                    UNKNOWN_KIND.to_owned()
+                } else {
+                    kind
+                };
+                tab.session = tab
+                    .session
+                    .take()
+                    .map(|session| sanitize_text(&session, MAX_SESSION_CHARS))
+                    .filter(|session| !session.is_empty());
+            }
+            tile.active = tile.active.min(tile.tabs.len().saturating_sub(1));
+        }
+    }
+    Ok(())
+}
+
+/// The result of reading the layout at startup.
+#[derive(Debug)]
+pub struct LoadOutcome {
+    /// The saved layout, checked and cleaned; `None` when there is none or it is unusable.
+    pub layout: Option<SavedLayout>,
+    /// Set when the saved layout could not be used as it was; shown to the user and logged.
+    pub notice: Option<String>,
+}
+
+/// The saved layout file in the config directory.
+pub struct WorkspaceStore {
+    store: SingletonStore<SavedLayout>,
+}
+
+impl WorkspaceStore {
+    pub fn open(config_dir: &Path) -> io::Result<Self> {
+        Ok(Self {
+            store: SingletonStore::open(config_dir, LAYOUT_FILE_NAME, MAX_LAYOUT_BACKUPS)?,
+        })
+    }
+
+    /// Loads the saved layout. A missing file is normal (first run) and gives no layout and no
+    /// notice; a corrupt file with no usable backup, or one that breaks the bounds, gives no
+    /// layout and a notice.
+    pub fn load(&self) -> LoadOutcome {
+        match self.store.load() {
+            Ok(loaded) => {
+                let from_backup = loaded.used_backup();
+                match loaded.into_value().sanitized() {
+                    Ok(layout) => LoadOutcome {
+                        layout: Some(layout),
+                        notice: from_backup.then(|| {
+                            tracing::warn!("workspace layout restored from a backup");
+                            strings::WORKSPACE_LAYOUT_FROM_BACKUP.to_owned()
+                        }),
+                    },
+                    Err(err) => {
+                        tracing::warn!(error = %err, "workspace layout rejected");
+                        LoadOutcome {
+                            layout: None,
+                            notice: Some(strings::workspace_layout_unreadable(&err.to_string())),
+                        }
+                    }
+                }
+            }
+            Err(LoadError::NotFound(_)) => LoadOutcome {
+                layout: None,
+                notice: None,
+            },
+            Err(err) => {
+                tracing::warn!(error = %err, "workspace layout could not be loaded");
+                LoadOutcome {
+                    layout: None,
+                    notice: Some(strings::workspace_layout_unreadable(&err.to_string())),
+                }
+            }
+        }
+    }
+
+    pub fn save(&self, layout: &SavedLayout) -> Result<(), StoreError> {
+        self.store.save(layout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::widget::pane_grid::Axis;
+
+    use super::super::content::{Content, LiveTracker};
+    use super::*;
+
+    fn store(dir: &tempfile::TempDir) -> WorkspaceStore {
+        WorkspaceStore::open(dir.path()).expect("open store")
+    }
+
+    fn saved_tab(title: &str, kind: &str, session: Option<&str>) -> SavedTab {
+        SavedTab {
+            title: title.to_owned(),
+            kind: kind.to_owned(),
+            session: session.map(str::to_owned),
+        }
+    }
+
+    fn tile(tabs: Vec<SavedTab>) -> SavedNode {
+        SavedNode::Tile(SavedTile {
+            label: None,
+            active: 0,
+            tabs,
+        })
+    }
+
+    fn layout(root: SavedNode) -> SavedLayout {
+        SavedLayout {
+            schema_version: SavedLayout::LAYOUT_SCHEMA_VERSION,
+            root,
+        }
+    }
+
+    /// Two tiles side by side; the right one is split again. Labels, active tabs, session keys
+    /// and a kind this build does not know are all present.
+    fn sample() -> SavedLayout {
+        layout(SavedNode::Split {
+            axis: SavedAxis::Vertical,
+            ratio: 0.3,
+            a: Box::new(SavedNode::Tile(SavedTile {
+                label: Some("core".to_owned()),
+                active: 1,
+                tabs: vec![
+                    saved_tab("router", "terminal", Some("session-1")),
+                    saved_tab("switch", "terminal", Some("session-2")),
+                ],
+            })),
+            b: Box::new(SavedNode::Split {
+                axis: SavedAxis::Horizontal,
+                ratio: 0.65,
+                a: Box::new(tile(vec![saved_tab("desk", "rdp", Some("session-3"))])),
+                b: Box::new(tile(vec![saved_tab("scratch", "terminal", None)])),
+            }),
+        })
+    }
+
+    fn placeholder_tab(tracker: &LiveTracker, saved: &SavedTab) -> Tab {
+        Tab::new(
+            tracker,
+            saved.title.clone(),
+            saved.session.clone(),
+            Content::Placeholder {
+                kind: saved.kind.clone(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_saved_layout_round_trips_through_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = sample();
+
+        store(&dir).save(&layout).expect("save");
+        let outcome = store(&dir).load();
+
+        assert_eq!(outcome.layout, Some(layout));
+        assert!(outcome.notice.is_none());
+    }
+
+    #[test]
+    fn a_missing_file_gives_no_layout_and_no_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let outcome = store(&dir).load();
+
+        assert!(outcome.layout.is_none());
+        assert!(outcome.notice.is_none());
+    }
+
+    #[test]
+    fn a_corrupt_file_gives_no_layout_and_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(dir.path().join(LAYOUT_FILE_NAME), "not [ toml").expect("write");
+
+        let outcome = store.load();
+
+        assert!(outcome.layout.is_none());
+        assert!(outcome.notice.is_some());
+    }
+
+    #[test]
+    fn a_corrupt_file_falls_back_to_the_newest_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        let layout = sample();
+        store.save(&layout).expect("first save");
+        store.save(&layout).expect("second save");
+        std::fs::write(dir.path().join(LAYOUT_FILE_NAME), "\0\0 garbage").expect("corrupt");
+
+        let outcome = store.load();
+
+        assert_eq!(outcome.layout, Some(layout));
+        assert!(outcome.notice.is_some(), "restoring a backup is reported");
+    }
+
+    #[test]
+    fn a_file_with_wrong_types_is_unreadable_not_a_crash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\n[root]\nnode = \"tile\"\ntabs = 7\n",
+        )
+        .expect("write");
+
+        let outcome = store.load();
+
+        assert!(outcome.layout.is_none());
+        assert!(outcome.notice.is_some());
+    }
+
+    #[test]
+    fn capturing_and_rebuilding_reproduces_structure_labels_and_bindings() {
+        let tracker = LiveTracker::default();
+        let saved = sample().sanitized().expect("within bounds");
+
+        let tiling = saved
+            .clone()
+            .into_tiling(&mut |tab| placeholder_tab(&tracker, tab));
+
+        assert_eq!(tiling.len(), 3);
+        assert_eq!(tracker.live(), 4);
+        assert_eq!(SavedLayout::capture(&tiling), saved);
+    }
+
+    #[test]
+    fn rebuilding_keeps_the_active_tab_and_the_split_ratios() {
+        let tracker = LiveTracker::default();
+        let tiling = sample()
+            .sanitized()
+            .expect("within bounds")
+            .into_tiling(&mut |tab| placeholder_tab(&tracker, tab));
+
+        let ratios: Vec<(Axis, f32)> = tiling.splits().iter().map(|s| (s.axis, s.ratio)).collect();
+        assert!(ratios.contains(&(Axis::Vertical, 0.3)));
+        assert!(ratios.contains(&(Axis::Horizontal, 0.65)));
+        let labelled = tiling
+            .tiles()
+            .find(|(_, tile)| tile.label() == Some("core"))
+            .expect("the labelled tile");
+        assert_eq!(labelled.1.active_tab().map(Tab::title), Some("switch"));
+    }
+
+    #[test]
+    fn an_unknown_kind_survives_a_round_trip() {
+        let tracker = LiveTracker::default();
+        let tiling = sample()
+            .sanitized()
+            .expect("within bounds")
+            .into_tiling(&mut |tab| placeholder_tab(&tracker, tab));
+
+        let captured = SavedLayout::capture(&tiling);
+
+        let kinds: Vec<&str> = tiling.tabs().map(|tab| tab.content().kind()).collect();
+        assert!(kinds.contains(&"rdp"));
+        assert_eq!(captured, sample().sanitized().expect("within bounds"));
+    }
+
+    #[test]
+    fn emptied_tiles_in_a_file_are_dropped_on_rebuild() {
+        let tracker = LiveTracker::default();
+        let saved = layout(SavedNode::Split {
+            axis: SavedAxis::Vertical,
+            ratio: 0.5,
+            a: Box::new(tile(vec![])),
+            b: Box::new(tile(vec![saved_tab("only", "terminal", None)])),
+        });
+
+        let tiling = saved.into_tiling(&mut |tab| placeholder_tab(&tracker, tab));
+
+        assert_eq!(tiling.len(), 1);
+        assert_eq!(tracker.live(), 1);
+    }
+
+    #[test]
+    fn ratios_are_clamped_and_non_finite_ones_reset() {
+        let node = |ratio| SavedNode::Split {
+            axis: SavedAxis::Vertical,
+            ratio,
+            a: Box::new(tile(vec![])),
+            b: Box::new(tile(vec![])),
+        };
+        let ratio_of = |layout: SavedLayout| match layout.root {
+            SavedNode::Split { ratio, .. } => ratio,
+            SavedNode::Tile(_) => unreachable!("a split"),
+        };
+
+        assert_eq!(
+            ratio_of(layout(node(0.0)).sanitized().expect("ok")),
+            MIN_RATIO
+        );
+        assert_eq!(
+            ratio_of(layout(node(9.0)).sanitized().expect("ok")),
+            MAX_RATIO
+        );
+        assert_eq!(
+            ratio_of(layout(node(f32::NAN)).sanitized().expect("ok")),
+            0.5
+        );
+        assert_eq!(
+            ratio_of(layout(node(f32::INFINITY)).sanitized().expect("ok")),
+            0.5
+        );
+    }
+
+    #[test]
+    fn strings_lose_control_characters_and_an_empty_kind_becomes_unknown() {
+        let mut tile = SavedTile {
+            label: Some("\x1b[2J  ".to_owned()),
+            active: 99,
+            tabs: vec![saved_tab("a\r\nb", "", Some("\u{7}"))],
+        };
+        tile.tabs.push(saved_tab("ok", "terminal", Some("key")));
+
+        let clean = layout(SavedNode::Tile(tile)).sanitized().expect("ok");
+
+        let SavedNode::Tile(tile) = clean.root else {
+            unreachable!("a tile")
+        };
+        assert_eq!(tile.label.as_deref(), Some("[2J"));
+        assert_eq!(tile.active, 1, "clamped to the last tab");
+        assert_eq!(tile.tabs[0].title, "ab");
+        assert_eq!(tile.tabs[0].kind, UNKNOWN_KIND);
+        assert_eq!(tile.tabs[0].session, None);
+        assert_eq!(tile.tabs[1].session.as_deref(), Some("key"));
+    }
+
+    fn chain(depth: usize) -> SavedNode {
+        let mut node = tile(vec![]);
+        for _ in 0..depth {
+            node = SavedNode::Split {
+                axis: SavedAxis::Vertical,
+                ratio: 0.5,
+                a: Box::new(node),
+                b: Box::new(tile(vec![])),
+            };
+        }
+        node
+    }
+
+    #[test]
+    fn a_layout_nested_too_deeply_is_rejected() {
+        assert!(layout(chain(MAX_DEPTH)).sanitized().is_ok());
+        assert_eq!(
+            layout(chain(MAX_DEPTH + 1)).sanitized().err(),
+            Some(LayoutError::NestedTooDeeply)
+        );
+    }
+
+    #[test]
+    fn a_layout_with_too_many_tiles_or_tabs_is_rejected() {
+        // Balanced trees stay within the depth bound, so only the tile count can reject them.
+        fn balanced(tiles: usize) -> SavedNode {
+            if tiles <= 1 {
+                return tile(vec![]);
+            }
+            SavedNode::Split {
+                axis: SavedAxis::Vertical,
+                ratio: 0.5,
+                a: Box::new(balanced(tiles / 2)),
+                b: Box::new(balanced(tiles - tiles / 2)),
+            }
+        }
+        assert!(layout(balanced(MAX_TILES)).sanitized().is_ok());
+        assert_eq!(
+            layout(balanced(MAX_TILES + 1)).sanitized().err(),
+            Some(LayoutError::TilesOverLimit)
+        );
+
+        let many = |n| {
+            tile(
+                (0..n)
+                    .map(|i| saved_tab(&format!("t{i}"), "terminal", None))
+                    .collect(),
+            )
+        };
+        assert!(layout(many(MAX_TABS)).sanitized().is_ok());
+        assert_eq!(
+            layout(many(MAX_TABS + 1)).sanitized().err(),
+            Some(LayoutError::TabsOverLimit)
+        );
+    }
+
+    #[test]
+    fn a_rejected_file_gives_no_layout_and_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        store.save(&layout(chain(MAX_DEPTH + 4))).expect("save");
+
+        let outcome = store.load();
+
+        assert!(outcome.layout.is_none());
+        assert!(outcome.notice.is_some());
+    }
+
+    #[test]
+    fn only_a_layout_with_something_to_restore_is_worth_offering() {
+        let single = layout(tile(vec![saved_tab("Terminal 1", "terminal", None)]));
+        assert!(!single.is_worth_restoring());
+        assert!(!layout(tile(vec![])).is_worth_restoring());
+
+        let two_tabs = layout(tile(vec![
+            saved_tab("a", "terminal", None),
+            saved_tab("b", "terminal", None),
+        ]));
+        assert!(two_tabs.is_worth_restoring());
+
+        let bound = layout(tile(vec![saved_tab("a", "terminal", Some("s"))]));
+        assert!(bound.is_worth_restoring());
+
+        let labelled = layout(SavedNode::Tile(SavedTile {
+            label: Some("x".to_owned()),
+            active: 0,
+            tabs: vec![saved_tab("a", "terminal", None)],
+        }));
+        assert!(labelled.is_worth_restoring());
+
+        assert!(sample().is_worth_restoring());
+        assert!(layout(chain(1)).is_worth_restoring());
+    }
+}

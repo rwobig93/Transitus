@@ -1,0 +1,32 @@
+//! Builders shared by the session tree's tests.
+
+use transitus_core::model::{
+    Folder, FolderId, ProtocolConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
+};
+
+pub fn folder(name: &str, parent: Option<FolderId>) -> Folder {
+    Folder {
+        id: FolderId::random(),
+        name: name.to_owned(),
+        parent,
+        schema_version: Folder::SCHEMA_VERSION,
+    }
+}
+
+pub fn session(name: &str, folder: FolderId, host: &str, tags: &[&str]) -> Session {
+    Session {
+        id: SessionId::random(),
+        name: name.to_owned(),
+        folder,
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        protocol: ProtocolConfig::Ssh(SshSessionConfig {
+            host: host.to_owned(),
+            port: 22,
+            auth_method: SshAuthMethod::Agent,
+            algorithm_profile: None,
+            credential: None,
+            proxy: None,
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+    }
+}

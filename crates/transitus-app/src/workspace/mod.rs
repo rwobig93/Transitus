@@ -1,0 +1,1876 @@
+//! The center workspace: tabs and tiling. [`Workspace`] owns every terminal (and, later, remote
+//! display) the user has open, arranged as tiles that each hold a tab bar.
+//!
+//! # Model
+//!
+//! - A **tile** ([`tabs::Tile`]) is one region of the layout with its own tab bar, an optional
+//!   user label (defaulting to the active tab's title, which is the session name) and one active
+//!   tab whose content fills the tile.
+//! - The **tiling** ([`tiling::Tiling`]) arranges tiles with iced's `pane_grid`: split, drag the
+//!   dividers to resize, maximize one tile and restore, move focus by direction.
+//! - A **tab** ([`Tab`]) holds a [`Content`] (a terminal today; 7-1 adds a variant for remote
+//!   displays), a title and an optional opaque session key.
+//! - Dragging a tab onto the middle of a tile moves it there, onto a tile edge splits a new tile
+//!   off that side, onto another tab's slot reorders or inserts. Dragging a tab out of the
+//!   window emits [`Event::TabDraggedOut`].
+//!
+//! Plain types carry all behaviour and are unit tested (`tabs`, `tiling`, `persist`); the
+//! `pane_grid` glue is thin. Only the active tab of a tile is drawn: hidden tabs and tiles hidden
+//! by maximizing stay alive with their GPU resources until closed.
+//!
+//! # Teardown
+//!
+//! Every close path (tab button or shortcut, closing a tile, [`Workspace::close_all`], a
+//! restore replacing the layout) moves the tab out of the layout, reports
+//! [`Event::TabClosed`] and drops it, which drops its terminal, grid and scrollback and (at the
+//! next frame) its GPU buffers and atlas. [`Workspace::live_tracker`] counts live tabs so tests
+//! can assert zero after closing everything; a session integration can take guards from it for
+//! its own resources. Scrollback may hold sensitive text, so dropping promptly matters for
+//! confidentiality as well as memory.
+//!
+//! # For other items
+//!
+//! - 5-11 (sessions): open a tab with [`Workspace::open_terminal`], keep its [`TabId`], feed the
+//!   terminal through [`Workspace::terminal_mut`], and drain [`Workspace::take_events`] each
+//!   update for [`Event::TerminalResized`] (resize the PTY) and [`Event::TabClosed`] (tear the
+//!   transport down). After [`Event::LayoutRestored`] walk [`Workspace::tabs`] and reconnect
+//!   tabs that have a session key.
+//! - 4-7 (windows): consume [`Event::TabDraggedOut`]; [`Workspace::detach_tab`] takes the tab
+//!   out without closing it and [`Workspace::attach_tab`] puts it into another workspace. There
+//!   is one `Workspace` per window (`window_modes`); they share one [`LiveTracker`]
+//!   ([`Workspace::with_tracker`], [`Workspace::empty`]) so a tab stays counted after it moves.
+//!   [`Workspace::subscription`] tags each message with the window whose event produced it, so
+//!   the host routes it to that window's workspace only.
+//! - 7-1 (remote display): add a [`Content`] variant, its arms in `Content::view`/`kind`, and
+//!   a kind name for the saved layout; nothing else changes.
+//!
+//! # Persistence
+//!
+//! With [`Workspace::load_persisted`] the layout is saved to `workspace-layout.toml` in the
+//! config directory after every change (divider drags are debounced) and offered for restore on
+//! the next launch when it holds more than a fresh start does. Saving is paused while the offer
+//! is open. A missing, corrupt or oversized file means a fresh start (see `persist`).
+//!
+//! # Shortcuts
+//!
+//! | Keys | Action |
+//! |------|--------|
+//! | Ctrl+Shift+T / Ctrl+Shift+W | New tab / close the active tab of the focused tile |
+//! | Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab of the focused tile |
+//! | Ctrl+Shift+E / Ctrl+Shift+O | Split the focused tile side by side / one above the other |
+//! | Ctrl+Shift+X | Maximize / restore the focused tile |
+//! | Ctrl+Shift+L | Rename (label) the focused tile |
+//! | Alt+Shift+Arrows | Move focus to the tile in that direction |
+//! | Escape | Cancel a tab drag or a label edit |
+//!
+//! Ctrl+Alt+arrows and F6/Shift+F6 belong to the panel framework and are never used here.
+
+// The workspace API is complete before its consumers (4-7, 5-11, 7-1) land, so parts of it
+// are unused until then.
+#![allow(dead_code, reason = "host API for 4-7, 5-11 and 7-1")]
+
+mod content;
+mod persist;
+mod tabs;
+mod tiling;
+
+use std::path::Path;
+use std::time::Duration;
+
+use iced::keyboard::key::Named;
+use iced::keyboard::{self, Key};
+use iced::widget::pane_grid::{self, Axis, Direction};
+use iced::widget::{button, column, container, row, space, text};
+use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
+use transitus_term::security_gate::SharedEscapePolicy;
+
+pub use content::{Content, LiveTracker, Tab, TabId};
+use persist::{SavedLayout, SavedTab, WorkspaceStore};
+pub use tabs::Tile;
+use tabs::{DragOutcome, DropTarget, RENAME_INPUT_ID, TabDrag};
+pub use tiling::Pane;
+use tiling::{GridContext, Tiling};
+
+use crate::strings;
+use crate::widgets::terminal::{self, Terminal, TerminalTheme};
+use crate::windows::FromWindow;
+
+/// How long after the last divider movement the layout is saved.
+const RESIZE_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Something the host of the workspace must act on; drain with [`Workspace::take_events`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A terminal's grid changed size; resize the remote PTY (5-11).
+    TerminalResized {
+        tab: TabId,
+        rows: usize,
+        cols: usize,
+    },
+    /// A tab was closed and dropped; tear down whatever session it was bound to (5-11).
+    TabClosed { tab: TabId, session: Option<String> },
+    /// A tab was released outside the window. Nothing has moved: 4-7 opens a window and calls
+    /// [`Workspace::detach_tab`]; until it does the tab simply stays where it is.
+    TabDraggedOut { tab: TabId, window: window::Id },
+    /// The saved layout replaced the open tabs; reconnect the tabs that carry a session key.
+    LayoutRestored,
+}
+
+/// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
+pub struct DetachedTab(Tab);
+
+impl DetachedTab {
+    pub fn id(&self) -> TabId {
+        self.0.id()
+    }
+
+    pub fn title(&self) -> &str {
+        self.0.title()
+    }
+
+    pub fn session(&self) -> Option<&str> {
+        self.0.session()
+    }
+}
+
+/// Keyboard actions on the focused tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    NewTab,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    Focus(Direction),
+    Split(Axis),
+    ToggleMaximize,
+    Rename,
+}
+
+/// Every event the workspace reacts to. Routed by `App::update` to [`Workspace::update`].
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// A terminal widget message, routed to the terminal with that id.
+    Terminal(terminal::Message),
+    Focus(Pane),
+    Resized(pane_grid::ResizeEvent),
+    PaneDragged(pane_grid::DragEvent),
+    NewTab(Pane),
+    TabPressed(Pane, TabId),
+    CloseTab(TabId),
+    CloseTile(Pane),
+    CloseAll,
+    Split(Pane, Axis),
+    ToggleMaximize(Pane),
+    Action(Action),
+    BeginRename(Pane),
+    RenameInput(String),
+    RenameCommit,
+    RenameCancel,
+    DragMoved(Point),
+    DragOver(DropTarget),
+    DragLeave(DropTarget),
+    DragReleased,
+    DragCancelled,
+    DragCursorLeft(window::Id),
+    DragCursorEntered,
+    RestoreAccepted,
+    RestoreDismissed,
+    PersistTick,
+}
+
+impl Message {
+    /// Whether the user clicked into the workspace (a terminal, a tile, a tab), which takes
+    /// keyboard focus back from a focused panel.
+    pub fn claims_keyboard(&self) -> bool {
+        match self {
+            Self::Terminal(message) => message.is_focus_request(),
+            Self::Focus(_) | Self::TabPressed(..) => true,
+            _ => false,
+        }
+    }
+}
+
+/// A tile label being edited.
+struct Rename {
+    pane: Pane,
+    buffer: String,
+}
+
+/// Saving and restoring the layout.
+#[derive(Default)]
+struct Persistence {
+    store: Option<WorkspaceStore>,
+    /// The layout as last written (or loaded), to skip saves when nothing changed.
+    saved: Option<SavedLayout>,
+    /// A saved layout the user has not accepted or dismissed yet; saving is paused meanwhile.
+    offer: Option<SavedLayout>,
+    notice: Option<String>,
+    /// A divider moved since the last save; saved after [`RESIZE_SAVE_DELAY`].
+    resize_dirty: bool,
+}
+
+/// The tabs and tiles of the main window. See the module docs.
+pub struct Workspace {
+    tiling: Tiling,
+    escape_policy: SharedEscapePolicy,
+    tracker: LiveTracker,
+    /// Numbers the default titles ("Terminal 3").
+    tabs_opened: u32,
+    drag: Option<TabDrag>,
+    rename: Option<Rename>,
+    events: Vec<Event>,
+    persistence: Persistence,
+    /// Whether this workspace may hold keyboard focus at all; false while a panel of its window
+    /// has focus ([`set_keyboard_focus`](Self::set_keyboard_focus)).
+    keyboard: bool,
+}
+
+impl Workspace {
+    /// A workspace with one tile holding one terminal that has no transport yet (5-11 opens
+    /// real sessions). Debug builds with `TRANSITUS_DEV_TERMINAL_DEMO=1` start with two tiles
+    /// and three tabs instead, each showing the terminal demo stream.
+    pub fn new(escape_policy: SharedEscapePolicy) -> Self {
+        Self::with_tracker(escape_policy, LiveTracker::default())
+    }
+
+    /// Like [`new`](Self::new), counting its tabs with `tracker` (shared by every window).
+    pub fn with_tracker(escape_policy: SharedEscapePolicy, tracker: LiveTracker) -> Self {
+        let mut workspace = Self::empty(escape_policy, tracker);
+        let first = workspace.tiling.focus();
+        workspace.open_new_terminal(first);
+        #[cfg(debug_assertions)]
+        if dev_demo_enabled() {
+            workspace.open_new_terminal(first);
+            if let Some(second) = workspace.tiling.split(first, Axis::Vertical) {
+                workspace.open_new_terminal(second);
+            }
+        }
+        workspace
+    }
+
+    /// A workspace with one empty tile, for a window that receives its tabs from elsewhere (a
+    /// dragged-out tab, a session opened in its own window). It is not saved unless
+    /// [`load_persisted`](Self::load_persisted) is called.
+    pub fn empty(escape_policy: SharedEscapePolicy, tracker: LiveTracker) -> Self {
+        Self {
+            tiling: Tiling::new(),
+            escape_policy,
+            tracker,
+            tabs_opened: 0,
+            drag: None,
+            rename: None,
+            events: Vec::new(),
+            persistence: Persistence::default(),
+            keyboard: true,
+        }
+    }
+
+    /// Starts saving the layout to `config_dir` and loads what an earlier run saved, offering
+    /// to restore it. Never fails: see the module docs.
+    pub fn load_persisted(&mut self, config_dir: &Path) {
+        match WorkspaceStore::open(config_dir) {
+            Ok(store) => {
+                let outcome = store.load();
+                self.persistence.notice = outcome.notice;
+                if let Some(layout) = outcome.layout {
+                    self.persistence.saved = Some(layout.clone());
+                    if layout.is_worth_restoring() {
+                        self.persistence.offer = Some(layout);
+                    }
+                }
+                self.persistence.store = Some(store);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "workspace layout cannot be stored");
+                self.persistence.notice =
+                    Some(strings::workspace_layout_unavailable(&err.to_string()));
+            }
+        }
+    }
+
+    // ---- Host API ----
+
+    /// Opens a tab holding `terminal` in the focused tile and makes it active. `title`
+    /// defaults to the session name; `session` is an opaque key stored with the tab.
+    pub fn open_terminal(
+        &mut self,
+        title: impl Into<String>,
+        session: Option<String>,
+        terminal: Terminal,
+    ) -> TabId {
+        self.open_content(title, session, Content::Terminal(Box::new(terminal)))
+    }
+
+    /// Opens a tab with any [`Content`] in the focused tile.
+    pub fn open_content(
+        &mut self,
+        title: impl Into<String>,
+        session: Option<String>,
+        content: Content,
+    ) -> TabId {
+        let pane = self.tiling.focus();
+        let id = self.add_tab(pane, Tab::new(&self.tracker, title, session, content));
+        self.persist();
+        id
+    }
+
+    /// Closes a tab and drops its content. False if there is no such tab.
+    pub fn close_tab(&mut self, id: TabId) -> bool {
+        match self.tiling.remove_tab(id) {
+            Some(tab) => {
+                self.retire(tab);
+                self.changed();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Closes a tile and all its tabs. The last tile stays, emptied.
+    pub fn close_tile(&mut self, pane: Pane) {
+        let tabs = match self.tiling.close_pane(pane) {
+            Some(mut tile) => tile.take_all(),
+            None if self.tiling.len() == 1 => self
+                .tiling
+                .tile_mut(pane)
+                .map(Tile::take_all)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        for tab in tabs {
+            self.retire(tab);
+        }
+        self.changed();
+    }
+
+    /// Closes every tab and leaves one empty tile.
+    pub fn close_all(&mut self) {
+        for tab in self.tiling.close_all() {
+            self.retire(tab);
+        }
+        self.changed();
+    }
+
+    /// Closes every tab for good because the window is going away (app exit, mode switch),
+    /// reporting [`Event::TabClosed`] for each. Unlike [`close_all`](Self::close_all) the saved
+    /// layout is left as it was and saving stops, so the next launch can still offer it.
+    pub fn shut_down(&mut self) {
+        self.persistence.store = None;
+        self.persistence.offer = None;
+        for tab in self.tiling.close_all() {
+            self.retire(tab);
+        }
+        self.drag = None;
+        self.rename = None;
+    }
+
+    /// Whether the window's keyboard input belongs to this workspace. False while a panel has
+    /// focus (F6): the active terminal is unfocused, so keys typed into the panel never reach
+    /// it. True gives focus back to the focused tile's active terminal.
+    pub fn set_keyboard_focus(&mut self, keyboard: bool) {
+        if self.keyboard != keyboard {
+            self.keyboard = keyboard;
+            self.settle();
+        }
+    }
+
+    pub fn has_keyboard_focus(&self) -> bool {
+        self.keyboard
+    }
+
+    /// The escape-sequence policy every terminal of this workspace is created with.
+    pub fn escape_policy(&self) -> &SharedEscapePolicy {
+        &self.escape_policy
+    }
+
+    /// The tile that has focus (it always exists).
+    pub fn focused_pane(&self) -> Pane {
+        self.tiling.focus()
+    }
+
+    /// Whether the tab `id` is in this workspace.
+    pub fn contains_tab(&self, id: TabId) -> bool {
+        self.tiling.find_tab(id).is_some()
+    }
+
+    /// Takes a tab out without closing it, for opening it in another window. No
+    /// [`Event::TabClosed`] is reported: the session lives on.
+    pub fn detach_tab(&mut self, id: TabId) -> Option<DetachedTab> {
+        let tab = self.tiling.remove_tab(id)?;
+        self.changed();
+        Some(DetachedTab(tab))
+    }
+
+    /// Puts a detached tab into the focused tile.
+    pub fn attach_tab(&mut self, detached: DetachedTab) -> TabId {
+        let pane = self.tiling.focus();
+        let id = self.add_tab(pane, detached.0);
+        self.persist();
+        id
+    }
+
+    /// The terminal of tab `id`, for feeding output.
+    pub fn terminal_mut(&mut self, id: TabId) -> Option<&mut Terminal> {
+        self.tiling.tab_mut(id)?.content_mut().terminal_mut()
+    }
+
+    /// Every open tab.
+    pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tiling.tabs()
+    }
+
+    /// The active tab of the focused tile.
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tiling.focused_tile()?.active_tab()
+    }
+
+    pub fn tile_count(&self) -> usize {
+        self.tiling.len()
+    }
+
+    /// Counts live tabs; see the module docs.
+    pub fn live_tracker(&self) -> &LiveTracker {
+        &self.tracker
+    }
+
+    /// Takes the events the host must act on.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// A problem with the saved layout to show the user, if there is one.
+    pub fn notice(&self) -> Option<&str> {
+        self.persistence.notice.as_deref()
+    }
+
+    // ---- Update ----
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Terminal traffic (hover, sync) and drag tracking never change the layout.
+        let layout_changed = !matches!(
+            message,
+            Message::Terminal(_)
+                | Message::PersistTick
+                | Message::DragMoved(_)
+                | Message::DragOver(_)
+                | Message::DragLeave(_)
+                | Message::DragCursorEntered
+                | Message::DragCursorLeft(_)
+                | Message::Resized(_)
+                | Message::RenameInput(_)
+        );
+        // The debounce timer saves a divider move that is still unsaved.
+        let debounce_elapsed = matches!(message, Message::PersistTick);
+        let mut task = Task::none();
+        match message {
+            Message::Terminal(message) => self.route_terminal(message),
+            Message::Focus(pane) => {
+                if self
+                    .rename
+                    .as_ref()
+                    .is_some_and(|rename| rename.pane != pane)
+                {
+                    self.commit_rename();
+                }
+                self.tiling.set_focus(pane);
+            }
+            Message::Resized(event) => {
+                self.tiling.resize(event.split, event.ratio);
+                self.persistence.resize_dirty = true;
+            }
+            Message::PaneDragged(pane_grid::DragEvent::Dropped { pane, target }) => {
+                self.tiling.drop_pane(pane, target);
+            }
+            Message::PaneDragged(_) => {}
+            Message::NewTab(pane) => {
+                self.tiling.set_focus(pane);
+                self.open_new_terminal(pane);
+            }
+            Message::TabPressed(pane, id) => {
+                self.commit_rename();
+                self.tiling.set_focus(pane);
+                if let Some(tile) = self.tiling.tile_mut(pane) {
+                    tile.activate(id);
+                }
+                self.drag = Some(TabDrag::new(id));
+            }
+            Message::CloseTab(id) => {
+                self.close_tab(id);
+            }
+            Message::CloseTile(pane) => self.close_tile(pane),
+            Message::CloseAll => self.close_all(),
+            Message::Split(pane, axis) => self.split(pane, axis),
+            Message::ToggleMaximize(pane) => self.tiling.toggle_maximize(pane),
+            Message::Action(action) => task = self.act(action),
+            Message::BeginRename(pane) => task = self.begin_rename(pane),
+            Message::RenameInput(buffer) => {
+                if let Some(rename) = &mut self.rename {
+                    rename.buffer = buffer.chars().take(content::MAX_TITLE_CHARS).collect();
+                }
+            }
+            Message::RenameCommit => self.commit_rename(),
+            Message::RenameCancel => self.rename = None,
+            Message::DragMoved(point) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.moved(point);
+                }
+            }
+            Message::DragOver(target) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.hover_over(target);
+                }
+            }
+            Message::DragLeave(target) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.hover_left(target);
+                }
+            }
+            Message::DragCursorLeft(window) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.cursor_left(window);
+                }
+            }
+            Message::DragCursorEntered => {
+                if let Some(drag) = &mut self.drag {
+                    drag.cursor_entered();
+                }
+            }
+            Message::DragReleased => self.finish_drag(),
+            Message::DragCancelled => self.drag = None,
+            Message::RestoreAccepted => self.restore(),
+            Message::RestoreDismissed => self.persistence.offer = None,
+            Message::PersistTick => self.persistence.resize_dirty = false,
+        }
+        self.settle();
+        if layout_changed || debounce_elapsed {
+            self.persist();
+        }
+        task
+    }
+
+    /// [`settle`](Self::settle), then save the layout: for changes made through the host API.
+    fn changed(&mut self) {
+        self.settle();
+        self.persist();
+    }
+
+    /// Keeps derived state valid after any change: a rename or drag that refers to something
+    /// that no longer exists ends, and terminals learn whether they have focus.
+    fn settle(&mut self) {
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|rename| self.tiling.tile(rename.pane).is_none())
+        {
+            self.rename = None;
+        }
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| self.tiling.find_tab(drag.tab()).is_none())
+        {
+            self.drag = None;
+        }
+        let focus = self.tiling.focus();
+        let keyboard = self.keyboard;
+        for (pane, tile) in self.tiling.tiles_mut() {
+            let active = tile.active_index();
+            for (index, tab) in tile.tabs_mut().iter_mut().enumerate() {
+                if let Some(terminal) = tab.content_mut().terminal_mut() {
+                    terminal.set_focused(keyboard && pane == focus && index == active);
+                }
+            }
+        }
+    }
+
+    fn add_tab(&mut self, pane: Pane, tab: Tab) -> TabId {
+        let id = tab.id();
+        match self.tiling.tile_mut(pane) {
+            Some(tile) => tile.push(tab),
+            None => {
+                // The tile vanished: use the focused one, which always exists.
+                let focus = self.tiling.focus();
+                if let Some(tile) = self.tiling.tile_mut(focus) {
+                    tile.push(tab);
+                }
+            }
+        }
+        self.settle();
+        id
+    }
+
+    fn open_new_terminal(&mut self, pane: Pane) -> TabId {
+        self.tabs_opened += 1;
+        let title = strings::workspace_tab_title(self.tabs_opened);
+        let terminal = Terminal::interim(self.escape_policy.clone());
+        let tab = Tab::new(
+            &self.tracker,
+            title,
+            None,
+            Content::Terminal(Box::new(terminal)),
+        );
+        self.add_tab(pane, tab)
+    }
+
+    /// Reports a tab as closed and drops it.
+    fn retire(&mut self, tab: Tab) {
+        self.events.push(Event::TabClosed {
+            tab: tab.id(),
+            session: tab.session().map(str::to_owned),
+        });
+        drop(tab);
+    }
+
+    fn split(&mut self, pane: Pane, axis: Axis) {
+        if let Some(new) = self.tiling.split(pane, axis) {
+            self.open_new_terminal(new);
+        }
+    }
+
+    fn route_terminal(&mut self, message: terminal::Message) {
+        let id = message.id();
+        let Some(tab) = self
+            .tiling
+            .tabs_mut()
+            .find(|tab| tab.content().terminal().is_some_and(|t| t.id() == id))
+        else {
+            return;
+        };
+        let tab_id = tab.id();
+        let event = tab
+            .content_mut()
+            .terminal_mut()
+            .and_then(|terminal| terminal.update(message));
+        if let Some(terminal::Event::Resized { rows, cols }) = event {
+            self.events.push(Event::TerminalResized {
+                tab: tab_id,
+                rows,
+                cols,
+            });
+        }
+    }
+
+    fn act(&mut self, action: Action) -> Task<Message> {
+        let focus = self.tiling.focus();
+        match action {
+            Action::NewTab => {
+                self.open_new_terminal(focus);
+            }
+            Action::CloseTab => {
+                if let Some(id) = self
+                    .tiling
+                    .focused_tile()
+                    .and_then(Tile::active_tab)
+                    .map(Tab::id)
+                {
+                    self.close_tab(id);
+                }
+            }
+            Action::NextTab | Action::PreviousTab => {
+                let delta = if action == Action::NextTab { 1 } else { -1 };
+                if let Some(tile) = self.tiling.focused_tile_mut() {
+                    tile.cycle(delta);
+                }
+            }
+            Action::Focus(direction) => {
+                self.tiling.focus_direction(direction);
+            }
+            Action::Split(axis) => self.split(focus, axis),
+            Action::ToggleMaximize => self.tiling.toggle_maximize(focus),
+            Action::Rename => return self.begin_rename(focus),
+        }
+        Task::none()
+    }
+
+    fn begin_rename(&mut self, pane: Pane) -> Task<Message> {
+        let Some(tile) = self.tiling.tile(pane) else {
+            return Task::none();
+        };
+        self.rename = Some(Rename {
+            pane,
+            buffer: tile.display_name().to_owned(),
+        });
+        self.tiling.set_focus(pane);
+        iced::widget::operation::focus(RENAME_INPUT_ID)
+    }
+
+    /// Applies the label being edited; empty text clears the label.
+    fn commit_rename(&mut self) {
+        if let Some(rename) = self.rename.take()
+            && let Some(tile) = self.tiling.tile_mut(rename.pane)
+        {
+            // Committing the untouched default (the session name) must not turn it into a
+            // fixed label.
+            if tile.label().is_none() && rename.buffer == tile.display_name() {
+                return;
+            }
+            tile.set_label(&rename.buffer);
+        }
+    }
+
+    fn finish_drag(&mut self) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let tab = drag.tab();
+        match drag.finish() {
+            DragOutcome::Click | DragOutcome::Cancelled => {}
+            DragOutcome::Dropped(target) => {
+                self.tiling.place_tab(tab, target);
+            }
+            DragOutcome::DraggedOut(window) => {
+                self.events.push(Event::TabDraggedOut { tab, window });
+            }
+        }
+    }
+
+    /// Replaces the open tabs with the offered saved layout.
+    fn restore(&mut self) {
+        let Some(layout) = self.persistence.offer.take() else {
+            return;
+        };
+        for tab in self.tiling.close_all() {
+            self.retire(tab);
+        }
+        let (tracker, policy) = (self.tracker.clone(), self.escape_policy.clone());
+        let mut opened = self.tabs_opened;
+        self.tiling = layout.into_tiling(&mut |saved: &SavedTab| {
+            opened += 1;
+            restored_tab(&tracker, &policy, saved, opened)
+        });
+        self.tabs_opened = opened;
+        self.drag = None;
+        self.rename = None;
+        self.events.push(Event::LayoutRestored);
+    }
+
+    /// Writes the layout if it changed. Paused while a restore offer is open or a tab is being
+    /// dragged. A failed save is reported and retried on the next change.
+    fn persist(&mut self) {
+        if self.persistence.offer.is_some() || self.drag.as_ref().is_some_and(TabDrag::is_active) {
+            return;
+        }
+        let Some(store) = &self.persistence.store else {
+            return;
+        };
+        let snapshot = SavedLayout::capture(&self.tiling);
+        if self.persistence.saved.as_ref() == Some(&snapshot) {
+            return;
+        }
+        match store.save(&snapshot) {
+            Ok(()) => {
+                self.persistence.saved = Some(snapshot);
+                self.persistence.notice = None;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "workspace layout could not be saved");
+                self.persistence.notice =
+                    Some(strings::workspace_layout_save_failed(&err.to_string()));
+            }
+        }
+    }
+
+    // ---- View ----
+
+    /// The tiles, under an optional banner for a restore offer or a layout problem.
+    pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
+        let context = GridContext {
+            theme,
+            drag: self.drag.as_ref().filter(|drag| drag.is_active()),
+            renaming: self
+                .rename
+                .as_ref()
+                .map(|rename| (rename.pane, rename.buffer.as_str())),
+        };
+        // Always two children, so the grid keeps its widget state when the banner comes and
+        // goes.
+        let banner: Element<'_, Message> = self.banner().unwrap_or_else(|| space().into());
+        column![banner, tiling::view(&self.tiling, &context)]
+            .spacing(4)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn banner(&self) -> Option<Element<'_, Message>> {
+        let content: Element<'_, Message> = if let Some(offer) = &self.persistence.offer {
+            row![
+                text(strings::workspace_restore_offer(
+                    offer.tab_count(),
+                    offer.tile_count()
+                )),
+                space::horizontal(),
+                button(text(strings::WORKSPACE_RESTORE)).on_press(Message::RestoreAccepted),
+                button(text(strings::WORKSPACE_RESTORE_DISMISS))
+                    .on_press(Message::RestoreDismissed),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            text(self.persistence.notice.as_deref()?).size(13).into()
+        };
+        Some(
+            container(content)
+                .padding([4, 8])
+                .width(Length::Fill)
+                .style(container::rounded_box)
+                .into(),
+        )
+    }
+
+    // ---- Subscription ----
+
+    /// Keyboard shortcuts always; pointer tracking while a tab is pressed; Escape while a
+    /// label is edited; the debounce timer while a divider move is unsaved.
+    ///
+    /// Every message carries the window whose event produced it (see [`FromWindow`]): the host
+    /// runs one workspace per window and hands each only its own window's messages. The
+    /// release that ends a tab drag and the debounce timer carry `None`, so they reach the
+    /// workspace wherever the pointer was released.
+    pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
+        let mut subscriptions = vec![event::listen_with(key_event)];
+        if self.drag.is_some() {
+            subscriptions.push(event::listen_with(drag_event));
+        }
+        if self.rename.is_some() {
+            subscriptions.push(event::listen_with(rename_event));
+        }
+        if self.persistence.resize_dirty {
+            subscriptions
+                .push(time::every(RESIZE_SAVE_DELAY).map(|_| (None, Message::PersistTick)));
+        }
+        Subscription::batch(subscriptions)
+    }
+}
+
+/// The tab for one saved tab: a fresh terminal for `terminal`, a placeholder for a kind this
+/// build cannot create. `number` names tabs whose saved title is empty.
+fn restored_tab(
+    tracker: &LiveTracker,
+    policy: &SharedEscapePolicy,
+    saved: &SavedTab,
+    number: u32,
+) -> Tab {
+    let title = if saved.title.is_empty() {
+        strings::workspace_tab_title(number)
+    } else {
+        saved.title.clone()
+    };
+    let content = if saved.kind == content::KIND_TERMINAL {
+        Content::Terminal(Box::new(Terminal::interim(policy.clone())))
+    } else {
+        Content::Placeholder {
+            kind: saved.kind.clone(),
+        }
+    };
+    Tab::new(tracker, title, saved.session.clone(), content)
+}
+
+/// Whether the terminal demo feed was requested (the same switch the terminal widget reads).
+#[cfg(debug_assertions)]
+fn dev_demo_enabled() -> bool {
+    std::env::var_os("TRANSITUS_DEV_TERMINAL_DEMO").is_some_and(|value| value == "1")
+}
+
+/// The action a key press stands for, if any. See the module docs for the table.
+pub fn shortcut(event: &keyboard::Event) -> Option<Action> {
+    let keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        repeat: false,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let chord = modifiers.control() && modifiers.shift() && !modifiers.alt() && !modifiers.logo();
+    let focus_chord =
+        modifiers.alt() && modifiers.shift() && !modifiers.control() && !modifiers.logo();
+    let tab_chord = modifiers.control() && !modifiers.alt() && !modifiers.logo();
+    match key {
+        Key::Character(c) if chord => match c.to_lowercase().as_str() {
+            "t" => Some(Action::NewTab),
+            "w" => Some(Action::CloseTab),
+            "e" => Some(Action::Split(Axis::Vertical)),
+            "o" => Some(Action::Split(Axis::Horizontal)),
+            "x" => Some(Action::ToggleMaximize),
+            "l" => Some(Action::Rename),
+            _ => None,
+        },
+        Key::Named(Named::Tab) if tab_chord && modifiers.shift() => Some(Action::PreviousTab),
+        Key::Named(Named::Tab) if tab_chord => Some(Action::NextTab),
+        Key::Named(Named::ArrowLeft) if focus_chord => Some(Action::Focus(Direction::Left)),
+        Key::Named(Named::ArrowRight) if focus_chord => Some(Action::Focus(Direction::Right)),
+        Key::Named(Named::ArrowUp) if focus_chord => Some(Action::Focus(Direction::Up)),
+        Key::Named(Named::ArrowDown) if focus_chord => Some(Action::Focus(Direction::Down)),
+        _ => None,
+    }
+}
+
+fn key_event(
+    event: iced::Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    match event {
+        iced::Event::Keyboard(event) => {
+            shortcut(&event).map(|action| (Some(window), Message::Action(action)))
+        }
+        _ => None,
+    }
+}
+
+fn is_escape(event: &keyboard::Event) -> bool {
+    matches!(
+        event,
+        keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }
+    )
+}
+
+fn drag_event(
+    event: iced::Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    let message = match event {
+        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => Message::DragMoved(position),
+        // Any window may see the release (no pointer capture on some platforms); it must end
+        // the drag wherever it happens.
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            return Some((None, Message::DragReleased));
+        }
+        iced::Event::Mouse(mouse::Event::CursorLeft) => Message::DragCursorLeft(window),
+        iced::Event::Mouse(mouse::Event::CursorEntered) => Message::DragCursorEntered,
+        iced::Event::Keyboard(event) if is_escape(&event) => Message::DragCancelled,
+        _ => return None,
+    };
+    Some((Some(window), message))
+}
+
+fn rename_event(
+    event: iced::Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    match event {
+        iced::Event::Keyboard(event) if is_escape(&event) => {
+            Some((Some(window), Message::RenameCancel))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::key::{self, Named};
+    use iced::keyboard::{Location, Modifiers};
+    use transitus_term::security_gate::EscapePolicy;
+
+    use super::tabs::DropZone;
+    use super::*;
+
+    fn policy() -> SharedEscapePolicy {
+        SharedEscapePolicy::new(EscapePolicy::default())
+    }
+
+    /// A workspace with no tabs and no pending events, whatever the environment asks for.
+    fn empty() -> Workspace {
+        let mut workspace = Workspace::new(policy());
+        workspace.close_all();
+        workspace.take_events();
+        workspace
+    }
+
+    fn placeholder() -> Content {
+        Content::Placeholder { kind: "x".into() }
+    }
+
+    fn open(workspace: &mut Workspace, title: &str) -> TabId {
+        workspace.open_content(title, None, placeholder())
+    }
+
+    fn titles(workspace: &Workspace) -> Vec<Vec<String>> {
+        workspace
+            .tiling
+            .tiles()
+            .map(|(_, tile)| tile.tabs().iter().map(|t| t.title().to_owned()).collect())
+            .collect()
+    }
+
+    fn send(workspace: &mut Workspace, message: Message) {
+        let _ = workspace.update(message);
+    }
+
+    fn closed(events: &[Event]) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::TabClosed { .. }))
+            .count()
+    }
+
+    /// `tabs` real terminals spread over `tiles` tiles.
+    fn with_terminals(tiles: usize, tabs_per_tile: usize) -> Workspace {
+        let mut workspace = empty();
+        for tile in 0..tiles {
+            if tile > 0 {
+                let focus = workspace.tiling.focus();
+                let axis = if tile % 2 == 0 {
+                    Axis::Horizontal
+                } else {
+                    Axis::Vertical
+                };
+                workspace.tiling.split(focus, axis).expect("split");
+            }
+            for _ in 0..tabs_per_tile {
+                let pane = workspace.tiling.focus();
+                workspace.open_new_terminal(pane);
+            }
+        }
+        workspace
+    }
+
+    #[test]
+    fn a_new_workspace_has_a_terminal_tab_that_is_focused() {
+        let workspace = Workspace::new(policy());
+        assert!(workspace.tabs().count() >= 1);
+        assert!(
+            workspace
+                .active_tab()
+                .is_some_and(|tab| tab.content().terminal().is_some())
+        );
+        assert_eq!(workspace.live_tracker().live(), workspace.tabs().count());
+    }
+
+    // ---- Teardown (the Tabby-class leak) ----
+
+    const OPENED: usize = 12;
+
+    #[test]
+    fn closing_every_tab_with_its_button_drops_every_terminal() {
+        let mut workspace = with_terminals(3, OPENED / 3);
+        assert_eq!(workspace.live_tracker().live(), OPENED);
+        assert_eq!(workspace.tile_count(), 3);
+
+        let ids: Vec<TabId> = workspace.tabs().map(Tab::id).collect();
+        for id in ids {
+            send(&mut workspace, Message::CloseTab(id));
+        }
+
+        assert_eq!(workspace.live_tracker().live(), 0);
+        assert_eq!(workspace.tabs().count(), 0);
+        assert_eq!(closed(&workspace.take_events()), OPENED);
+        assert_eq!(workspace.tile_count(), 1, "the last tile stays");
+    }
+
+    #[test]
+    fn closing_every_tile_drops_every_terminal() {
+        let mut workspace = with_terminals(4, OPENED / 4);
+        assert_eq!(workspace.live_tracker().live(), OPENED);
+
+        let panes: Vec<Pane> = workspace.tiling.tiles().map(|(pane, _)| pane).collect();
+        for pane in panes {
+            send(&mut workspace, Message::CloseTile(pane));
+        }
+
+        assert_eq!(workspace.live_tracker().live(), 0);
+        assert_eq!(closed(&workspace.take_events()), OPENED);
+        assert_eq!(workspace.tile_count(), 1);
+    }
+
+    #[test]
+    fn close_all_drops_every_terminal() {
+        let mut workspace = with_terminals(3, OPENED / 3);
+        assert_eq!(workspace.live_tracker().live(), OPENED);
+
+        send(&mut workspace, Message::CloseAll);
+
+        assert_eq!(workspace.live_tracker().live(), 0);
+        assert_eq!(closed(&workspace.take_events()), OPENED);
+        assert_eq!(workspace.tile_count(), 1);
+    }
+
+    #[test]
+    fn closing_tabs_with_the_keyboard_drops_them_too() {
+        let mut workspace = with_terminals(2, 3);
+        assert_eq!(workspace.live_tracker().live(), 6);
+
+        for _ in 0..6 {
+            send(&mut workspace, Message::Action(Action::CloseTab));
+        }
+
+        assert_eq!(workspace.live_tracker().live(), 0);
+        assert_eq!(closed(&workspace.take_events()), 6);
+    }
+
+    #[test]
+    fn restoring_a_layout_drops_the_tabs_it_replaces() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut first = empty();
+        first.load_persisted(dir.path());
+        open(&mut first, "a");
+        open(&mut first, "b");
+
+        let mut second = with_terminals(2, 2);
+        second.load_persisted(dir.path());
+        assert!(second.persistence.offer.is_some());
+        assert_eq!(second.live_tracker().live(), 4);
+        second.take_events();
+
+        send(&mut second, Message::RestoreAccepted);
+
+        assert_eq!(
+            second.live_tracker().live(),
+            2,
+            "only the restored tabs live"
+        );
+        assert_eq!(
+            closed(&second.take_events()),
+            4,
+            "each replaced tab is reported so its session can be torn down"
+        );
+    }
+
+    #[test]
+    fn a_dropped_workspace_leaves_no_live_tabs() {
+        let workspace = with_terminals(2, 3);
+        let tracker = workspace.live_tracker().clone();
+        assert_eq!(tracker.live(), 6);
+
+        drop(workspace);
+
+        assert_eq!(tracker.live(), 0);
+    }
+
+    #[test]
+    fn detaching_keeps_the_tab_alive_and_reports_no_close() {
+        let mut workspace = empty();
+        let keep = open(&mut workspace, "keep");
+        let moved = workspace.open_content("moved", Some("s".into()), placeholder());
+
+        let detached = workspace.detach_tab(moved).expect("detached");
+        assert_eq!(detached.title(), "moved");
+        assert_eq!(detached.session(), Some("s"));
+        assert_eq!(
+            workspace.live_tracker().live(),
+            2,
+            "still alive, just not shown"
+        );
+        assert!(workspace.take_events().is_empty());
+        assert_eq!(workspace.tabs().map(Tab::id).collect::<Vec<_>>(), [keep]);
+
+        let attached = workspace.attach_tab(detached);
+        assert_eq!(attached, moved);
+        assert_eq!(workspace.tabs().count(), 2);
+    }
+
+    // ---- Tab drag ----
+
+    fn drag_tab(workspace: &mut Workspace, pane: Pane, tab: TabId, target: DropTarget) {
+        send(workspace, Message::TabPressed(pane, tab));
+        send(workspace, Message::DragMoved(Point::new(100.0, 100.0)));
+        send(workspace, Message::DragMoved(Point::new(160.0, 100.0)));
+        send(workspace, Message::DragOver(target));
+        send(workspace, Message::DragReleased);
+    }
+
+    #[test]
+    fn dragging_a_tab_onto_a_tile_edge_tiles_it_into_a_new_pane() {
+        let mut workspace = empty();
+        open(&mut workspace, "a");
+        let dragged = open(&mut workspace, "b");
+        let pane = workspace.tiling.focus();
+
+        drag_tab(
+            &mut workspace,
+            pane,
+            dragged,
+            DropTarget::Zone {
+                tile: pane,
+                zone: DropZone::Right,
+            },
+        );
+
+        assert_eq!(workspace.tile_count(), 2);
+        assert_eq!(titles(&workspace), [vec!["a"], vec!["b"]]);
+        assert_eq!(workspace.active_tab().map(Tab::id), Some(dragged));
+        assert!(workspace.drag.is_none());
+        assert_eq!(workspace.live_tracker().live(), 2, "moving closes nothing");
+        assert!(workspace.take_events().is_empty());
+    }
+
+    #[test]
+    fn dragging_a_tab_onto_another_tab_reorders_it() {
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        open(&mut workspace, "b");
+        open(&mut workspace, "c");
+        let pane = workspace.tiling.focus();
+
+        drag_tab(
+            &mut workspace,
+            pane,
+            first,
+            DropTarget::Tab {
+                tile: pane,
+                index: 2,
+            },
+        );
+
+        assert_eq!(titles(&workspace), [vec!["b", "c", "a"]]);
+    }
+
+    #[test]
+    fn a_plain_click_on_a_tab_activates_it_and_never_restructures() {
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        open(&mut workspace, "b");
+        let pane = workspace.tiling.focus();
+
+        send(&mut workspace, Message::TabPressed(pane, first));
+        send(&mut workspace, Message::DragMoved(Point::new(50.0, 50.0)));
+        send(&mut workspace, Message::DragMoved(Point::new(52.0, 51.0)));
+        send(
+            &mut workspace,
+            Message::DragOver(DropTarget::Zone {
+                tile: pane,
+                zone: DropZone::Left,
+            }),
+        );
+        send(&mut workspace, Message::DragReleased);
+
+        assert_eq!(workspace.active_tab().map(Tab::id), Some(first));
+        assert_eq!(workspace.tile_count(), 1);
+        assert_eq!(titles(&workspace), [vec!["a", "b"]]);
+    }
+
+    #[test]
+    fn escape_cancels_a_drag_without_moving_the_tab() {
+        let mut workspace = empty();
+        open(&mut workspace, "a");
+        let dragged = open(&mut workspace, "b");
+        let pane = workspace.tiling.focus();
+
+        send(&mut workspace, Message::TabPressed(pane, dragged));
+        send(&mut workspace, Message::DragMoved(Point::new(0.0, 0.0)));
+        send(&mut workspace, Message::DragMoved(Point::new(90.0, 0.0)));
+        send(
+            &mut workspace,
+            Message::DragOver(DropTarget::Zone {
+                tile: pane,
+                zone: DropZone::Right,
+            }),
+        );
+        send(&mut workspace, Message::DragCancelled);
+        send(&mut workspace, Message::DragReleased);
+
+        assert_eq!(workspace.tile_count(), 1);
+    }
+
+    #[test]
+    fn releasing_a_tab_outside_the_window_emits_the_drag_out_event() {
+        let mut workspace = empty();
+        open(&mut workspace, "a");
+        let dragged = open(&mut workspace, "b");
+        let pane = workspace.tiling.focus();
+        let window = window::Id::unique();
+
+        send(&mut workspace, Message::TabPressed(pane, dragged));
+        send(&mut workspace, Message::DragMoved(Point::new(0.0, 0.0)));
+        send(&mut workspace, Message::DragMoved(Point::new(90.0, 0.0)));
+        send(&mut workspace, Message::DragCursorLeft(window));
+        send(&mut workspace, Message::DragReleased);
+
+        assert_eq!(
+            workspace.take_events(),
+            [Event::TabDraggedOut {
+                tab: dragged,
+                window
+            }]
+        );
+        assert_eq!(titles(&workspace), [vec!["a", "b"]], "nothing moved yet");
+    }
+
+    #[test]
+    fn closing_the_dragged_tab_ends_the_drag() {
+        let mut workspace = empty();
+        let dragged = open(&mut workspace, "a");
+        let pane = workspace.tiling.focus();
+        send(&mut workspace, Message::TabPressed(pane, dragged));
+
+        send(&mut workspace, Message::CloseTab(dragged));
+
+        assert!(workspace.drag.is_none());
+    }
+
+    // ---- Tiles ----
+
+    #[test]
+    fn splitting_opens_a_terminal_in_the_new_tile() {
+        let mut workspace = empty();
+        let pane = workspace.tiling.focus();
+
+        send(&mut workspace, Message::Split(pane, Axis::Vertical));
+
+        assert_eq!(workspace.tile_count(), 2);
+        assert_eq!(workspace.tabs().count(), 1);
+        assert!(
+            workspace
+                .active_tab()
+                .is_some_and(|tab| tab.content().terminal().is_some())
+        );
+        assert_eq!(workspace.tiling.splits()[0].ratio, 0.5);
+    }
+
+    #[test]
+    fn dragging_a_divider_resizes_and_is_clamped() {
+        let mut workspace = empty();
+        let pane = workspace.tiling.focus();
+        send(&mut workspace, Message::Split(pane, Axis::Vertical));
+        let split = workspace.tiling.splits()[0].id;
+
+        send(
+            &mut workspace,
+            Message::Resized(pane_grid::ResizeEvent { split, ratio: 0.8 }),
+        );
+        assert_eq!(workspace.tiling.splits()[0].ratio, 0.8);
+
+        send(
+            &mut workspace,
+            Message::Resized(pane_grid::ResizeEvent { split, ratio: 0.0 }),
+        );
+        assert_eq!(workspace.tiling.splits()[0].ratio, tiling::MIN_RATIO);
+    }
+
+    #[test]
+    fn maximizing_and_restoring_keeps_every_terminal_alive() {
+        let mut workspace = with_terminals(3, 2);
+        let tracker = workspace.live_tracker().clone();
+        let before = titles(&workspace);
+        let pane = workspace.tiling.focus();
+
+        send(&mut workspace, Message::ToggleMaximize(pane));
+        assert_eq!(workspace.tiling.maximized(), Some(pane));
+        assert_eq!(tracker.live(), 6, "hidden tiles keep their terminals");
+        drop(workspace.view(TerminalTheme::default()));
+
+        send(&mut workspace, Message::ToggleMaximize(pane));
+        assert_eq!(workspace.tiling.maximized(), None);
+        assert_eq!(tracker.live(), 6);
+        assert_eq!(titles(&workspace), before);
+    }
+
+    #[test]
+    fn focus_shortcuts_move_between_tiles_and_tabs() {
+        let mut workspace = empty();
+        let left = workspace.tiling.focus();
+        open(&mut workspace, "a");
+        open(&mut workspace, "b");
+        send(&mut workspace, Message::Split(left, Axis::Vertical));
+        let right = workspace.tiling.focus();
+        assert_ne!(left, right);
+
+        send(
+            &mut workspace,
+            Message::Action(Action::Focus(Direction::Left)),
+        );
+        assert_eq!(workspace.tiling.focus(), left);
+        send(&mut workspace, Message::Action(Action::PreviousTab));
+        assert_eq!(workspace.active_tab().map(Tab::title), Some("a"));
+        send(&mut workspace, Message::Action(Action::NextTab));
+        assert_eq!(workspace.active_tab().map(Tab::title), Some("b"));
+        send(
+            &mut workspace,
+            Message::Action(Action::Focus(Direction::Right)),
+        );
+        assert_eq!(workspace.tiling.focus(), right);
+    }
+
+    // ---- Labels ----
+
+    #[test]
+    fn renaming_a_tile_sets_and_clears_its_label() {
+        let mut workspace = empty();
+        open(&mut workspace, "router");
+        let pane = workspace.tiling.focus();
+
+        send(&mut workspace, Message::BeginRename(pane));
+        assert_eq!(
+            workspace.rename.as_ref().map(|r| r.buffer.as_str()),
+            Some("router"),
+            "the field starts with the session name"
+        );
+        send(&mut workspace, Message::RenameInput("core \x07gear".into()));
+        send(&mut workspace, Message::RenameCommit);
+        let tile = workspace.tiling.tile(pane).expect("tile");
+        assert_eq!(tile.label(), Some("core gear"));
+        assert!(workspace.rename.is_none());
+
+        send(&mut workspace, Message::BeginRename(pane));
+        send(&mut workspace, Message::RenameInput(String::new()));
+        send(&mut workspace, Message::RenameCommit);
+        let tile = workspace.tiling.tile(pane).expect("tile");
+        assert_eq!(tile.label(), None);
+        assert_eq!(tile.display_name(), "router");
+    }
+
+    #[test]
+    fn committing_the_untouched_default_does_not_pin_the_name() {
+        let mut workspace = empty();
+        open(&mut workspace, "router");
+        let pane = workspace.tiling.focus();
+
+        send(&mut workspace, Message::BeginRename(pane));
+        send(&mut workspace, Message::RenameCommit);
+
+        assert_eq!(workspace.tiling.tile(pane).and_then(Tile::label), None);
+    }
+
+    #[test]
+    fn cancelling_or_closing_the_tile_ends_a_rename_without_a_label() {
+        let mut workspace = empty();
+        open(&mut workspace, "router");
+        let pane = workspace.tiling.focus();
+
+        send(&mut workspace, Message::BeginRename(pane));
+        send(&mut workspace, Message::RenameInput("x".into()));
+        send(&mut workspace, Message::RenameCancel);
+        assert_eq!(workspace.tiling.tile(pane).and_then(Tile::label), None);
+
+        send(&mut workspace, Message::Split(pane, Axis::Vertical));
+        send(&mut workspace, Message::BeginRename(pane));
+        send(&mut workspace, Message::CloseTile(pane));
+        assert!(workspace.rename.is_none());
+    }
+
+    // ---- Persistence ----
+
+    /// A workspace with two tiles, four tabs (one terminal, one of an unknown kind), a label,
+    /// session keys and a moved divider.
+    fn arranged(dir: &Path) -> Workspace {
+        let mut workspace = empty();
+        workspace.load_persisted(dir);
+        let left = workspace.tiling.focus();
+        workspace.open_content("router", Some("session-1".into()), placeholder());
+        workspace.open_content("switch", Some("session-2".into()), placeholder());
+        // The split opens a terminal in the new (focused) tile; "desk" joins it.
+        send(&mut workspace, Message::Split(left, Axis::Vertical));
+        workspace.open_content("desk", None, Content::Placeholder { kind: "rdp".into() });
+        send(&mut workspace, Message::BeginRename(left));
+        send(&mut workspace, Message::RenameInput("core".into()));
+        send(&mut workspace, Message::RenameCommit);
+        let split = workspace.tiling.splits()[0].id;
+        send(
+            &mut workspace,
+            Message::Resized(pane_grid::ResizeEvent { split, ratio: 0.3 }),
+        );
+        send(&mut workspace, Message::PersistTick);
+        workspace
+    }
+
+    #[test]
+    fn a_relaunch_offers_and_restores_the_same_tabs_tiles_and_bindings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let before = arranged(dir.path());
+        let expected = SavedLayout::capture(&before.tiling);
+        assert_eq!(expected.tab_count(), 4);
+        assert_eq!(expected.tile_count(), 2);
+
+        let mut relaunched = Workspace::new(policy());
+        relaunched.load_persisted(dir.path());
+        assert!(
+            relaunched.persistence.offer.is_some(),
+            "the layout is offered"
+        );
+        drop(relaunched.view(TerminalTheme::default()));
+        send(&mut relaunched, Message::RestoreAccepted);
+
+        assert!(relaunched.persistence.offer.is_none());
+        assert_eq!(SavedLayout::capture(&relaunched.tiling), expected);
+        let sessions: Vec<Option<&str>> = relaunched.tabs().map(Tab::session).collect();
+        assert!(sessions.contains(&Some("session-1")) && sessions.contains(&Some("session-2")));
+        let kinds: Vec<&str> = relaunched.tabs().map(|tab| tab.content().kind()).collect();
+        assert!(kinds.contains(&"rdp"), "unknown kinds become placeholders");
+        assert!(relaunched.take_events().contains(&Event::LayoutRestored));
+        assert_eq!(relaunched.tiling.splits()[0].ratio, 0.3);
+    }
+
+    #[test]
+    fn dismissing_the_offer_starts_fresh_and_saves_the_fresh_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(arranged(dir.path()));
+
+        let mut relaunched = empty();
+        relaunched.load_persisted(dir.path());
+        open(&mut relaunched, "only");
+        send(&mut relaunched, Message::RestoreDismissed);
+
+        assert!(relaunched.persistence.offer.is_none());
+        let saved = WorkspaceStore::open(dir.path())
+            .expect("store")
+            .load()
+            .layout;
+        assert_eq!(saved.map(|l| l.tab_count()), Some(1));
+    }
+
+    #[test]
+    fn nothing_is_saved_while_the_offer_is_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(arranged(dir.path()));
+        let on_disk = WorkspaceStore::open(dir.path())
+            .expect("store")
+            .load()
+            .layout;
+
+        let mut relaunched = empty();
+        relaunched.load_persisted(dir.path());
+        open(&mut relaunched, "new");
+        let pane = relaunched.tiling.focus();
+        send(&mut relaunched, Message::NewTab(pane));
+
+        let after = WorkspaceStore::open(dir.path())
+            .expect("store")
+            .load()
+            .layout;
+        assert_eq!(
+            after, on_disk,
+            "the saved layout survives until the user decides"
+        );
+    }
+
+    #[test]
+    fn a_single_fresh_tab_is_not_worth_an_offer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut first = empty();
+        first.load_persisted(dir.path());
+        open(&mut first, "only");
+        assert!(
+            WorkspaceStore::open(dir.path())
+                .expect("store")
+                .load()
+                .layout
+                .is_some()
+        );
+
+        let mut second = empty();
+        second.load_persisted(dir.path());
+
+        assert!(second.persistence.offer.is_none());
+    }
+
+    #[test]
+    fn a_corrupt_layout_file_means_a_fresh_start_with_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("workspace-layout.toml"), "not [ toml").expect("write");
+
+        let mut workspace = empty();
+        workspace.load_persisted(dir.path());
+
+        assert!(workspace.persistence.offer.is_none());
+        assert!(workspace.notice().is_some());
+        drop(workspace.view(TerminalTheme::default()));
+        open(&mut workspace, "a");
+        open(&mut workspace, "b");
+        let saved = WorkspaceStore::open(dir.path())
+            .expect("store")
+            .load()
+            .layout;
+        assert_eq!(saved.map(|l| l.tab_count()), Some(2), "saving works again");
+        assert!(
+            workspace.notice().is_none(),
+            "a good save clears the notice"
+        );
+    }
+
+    #[test]
+    fn divider_drags_are_saved_after_the_debounce_not_on_every_move() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut workspace = empty();
+        workspace.load_persisted(dir.path());
+        let pane = workspace.tiling.focus();
+        send(&mut workspace, Message::Split(pane, Axis::Vertical));
+        let split = workspace.tiling.splits()[0].id;
+        let saved_ratio = || {
+            let layout = WorkspaceStore::open(dir.path())
+                .expect("store")
+                .load()
+                .layout;
+            match layout.expect("saved").root {
+                persist::SavedNode::Split { ratio, .. } => ratio,
+                persist::SavedNode::Tile(_) => unreachable!("a split"),
+            }
+        };
+        assert_eq!(saved_ratio(), 0.5);
+
+        send(
+            &mut workspace,
+            Message::Resized(pane_grid::ResizeEvent { split, ratio: 0.7 }),
+        );
+        assert_eq!(saved_ratio(), 0.5, "not written on every pointer move");
+        assert!(workspace.persistence.resize_dirty);
+
+        send(&mut workspace, Message::PersistTick);
+        assert_eq!(saved_ratio(), 0.7);
+        assert!(!workspace.persistence.resize_dirty);
+    }
+
+    #[test]
+    fn a_workspace_without_a_store_never_touches_the_disk() {
+        let mut workspace = empty();
+        open(&mut workspace, "a");
+        open(&mut workspace, "b");
+        assert!(workspace.persistence.store.is_none());
+        assert!(workspace.persistence.saved.is_none());
+    }
+
+    // ---- Shortcuts ----
+
+    fn press(key: Key, modifiers: Modifiers) -> keyboard::Event {
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        }
+    }
+
+    fn chord(letter: &str) -> Option<Action> {
+        shortcut(&press(
+            Key::Character(letter.into()),
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ))
+    }
+
+    #[test]
+    fn the_tab_and_tile_chords_map_to_their_actions() {
+        assert_eq!(chord("t"), Some(Action::NewTab));
+        assert_eq!(chord("T"), Some(Action::NewTab));
+        assert_eq!(chord("w"), Some(Action::CloseTab));
+        assert_eq!(chord("e"), Some(Action::Split(Axis::Vertical)));
+        assert_eq!(chord("o"), Some(Action::Split(Axis::Horizontal)));
+        assert_eq!(chord("x"), Some(Action::ToggleMaximize));
+        assert_eq!(chord("l"), Some(Action::Rename));
+        assert_eq!(chord("q"), None);
+    }
+
+    #[test]
+    fn ctrl_tab_cycles_tabs_and_alt_shift_arrows_move_focus() {
+        let tab = |modifiers| shortcut(&press(Key::Named(Named::Tab), modifiers));
+        assert_eq!(tab(Modifiers::CTRL), Some(Action::NextTab));
+        assert_eq!(
+            tab(Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Action::PreviousTab)
+        );
+        assert_eq!(tab(Modifiers::empty()), None);
+
+        let arrow = |named, modifiers| shortcut(&press(Key::Named(named), modifiers));
+        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+        assert_eq!(
+            arrow(Named::ArrowLeft, alt_shift),
+            Some(Action::Focus(Direction::Left))
+        );
+        assert_eq!(
+            arrow(Named::ArrowRight, alt_shift),
+            Some(Action::Focus(Direction::Right))
+        );
+        assert_eq!(
+            arrow(Named::ArrowUp, alt_shift),
+            Some(Action::Focus(Direction::Up))
+        );
+        assert_eq!(
+            arrow(Named::ArrowDown, alt_shift),
+            Some(Action::Focus(Direction::Down))
+        );
+    }
+
+    #[test]
+    fn keys_the_panel_framework_owns_are_never_claimed() {
+        let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+        for named in [
+            Named::ArrowLeft,
+            Named::ArrowRight,
+            Named::ArrowDown,
+            Named::ArrowUp,
+        ] {
+            assert_eq!(
+                shortcut(&press(Key::Named(named), ctrl_alt)),
+                None,
+                "{named:?}"
+            );
+            assert_eq!(
+                shortcut(&press(Key::Named(named), Modifiers::ALT)),
+                None,
+                "{named:?}"
+            );
+        }
+        assert_eq!(
+            shortcut(&press(Key::Named(Named::F6), Modifiers::empty())),
+            None
+        );
+        assert_eq!(
+            shortcut(&press(Key::Named(Named::F6), Modifiers::SHIFT)),
+            None
+        );
+        assert_eq!(
+            shortcut(&press(Key::Named(Named::Escape), Modifiers::empty())),
+            None
+        );
+    }
+
+    #[test]
+    fn plain_typing_and_plain_ctrl_letters_reach_the_terminal() {
+        assert_eq!(
+            shortcut(&press(Key::Character("t".into()), Modifiers::empty())),
+            None
+        );
+        assert_eq!(
+            shortcut(&press(Key::Character("t".into()), Modifiers::CTRL)),
+            None
+        );
+        assert_eq!(
+            shortcut(&press(Key::Character("w".into()), Modifiers::CTRL)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_held_key_does_not_repeat_the_action() {
+        let event = keyboard::Event::KeyPressed {
+            key: Key::Character("t".into()),
+            modified_key: Key::Character("t".into()),
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+            text: None,
+            repeat: true,
+        };
+        assert_eq!(shortcut(&event), None);
+    }
+
+    #[test]
+    fn every_view_state_builds() {
+        let mut workspace = with_terminals(2, 2);
+        drop(workspace.view(TerminalTheme::default()));
+        let pane = workspace.tiling.focus();
+        send(&mut workspace, Message::BeginRename(pane));
+        drop(workspace.view(TerminalTheme::default()));
+        drop(workspace.subscription());
+        send(&mut workspace, Message::RenameCancel);
+        let id = workspace.active_tab().map(Tab::id).expect("tab");
+        send(&mut workspace, Message::TabPressed(pane, id));
+        send(&mut workspace, Message::DragMoved(Point::new(0.0, 0.0)));
+        send(&mut workspace, Message::DragMoved(Point::new(80.0, 0.0)));
+        drop(workspace.view(TerminalTheme::default()));
+        drop(workspace.subscription());
+    }
+
+    // ---- Multiple windows (4-7) ----
+
+    #[test]
+    fn shutting_down_drops_every_tab_but_keeps_the_saved_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut workspace = empty();
+        workspace.load_persisted(dir.path());
+        open(&mut workspace, "a");
+        open(&mut workspace, "b");
+        let tracker = workspace.live_tracker().clone();
+        workspace.take_events();
+
+        workspace.shut_down();
+        open(&mut workspace, "after");
+
+        assert_eq!(closed(&workspace.take_events()), 2);
+        assert_eq!(tracker.live(), 1, "only the tab opened afterwards lives");
+        let saved = WorkspaceStore::open(dir.path())
+            .expect("store")
+            .load()
+            .layout;
+        assert_eq!(
+            saved.map(|l| l.tab_count()),
+            Some(2),
+            "the layout before the shutdown is still offered next launch"
+        );
+    }
+
+    #[test]
+    fn workspaces_sharing_a_tracker_count_a_moved_tab_once() {
+        let tracker = LiveTracker::default();
+        let mut first = Workspace::empty(policy(), tracker.clone());
+        let mut second = Workspace::empty(policy(), tracker.clone());
+        let id = open(&mut first, "moving");
+
+        let detached = first.detach_tab(id).expect("detached");
+        second.attach_tab(detached);
+
+        assert_eq!(tracker.live(), 1);
+        assert!(second.contains_tab(id) && !first.contains_tab(id));
+        drop(second);
+        assert_eq!(tracker.live(), 0);
+    }
+
+    #[test]
+    fn a_focused_panel_takes_keyboard_focus_from_the_active_terminal() {
+        let mut workspace = with_terminals(1, 2);
+        let active = |workspace: &Workspace| {
+            workspace
+                .active_tab()
+                .and_then(|tab| tab.content().terminal())
+                .is_some_and(Terminal::is_focused)
+        };
+        assert!(active(&workspace));
+
+        workspace.set_keyboard_focus(false);
+        assert!(!active(&workspace));
+        assert!(
+            workspace
+                .tabs()
+                .filter_map(|tab| tab.content().terminal())
+                .all(|terminal| !terminal.is_focused()),
+            "no terminal takes keys while a panel has focus"
+        );
+        send(&mut workspace, Message::Action(Action::NextTab));
+        assert!(!active(&workspace), "layout changes do not give it back");
+
+        workspace.set_keyboard_focus(true);
+        assert!(active(&workspace));
+    }
+
+    #[test]
+    fn subscription_messages_name_their_window_except_the_drag_release() {
+        let window = window::Id::unique();
+        let status = event::Status::Ignored;
+        let press = press(
+            Key::Character("t".into()),
+            Modifiers::CTRL | Modifiers::SHIFT,
+        );
+
+        let shortcut = key_event(iced::Event::Keyboard(press), status, window);
+        assert!(matches!(
+            shortcut,
+            Some((Some(w), Message::Action(Action::NewTab))) if w == window
+        ));
+        let left = drag_event(iced::Event::Mouse(mouse::Event::CursorLeft), status, window);
+        assert!(matches!(left, Some((Some(w), Message::DragCursorLeft(_))) if w == window));
+        let release = drag_event(
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            status,
+            window,
+        );
+        assert!(matches!(release, Some((None, Message::DragReleased))));
+    }
+
+    #[test]
+    fn clicks_into_the_workspace_claim_the_keyboard() {
+        let workspace = empty();
+        let pane = workspace.tiling.focus();
+        assert!(Message::Focus(pane).claims_keyboard());
+        assert!(Message::TabPressed(pane, TabId::test(1)).claims_keyboard());
+        assert!(!Message::PersistTick.claims_keyboard());
+        assert!(!Message::Action(Action::NextTab).claims_keyboard());
+    }
+}

@@ -1,0 +1,1413 @@
+//! The session tree as plain data: folders and sessions, their sort order, collapse state,
+//! search filter, selection and the rules for drag and drop, delete and duplicate.
+//!
+//! Nothing here touches iced or the disk; [`super::repo`] persists what this module decides and
+//! [`super::SessionTree`] draws it. The tree is *derived*: `Folder::parent` and `Session::folder`
+//! are the source of truth, and [`TreeModel`] indexes them into sorted child lists. Because the
+//! store can be edited from outside (scripts, another window), the indexing tolerates bad data
+//! instead of trusting it:
+//!
+//! - a folder whose parent does not exist is shown at the top level;
+//! - a folder cycle (`A` under `B` under `A`) is broken at one deterministic member, which is
+//!   shown at the top level;
+//! - a session whose folder does not exist is shown at the top level.
+//!
+//! Sessions always belong to a folder in the stored model, so the only way to reach the
+//! top level from the UI is a folder; the top-level sessions above exist only for broken data
+//! and a move into a real folder repairs them.
+//!
+//! Sorting is folders first, then sessions, each by case-insensitive name and then by id, so the
+//! order is total and does not depend on the order the store lists files. The model has no
+//! stored sibling order; a drop changes the parent only.
+//!
+//! # Cost
+//!
+//! Every operation that reads the whole tree (indexing, [`TreeModel::rows`]) is O(n log n) or
+//! better and uses explicit stacks rather than recursion, so a very deep or very wide tree
+//! cannot overflow the stack or go quadratic. The filter marks each matching session's
+//! ancestors once and stops at the first ancestor already marked.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use transitus_core::model::{Folder, FolderId, ProtocolConfig, Session, SessionId};
+
+use crate::strings;
+
+/// The longest name, in characters, that the UI accepts for a folder or session.
+pub const MAX_NAME_CHARS: usize = 128;
+
+/// One node of the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NodeId {
+    Folder(FolderId),
+    Session(SessionId),
+}
+
+/// One change to the stored entities, applied to the model in a batch by
+/// [`TreeModel::apply`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Folder(Folder),
+    FolderRemoved(FolderId),
+    Session(Session),
+    SessionRemoved(SessionId),
+}
+
+/// One visible line of the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub node: NodeId,
+    /// Nesting level, 0 at the top.
+    pub depth: usize,
+    /// For a folder: whether its children are listed below it. Always `false` for a session.
+    pub expanded: bool,
+    /// For a folder: whether it has anything to expand.
+    pub has_children: bool,
+}
+
+struct FolderEntry {
+    folder: Folder,
+    name_lc: String,
+    /// The parent after repairing missing parents and cycles; `None` means top level.
+    parent: Option<FolderId>,
+}
+
+struct SessionEntry {
+    session: Session,
+    name_lc: String,
+    host_lc: String,
+    tags_lc: Vec<String>,
+}
+
+impl SessionEntry {
+    fn new(session: Session) -> Self {
+        Self {
+            name_lc: session.name.to_lowercase(),
+            host_lc: host_of(&session).to_lowercase(),
+            tags_lc: session.tags.iter().map(|tag| tag.to_lowercase()).collect(),
+            session,
+        }
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        self.name_lc.contains(needle)
+            || self.host_lc.contains(needle)
+            || self.tags_lc.iter().any(|tag| tag.contains(needle))
+    }
+}
+
+#[derive(Default)]
+struct Children {
+    folders: Vec<FolderId>,
+    sessions: Vec<SessionId>,
+}
+
+/// The address a session connects to: the host, or the device path for a serial session.
+pub fn host_of(session: &Session) -> &str {
+    match &session.protocol {
+        ProtocolConfig::Ssh(config) => &config.host,
+        ProtocolConfig::Telnet(config) => &config.host,
+        ProtocolConfig::Rdp(config) => &config.host,
+        ProtocolConfig::Vnc(config) => &config.host,
+        ProtocolConfig::Serial(config) => &config.port,
+    }
+}
+
+/// Where a dragged node is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DropTarget {
+    /// The top level, outside any folder.
+    TopLevel,
+    /// On a folder: into it. On a session: next to it, into its folder.
+    Node(NodeId),
+}
+
+/// A validated move: `node` gets `to` as its new folder (or parent folder; `None` is top level).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovePlan {
+    pub node: NodeId,
+    pub to: Option<FolderId>,
+}
+
+/// Why a drop is not allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveError {
+    /// The dragged node or the target no longer exists.
+    Unknown,
+    /// Sessions cannot live outside a folder.
+    SessionNeedsFolder,
+    /// A folder cannot be dropped on itself.
+    IntoSelf,
+    /// A folder cannot be dropped into one of its own descendants.
+    IntoDescendant,
+    /// The node is already there, so there is nothing to do.
+    AlreadyThere,
+}
+
+/// Everything a delete removes, so the confirmation can say what it will do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeletePlan {
+    /// Every session to delete: the selected ones plus those inside deleted folders.
+    pub sessions: Vec<SessionId>,
+    /// Every folder to delete, each listed before its own parent.
+    pub folders: Vec<FolderId>,
+}
+
+impl DeletePlan {
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty() && self.folders.is_empty()
+    }
+}
+
+/// New entities that copy a session or a folder subtree, ready to be saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicatePlan {
+    /// Copied folders, each listed after its own parent.
+    pub folders: Vec<Folder>,
+    pub sessions: Vec<Session>,
+    /// The copy of the node that was duplicated.
+    pub root: NodeId,
+}
+
+/// Why a name typed by the user is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameError {
+    Empty,
+    TooLong,
+    ControlCharacter,
+}
+
+/// Trims `raw` and checks it can name a folder or session.
+pub fn validate_name(raw: &str) -> Result<String, NameError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        Err(NameError::Empty)
+    } else if name.chars().count() > MAX_NAME_CHARS {
+        Err(NameError::TooLong)
+    } else if name.chars().any(char::is_control) {
+        Err(NameError::ControlCharacter)
+    } else {
+        Ok(name.to_owned())
+    }
+}
+
+/// The folders and sessions, their derived tree, and the view state that shapes the rows
+/// (collapsed folders, the search filter).
+#[derive(Default)]
+pub struct TreeModel {
+    folders: HashMap<FolderId, FolderEntry>,
+    sessions: HashMap<SessionId, SessionEntry>,
+    children: HashMap<Option<FolderId>, Children>,
+    collapsed: HashSet<FolderId>,
+    /// The trimmed, lower-cased search text; empty means no filter.
+    needle: String,
+}
+
+impl TreeModel {
+    /// Replaces everything with the given entities.
+    pub fn replace_all(
+        &mut self,
+        folders: impl IntoIterator<Item = Folder>,
+        sessions: impl IntoIterator<Item = Session>,
+    ) {
+        self.folders = folders
+            .into_iter()
+            .map(|folder| (folder.id, folder_entry(folder)))
+            .collect();
+        self.sessions = sessions
+            .into_iter()
+            .map(|session| (session.id, SessionEntry::new(session)))
+            .collect();
+        self.reindex();
+    }
+
+    /// Applies a batch of changes and rebuilds the index once.
+    pub fn apply(&mut self, changes: impl IntoIterator<Item = Change>) {
+        for change in changes {
+            match change {
+                Change::Folder(folder) => {
+                    self.folders.insert(folder.id, folder_entry(folder));
+                }
+                Change::FolderRemoved(id) => {
+                    self.folders.remove(&id);
+                    self.collapsed.remove(&id);
+                }
+                Change::Session(session) => {
+                    self.sessions.insert(session.id, SessionEntry::new(session));
+                }
+                Change::SessionRemoved(id) => {
+                    self.sessions.remove(&id);
+                }
+            }
+        }
+        self.reindex();
+    }
+
+    pub fn folder(&self, id: FolderId) -> Option<&Folder> {
+        self.folders.get(&id).map(|entry| &entry.folder)
+    }
+
+    pub fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.get(&id).map(|entry| &entry.session)
+    }
+
+    pub fn contains(&self, node: NodeId) -> bool {
+        match node {
+            NodeId::Folder(id) => self.folders.contains_key(&id),
+            NodeId::Session(id) => self.sessions.contains_key(&id),
+        }
+    }
+
+    /// The name shown for `node`.
+    pub fn name_of(&self, node: NodeId) -> Option<&str> {
+        match node {
+            NodeId::Folder(id) => self.folder(id).map(|folder| folder.name.as_str()),
+            NodeId::Session(id) => self.session(id).map(|session| session.name.as_str()),
+        }
+    }
+
+    /// The folder a node sits in, after repairing broken data; `None` is top level.
+    pub fn parent_of(&self, node: NodeId) -> Option<FolderId> {
+        match node {
+            NodeId::Folder(id) => self.folders.get(&id).and_then(|entry| entry.parent),
+            NodeId::Session(id) => self
+                .sessions
+                .get(&id)
+                .map(|entry| entry.session.folder)
+                .filter(|folder| self.folders.contains_key(folder)),
+        }
+    }
+
+    // ---- filter and collapse state ----
+
+    /// Sets the search text. Matching is a case-insensitive substring test against a session's
+    /// name, host (the device path for serial) and tags, and against a folder's name.
+    pub fn set_filter(&mut self, text: &str) {
+        self.needle = text.trim().to_lowercase();
+    }
+
+    pub fn is_filtering(&self) -> bool {
+        !self.needle.is_empty()
+    }
+
+    pub fn is_collapsed(&self, folder: FolderId) -> bool {
+        self.collapsed.contains(&folder)
+    }
+
+    /// Flips a folder's collapsed state. Has no visible effect while a filter is set, because a
+    /// filter expands the path to every match.
+    pub fn toggle_collapsed(&mut self, folder: FolderId) {
+        if !self.collapsed.remove(&folder) {
+            self.collapsed.insert(folder);
+        }
+    }
+
+    pub fn expand_all(&mut self) {
+        self.collapsed.clear();
+    }
+
+    /// Collapses every folder that has something in it.
+    pub fn collapse_all(&mut self) {
+        self.collapsed = self
+            .children
+            .iter()
+            .filter_map(|(parent, children)| {
+                let has_children = !children.folders.is_empty() || !children.sessions.is_empty();
+                parent.filter(|_| has_children)
+            })
+            .collect();
+    }
+
+    // ---- rows ----
+
+    /// The visible lines in display order.
+    ///
+    /// Without a filter this is the whole tree minus the contents of collapsed folders. With a
+    /// filter it is the matching sessions, the folders whose name matches (with their whole
+    /// content), and every folder on the way to a match, all expanded.
+    pub fn rows(&self) -> Vec<Row> {
+        let filtering = self.is_filtering();
+        let matching: HashSet<SessionId> = if filtering {
+            self.sessions
+                .iter()
+                .filter(|(_, entry)| entry.matches(&self.needle))
+                .map(|(id, _)| *id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        // Folders with a match (a session or a folder name) somewhere below them. Walking up
+        // stops at the first folder already marked, so each folder is visited once however many
+        // matches it has.
+        let mut on_path: HashSet<FolderId> = HashSet::new();
+        if filtering {
+            let session_parents = matching
+                .iter()
+                .map(|id| self.parent_of(NodeId::Session(*id)));
+            let folder_parents = self
+                .folders
+                .values()
+                .filter(|entry| entry.name_lc.contains(&self.needle))
+                .map(|entry| entry.parent);
+            for start in session_parents.chain(folder_parents) {
+                let mut current = start;
+                while let Some(folder) = current {
+                    if !on_path.insert(folder) {
+                        break;
+                    }
+                    current = self.folders.get(&folder).and_then(|entry| entry.parent);
+                }
+            }
+        }
+
+        let mut rows = Vec::new();
+        let mut stack: Vec<(NodeId, usize, bool)> = Vec::new();
+        self.push_children(&mut stack, None, 0, !filtering);
+        while let Some((node, depth, everything)) = stack.pop() {
+            match node {
+                NodeId::Session(id) => {
+                    if everything || matching.contains(&id) {
+                        rows.push(Row {
+                            node,
+                            depth,
+                            expanded: false,
+                            has_children: false,
+                        });
+                    }
+                }
+                NodeId::Folder(id) => {
+                    let Some(entry) = self.folders.get(&id) else {
+                        continue;
+                    };
+                    let name_hit = filtering && entry.name_lc.contains(&self.needle);
+                    let everything = everything || name_hit;
+                    if !(everything || on_path.contains(&id)) {
+                        continue;
+                    }
+                    let has_children = self
+                        .children
+                        .get(&Some(id))
+                        .is_some_and(|c| !c.folders.is_empty() || !c.sessions.is_empty());
+                    let expanded = has_children && (filtering || !self.collapsed.contains(&id));
+                    rows.push(Row {
+                        node,
+                        depth,
+                        expanded,
+                        has_children,
+                    });
+                    if expanded {
+                        self.push_children(&mut stack, Some(id), depth + 1, everything);
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// Pushes a folder's children so they pop in display order (folders, then sessions).
+    fn push_children(
+        &self,
+        stack: &mut Vec<(NodeId, usize, bool)>,
+        parent: Option<FolderId>,
+        depth: usize,
+        everything: bool,
+    ) {
+        let Some(children) = self.children.get(&parent) else {
+            return;
+        };
+        stack.extend(
+            children
+                .sessions
+                .iter()
+                .rev()
+                .map(|id| (NodeId::Session(*id), depth, everything)),
+        );
+        stack.extend(
+            children
+                .folders
+                .iter()
+                .rev()
+                .map(|id| (NodeId::Folder(*id), depth, everything)),
+        );
+    }
+
+    // ---- drag and drop ----
+
+    /// Checks a drop and says what it would change.
+    pub fn resolve_move(&self, source: NodeId, target: DropTarget) -> Result<MovePlan, MoveError> {
+        if !self.contains(source) {
+            return Err(MoveError::Unknown);
+        }
+        let to = match target {
+            DropTarget::TopLevel => None,
+            DropTarget::Node(node) => match node {
+                NodeId::Folder(id) if self.folders.contains_key(&id) => Some(id),
+                NodeId::Folder(_) => return Err(MoveError::Unknown),
+                NodeId::Session(_) if self.contains(node) => self.parent_of(node),
+                NodeId::Session(_) => return Err(MoveError::Unknown),
+            },
+        };
+        match source {
+            NodeId::Session(_) => match to {
+                None => return Err(MoveError::SessionNeedsFolder),
+                Some(_) if self.parent_of(source) == to => return Err(MoveError::AlreadyThere),
+                Some(_) => {}
+            },
+            NodeId::Folder(id) => {
+                if let Some(destination) = to {
+                    if destination == id {
+                        return Err(MoveError::IntoSelf);
+                    }
+                    if self.is_within(destination, id) {
+                        return Err(MoveError::IntoDescendant);
+                    }
+                }
+                if self.parent_of(source) == to {
+                    return Err(MoveError::AlreadyThere);
+                }
+            }
+        }
+        Ok(MovePlan { node: source, to })
+    }
+
+    /// Whether `candidate` is `ancestor` or sits anywhere below it.
+    fn is_within(&self, candidate: FolderId, ancestor: FolderId) -> bool {
+        let mut current = Some(candidate);
+        // The bound is a guard only: repaired parents never form a cycle.
+        for _ in 0..=self.folders.len() {
+            match current {
+                Some(folder) if folder == ancestor => return true,
+                Some(folder) => current = self.folders.get(&folder).and_then(|e| e.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    // ---- delete and duplicate ----
+
+    /// Everything deleting `nodes` removes: the nodes, and the whole content of every folder
+    /// among them. Nodes that no longer exist are skipped.
+    pub fn delete_plan(&self, nodes: &[NodeId]) -> DeletePlan {
+        let mut folders: Vec<FolderId> = Vec::new();
+        let mut seen_folders: HashSet<FolderId> = HashSet::new();
+        let mut sessions: Vec<SessionId> = Vec::new();
+        let mut seen_sessions: HashSet<SessionId> = HashSet::new();
+
+        for node in nodes {
+            match *node {
+                NodeId::Session(id) => {
+                    if self.sessions.contains_key(&id) && seen_sessions.insert(id) {
+                        sessions.push(id);
+                    }
+                }
+                NodeId::Folder(root) => {
+                    let mut stack = vec![root];
+                    while let Some(folder) = stack.pop() {
+                        if !self.folders.contains_key(&folder) || !seen_folders.insert(folder) {
+                            continue;
+                        }
+                        folders.push(folder);
+                        if let Some(children) = self.children.get(&Some(folder)) {
+                            stack.extend(children.folders.iter().copied());
+                            for id in &children.sessions {
+                                if seen_sessions.insert(*id) {
+                                    sessions.push(*id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Parents were listed before their children; the delete wants children first.
+        folders.reverse();
+        DeletePlan { sessions, folders }
+    }
+
+    /// New entities that copy `node`; for a folder, its whole subtree. The copy of the node
+    /// itself lands beside the original with a name no sibling has.
+    pub fn duplicate_plan(&self, node: NodeId) -> Option<DuplicatePlan> {
+        match node {
+            NodeId::Session(id) => {
+                let entry = self.sessions.get(&id)?;
+                let siblings = self.parent_of(node);
+                let taken = self.sibling_names(siblings, false);
+                let mut copy = entry.session.clone();
+                copy.id = SessionId::random();
+                copy.name = first_free(&taken, |n| strings::copy_name(&entry.session.name, n));
+                Some(DuplicatePlan {
+                    folders: Vec::new(),
+                    sessions: vec![copy.clone()],
+                    root: NodeId::Session(copy.id),
+                })
+            }
+            NodeId::Folder(id) => {
+                let root_entry = self.folders.get(&id)?;
+                let taken = self.sibling_names(root_entry.parent, true);
+                let mut new_ids: HashMap<FolderId, FolderId> = HashMap::new();
+                let mut folders = Vec::new();
+                let mut sessions = Vec::new();
+                let mut stack = vec![id];
+                while let Some(old_id) = stack.pop() {
+                    let Some(entry) = self.folders.get(&old_id) else {
+                        continue;
+                    };
+                    let new_id = FolderId::random();
+                    new_ids.insert(old_id, new_id);
+                    let mut copy = entry.folder.clone();
+                    copy.id = new_id;
+                    if old_id == id {
+                        copy.parent = entry.parent;
+                        copy.name =
+                            first_free(&taken, |n| strings::copy_name(&entry.folder.name, n));
+                    } else {
+                        // The stack pops parents before their children, so this is present.
+                        copy.parent = entry
+                            .parent
+                            .and_then(|parent| new_ids.get(&parent).copied());
+                    }
+                    folders.push(copy);
+                    if let Some(children) = self.children.get(&Some(old_id)) {
+                        stack.extend(children.folders.iter().copied());
+                        for session_id in &children.sessions {
+                            if let Some(session) = self.sessions.get(session_id) {
+                                let mut copy = session.session.clone();
+                                copy.id = SessionId::random();
+                                copy.folder = new_id;
+                                sessions.push(copy);
+                            }
+                        }
+                    }
+                }
+                Some(DuplicatePlan {
+                    root: NodeId::Folder(new_ids.get(&id).copied()?),
+                    folders,
+                    sessions,
+                })
+            }
+        }
+    }
+
+    /// A new folder under `parent` with a name no sibling folder has.
+    pub fn new_folder(&self, parent: Option<FolderId>) -> Folder {
+        let taken = self.sibling_names(parent, true);
+        Folder {
+            id: FolderId::random(),
+            name: first_free(&taken, strings::new_folder_name),
+            parent,
+            schema_version: Folder::SCHEMA_VERSION,
+        }
+    }
+
+    /// The folder a new node should go into given the current selection: the selected folder,
+    /// or the folder of the selected session; `None` when nothing (or several nodes) is
+    /// selected.
+    pub fn target_folder(&self, selection: &[NodeId]) -> Option<FolderId> {
+        match selection {
+            [NodeId::Folder(id)] if self.folders.contains_key(id) => Some(*id),
+            [node @ NodeId::Session(_)] => self.parent_of(*node),
+            _ => None,
+        }
+    }
+
+    fn sibling_names(&self, parent: Option<FolderId>, folders: bool) -> HashSet<&str> {
+        let Some(children) = self.children.get(&parent) else {
+            return HashSet::new();
+        };
+        if folders {
+            children
+                .folders
+                .iter()
+                .filter_map(|id| self.folders.get(id))
+                .map(|entry| entry.folder.name.as_str())
+                .collect()
+        } else {
+            children
+                .sessions
+                .iter()
+                .filter_map(|id| self.sessions.get(id))
+                .map(|entry| entry.session.name.as_str())
+                .collect()
+        }
+    }
+
+    // ---- indexing ----
+
+    fn reindex(&mut self) {
+        let parents: Vec<(FolderId, Option<FolderId>)> = self
+            .folders
+            .values()
+            .map(|entry| {
+                let parent = entry
+                    .folder
+                    .parent
+                    .filter(|parent| self.folders.contains_key(parent));
+                (entry.folder.id, parent)
+            })
+            .collect();
+        for (id, parent) in parents {
+            if let Some(entry) = self.folders.get_mut(&id) {
+                entry.parent = parent;
+            }
+        }
+
+        let mut children: HashMap<Option<FolderId>, Children> = HashMap::new();
+        for entry in self.folders.values() {
+            children
+                .entry(entry.parent)
+                .or_default()
+                .folders
+                .push(entry.folder.id);
+        }
+        for entry in self.sessions.values() {
+            let folder = Some(entry.session.folder).filter(|f| self.folders.contains_key(f));
+            children
+                .entry(folder)
+                .or_default()
+                .sessions
+                .push(entry.session.id);
+        }
+
+        self.break_cycles(&mut children);
+
+        for list in children.values_mut() {
+            list.folders.sort_by(|a, b| {
+                let (a, b) = (&self.folders[a], &self.folders[b]);
+                (&a.name_lc, a.folder.id.0).cmp(&(&b.name_lc, b.folder.id.0))
+            });
+            list.sessions.sort_by(|a, b| {
+                let (a, b) = (&self.sessions[a], &self.sessions[b]);
+                (&a.name_lc, a.session.id.0).cmp(&(&b.name_lc, b.session.id.0))
+            });
+        }
+        self.children = children;
+    }
+
+    /// Makes every folder reachable from the top level. A folder that is not reachable is in a
+    /// cycle (or hangs off one); the alphabetically first such folder becomes a top-level
+    /// folder, which opens the cycle.
+    fn break_cycles(&mut self, children: &mut HashMap<Option<FolderId>, Children>) {
+        let mut reachable: HashSet<FolderId> = HashSet::new();
+        let roots = children
+            .get(&None)
+            .map(|c| c.folders.clone())
+            .unwrap_or_default();
+        mark_reachable(children, roots, &mut reachable);
+        if reachable.len() == self.folders.len() {
+            return;
+        }
+
+        let mut unreachable: Vec<FolderId> = self
+            .folders
+            .keys()
+            .filter(|id| !reachable.contains(id))
+            .copied()
+            .collect();
+        unreachable.sort_by(|a, b| {
+            let (a, b) = (&self.folders[a], &self.folders[b]);
+            (&a.name_lc, a.folder.id.0).cmp(&(&b.name_lc, b.folder.id.0))
+        });
+        for id in unreachable {
+            if reachable.contains(&id) {
+                continue;
+            }
+            let Some(entry) = self.folders.get_mut(&id) else {
+                continue;
+            };
+            if let Some(old_parent) = entry.parent.take()
+                && let Some(siblings) = children.get_mut(&Some(old_parent))
+            {
+                siblings.folders.retain(|f| *f != id);
+            }
+            children.entry(None).or_default().folders.push(id);
+            mark_reachable(children, vec![id], &mut reachable);
+        }
+    }
+}
+
+fn mark_reachable(
+    children: &HashMap<Option<FolderId>, Children>,
+    mut stack: Vec<FolderId>,
+    reachable: &mut HashSet<FolderId>,
+) {
+    while let Some(folder) = stack.pop() {
+        if reachable.insert(folder)
+            && let Some(below) = children.get(&Some(folder))
+        {
+            stack.extend(below.folders.iter().copied());
+        }
+    }
+}
+
+fn folder_entry(folder: Folder) -> FolderEntry {
+    FolderEntry {
+        name_lc: folder.name.to_lowercase(),
+        parent: folder.parent,
+        folder,
+    }
+}
+
+/// The first name `make(1)`, `make(2)`, ... that is not in `taken`.
+fn first_free(taken: &HashSet<&str>, make: impl Fn(u32) -> String) -> String {
+    (1..)
+        .map(make)
+        .find(|name| !taken.contains(name.as_str()))
+        .unwrap_or_default()
+}
+
+// ---- selection ----
+
+/// The selected nodes. The selection only ever holds nodes that are visible: the panel calls
+/// [`Selection::retain_visible`] whenever the rows change, so an action on "the selection" can
+/// never reach a node the user cannot see (collapsed, filtered out or deleted).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    selected: HashSet<NodeId>,
+    anchor: Option<NodeId>,
+}
+
+impl Selection {
+    pub fn select_only(&mut self, node: NodeId) {
+        self.selected.clear();
+        self.selected.insert(node);
+        self.anchor = Some(node);
+    }
+
+    /// Adds `node`, or removes it if it is already selected.
+    pub fn toggle(&mut self, node: NodeId) {
+        if !self.selected.remove(&node) {
+            self.selected.insert(node);
+        }
+        self.anchor = Some(node);
+    }
+
+    /// Selects every row from the anchor to `node`. Without an anchor in `rows` this selects
+    /// only `node`.
+    pub fn extend_to(&mut self, node: NodeId, rows: &[Row]) {
+        let position = |wanted: NodeId| rows.iter().position(|row| row.node == wanted);
+        let (Some(anchor), Some(end)) = (self.anchor.and_then(position), position(node)) else {
+            self.select_only(node);
+            return;
+        };
+        let range = anchor.min(end)..=anchor.max(end);
+        self.selected = rows[range].iter().map(|row| row.node).collect();
+    }
+
+    pub fn contains(&self, node: NodeId) -> bool {
+        self.selected.contains(&node)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.selected.len()
+    }
+
+    /// Drops every selected node that is not one of `rows`.
+    pub fn retain_visible(&mut self, rows: &[Row]) {
+        let visible: HashSet<NodeId> = rows.iter().map(|row| row.node).collect();
+        self.selected.retain(|node| visible.contains(node));
+        if self.anchor.is_some_and(|anchor| !visible.contains(&anchor)) {
+            self.anchor = None;
+        }
+    }
+
+    /// The selected nodes in display order.
+    pub fn ordered(&self, rows: &[Row]) -> Vec<NodeId> {
+        rows.iter()
+            .map(|row| row.node)
+            .filter(|node| self.selected.contains(node))
+            .collect()
+    }
+
+    /// The selected sessions in display order.
+    pub fn sessions(&self, rows: &[Row]) -> Vec<SessionId> {
+        self.ordered(rows)
+            .into_iter()
+            .filter_map(|node| match node {
+                NodeId::Session(id) => Some(id),
+                NodeId::Folder(_) => None,
+            })
+            .collect()
+    }
+}
+
+// ---- virtual list window ----
+
+/// The rows to build for a scrolled list of fixed-height rows: those in view plus `overscan`
+/// rows on each side. Building only these keeps a 10 000-row tree cheap to redraw.
+pub fn visible_window(
+    total: usize,
+    offset_y: f32,
+    viewport_height: f32,
+    row_height: f32,
+    overscan: usize,
+) -> Range<usize> {
+    if total == 0 || row_height <= 0.0 {
+        return 0..0;
+    }
+    // Float to index: negative and NaN offsets saturate to 0, absurd ones are clamped below.
+    let first = (offset_y.max(0.0) / row_height) as usize;
+    let in_view = (viewport_height.max(0.0) / row_height).ceil() as usize + 1;
+    let first = first.min(total.saturating_sub(1));
+    let start = first.saturating_sub(overscan);
+    let end = first
+        .saturating_add(in_view)
+        .saturating_add(overscan)
+        .min(total);
+    start..end
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::super::test_support::{folder, session};
+    use super::*;
+
+    fn names(model: &TreeModel) -> Vec<String> {
+        model
+            .rows()
+            .iter()
+            .map(|row| {
+                let name = model.name_of(row.node).expect("row has a name");
+                format!("{}{}", "  ".repeat(row.depth), name)
+            })
+            .collect()
+    }
+
+    /// Lab (Core, Edge) with sessions, and a top-level folder Cloud.
+    struct Fixture {
+        model: TreeModel,
+        lab: Folder,
+        core: Folder,
+        edge: Folder,
+        cloud: Folder,
+        sw1: Session,
+        sw2: Session,
+        web: Session,
+    }
+
+    fn fixture() -> Fixture {
+        let lab = folder("Lab", None);
+        let core = folder("core", Some(lab.id));
+        let edge = folder("Edge", Some(lab.id));
+        let cloud = folder("Cloud", None);
+        let sw1 = session("sw-1", core.id, "10.0.0.1", &["switch", "dc-a"]);
+        let sw2 = session("SW-2", core.id, "10.0.0.2", &["switch"]);
+        let web = session("web", cloud.id, "web.example.com", &["prod"]);
+        let mut model = TreeModel::default();
+        model.replace_all(
+            [lab.clone(), core.clone(), edge.clone(), cloud.clone()],
+            [sw1.clone(), sw2.clone(), web.clone()],
+        );
+        Fixture {
+            model,
+            lab,
+            core,
+            edge,
+            cloud,
+            sw1,
+            sw2,
+            web,
+        }
+    }
+
+    #[test]
+    fn rows_list_folders_before_sessions_sorted_ignoring_case() {
+        let f = fixture();
+
+        assert_eq!(
+            names(&f.model),
+            // `core` sorts before `Edge` ignoring case, and folders come before sessions.
+            [
+                "Cloud", "  web", "Lab", "  core", "    sw-1", "    SW-2", "  Edge"
+            ]
+        );
+    }
+
+    #[test]
+    fn collapsing_a_folder_hides_its_content_and_expand_all_restores_it() {
+        let mut f = fixture();
+
+        f.model.toggle_collapsed(f.lab.id);
+        assert_eq!(names(&f.model), ["Cloud", "  web", "Lab"]);
+
+        f.model.expand_all();
+        assert_eq!(names(&f.model).len(), 7);
+
+        f.model.collapse_all();
+        assert_eq!(names(&f.model), ["Cloud", "Lab"]);
+        let lab = f
+            .model
+            .rows()
+            .into_iter()
+            .find(|r| r.node == NodeId::Folder(f.lab.id));
+        assert!(lab.is_some_and(|row| !row.expanded && row.has_children));
+    }
+
+    #[test]
+    fn an_empty_folder_has_nothing_to_expand() {
+        let f = fixture();
+        let edge = f
+            .model
+            .rows()
+            .into_iter()
+            .find(|row| row.node == NodeId::Folder(f.edge.id))
+            .expect("edge row");
+
+        assert!(!edge.has_children);
+        assert!(!edge.expanded);
+    }
+
+    #[test]
+    fn filter_matches_name_host_and_tag_case_insensitively() {
+        let mut f = fixture();
+
+        f.model.set_filter("SW-2");
+        assert_eq!(names(&f.model), ["Lab", "  core", "    SW-2"]);
+
+        f.model.set_filter("10.0.0.1");
+        assert_eq!(names(&f.model), ["Lab", "  core", "    sw-1"]);
+
+        f.model.set_filter("  PROD ");
+        assert_eq!(names(&f.model), ["Cloud", "  web"]);
+
+        f.model.set_filter("dc-a");
+        assert_eq!(names(&f.model), ["Lab", "  core", "    sw-1"]);
+
+        f.model.set_filter("switch");
+        assert_eq!(names(&f.model), ["Lab", "  core", "    sw-1", "    SW-2"]);
+    }
+
+    #[test]
+    fn filter_matches_a_serial_session_by_its_device_path() {
+        let mut f = fixture();
+        let mut console = session("console", f.core.id, "", &[]);
+        console.protocol = ProtocolConfig::Serial(transitus_core::model::SerialSessionConfig {
+            port: "/dev/ttyUSB0".into(),
+            baud_rate: 9600,
+            data_bits: transitus_core::model::DataBits::Eight,
+            parity: transitus_core::model::Parity::None,
+            stop_bits: transitus_core::model::StopBits::One,
+            flow_control: transitus_core::model::FlowControl::None,
+            credential: None,
+        });
+        f.model.apply([Change::Session(console)]);
+
+        f.model.set_filter("ttyusb");
+
+        assert_eq!(names(&f.model), ["Lab", "  core", "    console"]);
+    }
+
+    #[test]
+    fn a_folder_name_match_shows_the_whole_folder_and_ignores_collapse() {
+        let mut f = fixture();
+        f.model.toggle_collapsed(f.core.id);
+        f.model.set_filter("CORE");
+
+        assert_eq!(names(&f.model), ["Lab", "  core", "    sw-1", "    SW-2"]);
+    }
+
+    #[test]
+    fn a_filter_with_no_match_shows_nothing_and_clearing_restores_the_tree() {
+        let mut f = fixture();
+
+        f.model.set_filter("nothing-like-this");
+        assert!(f.model.rows().is_empty());
+
+        f.model.set_filter("   ");
+        assert!(!f.model.is_filtering());
+        assert_eq!(f.model.rows().len(), 7);
+    }
+
+    #[test]
+    fn sessions_dropped_into_another_folder_are_allowed_and_same_folder_is_not() {
+        let f = fixture();
+
+        assert_eq!(
+            f.model.resolve_move(
+                NodeId::Session(f.sw1.id),
+                DropTarget::Node(NodeId::Folder(f.cloud.id))
+            ),
+            Ok(MovePlan {
+                node: NodeId::Session(f.sw1.id),
+                to: Some(f.cloud.id)
+            })
+        );
+        // Dropping on a session moves next to it, into its folder.
+        assert_eq!(
+            f.model
+                .resolve_move(
+                    NodeId::Session(f.sw1.id),
+                    DropTarget::Node(NodeId::Session(f.web.id))
+                )
+                .map(|plan| plan.to),
+            Ok(Some(f.cloud.id))
+        );
+        assert_eq!(
+            f.model.resolve_move(
+                NodeId::Session(f.sw1.id),
+                DropTarget::Node(NodeId::Session(f.sw2.id))
+            ),
+            Err(MoveError::AlreadyThere)
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(NodeId::Session(f.sw1.id), DropTarget::TopLevel),
+            Err(MoveError::SessionNeedsFolder)
+        );
+    }
+
+    #[test]
+    fn a_folder_cannot_move_into_itself_or_its_own_descendant() {
+        let f = fixture();
+        let lab = NodeId::Folder(f.lab.id);
+
+        assert_eq!(
+            f.model.resolve_move(lab, DropTarget::Node(lab)),
+            Err(MoveError::IntoSelf)
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(lab, DropTarget::Node(NodeId::Folder(f.core.id))),
+            Err(MoveError::IntoDescendant)
+        );
+        // A session inside a descendant resolves to that descendant.
+        assert_eq!(
+            f.model
+                .resolve_move(lab, DropTarget::Node(NodeId::Session(f.sw1.id))),
+            Err(MoveError::IntoDescendant)
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(
+                    NodeId::Folder(f.core.id),
+                    DropTarget::Node(NodeId::Folder(f.cloud.id))
+                )
+                .map(|plan| plan.to),
+            Ok(Some(f.cloud.id))
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(NodeId::Folder(f.core.id), DropTarget::TopLevel)
+                .map(|plan| plan.to),
+            Ok(None)
+        );
+        assert_eq!(
+            f.model.resolve_move(lab, DropTarget::TopLevel),
+            Err(MoveError::AlreadyThere)
+        );
+    }
+
+    #[test]
+    fn a_move_of_or_onto_a_missing_node_is_refused() {
+        let f = fixture();
+        let ghost = NodeId::Folder(FolderId::random());
+
+        assert_eq!(
+            f.model.resolve_move(ghost, DropTarget::TopLevel),
+            Err(MoveError::Unknown)
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(NodeId::Session(f.sw1.id), DropTarget::Node(ghost)),
+            Err(MoveError::Unknown)
+        );
+    }
+
+    #[test]
+    fn deleting_a_folder_lists_its_whole_subtree_children_first() {
+        let f = fixture();
+
+        let plan = f.model.delete_plan(&[NodeId::Folder(f.lab.id)]);
+
+        assert_eq!(plan.folders.len(), 3);
+        let position = |id| plan.folders.iter().position(|f| *f == id).expect("listed");
+        assert!(position(f.core.id) < position(f.lab.id));
+        assert!(position(f.edge.id) < position(f.lab.id));
+        let mut sessions = plan.sessions.clone();
+        sessions.sort_by_key(|id| id.0);
+        let mut expected = vec![f.sw1.id, f.sw2.id];
+        expected.sort_by_key(|id| id.0);
+        assert_eq!(sessions, expected);
+    }
+
+    #[test]
+    fn deleting_a_folder_and_a_session_inside_it_counts_the_session_once() {
+        let f = fixture();
+
+        let plan = f.model.delete_plan(&[
+            NodeId::Session(f.sw1.id),
+            NodeId::Folder(f.core.id),
+            NodeId::Folder(f.core.id),
+            NodeId::Folder(FolderId::random()),
+        ]);
+
+        assert_eq!(plan.folders, vec![f.core.id]);
+        assert_eq!(plan.sessions.len(), 2);
+    }
+
+    #[test]
+    fn duplicating_a_session_gets_a_fresh_id_and_an_unused_name() {
+        let mut f = fixture();
+
+        let first = f
+            .model
+            .duplicate_plan(NodeId::Session(f.web.id))
+            .expect("plan");
+        assert_eq!(first.sessions[0].name, "web (copy)");
+        assert_ne!(first.sessions[0].id, f.web.id);
+        assert_eq!(first.sessions[0].folder, f.cloud.id);
+        assert_eq!(first.sessions[0].protocol, f.web.protocol);
+        assert_eq!(first.root, NodeId::Session(first.sessions[0].id));
+
+        f.model.apply([Change::Session(first.sessions[0].clone())]);
+        let second = f
+            .model
+            .duplicate_plan(NodeId::Session(f.web.id))
+            .expect("plan");
+        assert_eq!(second.sessions[0].name, "web (copy 2)");
+    }
+
+    #[test]
+    fn duplicating_a_folder_copies_the_subtree_under_new_ids() {
+        let f = fixture();
+
+        let plan = f
+            .model
+            .duplicate_plan(NodeId::Folder(f.lab.id))
+            .expect("plan");
+
+        assert_eq!(plan.folders.len(), 3);
+        assert_eq!(plan.sessions.len(), 2);
+        let ids: HashSet<FolderId> = plan.folders.iter().map(|f| f.id).collect();
+        assert!(!ids.contains(&f.lab.id) && !ids.contains(&f.core.id));
+        let root = plan
+            .folders
+            .iter()
+            .find(|folder| NodeId::Folder(folder.id) == plan.root)
+            .expect("root copy");
+        assert_eq!(root.name, "Lab (copy)");
+        assert_eq!(root.parent, None);
+        let core_copy = plan
+            .folders
+            .iter()
+            .find(|f| f.name == "core")
+            .expect("core copy");
+        assert_eq!(core_copy.parent, Some(root.id));
+        assert!(plan.sessions.iter().all(|s| s.folder == core_copy.id));
+        // The copy is applied as a whole: the new tree has the same shape twice.
+        let mut model = TreeModel::default();
+        model.replace_all(
+            f.model
+                .folders
+                .values()
+                .map(|e| e.folder.clone())
+                .chain(plan.folders.clone()),
+            f.model
+                .sessions
+                .values()
+                .map(|e| e.session.clone())
+                .chain(plan.sessions.clone()),
+        );
+        assert_eq!(model.rows().len(), 7 + 5);
+    }
+
+    #[test]
+    fn new_folders_get_unique_names_among_siblings() {
+        let mut f = fixture();
+
+        let first = f.model.new_folder(Some(f.lab.id));
+        assert_eq!(first.name, strings::new_folder_name(1));
+        f.model.apply([Change::Folder(first.clone())]);
+
+        let second = f.model.new_folder(Some(f.lab.id));
+        assert_eq!(second.name, strings::new_folder_name(2));
+        assert_eq!(second.parent, Some(f.lab.id));
+        assert_ne!(second.id, first.id);
+    }
+
+    #[test]
+    fn names_are_trimmed_and_checked() {
+        assert_eq!(validate_name("  core-1 "), Ok("core-1".to_owned()));
+        assert_eq!(validate_name("   "), Err(NameError::Empty));
+        assert_eq!(validate_name("a\nb"), Err(NameError::ControlCharacter));
+        assert_eq!(
+            validate_name(&"x".repeat(MAX_NAME_CHARS)),
+            Ok("x".repeat(128))
+        );
+        assert_eq!(
+            validate_name(&"x".repeat(MAX_NAME_CHARS + 1)),
+            Err(NameError::TooLong)
+        );
+    }
+
+    #[test]
+    fn broken_parents_and_folders_show_at_the_top_level() {
+        let mut f = fixture();
+        let orphan_folder = folder("Orphan", Some(FolderId::random()));
+        let orphan_session = session("lost", FolderId::random(), "h", &[]);
+        f.model.apply([
+            Change::Folder(orphan_folder),
+            Change::Session(orphan_session),
+        ]);
+
+        let rows = names(&f.model);
+
+        assert!(rows.contains(&"Orphan".to_owned()));
+        assert!(rows.contains(&"lost".to_owned()));
+    }
+
+    #[test]
+    fn a_folder_cycle_is_broken_and_every_folder_still_appears_once() {
+        let mut a = folder("A", None);
+        let mut b = folder("B", None);
+        let c = folder("C", Some(b.id));
+        a.parent = Some(b.id);
+        b.parent = Some(a.id);
+        let inside = session("s", c.id, "h", &[]);
+        let selfish = {
+            let mut folder = folder("Self", None);
+            folder.parent = Some(folder.id);
+            folder
+        };
+        let mut model = TreeModel::default();
+
+        model.replace_all([a, b, c, selfish], [inside]);
+        let rows = names(&model);
+
+        // A opens the cycle (first by name); B sits under A, C under B, and Self is top level.
+        assert_eq!(rows, ["A", "  B", "    C", "      s", "Self"]);
+    }
+
+    #[test]
+    fn selection_supports_single_toggle_and_range() {
+        let f = fixture();
+        let rows = f.model.rows();
+        let node = |i: usize| rows[i].node;
+        let mut selection = Selection::default();
+
+        selection.select_only(node(1));
+        selection.toggle(node(3));
+        assert_eq!(selection.ordered(&rows), vec![node(1), node(3)]);
+
+        selection.toggle(node(1));
+        assert_eq!(selection.ordered(&rows), vec![node(3)]);
+
+        selection.select_only(node(2));
+        selection.extend_to(node(5), &rows);
+        assert_eq!(
+            selection.ordered(&rows),
+            vec![node(2), node(3), node(4), node(5)]
+        );
+        selection.extend_to(node(0), &rows);
+        assert_eq!(
+            selection.len(),
+            3,
+            "the range runs from the anchor, not the last click"
+        );
+    }
+
+    #[test]
+    fn selection_only_keeps_visible_nodes_and_lists_sessions_in_display_order() {
+        let mut f = fixture();
+        let rows = f.model.rows();
+        let mut selection = Selection::default();
+        for row in &rows {
+            selection.toggle(row.node);
+        }
+        assert_eq!(selection.len(), 7);
+        assert_eq!(
+            selection.sessions(&rows),
+            vec![f.web.id, f.sw1.id, f.sw2.id],
+            "sessions come out in display order, folders are not connectable"
+        );
+
+        f.model.toggle_collapsed(f.lab.id);
+        selection.retain_visible(&f.model.rows());
+
+        assert_eq!(selection.len(), 3);
+        assert_eq!(selection.sessions(&f.model.rows()), vec![f.web.id]);
+    }
+
+    #[test]
+    fn target_folder_follows_a_single_selection() {
+        let f = fixture();
+
+        assert_eq!(
+            f.model.target_folder(&[NodeId::Folder(f.core.id)]),
+            Some(f.core.id)
+        );
+        assert_eq!(
+            f.model.target_folder(&[NodeId::Session(f.web.id)]),
+            Some(f.cloud.id)
+        );
+        assert_eq!(f.model.target_folder(&[]), None);
+        assert_eq!(
+            f.model
+                .target_folder(&[NodeId::Folder(f.core.id), NodeId::Folder(f.lab.id)]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_window_covers_the_viewport_plus_overscan_and_stays_in_range() {
+        // 20 px rows in a 100 px viewport scrolled to row 10.
+        assert_eq!(visible_window(1000, 200.0, 100.0, 20.0, 3), 7..19);
+        assert_eq!(visible_window(1000, 0.0, 100.0, 20.0, 3), 0..9);
+        assert_eq!(visible_window(5, 0.0, 100.0, 20.0, 3), 0..5);
+        // A stale offset past the end still yields rows.
+        assert_eq!(visible_window(50, 1.0e9, 100.0, 20.0, 3), 46..50);
+        assert_eq!(visible_window(0, 0.0, 100.0, 20.0, 3), 0..0);
+        assert_eq!(visible_window(10, f32::NAN, 100.0, 20.0, 0), 0..6);
+    }
+
+    /// Timing for the cost claims in the module docs: 10 000 sessions in 100 folders, indexed,
+    /// listed, and filtered with a selective and a broad term. Measured on the development
+    /// machine (Windows, debug build, 2026-09-28; run with `--nocapture`): indexing about
+    /// 105 ms, the selective filter (20 rows) 12-17 ms, the broad filter (all 10 100 rows)
+    /// 44-49 ms. The bound below only catches a quadratic regression, which would take tens of
+    /// seconds here.
+    #[test]
+    fn a_ten_thousand_session_tree_filters_in_linear_time() {
+        let folders: Vec<Folder> = (0..100)
+            .map(|i| folder(&format!("dc-{i:03}"), None))
+            .collect();
+        let sessions: Vec<Session> = (0..10_000)
+            .map(|i| {
+                session(
+                    &format!("host-{i:05}"),
+                    folders[i % folders.len()].id,
+                    &format!("10.{}.{}.{}", i / 65_536, (i / 256) % 256, i % 256),
+                    &["bulk"],
+                )
+            })
+            .collect();
+        let mut model = TreeModel::default();
+
+        let started = Instant::now();
+        model.replace_all(folders, sessions);
+        let indexed = started.elapsed();
+        assert_eq!(model.rows().len(), 10_100);
+
+        let started = Instant::now();
+        model.set_filter("host-0420");
+        let narrow = model.rows();
+        let narrow_time = started.elapsed();
+        assert_eq!(narrow.len(), 10 + 10, "10 sessions in 10 distinct folders");
+
+        let started = Instant::now();
+        model.set_filter("bulk");
+        let broad = model.rows();
+        let broad_time = started.elapsed();
+        assert_eq!(broad.len(), 10_100);
+
+        println!("index {indexed:?}, narrow filter {narrow_time:?}, broad filter {broad_time:?}");
+        assert!(
+            indexed.as_secs() < 5 && narrow_time.as_secs() < 5 && broad_time.as_secs() < 5,
+            "indexing or filtering 10 000 sessions took seconds: {indexed:?} {narrow_time:?} {broad_time:?}"
+        );
+    }
+}

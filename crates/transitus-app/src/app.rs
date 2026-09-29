@@ -1,0 +1,678 @@
+//! The root of the GUI: [`App`] state, the [`Message`] enum and the `update`/`view` routing.
+//!
+//! # How to add a feature (read this before editing this file)
+//!
+//! Every UI item (panels, terminal widget, tabs, windows, dialogs, button bars, ...) plugs in
+//! the same way, so this file changes by *addition* only and items never conflict:
+//!
+//! 1. Write your feature in its own module with its own `Message` enum, state struct, and
+//!    `update`/`view` functions. Declare the module in `main.rs` with one `mod` line.
+//! 2. Add one variant to [`Message`] that wraps your module's message, for example
+//!    `Panels(panels::Message)`.
+//! 3. Add one field to [`App`] holding your module's state, and initialise it in
+//!    [`App::with_parts`].
+//! 4. Add one arm to the `match` in [`App::update`] that hands the message to your module and
+//!    maps the returned `Task` back, for example
+//!    `Message::Panels(m) => self.panels.update(m).map(Message::Panels)`.
+//! 5. Render it by setting the region you own in [`App::view`]'s [`layout::Slots`], for example
+//!    `left: Some(self.panels.view().map(Message::Panels))`; a region left unset shows a
+//!    placeholder.
+//! 6. Put every user-facing string in `strings.rs`, never inline.
+//!
+//! Do not restructure existing arms, and keep logic in your module: `app.rs` only routes.
+//!
+//! # Windows
+//!
+//! The app is an iced *daemon*: it opens no window by itself and keeps running when windows
+//! close. `window_modes` owns every window ([`WindowModes`]): the main window (opened by
+//! [`App::boot`]; closing it exits) and the workspace windows of dragged-out tabs and of
+//! Session-list mode. [`App::view`] and [`App::title`] dispatch on the window's role: the main
+//! window gets the toolbar, panels and status bar, a workspace window only its own workspace.
+//! Everything window-related routes through [`Message::Windows`].
+//!
+//! # Security
+//!
+//! Settings the administrator policy locks are shown read-only, but that is presentation. The
+//! policy is enforced where settings are resolved (`transitus_core::settings`); no code here
+//! may rely on a disabled control for protection.
+
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use iced::theme::Mode;
+use iced::widget::{column, row, space};
+use iced::{Alignment, Element, Length, Subscription, Task, system, time, window};
+use transitus_core::model::CredentialRef;
+use transitus_core::paths::AppPaths;
+use transitus_core::settings::WindowMode;
+use transitus_term::security_gate::SharedEscapePolicy;
+use transitus_vault::Vault;
+
+use crate::dialogs::profile_editors::{self, ProfileEditors};
+use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
+use crate::layout::{self, Screen};
+use crate::panels::session_tree::{self, SessionTree};
+use crate::panels::{self, PanelHost, Panels, Slot};
+use crate::session_lock::{self, SessionLock};
+use crate::settings_screen::{self, SettingsModel};
+use crate::strings;
+use crate::theme::{self, ThemeCatalog};
+use crate::widgets::terminal::TerminalTheme;
+use crate::window_modes::{self, WindowModes};
+use crate::windows::{self, WindowRole};
+
+/// Every event the app reacts to. See the module docs for how to add a variant.
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// Toolbar navigation.
+    Layout(layout::Message),
+    /// The settings screen.
+    Settings(settings_screen::Message),
+    /// Locking the vault on suspend.
+    SessionLock(session_lock::Message),
+    /// The dockable panels: tabs, pin, collapse, resize, shortcuts.
+    Panels(panels::Message),
+    /// The session tree panel (routed to it by id, see `route_session_tree`).
+    SessionTree(session_tree::Message),
+    /// The OS light/dark mode changed or was read.
+    SystemThemeMode(Mode),
+    /// The session editor dialog (opened from the session tree, drawn over the main window).
+    SessionEditor(session_editor::Message),
+    /// Windows and window modes: lifecycle, focus and scale events, every window's tabs and
+    /// tiles (including their terminals' widget messages) and the mode-switch confirmation.
+    Windows(window_modes::Message),
+    /// The profile editors dialog (color, highlight, keepalive), opened from the toolbar.
+    ProfileEditors(profile_editors::Message),
+}
+
+/// The application state.
+pub struct App {
+    screen: Screen,
+    settings: SettingsModel,
+    themes: ThemeCatalog,
+    system_mode: Mode,
+    /// One clone per terminal; updated whenever the settings change so open terminals follow.
+    escape_policy: SharedEscapePolicy,
+    session_lock: SessionLock,
+    /// Panel hosts register here in `with_parts`; see the `panels` module docs.
+    panels: Panels<Message>,
+    /// Every window, the window mode and each window's tabs and tiles; owns every terminal.
+    windows: WindowModes,
+    /// The create/edit session dialog, a modal drawn over the main window in `view`.
+    session_editor: SessionEditor,
+    /// The profile editors dialog, a modal drawn over the whole window in `view`.
+    profile_editors: ProfileEditors,
+}
+
+impl App {
+    /// Loads the settings and themes, and opens the main window.
+    pub fn boot(paths: &AppPaths, vault: Option<Vault>) -> (Self, Task<Message>) {
+        let settings = SettingsModel::load(paths.config_dir());
+        let themes = ThemeCatalog::load(paths.config_dir());
+        let (mut app, open) = Self::with_parts(settings, themes, vault);
+        // Panels are registered by now, so the saved layout applies to all of them.
+        app.panels.load_persisted(paths.config_dir());
+        app.windows.load_persisted(paths.config_dir());
+        let panels_ready = app.panels.sync();
+        let session_tree_ready = app.open_session_tree(paths.data_dir());
+        app.session_editor.set_data_dir(paths.data_dir());
+        app.profile_editors.set_data_dir(paths.data_dir());
+        // Read the OS light/dark mode once now; `subscription` reports later changes.
+        let system_mode = system::theme().map(Message::SystemThemeMode);
+        #[cfg(debug_assertions)]
+        let demo = app.windows.dev_demo().map(Message::Windows);
+        #[cfg(not(debug_assertions))]
+        let demo = Task::none();
+        (
+            app,
+            Task::batch([open, system_mode, panels_ready, session_tree_ready, demo]),
+        )
+    }
+
+    /// Builds the app from already loaded parts, returning the task that opens the main window.
+    fn with_parts(
+        settings: SettingsModel,
+        themes: ThemeCatalog,
+        vault: Option<Vault>,
+    ) -> (Self, Task<Message>) {
+        let escape_policy = SharedEscapePolicy::new(settings.escape_policy());
+        let (windows, open) =
+            WindowModes::new(settings.effective().window_mode, escape_policy.clone());
+        let mut panels = Panels::default();
+        if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
+            tracing::error!(error = %err, "the session tree panel could not be registered");
+        }
+        let app = Self {
+            screen: Screen::default(),
+            windows,
+            escape_policy,
+            settings,
+            themes,
+            system_mode: Mode::None,
+            session_lock: SessionLock::new(vault),
+            panels,
+            session_editor: SessionEditor::default(),
+            profile_editors: ProfileEditors::default(),
+        };
+        (app, open.map(Message::Windows))
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Layout(message) => layout::update(&mut self.screen, message),
+            Message::Settings(message) => {
+                self.settings.update(message);
+                self.escape_policy.set(self.settings.escape_policy());
+                if let Some(mode) = self.settings.take_window_mode_request() {
+                    self.windows.request_mode(mode, &mut self.settings);
+                    self.after_windows_changed();
+                }
+            }
+            Message::SessionLock(message) => self.session_lock.update(message),
+            Message::Panels(message) => {
+                let task = self.panels.update(message);
+                self.after_windows_changed();
+                return task;
+            }
+            Message::SessionTree(message) => return self.route_session_tree(message),
+            Message::SystemThemeMode(mode) => self.system_mode = mode,
+            Message::Windows(message) => {
+                // A click into the main window's workspace takes the keyboard from its panels.
+                let claimed = if message.claims_keyboard_of(self.windows.main_window()) {
+                    self.panels.focus_workspace()
+                } else {
+                    Task::none()
+                };
+                let task = self.windows.update(message, &mut self.settings);
+                self.after_windows_changed();
+                return Task::batch([claimed, task.map(Message::Windows)]);
+            }
+            Message::SessionEditor(message) => self.session_editor.update(message),
+            Message::ProfileEditors(message) => self.profile_editors.update(message),
+        }
+        Task::none()
+    }
+
+    /// Keeps the main window's terminals off the keyboard while a panel has focus, and hands on
+    /// what the windows' workspaces report.
+    fn after_windows_changed(&mut self) {
+        self.windows
+            .set_panel_focus(self.panels.dock().focus().is_some());
+        // No transports yet: 5-11 handles `TerminalResized` and `TabClosed` (from every window,
+        // tagged with it); until then the events are only logged.
+        for (window, event) in self.windows.take_events() {
+            tracing::debug!(?window, ?event, "workspace event not handled yet");
+        }
+    }
+
+    /// Draws window `window`: the main window with its toolbar, panels and status bar, a
+    /// workspace window with only its tabs.
+    pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        let theme = TerminalTheme::from_palette(&self.active_theme().iced().palette());
+        match self.windows.role(window) {
+            Some(WindowRole::Main) => self.main_view(theme),
+            Some(WindowRole::Workspace) => self
+                .windows
+                .workspace_window_view(window, theme)
+                .map(Message::Windows),
+            // A window that is still opening or already closed.
+            None => space().into(),
+        }
+    }
+
+    fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
+        let session_list = self.windows.mode() == WindowMode::SessionList;
+        let content = match self.screen {
+            Screen::Workspace if session_list => self.session_list_view(),
+            Screen::Workspace => self
+                .windows
+                .main_workspace_view(theme)
+                .map(|view| view.map(Message::Windows)),
+            Screen::Settings => Some(self.settings.view(&self.themes).map(Message::Settings)),
+        };
+        // Always two children, so the workspace keeps its widget state when the mode-switch
+        // question comes and goes.
+        let question: Element<'_, Message> = self
+            .windows
+            .confirmation_view()
+            .map_or_else(|| space().into(), |view| view.map(Message::Windows));
+        let workspace = Some(
+            column![question, content.unwrap_or_else(|| space().into())]
+                .height(Length::Fill)
+                .into(),
+        );
+        let mut status = format!(
+            "{}  |  {}",
+            strings::STATUS_READY,
+            strings::status_theme(&self.active_theme().name)
+        );
+        if let Some(notice) = self.panels.notice() {
+            status.push_str("  |  ");
+            status.push_str(notice);
+        }
+        let toolbar = row![
+            layout::toolbar(self.screen).map(Message::Layout),
+            profile_editors::toolbar().map(Message::ProfileEditors),
+        ]
+        .width(Length::Fill)
+        .align_y(Alignment::Center);
+        let mut slots = layout::Slots {
+            toolbar: Some(toolbar.into()),
+            workspace,
+            status: Some(layout::status_bar(status)),
+            ..layout::Slots::default()
+        };
+        let base = if session_list {
+            // The session tree is the content itself, so it is not docked a second time.
+            layout::view_without_panels(slots)
+        } else {
+            self.panels.fill_slots(&mut slots, Message::Panels);
+            layout::view(slots)
+        };
+        // The editors are modals over the main window (workspace windows have no session tree or
+        // toolbar, so they are never opened from them): when open they cover the whole window.
+        // The profile editors sit outermost, over the session editor.
+        let window = self.session_editor.overlay(base, Message::SessionEditor);
+        self.profile_editors
+            .overlay(window, Message::ProfileEditors)
+    }
+
+    /// The main window's content in Session-list mode: the session tree.
+    fn session_list_view(&self) -> Option<Element<'_, Message>> {
+        self.panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .map(PanelHost::view)
+    }
+
+    pub fn theme(&self, _window: window::Id) -> iced::Theme {
+        self.active_theme().iced()
+    }
+
+    pub fn title(&self, window: window::Id) -> String {
+        self.windows.title(window)
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        // Tab shortcuts of the main window only apply while its workspace is showing, not over
+        // the settings screen; other windows always have theirs.
+        let main_workspace_shown = self.screen == Screen::Workspace;
+        // The panels live in the main window, so keys pressed in other windows are not theirs.
+        let panels = windows::scoped(self.panels.subscription(), self.windows.main_window())
+            .map(|(_, message)| Message::Panels(message));
+        Subscription::batch([
+            system::theme_changes().map(Message::SystemThemeMode),
+            panels,
+            self.session_tree_subscription(),
+            self.windows
+                .subscription(main_workspace_shown)
+                .map(Message::Windows),
+            time::every(session_lock::TICK_INTERVAL)
+                .map(|_| Message::SessionLock(session_lock::Message::Tick)),
+        ])
+    }
+
+    /// Gives the session tree its store; returns the task that loads it.
+    fn open_session_tree(&mut self, data_dir: &Path) -> Task<Message> {
+        let Some(tree) = self
+            .panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+        else {
+            return Task::none();
+        };
+        tree.open(data_dir).map(Message::SessionTree)
+    }
+
+    fn session_tree_subscription(&self) -> Subscription<Message> {
+        self.panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .map_or_else(Subscription::none, |tree| {
+                tree.subscription().map(Message::SessionTree)
+            })
+    }
+
+    /// Hands a message to the session tree and routes what the panel asks the app to do.
+    fn route_session_tree(&mut self, message: session_tree::Message) -> Task<Message> {
+        let Some(tree) = self
+            .panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+        else {
+            return Task::none();
+        };
+        let outcome = tree.update(message);
+        let mut tasks = vec![outcome.task.map(Message::SessionTree)];
+        tasks.extend(
+            outcome
+                .actions
+                .into_iter()
+                .map(|action| self.session_tree_action(action)),
+        );
+        Task::batch(tasks)
+    }
+
+    /// The single place where the session tree's requests leave the panel. Each arm belongs to
+    /// the item named in it and is filled in there; until then the request has no effect.
+    fn session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
+        match action {
+            // 5-11 (terminal session integration) opens a terminal tab for the session; the
+            // quick connect has no saved session and connects to the host directly.
+            session_tree::Action::Connect(_) | session_tree::Action::QuickConnect(_) => {
+                Task::none()
+            }
+            session_tree::Action::Edit(id) => {
+                let (credentials, policy) = self.session_editor_inputs();
+                self.session_editor
+                    .open_edit(id, credentials, policy)
+                    .map(Message::SessionEditor)
+            }
+            session_tree::Action::NewSession { folder } => {
+                let (credentials, policy) = self.session_editor_inputs();
+                self.session_editor
+                    .open_new(folder, credentials, policy)
+                    .map(Message::SessionEditor)
+            }
+        }
+    }
+
+    /// What the session editor needs from the rest of the app: the vault's credential ids for
+    /// its picker, and the fields the administrator policy locks.
+    fn session_editor_inputs(&self) -> (Vec<CredentialRef>, FieldPolicy) {
+        (
+            self.session_lock.credential_refs(),
+            FieldPolicy::from_settings(self.settings.locked()),
+        )
+    }
+
+    fn active_theme(&self) -> &theme::AppTheme {
+        self.themes
+            .resolve(self.settings.effective().theme, self.system_mode)
+    }
+}
+
+/// Starts the GUI and blocks until it exits.
+pub fn run(paths: AppPaths, vault: Option<Vault>) -> iced::Result {
+    // iced may call the boot function more than once in principle, but `Vault` cannot be
+    // cloned, so the first call takes it.
+    let vault = Mutex::new(vault);
+    let daemon = iced::daemon(
+        move || {
+            let vault = vault.lock().unwrap_or_else(PoisonError::into_inner).take();
+            App::boot(&paths, vault)
+        },
+        App::update,
+        App::view,
+    );
+    theme::FONT_FILES
+        .into_iter()
+        .fold(daemon, |daemon, font| daemon.font(font))
+        .default_font(theme::MONO_FONT)
+        .title(App::title)
+        .theme(App::theme)
+        .subscription(App::subscription)
+        .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Color;
+    use transitus_core::settings::{LockedFields, Osc52Policy, ThemeChoice};
+
+    use super::*;
+
+    fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> App {
+        let loaded = SettingsModel::load(dir.path());
+        let settings = SettingsModel::from_resolved(
+            dir.path().to_owned(),
+            loaded.effective().clone(),
+            locked,
+            Vec::new(),
+        );
+        App::with_parts(settings, ThemeCatalog::builtin(), None).0
+    }
+
+    fn background(app: &App) -> Color {
+        app.theme(app.windows.main_window()).palette().background
+    }
+
+    #[test]
+    fn choosing_the_light_theme_changes_the_rendered_colors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let dark = background(&app);
+
+        let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+            ThemeChoice::Light,
+        )));
+
+        assert_ne!(background(&app), dark);
+        assert_eq!(app.active_theme().id, theme::LIGHT_ID);
+    }
+
+    #[test]
+    fn a_locked_theme_cannot_be_changed_through_the_message_route() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(
+            &dir,
+            LockedFields {
+                theme: true,
+                ..LockedFields::default()
+            },
+        );
+        let dark = background(&app);
+
+        let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+            ThemeChoice::Light,
+        )));
+
+        assert_eq!(background(&app), dark);
+    }
+
+    #[test]
+    fn the_os_light_mode_only_matters_for_the_system_choice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let dark = background(&app);
+
+        let _ = app.update(Message::SystemThemeMode(Mode::Light));
+        assert_eq!(
+            background(&app),
+            dark,
+            "the default choice is Dark, not System"
+        );
+
+        let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+            ThemeChoice::System,
+        )));
+        assert_ne!(background(&app), dark);
+    }
+
+    #[test]
+    fn a_settings_change_reaches_the_shared_escape_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let terminal_copy = app.escape_policy.clone();
+        assert_eq!(terminal_copy.get().osc52_write_policy(), Osc52Policy::Allow);
+
+        let _ = app.update(Message::Settings(settings_screen::Message::Osc52Selected(
+            Osc52Policy::Deny,
+        )));
+
+        assert_eq!(terminal_copy.get().osc52_write_policy(), Osc52Policy::Deny);
+    }
+
+    #[test]
+    fn the_session_tree_is_docked_left_and_its_messages_reach_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = SessionTree::panel_id();
+        assert_eq!(app.panels.dock().slot_of(&id), Some(Slot::Left));
+
+        let _ = app.update(Message::SessionTree(session_tree::Message::SearchChanged(
+            "core".to_owned(),
+        )));
+
+        let tree = app.panels.host::<SessionTree>(&id).expect("registered");
+        assert_eq!(tree.search_text(), "core");
+    }
+
+    #[test]
+    fn toolbar_messages_switch_the_screen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(app.screen, Screen::Workspace);
+
+        let _ = app.update(Message::Layout(layout::Message::Show(Screen::Settings)));
+
+        assert_eq!(app.screen, Screen::Settings);
+    }
+
+    #[test]
+    fn the_session_trees_new_and_edit_requests_open_the_editor_over_the_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        assert!(!app.session_editor.is_open());
+
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        assert!(app.session_editor.is_open());
+        drop(app.view(app.windows.main_window()));
+
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert!(
+            !app.session_editor.is_open(),
+            "cancel closes a dialog still loading"
+        );
+
+        let _ = app.session_tree_action(session_tree::Action::Edit(
+            transitus_core::model::SessionId::random(),
+        ));
+        assert!(app.session_editor.is_open());
+    }
+
+    #[test]
+    fn the_admin_proxy_lock_reaches_the_editors_field_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = app_in(
+            &dir,
+            LockedFields {
+                proxy: true,
+                ..LockedFields::default()
+            },
+        );
+
+        let (credentials, policy) = app.session_editor_inputs();
+
+        assert!(credentials.is_empty(), "no vault is attached");
+        assert!(!policy.allows(session_editor::FieldId::Jump));
+    }
+
+    #[test]
+    fn every_screen_builds_a_view() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        for screen in [Screen::Workspace, Screen::Settings] {
+            app.screen = screen;
+            drop(app.view(app.windows.main_window()));
+        }
+    }
+
+    // ---- Windows (4-7) ----
+
+    fn pick_mode(app: &mut App, mode: WindowMode) {
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::WindowModeSelected(mode),
+        ));
+    }
+
+    #[test]
+    fn the_window_mode_switches_through_the_settings_route_with_confirmation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(app.windows.mode(), WindowMode::Central);
+
+        pick_mode(&mut app, WindowMode::SessionList);
+        assert_eq!(app.windows.pending_switch(), Some(WindowMode::SessionList));
+        app.screen = Screen::Settings;
+        drop(app.view(app.windows.main_window()));
+
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert_eq!(app.windows.mode(), WindowMode::SessionList);
+        assert_eq!(
+            app.settings.effective().window_mode,
+            WindowMode::SessionList
+        );
+        for screen in [Screen::Workspace, Screen::Settings] {
+            app.screen = screen;
+            drop(app.view(app.windows.main_window()));
+        }
+        drop(app.subscription());
+
+        pick_mode(&mut app, WindowMode::Central);
+        assert_eq!(
+            app.windows.mode(),
+            WindowMode::Central,
+            "nothing to confirm"
+        );
+        assert_eq!(app.windows.registry().len(), 1);
+    }
+
+    #[test]
+    fn a_locked_window_mode_cannot_be_switched_through_the_message_route() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(
+            &dir,
+            LockedFields {
+                window_mode: true,
+                ..LockedFields::default()
+            },
+        );
+
+        pick_mode(&mut app, WindowMode::SessionList);
+
+        assert_eq!(app.windows.pending_switch(), None);
+        assert_eq!(app.windows.mode(), WindowMode::Central);
+    }
+
+    #[test]
+    fn a_focused_panel_keeps_keys_from_the_terminal_until_the_workspace_is_clicked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let keyboard = |app: &App| {
+            app.windows
+                .main_workspace()
+                .map(crate::workspace::Workspace::has_keyboard_focus)
+        };
+        assert_eq!(keyboard(&app), Some(true));
+
+        let _ = app.update(Message::Panels(panels::Message::FocusNext));
+        assert!(app.panels.dock().focus().is_some(), "F6 focused the tree");
+        assert_eq!(keyboard(&app), Some(false));
+
+        let pane = app
+            .windows
+            .main_workspace()
+            .expect("central")
+            .focused_pane();
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            crate::workspace::Message::Focus(pane),
+        )));
+        assert!(app.panels.dock().focus().is_none());
+        assert_eq!(keyboard(&app), Some(true));
+    }
+
+    #[test]
+    fn closing_the_main_window_shuts_the_app_down() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(main, window::Event::Closed),
+        )));
+
+        assert!(app.windows.is_shutting_down());
+        assert_eq!(app.windows.live_tracker().live(), 0);
+        drop(app.view(main));
+    }
+}

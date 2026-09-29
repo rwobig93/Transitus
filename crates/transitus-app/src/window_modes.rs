@@ -1,0 +1,1158 @@
+//! Window modes: Central (one main window with tabs and tiles, SecureCRT-like) and Session list
+//! (a main window listing sessions, each connected session in its own window, Remmina-like),
+//! and the windows both open. Built on the primitives in `windows`.
+//!
+//! # Model
+//!
+//! - The **main window** always exists; closing it exits the app (see Teardown). In Central
+//!   mode it hosts the main [`Workspace`] next to the panels; in Session-list mode it shows the
+//!   session tree as its content and has no workspace.
+//! - Every other window is a **workspace window** with its own [`Workspace`]: a tab dragged out
+//!   of any window, or a session opened in Session-list mode. It looks the same in both modes,
+//!   so switching modes never touches these windows and never duplicates one.
+//! - All workspaces share one escape policy (the same settings and admin gating as the main
+//!   window, no per-window bypass) and one [`LiveTracker`], so a tab stays counted when it
+//!   moves between windows.
+//!
+//! # Opening sessions (5-11)
+//!
+//! [`WindowModes::open_session`] puts a session where the mode wants it: a tab in the main
+//! window (Central) or a new window (Session list). Tabs keep their [`TabId`] when they move
+//! between windows, so find them with [`WindowModes::find_tab`] or
+//! [`WindowModes::terminal_mut`] rather than remembering a window. Drain
+//! [`WindowModes::take_events`] after every update: it carries every window's
+//! `TerminalResized` and `TabClosed`, tagged with the window.
+//!
+//! # Dragging a tab out
+//!
+//! Releasing a dragged tab outside its window (the workspace's `TabDraggedOut`) moves the tab,
+//! with its live content, into a new workspace window. Dragging out the only tab of a workspace
+//! window does nothing (it would only recreate the same window). The new window opens at the
+//! platform's default position: iced reports the pointer only inside a window, so the drop
+//! point on the desktop is unknown. Dropping onto another existing window is not supported.
+//!
+//! # Switching modes (a deliberate, tested decision)
+//!
+//! - Central to Session list: the main window's tabs are closed (each reports `TabClosed`, so
+//!   its session is torn down) and the main workspace is dropped. Because that ends sessions,
+//!   the switch waits for the user's confirmation when the main window has any tab. The saved
+//!   Central layout is left on disk, so switching back offers to restore it.
+//! - Session list to Central: a fresh main workspace is created (offering the saved layout);
+//!   nothing is closed, so no confirmation is asked.
+//! - Workspace windows are untouched either way. The setting is saved before the running app
+//!   switches; a locked (administrator) or unsaved mode does not switch.
+//!
+//! # Teardown
+//!
+//! - Closing a workspace window (its close button, or its last tab closing) drops its
+//!   workspace: every tab reports `TabClosed` and its terminal and scrollback are freed.
+//! - Closing the main window exits the app in both modes: every window's tabs report
+//!   `TabClosed` and are dropped, then the daemon exits. The main window's saved layout is kept.
+//!   A session list with no main window would leave no way to open sessions, so the app never
+//!   runs without it.
+//!
+//! Focus after a close, per-window scale factors and what iced does not offer are described in
+//! `windows`.
+
+// The session API (`open_session`, `find_tab`, `terminal_mut`) is complete before 5-11 calls
+// it, and the queries serve 7-3/7-6.
+#![allow(dead_code, reason = "host API for 5-11, 7-3 and 7-6")]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use iced::widget::{button, container, row, space, text};
+use iced::{Alignment, Element, Length, Size, Subscription, Task, window};
+use transitus_core::settings::WindowMode;
+use transitus_term::security_gate::SharedEscapePolicy;
+
+use crate::settings_screen::SettingsModel;
+use crate::strings;
+use crate::widgets::terminal::{Terminal, TerminalTheme};
+use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
+use crate::workspace::{self, Content, LiveTracker, Tab, TabId, Workspace};
+
+const MAIN_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
+const MAIN_WINDOW_MIN_SIZE: Size = Size::new(640.0, 400.0);
+const WORKSPACE_WINDOW_SIZE: Size = Size::new(960.0, 640.0);
+const WORKSPACE_WINDOW_MIN_SIZE: Size = Size::new(480.0, 320.0);
+
+/// Window lifecycle, every window's workspace messages and the mode-switch confirmation.
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// A window opened, closed, gained or lost focus, or changed scale.
+    Window(windows::Message),
+    /// A message for the workspace of that window.
+    Workspace(window::Id, workspace::Message),
+    ConfirmModeSwitch,
+    CancelModeSwitch,
+}
+
+impl Message {
+    /// Whether this is a click into the workspace of `window`, which takes keyboard focus
+    /// back from a focused panel there.
+    pub fn claims_keyboard_of(&self, window: window::Id) -> bool {
+        matches!(self, Self::Workspace(id, message) if *id == window && message.claims_keyboard())
+    }
+}
+
+/// What [`WindowModes::request_mode`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeDecision {
+    /// Already in that mode.
+    Unchanged,
+    Switched,
+    /// Waiting for the user: switching would close this many tabs.
+    NeedsConfirmation {
+        tabs: usize,
+    },
+    /// The setting could not be saved (locked by policy or a write error), so nothing changed.
+    Refused,
+}
+
+/// Where [`WindowModes::open_session`] put a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionPlacement {
+    pub window: window::Id,
+    pub tab: TabId,
+}
+
+/// The windows of the app and the mode that arranges them. See the module docs.
+pub struct WindowModes {
+    mode: WindowMode,
+    registry: WindowRegistry,
+    main: window::Id,
+    /// `Some` exactly in Central mode.
+    main_workspace: Option<Workspace>,
+    /// One workspace per workspace window.
+    windows: BTreeMap<window::Id, Workspace>,
+    tracker: LiveTracker,
+    escape_policy: SharedEscapePolicy,
+    /// Where the main workspace saves its layout; `None` in tests that never touch the disk.
+    config_dir: Option<PathBuf>,
+    /// A switch waiting for the user's confirmation.
+    pending_switch: Option<WindowMode>,
+    /// Workspace events for the session integration, tagged with their window.
+    events: Vec<(window::Id, workspace::Event)>,
+    /// The main window closed; the app is exiting.
+    shutting_down: bool,
+}
+
+impl WindowModes {
+    /// Starts in `mode`, returning the task that opens the main window.
+    pub fn new(mode: WindowMode, escape_policy: SharedEscapePolicy) -> (Self, Task<Message>) {
+        let mut registry = WindowRegistry::default();
+        let (main, open) = registry.open(
+            WindowRole::Main,
+            &WindowRequest::sized(MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE),
+        );
+        let tracker = LiveTracker::default();
+        let main_workspace = (mode == WindowMode::Central)
+            .then(|| Workspace::with_tracker(escape_policy.clone(), tracker.clone()));
+        let modes = Self {
+            mode,
+            registry,
+            main,
+            main_workspace,
+            windows: BTreeMap::new(),
+            tracker,
+            escape_policy,
+            config_dir: None,
+            pending_switch: None,
+            events: Vec::new(),
+            shutting_down: false,
+        };
+        (modes, open.discard())
+    }
+
+    /// Saves and restores the main workspace's layout in `config_dir` (now and after every
+    /// switch to Central mode).
+    pub fn load_persisted(&mut self, config_dir: &Path) {
+        self.config_dir = Some(config_dir.to_owned());
+        if let Some(workspace) = &mut self.main_workspace {
+            workspace.load_persisted(config_dir);
+        }
+    }
+
+    // ---- Queries ----
+
+    pub fn mode(&self) -> WindowMode {
+        self.mode
+    }
+
+    pub fn main_window(&self) -> window::Id {
+        self.main
+    }
+
+    /// Every window, its role, scale factor and focus (see `windows`).
+    pub fn registry(&self) -> &WindowRegistry {
+        &self.registry
+    }
+
+    pub fn role(&self, id: window::Id) -> Option<WindowRole> {
+        self.registry.role(id)
+    }
+
+    /// The main window's workspace; `None` in Session-list mode.
+    pub fn main_workspace(&self) -> Option<&Workspace> {
+        self.main_workspace.as_ref()
+    }
+
+    /// The workspace shown in window `id`.
+    pub fn workspace(&self, id: window::Id) -> Option<&Workspace> {
+        if id == self.main {
+            self.main_workspace.as_ref()
+        } else {
+            self.windows.get(&id)
+        }
+    }
+
+    pub fn workspace_mut(&mut self, id: window::Id) -> Option<&mut Workspace> {
+        if id == self.main {
+            self.main_workspace.as_mut()
+        } else {
+            self.windows.get_mut(&id)
+        }
+    }
+
+    /// Every workspace with its window, the main one first.
+    pub fn workspaces(&self) -> impl Iterator<Item = (window::Id, &Workspace)> {
+        let main = self.main;
+        self.main_workspace
+            .iter()
+            .map(move |workspace| (main, workspace))
+            .chain(self.windows.iter().map(|(id, workspace)| (*id, workspace)))
+    }
+
+    /// The window holding tab `tab`.
+    pub fn find_tab(&self, tab: TabId) -> Option<window::Id> {
+        self.workspaces()
+            .find(|(_, workspace)| workspace.contains_tab(tab))
+            .map(|(id, _)| id)
+    }
+
+    /// The terminal of tab `tab`, in whichever window it is.
+    pub fn terminal_mut(&mut self, tab: TabId) -> Option<&mut Terminal> {
+        let window = self.find_tab(tab)?;
+        self.workspace_mut(window)?.terminal_mut(tab)
+    }
+
+    /// Counts the live tabs of every window.
+    pub fn live_tracker(&self) -> &LiveTracker {
+        &self.tracker
+    }
+
+    /// Takes the workspace events the session integration acts on (see the module docs).
+    pub fn take_events(&mut self) -> Vec<(window::Id, workspace::Event)> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The mode a switch is waiting to be confirmed for.
+    pub fn pending_switch(&self) -> Option<WindowMode> {
+        self.pending_switch
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down
+    }
+
+    // ---- Sessions ----
+
+    /// Opens a session where the mode wants it (see the module docs).
+    pub fn open_session(
+        &mut self,
+        title: impl Into<String>,
+        session: Option<String>,
+        content: Content,
+    ) -> (SessionPlacement, Task<Message>) {
+        if let Some(workspace) = &mut self.main_workspace {
+            let tab = workspace.open_content(title, session, content);
+            let placement = SessionPlacement {
+                window: self.main,
+                tab,
+            };
+            return (placement, Task::none());
+        }
+        let (window, tab, task) =
+            self.open_workspace_window(|workspace| workspace.open_content(title, session, content));
+        (SessionPlacement { window, tab }, task)
+    }
+
+    /// Opens a workspace window and lets `fill` put its first tab in.
+    fn open_workspace_window(
+        &mut self,
+        fill: impl FnOnce(&mut Workspace) -> TabId,
+    ) -> (window::Id, TabId, Task<Message>) {
+        let (id, open) = self.registry.open(
+            WindowRole::Workspace,
+            &WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE),
+        );
+        let workspace = self
+            .windows
+            .entry(id)
+            .or_insert_with(|| Workspace::empty(self.escape_policy.clone(), self.tracker.clone()));
+        let tab = fill(workspace);
+        (id, tab, open.discard())
+    }
+
+    // ---- Modes ----
+
+    /// The user picked `mode` in the settings. Saves it and switches, unless that would close
+    /// tabs: then it waits for [`Message::ConfirmModeSwitch`] (see the module docs).
+    pub fn request_mode(&mut self, mode: WindowMode, settings: &mut SettingsModel) -> ModeDecision {
+        self.pending_switch = None;
+        if mode == self.mode {
+            return ModeDecision::Unchanged;
+        }
+        let tabs = self
+            .main_workspace
+            .as_ref()
+            .map_or(0, |workspace| workspace.tabs().count());
+        if tabs > 0 {
+            self.pending_switch = Some(mode);
+            return ModeDecision::NeedsConfirmation { tabs };
+        }
+        self.apply_mode(mode, settings)
+    }
+
+    fn apply_mode(&mut self, mode: WindowMode, settings: &mut SettingsModel) -> ModeDecision {
+        if !settings.save_window_mode(mode) {
+            tracing::warn!(?mode, "window mode not saved, so not switched");
+            return ModeDecision::Refused;
+        }
+        match mode {
+            WindowMode::SessionList => {
+                if let Some(workspace) = self.main_workspace.take() {
+                    self.retire(self.main, workspace);
+                }
+            }
+            WindowMode::Central => {
+                if self.main_workspace.is_none() {
+                    let mut workspace =
+                        Workspace::with_tracker(self.escape_policy.clone(), self.tracker.clone());
+                    if let Some(dir) = &self.config_dir {
+                        workspace.load_persisted(dir);
+                    }
+                    self.main_workspace = Some(workspace);
+                }
+            }
+        }
+        tracing::info!(?mode, "window mode switched");
+        self.mode = mode;
+        ModeDecision::Switched
+    }
+
+    /// Keyboard focus for the main window's terminals: none while one of its panels has focus.
+    pub fn set_panel_focus(&mut self, panel_focused: bool) {
+        if let Some(workspace) = &mut self.main_workspace {
+            workspace.set_keyboard_focus(!panel_focused);
+        }
+    }
+
+    // ---- Update ----
+
+    pub fn update(&mut self, message: Message, settings: &mut SettingsModel) -> Task<Message> {
+        if self.shutting_down {
+            return Task::none();
+        }
+        match message {
+            Message::Window(message) => {
+                let update = self.registry.update(message, Message::Window);
+                let teardown = match update.closed {
+                    Some(closed) => self.window_closed(closed),
+                    None => Task::none(),
+                };
+                Task::batch([update.task, teardown])
+            }
+            Message::Workspace(id, message) => self.route_workspace(id, message),
+            Message::ConfirmModeSwitch => {
+                if let Some(mode) = self.pending_switch.take() {
+                    self.apply_mode(mode, settings);
+                }
+                Task::none()
+            }
+            Message::CancelModeSwitch => {
+                self.pending_switch = None;
+                Task::none()
+            }
+        }
+    }
+
+    fn route_workspace(&mut self, id: window::Id, message: workspace::Message) -> Task<Message> {
+        let Some(workspace) = self.workspace_mut(id) else {
+            // The window closed (or the main workspace went with a mode switch) meanwhile.
+            return Task::none();
+        };
+        let task = workspace
+            .update(message)
+            .map(move |message| Message::Workspace(id, message));
+        let events = workspace.take_events();
+        let mut tasks = vec![task];
+        for event in events {
+            match event {
+                workspace::Event::TabDraggedOut { tab, .. } => {
+                    tasks.push(self.tab_dragged_out(id, tab));
+                }
+                event => self.events.push((id, event)),
+            }
+        }
+        // A workspace window whose last tab closed goes away (the main window stays).
+        if self
+            .windows
+            .get(&id)
+            .is_some_and(|w| w.tabs().next().is_none())
+        {
+            tasks.push(self.registry.close(id));
+        }
+        Task::batch(tasks)
+    }
+
+    fn tab_dragged_out(&mut self, source: window::Id, tab: TabId) -> Task<Message> {
+        let is_main = source == self.main;
+        let Some(workspace) = self.workspace_mut(source) else {
+            return Task::none();
+        };
+        if !is_main && workspace.tabs().count() <= 1 {
+            return Task::none();
+        }
+        let Some(detached) = workspace.detach_tab(tab) else {
+            return Task::none();
+        };
+        let (window, _, task) = self.open_workspace_window(|target| target.attach_tab(detached));
+        tracing::debug!(?source, ?window, "tab dragged out into a new window");
+        task
+    }
+
+    fn window_closed(&mut self, closed: ClosedWindow) -> Task<Message> {
+        match closed.role {
+            WindowRole::Main => {
+                self.shutting_down = true;
+                self.pending_switch = None;
+                if let Some(workspace) = self.main_workspace.take() {
+                    self.retire(self.main, workspace);
+                }
+                for (id, workspace) in std::mem::take(&mut self.windows) {
+                    self.retire(id, workspace);
+                }
+                iced::exit()
+            }
+            WindowRole::Workspace => {
+                if let Some(workspace) = self.windows.remove(&closed.id) {
+                    self.retire(closed.id, workspace);
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Drops a window's workspace, reporting each of its tabs as closed.
+    fn retire(&mut self, id: window::Id, mut workspace: Workspace) {
+        workspace.shut_down();
+        self.events
+            .extend(workspace.take_events().into_iter().map(|event| (id, event)));
+    }
+
+    // ---- View ----
+
+    /// The main window's workspace, in Central mode.
+    pub fn main_workspace_view(&self, theme: TerminalTheme) -> Option<Element<'_, Message>> {
+        let main = self.main;
+        self.main_workspace.as_ref().map(|workspace| {
+            workspace
+                .view(theme)
+                .map(move |message| Message::Workspace(main, message))
+        })
+    }
+
+    /// The content of workspace window `id`; empty for a window without one (closing).
+    pub fn workspace_window_view(
+        &self,
+        id: window::Id,
+        theme: TerminalTheme,
+    ) -> Element<'_, Message> {
+        match self.windows.get(&id) {
+            Some(workspace) => workspace
+                .view(theme)
+                .map(move |message| Message::Workspace(id, message)),
+            None => space().into(),
+        }
+    }
+
+    /// The question shown while a mode switch waits for confirmation.
+    pub fn confirmation_view(&self) -> Option<Element<'_, Message>> {
+        self.pending_switch?;
+        let tabs = self
+            .main_workspace
+            .as_ref()
+            .map_or(0, |workspace| workspace.tabs().count());
+        let content = row![
+            text(strings::window_mode_switch_confirm(tabs)),
+            space::horizontal(),
+            button(text(strings::WINDOW_MODE_SWITCH_ACCEPT))
+                .style(button::danger)
+                .on_press(Message::ConfirmModeSwitch),
+            button(text(strings::WINDOW_MODE_SWITCH_CANCEL)).on_press(Message::CancelModeSwitch),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        Some(
+            container(content)
+                .padding([4, 8])
+                .width(Length::Fill)
+                .style(container::rounded_box)
+                .into(),
+        )
+    }
+
+    /// The title of window `id`.
+    pub fn title(&self, id: window::Id) -> String {
+        match self.registry.role(id) {
+            Some(WindowRole::Workspace) => strings::secondary_window_title(
+                self.windows
+                    .get(&id)
+                    .and_then(Workspace::active_tab)
+                    .map(Tab::title),
+            ),
+            Some(WindowRole::Main) | None => strings::APP_NAME.to_owned(),
+        }
+    }
+
+    // ---- Subscription ----
+
+    /// Window lifecycle events, plus each workspace's own subscription scoped to its window.
+    /// The main workspace listens only while `main_workspace_shown` (not over the settings).
+    pub fn subscription(&self, main_workspace_shown: bool) -> Subscription<Message> {
+        let mut parts = vec![WindowRegistry::subscription().map(Message::Window)];
+        for (id, workspace) in self.workspaces() {
+            if id != self.main || main_workspace_shown {
+                parts.push(
+                    windows::scoped(workspace.subscription(), id)
+                        .map(|(id, message)| Message::Workspace(id, message)),
+                );
+            }
+        }
+        Subscription::batch(parts)
+    }
+
+    // ---- Development ----
+
+    /// With `TRANSITUS_DEV_TERMINAL_DEMO=1` (debug builds), moves the main window's first tab
+    /// into a second window at startup, so multi-window rendering can be checked by eye.
+    #[cfg(debug_assertions)]
+    pub fn dev_demo(&mut self) -> Task<Message> {
+        let enabled =
+            std::env::var_os("TRANSITUS_DEV_TERMINAL_DEMO").is_some_and(|value| value == "1");
+        let Some(workspace) = self.main_workspace.as_ref().filter(|_| enabled) else {
+            return Task::none();
+        };
+        let first = workspace.tabs().next().map(Tab::id);
+        match first.filter(|_| workspace.tabs().count() >= 2) {
+            Some(tab) => self.tab_dragged_out(self.main, tab),
+            None => Task::none(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Point;
+    use transitus_core::settings;
+    use transitus_term::security_gate::EscapePolicy;
+
+    use super::*;
+
+    fn policy() -> SharedEscapePolicy {
+        SharedEscapePolicy::new(EscapePolicy::default())
+    }
+
+    fn placeholder() -> Content {
+        Content::Placeholder { kind: "x".into() }
+    }
+
+    struct Harness {
+        modes: WindowModes,
+        settings: SettingsModel,
+        dir: tempfile::TempDir,
+    }
+
+    impl Harness {
+        /// Starts in `mode` with no tabs (whatever the environment asks for) and the main
+        /// window reported open.
+        fn new(mode: WindowMode) -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut settings = SettingsModel::load(dir.path());
+            assert!(settings.save_window_mode(mode));
+            let (mut modes, _open) = WindowModes::new(mode, policy());
+            if let Some(workspace) = &mut modes.main_workspace {
+                workspace.close_all();
+                workspace.take_events();
+            }
+            let mut harness = Self {
+                modes,
+                settings,
+                dir,
+            };
+            let main = harness.modes.main_window();
+            harness.opened(main);
+            harness
+        }
+
+        fn send(&mut self, message: Message) {
+            let _ = self.modes.update(message, &mut self.settings);
+        }
+
+        fn window_event(&mut self, id: window::Id, event: window::Event) {
+            self.send(Message::Window(windows::Message::Event(id, event)));
+        }
+
+        fn opened(&mut self, id: window::Id) {
+            self.window_event(
+                id,
+                window::Event::Opened {
+                    position: None,
+                    size: Size::new(800.0, 600.0),
+                },
+            );
+        }
+
+        fn workspace(&mut self, id: window::Id, message: workspace::Message) {
+            self.send(Message::Workspace(id, message));
+        }
+
+        fn open_session(&mut self, title: &str, session: &str) -> SessionPlacement {
+            let (placement, _task) =
+                self.modes
+                    .open_session(title, Some(session.to_owned()), placeholder());
+            if placement.window != self.modes.main_window() {
+                self.opened(placement.window);
+            }
+            placement
+        }
+
+        /// Drags tab `tab` of window `window` out of that window and releases it.
+        fn drag_out(&mut self, window: window::Id, tab: TabId) {
+            let pane = self
+                .modes
+                .workspace(window)
+                .expect("workspace")
+                .focused_pane();
+            self.workspace(window, workspace::Message::TabPressed(pane, tab));
+            self.workspace(
+                window,
+                workspace::Message::DragMoved(Point::new(10.0, 10.0)),
+            );
+            self.workspace(
+                window,
+                workspace::Message::DragMoved(Point::new(90.0, 10.0)),
+            );
+            self.workspace(window, workspace::Message::DragCursorLeft(window));
+            self.workspace(window, workspace::Message::DragReleased);
+        }
+
+        fn saved_mode(&self) -> WindowMode {
+            SettingsModel::load(self.dir.path()).effective().window_mode
+        }
+
+        fn closed_sessions(&mut self) -> Vec<Option<String>> {
+            self.modes
+                .take_events()
+                .into_iter()
+                .filter_map(|(_, event)| match event {
+                    workspace::Event::TabClosed { session, .. } => Some(session),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn secondary_windows(modes: &WindowModes) -> Vec<window::Id> {
+        modes
+            .registry()
+            .ids_with_role(WindowRole::Workspace)
+            .collect()
+    }
+
+    fn tab_titles(workspace: &Workspace) -> Vec<&str> {
+        workspace.tabs().map(Tab::title).collect()
+    }
+
+    // ---- Mode switching ----
+
+    #[test]
+    fn switching_to_session_list_and_back_keeps_the_setting_and_one_main_window() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("router", "s1");
+
+        let decision = h
+            .modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+        assert_eq!(decision, ModeDecision::NeedsConfirmation { tabs: 1 });
+        assert_eq!(h.modes.mode(), WindowMode::Central, "nothing changes yet");
+        assert_eq!(h.saved_mode(), WindowMode::Central);
+
+        h.send(Message::ConfirmModeSwitch);
+        assert_eq!(h.modes.mode(), WindowMode::SessionList);
+        assert_eq!(h.saved_mode(), WindowMode::SessionList);
+        assert!(h.modes.main_workspace().is_none());
+        assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
+        assert_eq!(h.modes.live_tracker().live(), 0);
+        assert_eq!(h.modes.registry().len(), 1, "no window opened or closed");
+
+        let decision = h.modes.request_mode(WindowMode::Central, &mut h.settings);
+        assert_eq!(decision, ModeDecision::Switched, "nothing to close");
+        assert_eq!(h.modes.mode(), WindowMode::Central);
+        assert_eq!(h.saved_mode(), WindowMode::Central);
+        assert!(h.modes.main_workspace().is_some());
+        assert_eq!(h.modes.registry().len(), 1);
+        assert_eq!(h.modes.main_window(), main);
+
+        assert_eq!(
+            h.modes.request_mode(WindowMode::Central, &mut h.settings),
+            ModeDecision::Unchanged
+        );
+    }
+
+    #[test]
+    fn an_empty_main_window_switches_without_asking() {
+        let mut h = Harness::new(WindowMode::Central);
+
+        let decision = h
+            .modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+
+        assert_eq!(decision, ModeDecision::Switched);
+        assert_eq!(h.modes.mode(), WindowMode::SessionList);
+    }
+
+    #[test]
+    fn cancelling_the_switch_keeps_everything() {
+        let mut h = Harness::new(WindowMode::Central);
+        h.open_session("router", "s1");
+        h.modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+        assert_eq!(h.modes.pending_switch(), Some(WindowMode::SessionList));
+        drop(h.modes.confirmation_view().expect("question shown"));
+
+        h.send(Message::CancelModeSwitch);
+
+        assert_eq!(h.modes.pending_switch(), None);
+        assert!(h.modes.confirmation_view().is_none());
+        assert_eq!(h.modes.mode(), WindowMode::Central);
+        assert_eq!(h.saved_mode(), WindowMode::Central);
+        assert_eq!(h.modes.live_tracker().live(), 1);
+        h.send(Message::ConfirmModeSwitch);
+        assert_eq!(
+            h.modes.mode(),
+            WindowMode::Central,
+            "a stale confirm does nothing"
+        );
+    }
+
+    #[test]
+    fn a_switch_that_cannot_be_saved_does_not_happen() {
+        let mut h = Harness::new(WindowMode::Central);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (effective, _, _) = settings::load_effective(dir.path()).expect("defaults");
+        h.settings = SettingsModel::from_resolved(
+            dir.path().to_owned(),
+            effective,
+            settings::LockedFields {
+                window_mode: true,
+                ..settings::LockedFields::default()
+            },
+            Vec::new(),
+        );
+
+        let decision = h
+            .modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+
+        assert_eq!(decision, ModeDecision::Refused);
+        assert_eq!(h.modes.mode(), WindowMode::Central);
+    }
+
+    #[test]
+    fn switching_modes_leaves_other_windows_alone() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let moved = h.open_session("b", "s2").tab;
+        h.drag_out(main, moved);
+        let other = secondary_windows(&h.modes)[0];
+        h.opened(other);
+
+        h.modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+        h.send(Message::ConfirmModeSwitch);
+        assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
+        h.modes.request_mode(WindowMode::Central, &mut h.settings);
+
+        assert_eq!(secondary_windows(&h.modes), [other]);
+        assert_eq!(h.modes.find_tab(moved), Some(other));
+        let fresh_main_tabs = h.modes.main_workspace().map_or(0, |w| w.tabs().count());
+        assert_eq!(h.modes.live_tracker().live(), 1 + fresh_main_tabs);
+    }
+
+    #[test]
+    fn the_saved_central_layout_survives_a_round_trip_through_session_list() {
+        let mut h = Harness::new(WindowMode::Central);
+        let config = h.dir.path().to_owned();
+        h.modes.load_persisted(&config);
+        h.open_session("a", "s1");
+        h.open_session("b", "s2");
+
+        h.modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+        h.send(Message::ConfirmModeSwitch);
+        h.modes.request_mode(WindowMode::Central, &mut h.settings);
+        let main = h.modes.main_window();
+        h.workspace(main, workspace::Message::RestoreAccepted);
+
+        let workspace = h.modes.main_workspace().expect("central");
+        let sessions: Vec<Option<&str>> = workspace.tabs().map(Tab::session).collect();
+        assert_eq!(sessions, [Some("s1"), Some("s2")]);
+    }
+
+    // ---- Central mode: dragging tabs out ----
+
+    #[test]
+    fn a_tab_dragged_out_opens_a_new_window_holding_that_tab() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("router", "s1");
+        let moved = h.open_session("switch", "s2").tab;
+        assert_eq!(h.modes.registry().len(), 1);
+
+        h.drag_out(main, moved);
+
+        assert_eq!(h.modes.registry().len(), 2);
+        let windows = secondary_windows(&h.modes);
+        assert_eq!(windows.len(), 1);
+        let new = windows[0];
+        let target = h.modes.workspace(new).expect("new window workspace");
+        assert_eq!(tab_titles(target), ["switch"]);
+        assert_eq!(
+            target.tabs().next().map(Tab::id),
+            Some(moved),
+            "same tab, same id"
+        );
+        assert_eq!(target.tabs().next().and_then(Tab::session), Some("s2"));
+        let main_workspace = h.modes.main_workspace().expect("central");
+        assert_eq!(tab_titles(main_workspace), ["router"]);
+        assert_eq!(h.modes.find_tab(moved), Some(new));
+        assert_eq!(h.modes.live_tracker().live(), 2, "moving closes nothing");
+        assert!(h.closed_sessions().is_empty());
+        assert_eq!(
+            h.modes.title(new),
+            strings::secondary_window_title(Some("switch"))
+        );
+    }
+
+    #[test]
+    fn a_tab_moved_twice_keeps_its_terminal() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let terminal = Terminal::interim(policy());
+        let terminal_id = terminal.id();
+        let workspace = h.modes.main_workspace.as_mut().expect("central");
+        workspace.open_content("a", None, placeholder());
+        let tab = workspace.open_terminal("t", None, terminal);
+        workspace.open_content("b", None, placeholder());
+
+        h.drag_out(main, tab);
+        let first = h.modes.find_tab(tab).expect("moved");
+        h.opened(first);
+        h.modes
+            .workspace_mut(first)
+            .expect("window")
+            .open_content("c", None, placeholder());
+        h.drag_out(first, tab);
+        let second = h.modes.find_tab(tab).expect("moved again");
+
+        assert_ne!(second, first);
+        assert_eq!(h.modes.registry().len(), 3);
+        assert_eq!(h.modes.terminal_mut(tab).map(|t| t.id()), Some(terminal_id));
+    }
+
+    #[test]
+    fn dragging_out_the_only_tab_of_a_secondary_window_changes_nothing() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let tab = h.open_session("b", "s2").tab;
+        h.drag_out(main, tab);
+        let window = h.modes.find_tab(tab).expect("moved");
+        h.opened(window);
+
+        h.drag_out(window, tab);
+
+        assert_eq!(h.modes.find_tab(tab), Some(window));
+        assert_eq!(h.modes.registry().len(), 2);
+    }
+
+    #[test]
+    fn the_main_window_can_give_away_its_last_tab() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let tab = h.open_session("only", "s1").tab;
+
+        h.drag_out(main, tab);
+
+        assert_eq!(h.modes.main_workspace().map(|w| w.tabs().count()), Some(0));
+        assert_eq!(h.modes.registry().len(), 2, "the main window stays");
+    }
+
+    // ---- Session-list mode ----
+
+    #[test]
+    fn central_mode_opens_sessions_as_tabs_of_the_main_window() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+
+        let first = h.open_session("a", "s1");
+        let second = h.open_session("b", "s2");
+
+        assert_eq!((first.window, second.window), (main, main));
+        assert_eq!(h.modes.registry().len(), 1);
+    }
+
+    #[test]
+    fn session_list_opens_each_session_in_its_own_independently_closable_window() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let tracker = h.modes.live_tracker().clone();
+
+        let first = h.open_session("router", "s1");
+        let second = h.open_session("switch", "s2");
+
+        assert_ne!(first.window, second.window);
+        assert_ne!(first.window, h.modes.main_window());
+        assert_eq!(h.modes.registry().len(), 3);
+        assert_eq!(tracker.live(), 2);
+        for placement in [first, second] {
+            assert_eq!(h.modes.role(placement.window), Some(WindowRole::Workspace));
+            assert_eq!(h.modes.find_tab(placement.tab), Some(placement.window));
+        }
+
+        h.window_event(first.window, window::Event::Closed);
+
+        assert_eq!(tracker.live(), 1, "the closed window's tab is dropped");
+        assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
+        assert!(h.modes.workspace(first.window).is_none());
+        assert_eq!(h.modes.find_tab(second.tab), Some(second.window));
+        assert_eq!(h.modes.registry().len(), 2);
+        assert!(!h.modes.is_shutting_down());
+
+        h.window_event(second.window, window::Event::Closed);
+        assert_eq!(tracker.live(), 0);
+        assert_eq!(h.closed_sessions(), [Some("s2".to_owned())]);
+        assert_eq!(h.modes.registry().len(), 1, "only the main window remains");
+    }
+
+    #[test]
+    fn a_secondary_window_closes_when_its_last_tab_closes() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let placement = h.open_session("router", "s1");
+
+        h.workspace(
+            placement.window,
+            workspace::Message::CloseTab(placement.tab),
+        );
+
+        let info = h
+            .modes
+            .registry()
+            .info(placement.window)
+            .expect("until iced reports it");
+        assert_eq!(info.lifecycle, windows::Lifecycle::Closing);
+        assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
+        h.window_event(placement.window, window::Event::Closed);
+        assert_eq!(h.modes.registry().len(), 1);
+    }
+
+    #[test]
+    fn closing_the_main_window_shuts_every_window_down_and_keeps_the_saved_layout() {
+        let mut h = Harness::new(WindowMode::Central);
+        let config = h.dir.path().to_owned();
+        h.modes.load_persisted(&config);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let moved = h.open_session("b", "s2").tab;
+        h.open_session("c", "s3");
+        h.drag_out(main, moved);
+        let saved_before =
+            std::fs::read_to_string(config.join("workspace-layout.toml")).expect("layout saved");
+
+        h.window_event(main, window::Event::Closed);
+
+        assert!(h.modes.is_shutting_down());
+        assert_eq!(h.modes.live_tracker().live(), 0);
+        let mut sessions = h.closed_sessions();
+        sessions.sort();
+        assert_eq!(
+            sessions,
+            [
+                Some("s1".to_owned()),
+                Some("s2".to_owned()),
+                Some("s3".to_owned())
+            ]
+        );
+        let saved_after = std::fs::read_to_string(config.join("workspace-layout.toml"))
+            .expect("layout still there");
+        assert_eq!(saved_after, saved_before);
+
+        // Late messages after the shutdown are ignored.
+        h.open_session("late", "s4");
+        h.workspace(main, workspace::Message::CloseAll);
+    }
+
+    // ---- Focus, DPI, routing ----
+
+    #[test]
+    fn closing_the_focused_window_focuses_the_most_recently_used_window() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let a = h.open_session("a", "s1").window;
+        let b = h.open_session("b", "s2").window;
+        for id in [a, main, b] {
+            h.window_event(id, window::Event::Focused);
+        }
+
+        h.window_event(b, window::Event::Closed);
+
+        assert_eq!(h.modes.registry().focused(), Some(main));
+    }
+
+    #[test]
+    fn two_windows_report_their_own_scale_factor() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let other = h.open_session("a", "s1").window;
+
+        h.send(Message::Window(windows::Message::ScaleFactor(main, 1.0)));
+        h.send(Message::Window(windows::Message::ScaleFactor(other, 1.75)));
+        assert_eq!(h.modes.registry().scale_factor(main), Some(1.0));
+        assert_eq!(h.modes.registry().scale_factor(other), Some(1.75));
+
+        h.window_event(main, window::Event::Rescaled(1.25));
+        assert_eq!(h.modes.registry().scale_factor(main), Some(1.25));
+        assert_eq!(h.modes.registry().scale_factor(other), Some(1.75));
+    }
+
+    #[test]
+    fn messages_for_a_closed_window_are_dropped() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let placement = h.open_session("a", "s1");
+        h.window_event(placement.window, window::Event::Closed);
+        h.closed_sessions();
+
+        h.workspace(
+            placement.window,
+            workspace::Message::Action(workspace::Action::NewTab),
+        );
+
+        assert_eq!(h.modes.live_tracker().live(), 0);
+        assert!(h.modes.take_events().is_empty());
+    }
+
+    #[test]
+    fn workspace_events_are_tagged_with_their_window() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let placement = h.open_session("a", "s1");
+        h.modes
+            .workspace_mut(placement.window)
+            .expect("window")
+            .open_content("b", None, placeholder());
+
+        h.workspace(
+            placement.window,
+            workspace::Message::CloseTab(placement.tab),
+        );
+
+        let events = h.modes.take_events();
+        assert!(matches!(
+            events.as_slice(),
+            [(window, workspace::Event::TabClosed { .. })] if *window == placement.window
+        ));
+    }
+
+    #[test]
+    fn every_window_follows_the_one_shared_escape_policy() {
+        let shared = policy();
+        let (mut modes, _) = WindowModes::new(WindowMode::SessionList, shared.clone());
+        let (placement, _) = modes.open_session("a", None, placeholder());
+        let copy = modes
+            .workspace(placement.window)
+            .expect("window")
+            .escape_policy()
+            .clone();
+
+        // What a settings change or an admin policy does to the app's policy reaches the
+        // session window too: no per-window copy can drift.
+        shared.set(EscapePolicy::strict());
+
+        assert!(copy.get().is_strict());
+    }
+
+    #[test]
+    fn a_focused_panel_only_affects_the_main_window() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        h.open_session("b", "s2");
+        let tab = h
+            .modes
+            .main_workspace()
+            .and_then(Workspace::active_tab)
+            .map(Tab::id);
+        h.drag_out(main, tab.expect("tab"));
+        let other = secondary_windows(&h.modes)[0];
+
+        h.modes.set_panel_focus(true);
+
+        assert_eq!(
+            h.modes.main_workspace().map(Workspace::has_keyboard_focus),
+            Some(false)
+        );
+        assert_eq!(
+            h.modes.workspace(other).map(Workspace::has_keyboard_focus),
+            Some(true)
+        );
+        h.modes.set_panel_focus(false);
+        assert_eq!(
+            h.modes.main_workspace().map(Workspace::has_keyboard_focus),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn clicks_into_a_workspace_claim_the_keyboard_of_that_window_only() {
+        let h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let pane = h.modes.main_workspace().expect("central").focused_pane();
+        let click = Message::Workspace(main, workspace::Message::Focus(pane));
+
+        assert!(click.claims_keyboard_of(main));
+        assert!(!click.claims_keyboard_of(window::Id::unique()));
+        assert!(!Message::CancelModeSwitch.claims_keyboard_of(main));
+    }
+
+    #[test]
+    fn every_window_builds_a_view_title_and_subscription() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let tab = h.open_session("b", "s2").tab;
+        h.drag_out(main, tab);
+        let other = secondary_windows(&h.modes)[0];
+        let theme = TerminalTheme::default();
+
+        assert!(h.modes.main_workspace_view(theme).is_some());
+        drop(h.modes.workspace_window_view(other, theme));
+        drop(h.modes.workspace_window_view(window::Id::unique(), theme));
+        assert_eq!(h.modes.title(main), strings::APP_NAME);
+        assert_eq!(h.modes.title(window::Id::unique()), strings::APP_NAME);
+        drop(h.modes.subscription(true));
+        drop(h.modes.subscription(false));
+    }
+}

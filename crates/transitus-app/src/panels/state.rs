@@ -1,0 +1,308 @@
+//! The persisted panel layout: which panels are pinned or collapsed and how big each slot is.
+//!
+//! [`PanelLayout`] is plain data with no iced types, so [`super::dock::Dock`] can own and test
+//! the behaviour around it. [`LayoutStore`] saves it through 2-2's [`SingletonStore`] (atomic
+//! write, rotating backups, cross-process lock) and never fails startup: a missing, corrupt or
+//! unreadable file yields the defaults plus a notice for the caller to report.
+//!
+//! The file holds no secrets. Preferences are keyed by panel id and kept for panels that are
+//! not registered in the current run, so a panel that is absent for one session (for example a
+//! per-session panel) keeps its state.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use transitus_core::storage::{LoadError, SingletonStore, StoreError, Versioned};
+
+use super::{PanelId, Slot};
+use crate::strings;
+
+/// File name inside the config directory.
+const LAYOUT_FILE_NAME: &str = "panel-layout.toml";
+/// Rotating backups kept for the layout file; the data is cheap to recreate.
+const MAX_LAYOUT_BACKUPS: usize = 3;
+
+/// The persisted preferences of one slot.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SlotPref {
+    /// Whether the slot's docked area is shown; the edge strip stays either way.
+    pub visible: bool,
+    /// Width (left, right) or height (bottom) of the docked area in logical pixels. A value
+    /// that is not a positive finite number means "unset" and becomes the slot's default in
+    /// [`PanelLayout::sanitized`].
+    pub size: f32,
+}
+
+impl Default for SlotPref {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            size: 0.0,
+        }
+    }
+}
+
+/// The persisted preferences of one panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelPref {
+    /// Pinned panels occupy layout space; unpinned ones auto-hide to an edge tab.
+    pub pinned: bool,
+    /// A collapsed pinned panel is reduced to an edge tab until expanded.
+    pub collapsed: bool,
+}
+
+impl Default for PanelPref {
+    fn default() -> Self {
+        Self {
+            pinned: true,
+            collapsed: false,
+        }
+    }
+}
+
+/// Everything the panel framework persists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelLayout {
+    pub schema_version: u32,
+    pub left: SlotPref,
+    pub right: SlotPref,
+    pub bottom: SlotPref,
+    /// Preferences by panel id.
+    pub panels: BTreeMap<String, PanelPref>,
+}
+
+impl PanelLayout {
+    /// The current schema version of the file.
+    pub const LAYOUT_SCHEMA_VERSION: u32 = 1;
+
+    pub fn slot(&self, slot: Slot) -> &SlotPref {
+        match slot {
+            Slot::Left => &self.left,
+            Slot::Right => &self.right,
+            Slot::Bottom => &self.bottom,
+        }
+    }
+
+    pub fn slot_mut(&mut self, slot: Slot) -> &mut SlotPref {
+        match slot {
+            Slot::Left => &mut self.left,
+            Slot::Right => &mut self.right,
+            Slot::Bottom => &mut self.bottom,
+        }
+    }
+
+    /// The preferences of `id`, or the defaults for a panel never seen before.
+    pub fn panel(&self, id: &PanelId) -> PanelPref {
+        self.panels.get(id.as_str()).copied().unwrap_or_default()
+    }
+
+    /// Edits the preferences of `id`, creating them from the defaults if needed.
+    pub fn panel_mut(&mut self, id: &PanelId) -> &mut PanelPref {
+        self.panels.entry(id.as_str().to_owned()).or_default()
+    }
+
+    /// Puts every size into its slot's bounds so a hand-edited or corrupt value cannot make a
+    /// panel invisible or larger than any window.
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        for slot in Slot::ALL {
+            let pref = self.slot_mut(slot);
+            pref.size = slot.clamp_size(pref.size);
+        }
+        self
+    }
+}
+
+impl Default for PanelLayout {
+    fn default() -> Self {
+        Self {
+            schema_version: Self::LAYOUT_SCHEMA_VERSION,
+            left: SlotPref {
+                visible: true,
+                size: Slot::Left.default_size(),
+            },
+            right: SlotPref {
+                visible: true,
+                size: Slot::Right.default_size(),
+            },
+            bottom: SlotPref {
+                visible: true,
+                size: Slot::Bottom.default_size(),
+            },
+            panels: BTreeMap::new(),
+        }
+    }
+}
+
+impl Versioned for PanelLayout {
+    const SCHEMA_VERSION: u32 = PanelLayout::LAYOUT_SCHEMA_VERSION;
+
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+/// The result of reading the layout at startup.
+#[derive(Debug)]
+pub struct LoadOutcome {
+    pub layout: PanelLayout,
+    /// Set when the saved layout could not be used as it was; shown to the user and logged.
+    pub notice: Option<String>,
+}
+
+/// The saved layout file in the config directory.
+pub struct LayoutStore {
+    store: SingletonStore<PanelLayout>,
+}
+
+impl LayoutStore {
+    pub fn open(config_dir: &Path) -> io::Result<Self> {
+        Ok(Self {
+            store: SingletonStore::open(config_dir, LAYOUT_FILE_NAME, MAX_LAYOUT_BACKUPS)?,
+        })
+    }
+
+    /// Loads the saved layout. A missing file is normal (first run) and gives the defaults with
+    /// no notice; a corrupt file with no usable backup gives the defaults and a notice.
+    pub fn load(&self) -> LoadOutcome {
+        match self.store.load() {
+            Ok(loaded) => {
+                let notice = loaded.used_backup().then(|| {
+                    tracing::warn!("panel layout restored from a backup");
+                    strings::PANEL_LAYOUT_FROM_BACKUP.to_owned()
+                });
+                LoadOutcome {
+                    layout: loaded.into_value().sanitized(),
+                    notice,
+                }
+            }
+            Err(LoadError::NotFound(_)) => LoadOutcome {
+                layout: PanelLayout::default(),
+                notice: None,
+            },
+            Err(err) => {
+                tracing::warn!(error = %err, "panel layout could not be loaded, using defaults");
+                LoadOutcome {
+                    layout: PanelLayout::default(),
+                    notice: Some(strings::panel_layout_unreadable(&err.to_string())),
+                }
+            }
+        }
+    }
+
+    pub fn save(&self, layout: &PanelLayout) -> Result<(), StoreError> {
+        self.store.save(layout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(dir: &tempfile::TempDir) -> LayoutStore {
+        LayoutStore::open(dir.path()).expect("open store")
+    }
+
+    fn sample() -> PanelLayout {
+        let mut layout = PanelLayout::default();
+        layout.left.size = 300.0;
+        layout.bottom.visible = false;
+        *layout.panel_mut(&PanelId::new("tree")) = PanelPref {
+            pinned: false,
+            collapsed: true,
+        };
+        layout
+    }
+
+    #[test]
+    fn a_saved_layout_round_trips_through_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = sample();
+
+        store(&dir).save(&layout).expect("save");
+        let outcome = store(&dir).load();
+
+        assert_eq!(outcome.layout, layout);
+        assert!(outcome.notice.is_none());
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults_without_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let outcome = store(&dir).load();
+
+        assert_eq!(outcome.layout, PanelLayout::default());
+        assert!(outcome.notice.is_none());
+    }
+
+    #[test]
+    fn a_corrupt_file_gives_the_defaults_and_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(dir.path().join(LAYOUT_FILE_NAME), "not [ toml").expect("write");
+
+        let outcome = store.load();
+
+        assert_eq!(outcome.layout, PanelLayout::default());
+        assert!(outcome.notice.is_some());
+    }
+
+    #[test]
+    fn a_corrupt_file_falls_back_to_the_newest_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        let layout = sample();
+        store.save(&layout).expect("first save");
+        // The second save backs up the first, valid, file.
+        store.save(&layout).expect("second save");
+        std::fs::write(dir.path().join(LAYOUT_FILE_NAME), "\0\0 garbage").expect("corrupt");
+
+        let outcome = store.load();
+
+        assert_eq!(outcome.layout, layout);
+        assert!(outcome.notice.is_some(), "restoring a backup is reported");
+    }
+
+    #[test]
+    fn out_of_range_and_non_finite_sizes_are_clamped_on_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        let mut layout = PanelLayout::default();
+        layout.left.size = 5.0;
+        layout.right.size = f32::NAN;
+        layout.bottom.size = 1.0e9;
+        store.save(&layout).expect("save");
+
+        let loaded = store.load().layout;
+
+        assert_eq!(loaded.left.size, Slot::Left.min_size());
+        assert_eq!(loaded.right.size, Slot::Right.default_size());
+        assert_eq!(loaded.bottom.size, Slot::Bottom.max_size());
+    }
+
+    #[test]
+    fn a_partial_file_keeps_the_defaults_for_missing_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\n\n[panels.tree]\npinned = false\n\n[bottom]\nvisible = false\n",
+        )
+        .expect("write");
+
+        let layout = store.load().layout;
+
+        let tree = layout.panel(&PanelId::new("tree"));
+        assert!(!tree.pinned);
+        assert!(!tree.collapsed);
+        assert_eq!(layout.left, PanelLayout::default().left);
+        assert!(!layout.bottom.visible);
+        assert_eq!(layout.bottom.size, Slot::Bottom.default_size());
+    }
+}

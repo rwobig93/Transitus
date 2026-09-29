@@ -1,0 +1,799 @@
+//! The protocol tab registry: which protocols the editor knows, and for each one the draft
+//! fields of its tab, their validation, how they are written into a stored config, and the
+//! tab's view.
+//!
+//! Every field here is sourced from `transitus_core`'s per-protocol session config type, so the
+//! editor works without the protocol crates (5-x, 7-x). Deep validation that only a protocol
+//! crate can do (an unsupported cipher, a resolution the server refuses) belongs to that crate
+//! and is not repeated here; this module checks only what the stored value needs to be
+//! well-formed.
+//!
+//! # Adding a field to a protocol tab
+//!
+//! Fields are added in four places, all in this module apart from the shared enums:
+//!
+//! 1. the draft struct (for example [`SshForm`]) gets the field, initialised in `Default` and
+//!    in `from_config`;
+//! 2. the protocol's `*Edit` enum gets a variant, handled in the draft's `edit` (return its
+//!    [`FieldId`] from `field`), and `form.rs`'s [`FieldId`] gets a variant;
+//! 3. the draft's `apply` writes the field into the stored config (skipped when the field is
+//!    locked or the value is not valid) and `validate` reports what is wrong with it;
+//! 4. the tab's view gets one `FieldView::row` line.
+//!
+//! Text for the row and its errors goes to `strings.rs`. Nothing outside this module changes.
+//! A protocol whose config grows a field the tab does not edit yet keeps that field untouched
+//! on save, because saving edits the *stored* config in place.
+
+use std::fmt;
+
+use iced::Element;
+use iced::widget::{column, text, text_input};
+use transitus_core::model::{
+    DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSessionConfig,
+    SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig, StopBits,
+    TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+};
+
+use super::Message;
+use super::fields::{Choice, FieldView, choice_list};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::profiles::profile_options;
+use super::store::EditorContext;
+use crate::strings;
+
+/// The protocols a session can use, one tab each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProtocolKind {
+    Ssh,
+    Telnet,
+    Serial,
+    Rdp,
+    Vnc,
+}
+
+impl ProtocolKind {
+    pub const ALL: [Self; 5] = [Self::Ssh, Self::Telnet, Self::Serial, Self::Rdp, Self::Vnc];
+
+    pub fn of(config: &ProtocolConfig) -> Self {
+        match config {
+            ProtocolConfig::Ssh(_) => Self::Ssh,
+            ProtocolConfig::Telnet(_) => Self::Telnet,
+            ProtocolConfig::Serial(_) => Self::Serial,
+            ProtocolConfig::Rdp(_) => Self::Rdp,
+            ProtocolConfig::Vnc(_) => Self::Vnc,
+        }
+    }
+
+    /// The port a new session of this protocol starts with; a serial port has none.
+    pub const fn default_port(self) -> Option<u16> {
+        match self {
+            Self::Ssh => Some(22),
+            Self::Telnet => Some(23),
+            Self::Serial => None,
+            Self::Rdp => Some(3389),
+            Self::Vnc => Some(5900),
+        }
+    }
+
+    /// Whether the session connects to a host and port (all but serial).
+    pub const fn is_network(self) -> bool {
+        !matches!(self, Self::Serial)
+    }
+}
+
+impl fmt::Display for ProtocolKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(strings::protocol_kind_label(*self))
+    }
+}
+
+/// One edit of a protocol tab; the variant says which protocol's tab it belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProtocolEdit {
+    Ssh(SshEdit),
+    Telnet(TelnetEdit),
+    Serial(SerialEdit),
+}
+
+impl ProtocolEdit {
+    pub fn field(&self) -> FieldId {
+        match self {
+            Self::Ssh(edit) => edit.field(),
+            Self::Telnet(edit) => edit.field(),
+            Self::Serial(edit) => edit.field(),
+        }
+    }
+}
+
+// ---- SSH ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SshEdit {
+    Auth(SshAuthMethod),
+    /// `None` is "use default".
+    Profile(Option<SshConfigProfileId>),
+}
+
+impl SshEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::Auth(_) => FieldId::SshAuthMethod,
+            Self::Profile(_) => FieldId::SshProfile,
+        }
+    }
+}
+
+/// The SSH tab. The username and the ordered list of authentication methods are not part of
+/// `SshSessionConfig` yet, so they are not editable here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SshForm {
+    pub auth_method: SshAuthMethod,
+    /// The SSH algorithm profile; `None` (use default) stores no override.
+    pub algorithm_profile: Option<SshConfigProfileId>,
+}
+
+impl Default for SshForm {
+    fn default() -> Self {
+        Self {
+            auth_method: SshAuthMethod::PublicKey,
+            algorithm_profile: None,
+        }
+    }
+}
+
+impl SshForm {
+    fn from_config(config: &SshSessionConfig) -> Self {
+        Self {
+            auth_method: config.auth_method.clone(),
+            algorithm_profile: config.algorithm_profile,
+        }
+    }
+
+    fn edit(&mut self, edit: SshEdit) {
+        match edit {
+            SshEdit::Auth(method) => self.auth_method = method,
+            SshEdit::Profile(profile) => self.algorithm_profile = profile,
+        }
+    }
+
+    fn apply(&self, config: &mut SshSessionConfig, policy: &FieldPolicy) {
+        if policy.allows(FieldId::SshAuthMethod) {
+            config.auth_method = self.auth_method.clone();
+        }
+        if policy.allows(FieldId::SshProfile) {
+            config.algorithm_profile = self.algorithm_profile;
+        }
+    }
+}
+
+// ---- Telnet ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TelnetEdit {
+    TerminalType(String),
+}
+
+impl TelnetEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::TerminalType(_) => FieldId::TelnetTerminalType,
+        }
+    }
+}
+
+/// The longest terminal type name Telnet's terminal-type option carries.
+const MAX_TERMINAL_TYPE_CHARS: usize = 40;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TelnetForm {
+    pub terminal_type: String,
+}
+
+impl Default for TelnetForm {
+    fn default() -> Self {
+        Self {
+            terminal_type: "xterm".to_owned(),
+        }
+    }
+}
+
+impl TelnetForm {
+    fn from_config(config: &TelnetSessionConfig) -> Self {
+        Self {
+            terminal_type: config.terminal_type.clone(),
+        }
+    }
+
+    fn edit(&mut self, edit: TelnetEdit) {
+        match edit {
+            TelnetEdit::TerminalType(value) => self.terminal_type = value,
+        }
+    }
+
+    fn apply(&self, config: &mut TelnetSessionConfig, policy: &FieldPolicy) {
+        if policy.allows(FieldId::TelnetTerminalType) {
+            config.terminal_type = self.terminal_type.trim().to_owned();
+        }
+    }
+
+    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        if !policy.allows(FieldId::TelnetTerminalType) {
+            return;
+        }
+        let name = self.terminal_type.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_TERMINAL_TYPE_CHARS
+            || !name.chars().all(|c| c.is_ascii_graphic())
+        {
+            errors.push(FormError::new(
+                FieldId::TelnetTerminalType,
+                ErrorKind::TerminalTypeInvalid,
+            ));
+        }
+    }
+}
+
+// ---- Serial ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SerialEdit {
+    Device(String),
+    BaudRate(String),
+    DataBits(DataBits),
+    Parity(Parity),
+    StopBits(StopBits),
+    FlowControl(FlowControl),
+}
+
+impl SerialEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::Device(_) => FieldId::SerialDevice,
+            Self::BaudRate(_) => FieldId::SerialBaudRate,
+            Self::DataBits(_) => FieldId::SerialDataBits,
+            Self::Parity(_) => FieldId::SerialParity,
+            Self::StopBits(_) => FieldId::SerialStopBits,
+            Self::FlowControl(_) => FieldId::SerialFlowControl,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SerialForm {
+    /// The device path or name, for example `COM3` or `/dev/ttyUSB0`.
+    pub device: String,
+    pub baud_rate: String,
+    pub data_bits: DataBits,
+    pub parity: Parity,
+    pub stop_bits: StopBits,
+    pub flow_control: FlowControl,
+}
+
+impl Default for SerialForm {
+    fn default() -> Self {
+        Self {
+            device: String::new(),
+            baud_rate: "115200".to_owned(),
+            data_bits: DataBits::Eight,
+            parity: Parity::None,
+            stop_bits: StopBits::One,
+            flow_control: FlowControl::None,
+        }
+    }
+}
+
+impl SerialForm {
+    fn from_config(config: &SerialSessionConfig) -> Self {
+        Self {
+            device: config.port.clone(),
+            baud_rate: config.baud_rate.to_string(),
+            data_bits: config.data_bits,
+            parity: config.parity,
+            stop_bits: config.stop_bits,
+            flow_control: config.flow_control,
+        }
+    }
+
+    fn edit(&mut self, edit: SerialEdit) {
+        match edit {
+            SerialEdit::Device(value) => self.device = value,
+            SerialEdit::BaudRate(value) => self.baud_rate = value,
+            SerialEdit::DataBits(value) => self.data_bits = value,
+            SerialEdit::Parity(value) => self.parity = value,
+            SerialEdit::StopBits(value) => self.stop_bits = value,
+            SerialEdit::FlowControl(value) => self.flow_control = value,
+        }
+    }
+
+    fn baud(&self) -> Option<u32> {
+        self.baud_rate.trim().parse::<u32>().ok().filter(|b| *b > 0)
+    }
+
+    fn apply(&self, config: &mut SerialSessionConfig, policy: &FieldPolicy) {
+        if policy.allows(FieldId::SerialDevice) {
+            config.port = self.device.trim().to_owned();
+        }
+        if policy.allows(FieldId::SerialBaudRate)
+            && let Some(baud) = self.baud()
+        {
+            config.baud_rate = baud;
+        }
+        if policy.allows(FieldId::SerialDataBits) {
+            config.data_bits = self.data_bits;
+        }
+        if policy.allows(FieldId::SerialParity) {
+            config.parity = self.parity;
+        }
+        if policy.allows(FieldId::SerialStopBits) {
+            config.stop_bits = self.stop_bits;
+        }
+        if policy.allows(FieldId::SerialFlowControl) {
+            config.flow_control = self.flow_control;
+        }
+    }
+
+    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        let device = self.device.trim();
+        if policy.allows(FieldId::SerialDevice)
+            && (device.is_empty() || device.chars().any(char::is_control))
+        {
+            errors.push(FormError::new(
+                FieldId::SerialDevice,
+                ErrorKind::DeviceInvalid,
+            ));
+        }
+        if policy.allows(FieldId::SerialBaudRate) && self.baud().is_none() {
+            errors.push(FormError::new(
+                FieldId::SerialBaudRate,
+                ErrorKind::BaudRateInvalid,
+            ));
+        }
+    }
+}
+
+// ---- RDP and VNC ----
+
+/// RDP has no editable fields yet: `RdpDisplaySettings` is a placeholder until 7-2. The tab
+/// exists so the registry is complete and 7-2 only adds fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RdpForm {}
+
+/// VNC has no editable fields yet: `VncDisplaySettings` is a placeholder until 7-5.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VncForm {}
+
+// ---- the registry ----
+
+/// The drafts of every protocol's tab. All of them are kept while the editor is open, so
+/// switching a new session's protocol back and forth does not lose what was typed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProtocolForms {
+    pub ssh: SshForm,
+    pub telnet: TelnetForm,
+    pub serial: SerialForm,
+    pub rdp: RdpForm,
+    pub vnc: VncForm,
+}
+
+impl ProtocolForms {
+    /// Drafts for editing `config`: its own protocol's draft holds its values, the others start
+    /// from their defaults.
+    pub fn from_config(config: &ProtocolConfig) -> Self {
+        let mut forms = Self::default();
+        match config {
+            ProtocolConfig::Ssh(c) => forms.ssh = SshForm::from_config(c),
+            ProtocolConfig::Telnet(c) => forms.telnet = TelnetForm::from_config(c),
+            ProtocolConfig::Serial(c) => forms.serial = SerialForm::from_config(c),
+            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {}
+        }
+        forms
+    }
+
+    pub fn edit(&mut self, edit: ProtocolEdit) {
+        match edit {
+            ProtocolEdit::Ssh(edit) => self.ssh.edit(edit),
+            ProtocolEdit::Telnet(edit) => self.telnet.edit(edit),
+            ProtocolEdit::Serial(edit) => self.serial.edit(edit),
+        }
+    }
+
+    /// Writes the draft of `config`'s protocol into it, leaving every field the tab does not
+    /// edit as it is.
+    pub fn apply(&self, config: &mut ProtocolConfig, policy: &FieldPolicy) {
+        match config {
+            ProtocolConfig::Ssh(c) => self.ssh.apply(c, policy),
+            ProtocolConfig::Telnet(c) => self.telnet.apply(c, policy),
+            ProtocolConfig::Serial(c) => self.serial.apply(c, policy),
+            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {}
+        }
+    }
+
+    /// What is wrong with the draft of `kind`'s tab.
+    pub fn validate(&self, kind: ProtocolKind, policy: &FieldPolicy) -> Vec<FormError> {
+        let mut errors = Vec::new();
+        match kind {
+            ProtocolKind::Telnet => self.telnet.validate(policy, &mut errors),
+            ProtocolKind::Serial => self.serial.validate(policy, &mut errors),
+            ProtocolKind::Ssh | ProtocolKind::Rdp | ProtocolKind::Vnc => {}
+        }
+        errors
+    }
+}
+
+/// A new config of `kind` with empty address fields and no credential or proxy; the form
+/// writes its values over it.
+pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
+    let default_port = kind.default_port().unwrap_or_default();
+    match kind {
+        ProtocolKind::Ssh => ProtocolConfig::Ssh(SshSessionConfig {
+            host: String::new(),
+            port: default_port,
+            auth_method: SshForm::default().auth_method,
+            algorithm_profile: None,
+            credential: None,
+            proxy: None,
+        }),
+        ProtocolKind::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: String::new(),
+            port: default_port,
+            terminal_type: TelnetForm::default().terminal_type,
+            credential: None,
+            proxy: None,
+        }),
+        ProtocolKind::Serial => {
+            let serial = SerialForm::default();
+            ProtocolConfig::Serial(SerialSessionConfig {
+                port: String::new(),
+                baud_rate: serial.baud().unwrap_or(115_200),
+                data_bits: serial.data_bits,
+                parity: serial.parity,
+                stop_bits: serial.stop_bits,
+                flow_control: serial.flow_control,
+                credential: None,
+            })
+        }
+        ProtocolKind::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
+            host: String::new(),
+            port: default_port,
+            display: RdpDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+        ProtocolKind::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
+            host: String::new(),
+            port: default_port,
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    }
+}
+
+// ---- views ----
+
+/// The tab of the session's protocol.
+pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
+    let forms = fields.form.protocols();
+    match fields.form.kind() {
+        ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh),
+        ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
+        ProtocolKind::Serial => serial_view(fields, &forms.serial),
+        ProtocolKind::Rdp | ProtocolKind::Vnc => text(strings::EDITOR_NO_EXTRA_SETTINGS)
+            .style(text::secondary)
+            .into(),
+    }
+}
+
+fn ssh_view<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+    form: &SshForm,
+) -> Element<'a, Message> {
+    let methods = [
+        SshAuthMethod::Password,
+        SshAuthMethod::PublicKey,
+        SshAuthMethod::Agent,
+        SshAuthMethod::KeyboardInteractive,
+    ]
+    .map(|value| Choice {
+        label: strings::ssh_auth_label(&value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let shown_auth = strings::ssh_auth_label(&form.auth_method).to_owned();
+    let profiles = profile_options(&context.ssh_profiles, form.algorithm_profile);
+    let shown_profile = profiles
+        .iter()
+        .find(|choice| choice.value == form.algorithm_profile)
+        .map(|choice| choice.label.clone())
+        .unwrap_or_default();
+    let current_auth = form.auth_method.clone();
+    let current_profile = form.algorithm_profile;
+
+    column![
+        fields.row(
+            FieldId::SshAuthMethod,
+            strings::EDITOR_LABEL_SSH_AUTH,
+            shown_auth,
+            move || choice_list(methods, Some(&current_auth), |method| {
+                Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(method))))
+            }),
+        ),
+        fields.row(
+            FieldId::SshProfile,
+            strings::EDITOR_LABEL_SSH_PROFILE,
+            shown_profile,
+            move || choice_list(profiles, Some(&current_profile), |profile| {
+                Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(profile))))
+            }),
+        ),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
+    let value = form.terminal_type.clone();
+    column![
+        text(strings::EDITOR_TELNET_WARNING).style(text::warning),
+        fields.row(
+            FieldId::TelnetTerminalType,
+            strings::EDITOR_LABEL_TELNET_TERMINAL,
+            value.clone(),
+            move || {
+                text_input(strings::EDITOR_PLACEHOLDER_TERMINAL_TYPE, &value)
+                    .on_input(|v| {
+                        Message::Edit(Edit::Protocol(ProtocolEdit::Telnet(
+                            TelnetEdit::TerminalType(v),
+                        )))
+                    })
+                    .into()
+            },
+        ),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Message> {
+    let device = form.device.clone();
+    let baud = form.baud_rate.clone();
+    let serial = |edit: SerialEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Serial(edit)));
+
+    let data_bits = [
+        DataBits::Five,
+        DataBits::Six,
+        DataBits::Seven,
+        DataBits::Eight,
+    ]
+    .map(|value| Choice {
+        label: strings::data_bits_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let parity = [Parity::None, Parity::Odd, Parity::Even]
+        .map(|value| Choice {
+            label: strings::parity_label(value).to_owned(),
+            value,
+        })
+        .to_vec();
+    let stop_bits = [StopBits::One, StopBits::Two]
+        .map(|value| Choice {
+            label: strings::stop_bits_label(value).to_owned(),
+            value,
+        })
+        .to_vec();
+    let flow = [
+        FlowControl::None,
+        FlowControl::Software,
+        FlowControl::Hardware,
+    ]
+    .map(|value| Choice {
+        label: strings::flow_control_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let (current_bits, current_parity, current_stop, current_flow) = (
+        form.data_bits,
+        form.parity,
+        form.stop_bits,
+        form.flow_control,
+    );
+
+    column![
+        fields.row(
+            FieldId::SerialDevice,
+            strings::EDITOR_LABEL_SERIAL_DEVICE,
+            device.clone(),
+            move || {
+                text_input(strings::EDITOR_PLACEHOLDER_SERIAL_DEVICE, &device)
+                    .on_input(move |v| serial(SerialEdit::Device(v)))
+                    .into()
+            },
+        ),
+        fields.row(
+            FieldId::SerialBaudRate,
+            strings::EDITOR_LABEL_SERIAL_BAUD,
+            baud.clone(),
+            move || {
+                text_input(strings::EDITOR_PLACEHOLDER_BAUD, &baud)
+                    .on_input(move |v| serial(SerialEdit::BaudRate(v)))
+                    .into()
+            },
+        ),
+        fields.row(
+            FieldId::SerialDataBits,
+            strings::EDITOR_LABEL_SERIAL_DATA_BITS,
+            strings::data_bits_label(current_bits).to_owned(),
+            move || choice_list(data_bits, Some(&current_bits), move |v| serial(
+                SerialEdit::DataBits(v)
+            )),
+        ),
+        fields.row(
+            FieldId::SerialParity,
+            strings::EDITOR_LABEL_SERIAL_PARITY,
+            strings::parity_label(current_parity).to_owned(),
+            move || choice_list(parity, Some(&current_parity), move |v| serial(
+                SerialEdit::Parity(v)
+            )),
+        ),
+        fields.row(
+            FieldId::SerialStopBits,
+            strings::EDITOR_LABEL_SERIAL_STOP_BITS,
+            strings::stop_bits_label(current_stop).to_owned(),
+            move || choice_list(stop_bits, Some(&current_stop), move |v| serial(
+                SerialEdit::StopBits(v)
+            )),
+        ),
+        fields.row(
+            FieldId::SerialFlowControl,
+            strings::EDITOR_LABEL_SERIAL_FLOW,
+            strings::flow_control_label(current_flow).to_owned(),
+            move || choice_list(flow, Some(&current_flow), move |v| serial(
+                SerialEdit::FlowControl(v)
+            )),
+        ),
+    ]
+    .spacing(10)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none() -> FieldPolicy {
+        FieldPolicy::default()
+    }
+
+    #[test]
+    fn every_protocol_has_a_blank_config_of_its_own_kind_and_port() {
+        for kind in ProtocolKind::ALL {
+            let config = blank_config(kind);
+
+            assert_eq!(ProtocolKind::of(&config), kind);
+        }
+        let ProtocolConfig::Telnet(telnet) = blank_config(ProtocolKind::Telnet) else {
+            panic!("telnet config");
+        };
+        assert_eq!(telnet.port, 23);
+    }
+
+    #[test]
+    fn applying_a_draft_keeps_the_stored_fields_the_tab_does_not_edit() {
+        let mut stored = SerialSessionConfig {
+            port: "COM1".to_owned(),
+            baud_rate: 9600,
+            data_bits: DataBits::Seven,
+            parity: Parity::Even,
+            stop_bits: StopBits::Two,
+            flow_control: FlowControl::Hardware,
+            credential: Some(transitus_core::model::CredentialRef::random()),
+        };
+        let credential = stored.credential;
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Serial(stored.clone()));
+        forms.edit(ProtocolEdit::Serial(SerialEdit::BaudRate(
+            "57600".to_owned(),
+        )));
+
+        let mut config = ProtocolConfig::Serial(stored.clone());
+        forms.apply(&mut config, &none());
+
+        stored.baud_rate = 57_600;
+        assert_eq!(config, ProtocolConfig::Serial(stored));
+        assert_eq!(config.credential(), credential);
+    }
+
+    #[test]
+    fn a_locked_protocol_field_is_left_as_stored() {
+        let stored = SshSessionConfig {
+            host: "h".to_owned(),
+            port: 22,
+            auth_method: SshAuthMethod::Agent,
+            algorithm_profile: None,
+            credential: None,
+            proxy: None,
+        };
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Password)));
+        let policy = FieldPolicy::locking([FieldId::SshAuthMethod]);
+
+        let mut config = ProtocolConfig::Ssh(stored);
+        forms.apply(&mut config, &policy);
+
+        let ProtocolConfig::Ssh(saved) = config else {
+            panic!("ssh config");
+        };
+        assert_eq!(saved.auth_method, SshAuthMethod::Agent);
+    }
+
+    #[test]
+    fn serial_needs_a_device_and_a_positive_baud_rate() {
+        let mut forms = ProtocolForms::default();
+        assert_eq!(
+            forms.validate(ProtocolKind::Serial, &none()),
+            vec![FormError::new(
+                FieldId::SerialDevice,
+                ErrorKind::DeviceInvalid
+            )]
+        );
+
+        forms.edit(ProtocolEdit::Serial(SerialEdit::Device("COM3".to_owned())));
+        assert!(forms.validate(ProtocolKind::Serial, &none()).is_empty());
+
+        for bad in ["0", "abc", "-9600", ""] {
+            forms.edit(ProtocolEdit::Serial(SerialEdit::BaudRate(bad.to_owned())));
+            assert_eq!(
+                forms.validate(ProtocolKind::Serial, &none()),
+                vec![FormError::new(
+                    FieldId::SerialBaudRate,
+                    ErrorKind::BaudRateInvalid
+                )],
+                "baud rate `{bad}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_telnet_terminal_type_is_a_short_word_without_spaces() {
+        let mut forms = ProtocolForms::default();
+        for good in ["xterm", "vt100", "xterm-256color"] {
+            forms.edit(ProtocolEdit::Telnet(TelnetEdit::TerminalType(
+                good.to_owned(),
+            )));
+            assert!(forms.validate(ProtocolKind::Telnet, &none()).is_empty());
+        }
+        for bad in ["", "   ", "two words", "tab\tbed", &"x".repeat(41)] {
+            forms.edit(ProtocolEdit::Telnet(TelnetEdit::TerminalType(
+                bad.to_owned(),
+            )));
+            assert_eq!(forms.validate(ProtocolKind::Telnet, &none()).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_locked_field_is_not_validated() {
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Telnet(
+            TelnetEdit::TerminalType(String::new()),
+        ));
+        let policy = FieldPolicy::locking([FieldId::TelnetTerminalType]);
+
+        assert!(forms.validate(ProtocolKind::Telnet, &policy).is_empty());
+    }
+
+    #[test]
+    fn switching_protocol_drafts_keeps_what_was_typed() {
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Serial(SerialEdit::Device("COM9".to_owned())));
+        forms.edit(ProtocolEdit::Telnet(TelnetEdit::TerminalType(
+            "vt220".to_owned(),
+        )));
+
+        // Editing another protocol's draft leaves these alone.
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Agent)));
+
+        assert_eq!(forms.serial.device, "COM9");
+        assert_eq!(forms.telnet.terminal_type, "vt220");
+    }
+}

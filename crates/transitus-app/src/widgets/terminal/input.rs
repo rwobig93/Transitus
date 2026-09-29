@@ -1,0 +1,2391 @@
+//! Keyboard, mouse and selection input for the terminal.
+//!
+//! The encoders are pure and table-tested against xterm's reference sequences (ctlseqs,
+//! "PC-Style Function Keys", "VT100 Application keypad", "Mouse Tracking"):
+//!
+//! - [`encode_key`] and [`key_action`]: normal/application cursor keys (DECCKM), normal/
+//!   application keypad (DECKPAM/DECKPNM), xterm modifier parameters (`1 + Shift + 2*Alt +
+//!   4*Ctrl`), Alt as an ESC prefix, Ctrl as C0 codes, LNM for Enter, and the local shortcuts
+//!   (copy, paste, scrollback paging, paste cancel). Keys the panel framework (4-4) owns
+//!   (Ctrl+Alt+Left/Right/Down, F6, Shift+F6) are left alone and not captured.
+//! - [`encode_mouse`]: X10 (9), normal (1000), button-event (1002) and any-event (1003)
+//!   tracking in the default, UTF-8 (1005), SGR (1006) and urxvt (1015) encodings. Shift turns
+//!   reporting off for that gesture so the user can still select locally.
+//! - Selection gestures ([`span`]): one click and drag selects cells, Alt+drag a block, a double
+//!   click words, a triple click logical lines (following soft wraps). Linear selections are
+//!   stored as the grid's reflow-aware anchors (3-1), so they survive resize and reflow; a block
+//!   selection is cleared by a resize because its columns have no meaning at another width.
+//! - Ctrl+click on an OSC 8 link asks the gate (3-3); a `Confirm` verdict shows the stored URI
+//!   before [`SystemOpener`] opens it, and only [`OPENABLE_SCHEMES`] are ever opened. Middle
+//!   click pastes the primary selection; a finished selection becomes the primary selection.
+//!
+//! [`InputLayer`] is the iced glue: a thin wrapper widget around the terminal's view that turns
+//! iced events into terminal messages, requests the IME, and performs clipboard reads (user
+//! gestures only) and the clipboard writes the terminal queued. See `clipboard` for the
+//! security rules on clipboard access and `ime` for the IME.
+
+use std::io;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use iced::advanced::clipboard::{self as iced_clipboard, Clipboard};
+use iced::advanced::input_method::{InputMethod, Purpose};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree, Widget, operation, tree};
+use iced::advanced::{Shell, overlay};
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{self, Location};
+use iced::{Element, Length, Point, Rectangle, Size, Vector, mouse, window};
+use transitus_term::csi::{Modes, MouseEncoding, MouseTracking};
+use transitus_term::grid::{Grapheme, Grid};
+use transitus_term::scrollback::Scrollback;
+
+use super::clipboard::ClipboardKind;
+use super::ime::ImeEvent;
+use super::{Kind, Message, Terminal};
+
+const ESC: u8 = 0x1b;
+
+/// Behaviour switches for one terminal's input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputConfig {
+    /// Also copy a finished selection to the regular clipboard (the primary selection is
+    /// always set on Linux).
+    pub copy_on_select: bool,
+    /// Ask before sending a paste that contains a line break.
+    pub confirm_multiline_paste: bool,
+    /// On the alternate screen with mouse reporting off, the wheel sends cursor up/down keys
+    /// (xterm's `alternateScroll`, mode 1007, which the parser does not track yet).
+    pub alternate_scroll: bool,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            copy_on_select: false,
+            confirm_multiline_paste: true,
+            alternate_scroll: true,
+        }
+    }
+}
+
+/// Where user input bytes go (the transport's write side, 5-11). Must not block: queue the
+/// bytes and write them from the transport task.
+pub trait InputSink: Send {
+    fn send(&mut self, bytes: &[u8]);
+
+    /// Bytes the sink can take right now without growing past its bound; paste chunks wait
+    /// for room. Unbounded sinks keep the default.
+    fn room(&self) -> usize {
+        usize::MAX
+    }
+}
+
+/// Discards input (a terminal with no session yet).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NullInput;
+
+impl InputSink for NullInput {
+    fn send(&mut self, _bytes: &[u8]) {}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyboard
+// ---------------------------------------------------------------------------------------------
+
+/// Modifier state of a key or pointer event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Mods {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    /// Super/Windows key: left to the OS, never encoded.
+    pub logo: bool,
+}
+
+impl Mods {
+    pub const NONE: Self = Self {
+        shift: false,
+        alt: false,
+        ctrl: false,
+        logo: false,
+    };
+
+    /// xterm's modifier parameter: 1 plus Shift 1, Alt 2, Ctrl 4.
+    pub fn param(self) -> u8 {
+        1 + u8::from(self.shift) + 2 * u8::from(self.alt) + 4 * u8::from(self.ctrl)
+    }
+
+    fn from_iced(modifiers: keyboard::Modifiers) -> Self {
+        Self {
+            shift: modifiers.shift(),
+            alt: modifiers.alt(),
+            ctrl: modifiers.control(),
+            logo: modifiers.logo(),
+        }
+    }
+}
+
+/// A key with a fixed encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedKey {
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Insert,
+    Delete,
+    PageUp,
+    PageDown,
+    /// F1 to F24.
+    F(u8),
+}
+
+/// A numeric keypad key with NumLock on (with NumLock off the keypad sends [`NamedKey`]s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeypadKey {
+    Digit(u8),
+    Decimal,
+    Enter,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Equal,
+    Comma,
+}
+
+/// A key press, independent of iced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    Named(NamedKey),
+    Keypad(KeypadKey),
+    /// A character key; `latin` is its unmodified Latin letter or digit (from the physical key
+    /// on non-Latin layouts), used for Ctrl combinations.
+    Char {
+        latin: Option<char>,
+    },
+}
+
+/// One key press: the key, its modifiers and the text the layout produced for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyInput {
+    pub key: Key,
+    pub mods: Mods,
+    pub text: Option<String>,
+}
+
+/// The DEC modes that change what keys send.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyModes {
+    /// DECCKM.
+    pub app_cursor: bool,
+    /// DECKPAM.
+    pub app_keypad: bool,
+    /// LNM: Enter sends CR LF.
+    pub newline: bool,
+}
+
+impl KeyModes {
+    pub fn from_modes(modes: &Modes) -> Self {
+        Self {
+            app_cursor: modes.app_cursor_keys,
+            app_keypad: modes.app_keypad,
+            newline: modes.linefeed_newline,
+        }
+    }
+}
+
+/// The bytes xterm sends for `input` in `modes`; `None` when the key sends nothing.
+pub fn encode_key(input: &KeyInput, modes: KeyModes) -> Option<Vec<u8>> {
+    if input.mods.logo {
+        return None;
+    }
+    match input.key {
+        Key::Named(named) => encode_named(named, input.mods, modes),
+        Key::Keypad(key) => Some(encode_keypad(key, input.mods, modes, input.text.as_deref())),
+        Key::Char { latin } => encode_char(latin, input.text.as_deref(), input.mods),
+    }
+}
+
+fn with_alt(alt: bool, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    if alt {
+        out.push(ESC);
+    }
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn tilde(code: u8, param: u8) -> Vec<u8> {
+    if param > 1 {
+        format!("\x1b[{code};{param}~").into_bytes()
+    } else {
+        format!("\x1b[{code}~").into_bytes()
+    }
+}
+
+/// `CSI 1 ; m final` when modified, else `SS3 final` or `CSI final`.
+fn cursor_style_key(fin: u8, param: u8, ss3: bool) -> Vec<u8> {
+    if param > 1 {
+        format!("\x1b[1;{param}{}", char::from(fin)).into_bytes()
+    } else if ss3 {
+        vec![ESC, b'O', fin]
+    } else {
+        vec![ESC, b'[', fin]
+    }
+}
+
+fn encode_named(key: NamedKey, m: Mods, modes: KeyModes) -> Option<Vec<u8>> {
+    let param = m.param();
+    Some(match key {
+        NamedKey::Enter => with_alt(m.alt, if modes.newline { b"\r\n" } else { b"\r" }),
+        NamedKey::Tab if m.shift => with_alt(m.alt, b"\x1b[Z"),
+        NamedKey::Tab => with_alt(m.alt, b"\t"),
+        NamedKey::Backspace => with_alt(m.alt, if m.ctrl { b"\x08" } else { b"\x7f" }),
+        NamedKey::Escape => with_alt(m.alt, b"\x1b"),
+        NamedKey::Up => cursor_style_key(b'A', param, modes.app_cursor),
+        NamedKey::Down => cursor_style_key(b'B', param, modes.app_cursor),
+        NamedKey::Right => cursor_style_key(b'C', param, modes.app_cursor),
+        NamedKey::Left => cursor_style_key(b'D', param, modes.app_cursor),
+        NamedKey::Home => cursor_style_key(b'H', param, modes.app_cursor),
+        NamedKey::End => cursor_style_key(b'F', param, modes.app_cursor),
+        NamedKey::Insert => tilde(2, param),
+        NamedKey::Delete => tilde(3, param),
+        NamedKey::PageUp => tilde(5, param),
+        NamedKey::PageDown => tilde(6, param),
+        NamedKey::F(n) => return function_key(n, m),
+    })
+}
+
+/// F1-F12 as xterm sends them; F13-F24 are Shift+F1-F12, matching xterm's terminfo `kf13`...
+fn function_key(n: u8, m: Mods) -> Option<Vec<u8>> {
+    let (n, m) = if (13..=24).contains(&n) {
+        (n - 12, Mods { shift: true, ..m })
+    } else {
+        (n, m)
+    };
+    let param = m.param();
+    match n {
+        1..=4 => Some(cursor_style_key(b"PQRS"[usize::from(n - 1)], param, true)),
+        5..=12 => Some(tilde(
+            [15, 17, 18, 19, 20, 21, 23, 24][usize::from(n - 5)],
+            param,
+        )),
+        _ => None,
+    }
+}
+
+fn encode_keypad(key: KeypadKey, m: Mods, modes: KeyModes, text: Option<&str>) -> Vec<u8> {
+    if modes.app_keypad {
+        let fin = match key {
+            KeypadKey::Digit(d) => b'p' + d.min(9),
+            KeypadKey::Decimal => b'n',
+            KeypadKey::Enter => b'M',
+            KeypadKey::Add => b'k',
+            KeypadKey::Subtract => b'm',
+            KeypadKey::Multiply => b'j',
+            KeypadKey::Divide => b'o',
+            KeypadKey::Equal => b'X',
+            KeypadKey::Comma => b'l',
+        };
+        return vec![ESC, b'O', fin];
+    }
+    if key == KeypadKey::Enter {
+        return with_alt(m.alt, if modes.newline { b"\r\n" } else { b"\r" });
+    }
+    let fallback = match key {
+        KeypadKey::Digit(d) => char::from(b'0' + d.min(9)),
+        KeypadKey::Decimal => '.',
+        KeypadKey::Add => '+',
+        KeypadKey::Subtract => '-',
+        KeypadKey::Multiply => '*',
+        KeypadKey::Divide => '/',
+        KeypadKey::Equal => '=',
+        KeypadKey::Comma | KeypadKey::Enter => ',',
+    };
+    // The layout's text wins (a decimal comma on German layouts).
+    let text = printable(text).map_or_else(|| fallback.to_string(), str::to_owned);
+    with_alt(m.alt, text.as_bytes())
+}
+
+fn printable(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+}
+
+/// Ctrl+`c` as a C0 code (xterm's table, including the digit row aliases).
+fn ctrl_byte(c: char) -> Option<u8> {
+    Some(match c.to_ascii_lowercase() {
+        c @ 'a'..='z' => c as u8 - b'a' + 1,
+        '@' | ' ' | '2' => 0,
+        '[' | '3' => 0x1b,
+        '\\' | '4' => 0x1c,
+        ']' | '5' => 0x1d,
+        '^' | '6' => 0x1e,
+        '_' | '-' | '7' | '/' => 0x1f,
+        '8' | '?' => 0x7f,
+        _ => return None,
+    })
+}
+
+fn encode_char(latin: Option<char>, text: Option<&str>, m: Mods) -> Option<Vec<u8>> {
+    let text = printable(text);
+    if m.ctrl {
+        // Ctrl+Alt producing a different printable character is AltGr (Windows layouts).
+        if m.alt
+            && let Some(t) = text
+            && latin.is_none_or(|l| !t.eq_ignore_ascii_case(l.encode_utf8(&mut [0; 4])))
+        {
+            return Some(t.as_bytes().to_vec());
+        }
+        return match latin.and_then(ctrl_byte) {
+            Some(byte) => Some(with_alt(m.alt, &[byte])),
+            // Ctrl with a key that has no control code (Ctrl+1, Ctrl+.) sends the text.
+            None => text.map(|t| with_alt(m.alt, t.as_bytes())),
+        };
+    }
+    text.map(|t| with_alt(m.alt, t.as_bytes()))
+}
+
+/// What a key press does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// Send these bytes to the host.
+    Send(Vec<u8>),
+    /// Copy the selection (Ctrl+Shift+C, Ctrl+Insert).
+    Copy,
+    /// Paste the clipboard (Ctrl+Shift+V, Shift+Insert).
+    Paste,
+    /// Scroll the view by this many pages (Shift+PageUp/PageDown, primary screen only).
+    ScrollPage(isize),
+    /// Stop the paste in flight (Escape while pasting).
+    CancelPaste,
+    /// Not the terminal's key: do not capture it.
+    Ignore,
+}
+
+/// Terminal state the key mapping depends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyContext {
+    pub alt_screen: bool,
+    pub pasting: bool,
+}
+
+/// Maps a key press to what the terminal does with it.
+pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyAction {
+    let m = input.mods;
+    let only = |shift: bool, ctrl: bool| m.shift == shift && m.ctrl == ctrl && !m.alt && !m.logo;
+    match input.key {
+        _ if is_panel_shortcut(input) => KeyAction::Ignore,
+        Key::Char { latin: Some(c) } if only(true, true) && c.eq_ignore_ascii_case(&'c') => {
+            KeyAction::Copy
+        }
+        Key::Char { latin: Some(c) } if only(true, true) && c.eq_ignore_ascii_case(&'v') => {
+            KeyAction::Paste
+        }
+        Key::Named(NamedKey::Insert) if only(false, true) => KeyAction::Copy,
+        Key::Named(NamedKey::Insert) if only(true, false) => KeyAction::Paste,
+        Key::Named(NamedKey::Escape) if ctx.pasting && m == Mods::NONE => KeyAction::CancelPaste,
+        Key::Named(NamedKey::PageUp) if only(true, false) && !ctx.alt_screen => {
+            KeyAction::ScrollPage(-1)
+        }
+        Key::Named(NamedKey::PageDown) if only(true, false) && !ctx.alt_screen => {
+            KeyAction::ScrollPage(1)
+        }
+        _ => encode_key(input, modes).map_or(KeyAction::Ignore, KeyAction::Send),
+    }
+}
+
+/// The panel framework's shortcuts (see `panels::shortcut`).
+fn is_panel_shortcut(input: &KeyInput) -> bool {
+    let m = input.mods;
+    match input.key {
+        Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Down) => {
+            m.ctrl && m.alt && !m.shift
+        }
+        Key::Named(NamedKey::F(6)) => !m.ctrl && !m.alt && !m.logo,
+        _ => false,
+    }
+}
+
+/// Converts an iced key press; `None` for keys that are not input (modifiers, media keys).
+pub fn key_input(
+    key: &keyboard::Key,
+    modified_key: &keyboard::Key,
+    physical: Physical,
+    location: Location,
+    modifiers: keyboard::Modifiers,
+    text: Option<&str>,
+) -> Option<KeyInput> {
+    let mods = Mods::from_iced(modifiers);
+    let text = text.map(str::to_owned);
+    let named = |key: NamedKey| {
+        Some(KeyInput {
+            key: Key::Named(key),
+            mods,
+            text: None,
+        })
+    };
+    if location == Location::Numpad
+        && let Physical::Code(code) = physical
+        && let Some(pad) = keypad_key(code)
+    {
+        // Digits and the decimal key follow NumLock: without it they arrive as navigation keys.
+        let numlock_off = matches!(pad, KeypadKey::Digit(_) | KeypadKey::Decimal)
+            && matches!(modified_key, keyboard::Key::Named(_));
+        if !numlock_off {
+            return Some(KeyInput {
+                key: Key::Keypad(pad),
+                mods,
+                text,
+            });
+        }
+        if let keyboard::Key::Named(nav) = modified_key {
+            return named_key(*nav).and_then(named);
+        }
+    }
+    match key {
+        keyboard::Key::Named(Named::Space) => Some(KeyInput {
+            key: Key::Char { latin: Some(' ') },
+            mods,
+            text: text.or_else(|| Some(" ".to_owned())),
+        }),
+        keyboard::Key::Named(other) => named_key(*other).and_then(named),
+        keyboard::Key::Character(_) => Some(KeyInput {
+            key: Key::Char {
+                latin: key.to_latin(physical),
+            },
+            mods,
+            text,
+        }),
+        keyboard::Key::Unidentified => text.map(|text| KeyInput {
+            key: Key::Char { latin: None },
+            mods,
+            text: Some(text),
+        }),
+    }
+}
+
+fn keypad_key(code: Code) -> Option<KeypadKey> {
+    Some(match code {
+        Code::Numpad0 => KeypadKey::Digit(0),
+        Code::Numpad1 => KeypadKey::Digit(1),
+        Code::Numpad2 => KeypadKey::Digit(2),
+        Code::Numpad3 => KeypadKey::Digit(3),
+        Code::Numpad4 => KeypadKey::Digit(4),
+        Code::Numpad5 => KeypadKey::Digit(5),
+        Code::Numpad6 => KeypadKey::Digit(6),
+        Code::Numpad7 => KeypadKey::Digit(7),
+        Code::Numpad8 => KeypadKey::Digit(8),
+        Code::Numpad9 => KeypadKey::Digit(9),
+        Code::NumpadDecimal => KeypadKey::Decimal,
+        Code::NumpadEnter => KeypadKey::Enter,
+        Code::NumpadAdd => KeypadKey::Add,
+        Code::NumpadSubtract => KeypadKey::Subtract,
+        Code::NumpadMultiply | Code::NumpadStar => KeypadKey::Multiply,
+        Code::NumpadDivide => KeypadKey::Divide,
+        Code::NumpadEqual => KeypadKey::Equal,
+        Code::NumpadComma => KeypadKey::Comma,
+        _ => return None,
+    })
+}
+
+fn named_key(named: Named) -> Option<NamedKey> {
+    Some(match named {
+        Named::Enter => NamedKey::Enter,
+        Named::Tab => NamedKey::Tab,
+        Named::Backspace => NamedKey::Backspace,
+        Named::Escape => NamedKey::Escape,
+        Named::ArrowUp => NamedKey::Up,
+        Named::ArrowDown => NamedKey::Down,
+        Named::ArrowLeft => NamedKey::Left,
+        Named::ArrowRight => NamedKey::Right,
+        Named::Home => NamedKey::Home,
+        Named::End => NamedKey::End,
+        Named::Insert => NamedKey::Insert,
+        Named::Delete => NamedKey::Delete,
+        Named::PageUp => NamedKey::PageUp,
+        Named::PageDown => NamedKey::PageDown,
+        Named::F1 => NamedKey::F(1),
+        Named::F2 => NamedKey::F(2),
+        Named::F3 => NamedKey::F(3),
+        Named::F4 => NamedKey::F(4),
+        Named::F5 => NamedKey::F(5),
+        Named::F6 => NamedKey::F(6),
+        Named::F7 => NamedKey::F(7),
+        Named::F8 => NamedKey::F(8),
+        Named::F9 => NamedKey::F(9),
+        Named::F10 => NamedKey::F(10),
+        Named::F11 => NamedKey::F(11),
+        Named::F12 => NamedKey::F(12),
+        Named::F13 => NamedKey::F(13),
+        Named::F14 => NamedKey::F(14),
+        Named::F15 => NamedKey::F(15),
+        Named::F16 => NamedKey::F(16),
+        Named::F17 => NamedKey::F(17),
+        Named::F18 => NamedKey::F(18),
+        Named::F19 => NamedKey::F(19),
+        Named::F20 => NamedKey::F(20),
+        Named::F21 => NamedKey::F(21),
+        Named::F22 => NamedKey::F(22),
+        Named::F23 => NamedKey::F(23),
+        Named::F24 => NamedKey::F(24),
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mouse
+// ---------------------------------------------------------------------------------------------
+
+/// A mouse button as the reporting protocol knows it (wheel directions are buttons 4-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+    #[allow(
+        dead_code,
+        reason = "encoded (buttons 6 and 7); horizontal wheel deltas are not routed yet"
+    )]
+    WheelLeft,
+    #[allow(
+        dead_code,
+        reason = "encoded (buttons 6 and 7); horizontal wheel deltas are not routed yet"
+    )]
+    WheelRight,
+}
+
+impl MouseButton {
+    fn code(self) -> u32 {
+        match self {
+            Self::Left => 0,
+            Self::Middle => 1,
+            Self::Right => 2,
+            Self::WheelUp => 64,
+            Self::WheelDown => 65,
+            Self::WheelLeft => 66,
+            Self::WheelRight => 67,
+        }
+    }
+
+    fn is_wheel(self) -> bool {
+        matches!(
+            self,
+            Self::WheelUp | Self::WheelDown | Self::WheelLeft | Self::WheelRight
+        )
+    }
+}
+
+/// What the pointer did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseAction {
+    Press(MouseButton),
+    Release(MouseButton),
+    /// Moved to another cell, with the button held (if any).
+    Motion(Option<MouseButton>),
+}
+
+/// One mouse event at a visible cell (0-based).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MouseReport {
+    pub action: MouseAction,
+    pub row: usize,
+    pub col: usize,
+    pub mods: Mods,
+}
+
+/// Largest coordinate the UTF-8 encoding (1005) can carry.
+const UTF8_MAX_COORD: u32 = 2015;
+
+/// The report xterm sends for `report`; `None` when the tracking mode does not report it or
+/// the legacy encodings cannot carry the coordinates.
+pub fn encode_mouse(
+    report: &MouseReport,
+    tracking: MouseTracking,
+    encoding: MouseEncoding,
+) -> Option<Vec<u8>> {
+    let reported = match (tracking, report.action) {
+        (MouseTracking::Off, _) => false,
+        (MouseTracking::X10, MouseAction::Press(b)) => !b.is_wheel(),
+        (MouseTracking::X10, _) => false,
+        (_, MouseAction::Press(_)) => true,
+        (_, MouseAction::Release(b)) => !b.is_wheel(),
+        (MouseTracking::Normal, MouseAction::Motion(_)) => false,
+        (MouseTracking::ButtonEvent, MouseAction::Motion(held)) => held.is_some(),
+        (MouseTracking::AnyEvent, MouseAction::Motion(_)) => true,
+    };
+    if !reported {
+        return None;
+    }
+    let sgr = encoding == MouseEncoding::Sgr;
+    let (mut cb, release) = match report.action {
+        MouseAction::Press(b) => (b.code(), false),
+        MouseAction::Release(b) => (if sgr { b.code() } else { 3 }, true),
+        MouseAction::Motion(held) => (32 + held.map_or(3, MouseButton::code), false),
+    };
+    if tracking != MouseTracking::X10 {
+        let m = report.mods;
+        cb += 4 * u32::from(m.shift) + 8 * u32::from(m.alt) + 16 * u32::from(m.ctrl);
+    }
+    let x = u32::try_from(report.col).ok()?.checked_add(1)?;
+    let y = u32::try_from(report.row).ok()?.checked_add(1)?;
+    match encoding {
+        MouseEncoding::Sgr => {
+            Some(format!("\x1b[<{cb};{x};{y}{}", if release { 'm' } else { 'M' }).into_bytes())
+        }
+        MouseEncoding::Urxvt => Some(format!("\x1b[{};{x};{y}M", cb + 32).into_bytes()),
+        MouseEncoding::Utf8 => {
+            if x > UTF8_MAX_COORD || y > UTF8_MAX_COORD {
+                return None;
+            }
+            let mut out = b"\x1b[M".to_vec();
+            for value in [cb + 32, x + 32, y + 32] {
+                let c = char::from_u32(value)?;
+                out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            Some(out)
+        }
+        MouseEncoding::Default => {
+            let bytes = [cb + 32, x + 32, y + 32]
+                .map(|v| u8::try_from(v).ok())
+                .into_iter()
+                .collect::<Option<Vec<u8>>>()?;
+            let mut out = b"\x1b[M".to_vec();
+            out.extend_from_slice(&bytes);
+            Some(out)
+        }
+    }
+}
+
+/// A wheel movement: positive `y` scrolls up (back into history).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WheelDelta {
+    Lines(f32),
+    Pixels(f32),
+}
+
+/// Rows scrolled per wheel notch.
+pub const WHEEL_ROWS_PER_LINE: f32 = 3.0;
+
+/// Turns wheel deltas into whole rows, carrying fractions (touchpads) between events.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelAccumulator {
+    rows: f32,
+}
+
+impl WheelAccumulator {
+    /// Whole rows to scroll for `delta`; `cell_height` is logical pixels per row.
+    pub fn rows(&mut self, delta: WheelDelta, cell_height: f32) -> i32 {
+        let rows = match delta {
+            WheelDelta::Lines(y) => y * WHEEL_ROWS_PER_LINE,
+            WheelDelta::Pixels(y) if cell_height > 0.0 => y / cell_height,
+            WheelDelta::Pixels(_) => 0.0,
+        };
+        if !rows.is_finite() {
+            return 0;
+        }
+        if rows.signum() != self.rows.signum() {
+            self.rows = 0.0;
+        }
+        self.rows += rows;
+        let whole = self.rows.trunc();
+        self.rows -= whole;
+        whole.clamp(-1000.0, 1000.0) as i32
+    }
+}
+
+/// Clicks within this interval on the same cell count as a double or triple click.
+pub const MULTI_CLICK: Duration = Duration::from_millis(400);
+
+/// Counts consecutive clicks: 1, 2, 3, then 1 again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClickTracker {
+    last: Option<(Instant, usize, usize, u8)>,
+}
+
+impl ClickTracker {
+    pub fn press(&mut self, now: Instant, row: usize, col: usize) -> u8 {
+        let count = match self.last {
+            Some((at, r, c, n))
+                if (r, c) == (row, col) && now.saturating_duration_since(at) <= MULTI_CLICK =>
+            {
+                n % 3 + 1
+            }
+            _ => 1,
+        };
+        self.last = Some((now, row, col, count));
+        count
+    }
+}
+
+/// Where the grid sits in the widget: physical cell size and padding, the scale factor and
+/// the grid size. Converts between pointer positions and cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellGeometry {
+    pub cell_width: f32,
+    pub cell_height: f32,
+    pub padding: f32,
+    pub scale: f32,
+    pub rows: usize,
+    pub cols: usize,
+}
+
+/// The cell under the pointer: `col` is the cell, `boundary` the nearest cell edge (where a
+/// character selection starts or ends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PointerCell {
+    pub row: usize,
+    pub col: usize,
+    pub boundary: usize,
+}
+
+impl CellGeometry {
+    /// The cell at `point` (logical, relative to the widget). Outside the grid it is `None`,
+    /// or the nearest cell with `clamp` (drags that leave the widget).
+    pub fn pointer_cell(&self, point: Point, clamp: bool) -> Option<PointerCell> {
+        if self.rows == 0 || self.cols == 0 || self.cell_width <= 0.0 || self.cell_height <= 0.0 {
+            return None;
+        }
+        let fx = (point.x * self.scale - self.padding) / self.cell_width;
+        let fy = (point.y * self.scale - self.padding) / self.cell_height;
+        if !fx.is_finite() || !fy.is_finite() {
+            return None;
+        }
+        let (rows, cols) = (self.rows as f32, self.cols as f32);
+        if !clamp && !(fx >= 0.0 && fy >= 0.0 && fx < cols && fy < rows) {
+            return None;
+        }
+        Some(PointerCell {
+            row: fy.floor().clamp(0.0, rows - 1.0) as usize,
+            col: fx.floor().clamp(0.0, cols - 1.0) as usize,
+            boundary: fx.round().clamp(0.0, cols) as usize,
+        })
+    }
+
+    /// Logical rectangle (relative to the widget) of `cells` cells starting at (`row`, `col`).
+    pub fn cell_rect(&self, row: usize, col: usize, cells: usize) -> Rectangle {
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        Rectangle {
+            x: (self.padding + col as f32 * self.cell_width) / scale,
+            y: (self.padding + row as f32 * self.cell_height) / scale,
+            width: cells.max(1) as f32 * self.cell_width / scale,
+            height: self.cell_height / scale,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Selection
+// ---------------------------------------------------------------------------------------------
+
+/// How a drag selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SelectMode {
+    Cell,
+    Word,
+    Line,
+    /// Rectangular (Alt+drag).
+    Block,
+}
+
+/// The selection mode for a press with `clicks` consecutive clicks.
+pub fn select_mode(clicks: u8, mods: Mods) -> SelectMode {
+    match clicks {
+        2 => SelectMode::Word,
+        3 => SelectMode::Line,
+        _ if mods.alt => SelectMode::Block,
+        _ => SelectMode::Cell,
+    }
+}
+
+/// A pointer position in history coordinates: absolute row, cell and nearest cell edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HistoryPoint {
+    pub abs: u64,
+    pub col: usize,
+    pub boundary: usize,
+}
+
+/// A selected region: `start` inclusive, `end` exclusive, as (absolute row, column). For a
+/// block both rows are inclusive and the columns `start.1..end.1` apply to every row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Span {
+    pub start: (u64, usize),
+    pub end: (u64, usize),
+    pub block: bool,
+}
+
+/// An active drag: how it selects and where it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gesture {
+    pub mode: SelectMode,
+    pub origin: HistoryPoint,
+}
+
+/// Characters that end a word besides whitespace. `:` is deliberately a word character so
+/// `host:port` and URLs select whole.
+pub const WORD_DELIMITERS: &str = ",\u{2502}`|\"'()[]{}<>";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CharClass {
+    Space,
+    Delimiter,
+    Word,
+}
+
+fn class_at(grid: &Grid, sb: &Scrollback, (abs, col): (u64, usize)) -> Option<CharClass> {
+    let row = grid.history_row(sb, abs)?;
+    Some(match row.grapheme(col) {
+        // The spacer half of a wide character belongs to it.
+        None | Some(Grapheme::Cluster(_)) => CharClass::Word,
+        Some(Grapheme::Char(c)) if c.is_whitespace() => CharClass::Space,
+        Some(Grapheme::Char(c)) if WORD_DELIMITERS.contains(c) => CharClass::Delimiter,
+        Some(Grapheme::Char(_)) => CharClass::Word,
+    })
+}
+
+/// The previous cell of the same logical line (crossing soft wraps).
+fn prev_cell(grid: &Grid, sb: &Scrollback, (abs, col): (u64, usize)) -> Option<(u64, usize)> {
+    if col > 0 {
+        return Some((abs, col - 1));
+    }
+    let prev = grid.history_row(sb, abs.checked_sub(1)?)?;
+    (prev.is_wrapped() && prev.width() > 0).then(|| (abs - 1, prev.width() - 1))
+}
+
+/// The next cell of the same logical line (crossing soft wraps).
+fn next_cell(grid: &Grid, sb: &Scrollback, (abs, col): (u64, usize)) -> Option<(u64, usize)> {
+    let row = grid.history_row(sb, abs)?;
+    if col + 1 < row.width() {
+        return Some((abs, col + 1));
+    }
+    (row.is_wrapped() && grid.history_row(sb, abs + 1).is_some()).then_some((abs + 1, 0))
+}
+
+/// The run of same-class cells around (`abs`, `col`): a word, a run of blanks, or a single
+/// delimiter. Words continue across soft-wrapped rows.
+pub fn word_span(
+    grid: &Grid,
+    sb: &Scrollback,
+    abs: u64,
+    col: usize,
+) -> Option<((u64, usize), (u64, usize))> {
+    let at = (abs, col);
+    let class = class_at(grid, sb, at)?;
+    if class == CharClass::Delimiter {
+        return Some((at, (abs, col + 1)));
+    }
+    let mut start = at;
+    while let Some(prev) = prev_cell(grid, sb, start) {
+        if class_at(grid, sb, prev) != Some(class) {
+            break;
+        }
+        start = prev;
+    }
+    let mut end = at;
+    while let Some(next) = next_cell(grid, sb, end) {
+        if class_at(grid, sb, next) != Some(class) {
+            break;
+        }
+        end = next;
+    }
+    Some((start, (end.0, end.1 + 1)))
+}
+
+/// The whole logical line (all soft-wrapped rows) containing `abs`.
+pub fn line_span(grid: &Grid, sb: &Scrollback, abs: u64) -> Option<((u64, usize), (u64, usize))> {
+    let mut first = abs;
+    while let Some(prev) = first.checked_sub(1).and_then(|a| grid.history_row(sb, a)) {
+        if !prev.is_wrapped() {
+            break;
+        }
+        first -= 1;
+    }
+    let mut last = abs;
+    let mut row = grid.history_row(sb, last)?;
+    while row.is_wrapped() {
+        match grid.history_row(sb, last + 1) {
+            Some(next) => {
+                last += 1;
+                row = next;
+            }
+            None => break,
+        }
+    }
+    Some(((first, 0), (last, row.width())))
+}
+
+/// The region a drag from `origin` to `current` selects in `mode`; `None` for an empty one (a
+/// plain click).
+pub fn span(
+    grid: &Grid,
+    sb: &Scrollback,
+    mode: SelectMode,
+    origin: HistoryPoint,
+    current: HistoryPoint,
+) -> Option<Span> {
+    let ordered = |a: (u64, usize), b: (u64, usize)| if a <= b { (a, b) } else { (b, a) };
+    match mode {
+        SelectMode::Cell => {
+            let (start, end) = ordered(
+                (origin.abs, origin.boundary),
+                (current.abs, current.boundary),
+            );
+            (start != end).then_some(Span {
+                start,
+                end,
+                block: false,
+            })
+        }
+        SelectMode::Block => {
+            let rows = (origin.abs.min(current.abs), origin.abs.max(current.abs));
+            let cols = (
+                origin.boundary.min(current.boundary),
+                origin.boundary.max(current.boundary),
+            );
+            (cols.0 != cols.1).then_some(Span {
+                start: (rows.0, cols.0),
+                end: (rows.1, cols.1),
+                block: true,
+            })
+        }
+        SelectMode::Word | SelectMode::Line => {
+            let unit = |p: HistoryPoint| match mode {
+                SelectMode::Word => word_span(grid, sb, p.abs, p.col),
+                _ => line_span(grid, sb, p.abs),
+            };
+            let (a0, a1) = unit(origin)?;
+            let (b0, b1) = unit(current).unwrap_or((a0, a1));
+            Some(Span {
+                start: a0.min(b0),
+                end: a1.max(b1),
+                block: false,
+            })
+        }
+    }
+}
+
+/// Text of a block selection: each row's columns, trailing blanks trimmed, joined with `\n`.
+pub fn block_text(grid: &Grid, sb: &Scrollback, span: &Span) -> String {
+    let mut out = String::new();
+    for abs in span.start.0..=span.end.0 {
+        let mut line = String::new();
+        if let Some(row) = grid.history_row(sb, abs) {
+            row.push_text(span.start.1, span.end.1, &mut line);
+        }
+        out.push_str(line.trim_end_matches(' '));
+        if abs != span.end.0 {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Links
+// ---------------------------------------------------------------------------------------------
+
+/// Link schemes Transitus hands to the system; anything else (`file:`, custom protocol
+/// handlers) is refused even after the user confirms.
+pub const OPENABLE_SCHEMES: &[&str] = &["http", "https", "mailto"];
+
+/// Whether `uri` may be opened: an allowed scheme and only printable ASCII without quotes, so it
+/// passes to the opener as one plain argument.
+pub fn is_openable(uri: &str) -> bool {
+    let Some((scheme, rest)) = uri.split_once(':') else {
+        return false;
+    };
+    OPENABLE_SCHEMES
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+        && !rest.is_empty()
+        && uri.chars().all(|c| c.is_ascii_graphic() && c != '"')
+}
+
+/// Opens a confirmed link. Tests substitute a recorder.
+pub trait LinkOpener: Send {
+    fn open(&mut self, uri: &str) -> io::Result<()>;
+}
+
+/// Opens links with the desktop's handler, without a shell: `rundll32 url.dll,
+/// FileProtocolHandler` on Windows, `open` on macOS, `xdg-open` elsewhere.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemOpener;
+
+impl LinkOpener for SystemOpener {
+    fn open(&mut self, uri: &str) -> io::Result<()> {
+        if !is_openable(uri) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "link scheme not allowed",
+            ));
+        }
+        #[cfg(windows)]
+        let mut command = {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            let mut command =
+                Command::new(std::path::Path::new(&root).join("System32\\rundll32.exe"));
+            command.arg("url.dll,FileProtocolHandler");
+            command
+        };
+        #[cfg(target_os = "macos")]
+        let mut command = Command::new("open");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut command = Command::new("xdg-open");
+        let mut child = command
+            .arg(uri)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // Reap the helper so it does not linger as a zombie.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// iced glue
+// ---------------------------------------------------------------------------------------------
+
+/// A pointer event at a visible cell, sent to the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerInput {
+    pub action: MouseAction,
+    /// Consecutive clicks of a press (1-3).
+    pub clicks: u8,
+    pub cell: PointerCell,
+    pub mods: Mods,
+}
+
+/// Per-widget input state kept in iced's widget tree.
+#[derive(Debug, Default)]
+struct LayerState {
+    held: Option<MouseButton>,
+    last_cell: Option<PointerCell>,
+    clicks: ClickTracker,
+    wheel: WheelAccumulator,
+    modifiers: keyboard::Modifiers,
+    /// Mirror of the terminal's focus for iced's focus operations.
+    focused: bool,
+    /// A focus change requested by an iced operation, published on the next event.
+    focus_request: Option<bool>,
+    /// The IME is composing (key presses belong to it until it commits).
+    composing: bool,
+    next_paste_tick: Option<Instant>,
+}
+
+impl operation::Focusable for LayerState {
+    fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    fn focus(&mut self) {
+        self.focus_request = Some(true);
+    }
+
+    fn unfocus(&mut self) {
+        self.focus_request = Some(false);
+    }
+}
+
+/// Paste chunks go out at most this often.
+const PASTE_TICK: Duration = Duration::from_millis(8);
+
+/// Wraps a terminal's view and turns iced input into terminal messages. See the module docs.
+pub struct InputLayer<'a> {
+    terminal: &'a Terminal,
+    content: Element<'a, Message>,
+}
+
+impl<'a> InputLayer<'a> {
+    pub fn new(terminal: &'a Terminal, content: impl Into<Element<'a, Message>>) -> Self {
+        Self {
+            terminal,
+            content: content.into(),
+        }
+    }
+
+    fn publish(&self, shell: &mut Shell<'_, Message>, kind: Kind) {
+        shell.publish(Message {
+            id: self.terminal.id,
+            kind,
+        });
+    }
+
+    fn on_key(
+        &self,
+        state: &mut LayerState,
+        event: &keyboard::Event,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            physical_key,
+            location,
+            modifiers,
+            text,
+            ..
+        } = event
+        else {
+            if let keyboard::Event::ModifiersChanged(modifiers) = event {
+                state.modifiers = *modifiers;
+            }
+            return;
+        };
+        let terminal = self.terminal;
+        if !terminal.prompts.is_empty() {
+            // Only Escape (decline) reaches a prompt from the keyboard; accepting needs a click.
+            if matches!(key, keyboard::Key::Named(Named::Escape)) {
+                self.publish(shell, Kind::Prompt(false));
+                shell.capture_event();
+            }
+            return;
+        }
+        if state.composing {
+            return;
+        }
+        let Some(input) = key_input(
+            key,
+            modified_key,
+            *physical_key,
+            *location,
+            *modifiers,
+            text.as_deref(),
+        ) else {
+            return;
+        };
+        let ctx = KeyContext {
+            alt_screen: terminal.parser.grid().is_alt(),
+            pasting: terminal.paste.is_some(),
+        };
+        let kind = match key_action(&input, KeyModes::from_modes(terminal.parser.modes()), ctx) {
+            KeyAction::Send(bytes) => Kind::Input(bytes),
+            KeyAction::Copy => Kind::Copy,
+            // Reading the clipboard here, in the key handler, is the user gesture.
+            KeyAction::Paste => match clipboard.read(iced_clipboard::Kind::Standard) {
+                Some(text) => Kind::Paste(text),
+                None => return shell.capture_event(),
+            },
+            KeyAction::ScrollPage(pages) => Kind::ScrollPage(pages),
+            KeyAction::CancelPaste => Kind::CancelPaste,
+            KeyAction::Ignore => return,
+        };
+        self.publish(shell, kind);
+        shell.capture_event();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_mouse(
+        &self,
+        state: &mut LayerState,
+        event: &mouse::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let terminal = self.terminal;
+        let Some(geometry) = terminal.geometry() else {
+            return;
+        };
+        let mods = Mods::from_iced(state.modifiers);
+        let position = cursor.position();
+        let cell_at = |clamp: bool| {
+            let point = position?;
+            let local = Point::new(point.x - bounds.x, point.y - bounds.y);
+            geometry.pointer_cell(local, clamp)
+        };
+        match event {
+            mouse::Event::ButtonPressed(button) => {
+                let over = cursor.position_over(bounds).is_some();
+                if !over {
+                    if terminal.focused {
+                        self.publish(shell, Kind::Focus(false));
+                    }
+                    return;
+                }
+                if !terminal.focused {
+                    self.publish(shell, Kind::Focus(true));
+                }
+                let Some(button) = pointer_button(*button) else {
+                    return;
+                };
+                let Some(cell) = cell_at(true) else { return };
+                if button == MouseButton::Middle && !terminal.mouse_reporting(mods) {
+                    // Middle click pastes the primary selection (X11/Wayland; iced returns
+                    // nothing on Windows and macOS).
+                    if let Some(text) = clipboard.read(iced_clipboard::Kind::Primary) {
+                        self.publish(shell, Kind::Paste(text));
+                    }
+                    shell.capture_event();
+                    return;
+                }
+                let clicks = if button == MouseButton::Left {
+                    state.clicks.press(Instant::now(), cell.row, cell.col)
+                } else {
+                    1
+                };
+                state.held = Some(button);
+                state.last_cell = Some(cell);
+                self.publish(
+                    shell,
+                    Kind::Pointer(PointerInput {
+                        action: MouseAction::Press(button),
+                        clicks,
+                        cell,
+                        mods,
+                    }),
+                );
+                shell.capture_event();
+            }
+            mouse::Event::ButtonReleased(button) => {
+                let Some(button) = pointer_button(*button) else {
+                    return;
+                };
+                if state.held != Some(button) {
+                    return;
+                }
+                state.held = None;
+                let Some(cell) = cell_at(true).or(state.last_cell) else {
+                    return;
+                };
+                self.publish(
+                    shell,
+                    Kind::Pointer(PointerInput {
+                        action: MouseAction::Release(button),
+                        clicks: 1,
+                        cell,
+                        mods,
+                    }),
+                );
+                shell.capture_event();
+            }
+            mouse::Event::CursorMoved { .. } => {
+                let dragging = state.held.is_some();
+                if !dragging && !terminal.wants_hover_motion(mods) {
+                    return;
+                }
+                let Some(cell) = cell_at(dragging) else {
+                    return;
+                };
+                if state.last_cell == Some(cell) {
+                    return;
+                }
+                state.last_cell = Some(cell);
+                self.publish(
+                    shell,
+                    Kind::Pointer(PointerInput {
+                        action: MouseAction::Motion(state.held),
+                        clicks: 1,
+                        cell,
+                        mods,
+                    }),
+                );
+            }
+            mouse::Event::WheelScrolled { delta } => {
+                let Some(cell) = cursor.position_over(bounds).and_then(|_| cell_at(false)) else {
+                    return;
+                };
+                let delta = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => WheelDelta::Lines(y),
+                    mouse::ScrollDelta::Pixels { y, .. } => WheelDelta::Pixels(y),
+                };
+                let cell_height = geometry.cell_height / geometry.scale.max(f32::EPSILON);
+                let rows = state.wheel.rows(delta, cell_height);
+                if rows != 0 {
+                    self.publish(shell, Kind::Wheel { rows, cell, mods });
+                }
+                shell.capture_event();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_redraw(
+        &self,
+        state: &mut LayerState,
+        now: Instant,
+        bounds: Rectangle,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let terminal = self.terminal;
+        if terminal.focused && terminal.window_focused && terminal.prompts.is_empty() {
+            let area = terminal
+                .cursor_rect()
+                .unwrap_or_else(|| Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)));
+            shell.request_input_method(&InputMethod::<&str>::Enabled {
+                cursor: area + Vector::new(bounds.x, bounds.y),
+                purpose: Purpose::Terminal,
+                // Drawn by the terminal itself, on the spot (see `ime`).
+                preedit: None,
+            });
+        }
+        if terminal.paste.is_some() {
+            let due = *state.next_paste_tick.get_or_insert(now);
+            if now >= due {
+                state.next_paste_tick = Some(now + PASTE_TICK);
+                self.publish(shell, Kind::PasteTick);
+            } else {
+                shell.request_redraw_at(window::RedrawRequest::At(due));
+            }
+        } else {
+            state.next_paste_tick = None;
+        }
+    }
+}
+
+fn pointer_button(button: mouse::Button) -> Option<MouseButton> {
+    match button {
+        mouse::Button::Left => Some(MouseButton::Left),
+        mouse::Button::Middle => Some(MouseButton::Middle),
+        mouse::Button::Right => Some(MouseButton::Right),
+        _ => None,
+    }
+}
+
+fn clipboard_kind(kind: ClipboardKind) -> iced_clipboard::Kind {
+    match kind {
+        ClipboardKind::Standard => iced_clipboard::Kind::Standard,
+        ClipboardKind::Primary => iced_clipboard::Kind::Primary,
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<LayerState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(LayerState {
+            focused: self.terminal.focused,
+            ..LayerState::default()
+        })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let child = self
+            .content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        layout::Node::with_children(child.size(), vec![child])
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if let Some(child) = layout.children().next() {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                child,
+                cursor,
+                viewport,
+            );
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let state = tree.state.downcast_mut::<LayerState>();
+        state.focused = self.terminal.focused;
+        operation.focusable(None, layout.bounds(), state);
+        let Some(child) = layout.children().next() else {
+            return;
+        };
+        operation.traverse(&mut |operation| {
+            self.content
+                .as_widget_mut()
+                .operate(&mut tree.children[0], child, renderer, operation);
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        // Writes the terminal queued (copy, selection, confirmed or allowed OSC 52).
+        for write in self.terminal.take_clipboard_writes() {
+            clipboard.write(clipboard_kind(write.kind), write.text);
+        }
+        if let Some(child) = layout.children().next() {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                child,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+        let state = tree.state.downcast_mut::<LayerState>();
+        state.focused = self.terminal.focused;
+        if let Some(focus) = state.focus_request.take()
+            && focus != self.terminal.focused
+        {
+            self.publish(shell, Kind::Focus(focus));
+        }
+        if shell.is_event_captured() {
+            return;
+        }
+        let bounds = layout.bounds();
+        match event {
+            iced::Event::Keyboard(event) if self.terminal.focused => {
+                self.on_key(state, event, clipboard, shell);
+            }
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+            }
+            iced::Event::InputMethod(event) if self.terminal.focused => {
+                let ime = match event {
+                    iced::advanced::input_method::Event::Opened => return,
+                    iced::advanced::input_method::Event::Preedit(text, caret) => {
+                        state.composing = !text.is_empty();
+                        ImeEvent::Preedit(text.clone(), caret.clone())
+                    }
+                    iced::advanced::input_method::Event::Commit(text) => {
+                        state.composing = false;
+                        ImeEvent::Commit(text.clone())
+                    }
+                    iced::advanced::input_method::Event::Closed => {
+                        state.composing = false;
+                        ImeEvent::Closed
+                    }
+                };
+                self.publish(shell, Kind::Ime(ime));
+                shell.capture_event();
+            }
+            iced::Event::Mouse(event) if self.terminal.prompts.is_empty() => {
+                self.on_mouse(state, event, bounds, cursor, clipboard, shell);
+            }
+            iced::Event::Window(window::Event::Focused) => {
+                self.publish(shell, Kind::WindowFocus(true));
+            }
+            iced::Event::Window(window::Event::Unfocused) => {
+                state.held = None;
+                state.composing = false;
+                self.publish(shell, Kind::WindowFocus(false));
+            }
+            iced::Event::Window(window::Event::RedrawRequested(now)) => {
+                self.on_redraw(state, *now, bounds, shell);
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let Some(child) = layout.children().next() else {
+            return mouse::Interaction::None;
+        };
+        let inner = self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            child,
+            cursor,
+            viewport,
+            renderer,
+        );
+        let state = tree.state.downcast_ref::<LayerState>();
+        let reporting = self
+            .terminal
+            .mouse_reporting(Mods::from_iced(state.modifiers));
+        if reporting && inner == mouse::Interaction::Text && cursor.is_over(layout.bounds()) {
+            // The application owns the mouse: show the arrow, as xterm does.
+            mouse::Interaction::Idle
+        } else {
+            inner
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let child = layout.children().next()?;
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            child,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a> From<InputLayer<'a>> for Element<'a, Message> {
+    fn from(layer: InputLayer<'a>) -> Self {
+        Element::new(layer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::Modifiers;
+    use transitus_term::parser::TermParser;
+    use transitus_term::reply::NullReply;
+    use transitus_term::security_gate::EscapePolicy;
+
+    use super::*;
+
+    const CTRL: Mods = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    const SHIFT: Mods = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    const ALT: Mods = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    const CTRL_SHIFT: Mods = Mods {
+        ctrl: true,
+        shift: true,
+        ..Mods::NONE
+    };
+    const CTRL_ALT: Mods = Mods {
+        ctrl: true,
+        alt: true,
+        ..Mods::NONE
+    };
+    const ALL: Mods = Mods {
+        shift: true,
+        alt: true,
+        ctrl: true,
+        logo: false,
+    };
+
+    const NORMAL: KeyModes = KeyModes {
+        app_cursor: false,
+        app_keypad: false,
+        newline: false,
+    };
+    const APP: KeyModes = KeyModes {
+        app_cursor: true,
+        app_keypad: true,
+        newline: false,
+    };
+
+    fn named(key: NamedKey, mods: Mods) -> KeyInput {
+        KeyInput {
+            key: Key::Named(key),
+            mods,
+            text: None,
+        }
+    }
+
+    fn pad(key: KeypadKey, text: Option<&str>) -> KeyInput {
+        KeyInput {
+            key: Key::Keypad(key),
+            mods: Mods::NONE,
+            text: text.map(str::to_owned),
+        }
+    }
+
+    fn chr(latin: char, text: Option<&str>, mods: Mods) -> KeyInput {
+        KeyInput {
+            key: Key::Char { latin: Some(latin) },
+            mods,
+            text: text.map(str::to_owned),
+        }
+    }
+
+    fn enc(input: &KeyInput, modes: KeyModes) -> Vec<u8> {
+        encode_key(input, modes).unwrap_or_default()
+    }
+
+    /// Cursor and editing keys: (key, normal, application cursor mode). xterm ctlseqs,
+    /// "PC-Style Function Keys".
+    #[test]
+    fn cursor_and_editing_keys_follow_decckm() {
+        let table: &[(NamedKey, &[u8], &[u8])] = &[
+            (NamedKey::Up, b"\x1b[A", b"\x1bOA"),
+            (NamedKey::Down, b"\x1b[B", b"\x1bOB"),
+            (NamedKey::Right, b"\x1b[C", b"\x1bOC"),
+            (NamedKey::Left, b"\x1b[D", b"\x1bOD"),
+            (NamedKey::Home, b"\x1b[H", b"\x1bOH"),
+            (NamedKey::End, b"\x1b[F", b"\x1bOF"),
+            (NamedKey::Insert, b"\x1b[2~", b"\x1b[2~"),
+            (NamedKey::Delete, b"\x1b[3~", b"\x1b[3~"),
+            (NamedKey::PageUp, b"\x1b[5~", b"\x1b[5~"),
+            (NamedKey::PageDown, b"\x1b[6~", b"\x1b[6~"),
+            (NamedKey::Enter, b"\r", b"\r"),
+            (NamedKey::Tab, b"\t", b"\t"),
+            (NamedKey::Backspace, b"\x7f", b"\x7f"),
+            (NamedKey::Escape, b"\x1b", b"\x1b"),
+        ];
+        for (key, normal, app) in table {
+            assert_eq!(enc(&named(*key, Mods::NONE), NORMAL), *normal, "{key:?}");
+            assert_eq!(enc(&named(*key, Mods::NONE), APP), *app, "{key:?} app");
+        }
+    }
+
+    /// Modified keys always use the CSI form with xterm's parameter, in either mode.
+    #[test]
+    fn modifiers_use_the_xterm_parameter() {
+        let table: &[(NamedKey, Mods, &[u8])] = &[
+            (NamedKey::Up, SHIFT, b"\x1b[1;2A"),
+            (NamedKey::Up, ALT, b"\x1b[1;3A"),
+            (NamedKey::Left, CTRL, b"\x1b[1;5D"),
+            (NamedKey::Right, CTRL_SHIFT, b"\x1b[1;6C"),
+            (NamedKey::Home, CTRL_ALT, b"\x1b[1;7H"),
+            (NamedKey::End, ALL, b"\x1b[1;8F"),
+            (NamedKey::Delete, CTRL, b"\x1b[3;5~"),
+            (NamedKey::PageUp, ALT, b"\x1b[5;3~"),
+            (NamedKey::F(1), SHIFT, b"\x1b[1;2P"),
+            (NamedKey::F(4), CTRL, b"\x1b[1;5S"),
+            (NamedKey::F(5), CTRL, b"\x1b[15;5~"),
+            (NamedKey::F(12), ALT, b"\x1b[24;3~"),
+            (NamedKey::Tab, SHIFT, b"\x1b[Z"),
+            (NamedKey::Enter, ALT, b"\x1b\r"),
+            (NamedKey::Backspace, CTRL, b"\x08"),
+            (NamedKey::Backspace, ALT, b"\x1b\x7f"),
+            (NamedKey::Escape, ALT, b"\x1b\x1b"),
+        ];
+        for (key, mods, expected) in table {
+            for modes in [NORMAL, APP] {
+                assert_eq!(
+                    enc(&named(*key, *mods), modes),
+                    *expected,
+                    "{key:?} {mods:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn function_keys_match_xterm() {
+        let expected: [&[u8]; 12] = [
+            b"\x1bOP",
+            b"\x1bOQ",
+            b"\x1bOR",
+            b"\x1bOS",
+            b"\x1b[15~",
+            b"\x1b[17~",
+            b"\x1b[18~",
+            b"\x1b[19~",
+            b"\x1b[20~",
+            b"\x1b[21~",
+            b"\x1b[23~",
+            b"\x1b[24~",
+        ];
+        for (i, bytes) in expected.iter().enumerate() {
+            let key = NamedKey::F(i as u8 + 1);
+            assert_eq!(enc(&named(key, Mods::NONE), NORMAL), *bytes, "F{}", i + 1);
+        }
+        // F13-F24 are Shift+F1-F12 (xterm terminfo kf13..kf24).
+        assert_eq!(
+            enc(&named(NamedKey::F(13), Mods::NONE), NORMAL),
+            b"\x1b[1;2P"
+        );
+        assert_eq!(
+            enc(&named(NamedKey::F(17), Mods::NONE), NORMAL),
+            b"\x1b[15;2~"
+        );
+        assert_eq!(enc(&named(NamedKey::F(24), CTRL), NORMAL), b"\x1b[24;6~");
+        assert_eq!(
+            encode_key(&named(NamedKey::F(25), Mods::NONE), NORMAL),
+            None
+        );
+    }
+
+    /// Keypad: (key, numeric mode, application mode). xterm ctlseqs, "VT100 Application
+    /// keypad" (SS3 p..y for digits).
+    #[test]
+    fn keypad_follows_deckpam() {
+        let table: &[(KeypadKey, &[u8], &[u8])] = &[
+            (KeypadKey::Digit(0), b"0", b"\x1bOp"),
+            (KeypadKey::Digit(1), b"1", b"\x1bOq"),
+            (KeypadKey::Digit(5), b"5", b"\x1bOu"),
+            (KeypadKey::Digit(9), b"9", b"\x1bOy"),
+            (KeypadKey::Decimal, b".", b"\x1bOn"),
+            (KeypadKey::Enter, b"\r", b"\x1bOM"),
+            (KeypadKey::Add, b"+", b"\x1bOk"),
+            (KeypadKey::Subtract, b"-", b"\x1bOm"),
+            (KeypadKey::Multiply, b"*", b"\x1bOj"),
+            (KeypadKey::Divide, b"/", b"\x1bOo"),
+            (KeypadKey::Equal, b"=", b"\x1bOX"),
+            (KeypadKey::Comma, b",", b"\x1bOl"),
+        ];
+        for (key, numeric, app) in table {
+            assert_eq!(enc(&pad(*key, None), NORMAL), *numeric, "{key:?}");
+            assert_eq!(enc(&pad(*key, None), APP), *app, "{key:?} app");
+        }
+        // Numeric mode sends what the layout produced (a decimal comma).
+        assert_eq!(enc(&pad(KeypadKey::Decimal, Some(",")), NORMAL), b",");
+        let lnm = KeyModes {
+            newline: true,
+            ..NORMAL
+        };
+        assert_eq!(enc(&pad(KeypadKey::Enter, None), lnm), b"\r\n");
+        assert_eq!(enc(&named(NamedKey::Enter, Mods::NONE), lnm), b"\r\n");
+    }
+
+    #[test]
+    fn characters_with_ctrl_and_alt() {
+        let table: &[(KeyInput, &[u8])] = &[
+            (chr('a', Some("a"), Mods::NONE), b"a"),
+            (chr('a', Some("A"), SHIFT), b"A"),
+            (chr('c', Some("\u{3}"), CTRL), b"\x03"),
+            (chr('c', None, CTRL_SHIFT), b"\x03"),
+            (chr('z', None, CTRL), b"\x1a"),
+            (chr(' ', Some(" "), CTRL), b"\x00"),
+            (chr('2', None, CTRL), b"\x00"),
+            (chr('[', None, CTRL), b"\x1b"),
+            (chr('\\', None, CTRL), b"\x1c"),
+            (chr(']', None, CTRL), b"\x1d"),
+            (chr('6', None, CTRL_SHIFT), b"\x1e"),
+            (chr('-', None, CTRL), b"\x1f"),
+            (chr('/', None, CTRL), b"\x1f"),
+            (chr('8', None, CTRL), b"\x7f"),
+            (chr('1', Some("1"), CTRL), b"1"),
+            (chr('x', Some("x"), ALT), b"\x1bx"),
+            (chr(' ', Some(" "), ALT), b"\x1b "),
+            (chr('a', Some("a"), CTRL_ALT), b"\x1b\x01"),
+            // AltGr (Ctrl+Alt on Windows) producing another character sends that character.
+            (chr('q', Some("@"), CTRL_ALT), b"@"),
+            (chr('e', Some("\u{20ac}"), CTRL_ALT), "\u{20ac}".as_bytes()),
+            (
+                KeyInput {
+                    key: Key::Char { latin: None },
+                    mods: Mods::NONE,
+                    text: Some("\u{4e2d}".to_owned()),
+                },
+                "\u{4e2d}".as_bytes(),
+            ),
+        ];
+        for (input, expected) in table {
+            assert_eq!(enc(input, NORMAL), *expected, "{input:?}");
+        }
+        let logo = chr(
+            'l',
+            Some("l"),
+            Mods {
+                logo: true,
+                ..Mods::NONE
+            },
+        );
+        assert_eq!(
+            encode_key(&logo, NORMAL),
+            None,
+            "Super combinations stay with the OS"
+        );
+        assert_eq!(encode_key(&chr('a', None, Mods::NONE), NORMAL), None);
+    }
+
+    #[test]
+    fn local_shortcuts_and_reserved_panel_keys() {
+        let ctx = KeyContext::default();
+        let act = |input: KeyInput, ctx| key_action(&input, NORMAL, ctx);
+        assert_eq!(act(chr('c', None, CTRL_SHIFT), ctx), KeyAction::Copy);
+        assert_eq!(act(chr('v', None, CTRL_SHIFT), ctx), KeyAction::Paste);
+        assert_eq!(act(named(NamedKey::Insert, CTRL), ctx), KeyAction::Copy);
+        assert_eq!(act(named(NamedKey::Insert, SHIFT), ctx), KeyAction::Paste);
+        assert_eq!(
+            act(chr('c', Some("\u{3}"), CTRL), ctx),
+            KeyAction::Send(vec![3]),
+            "plain Ctrl+C interrupts"
+        );
+        assert_eq!(
+            act(named(NamedKey::PageUp, SHIFT), ctx),
+            KeyAction::ScrollPage(-1)
+        );
+        assert_eq!(
+            act(named(NamedKey::PageDown, SHIFT), ctx),
+            KeyAction::ScrollPage(1)
+        );
+        let alt_screen = KeyContext {
+            alt_screen: true,
+            ..ctx
+        };
+        assert_eq!(
+            act(named(NamedKey::PageUp, SHIFT), alt_screen),
+            KeyAction::Send(b"\x1b[5;2~".to_vec()),
+            "full-screen apps get Shift+PageUp"
+        );
+        let pasting = KeyContext {
+            pasting: true,
+            ..ctx
+        };
+        assert_eq!(
+            act(named(NamedKey::Escape, Mods::NONE), pasting),
+            KeyAction::CancelPaste
+        );
+        assert_eq!(
+            act(named(NamedKey::Escape, Mods::NONE), ctx),
+            KeyAction::Send(vec![ESC])
+        );
+        // The panel framework's shortcuts are neither sent nor captured.
+        for key in [NamedKey::Left, NamedKey::Right, NamedKey::Down] {
+            assert_eq!(act(named(key, CTRL_ALT), ctx), KeyAction::Ignore);
+        }
+        assert_eq!(
+            act(named(NamedKey::F(6), Mods::NONE), ctx),
+            KeyAction::Ignore
+        );
+        assert_eq!(act(named(NamedKey::F(6), SHIFT), ctx), KeyAction::Ignore);
+        assert_eq!(
+            act(named(NamedKey::F(6), CTRL), ctx),
+            KeyAction::Send(b"\x1b[17;5~".to_vec())
+        );
+        assert_eq!(
+            act(named(NamedKey::Up, CTRL_ALT), ctx),
+            KeyAction::Send(b"\x1b[1;7A".to_vec())
+        );
+    }
+
+    #[test]
+    fn iced_key_events_convert() {
+        let convert = |key: keyboard::Key,
+                       modified: keyboard::Key,
+                       code: Code,
+                       location: Location,
+                       modifiers: Modifiers,
+                       text: Option<&str>| {
+            key_input(
+                &key,
+                &modified,
+                Physical::Code(code),
+                location,
+                modifiers,
+                text,
+            )
+        };
+        let c = |s: &str| keyboard::Key::Character(s.into());
+        let n = keyboard::Key::Named;
+
+        let a = convert(
+            c("a"),
+            c("A"),
+            Code::KeyA,
+            Location::Standard,
+            Modifiers::SHIFT,
+            Some("A"),
+        )
+        .expect("a");
+        assert_eq!(a.key, Key::Char { latin: Some('a') });
+        assert_eq!((a.mods, a.text.as_deref()), (SHIFT, Some("A")));
+
+        // Cyrillic layout: Ctrl combinations use the physical key's Latin letter.
+        let cyr = convert(
+            c("\u{441}"),
+            c("\u{441}"),
+            Code::KeyC,
+            Location::Standard,
+            Modifiers::CTRL,
+            None,
+        )
+        .expect("c");
+        assert_eq!(enc(&cyr, NORMAL), b"\x03");
+
+        let five = convert(
+            c("5"),
+            c("5"),
+            Code::Numpad5,
+            Location::Numpad,
+            Modifiers::empty(),
+            Some("5"),
+        )
+        .expect("5");
+        assert_eq!(five.key, Key::Keypad(KeypadKey::Digit(5)));
+        // NumLock off: the keypad 8 is an up arrow.
+        let up = convert(
+            n(Named::ArrowUp),
+            n(Named::ArrowUp),
+            Code::Numpad8,
+            Location::Numpad,
+            Modifiers::empty(),
+            None,
+        )
+        .expect("up");
+        assert_eq!(up.key, Key::Named(NamedKey::Up));
+        let enter = convert(
+            n(Named::Enter),
+            n(Named::Enter),
+            Code::NumpadEnter,
+            Location::Numpad,
+            Modifiers::empty(),
+            Some("\r"),
+        )
+        .expect("enter");
+        assert_eq!(enter.key, Key::Keypad(KeypadKey::Enter));
+
+        let space = convert(
+            n(Named::Space),
+            n(Named::Space),
+            Code::Space,
+            Location::Standard,
+            Modifiers::CTRL,
+            None,
+        )
+        .expect("space");
+        assert_eq!(enc(&space, NORMAL), b"\x00");
+
+        assert_eq!(
+            convert(
+                n(Named::Shift),
+                n(Named::Shift),
+                Code::ShiftLeft,
+                Location::Left,
+                Modifiers::SHIFT,
+                None
+            ),
+            None
+        );
+    }
+
+    fn report(action: MouseAction, row: usize, col: usize, mods: Mods) -> MouseReport {
+        MouseReport {
+            action,
+            row,
+            col,
+            mods,
+        }
+    }
+
+    /// (event, tracking, encoding, expected). xterm ctlseqs, "Mouse Tracking".
+    #[test]
+    fn mouse_reports_match_xterm() {
+        use MouseAction::{Motion, Press, Release};
+        use MouseButton::*;
+        use MouseEncoding as E;
+        use MouseTracking as T;
+        let at = |action, mods| report(action, 4, 9, mods); // x=10, y=5
+        let table: Vec<(MouseReport, T, E, Option<&[u8]>)> = vec![
+            // SGR: button number kept on release, final m.
+            (
+                at(Press(Left), Mods::NONE),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<0;10;5M"),
+            ),
+            (
+                at(Release(Left), Mods::NONE),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<0;10;5m"),
+            ),
+            (
+                at(Press(Right), Mods::NONE),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<2;10;5M"),
+            ),
+            (
+                at(Press(Middle), CTRL),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<17;10;5M"),
+            ),
+            (
+                at(Press(Left), SHIFT),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<4;10;5M"),
+            ),
+            (
+                at(Press(Left), ALT),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<8;10;5M"),
+            ),
+            (
+                at(Press(WheelUp), Mods::NONE),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<64;10;5M"),
+            ),
+            (
+                at(Press(WheelDown), Mods::NONE),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<65;10;5M"),
+            ),
+            (
+                at(Press(WheelLeft), Mods::NONE),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<66;10;5M"),
+            ),
+            (
+                at(Press(WheelRight), Mods::NONE),
+                T::Normal,
+                E::Sgr,
+                Some(b"\x1b[<67;10;5M"),
+            ),
+            (at(Release(WheelUp), Mods::NONE), T::Normal, E::Sgr, None),
+            // Motion: 1000 never, 1002 only with a button held, 1003 always.
+            (at(Motion(Some(Left)), Mods::NONE), T::Normal, E::Sgr, None),
+            (
+                at(Motion(Some(Left)), Mods::NONE),
+                T::ButtonEvent,
+                E::Sgr,
+                Some(b"\x1b[<32;10;5M"),
+            ),
+            (at(Motion(None), Mods::NONE), T::ButtonEvent, E::Sgr, None),
+            (
+                at(Motion(None), Mods::NONE),
+                T::AnyEvent,
+                E::Sgr,
+                Some(b"\x1b[<35;10;5M"),
+            ),
+            (
+                at(Motion(Some(Right)), CTRL),
+                T::AnyEvent,
+                E::Sgr,
+                Some(b"\x1b[<50;10;5M"),
+            ),
+            // Default encoding: 32 + value bytes, release is button 3.
+            (
+                at(Press(Left), Mods::NONE),
+                T::Normal,
+                E::Default,
+                Some(b"\x1b[M *%"),
+            ),
+            (
+                at(Release(Left), Mods::NONE),
+                T::Normal,
+                E::Default,
+                Some(b"\x1b[M#*%"),
+            ),
+            (
+                at(Press(WheelUp), Mods::NONE),
+                T::Normal,
+                E::Default,
+                Some(b"\x1b[M`*%"),
+            ),
+            // X10 (9): presses only, no modifiers, no wheel.
+            (
+                at(Press(Left), CTRL),
+                T::X10,
+                E::Default,
+                Some(b"\x1b[M *%"),
+            ),
+            (at(Release(Left), Mods::NONE), T::X10, E::Default, None),
+            (at(Press(WheelUp), Mods::NONE), T::X10, E::Default, None),
+            // urxvt (1015): decimal, 32 + value, release is button 3.
+            (
+                at(Press(Left), Mods::NONE),
+                T::Normal,
+                E::Urxvt,
+                Some(b"\x1b[32;10;5M"),
+            ),
+            (
+                at(Release(Left), Mods::NONE),
+                T::Normal,
+                E::Urxvt,
+                Some(b"\x1b[35;10;5M"),
+            ),
+            // Off: nothing.
+            (at(Press(Left), Mods::NONE), T::Off, E::Sgr, None),
+        ];
+        for (event, tracking, encoding, expected) in table {
+            assert_eq!(
+                encode_mouse(&event, tracking, encoding).as_deref(),
+                expected,
+                "{event:?} {tracking:?} {encoding:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_mouse_encodings_have_coordinate_limits() {
+        let far = |col| report(MouseAction::Press(MouseButton::Left), 0, col, Mods::NONE);
+        // Default: 32 + 223 = 255 is the last encodable column.
+        assert_eq!(
+            encode_mouse(&far(222), MouseTracking::Normal, MouseEncoding::Default),
+            Some(b"\x1b[M \xff!".to_vec())
+        );
+        assert_eq!(
+            encode_mouse(&far(223), MouseTracking::Normal, MouseEncoding::Default),
+            None
+        );
+        // UTF-8 (1005): columns past 95 become two-byte characters.
+        let utf8 =
+            encode_mouse(&far(299), MouseTracking::Normal, MouseEncoding::Utf8).expect("in range");
+        assert_eq!(
+            utf8,
+            [b"\x1b[M ".as_slice(), "\u{14c}".as_bytes(), b"!"].concat()
+        );
+        assert_eq!(
+            encode_mouse(&far(2015), MouseTracking::Normal, MouseEncoding::Utf8),
+            None
+        );
+        // SGR has no limit.
+        assert_eq!(
+            encode_mouse(&far(999), MouseTracking::Normal, MouseEncoding::Sgr),
+            Some(b"\x1b[<0;1000;1M".to_vec())
+        );
+    }
+
+    #[test]
+    fn wheel_deltas_accumulate_into_rows() {
+        let mut wheel = WheelAccumulator::default();
+        assert_eq!(wheel.rows(WheelDelta::Lines(1.0), 16.0), 3);
+        assert_eq!(wheel.rows(WheelDelta::Lines(-1.0), 16.0), -3);
+        assert_eq!(wheel.rows(WheelDelta::Pixels(10.0), 16.0), 0);
+        assert_eq!(
+            wheel.rows(WheelDelta::Pixels(10.0), 16.0),
+            1,
+            "fractions carry"
+        );
+        assert_eq!(
+            wheel.rows(WheelDelta::Pixels(-4.0), 16.0),
+            0,
+            "direction change drops the carry"
+        );
+        assert_eq!(wheel.rows(WheelDelta::Lines(f32::NAN), 16.0), 0);
+    }
+
+    #[test]
+    fn clicks_count_up_to_three_on_the_same_cell() {
+        let mut clicks = ClickTracker::default();
+        let t0 = Instant::now();
+        assert_eq!(clicks.press(t0, 1, 1), 1);
+        assert_eq!(clicks.press(t0 + Duration::from_millis(100), 1, 1), 2);
+        assert_eq!(clicks.press(t0 + Duration::from_millis(200), 1, 1), 3);
+        assert_eq!(clicks.press(t0 + Duration::from_millis(300), 1, 1), 1);
+        assert_eq!(
+            clicks.press(t0 + Duration::from_millis(350), 1, 2),
+            1,
+            "moved"
+        );
+        assert_eq!(
+            clicks.press(t0 + Duration::from_secs(2), 1, 2),
+            1,
+            "too slow"
+        );
+    }
+
+    #[test]
+    fn pointer_positions_map_to_cells_and_edges() {
+        let geometry = CellGeometry {
+            cell_width: 12.0,
+            cell_height: 24.0,
+            padding: 6.0,
+            scale: 1.5,
+            rows: 10,
+            cols: 20,
+        };
+        // Logical (10, 20) -> physical (15, 30) -> grid (9, 24) -> cell (0.75, 1.0).
+        assert_eq!(
+            geometry.pointer_cell(Point::new(10.0, 20.0), false),
+            Some(PointerCell {
+                row: 1,
+                col: 0,
+                boundary: 1
+            })
+        );
+        assert_eq!(geometry.pointer_cell(Point::new(1.0, 1.0), false), None);
+        assert_eq!(
+            geometry.pointer_cell(Point::new(-50.0, 900.0), true),
+            Some(PointerCell {
+                row: 9,
+                col: 0,
+                boundary: 0
+            })
+        );
+        assert_eq!(geometry.pointer_cell(Point::new(f32::NAN, 1.0), true), None);
+        assert_eq!(
+            geometry.cell_rect(3, 5, 2),
+            Rectangle {
+                x: 44.0,
+                y: 52.0,
+                width: 16.0,
+                height: 16.0
+            }
+        );
+    }
+
+    fn parser(cols: usize, text: &str) -> TermParser {
+        let mut parser = TermParser::new(
+            Grid::new(4, cols),
+            Scrollback::default(),
+            Box::new(EscapePolicy::default()),
+            Box::new(NullReply),
+        );
+        parser.feed(text.as_bytes());
+        parser
+    }
+
+    fn point(abs: u64, col: usize) -> HistoryPoint {
+        HistoryPoint {
+            abs,
+            col,
+            boundary: col,
+        }
+    }
+
+    fn selected(parser: &TermParser, span: Span) -> String {
+        let (grid, sb) = (parser.grid(), parser.scrollback());
+        if span.block {
+            return block_text(grid, sb, &span);
+        }
+        let mut grid = grid.clone();
+        let start = grid
+            .anchor_at(sb, span.start.0, span.start.1)
+            .expect("start");
+        let end = grid.anchor_at(sb, span.end.0, span.end.1).expect("end");
+        grid.set_selection(Some(transitus_term::selection::Selection::new(start, end)));
+        grid.selection_text(sb).expect("text")
+    }
+
+    #[test]
+    fn double_click_selects_words_across_soft_wraps() {
+        // 10 columns: "see host.example:22 now" wraps after "see host." .
+        let parser = parser(10, "see host.example:22 now, ok");
+        let (grid, sb) = (parser.grid(), parser.scrollback());
+        let word = |abs, col| {
+            let span =
+                span(grid, sb, SelectMode::Word, point(abs, col), point(abs, col)).expect("span");
+            selected(&parser, span)
+        };
+        assert_eq!(word(0, 1), "see");
+        assert_eq!(
+            word(0, 6),
+            "host.example:22",
+            "wrapped word, colon included"
+        );
+        assert_eq!(word(1, 3), "host.example:22");
+        assert_eq!(word(2, 3), ",", "delimiters select alone");
+        assert_eq!(word(0, 3), " ");
+        // Dragging from one word to another selects both whole.
+        let drag = span(grid, sb, SelectMode::Word, point(0, 1), point(2, 1)).expect("span");
+        assert_eq!(selected(&parser, drag), "see host.example:22 now");
+    }
+
+    #[test]
+    fn triple_click_selects_the_logical_line() {
+        let parser = parser(10, "first line that wraps\r\nsecond");
+        let (grid, sb) = (parser.grid(), parser.scrollback());
+        let line = span(grid, sb, SelectMode::Line, point(1, 2), point(1, 2)).expect("line");
+        assert_eq!(selected(&parser, line), "first line that wraps");
+        let both = span(grid, sb, SelectMode::Line, point(0, 0), point(3, 0)).expect("lines");
+        assert_eq!(selected(&parser, both), "first line that wraps\nsecond");
+    }
+
+    #[test]
+    fn cell_and_block_drags() {
+        let parser = parser(10, "abcdefgh\r\n12345678\r\nABCDEFGH");
+        let (grid, sb) = (parser.grid(), parser.scrollback());
+        let edge = |abs, boundary| HistoryPoint {
+            abs,
+            col: boundary,
+            boundary,
+        };
+        let cells =
+            span(grid, sb, SelectMode::Cell, edge(1, 6), edge(0, 2)).expect("backwards drag");
+        assert_eq!(selected(&parser, cells), "cdefgh\n123456");
+        assert_eq!(
+            span(grid, sb, SelectMode::Cell, edge(0, 2), edge(0, 2)),
+            None,
+            "a click selects nothing"
+        );
+        let block = span(grid, sb, SelectMode::Block, edge(2, 5), edge(0, 2)).expect("block");
+        assert_eq!(
+            block,
+            Span {
+                start: (0, 2),
+                end: (2, 5),
+                block: true
+            }
+        );
+        assert_eq!(selected(&parser, block), "cde\n345\nCDE");
+    }
+
+    #[test]
+    fn select_mode_follows_clicks_and_alt() {
+        assert_eq!(select_mode(1, Mods::NONE), SelectMode::Cell);
+        assert_eq!(select_mode(1, ALT), SelectMode::Block);
+        assert_eq!(select_mode(2, ALT), SelectMode::Word);
+        assert_eq!(select_mode(3, Mods::NONE), SelectMode::Line);
+    }
+
+    #[test]
+    fn only_plain_web_and_mail_links_open() {
+        for ok in [
+            "https://example.com/a?b=c&d=e#f",
+            "HTTP://example.com",
+            "mailto:ops@example.com",
+        ] {
+            assert!(is_openable(ok), "{ok}");
+        }
+        for bad in [
+            "file:///etc/passwd",
+            "ms-msdt:/id PCWDiagnostic",
+            "javascript:alert(1)",
+            "https://example.com/a b",
+            "https://example.com/\"quoted\"",
+            "https://ex\u{e4}mple.com",
+            "https:",
+            "no-scheme",
+        ] {
+            assert!(!is_openable(bad), "{bad}");
+        }
+    }
+}

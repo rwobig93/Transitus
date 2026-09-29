@@ -1,0 +1,1072 @@
+//! The shared shell around every profile editor: the list of profiles of one type, create,
+//! rename, save, delete (with the reference guard), "set as default", and the unsaved-changes
+//! prompt. It is generic over [`ProfileEditor`], the per-type part, so a new type adds one
+//! editor and one registry line (see the module docs of `profile_editors`).
+//!
+//! [`Shell`] is plain state: every operation takes the [`Env`] (stores and defaults) it works
+//! on, so the tests run against a temp dir without a window. [`Shell::view`] only draws it.
+
+use std::fmt::Debug;
+use std::io;
+use std::path::Path;
+
+use iced::widget::{
+    button, column, container, pick_list, row, scrollable, space, text, text_input,
+};
+use iced::{Element, Length};
+use transitus_core::storage::StoredEntity;
+
+use super::defaults::{DefaultProfiles, FileDefaults};
+use super::kind::{DeleteError, ProfileEntry, ProfileKind, ProfileStore, Referrer};
+use crate::strings;
+
+/// Longest profile name, in characters.
+pub const MAX_NAME_CHARS: usize = 80;
+/// The tallest the editor area grows before it scrolls.
+const BODY_MAX_HEIGHT: f32 = 460.0;
+const LIST_WIDTH: f32 = 210.0;
+
+/// The id type of the profiles an editor edits.
+pub type IdOf<E> = <<E as ProfileEditor>::Profile as StoredEntity>::Id;
+
+/// The open delete question: the sessions that use the profile, and what they get instead
+/// (`None` until chosen).
+#[cfg(test)]
+pub type DeleteQuestion<'a, Id> = (&'a [Referrer], Option<Option<Id>>);
+
+/// The message type of the shell around editor `E`.
+pub type MessageOf<E> = ShellMessage<IdOf<E>, <E as ProfileEditor>::Edit>;
+
+/// The per-type part of a profile dialog: the draft of one profile, its edits and its view.
+///
+/// An implementation holds its own copy of the profile's fields (whatever is convenient to edit,
+/// for example text for a number) and turns it back into a profile in [`ProfileEditor::build`].
+/// The name, id and schema version belong to the shell.
+pub trait ProfileEditor: Sized {
+    type Profile: ProfileKind;
+    /// One change made in the editor's own view.
+    type Edit: Clone + Debug + 'static;
+
+    /// The name given to a new profile.
+    fn new_profile_name() -> &'static str;
+
+    /// A draft of `profile`, with no unsaved changes.
+    fn open(profile: &Self::Profile) -> Self;
+
+    fn edit(&mut self, edit: Self::Edit);
+
+    /// The profile the draft describes, built on `base` (which keeps the id and name), or what
+    /// stops it from being saved, as text for the user.
+    fn build(&self, base: &Self::Profile) -> Result<Self::Profile, Vec<String>>;
+
+    /// Whether the draft differs from what was opened or last saved.
+    fn is_dirty(&self) -> bool;
+
+    /// Called after `saved` was written: the draft is now what is stored.
+    fn mark_saved(&mut self, saved: &Self::Profile);
+
+    fn view(&self) -> Element<'_, Self::Edit>;
+}
+
+/// The stores a shell works on: one type of profile, and the defaults.
+pub struct Env<P: ProfileKind, D: DefaultProfiles = FileDefaults> {
+    pub store: ProfileStore<P>,
+    pub defaults: D,
+}
+
+impl<P: ProfileKind> Env<P, FileDefaults> {
+    /// The stores under `data_root`. This is where the default source is chosen; see the
+    /// `defaults` module for swapping it once `UserSettings` has the fields.
+    pub fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            store: ProfileStore::open(data_root)?,
+            defaults: FileDefaults::open(data_root)?,
+        })
+    }
+}
+
+/// A shell with the stores it works on, kept for as long as the dialog shows its type.
+pub struct Pane<E: ProfileEditor> {
+    pub shell: Shell<E>,
+    env: Env<E::Profile>,
+}
+
+impl<E: ProfileEditor> Pane<E> {
+    /// Opens the stores under `data_root` and reads the list.
+    pub fn open(data_root: &Path) -> io::Result<Self> {
+        let env = Env::open(data_root)?;
+        Ok(Self {
+            shell: Shell::open(&env),
+            env,
+        })
+    }
+
+    pub fn update(&mut self, message: MessageOf<E>) -> Outcome {
+        self.shell.update(message, &mut self.env)
+    }
+
+    /// Asks to leave, which prompts first when there are unsaved changes.
+    pub fn request_leave(&mut self) -> Outcome {
+        self.shell.navigate(Nav::Close, &self.env)
+    }
+}
+
+/// What a click in the shell asks for.
+#[derive(Clone, Debug)]
+pub enum ShellMessage<Id, Edit> {
+    Select(Id),
+    New,
+    Name(String),
+    Edit(Edit),
+    Save,
+    /// Makes the open profile the default of its type, or clears it when it already is.
+    ToggleDefault,
+    Delete,
+    /// The profile the sessions that use the profile being deleted get instead.
+    Replacement(Option<Id>),
+    ConfirmDelete,
+    Discard,
+    /// Answer "no" to the discard or delete question.
+    KeepEditing,
+}
+
+/// Where the shell was asked to go; leaving with unsaved changes asks first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav<Id> {
+    Select(Id),
+    New,
+    Close,
+}
+
+/// What the dialog around the shell has to do after a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Stay,
+    /// The shell is done with its content; the dialog may close or switch to another type.
+    Leave,
+}
+
+/// Why a profile cannot be saved yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    NameEmpty,
+    NameTooLong,
+    NameTaken,
+    /// From the editor, already worded.
+    Editor(String),
+}
+
+/// The last thing that happened, shown under the editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Saved,
+    DefaultSet,
+    DefaultCleared,
+    Deleted,
+    /// A store failed; already worded.
+    Error(String),
+}
+
+struct Current<E: ProfileEditor> {
+    /// The profile as stored (or the blank one, for a new profile).
+    base: E::Profile,
+    is_new: bool,
+    name: String,
+    editor: E,
+    problems: Vec<Problem>,
+}
+
+struct DeleteAsk<Id> {
+    id: Id,
+    name: String,
+    referrers: Vec<Referrer>,
+    /// What those sessions get instead; `None` until the user chooses (`Some(None)` is
+    /// "use default"). Deleting a used profile stays blocked until then.
+    replacement: Option<Option<Id>>,
+}
+
+enum Confirm<Id> {
+    Discard(Nav<Id>),
+    Delete(DeleteAsk<Id>),
+}
+
+/// The list and the open profile of one type.
+pub struct Shell<E: ProfileEditor> {
+    entries: Vec<ProfileEntry<IdOf<E>>>,
+    default: Option<IdOf<E>>,
+    current: Option<Current<E>>,
+    confirm: Option<Confirm<IdOf<E>>>,
+    notice: Option<Notice>,
+}
+
+impl<E: ProfileEditor> Shell<E> {
+    /// Reads the list and the default.
+    pub fn open<D: DefaultProfiles>(env: &Env<E::Profile, D>) -> Self {
+        let mut shell = Self {
+            entries: Vec::new(),
+            default: None,
+            current: None,
+            confirm: None,
+            notice: None,
+        };
+        shell.refresh(env);
+        shell
+    }
+
+    fn refresh<D: DefaultProfiles>(&mut self, env: &Env<E::Profile, D>) {
+        match env.store.list() {
+            Ok(entries) => self.entries = entries,
+            Err(err) => self.notice = Some(Notice::Error(strings::profile_store_error(&err))),
+        }
+        self.default = env.defaults.default_id::<E::Profile>();
+    }
+
+    #[cfg(test)]
+    pub fn entries(&self) -> &[ProfileEntry<IdOf<E>>] {
+        &self.entries
+    }
+
+    #[cfg(test)]
+    pub fn default_id(&self) -> Option<IdOf<E>> {
+        self.default
+    }
+
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn editor(&self) -> Option<&E> {
+        self.current.as_ref().map(|current| &current.editor)
+    }
+
+    #[cfg(test)]
+    pub fn name(&self) -> Option<&str> {
+        self.current.as_ref().map(|current| current.name.as_str())
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.current.as_ref().is_some_and(|current| current.is_new)
+    }
+
+    #[cfg(test)]
+    pub fn problems(&self) -> &[Problem] {
+        self.current
+            .as_ref()
+            .map_or(&[], |current| current.problems.as_slice())
+    }
+
+    #[cfg(test)]
+    pub fn is_confirming_discard(&self) -> bool {
+        matches!(self.confirm, Some(Confirm::Discard(_)))
+    }
+
+    /// The sessions listed in the open delete question, and the replacement chosen for them.
+    #[cfg(test)]
+    pub fn delete_question(&self) -> Option<DeleteQuestion<'_, IdOf<E>>> {
+        match &self.confirm {
+            Some(Confirm::Delete(ask)) => Some((ask.referrers.as_slice(), ask.replacement)),
+            _ => None,
+        }
+    }
+
+    /// Whether the open profile has changes that are not saved (a new profile always has).
+    pub fn is_dirty(&self) -> bool {
+        self.current.as_ref().is_some_and(|current| {
+            current.is_new || current.name != current.base.name() || current.editor.is_dirty()
+        })
+    }
+
+    pub fn update<D: DefaultProfiles>(
+        &mut self,
+        message: MessageOf<E>,
+        env: &mut Env<E::Profile, D>,
+    ) -> Outcome {
+        match message {
+            ShellMessage::Select(id) => return self.navigate(Nav::Select(id), env),
+            ShellMessage::New => return self.navigate(Nav::New, env),
+            ShellMessage::Name(name) => {
+                if let Some(current) = self.current.as_mut() {
+                    current.name = name;
+                    current.problems.clear();
+                }
+            }
+            ShellMessage::Edit(edit) => {
+                if let Some(current) = self.current.as_mut() {
+                    current.editor.edit(edit);
+                    current.problems.clear();
+                }
+            }
+            ShellMessage::Save => self.save(env),
+            ShellMessage::ToggleDefault => self.toggle_default(env),
+            ShellMessage::Delete => self.begin_delete(env),
+            ShellMessage::Replacement(choice) => {
+                if let Some(Confirm::Delete(ask)) = self.confirm.as_mut() {
+                    ask.replacement = Some(choice);
+                }
+            }
+            ShellMessage::ConfirmDelete => self.confirm_delete(env),
+            ShellMessage::KeepEditing => self.confirm = None,
+            ShellMessage::Discard => {
+                if let Some(Confirm::Discard(nav)) = self.confirm.take() {
+                    return self.perform(nav, env);
+                }
+            }
+        }
+        Outcome::Stay
+    }
+
+    /// Goes to `nav`, asking first when that would drop unsaved changes.
+    pub fn navigate<D: DefaultProfiles>(
+        &mut self,
+        nav: Nav<IdOf<E>>,
+        env: &Env<E::Profile, D>,
+    ) -> Outcome {
+        if self.is_dirty() {
+            self.confirm = Some(Confirm::Discard(nav));
+            return Outcome::Stay;
+        }
+        self.perform(nav, env)
+    }
+
+    fn perform<D: DefaultProfiles>(
+        &mut self,
+        nav: Nav<IdOf<E>>,
+        env: &Env<E::Profile, D>,
+    ) -> Outcome {
+        self.confirm = None;
+        self.notice = None;
+        match nav {
+            Nav::Close => return Outcome::Leave,
+            Nav::New => {
+                let blank = E::Profile::blank(E::new_profile_name().to_owned());
+                self.current = Some(Current::new(blank, true));
+            }
+            Nav::Select(id) => match env.store.load(id) {
+                Ok(profile) => self.current = Some(Current::new(profile, false)),
+                Err(err) => {
+                    self.notice = Some(Notice::Error(strings::profile_load_error(&err)));
+                    self.refresh(env);
+                }
+            },
+        }
+        Outcome::Stay
+    }
+
+    fn save<D: DefaultProfiles>(&mut self, env: &Env<E::Profile, D>) {
+        self.notice = None;
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        let mut problems = name_problems(&current.name, current.base.id(), &self.entries);
+        let built = current.editor.build(&current.base);
+        if let Err(found) = &built {
+            problems.extend(found.iter().cloned().map(Problem::Editor));
+        }
+        current.problems = problems;
+        let Ok(mut profile) = built else { return };
+        if !current.problems.is_empty() {
+            return;
+        }
+        profile.set_name(current.name.trim().to_owned());
+        match env.store.save(&profile) {
+            Ok(()) => {
+                current.name = profile.name().to_owned();
+                current.editor.mark_saved(&profile);
+                current.base = profile;
+                current.is_new = false;
+                self.notice = Some(Notice::Saved);
+            }
+            Err(err) => {
+                self.notice = Some(Notice::Error(strings::profile_store_error(&err)));
+            }
+        }
+        self.refresh(env);
+    }
+
+    fn toggle_default<D: DefaultProfiles>(&mut self, env: &mut Env<E::Profile, D>) {
+        self.notice = None;
+        let Some(current) = self.current.as_ref().filter(|current| !current.is_new) else {
+            return;
+        };
+        let id = current.base.id();
+        let (next, notice) = if self.default == Some(id) {
+            (None, Notice::DefaultCleared)
+        } else {
+            (Some(id), Notice::DefaultSet)
+        };
+        match env.defaults.set_default::<E::Profile>(next) {
+            Ok(()) => {
+                self.default = next;
+                self.notice = Some(notice);
+            }
+            Err(err) => self.notice = Some(Notice::Error(strings::profile_defaults_error(&err))),
+        }
+    }
+
+    fn begin_delete<D: DefaultProfiles>(&mut self, env: &Env<E::Profile, D>) {
+        self.notice = None;
+        let Some(current) = self.current.as_ref() else {
+            return;
+        };
+        if current.is_new {
+            // Nothing is stored: dropping the draft is the delete.
+            self.current = None;
+            return;
+        }
+        let id = current.base.id();
+        match env.store.referrers(id) {
+            Ok(referrers) => {
+                self.confirm = Some(Confirm::Delete(DeleteAsk {
+                    id,
+                    name: current.base.name().to_owned(),
+                    referrers,
+                    replacement: None,
+                }));
+            }
+            Err(err) => self.notice = Some(Notice::Error(strings::profile_delete_error(&err))),
+        }
+    }
+
+    fn confirm_delete<D: DefaultProfiles>(&mut self, env: &mut Env<E::Profile, D>) {
+        let Some(Confirm::Delete(ask)) = self.confirm.as_mut() else {
+            return;
+        };
+        // A used profile is deleted only once the user has said what its sessions get.
+        let reassign = if ask.referrers.is_empty() {
+            None
+        } else if let Some(choice) = ask.replacement {
+            Some(choice)
+        } else {
+            return;
+        };
+        let id = ask.id;
+        match env.store.delete(id, reassign) {
+            Ok(()) => {
+                self.confirm = None;
+                self.current = None;
+                self.notice = Some(Notice::Deleted);
+                if env.defaults.default_id::<E::Profile>() == Some(id)
+                    && let Err(err) = env.defaults.set_default::<E::Profile>(None)
+                {
+                    self.notice = Some(Notice::Error(strings::profile_defaults_error(&err)));
+                }
+                self.refresh(env);
+            }
+            Err(DeleteError::Referenced(referrers)) => {
+                // A session started using it since the question was asked.
+                ask.referrers = referrers;
+                ask.replacement = None;
+            }
+            Err(err) => {
+                self.confirm = None;
+                self.notice = Some(Notice::Error(strings::profile_delete_error(&err)));
+            }
+        }
+    }
+}
+
+impl<E: ProfileEditor> Current<E> {
+    fn new(profile: E::Profile, is_new: bool) -> Self {
+        Self {
+            name: profile.name().to_owned(),
+            editor: E::open(&profile),
+            base: profile,
+            is_new,
+            problems: Vec::new(),
+        }
+    }
+}
+
+/// What is wrong with `name` as the name of profile `own` among `entries`.
+fn name_problems<Id: PartialEq>(name: &str, own: Id, entries: &[ProfileEntry<Id>]) -> Vec<Problem> {
+    let name = name.trim();
+    if name.is_empty() {
+        return vec![Problem::NameEmpty];
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return vec![Problem::NameTooLong];
+    }
+    let lowered = name.to_lowercase();
+    if entries
+        .iter()
+        .any(|entry| entry.id != own && entry.name.to_lowercase() == lowered)
+    {
+        return vec![Problem::NameTaken];
+    }
+    Vec::new()
+}
+
+impl<E: ProfileEditor> Shell<E> {
+    /// The list, and beside it the open profile's editor with its actions.
+    pub fn view(&self) -> Element<'_, MessageOf<E>> {
+        row![self.list_view(), self.editor_view()]
+            .spacing(12)
+            .into()
+    }
+
+    fn list_view(&self) -> Element<'_, MessageOf<E>> {
+        let selected = self.current.as_ref().map(|current| current.base.id());
+        let items = self.entries.iter().map(|entry| {
+            let label = if self.default == Some(entry.id) {
+                strings::profile_default_entry(&entry.name)
+            } else {
+                entry.name.clone()
+            };
+            button(text(label))
+                .width(Length::Fill)
+                .style(if selected == Some(entry.id) && !self.is_new() {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(ShellMessage::Select(entry.id))
+                .into()
+        });
+        let mut list = column(items).spacing(4);
+        if self.entries.is_empty() {
+            list = list.push(text(strings::PROFILES_LIST_EMPTY).style(text::secondary));
+        }
+        column![
+            button(text(strings::PROFILES_NEW))
+                .width(Length::Fill)
+                .on_press(ShellMessage::New),
+            container(scrollable(list)).max_height(BODY_MAX_HEIGHT),
+        ]
+        .spacing(8)
+        .width(LIST_WIDTH)
+        .into()
+    }
+
+    fn editor_view(&self) -> Element<'_, MessageOf<E>> {
+        let Some(current) = self.current.as_ref() else {
+            return column![text(strings::PROFILES_SELECT_HINT).style(text::secondary)]
+                .width(Length::Fill)
+                .into();
+        };
+        let name = row![
+            text(strings::PROFILES_LABEL_NAME).width(80),
+            text_input(strings::PROFILES_PLACEHOLDER_NAME, &current.name)
+                .on_input(ShellMessage::Name),
+        ]
+        .spacing(12);
+        let body = scrollable(
+            container(current.editor.view().map(ShellMessage::Edit)).padding([0.0, 8.0]),
+        )
+        .width(Length::Fill);
+        let mut content = column![name, container(body).max_height(BODY_MAX_HEIGHT),]
+            .spacing(12)
+            .width(Length::Fill);
+        for problem in &current.problems {
+            content = content.push(text(strings::profile_problem(problem)).style(text::danger));
+        }
+        if let Some(notice) = &self.notice {
+            let line = text(strings::profile_notice(notice));
+            content = content.push(match notice {
+                Notice::Error(_) => line.style(text::danger),
+                _ => line.style(text::success),
+            });
+        }
+        content.push(self.footer_view(current)).into()
+    }
+
+    fn footer_view<'a>(&'a self, current: &'a Current<E>) -> Element<'a, MessageOf<E>> {
+        match &self.confirm {
+            Some(Confirm::Discard(_)) => row![
+                text(strings::PROFILES_DISCARD_PROMPT),
+                space::horizontal(),
+                button(text(strings::EDITOR_KEEP_EDITING))
+                    .on_press(ShellMessage::KeepEditing)
+                    .style(button::secondary),
+                button(text(strings::EDITOR_DISCARD))
+                    .on_press(ShellMessage::Discard)
+                    .style(button::danger),
+            ]
+            .spacing(8)
+            .into(),
+            Some(Confirm::Delete(ask)) => self.delete_view(ask),
+            None => {
+                let id = current.base.id();
+                let is_default = self.default == Some(id);
+                let default_label = if is_default {
+                    strings::PROFILES_CLEAR_DEFAULT
+                } else {
+                    strings::PROFILES_SET_DEFAULT
+                };
+                row![
+                    button(text(strings::EDITOR_SAVE)).on_press(ShellMessage::Save),
+                    button(text(default_label))
+                        .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
+                        .style(button::secondary),
+                    space::horizontal(),
+                    button(text(strings::PROFILES_DELETE))
+                        .on_press(ShellMessage::Delete)
+                        .style(button::danger),
+                ]
+                .spacing(8)
+                .into()
+            }
+        }
+    }
+
+    fn delete_view<'a>(&'a self, ask: &'a DeleteAsk<IdOf<E>>) -> Element<'a, MessageOf<E>> {
+        let mut content = column![text(strings::profile_delete_prompt(&ask.name))].spacing(8);
+        let blocked = !ask.referrers.is_empty() && ask.replacement.is_none();
+        if !ask.referrers.is_empty() {
+            let names: Vec<&str> = ask.referrers.iter().map(|r| r.name.as_str()).collect();
+            content = content.push(text(strings::profile_in_use(&names)).style(text::warning));
+            let mut choices = vec![Choice {
+                value: None,
+                label: strings::EDITOR_USE_DEFAULT.to_owned(),
+            }];
+            choices.extend(
+                self.entries
+                    .iter()
+                    .filter(|entry| entry.id != ask.id)
+                    .map(|entry| Choice {
+                        value: Some(entry.id),
+                        label: entry.name.clone(),
+                    }),
+            );
+            let selected = ask
+                .replacement
+                .and_then(|value| choices.iter().find(|c| c.value == value).cloned());
+            content = content.push(
+                row![
+                    text(strings::PROFILES_REPLACE_WITH),
+                    pick_list(choices, selected, |choice| ShellMessage::Replacement(
+                        choice.value
+                    ))
+                    .placeholder(strings::EDITOR_CHOOSE)
+                    .width(Length::Fill),
+                ]
+                .spacing(12),
+            );
+        }
+        let confirm_label = if ask.referrers.is_empty() {
+            strings::PROFILES_DELETE
+        } else {
+            strings::PROFILES_REASSIGN_AND_DELETE
+        };
+        content
+            .push(
+                row![
+                    space::horizontal(),
+                    button(text(strings::EDITOR_KEEP_EDITING))
+                        .on_press(ShellMessage::KeepEditing)
+                        .style(button::secondary),
+                    button(text(confirm_label))
+                        .on_press_maybe((!blocked).then_some(ShellMessage::ConfirmDelete))
+                        .style(button::danger),
+                ]
+                .spacing(8),
+            )
+            .into()
+    }
+}
+
+/// A pick-list option: a value with the label shown for it.
+#[derive(Clone, Debug)]
+struct Choice<T> {
+    value: T,
+    label: String,
+}
+
+impl<T: PartialEq> PartialEq for Choice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T> std::fmt::Display for Choice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::model::{
+        FolderId, KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod,
+        SshConfigProfile, SshSessionConfig,
+    };
+    use transitus_core::storage::TypedStore;
+
+    use super::*;
+
+    /// A minimal editor over keepalive profiles: one number, the probe count.
+    struct Counting {
+        count: Option<u32>,
+        saved: Option<u32>,
+    }
+
+    impl ProfileEditor for Counting {
+        type Profile = KeepaliveProfile;
+        type Edit = Option<u32>;
+
+        fn new_profile_name() -> &'static str {
+            "New"
+        }
+
+        fn open(profile: &KeepaliveProfile) -> Self {
+            Self {
+                count: profile.protocol_keepalive_count_max,
+                saved: profile.protocol_keepalive_count_max,
+            }
+        }
+
+        fn edit(&mut self, edit: Option<u32>) {
+            self.count = edit;
+        }
+
+        fn build(&self, base: &KeepaliveProfile) -> Result<KeepaliveProfile, Vec<String>> {
+            if self.count == Some(99) {
+                return Err(vec!["99 is not allowed".to_owned()]);
+            }
+            let mut profile = base.clone();
+            profile.protocol_keepalive_count_max = self.count;
+            Ok(profile)
+        }
+
+        fn is_dirty(&self) -> bool {
+            self.count != self.saved
+        }
+
+        fn mark_saved(&mut self, saved: &KeepaliveProfile) {
+            self.saved = saved.protocol_keepalive_count_max;
+        }
+
+        fn view(&self) -> Element<'_, Option<u32>> {
+            space::horizontal().into()
+        }
+    }
+
+    type Msg = ShellMessage<transitus_core::model::KeepaliveProfileId, Option<u32>>;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        env: Env<KeepaliveProfile>,
+        shell: Shell<Counting>,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env = Env::open(dir.path()).expect("env");
+        let shell = Shell::open(&env);
+        Fixture { dir, env, shell }
+    }
+
+    impl Fixture {
+        fn send(&mut self, message: Msg) -> Outcome {
+            self.shell.update(message, &mut self.env)
+        }
+
+        /// Creates and saves a profile named `name`; the shell is left with it open.
+        fn create(&mut self, name: &str) -> transitus_core::model::KeepaliveProfileId {
+            self.send(ShellMessage::New);
+            self.send(ShellMessage::Name(name.to_owned()));
+            self.send(ShellMessage::Save);
+            assert!(
+                self.shell.problems().is_empty(),
+                "{:?}",
+                self.shell.problems()
+            );
+            self.shell
+                .entries()
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect("listed")
+                .id
+        }
+    }
+
+    #[test]
+    fn a_new_profile_is_saved_listed_and_reloaded() {
+        let mut f = fixture();
+
+        let id = f.create("Office");
+
+        assert!(!f.shell.is_new());
+        assert!(!f.shell.is_dirty());
+        assert_eq!(f.shell.notice(), Some(&Notice::Saved));
+        let stored: ProfileStore<KeepaliveProfile> =
+            ProfileStore::open(f.dir.path()).expect("open");
+        assert_eq!(stored.load(id).expect("stored").name, "Office");
+    }
+
+    #[test]
+    fn renaming_saves_the_new_name_under_the_same_id() {
+        let mut f = fixture();
+        let id = f.create("Office");
+
+        f.send(ShellMessage::Name("Lab".to_owned()));
+        assert!(f.shell.is_dirty(), "a changed name is an unsaved change");
+        f.send(ShellMessage::Save);
+
+        let names: Vec<&str> = f.shell.entries().iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Lab"]);
+        assert_eq!(f.shell.entries()[0].id, id);
+    }
+
+    #[test]
+    fn bad_names_are_refused_and_nothing_is_written() {
+        let mut f = fixture();
+        f.create("Office");
+        f.send(ShellMessage::New);
+
+        f.send(ShellMessage::Name("   ".to_owned()));
+        f.send(ShellMessage::Save);
+        assert_eq!(f.shell.problems(), [Problem::NameEmpty]);
+
+        f.send(ShellMessage::Name("x".repeat(MAX_NAME_CHARS + 1)));
+        f.send(ShellMessage::Save);
+        assert_eq!(f.shell.problems(), [Problem::NameTooLong]);
+
+        f.send(ShellMessage::Name("OFFICE".to_owned()));
+        f.send(ShellMessage::Save);
+        assert_eq!(f.shell.problems(), [Problem::NameTaken]);
+
+        assert_eq!(f.shell.entries().len(), 1);
+        assert!(f.shell.is_new());
+    }
+
+    #[test]
+    fn an_editor_problem_blocks_the_save_and_is_shown() {
+        let mut f = fixture();
+        f.send(ShellMessage::New);
+        f.send(ShellMessage::Edit(Some(99)));
+
+        f.send(ShellMessage::Save);
+
+        assert_eq!(
+            f.shell.problems(),
+            [Problem::Editor("99 is not allowed".to_owned())]
+        );
+        assert!(f.shell.entries().is_empty());
+    }
+
+    #[test]
+    fn leaving_a_changed_profile_asks_first_and_keep_editing_stays() {
+        let mut f = fixture();
+        let a = f.create("A");
+        f.create("B");
+        f.send(ShellMessage::Edit(Some(5)));
+
+        assert_eq!(f.send(ShellMessage::Select(a)), Outcome::Stay);
+        assert!(f.shell.is_confirming_discard());
+        assert_eq!(f.shell.name(), Some("B"), "still on the changed profile");
+
+        f.send(ShellMessage::KeepEditing);
+        assert!(!f.shell.is_confirming_discard());
+        assert_eq!(f.shell.name(), Some("B"));
+
+        f.send(ShellMessage::Select(a));
+        f.send(ShellMessage::Discard);
+        assert_eq!(f.shell.name(), Some("A"));
+        assert!(!f.shell.is_dirty());
+    }
+
+    #[test]
+    fn closing_with_unsaved_changes_asks_and_a_clean_close_leaves() {
+        let mut f = fixture();
+        f.create("A");
+        assert_eq!(f.shell.navigate(Nav::Close, &f.env), Outcome::Leave);
+
+        f.send(ShellMessage::Edit(Some(3)));
+        assert_eq!(f.shell.navigate(Nav::Close, &f.env), Outcome::Stay);
+        assert!(f.shell.is_confirming_discard());
+        assert_eq!(f.send(ShellMessage::Discard), Outcome::Leave);
+    }
+
+    #[test]
+    fn saving_makes_the_profile_clean_again() {
+        let mut f = fixture();
+        f.create("A");
+        f.send(ShellMessage::Edit(Some(4)));
+        assert!(f.shell.is_dirty());
+
+        f.send(ShellMessage::Save);
+
+        assert!(!f.shell.is_dirty());
+        f.send(ShellMessage::Edit(None));
+        assert!(f.shell.is_dirty(), "and an edit dirties it again");
+    }
+
+    #[test]
+    fn set_as_default_is_saved_toggles_and_marks_the_entry() {
+        let mut f = fixture();
+        let id = f.create("A");
+
+        f.send(ShellMessage::ToggleDefault);
+        assert_eq!(f.shell.default_id(), Some(id));
+        assert_eq!(f.shell.notice(), Some(&Notice::DefaultSet));
+        let reopened = Env::<KeepaliveProfile>::open(f.dir.path()).expect("env");
+        assert_eq!(
+            Shell::<Counting>::open(&reopened).default_id(),
+            Some(id),
+            "read back through the same source the selectors will use"
+        );
+
+        f.send(ShellMessage::ToggleDefault);
+        assert_eq!(f.shell.default_id(), None);
+        assert_eq!(f.shell.notice(), Some(&Notice::DefaultCleared));
+    }
+
+    #[test]
+    fn a_profile_that_is_not_saved_yet_cannot_be_the_default() {
+        let mut f = fixture();
+        f.send(ShellMessage::New);
+
+        f.send(ShellMessage::ToggleDefault);
+
+        assert_eq!(f.shell.default_id(), None);
+    }
+
+    #[test]
+    fn deleting_the_default_clears_it() {
+        let mut f = fixture();
+        f.create("A");
+        f.send(ShellMessage::ToggleDefault);
+
+        f.send(ShellMessage::Delete);
+        assert!(f.shell.delete_question().is_some());
+        f.send(ShellMessage::ConfirmDelete);
+
+        assert!(f.shell.entries().is_empty());
+        assert_eq!(f.shell.default_id(), None);
+        assert_eq!(f.shell.notice(), Some(&Notice::Deleted));
+        assert!(f.shell.name().is_none());
+        let reopened = Env::<KeepaliveProfile>::open(f.dir.path()).expect("env");
+        assert_eq!(Shell::<Counting>::open(&reopened).default_id(), None);
+    }
+
+    #[test]
+    fn deleting_a_draft_that_was_never_saved_only_drops_it() {
+        let mut f = fixture();
+        f.send(ShellMessage::New);
+
+        f.send(ShellMessage::Delete);
+
+        assert!(f.shell.name().is_none());
+        assert!(f.shell.delete_question().is_none());
+    }
+
+    /// The shell around an editor whose profile a session references (SSH algorithm profiles),
+    /// to test the guard end to end.
+    struct SshShellEditor;
+
+    impl ProfileEditor for SshShellEditor {
+        type Profile = SshConfigProfile;
+        type Edit = ();
+
+        fn new_profile_name() -> &'static str {
+            "New"
+        }
+        fn open(_: &SshConfigProfile) -> Self {
+            Self
+        }
+        fn edit(&mut self, (): ()) {}
+        fn build(&self, base: &SshConfigProfile) -> Result<SshConfigProfile, Vec<String>> {
+            Ok(base.clone())
+        }
+        fn is_dirty(&self) -> bool {
+            false
+        }
+        fn mark_saved(&mut self, _: &SshConfigProfile) {}
+        fn view(&self) -> Element<'_, ()> {
+            space::horizontal().into()
+        }
+    }
+
+    fn ssh_session(name: &str, profile: transitus_core::model::SshConfigProfileId) -> Session {
+        Session {
+            id: SessionId::random(),
+            name: name.to_owned(),
+            folder: FolderId::random(),
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                host: "h".to_owned(),
+                port: 22,
+                auth_method: SshAuthMethod::Agent,
+                algorithm_profile: Some(profile),
+                credential: None,
+                proxy: None,
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+        }
+    }
+
+    #[test]
+    fn deleting_a_profile_a_saved_session_uses_needs_a_replacement_first() {
+        type SshMsg = ShellMessage<transitus_core::model::SshConfigProfileId, ()>;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut env = Env::<SshConfigProfile>::open(dir.path()).expect("env");
+        let mut shell = Shell::<SshShellEditor>::open(&env);
+        let name_and_save =
+            |shell: &mut Shell<SshShellEditor>, env: &mut Env<SshConfigProfile>, name: &str| {
+                shell.update(SshMsg::New, env);
+                shell.update(SshMsg::Name(name.to_owned()), env);
+                shell.update(SshMsg::Save, env);
+            };
+        name_and_save(&mut shell, &mut env, "Legacy");
+        name_and_save(&mut shell, &mut env, "Modern");
+        let id_of = |shell: &Shell<SshShellEditor>, name: &str| {
+            shell
+                .entries()
+                .iter()
+                .find(|e| e.name == name)
+                .expect("listed")
+                .id
+        };
+        let (legacy, modern) = (id_of(&shell, "Legacy"), id_of(&shell, "Modern"));
+        let sessions = TypedStore::<Session>::open(dir.path(), 1).expect("sessions");
+        let session = ssh_session("core-sw", legacy);
+        sessions.save(&session).expect("save session");
+
+        shell.update(SshMsg::Select(legacy), &mut env);
+        shell.update(SshMsg::Delete, &mut env);
+        let (referrers, choice) = shell.delete_question().expect("asks");
+        assert_eq!(referrers.len(), 1);
+        assert_eq!(referrers[0].name, "core-sw");
+        assert_eq!(choice, None);
+
+        // No choice yet: the delete is blocked.
+        shell.update(SshMsg::ConfirmDelete, &mut env);
+        assert!(shell.delete_question().is_some(), "still asking");
+        assert_eq!(shell.entries().len(), 2);
+
+        shell.update(SshMsg::Replacement(Some(modern)), &mut env);
+        shell.update(SshMsg::ConfirmDelete, &mut env);
+
+        let names: Vec<&str> = shell.entries().iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Modern"]);
+        let stored = sessions.load(session.id).expect("load").into_value();
+        assert_eq!(SshConfigProfile::referenced_by(&stored), Some(modern));
+    }
+
+    #[test]
+    fn a_session_that_starts_using_the_profile_during_the_question_blocks_the_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut env = Env::<SshConfigProfile>::open(dir.path()).expect("env");
+        let mut shell = Shell::<SshShellEditor>::open(&env);
+        type SshMsg = ShellMessage<transitus_core::model::SshConfigProfileId, ()>;
+        shell.update(SshMsg::New, &mut env);
+        shell.update(SshMsg::Name("P".to_owned()), &mut env);
+        shell.update(SshMsg::Save, &mut env);
+        let id = shell.entries()[0].id;
+        shell.update(SshMsg::Delete, &mut env);
+        assert!(shell.delete_question().expect("asks").0.is_empty());
+        TypedStore::<Session>::open(dir.path(), 1)
+            .expect("sessions")
+            .save(&ssh_session("late", id))
+            .expect("save");
+
+        shell.update(SshMsg::ConfirmDelete, &mut env);
+
+        let (referrers, choice) = shell.delete_question().expect("asks again");
+        assert_eq!(referrers.len(), 1);
+        assert_eq!(choice, None);
+        assert_eq!(shell.entries().len(), 1, "not deleted");
+    }
+}

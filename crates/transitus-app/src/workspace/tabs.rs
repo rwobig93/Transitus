@@ -1,0 +1,734 @@
+//! Tabs inside a tile: the [`Tile`] tab strip model, tab dragging ([`TabDrag`], [`DropZone`],
+//! [`DropTarget`]) and the tab bar view.
+//!
+//! Everything but [`tab_bar`] is plain data with no iced widget, so the behaviour is unit
+//! tested without a window. A press on a tab starts a [`TabDrag`]; it becomes a real drag once
+//! the pointer moves past [`DRAG_DEADBAND`], and the tiles then show drop layers (see
+//! `tiling.rs`) that report the [`DropTarget`] under the pointer. Releasing produces one
+//! [`DragOutcome`]: a click, a drop, a drag out of the window (the trigger 4-7 consumes) or a
+//! cancel.
+
+use iced::widget::pane_grid::{Axis, Pane};
+use iced::widget::{Row, button, container, mouse_area, row, text, text_input};
+use iced::{Alignment, Border, Color, Element, Length, Point, Size, Theme, window};
+
+use super::Message;
+use super::content::{Tab, TabId};
+use crate::strings;
+
+/// Pixels the pointer must travel from where the drag started before it counts as a drag, so a
+/// plain click never shows the drop layers.
+pub const DRAG_DEADBAND: f32 = 6.0;
+
+/// Share of a tile's width or height, from each edge, that means "split on that side".
+pub const EDGE_FRACTION: f32 = 0.25;
+
+/// The widget id of the tile label input, so it can be focused when renaming starts.
+pub const RENAME_INPUT_ID: &str = "workspace-tile-label";
+
+/// The tabs of one tile. The tile's optional label defaults to the active tab's title.
+#[derive(Debug, Default)]
+pub struct Tile {
+    label: Option<String>,
+    tabs: Vec<Tab>,
+    /// Index into `tabs`; meaningless while the tile is empty.
+    active: usize,
+}
+
+impl Tile {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A tile holding one tab.
+    pub fn with_tab(tab: Tab) -> Self {
+        Self {
+            label: None,
+            tabs: vec![tab],
+            active: 0,
+        }
+    }
+
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub fn tabs_mut(&mut self) -> &mut [Tab] {
+        &mut self.tabs
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
+    }
+
+    pub fn position(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id() == id)
+    }
+
+    /// The label the user set, if any.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    /// Sets the label; empty text (after cleaning) clears it, so the tile shows its session name
+    /// again.
+    pub fn set_label(&mut self, label: &str) {
+        let label = super::content::sanitize_text(label, super::content::MAX_TITLE_CHARS);
+        self.label = (!label.is_empty()).then_some(label);
+    }
+
+    /// The label if set, otherwise the active tab's title (the session name).
+    pub fn display_name(&self) -> &str {
+        self.label
+            .as_deref()
+            .or_else(|| self.active_tab().map(Tab::title))
+            .unwrap_or_default()
+    }
+
+    /// Makes the tab at `index` active (clamped to the last tab).
+    pub fn set_active_index(&mut self, index: usize) {
+        self.active = index.min(self.tabs.len().saturating_sub(1));
+    }
+
+    /// Adds `tab` at the end and makes it active.
+    pub fn push(&mut self, tab: Tab) {
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+    }
+
+    /// Adds `tab` so it sits at `index` (clamped to the end) and makes it active.
+    pub fn insert(&mut self, index: usize, tab: Tab) {
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.active = index;
+    }
+
+    /// Removes a tab. The tab that followed it (or the last one) becomes active, unless the
+    /// removed tab was before the active one, which stays active.
+    pub fn remove(&mut self, id: TabId) -> Option<Tab> {
+        let index = self.position(id)?;
+        let tab = self.tabs.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        Some(tab)
+    }
+
+    /// Removes every tab, returning them so the caller decides when they drop.
+    pub fn take_all(&mut self) -> Vec<Tab> {
+        self.active = 0;
+        std::mem::take(&mut self.tabs)
+    }
+
+    /// Makes `id` the active tab.
+    pub fn activate(&mut self, id: TabId) -> bool {
+        match self.position(id) {
+            Some(index) => {
+                self.active = index;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Moves the tab so it ends up at `index` of the resulting order (clamped), and activates
+    /// it. Dropping tab A on tab C of `[A, B, C]` gives `[B, C, A]`.
+    pub fn move_to(&mut self, id: TabId, index: usize) -> bool {
+        let Some(tab) = self.remove(id) else {
+            return false;
+        };
+        self.insert(index, tab);
+        true
+    }
+
+    /// Activates the next (`delta` 1) or previous (-1) tab, wrapping around.
+    pub fn cycle(&mut self, delta: isize) {
+        let len = self.tabs.len();
+        if len > 1 {
+            let step = delta.rem_euclid(len as isize) as usize;
+            self.active = (self.active + step) % len;
+        }
+    }
+}
+
+/// Where in a tile a dragged tab is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropZone {
+    /// The middle: the tab joins this tile.
+    Center,
+    /// An edge: the tab becomes a new tile on that side.
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DropZone {
+    /// The zone of a point inside a tile of `size`. The nearest edge wins when the point is
+    /// within [`EDGE_FRACTION`] of it, so corners resolve to one side.
+    pub fn from_point(point: Point, size: Size) -> Self {
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return Self::Center;
+        }
+        let (fx, fy) = (point.x / size.width, point.y / size.height);
+        let nearest = [
+            (fx, Self::Left),
+            (1.0 - fx, Self::Right),
+            (fy, Self::Top),
+            (1.0 - fy, Self::Bottom),
+        ]
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+        match nearest {
+            Some((distance, zone)) if distance < EDGE_FRACTION => zone,
+            _ => Self::Center,
+        }
+    }
+
+    /// The split an edge zone stands for: the axis and whether the new tile goes first (left
+    /// or top). `None` for the center.
+    pub fn split(self) -> Option<(Axis, bool)> {
+        match self {
+            Self::Center => None,
+            Self::Left => Some((Axis::Vertical, true)),
+            Self::Right => Some((Axis::Vertical, false)),
+            Self::Top => Some((Axis::Horizontal, true)),
+            Self::Bottom => Some((Axis::Horizontal, false)),
+        }
+    }
+}
+
+/// What a dragged tab would be dropped on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    /// The tab slot `index` of a tile's tab bar: the tab takes that position.
+    Tab { tile: Pane, index: usize },
+    /// A zone of a tile's body.
+    Zone { tile: Pane, zone: DropZone },
+}
+
+impl DropTarget {
+    pub fn tile(self) -> Pane {
+        match self {
+            Self::Tab { tile, .. } | Self::Zone { tile, .. } => tile,
+        }
+    }
+
+    /// Whether both refer to the same widget under the pointer, so leaving one widget never
+    /// clears the target another widget just set: two body zones of a tile are one widget.
+    fn same_widget(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Tab { tile: a, index: i }, Self::Tab { tile: b, index: j }) => a == b && i == j,
+            (Self::Zone { tile: a, .. }, Self::Zone { tile: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// How a tab drag ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragOutcome {
+    /// The pointer never went past the deadband: it was a click.
+    Click,
+    Dropped(DropTarget),
+    /// Released with the pointer outside the window.
+    DraggedOut(window::Id),
+    /// Released over nothing droppable.
+    Cancelled,
+}
+
+/// A tab press that may become a drag.
+#[derive(Clone, Copy, Debug)]
+pub struct TabDrag {
+    tab: TabId,
+    origin: Option<Point>,
+    active: bool,
+    hover: Option<DropTarget>,
+    outside: Option<window::Id>,
+}
+
+impl TabDrag {
+    pub fn new(tab: TabId) -> Self {
+        Self {
+            tab,
+            origin: None,
+            active: false,
+            hover: None,
+            outside: None,
+        }
+    }
+
+    pub fn tab(&self) -> TabId {
+        self.tab
+    }
+
+    /// True once the pointer moved past the deadband.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn hover(&self) -> Option<DropTarget> {
+        self.hover
+    }
+
+    /// The pointer moved to `point` (window coordinates).
+    pub fn moved(&mut self, point: Point) {
+        let origin = *self.origin.get_or_insert(point);
+        if !self.active && origin.distance(point) > DRAG_DEADBAND {
+            self.active = true;
+        }
+    }
+
+    /// The pointer is over `target`. Ignored before the drag is active.
+    pub fn hover_over(&mut self, target: DropTarget) {
+        if self.active {
+            self.hover = Some(target);
+        }
+    }
+
+    /// The pointer left a widget; clears the target only if that widget set it.
+    pub fn hover_left(&mut self, target: DropTarget) {
+        if self.hover.is_some_and(|hover| hover.same_widget(target)) {
+            self.hover = None;
+        }
+    }
+
+    /// The pointer left `window`.
+    pub fn cursor_left(&mut self, window: window::Id) {
+        if self.active {
+            self.outside = Some(window);
+            self.hover = None;
+        }
+    }
+
+    pub fn cursor_entered(&mut self) {
+        self.outside = None;
+    }
+
+    /// The button was released.
+    pub fn finish(self) -> DragOutcome {
+        if !self.active {
+            return DragOutcome::Click;
+        }
+        if let Some(window) = self.outside {
+            return DragOutcome::DraggedOut(window);
+        }
+        match self.hover {
+            Some(target) => DragOutcome::Dropped(target),
+            None => DragOutcome::Cancelled,
+        }
+    }
+}
+
+/// What the tab bar needs to know about the workspace state.
+pub struct BarContext<'a> {
+    /// The tile has keyboard focus.
+    pub focused: bool,
+    /// A tab drag is active, so tabs report hover.
+    pub dragging: bool,
+    /// The tab slot currently under a dragged tab in this tile.
+    pub hover_slot: Option<usize>,
+    /// The label being edited in this tile, if it is being renamed.
+    pub renaming: Option<&'a str>,
+}
+
+/// The tab bar of the tile `pane`: its label (when set or being edited) and its tabs.
+pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<'a, Message> {
+    let mut bar = Row::new().spacing(2).align_y(Alignment::Center);
+
+    if let Some(buffer) = ctx.renaming {
+        bar = bar.push(
+            text_input(strings::TILE_LABEL_PLACEHOLDER, buffer)
+                .id(RENAME_INPUT_ID)
+                .on_input(Message::RenameInput)
+                .on_submit(Message::RenameCommit)
+                .size(13)
+                .padding([2, 6])
+                .width(160),
+        );
+    } else if let Some(label) = tile.label() {
+        bar = bar.push(
+            button(text(label).size(13).font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::DEFAULT
+            }))
+            .padding([2, 6])
+            .style(button::text)
+            .on_press(Message::BeginRename(pane)),
+        );
+    }
+
+    for (index, tab) in tile.tabs().iter().enumerate() {
+        let active = index == tile.active_index();
+        let hovered = ctx.hover_slot == Some(index);
+        let close = button(text(strings::TAB_CLOSE).size(12))
+            .padding([0, 4])
+            .style(button::text)
+            .on_press(Message::CloseTab(tab.id()));
+        let title = container(text(tab.title()).size(13).wrapping(text::Wrapping::None))
+            .max_width(160)
+            .clip(true);
+        let body = container(row![title, close].spacing(6).align_y(Alignment::Center))
+            .padding([3, 8])
+            .style(move |theme: &Theme| tab_style(theme, active, hovered));
+
+        let mut area = mouse_area(body)
+            .on_press(Message::TabPressed(pane, tab.id()))
+            .on_middle_press(Message::CloseTab(tab.id()));
+        if ctx.dragging {
+            let slot = DropTarget::Tab { tile: pane, index };
+            area = area
+                .on_enter(Message::DragOver(slot))
+                .on_move(move |_| Message::DragOver(slot))
+                .on_exit(Message::DragLeave(slot));
+        }
+        bar = bar.push(area);
+    }
+
+    container(bar).width(Length::Shrink).padding([0, 2]).into()
+}
+
+fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
+    let palette = theme.extended_palette();
+    let pair = if active {
+        palette.background.strong
+    } else {
+        palette.background.weak
+    };
+    let (color, width) = if drop_slot {
+        (palette.primary.strong.color, 2.0)
+    } else {
+        (Color::TRANSPARENT, 0.0)
+    };
+    container::Style {
+        text_color: Some(pair.text),
+        background: Some(pair.color.into()),
+        border: Border {
+            color,
+            width,
+            radius: 3.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::content::{Content, LiveTracker};
+    use super::*;
+
+    fn tab(tracker: &LiveTracker, title: &str) -> Tab {
+        Tab::new(
+            tracker,
+            title,
+            None,
+            Content::Placeholder { kind: "x".into() },
+        )
+    }
+
+    fn tile_of(tracker: &LiveTracker, titles: &[&str]) -> Tile {
+        let mut tile = Tile::new();
+        for title in titles {
+            tile.push(tab(tracker, title));
+        }
+        tile
+    }
+
+    fn titles(tile: &Tile) -> Vec<&str> {
+        tile.tabs().iter().map(Tab::title).collect()
+    }
+
+    fn id_of(tile: &Tile, index: usize) -> TabId {
+        tile.tabs()[index].id()
+    }
+
+    #[test]
+    fn pushing_a_tab_activates_it() {
+        let tracker = LiveTracker::default();
+        let tile = tile_of(&tracker, &["a", "b", "c"]);
+        assert_eq!(tile.active_index(), 2);
+        assert_eq!(tile.active_tab().map(Tab::title), Some("c"));
+    }
+
+    #[test]
+    fn removing_the_active_tab_activates_the_next_one_or_the_last() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        tile.activate(id_of(&tile, 1));
+
+        tile.remove(id_of(&tile, 1)).expect("removed");
+        assert_eq!(tile.active_tab().map(Tab::title), Some("c"));
+
+        tile.remove(id_of(&tile, 1)).expect("removed");
+        assert_eq!(tile.active_tab().map(Tab::title), Some("a"));
+    }
+
+    #[test]
+    fn removing_a_tab_before_the_active_one_keeps_the_active_tab() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        assert_eq!(tile.active_tab().map(Tab::title), Some("c"));
+
+        tile.remove(id_of(&tile, 0)).expect("removed");
+
+        assert_eq!(tile.active_tab().map(Tab::title), Some("c"));
+    }
+
+    #[test]
+    fn removing_an_unknown_tab_changes_nothing() {
+        let tracker = LiveTracker::default();
+        let other = tile_of(&tracker, &["x"]);
+        let mut tile = tile_of(&tracker, &["a", "b"]);
+
+        assert!(tile.remove(id_of(&other, 0)).is_none());
+        assert_eq!(titles(&tile), ["a", "b"]);
+    }
+
+    #[test]
+    fn dropping_a_tab_on_a_later_slot_moves_it_there() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+
+        assert!(tile.move_to(id_of(&tile, 0), 2));
+
+        assert_eq!(titles(&tile), ["b", "c", "a"]);
+        assert_eq!(tile.active_tab().map(Tab::title), Some("a"));
+    }
+
+    #[test]
+    fn dropping_a_tab_on_an_earlier_slot_moves_it_there() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+
+        assert!(tile.move_to(id_of(&tile, 2), 0));
+
+        assert_eq!(titles(&tile), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn cycling_wraps_in_both_directions() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        tile.activate(id_of(&tile, 0));
+
+        tile.cycle(-1);
+        assert_eq!(tile.active_index(), 2);
+        tile.cycle(1);
+        assert_eq!(tile.active_index(), 0);
+        tile.cycle(1);
+        assert_eq!(tile.active_index(), 1);
+    }
+
+    #[test]
+    fn cycling_an_empty_or_single_tab_tile_is_a_no_op() {
+        let tracker = LiveTracker::default();
+        let mut empty = Tile::new();
+        empty.cycle(1);
+        let mut single = tile_of(&tracker, &["a"]);
+        single.cycle(1);
+        assert_eq!(single.active_index(), 0);
+    }
+
+    #[test]
+    fn a_tile_is_named_after_its_active_tab_until_a_label_is_set() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["router", "switch"]);
+        assert_eq!(tile.display_name(), "switch");
+        assert_eq!(tile.label(), None);
+
+        tile.set_label("  core \x07devices ");
+        assert_eq!(tile.label(), Some("core devices"));
+        assert_eq!(tile.display_name(), "core devices");
+
+        tile.set_label("   ");
+        assert_eq!(tile.label(), None);
+        assert_eq!(tile.display_name(), "switch");
+    }
+
+    #[test]
+    fn take_all_empties_the_tile() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b"]);
+        let taken = tile.take_all();
+        assert_eq!(taken.len(), 2);
+        assert!(tile.is_empty());
+        drop(taken);
+        assert_eq!(tracker.live(), 0);
+    }
+
+    fn zone(x: f32, y: f32) -> DropZone {
+        DropZone::from_point(Point::new(x, y), Size::new(400.0, 200.0))
+    }
+
+    #[test]
+    fn the_edges_of_a_tile_pick_a_side_and_the_middle_picks_the_center() {
+        assert_eq!(zone(200.0, 100.0), DropZone::Center);
+        assert_eq!(zone(10.0, 100.0), DropZone::Left);
+        assert_eq!(zone(390.0, 100.0), DropZone::Right);
+        assert_eq!(zone(200.0, 10.0), DropZone::Top);
+        assert_eq!(zone(200.0, 190.0), DropZone::Bottom);
+    }
+
+    #[test]
+    fn the_edge_band_is_a_quarter_of_the_tile() {
+        assert_eq!(zone(99.0, 100.0), DropZone::Left);
+        assert_eq!(zone(101.0, 100.0), DropZone::Center);
+        assert_eq!(zone(200.0, 49.0), DropZone::Top);
+        assert_eq!(zone(200.0, 51.0), DropZone::Center);
+    }
+
+    #[test]
+    fn a_corner_resolves_to_the_nearest_edge() {
+        // Closer to the top edge (2/200) than to the left one (20/400).
+        assert_eq!(zone(20.0, 2.0), DropZone::Top);
+        assert_eq!(zone(2.0, 20.0), DropZone::Left);
+    }
+
+    #[test]
+    fn a_zero_sized_tile_and_bad_points_fall_back_to_the_center() {
+        assert_eq!(
+            DropZone::from_point(Point::new(1.0, 1.0), Size::ZERO),
+            DropZone::Center
+        );
+        assert_eq!(zone(f32::NAN, f32::NAN), DropZone::Center);
+    }
+
+    #[test]
+    fn edge_zones_describe_their_split() {
+        assert_eq!(DropZone::Center.split(), None);
+        assert_eq!(DropZone::Left.split(), Some((Axis::Vertical, true)));
+        assert_eq!(DropZone::Right.split(), Some((Axis::Vertical, false)));
+        assert_eq!(DropZone::Top.split(), Some((Axis::Horizontal, true)));
+        assert_eq!(DropZone::Bottom.split(), Some((Axis::Horizontal, false)));
+    }
+
+    fn tile_ids() -> (Pane, Pane) {
+        let (mut grid, first) = iced::widget::pane_grid::State::new(());
+        let (second, _) = grid
+            .split(Axis::Vertical, first, ())
+            .expect("split a fresh grid");
+        (first, second)
+    }
+
+    #[test]
+    fn a_press_without_movement_is_a_click() {
+        let mut drag = TabDrag::new(TabId::test(1));
+        drag.moved(Point::new(10.0, 10.0));
+        drag.moved(Point::new(12.0, 11.0));
+        assert!(!drag.is_active());
+        assert_eq!(drag.finish(), DragOutcome::Click);
+    }
+
+    #[test]
+    fn hover_is_ignored_until_the_drag_is_active() {
+        let (tile, _) = tile_ids();
+        let target = DropTarget::Zone {
+            tile,
+            zone: DropZone::Left,
+        };
+        let mut drag = TabDrag::new(TabId::test(1));
+        drag.hover_over(target);
+        assert_eq!(drag.hover(), None);
+
+        drag.moved(Point::new(0.0, 0.0));
+        drag.moved(Point::new(50.0, 0.0));
+        drag.hover_over(target);
+        assert_eq!(drag.hover(), Some(target));
+        assert_eq!(drag.finish(), DragOutcome::Dropped(target));
+    }
+
+    fn active_drag() -> TabDrag {
+        let mut drag = TabDrag::new(TabId::test(1));
+        drag.moved(Point::new(0.0, 0.0));
+        drag.moved(Point::new(50.0, 0.0));
+        drag
+    }
+
+    #[test]
+    fn releasing_over_nothing_cancels() {
+        assert_eq!(active_drag().finish(), DragOutcome::Cancelled);
+    }
+
+    #[test]
+    fn leaving_another_widget_does_not_clear_the_hover() {
+        let (a, b) = tile_ids();
+        let slot = DropTarget::Tab { tile: a, index: 0 };
+        let body_a = DropTarget::Zone {
+            tile: a,
+            zone: DropZone::Center,
+        };
+        let body_b = DropTarget::Zone {
+            tile: b,
+            zone: DropZone::Center,
+        };
+        let mut drag = active_drag();
+
+        drag.hover_over(slot);
+        drag.hover_left(body_a);
+        assert_eq!(drag.hover(), Some(slot), "a body exit must not clear a tab");
+
+        drag.hover_over(body_b);
+        drag.hover_left(slot);
+        assert_eq!(
+            drag.hover(),
+            Some(body_b),
+            "a tab exit must not clear a body"
+        );
+
+        drag.hover_left(DropTarget::Zone {
+            tile: b,
+            zone: DropZone::Left,
+        });
+        assert_eq!(
+            drag.hover(),
+            None,
+            "any zone of the same body is one widget"
+        );
+    }
+
+    #[test]
+    fn releasing_outside_the_window_reports_a_drag_out() {
+        let (tile, _) = tile_ids();
+        let mut drag = active_drag();
+        drag.hover_over(DropTarget::Zone {
+            tile,
+            zone: DropZone::Center,
+        });
+
+        drag.cursor_left(window::Id::unique());
+
+        assert!(matches!(drag.finish(), DragOutcome::DraggedOut(_)));
+    }
+
+    #[test]
+    fn coming_back_into_the_window_cancels_the_drag_out() {
+        let mut drag = active_drag();
+        drag.cursor_left(window::Id::unique());
+        drag.cursor_entered();
+        assert_eq!(drag.finish(), DragOutcome::Cancelled);
+    }
+
+    #[test]
+    fn leaving_the_window_before_the_deadband_is_not_a_drag_out() {
+        let mut drag = TabDrag::new(TabId::test(1));
+        drag.cursor_left(window::Id::unique());
+        assert_eq!(drag.finish(), DragOutcome::Click);
+    }
+}

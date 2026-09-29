@@ -1,0 +1,3040 @@
+//! The GPU terminal widget: [`Terminal`] (one session's terminal state and render cache) and
+//! [`TerminalWidget`] (the iced `shader::Program` that draws it).
+//!
+//! # Using it (4-3 input, 4-6 tiling, 5-11 sessions)
+//!
+//! - Own one [`Terminal`] per terminal session; dropping it frees everything, including its
+//!   GPU buffers and atlas texture at the end of the next frame (see `cell_pipeline`).
+//! - Feed remote output with [`Terminal::feed`] and then drain the remaining `TermEvent`s
+//!   (bell, title) with [`Terminal::drain_events`]: `feed` handles OSC 52 clipboard events
+//!   itself (see `clipboard`) and drops clipboard reads. Any mutable parser access counts as a
+//!   change and is rendered on the next frame; nothing else triggers a rebuild ("render only on
+//!   change").
+//! - User input (keys, IME commits, mouse reports, pastes, focus reports) goes to the
+//!   [`InputSink`] set with [`Terminal::set_input_sink`] (the transport's write side, 5-11);
+//!   other senders (6-1 broadcast) use [`Terminal::send_input`] or [`Terminal::paste`].
+//! - Render with [`Terminal::view`], and route every [`Message`] back to the terminal whose
+//!   [`Message::id`] matches via [`Terminal::update`]. The widget reports its own size, scale
+//!   factor, theme and all input through these messages; [`Event::Resized`] tells the host to
+//!   resize the remote PTY.
+//! - Selection is the grid's (`parser_mut().grid_mut().set_selection(..)`), made with the
+//!   mouse by `input`; focus is [`Terminal::set_focused`] (the widget also sets it on clicks);
+//!   scrolling back is [`Terminal::scroll_display`] (not on the alternate screen; the view stays
+//!   anchored to its history row while output arrives and snaps back on input).
+//!
+//! # Input (4-3)
+//!
+//! [`Terminal::view`] wraps the shader in `input::InputLayer`, which turns iced events into
+//! messages: keys and mouse encoded per the host's modes (`input`), IME preedit and commit
+//! (`ime`), copy and paste (`clipboard`). Confirmations (multi-line paste, OSC 52 writes the
+//! policy wants confirmed, OSC 8 links) and the progress of a large paste are drawn over the
+//! terminal and answered through the same messages.
+//!
+//! # Frame flow
+//!
+//! `update` (messages) mutates the terminal and bumps a generation counter. `draw` (called by
+//! iced only when a redraw was requested) rebuilds the cell instances lazily, only when the
+//! generation moved, diffing per row ([`frame`]). `prepare` uploads only what changed
+//! ([`cell_pipeline::SyncState`]). Cursor blink redraws on a timer and re-uploads only the
+//! overlay; a static screen with a steady cursor requests no redraws at all.
+//!
+//! # Scale factor
+//!
+//! iced reports the scale factor only to the renderer, so `prepare` records the one it drew
+//! with and the widget's next redraw event compares it with the terminal's; on a mismatch
+//! (first frame, monitor change, `Rescaled` event) the widget publishes a sync message, and
+//! the terminal re-measures its cells and resets its atlas for the new scale.
+
+mod cell_pipeline;
+mod clipboard;
+#[cfg(any(test, debug_assertions))]
+mod demo;
+mod frame;
+mod glyph_atlas;
+mod ime;
+mod input;
+mod overlay;
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use iced::widget::shader::{self, Shader};
+use iced::widget::{Stack, container, space, text};
+use iced::{Element, Length, Point, Rectangle, Size, mouse, window};
+use transitus_term::csi::{CursorShape, CursorStyle, MouseTracking};
+use transitus_term::gate::{self, SecurityGate, Verdict};
+use transitus_term::grid::{Grid, clamp_dims};
+use transitus_term::highlight::{
+    DEFAULT_FRAME_BUDGET, FrameBudget, HighlightEngine, ProfileSelection,
+};
+use transitus_term::osc::{ColorSlot, Hyperlink, Rgb};
+use transitus_term::parser::{MAX_PENDING_EVENTS, TermEvent, TermParser};
+use transitus_term::reflow::REFLOW_STEP_ROWS;
+use transitus_term::reply::{NullReply, ReplyChannel};
+use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
+use transitus_term::security_gate::SharedEscapePolicy;
+use transitus_term::selection::Selection;
+
+use crate::strings;
+use cell_pipeline::{PackedOverlay, TerminalPrimitive};
+use clipboard::{
+    ClipboardKind, PasteJob, PasteRefusal, PendingWrite, PreparedPaste, Prompt, Prompts,
+    osc52_kinds,
+};
+use frame::{FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
+use glyph_atlas::{ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasFull, CellMetrics, GlyphAtlas};
+pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};
+use ime::{ImeEvent, ImeState, PreeditGlyph, PreeditOverlay};
+use input::{
+    CellGeometry, Gesture, HistoryPoint, InputLayer, Key, KeyInput, KeyModes, Mods, MouseAction,
+    MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, Span, SystemOpener,
+    block_text, encode_key, encode_mouse, is_openable, select_mode, span,
+};
+pub use input::{InputConfig, InputSink, LinkOpener};
+use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
+
+/// Logical pixels between the widget edge and the grid.
+const PADDING: f32 = 4.0;
+/// Half-period of a blinking cursor.
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+/// Longest a synchronized update (DECSET 2026) may hold the previous frame.
+const SYNC_HOLD_LIMIT: Duration = Duration::from_millis(150);
+/// Wall-clock limits on frame building. They are fields, not bare constants, so tests can take the
+/// clock out of the picture (a loaded machine must not change what a test observes).
+#[derive(Clone, Copy, Debug)]
+struct FrameTiming {
+    /// Highlighting time per frame; `None` is unlimited. Rows over budget wait for the next frame.
+    highlight_budget: Option<Duration>,
+    /// Longest a synchronized update may hold the previous frame.
+    sync_hold: Duration,
+}
+
+impl Default for FrameTiming {
+    fn default() -> Self {
+        Self {
+            highlight_budget: Some(DEFAULT_FRAME_BUDGET),
+            sync_hold: SYNC_HOLD_LIMIT,
+        }
+    }
+}
+
+impl FrameTiming {
+    fn highlight_budget(&self) -> FrameBudget {
+        self.highlight_budget
+            .map_or_else(FrameBudget::unlimited, FrameBudget::new)
+    }
+}
+
+/// Redraws requested while waiting for the renderer to report its scale factor.
+const SCALE_PROBES: u8 = 3;
+/// Cursor used when the host has not set one (DECSCUSR 0).
+const DEFAULT_CURSOR: CursorStyle = CursorStyle {
+    shape: CursorShape::Block,
+    blinking: false,
+};
+/// Input typed while a paste is being sent is held back (up to this much) until it ends.
+const MAX_QUEUED_INPUT: usize = 64 * 1024;
+/// Clipboard writes waiting for the widget; the oldest is dropped beyond this.
+const MAX_PENDING_WRITES: usize = 16;
+/// Wheel reports or alternate-scroll arrow keys sent for one wheel event, at most.
+const MAX_WHEEL_REPEAT: usize = 50;
+/// Focus in and out reports (DECSET 1004).
+const FOCUS_IN: &[u8] = b"\x1b[I";
+const FOCUS_OUT: &[u8] = b"\x1b[O";
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Identifies one terminal; messages carry it so a host with many terminals can route them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TerminalId(u64);
+
+/// Colors from the app theme. Host overrides (OSC 10/11/12) still layer on top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalTheme {
+    pub background: Rgb,
+    pub foreground: Rgb,
+    pub cursor: Rgb,
+    /// Straight RGBA drawn over selected cells.
+    pub selection: [u8; 4],
+}
+
+impl TerminalTheme {
+    /// Derives terminal colors from the app palette.
+    pub fn from_palette(palette: &iced::theme::Palette) -> Self {
+        let rgb = |color: iced::Color| {
+            let [r, g, b, _] = color.into_rgba8();
+            Rgb::new(r, g, b)
+        };
+        let [r, g, b, _] = palette.primary.into_rgba8();
+        Self {
+            background: rgb(palette.background),
+            foreground: rgb(palette.text),
+            cursor: rgb(palette.text),
+            selection: [r, g, b, 96],
+        }
+    }
+}
+
+impl Default for TerminalTheme {
+    fn default() -> Self {
+        Self {
+            background: Rgb::new(0, 0, 0),
+            foreground: Rgb::new(229, 229, 229),
+            cursor: Rgb::new(229, 229, 229),
+            selection: [79, 140, 255, 96],
+        }
+    }
+}
+
+/// Something the terminal's host must act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The grid now has this size; resize the remote PTY (5-11).
+    Resized { rows: usize, cols: usize },
+}
+
+/// A message from a [`TerminalWidget`] to its [`Terminal`].
+#[derive(Clone, Debug)]
+pub struct Message {
+    id: TerminalId,
+    kind: Kind,
+}
+
+#[allow(dead_code, reason = "routing key for 4-6, which hosts many terminals")]
+impl Message {
+    /// The terminal this message is for.
+    pub fn id(&self) -> TerminalId {
+        self.id
+    }
+
+    /// Whether the user clicked into the terminal to give it keyboard focus, so the host can
+    /// take focus away from wherever it was (a panel).
+    pub fn is_focus_request(&self) -> bool {
+        matches!(self.kind, Kind::Focus(true))
+    }
+}
+
+#[derive(Clone)]
+enum Kind {
+    /// Widget-observed state the terminal must adopt.
+    Sync(SyncRequest),
+    /// The pointer moved onto a different hyperlink (or off all links).
+    Hover(Option<Hyperlink>),
+    /// Encoded key presses for the host.
+    Input(Vec<u8>),
+    /// Copy the selection to the clipboard.
+    Copy,
+    /// Text the user pasted (read by the widget in the paste gesture).
+    Paste(String),
+    /// Scroll the view by pages.
+    ScrollPage(isize),
+    /// Stop the paste in flight.
+    CancelPaste,
+    /// Time to send the next paste chunk.
+    PasteTick,
+    /// A mouse button or motion over the grid.
+    Pointer(PointerInput),
+    /// Whole rows of wheel movement; positive is up (back into history).
+    Wheel {
+        rows: i32,
+        cell: PointerCell,
+        mods: Mods,
+    },
+    Ime(ImeEvent),
+    /// Keyboard focus moved to (or away from) this terminal.
+    Focus(bool),
+    /// The window gained or lost focus.
+    WindowFocus(bool),
+    /// The user answered the prompt on screen.
+    Prompt(bool),
+}
+
+/// Payloads of user input are never printed (message debug logs must not leak keystrokes or
+/// pasted secrets).
+impl std::fmt::Debug for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sync(request) => f.debug_tuple("Sync").field(request).finish(),
+            Self::Hover(link) => f.debug_tuple("Hover").field(link).finish(),
+            Self::Input(bytes) => write!(f, "Input({} bytes)", bytes.len()),
+            Self::Copy => f.write_str("Copy"),
+            Self::Paste(text) => write!(f, "Paste({} bytes)", text.len()),
+            Self::ScrollPage(pages) => f.debug_tuple("ScrollPage").field(pages).finish(),
+            Self::CancelPaste => f.write_str("CancelPaste"),
+            Self::PasteTick => f.write_str("PasteTick"),
+            Self::Pointer(input) => f.debug_tuple("Pointer").field(input).finish(),
+            Self::Wheel { rows, .. } => f.debug_struct("Wheel").field("rows", rows).finish(),
+            Self::Ime(ImeEvent::Preedit(..)) => f.write_str("Ime(Preedit)"),
+            Self::Ime(ImeEvent::Commit(text)) => write!(f, "Ime(Commit({} bytes))", text.len()),
+            Self::Ime(ImeEvent::Closed) => f.write_str("Ime(Closed)"),
+            Self::Focus(focused) => f.debug_tuple("Focus").field(focused).finish(),
+            Self::WindowFocus(focused) => f.debug_tuple("WindowFocus").field(focused).finish(),
+            Self::Prompt(accept) => f.debug_tuple("Prompt").field(accept).finish(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SyncRequest {
+    grid: Option<(usize, usize)>,
+    scale: Option<f32>,
+    theme: Option<TerminalTheme>,
+    reflow: bool,
+}
+
+impl SyncRequest {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Size and history settings for a new terminal.
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalConfig {
+    pub rows: usize,
+    pub cols: usize,
+    pub scrollback: ScrollbackConfig,
+    /// Logical pixels.
+    pub font_size: f32,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            rows: 24,
+            cols: 80,
+            scrollback: ScrollbackConfig::default(),
+            font_size: DEFAULT_FONT_SIZE,
+        }
+    }
+}
+
+/// Render bookkeeping counters (tests and diagnostics).
+#[allow(
+    dead_code,
+    reason = "diagnostics read by tests and later profiling (11-2)"
+)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderStats {
+    /// Frame rebuilds (grid to instances).
+    pub builds: u64,
+    /// Rows whose instances changed across all builds.
+    pub rows_changed: u64,
+    /// Atlas grows/resets forced by a full atlas.
+    pub atlas_overflows: u64,
+    /// Glyphs dropped because even the largest atlas was full.
+    pub glyphs_dropped: u64,
+}
+
+/// Lazily rebuilt render state (mutated from `draw`, which only has `&self`).
+#[derive(Debug, Default)]
+struct RenderState {
+    builder: FrameBuilder,
+    atlas: GlyphAtlas,
+    /// Metrics the atlas and frame were built for.
+    metrics: Option<CellMetrics>,
+    /// Last measurement, keyed by (font size, scale), for layout queries.
+    measured: Option<CellMetrics>,
+    /// Generation the shared frame reflects.
+    built: Option<u64>,
+    /// When the current synchronized update started holding the frame.
+    held_since: Option<Instant>,
+    /// Another frame is needed (deferred highlighting or a held synchronized update).
+    wants_redraw: bool,
+    stats: RenderStats,
+    /// The IME preedit's glyphs, rasterized with the frame.
+    preedit: Vec<PreeditGlyph>,
+}
+
+/// One terminal: parser state plus its render cache. See the module docs.
+pub struct Terminal {
+    id: TerminalId,
+    parser: TermParser,
+    highlight: RefCell<HighlightEngine>,
+    fonts: Fonts,
+    font_size: f32,
+    /// Scale factor the frame is built for (updated from what the renderer reports).
+    scale: f32,
+    theme: Option<TerminalTheme>,
+    focused: bool,
+    /// Absolute history row at the top of a scrolled-back viewport; `None` follows output.
+    scroll_anchor: Option<u64>,
+    hovered: Option<Hyperlink>,
+    /// Bumped by every change that can alter the rendered frame.
+    generation: u64,
+    render: RefCell<RenderState>,
+    timing: FrameTiming,
+    shared: Arc<Mutex<SharedFrame>>,
+    /// GPU resources hold a `Weak` to this; dropping the terminal releases them.
+    token: Arc<()>,
+    // Input, IME and clipboard (4-3).
+    sink: Box<dyn InputSink>,
+    input_config: InputConfig,
+    window_focused: bool,
+    ime: ImeState,
+    gesture: Option<Gesture>,
+    /// The grid selection the terminal made a block, with its columns.
+    block: Option<(Selection, (usize, usize))>,
+    paste: Option<PasteJob>,
+    /// Input typed while a paste is being sent.
+    queued_input: Vec<u8>,
+    prompts: Prompts,
+    /// Clipboard writes for the widget to perform (it holds the clipboard).
+    clipboard_out: RefCell<Vec<PendingWrite>>,
+    link_opener: Box<dyn LinkOpener>,
+    /// Parser events for the host (everything but clipboard events).
+    host_events: Vec<TermEvent>,
+}
+
+impl std::fmt::Debug for Terminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Terminal")
+            .field("id", &self.id)
+            .field("parser", &self.parser)
+            .finish_non_exhaustive()
+    }
+}
+
+// The host API is consumed by 4-3 (input), 4-6 (tiling) and 5-11 (sessions); until they land
+// the interim workspace terminal uses only part of it.
+#[allow(dead_code, reason = "host API for 4-3, 4-6 and 5-11")]
+impl Terminal {
+    /// A terminal using the shared system font context.
+    pub fn new(
+        config: TerminalConfig,
+        gate: Box<dyn SecurityGate>,
+        reply: Box<dyn ReplyChannel>,
+    ) -> Self {
+        Self::with_fonts(config, gate, reply, Fonts::shared())
+    }
+
+    /// A terminal rendering with `fonts`.
+    pub fn with_fonts(
+        config: TerminalConfig,
+        gate: Box<dyn SecurityGate>,
+        reply: Box<dyn ReplyChannel>,
+        fonts: Fonts,
+    ) -> Self {
+        let parser = TermParser::new(
+            Grid::new(config.rows, config.cols),
+            Scrollback::new(config.scrollback),
+            gate,
+            reply,
+        );
+        Self {
+            id: TerminalId(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+            parser,
+            highlight: RefCell::new(HighlightEngine::new(ProfileSelection::new(None))),
+            fonts,
+            font_size: config.font_size,
+            scale: 1.0,
+            theme: None,
+            focused: true,
+            scroll_anchor: None,
+            hovered: None,
+            generation: 0,
+            render: RefCell::new(RenderState::default()),
+            timing: FrameTiming::default(),
+            shared: Arc::new(Mutex::new(SharedFrame::default())),
+            token: Arc::new(()),
+            sink: Box::new(NullInput),
+            input_config: InputConfig::default(),
+            window_focused: true,
+            ime: ImeState::default(),
+            gesture: None,
+            block: None,
+            paste: None,
+            queued_input: Vec::new(),
+            prompts: Prompts::default(),
+            clipboard_out: RefCell::new(Vec::new()),
+            link_opener: Box::new(SystemOpener),
+            host_events: Vec::new(),
+        }
+    }
+
+    /// The single terminal shown in the workspace until tabs and tiling (4-6) host real
+    /// sessions. It has no transport; debug builds fill it with a canned demo stream when
+    /// `TRANSITUS_DEV_TERMINAL_DEMO=1` is set.
+    pub fn interim(policy: SharedEscapePolicy) -> Self {
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+        let mut terminal = Self::new(
+            TerminalConfig::default(),
+            Box::new(policy),
+            Box::new(NullReply),
+        );
+        #[cfg(debug_assertions)]
+        if demo::enabled() {
+            tracing::info!("terminal demo feed enabled ({})", demo::ENV_VAR);
+            terminal.feed(&demo::stream());
+        }
+        terminal
+    }
+
+    pub fn id(&self) -> TerminalId {
+        self.id
+    }
+
+    pub fn parser(&self) -> &TermParser {
+        &self.parser
+    }
+
+    /// Mutable parser access; the frame is rebuilt on the next draw.
+    pub fn parser_mut(&mut self) -> &mut TermParser {
+        self.changed();
+        &mut self.parser
+    }
+
+    /// The highlight engine (profile changes, 4-9/5-11); the frame is rebuilt on the next draw.
+    pub fn highlight_mut(&mut self) -> &mut HighlightEngine {
+        self.changed();
+        self.highlight.get_mut()
+    }
+
+    /// Parses all of `bytes` (in the parser's bounded chunks).
+    pub fn feed(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let consumed = self.parser.feed(rest);
+            rest = &rest[consumed..];
+        }
+        // The parser does not track dirty rows: rescan the visible screen for highlights.
+        self.highlight.get_mut().mark_screen_dirty();
+        self.changed();
+        self.absorb_events();
+    }
+
+    /// Current grid size as (rows, cols).
+    pub fn grid_size(&self) -> (usize, usize) {
+        let grid = self.parser.grid();
+        (grid.rows(), grid.cols())
+    }
+
+    /// Keyboard focus. Unfocused terminals (or terminals in an unfocused window) draw a hollow,
+    /// non-blinking cursor, take no keys, and send a focus-out report when the host asked for
+    /// them (DECSET 1004).
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused != focused {
+            let before = self.has_focus();
+            self.focused = focused;
+            self.focus_changed(before);
+        }
+    }
+
+    /// Whether the host gave this terminal keyboard focus ([`set_focused`](Self::set_focused));
+    /// the window's own focus is not part of it.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Scrolls the viewport `delta` rows (negative = back into history); 0 rows back follows
+    /// the output again. The alternate screen has no history to scroll.
+    pub fn scroll_display(&mut self, delta: isize) {
+        if self.parser.grid().is_alt() {
+            return;
+        }
+        let sb = self.parser.scrollback();
+        let live = self.parser.grid().abs_row(sb, 0);
+        let top = self.top_abs();
+        let target = top
+            .saturating_add_signed(delta as i64)
+            .clamp(sb.first_abs(), live);
+        self.scroll_anchor = (target < live).then_some(target);
+        if target != top {
+            let rows = self.parser.grid().rows() as u64;
+            let highlight = self.highlight.get_mut();
+            for abs in target..target + rows {
+                highlight.mark_dirty(abs);
+            }
+            self.changed();
+        }
+    }
+
+    /// The hyperlink under the pointer, as stored by the parser (show `uri`, never cell text).
+    pub fn hovered_link(&self) -> Option<&Hyperlink> {
+        self.hovered.as_ref()
+    }
+
+    /// Render counters since creation.
+    pub fn render_stats(&self) -> RenderStats {
+        self.render.borrow().stats
+    }
+
+    /// Applies a widget message. Messages for another terminal are ignored.
+    pub fn update(&mut self, message: Message) -> Option<Event> {
+        if message.id != self.id {
+            tracing::debug!(?message, "terminal message for another terminal ignored");
+            return None;
+        }
+        match message.kind {
+            Kind::Hover(link) => {
+                self.hovered = link;
+                None
+            }
+            Kind::Sync(request) => {
+                if let Some(theme) = request.theme {
+                    self.apply_theme(theme);
+                }
+                if let Some(scale) = request.scale.filter(|s| s.is_finite() && *s > 0.0) {
+                    self.scale = scale;
+                    self.changed();
+                }
+                if request.reflow {
+                    self.parser.reflow_step(REFLOW_STEP_ROWS);
+                    self.changed();
+                }
+                let (rows, cols) = request.grid?;
+                self.resize(rows, cols);
+                let (rows, cols) = self.grid_size();
+                Some(Event::Resized { rows, cols })
+            }
+            Kind::Input(bytes) => {
+                self.send_input(&bytes);
+                None
+            }
+            Kind::Copy => {
+                self.copy_selection();
+                None
+            }
+            Kind::Paste(text) => {
+                self.paste(&text);
+                None
+            }
+            Kind::ScrollPage(pages) => {
+                let rows = isize::try_from(self.grid_size().0).unwrap_or(isize::MAX);
+                self.scroll_display(pages.saturating_mul(rows));
+                None
+            }
+            Kind::CancelPaste => {
+                self.cancel_paste();
+                None
+            }
+            Kind::PasteTick => {
+                self.pump_paste();
+                None
+            }
+            Kind::Pointer(input) => {
+                self.on_pointer(input);
+                None
+            }
+            Kind::Wheel { rows, cell, mods } => {
+                self.on_wheel(rows, cell, mods);
+                None
+            }
+            Kind::Ime(event) => {
+                self.on_ime(event);
+                None
+            }
+            Kind::Focus(focused) => {
+                self.set_focused(focused);
+                None
+            }
+            Kind::WindowFocus(focused) => {
+                if self.window_focused != focused {
+                    let before = self.has_focus();
+                    self.window_focused = focused;
+                    self.focus_changed(before);
+                }
+                None
+            }
+            Kind::Prompt(accept) => {
+                self.answer_prompt(accept);
+                None
+            }
+        }
+    }
+
+    /// The widget, with the hovered link's real target shown in its bottom-left corner.
+    pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
+        let widget = Shader::new(TerminalWidget {
+            terminal: self,
+            theme,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+        // Always two layers, so the shader keeps its widget state when hover toggles.
+        let label: Element<'_, Message> = match &self.hovered {
+            Some(link) => container(
+                container(
+                    text(strings::terminal_link_target(&overlay::display_uri(
+                        &link.uri,
+                    )))
+                    .size(12),
+                )
+                .padding([2, 6])
+                .style(container::bordered_box),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_left(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(PADDING)
+            .into(),
+            None => space::horizontal().into(),
+        };
+        let message = |kind| Message { id: self.id, kind };
+        // Always four layers, so the shader keeps its widget state as the others toggle.
+        let progress: Element<'_, Message> = match &self.paste {
+            Some(job) => clipboard::paste_banner(job, message(Kind::CancelPaste)),
+            None => space::horizontal().into(),
+        };
+        let prompt: Element<'_, Message> = match self.prompts.current() {
+            Some(prompt) => clipboard::prompt_view(prompt, self.prompts.len() - 1, move |a| {
+                message(Kind::Prompt(a))
+            }),
+            None => space::horizontal().into(),
+        };
+        let layers = Stack::new()
+            .push(widget)
+            .push(label)
+            .push(progress)
+            .push(prompt)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        InputLayer::new(self, layers).into()
+    }
+
+    fn changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn apply_theme(&mut self, theme: TerminalTheme) {
+        let palette = self.parser.palette_mut();
+        palette.set_base(ColorSlot::Background, theme.background);
+        palette.set_base(ColorSlot::Foreground, theme.foreground);
+        palette.set_base(ColorSlot::Cursor, theme.cursor);
+        self.theme = Some(theme);
+        self.changed();
+    }
+
+    fn resize(&mut self, rows: usize, cols: usize) {
+        self.parser.resize(rows, cols);
+        // Resize/reflow renumbers absolute rows.
+        self.highlight
+            .get_mut()
+            .invalidate_layout(self.parser.scrollback());
+        self.scroll_anchor = None;
+        self.hovered = None;
+        // A block's columns mean nothing at another width; linear selections were reflowed.
+        self.gesture = None;
+        if self.block.take().is_some() {
+            self.parser.grid_mut().set_selection(None);
+        }
+        self.changed();
+    }
+
+    fn top_abs(&self) -> u64 {
+        let sb = self.parser.scrollback();
+        let live = self.parser.grid().abs_row(sb, 0);
+        if self.parser.grid().is_alt() {
+            return live;
+        }
+        self.scroll_anchor
+            .map_or(live, |anchor| anchor.clamp(sb.first_abs(), live))
+    }
+
+    fn cursor_style(&self) -> CursorStyle {
+        self.parser.modes().cursor_style.unwrap_or(DEFAULT_CURSOR)
+    }
+
+    fn cursor_blinks(&self) -> bool {
+        self.has_focus() && self.parser.modes().cursor_visible && self.cursor_style().blinking
+    }
+
+    fn lock_shared(&self) -> MutexGuard<'_, SharedFrame> {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn observed_scale(&self) -> Option<f32> {
+        self.lock_shared().observed_scale
+    }
+
+    /// Another frame is needed without a new change: deferred highlighting, a held
+    /// synchronized update, or a renderer that asked for a fresh atlas.
+    fn wants_redraw(&self) -> bool {
+        self.render.borrow().wants_redraw || self.lock_shared().atlas.reset_requested
+    }
+
+    fn reflow_pending(&self) -> bool {
+        self.parser.scrollback().is_reflow_pending()
+    }
+
+    /// Cell metrics at `scale` (cached for the last scale asked for).
+    fn measure(&self, scale: f32) -> CellMetrics {
+        let mut render = self.render.borrow_mut();
+        match render.measured {
+            Some(m) if m.scale == scale && m.font_size == self.font_size => m,
+            _ => {
+                let m = self.fonts.with(|f| f.metrics(self.font_size, scale));
+                render.measured = Some(m);
+                m
+            }
+        }
+    }
+
+    /// Grid size that fits `size` (logical) at `scale`; `None` when too small to matter.
+    fn fit(&self, size: Size, scale: f32) -> Option<(usize, usize)> {
+        fit_grid(size, scale, &self.measure(scale), padding_px(scale))
+    }
+
+    /// Rebuilds the shared frame if anything changed since the last build.
+    fn ensure_frame(&self) {
+        let metrics = self.measure(self.scale);
+        let mut render = self.render.borrow_mut();
+        let render = &mut *render;
+        let mut shared = self.lock_shared();
+
+        let mut forced = false;
+        if render.metrics != Some(metrics) {
+            // New scale or font size: glyphs must be rasterized again at the new size.
+            render.atlas.reset(ATLAS_INITIAL_SIZE);
+            render.metrics = Some(metrics);
+            forced = true;
+        }
+        if shared.atlas.reset_requested {
+            let (size, _) = render.atlas.size();
+            render.atlas.reset(size);
+            forced = true;
+        }
+        if !forced && render.built == Some(self.generation) {
+            return;
+        }
+        if !forced && render.built.is_some() && self.parser.modes().synchronized_output {
+            let since = *render.held_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < self.timing.sync_hold {
+                render.wants_redraw = true;
+                return;
+            }
+        }
+        render.held_since = None;
+
+        let mut highlight = self.highlight.borrow_mut();
+        let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+        let budget = self.timing.highlight_budget();
+        let committed = highlight.apply_committed(sb, &budget);
+        let dirty = highlight.apply_to_dirty(grid, sb, &budget);
+        let deferred = committed.deferred + dirty.deferred > 0;
+
+        let inputs = FrameInputs {
+            parser: &self.parser,
+            highlight: &highlight,
+            top_abs: self.top_abs(),
+        };
+        let preedit = self.ime.cells();
+        let stats = self.fonts.with(|fonts| {
+            let mut reset_at_max = false;
+            loop {
+                let allow_overflow = reset_at_max;
+                match render.builder.build(
+                    &inputs,
+                    &mut render.atlas,
+                    fonts,
+                    &metrics,
+                    &mut shared.frame,
+                    allow_overflow,
+                ) {
+                    Ok(stats) => {
+                        render.preedit =
+                            ime::rasterize(&preedit, &mut render.atlas, fonts, &metrics);
+                        break stats;
+                    }
+                    Err(AtlasFull) => {
+                        render.stats.atlas_overflows += 1;
+                        if !render.atlas.grow() {
+                            render.atlas.reset(ATLAS_MAX_SIZE);
+                            reset_at_max = true;
+                        }
+                    }
+                }
+            }
+        });
+        if stats.glyphs_dropped > 0 {
+            tracing::warn!(
+                dropped = stats.glyphs_dropped,
+                "terminal glyph atlas is full"
+            );
+        }
+
+        shared.atlas.absorb(&mut render.atlas);
+        shared.metrics = Some(metrics);
+        shared.padding = padding_px(metrics.scale);
+        let reverse = self.parser.modes().reverse_video;
+        shared.underlay = rgba(underlay_color(self.parser.palette(), reverse), 255);
+
+        render.stats.builds += 1;
+        render.stats.rows_changed += stats.rows_changed as u64;
+        render.stats.glyphs_dropped += stats.glyphs_dropped as u64;
+        // Deferred highlighting needs another pass even without a new change.
+        render.built = (!deferred).then_some(self.generation);
+        render.wants_redraw = deferred;
+    }
+
+    /// Overlay quads for the current frame.
+    fn overlay(&self, cursor_on: bool) -> PackedOverlay {
+        let shared = self.lock_shared();
+        let Some(metrics) = shared.metrics else {
+            return PackedOverlay::default();
+        };
+        let frame = &shared.frame;
+        let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+        let modes = self.parser.modes();
+        let composing = self.ime.is_composing();
+
+        let cursor = (cursor_on && modes.cursor_visible && !composing)
+            .then(|| {
+                let position = grid.cursor();
+                let abs = grid.abs_row(sb, position.row);
+                let row = usize::try_from(abs.checked_sub(frame.top_abs)?).ok()?;
+                (row < frame.rows).then(|| CursorOverlay {
+                    row,
+                    col: position.col.min(frame.cols.saturating_sub(1)),
+                    shape: self.cursor_style().shape,
+                    focused: self.has_focus(),
+                    color: rgba(self.parser.palette().get(ColorSlot::Cursor), 255),
+                })
+            })
+            .flatten();
+        let render = self.render.borrow();
+        let preedit = composing
+            .then(|| self.preedit_position())
+            .flatten()
+            .filter(|(row, _, _)| *row < frame.rows)
+            .map(|(row, col, width)| {
+                let fg = if modes.reverse_video {
+                    ColorSlot::Background
+                } else {
+                    ColorSlot::Foreground
+                };
+                PreeditOverlay {
+                    row,
+                    col,
+                    width,
+                    glyphs: &render.preedit,
+                    caret: self.ime.caret_col(),
+                    fg: rgba(self.parser.palette().get(fg), 255),
+                    bg: shared.underlay,
+                }
+            });
+        let hovered_link = self.hovered.as_ref().and_then(|link| {
+            let index = frame.link_table.iter().position(|known| known == link)?;
+            u16::try_from(index + 1).ok()
+        });
+        let theme = self.theme.unwrap_or_default();
+        PackedOverlay::new(&overlay::build(&OverlayInputs {
+            frame,
+            metrics: &metrics,
+            underlay: shared.underlay,
+            selection: SelectionRange::from_grid(grid, sb, self.block_cols()),
+            selection_color: theme.selection,
+            cursor,
+            hovered_link,
+            preedit,
+        }))
+    }
+
+    /// The link under `point` (logical, relative to the widget).
+    fn link_at(&self, point: Point) -> Option<Hyperlink> {
+        let shared = self.lock_shared();
+        let metrics = shared.metrics?;
+        let pad = f32::from(shared.padding);
+        let x = point.x * metrics.scale - pad;
+        let y = point.y * metrics.scale - pad;
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let col = (x / f32::from(metrics.width)) as usize;
+        let row = (y / f32::from(metrics.height)) as usize;
+        shared.frame.link(row, col).map(|(_, link)| link.clone())
+    }
+
+    fn primitive(&self, cursor_on: bool) -> TerminalPrimitive {
+        self.ensure_frame();
+        TerminalPrimitive {
+            id: self.id.0,
+            token: Arc::downgrade(&self.token),
+            shared: Arc::clone(&self.shared),
+            overlay: self.overlay(cursor_on),
+        }
+    }
+}
+
+/// Input, IME and clipboard (4-3). See `input`, `ime` and `clipboard`.
+#[allow(
+    dead_code,
+    reason = "host API for 5-11 (sink, events) and 6-1 (send, paste)"
+)]
+impl Terminal {
+    /// Where user input goes (the session's transport, 5-11).
+    pub fn set_input_sink(&mut self, sink: Box<dyn InputSink>) {
+        self.sink = sink;
+    }
+
+    /// Replaces the link opener (tests, or a host with its own browser policy).
+    pub fn set_link_opener(&mut self, opener: Box<dyn LinkOpener>) {
+        self.link_opener = opener;
+    }
+
+    pub fn input_config(&self) -> InputConfig {
+        self.input_config
+    }
+
+    pub fn set_input_config(&mut self, config: InputConfig) {
+        self.input_config = config;
+    }
+
+    /// Parser events the terminal does not handle itself (bell, title changes), oldest first.
+    pub fn drain_events(&mut self) -> std::vec::Drain<'_, TermEvent> {
+        self.host_events.drain(..)
+    }
+
+    /// Sends user input to the host and returns the view to the live screen. While a paste is
+    /// being sent the bytes wait (up to 64 KiB) until it ends, so they cannot land inside it.
+    pub fn send_input(&mut self, bytes: &[u8]) {
+        self.follow_output();
+        self.send_to_host(bytes);
+    }
+
+    /// Starts a paste of `text` as the user's paste gesture would: sanitised, bracketed when the
+    /// host asked for it, confirmed first when it has a line break (see [`InputConfig`]).
+    pub fn paste(&mut self, text: &str) {
+        match PreparedPaste::new(text, self.parser.modes().bracketed_paste) {
+            Err(PasteRefusal::Empty) => {}
+            Err(PasteRefusal::TooLarge { bytes }) => {
+                self.push_prompt(Prompt::PasteTooLarge { bytes });
+            }
+            Ok(paste) if paste.is_multiline() && self.input_config.confirm_multiline_paste => {
+                self.push_prompt(Prompt::Paste(paste));
+            }
+            Ok(paste) => self.start_paste(paste),
+        }
+    }
+
+    /// (bytes sent, total) of the paste in flight.
+    pub fn paste_progress(&self) -> Option<(usize, usize)> {
+        self.paste.as_ref().map(PasteJob::progress)
+    }
+
+    /// Stops the paste in flight. In bracketed mode the end marker is still sent, so the host
+    /// leaves paste mode; input typed meanwhile follows.
+    pub fn cancel_paste(&mut self) {
+        if let Some(job) = self.paste.take() {
+            let tail = job.cancel();
+            if !tail.is_empty() {
+                self.sink.send(&tail);
+            }
+            self.flush_queued_input();
+        }
+    }
+
+    /// The confirmation on screen, if any.
+    pub fn prompt(&self) -> Option<&Prompt> {
+        self.prompts.current()
+    }
+
+    /// Answers the confirmation on screen; only `true` acts on it.
+    pub fn answer_prompt(&mut self, accept: bool) {
+        let Some(prompt) = self.prompts.take() else {
+            return;
+        };
+        if !accept {
+            return;
+        }
+        match prompt {
+            Prompt::Paste(paste) => self.start_paste(paste),
+            Prompt::ClipboardWrite { kinds, text, .. } => {
+                for kind in kinds {
+                    self.queue_clipboard(kind, text.clone());
+                }
+            }
+            Prompt::OpenLink { uri } => self.open_link(&uri),
+            Prompt::PasteTooLarge { .. } | Prompt::LinkRefused { .. } => {}
+        }
+    }
+
+    /// Text of the selection (a block's rows joined with line breaks).
+    pub fn selection_text(&self) -> Option<String> {
+        let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+        if let Some(range) = SelectionRange::from_grid(grid, sb, self.block_cols())
+            && range.block
+        {
+            let span = Span {
+                start: range.start,
+                end: range.end,
+                block: true,
+            };
+            return Some(block_text(grid, sb, &span));
+        }
+        grid.selection_text(sb).filter(|text| !text.is_empty())
+    }
+
+    /// Copies the selection to the clipboard (on the widget's next update).
+    pub fn copy_selection(&mut self) {
+        if let Some(text) = self.selection_text() {
+            self.queue_clipboard(ClipboardKind::Standard, text);
+        }
+    }
+
+    /// Logical rectangle, relative to the widget, of the cursor cell (or of the preedit while
+    /// composing): where the IME places its candidate window. `None` before the first frame.
+    pub fn cursor_rect(&self) -> Option<Rectangle> {
+        let (row, col, width) = self.preedit_position()?;
+        Some(self.geometry()?.cell_rect(row, col, width))
+    }
+
+    fn has_focus(&self) -> bool {
+        self.focused && self.window_focused
+    }
+
+    fn focus_changed(&mut self, before: bool) {
+        self.changed();
+        let now = self.has_focus();
+        if now == before {
+            return;
+        }
+        if !now {
+            self.gesture = None;
+            self.ime.clear();
+        }
+        if self.parser.modes().focus_events {
+            self.send_to_host(if now { FOCUS_IN } else { FOCUS_OUT });
+        }
+    }
+
+    /// Back to the live screen (typing, pasting and composing do this).
+    fn follow_output(&mut self) {
+        if self.top_abs() != self.live_abs() {
+            self.scroll_display(isize::MAX);
+        }
+    }
+
+    fn live_abs(&self) -> u64 {
+        self.parser.grid().abs_row(self.parser.scrollback(), 0)
+    }
+
+    fn send_to_host(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.paste.is_some() {
+            let room = MAX_QUEUED_INPUT.saturating_sub(self.queued_input.len());
+            if bytes.len() > room {
+                tracing::warn!("input typed during a paste was dropped (queue full)");
+            }
+            self.queued_input
+                .extend_from_slice(&bytes[..bytes.len().min(room)]);
+            return;
+        }
+        self.sink.send(bytes);
+    }
+
+    fn flush_queued_input(&mut self) {
+        let queued = std::mem::take(&mut self.queued_input);
+        if !queued.is_empty() {
+            self.sink.send(&queued);
+        }
+    }
+
+    fn start_paste(&mut self, paste: PreparedPaste) {
+        if self.paste.is_some() {
+            tracing::info!("paste ignored: another paste is still being sent");
+            return;
+        }
+        self.follow_output();
+        // Bracketing follows the host's mode when the bytes go out, not when the user pasted.
+        let paste = paste.with_mode(self.parser.modes().bracketed_paste);
+        self.paste = Some(paste.into_job());
+        self.pump_paste();
+    }
+
+    /// Sends the next chunk of the paste in flight, as much as the sink has room for.
+    fn pump_paste(&mut self) {
+        let Some(job) = self.paste.as_mut() else {
+            return;
+        };
+        let chunk = job.next_chunk(self.sink.room());
+        if !chunk.is_empty() {
+            self.sink.send(chunk);
+        }
+        if job.is_done() {
+            self.paste = None;
+            self.flush_queued_input();
+        }
+    }
+
+    fn push_prompt(&mut self, prompt: Prompt) {
+        if !self.prompts.push(prompt) {
+            tracing::warn!("terminal confirmation dropped: too many are waiting");
+        }
+    }
+
+    fn queue_clipboard(&self, kind: ClipboardKind, text: String) {
+        let mut out = self.clipboard_out.borrow_mut();
+        if out.len() >= MAX_PENDING_WRITES {
+            out.remove(0);
+        }
+        out.push(PendingWrite { kind, text });
+    }
+
+    fn take_clipboard_writes(&self) -> Vec<PendingWrite> {
+        std::mem::take(&mut *self.clipboard_out.borrow_mut())
+    }
+
+    /// Handles the parser's events: OSC 52 writes become clipboard writes or prompts, reads
+    /// are dropped unanswered, the rest wait for [`Self::drain_events`].
+    fn absorb_events(&mut self) {
+        let events: Vec<TermEvent> = self.parser.drain_events().collect();
+        for event in events {
+            match event {
+                TermEvent::ClipboardWrite { request, confirm } => {
+                    self.remote_clipboard_write(request, confirm);
+                }
+                TermEvent::ClipboardRead { .. } => {
+                    // The policy never allows this; should a custom gate, the local clipboard
+                    // still is not readable by the host.
+                    tracing::warn!("OSC 52 clipboard read dropped unanswered");
+                }
+                other => {
+                    if self.host_events.len() < MAX_PENDING_EVENTS {
+                        self.host_events.push(other);
+                    }
+                }
+            }
+        }
+    }
+
+    fn remote_clipboard_write(&mut self, request: gate::ClipboardWrite, confirm: bool) {
+        let kinds = osc52_kinds(&request.targets);
+        let text = String::from_utf8_lossy(&request.data).into_owned();
+        // An empty payload (xterm: clear the selection) is ignored: the host cannot wipe the
+        // user's clipboard.
+        if kinds.is_empty() || text.is_empty() {
+            return;
+        }
+        if confirm {
+            self.push_prompt(Prompt::ClipboardWrite {
+                kinds,
+                targets: request.targets,
+                text,
+            });
+        } else {
+            for kind in kinds {
+                self.queue_clipboard(kind, text.clone());
+            }
+        }
+    }
+
+    /// Whether the pointer goes to the host: mouse tracking on, Shift not held (Shift keeps
+    /// local selection available), and the view on the live screen.
+    fn mouse_reporting(&self, mods: Mods) -> bool {
+        self.parser.modes().mouse_tracking != MouseTracking::Off
+            && !mods.shift
+            && self.top_abs() == self.live_abs()
+    }
+
+    /// Whether plain pointer motion is reported (any-event tracking, 1003).
+    fn wants_hover_motion(&self, mods: Mods) -> bool {
+        self.parser.modes().mouse_tracking == MouseTracking::AnyEvent && self.mouse_reporting(mods)
+    }
+
+    fn geometry(&self) -> Option<CellGeometry> {
+        let shared = self.lock_shared();
+        let m = shared.metrics?;
+        Some(CellGeometry {
+            cell_width: f32::from(m.width),
+            cell_height: f32::from(m.height),
+            padding: f32::from(shared.padding),
+            scale: m.scale,
+            rows: shared.frame.rows,
+            cols: shared.frame.cols,
+        })
+    }
+
+    /// Visible row, first column and width in cells of the preedit (the cursor cell when not
+    /// composing). A cursor below a scrolled-back view is pinned to the bottom row.
+    fn preedit_position(&self) -> Option<(usize, usize, usize)> {
+        let grid = self.parser.grid();
+        let (rows, cols) = (grid.rows(), grid.cols());
+        let cursor = grid.cursor();
+        let abs = grid.abs_row(self.parser.scrollback(), cursor.row);
+        let offset = abs.checked_sub(self.top_abs())?;
+        let row = usize::try_from(offset).map_or(rows - 1, |r| r.min(rows - 1));
+        let width = ime::width(&self.ime.cells());
+        let col = ime::fit_start(cursor.col.min(cols - 1), width, cols);
+        Some((row, col, width.max(1)))
+    }
+
+    fn block_cols(&self) -> Option<(usize, usize)> {
+        let (selection, cols) = self.block?;
+        (self.parser.grid().selection() == Some(selection)).then_some(cols)
+    }
+
+    fn on_pointer(&mut self, input: PointerInput) {
+        let abs = self.top_abs() + input.cell.row as u64;
+        if self.mouse_reporting(input.mods) {
+            let modes = self.parser.modes();
+            let report = MouseReport {
+                action: input.action,
+                row: input.cell.row,
+                col: input.cell.col,
+                mods: input.mods,
+            };
+            if let Some(bytes) = encode_mouse(&report, modes.mouse_tracking, modes.mouse_encoding) {
+                self.send_to_host(&bytes);
+            }
+            return;
+        }
+        let point = HistoryPoint {
+            abs,
+            col: input.cell.col,
+            boundary: input.cell.boundary,
+        };
+        match input.action {
+            MouseAction::Press(MouseButton::Left) => {
+                let link_click = input.mods.ctrl && !input.mods.shift && input.clicks == 1;
+                if link_click && self.activate_link(abs, input.cell.col) {
+                    return;
+                }
+                let mode = select_mode(input.clicks, input.mods);
+                self.gesture = Some(Gesture {
+                    mode,
+                    origin: point,
+                });
+                let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+                let selected = span(grid, sb, mode, point, point);
+                self.set_span(selected);
+            }
+            MouseAction::Motion(Some(MouseButton::Left)) => {
+                if let Some(gesture) = self.gesture {
+                    let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+                    let selected = span(grid, sb, gesture.mode, gesture.origin, point);
+                    self.set_span(selected);
+                }
+            }
+            MouseAction::Release(MouseButton::Left) => {
+                let dragging = self.gesture.take();
+                if dragging.is_some() {
+                    self.selection_finished();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Makes `span` the grid's selection (reflow-aware anchors); a block also remembers its
+    /// columns.
+    fn set_span(&mut self, selected: Option<Span>) {
+        let (grid, sb) = self.parser.grid_and_scrollback();
+        let selection = selected.and_then(|s| {
+            let (from, to) = if s.block {
+                ((s.start.0, 0), (s.end.0, 0))
+            } else {
+                (s.start, s.end)
+            };
+            Some(Selection::new(
+                grid.anchor_at(sb, from.0, from.1)?,
+                grid.anchor_at(sb, to.0, to.1)?,
+            ))
+        });
+        grid.set_selection(selection);
+        self.block = selection
+            .zip(selected.filter(|s| s.block))
+            .map(|(sel, s)| (sel, (s.start.1, s.end.1)));
+        self.changed();
+    }
+
+    /// A drag or multi-click ended: the selection becomes the primary selection (X11/Wayland)
+    /// and, with copy-on-select, the clipboard.
+    fn selection_finished(&mut self) {
+        let Some(text) = self.selection_text() else {
+            return;
+        };
+        if self.input_config.copy_on_select {
+            self.queue_clipboard(ClipboardKind::Standard, text.clone());
+        }
+        self.queue_clipboard(ClipboardKind::Primary, text);
+    }
+
+    /// Ctrl+click on an OSC 8 link: the gate decides; a confirmation shows the stored URI.
+    /// Returns false when there is no link at the cell.
+    fn activate_link(&mut self, abs: u64, col: usize) -> bool {
+        let Some((link, verdict)) = self.parser.activate_hyperlink(abs, col) else {
+            return false;
+        };
+        let uri = link.uri;
+        match verdict {
+            Verdict::Deny => {}
+            _ if !is_openable(&uri) => self.push_prompt(Prompt::LinkRefused { uri }),
+            Verdict::Allow => self.open_link(&uri),
+            Verdict::Confirm => self.push_prompt(Prompt::OpenLink { uri }),
+        }
+        true
+    }
+
+    fn open_link(&mut self, uri: &str) {
+        if !is_openable(uri) {
+            return;
+        }
+        if let Err(err) = self.link_opener.open(uri) {
+            tracing::warn!(%err, "the link could not be opened");
+        }
+    }
+
+    fn on_wheel(&mut self, rows: i32, cell: PointerCell, mods: Mods) {
+        if rows == 0 {
+            return;
+        }
+        let up = rows > 0;
+        if self.mouse_reporting(mods) {
+            // One report per notch (three rows), at least one.
+            let count = (rows.unsigned_abs() as usize / 3).clamp(1, MAX_WHEEL_REPEAT);
+            let button = if up {
+                MouseButton::WheelUp
+            } else {
+                MouseButton::WheelDown
+            };
+            let modes = self.parser.modes();
+            let report = MouseReport {
+                action: MouseAction::Press(button),
+                row: cell.row,
+                col: cell.col,
+                mods,
+            };
+            if let Some(bytes) = encode_mouse(&report, modes.mouse_tracking, modes.mouse_encoding) {
+                self.send_to_host(&bytes.repeat(count));
+            }
+            return;
+        }
+        if self.parser.grid().is_alt() {
+            if self.input_config.alternate_scroll {
+                let key = KeyInput {
+                    key: Key::Named(if up { NamedKey::Up } else { NamedKey::Down }),
+                    mods: Mods::NONE,
+                    text: None,
+                };
+                let count = (rows.unsigned_abs() as usize).min(MAX_WHEEL_REPEAT);
+                let modes = KeyModes::from_modes(self.parser.modes());
+                if let Some(bytes) = encode_key(&key, modes) {
+                    self.send_to_host(&bytes.repeat(count));
+                }
+            }
+            return;
+        }
+        self.scroll_display(-(rows as isize));
+    }
+
+    fn on_ime(&mut self, event: ImeEvent) {
+        match event {
+            ImeEvent::Preedit(text, caret) => {
+                if self.ime.set(&text, caret) {
+                    if self.ime.is_composing() {
+                        self.follow_output();
+                    }
+                    self.changed();
+                }
+            }
+            ImeEvent::Commit(text) => {
+                if self.ime.clear() {
+                    self.changed();
+                }
+                self.send_input(text.as_bytes());
+            }
+            ImeEvent::Closed => {
+                if self.ime.clear() {
+                    self.changed();
+                }
+            }
+        }
+    }
+}
+
+/// Padding in physical pixels at `scale`.
+fn padding_px(scale: f32) -> u16 {
+    (PADDING * scale).round().clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// Rows and columns of `metrics` cells fitting `size` (logical) at `scale` inside `padding`
+/// (physical); `None` when not even one cell fits (a minimized or collapsed widget), so the
+/// grid is left alone instead of being re-wrapped to its minimum.
+fn fit_grid(size: Size, scale: f32, metrics: &CellMetrics, padding: u16) -> Option<(usize, usize)> {
+    let pad = 2.0 * f32::from(padding);
+    let width = size.width * scale - pad;
+    let height = size.height * scale - pad;
+    let (cw, ch) = (f32::from(metrics.width), f32::from(metrics.height));
+    if !(width >= cw && height >= ch) {
+        return None;
+    }
+    let cols = (width / cw).floor() as usize;
+    let rows = (height / ch).floor() as usize;
+    Some(clamp_dims(rows, cols))
+}
+
+/// Per-widget state kept in iced's widget tree.
+#[derive(Debug, Default)]
+pub struct WidgetState {
+    blink_epoch: Option<Instant>,
+    blink_generation: u64,
+    cursor_hidden: bool,
+    scale_probes: u8,
+}
+
+/// The iced shader program drawing one [`Terminal`].
+pub struct TerminalWidget<'a> {
+    terminal: &'a Terminal,
+    theme: TerminalTheme,
+}
+
+impl TerminalWidget<'_> {
+    fn message(&self, kind: Kind) -> Message {
+        Message {
+            id: self.terminal.id,
+            kind,
+        }
+    }
+
+    /// State the terminal must adopt to match what the widget sees.
+    fn sync_request(&self, bounds: Rectangle, scale: Option<f32>) -> SyncRequest {
+        let terminal = self.terminal;
+        let scale = scale.filter(|s| (s - terminal.scale).abs() > f32::EPSILON);
+        let effective = scale.unwrap_or(terminal.scale);
+        SyncRequest {
+            grid: terminal
+                .fit(bounds.size(), effective)
+                .filter(|dims| *dims != terminal.grid_size()),
+            scale,
+            theme: (terminal.theme != Some(self.theme)).then_some(self.theme),
+            reflow: terminal.reflow_pending(),
+        }
+    }
+
+    fn on_redraw(
+        &self,
+        state: &mut WidgetState,
+        now: Instant,
+        bounds: Rectangle,
+    ) -> Option<shader::Action<Message>> {
+        let terminal = self.terminal;
+        let observed = terminal.observed_scale();
+        let sync = self.sync_request(bounds, observed);
+        if !sync.is_empty() {
+            return Some(shader::Action::publish(self.message(Kind::Sync(sync))));
+        }
+
+        let mut next_blink = None;
+        if terminal.cursor_blinks() {
+            if state.blink_epoch.is_none() || state.blink_generation != terminal.generation {
+                // Output (or any change) restarts the blink with the cursor shown.
+                state.blink_epoch = Some(now);
+                state.blink_generation = terminal.generation;
+            }
+            let epoch = state.blink_epoch.unwrap_or(now);
+            let phases =
+                now.saturating_duration_since(epoch).as_millis() / BLINK_INTERVAL.as_millis();
+            state.cursor_hidden = phases % 2 == 1;
+            let next = u32::try_from(phases + 1).unwrap_or(u32::MAX);
+            next_blink = Some(epoch + BLINK_INTERVAL * next);
+        } else {
+            state.cursor_hidden = false;
+        }
+
+        if observed.is_none() && state.scale_probes < SCALE_PROBES {
+            state.scale_probes += 1;
+            return Some(shader::Action::request_redraw());
+        }
+        if terminal.wants_redraw() {
+            return Some(shader::Action::request_redraw());
+        }
+        next_blink.map(shader::Action::request_redraw_at)
+    }
+
+    fn on_pointer(
+        &self,
+        cursor: mouse::Cursor,
+        bounds: Rectangle,
+    ) -> Option<shader::Action<Message>> {
+        let hovered = cursor
+            .position_in(bounds)
+            .and_then(|point| self.terminal.link_at(point));
+        (hovered != self.terminal.hovered)
+            .then(|| shader::Action::publish(self.message(Kind::Hover(hovered))))
+    }
+}
+
+impl shader::Program<Message> for TerminalWidget<'_> {
+    type State = WidgetState;
+    type Primitive = TerminalPrimitive;
+
+    fn update(
+        &self,
+        state: &mut WidgetState,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<shader::Action<Message>> {
+        match event {
+            iced::Event::Window(window::Event::RedrawRequested(now)) => {
+                self.on_redraw(state, *now, bounds)
+            }
+            iced::Event::Window(window::Event::Rescaled(scale)) => {
+                let sync = self.sync_request(bounds, Some(*scale));
+                (!sync.is_empty()).then(|| shader::Action::publish(self.message(Kind::Sync(sync))))
+            }
+            iced::Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {
+                self.on_pointer(cursor, bounds)
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &WidgetState,
+        _cursor: mouse::Cursor,
+        _bounds: Rectangle,
+    ) -> TerminalPrimitive {
+        self.terminal.primitive(!state.cursor_hidden)
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &WidgetState,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if !cursor.is_over(bounds) {
+            mouse::Interaction::default()
+        } else if self.terminal.hovered.is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::Text
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use transitus_term::cell::Color;
+    use transitus_term::grid::Grapheme;
+    use transitus_term::highlight::HighlightProfile;
+    use transitus_term::security_gate::EscapePolicy;
+    use transitus_term::selection::{Anchor, Selection};
+
+    use super::cell_pipeline::{CellUpload, Globals, SyncState};
+    use super::frame::CellInstance;
+    use super::*;
+
+    /// Takes the wall clock out of frame building: unlimited highlighting and a synchronized
+    /// update that never times out, so a stalled test thread cannot change what a test sees.
+    fn deterministic(mut terminal: Terminal) -> Terminal {
+        terminal.timing = FrameTiming {
+            highlight_budget: None,
+            sync_hold: Duration::from_secs(3600),
+        };
+        terminal
+    }
+
+    fn terminal(rows: usize, cols: usize) -> Terminal {
+        deterministic(Terminal::with_fonts(
+            TerminalConfig {
+                rows,
+                cols,
+                ..TerminalConfig::default()
+            },
+            Box::new(EscapePolicy::default()),
+            Box::new(NullReply),
+            Fonts::embedded(),
+        ))
+    }
+
+    fn globals(terminal: &Terminal) -> Globals {
+        let shared = terminal.lock_shared();
+        Globals::new(
+            Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0)),
+            terminal.scale,
+            &shared.metrics.expect("built"),
+            shared.padding,
+            shared.atlas.size,
+            false,
+        )
+    }
+
+    /// Stands in for iced's `prepare`: plans the GPU writes for `primitive`.
+    fn plan(
+        sync: &mut SyncState,
+        terminal: &Terminal,
+        primitive: &TerminalPrimitive,
+    ) -> cell_pipeline::UploadPlan {
+        let globals = globals(terminal);
+        let mut shared = primitive.shared.lock().expect("lock");
+        sync.plan(&mut shared, primitive.overlay.key, globals)
+    }
+
+    #[test]
+    fn a_static_frame_triggers_zero_rebuilds_and_zero_uploads() {
+        let mut terminal = terminal(4, 20);
+        terminal.feed(b"hello\r\nworld");
+        let mut sync = SyncState::default();
+
+        let first = terminal.primitive(true);
+        assert_eq!(terminal.render_stats().builds, 1);
+        let initial = plan(&mut sync, &terminal, &first);
+        assert_eq!(initial.cells, CellUpload::Full);
+        assert!(!initial.atlas_uploads.is_empty());
+
+        // Ten redraws with no grid change: no rebuild, no rasterization, no upload of any kind.
+        let rasterized = terminal.render.borrow().atlas.rasterized();
+        for _ in 0..10 {
+            let again = terminal.primitive(true);
+            let writes = plan(&mut sync, &terminal, &again);
+            assert!(writes.is_empty(), "static frame planned {writes:?}");
+        }
+        assert_eq!(terminal.render_stats().builds, 1);
+        assert_eq!(terminal.render.borrow().atlas.rasterized(), rasterized);
+
+        // One changed row uploads one row.
+        terminal.feed(b"\x1b[1;1HJ");
+        let changed = terminal.primitive(true);
+        let writes = plan(&mut sync, &terminal, &changed);
+        assert_eq!(
+            writes.cells,
+            CellUpload::Rows(std::iter::once(0..1).collect())
+        );
+        assert_eq!(terminal.render_stats().builds, 2);
+
+        // A blinking cursor's hidden phase changes only the overlay.
+        let blink = terminal.primitive(false);
+        let writes = plan(&mut sync, &terminal, &blink);
+        assert!(writes.overlay);
+        assert_eq!(writes.cells, CellUpload::None);
+        assert!(writes.atlas_uploads.is_empty());
+        assert_eq!(terminal.render_stats().builds, 2);
+    }
+
+    /// The mechanism behind the flake this module's timing fields prevent: a spent highlight
+    /// budget defers rows, leaves the frame unmarked as built, and the next draw rebuilds.
+    #[test]
+    fn a_spent_highlight_budget_defers_rows_and_forces_a_rebuild() {
+        let mut terminal = terminal(4, 20);
+        terminal.timing.highlight_budget = Some(Duration::ZERO);
+        terminal.feed(b"hello\r\nworld");
+
+        let _ = terminal.primitive(true);
+        assert!(terminal.wants_redraw(), "rows were deferred");
+        let _ = terminal.primitive(true);
+        assert!(
+            terminal.render_stats().builds > 1,
+            "a deferred frame is rebuilt on the next draw"
+        );
+
+        terminal.timing.highlight_budget = None;
+        while terminal.wants_redraw() {
+            let _ = terminal.primitive(true);
+        }
+        let builds = terminal.render_stats().builds;
+        let _ = terminal.primitive(true);
+        assert_eq!(terminal.render_stats().builds, builds, "settled");
+    }
+
+    /// Clusters from transitus-term's width corpus (tests/width_corpus.rs) plus plain text.
+    const CORPUS: &[(&str, usize)] = &[
+        ("a", 1),
+        ("W", 1),
+        ("中", 2),
+        ("가", 2),
+        ("あ", 2),
+        ("Ａ", 2),
+        ("ｱ", 1),
+        ("e\u{301}", 1),
+        ("a\u{308}\u{304}", 1),
+        ("中\u{301}", 2),
+        ("😀", 2),
+        ("\u{2764}", 1),
+        ("\u{2764}\u{FE0F}", 2),
+        ("👍🏽", 2),
+        ("👨\u{200D}👩\u{200D}👧\u{200D}👦", 2),
+        ("🇺🇸", 2),
+        ("#\u{FE0F}\u{20E3}", 2),
+        ("\u{915}\u{93F}", 2),
+    ];
+
+    #[test]
+    fn corpus_glyphs_stay_aligned_to_their_cells() {
+        assert_corpus_aligned(&Fonts::embedded());
+    }
+
+    /// The same corpus with this host's fallback fonts (CJK, color emoji). Host dependent, so
+    /// run explicitly: `cargo test -p transitus-app -- --ignored host_fonts`.
+    #[test]
+    #[ignore = "depends on the host's installed fonts"]
+    fn corpus_glyphs_stay_aligned_with_host_fonts() {
+        assert_corpus_aligned(&Fonts::shared());
+    }
+
+    fn assert_corpus_aligned(fonts: &Fonts) {
+        for scale in [1.0, 1.25, 1.5] {
+            let mut terminal = deterministic(Terminal::with_fonts(
+                TerminalConfig {
+                    rows: CORPUS.len(),
+                    cols: 12,
+                    ..TerminalConfig::default()
+                },
+                Box::new(EscapePolicy::default()),
+                Box::new(NullReply),
+                fonts.clone(),
+            ));
+            terminal.scale = scale;
+            for (i, (text, _)) in CORPUS.iter().enumerate() {
+                terminal.feed(format!("\x1b[{};1H<{text}>", i + 1).as_bytes());
+            }
+            terminal.ensure_frame();
+            let shared = terminal.lock_shared();
+            let m = shared.metrics.expect("built");
+            let (cw, ch) = (i32::from(m.width), i32::from(m.height));
+            let frame = &shared.frame;
+
+            for (r, (text, width)) in CORPUS.iter().enumerate() {
+                let row = terminal.parser.grid().row(r).expect("row");
+                assert_eq!(
+                    row.grapheme(1),
+                    Some(to_grapheme(text)),
+                    "{text:?} in column 1"
+                );
+                let closing = 1 + width;
+                assert_eq!(
+                    row.grapheme(closing),
+                    Some(Grapheme::Char('>')),
+                    "{text:?} width"
+                );
+
+                for col in 0..frame.cols {
+                    let cell = frame.cell(r, col).expect("cell");
+                    assert_eq!((usize::from(cell.row), usize::from(cell.col)), (r, col));
+                    if cell.glyph.is_empty() {
+                        continue;
+                    }
+                    let span = if cell.flags & CellInstance::WIDE != 0 {
+                        2
+                    } else {
+                        1
+                    };
+                    let left = i32::from(cell.glyph.left);
+                    let right = left + i32::from(cell.glyph.width);
+                    let top = i32::from(cell.glyph.top);
+                    let bottom = top + i32::from(cell.glyph.height);
+                    // Glyphs may overhang by a pixel (antialiasing), never into the next cell.
+                    assert!(
+                        left >= -1 && right <= span * cw + 1,
+                        "{text:?} col {col} at {scale}: {left}..{right}"
+                    );
+                    assert!(
+                        top >= -1 && bottom <= ch + 1,
+                        "{text:?} col {col} at {scale}: {top}..{bottom}"
+                    );
+                }
+                assert_eq!(
+                    frame.cell(r, 1).expect("cluster").flags & CellInstance::WIDE != 0,
+                    *width == 2
+                );
+                if *width == 2 {
+                    assert!(frame.cell(r, 2).expect("spacer").glyph.is_empty());
+                }
+            }
+        }
+    }
+
+    fn to_grapheme(text: &str) -> Grapheme<'_> {
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Grapheme::Char(c),
+            _ => Grapheme::Cluster(text),
+        }
+    }
+
+    #[test]
+    fn highlight_and_selection_composite_over_unchanged_cells() {
+        let mut terminal = terminal(2, 16);
+        let profile = HighlightProfile::from_toml(
+            "name = \"t\"\n[[rules]]\nname = \"err\"\npattern = 'ERROR'\nfg = \"#ff0000\"\nbg = \"#202020\"\n",
+        )
+        .expect("toml")
+        .compile()
+        .expect("compiles");
+        terminal
+            .highlight_mut()
+            .set_default_profile(Some(Arc::new(profile)));
+        terminal.feed(b"ok ERROR here");
+        let before_text = terminal.parser.grid().row(0).expect("row").text();
+        let before_attrs: Vec<_> = (0..16)
+            .map(|c| terminal.parser.grid().row(0).expect("row").cell(c).attr())
+            .collect();
+        // Select "ERROR h" (columns 3..10), overlapping the highlight.
+        terminal
+            .parser_mut()
+            .grid_mut()
+            .set_selection(Some(Selection::new(Anchor::new(0, 3), Anchor::new(0, 10))));
+
+        let primitive = terminal.primitive(false);
+        let shared = terminal.lock_shared();
+        let frame = &shared.frame;
+        let m = shared.metrics.expect("built");
+        let hex = |c: [u8; 4]| format!("{:02x}{:02x}{:02x}{:02x}", c[0], c[1], c[2], c[3]);
+        let snapshot: Vec<String> = (0..9)
+            .map(|col| {
+                let cell = frame.cell(0, col).expect("cell");
+                let ch = terminal.parser.grid().row(0).expect("row").grapheme(col);
+                format!(
+                    "{}:{}/{}",
+                    ch.map_or(String::new(), |g| g.to_string()),
+                    hex(cell.fg),
+                    hex(cell.bg)
+                )
+            })
+            .collect();
+        assert_eq!(
+            snapshot,
+            [
+                "o:e5e5e5ff/00000000",
+                "k:e5e5e5ff/00000000",
+                " :e5e5e5ff/00000000",
+                "E:ff0000ff/202020ff",
+                "R:ff0000ff/202020ff",
+                "R:ff0000ff/202020ff",
+                "O:ff0000ff/202020ff",
+                "R:ff0000ff/202020ff",
+                " :e5e5e5ff/00000000",
+            ]
+        );
+        // The selection is one translucent quad over columns 3..10 of row 0, drawn after the
+        // (highlighted) cells; with the cursor hidden it is the only top quad.
+        let expected = overlay::OverlayInstance::solid(
+            3.0 * f32::from(m.width),
+            0.0,
+            7.0 * f32::from(m.width),
+            f32::from(m.height),
+            TerminalTheme::default().selection,
+        );
+        let mut packed = Vec::new();
+        expected.pack(&mut packed);
+        let underlay_bytes = overlay::OverlayInstance::STRIDE;
+        assert_eq!(primitive.overlay.top, 1);
+        assert_eq!(&primitive.overlay.bytes[underlay_bytes..], &packed[..]);
+
+        // Neither overlay touched the grid.
+        let row = terminal.parser.grid().row(0).expect("row");
+        assert_eq!(row.text(), before_text);
+        let after_attrs: Vec<_> = (0..16).map(|c| row.cell(c).attr()).collect();
+        assert_eq!(after_attrs, before_attrs);
+        assert_eq!(
+            terminal.parser.grid().attrs().get(before_attrs[3]).fg,
+            Color::Default
+        );
+    }
+
+    #[test]
+    fn widget_sync_resizes_the_grid_and_reports_it() {
+        let mut terminal = terminal(24, 80);
+        let widget = TerminalWidget {
+            terminal: &terminal,
+            theme: TerminalTheme::default(),
+        };
+        let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(400.0, 300.0));
+        let request = widget.sync_request(bounds, Some(1.5));
+        assert_eq!(request.scale, Some(1.5));
+        assert_eq!(request.theme, Some(TerminalTheme::default()));
+        let (rows, cols) = request.grid.expect("a new size");
+        let message = widget.message(Kind::Sync(request));
+
+        let event = terminal.update(message);
+        assert_eq!(event, Some(Event::Resized { rows, cols }));
+        assert_eq!(terminal.grid_size(), (rows, cols));
+        assert_eq!(terminal.scale, 1.5);
+
+        // Once adopted, the same bounds ask for nothing.
+        let widget = TerminalWidget {
+            terminal: &terminal,
+            theme: TerminalTheme::default(),
+        };
+        assert!(widget.sync_request(bounds, Some(1.5)).is_empty());
+    }
+
+    #[test]
+    fn messages_for_another_terminal_are_ignored() {
+        let mut a = terminal(4, 10);
+        let b = terminal(4, 10);
+        let widget = TerminalWidget {
+            terminal: &b,
+            theme: TerminalTheme::default(),
+        };
+        let message = widget.message(Kind::Sync(SyncRequest {
+            grid: Some((2, 2)),
+            ..SyncRequest::default()
+        }));
+        assert_eq!(a.update(message), None);
+        assert_eq!(a.grid_size(), (4, 10));
+    }
+
+    #[test]
+    fn grid_fit_uses_whole_physical_cells_and_skips_minimized_widgets() {
+        let fonts = Fonts::embedded();
+        for scale in [1.0, 1.25, 1.5] {
+            let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, scale));
+            let pad = padding_px(scale);
+            let (rows, cols) = fit_grid(Size::new(801.0, 403.0), scale, &m, pad).expect("fits");
+            let used_w = cols as f32 * f32::from(m.width) + 2.0 * f32::from(pad);
+            let used_h = rows as f32 * f32::from(m.height) + 2.0 * f32::from(pad);
+            assert!(used_w <= 801.0 * scale && used_w + f32::from(m.width) > 801.0 * scale);
+            assert!(used_h <= 403.0 * scale && used_h + f32::from(m.height) > 403.0 * scale);
+        }
+        let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, 1.0));
+        assert_eq!(fit_grid(Size::new(0.0, 0.0), 1.0, &m, 4), None);
+        assert_eq!(fit_grid(Size::new(800.0, 5.0), 1.0, &m, 4), None);
+        assert_eq!(fit_grid(Size::new(f32::NAN, 100.0), 1.0, &m, 4), None);
+        // One cell wide still clamps to the grid minimum instead of looping on resize.
+        let narrow = fit_grid(Size::new(20.0, 100.0), 1.0, &m, 4).expect("one column");
+        assert_eq!(narrow.1, transitus_term::grid::MIN_COLS);
+    }
+
+    #[test]
+    fn hover_reports_the_stored_uri_not_the_link_text() {
+        let mut terminal = terminal(2, 40);
+        terminal.feed(b"\x1b]8;;https://evil.example/\x1b\\https://good.example\x1b]8;;\x1b\\");
+        terminal.ensure_frame();
+        let m = terminal.lock_shared().metrics.expect("built");
+        let pad = f32::from(padding_px(1.0));
+        let inside = Point::new(
+            pad + 3.5 * f32::from(m.width),
+            pad + 0.5 * f32::from(m.height),
+        );
+
+        let link = terminal.link_at(inside).expect("a link");
+        assert_eq!(link.uri, "https://evil.example/");
+        let outside = Point::new(
+            pad + 30.5 * f32::from(m.width),
+            pad + 0.5 * f32::from(m.height),
+        );
+        assert_eq!(terminal.link_at(outside), None);
+
+        let widget = TerminalWidget {
+            terminal: &terminal,
+            theme: TerminalTheme::default(),
+        };
+        let message = widget.message(Kind::Hover(Some(link)));
+        terminal.update(message);
+        assert_eq!(
+            terminal.hovered_link().map(|l| l.uri.as_str()),
+            Some("https://evil.example/")
+        );
+        let label = strings::terminal_link_target(&overlay::display_uri(
+            &terminal.hovered_link().expect("hovered").uri,
+        ));
+        assert!(label.contains("https://evil.example/") && !label.contains("good"));
+        drop(terminal.view(TerminalTheme::default()));
+    }
+
+    #[test]
+    fn hidden_cursor_draws_no_cursor_quads() {
+        let mut terminal = terminal(2, 10);
+        terminal.feed(b"ab");
+        let visible = terminal.primitive(true);
+        assert_eq!(
+            visible.overlay.top, 1,
+            "steady block cursor over an empty cell"
+        );
+        terminal.feed(b"\x1b[?25l");
+        let hidden = terminal.primitive(true);
+        assert_eq!(hidden.overlay.top, 0);
+    }
+
+    #[test]
+    fn synchronized_output_holds_the_previous_frame() {
+        let mut terminal = terminal(2, 10);
+        terminal.feed(b"one");
+        terminal.ensure_frame();
+        terminal.feed(b"\x1b[?2026h two");
+        terminal.ensure_frame();
+        assert_eq!(
+            terminal.render_stats().builds,
+            1,
+            "held while the host is mid-update"
+        );
+        assert!(terminal.wants_redraw());
+        terminal.feed(b"\x1b[?2026l");
+        terminal.ensure_frame();
+        assert_eq!(terminal.render_stats().builds, 2);
+    }
+
+    #[test]
+    fn scrolling_back_renders_history_rows() {
+        let mut terminal = terminal(2, 10);
+        terminal.feed(b"l1\r\nl2\r\nl3\r\nl4");
+        terminal.scroll_display(-2);
+        terminal.ensure_frame();
+        {
+            let shared = terminal.lock_shared();
+            assert!(!shared.frame.cell(0, 1).expect("cell").glyph.is_empty());
+            assert_eq!(shared.frame.top_abs, 0);
+        }
+        terminal.scroll_display(5);
+        assert_eq!(
+            terminal.top_abs(),
+            2,
+            "scrolling past the end follows the output again"
+        );
+    }
+
+    #[test]
+    fn a_scale_change_resets_the_atlas_and_rebuilds() {
+        let mut terminal = terminal(2, 10);
+        terminal.feed(b"abc");
+        terminal.ensure_frame();
+        let epoch = terminal.render.borrow().atlas.epoch();
+        let before = terminal.lock_shared().metrics.expect("built");
+
+        terminal.scale = 1.5;
+        terminal.ensure_frame();
+        let after = terminal.lock_shared().metrics.expect("rebuilt");
+        assert!(after.height > before.height);
+        assert!(terminal.render.borrow().atlas.epoch() > epoch);
+        assert_eq!(
+            terminal.lock_shared().atlas.epoch,
+            terminal.render.borrow().atlas.epoch()
+        );
+    }
+
+    #[test]
+    fn dropping_a_terminal_releases_its_gpu_token() {
+        let terminal = terminal(2, 10);
+        let primitive = terminal.primitive(true);
+        assert!(primitive.token.upgrade().is_some());
+        drop(terminal);
+        assert!(
+            primitive.token.upgrade().is_none(),
+            "pipeline trim frees its GPU resources"
+        );
+    }
+
+    #[test]
+    fn theme_changes_reach_the_palette_base() {
+        let mut terminal = terminal(2, 10);
+        let theme = TerminalTheme {
+            background: Rgb::new(1, 2, 3),
+            ..TerminalTheme::default()
+        };
+        let widget = TerminalWidget {
+            terminal: &terminal,
+            theme,
+        };
+        let message = widget.message(Kind::Sync(SyncRequest {
+            theme: Some(theme),
+            ..SyncRequest::default()
+        }));
+        terminal.update(message);
+        assert_eq!(
+            terminal.parser.palette().get(ColorSlot::Background),
+            Rgb::new(1, 2, 3)
+        );
+        terminal.ensure_frame();
+        assert_eq!(terminal.lock_shared().underlay, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn the_shader_is_valid_wgsl() {
+        use iced::wgpu::naga;
+        let module = naga::front::wgsl::parse_str(include_str!("shader.wgsl")).expect("parses");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("validates");
+    }
+
+    #[test]
+    fn the_demo_stream_renders() {
+        let mut terminal = terminal(24, 80);
+        terminal.feed(&demo::stream());
+        terminal.ensure_frame();
+        assert!(!terminal.lock_shared().frame.link_table.is_empty());
+        assert_eq!(terminal.render_stats().glyphs_dropped, 0);
+    }
+
+    // --- Input, IME and clipboard (4-3) ---
+
+    use super::clipboard::{PASTE_CHUNK_BYTES, PASTE_END, PASTE_START};
+    use super::input::PointerInput;
+    use transitus_term::gate::{ClipboardRead, ClipboardWrite, Query};
+    use transitus_term::osc::Hyperlink as Link;
+
+    /// Records what the terminal sends to the host; `room` caps what one chunk may take.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        room: Option<usize>,
+    }
+
+    impl Recorder {
+        fn take(&self) -> Vec<u8> {
+            std::mem::take(&mut *self.bytes.lock().expect("lock"))
+        }
+    }
+
+    impl InputSink for Recorder {
+        fn send(&mut self, bytes: &[u8]) {
+            self.bytes.lock().expect("lock").extend_from_slice(bytes);
+        }
+
+        fn room(&self) -> usize {
+            self.room.unwrap_or(usize::MAX)
+        }
+    }
+
+    impl ReplyChannel for Recorder {
+        fn send(&mut self, bytes: &[u8]) {
+            self.bytes.lock().expect("lock").extend_from_slice(bytes);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Opened(Arc<Mutex<Vec<String>>>);
+
+    impl LinkOpener for Opened {
+        fn open(&mut self, uri: &str) -> std::io::Result<()> {
+            self.0.lock().expect("lock").push(uri.to_owned());
+            Ok(())
+        }
+    }
+
+    fn wired(rows: usize, cols: usize, gate: Box<dyn SecurityGate>) -> (Terminal, Recorder) {
+        let mut terminal = deterministic(Terminal::with_fonts(
+            TerminalConfig {
+                rows,
+                cols,
+                ..TerminalConfig::default()
+            },
+            gate,
+            Box::new(NullReply),
+            Fonts::embedded(),
+        ));
+        let sink = Recorder::default();
+        terminal.set_input_sink(Box::new(sink.clone()));
+        (terminal, sink)
+    }
+
+    fn send(terminal: &mut Terminal, kind: Kind) -> Option<Event> {
+        let message = Message {
+            id: terminal.id,
+            kind,
+        };
+        terminal.update(message)
+    }
+
+    fn click(terminal: &mut Terminal, action: MouseAction, row: usize, col: usize, clicks: u8) {
+        click_with(terminal, action, row, col, clicks, Mods::NONE);
+    }
+
+    fn click_with(
+        terminal: &mut Terminal,
+        action: MouseAction,
+        row: usize,
+        col: usize,
+        clicks: u8,
+        mods: Mods,
+    ) {
+        let input = PointerInput {
+            action,
+            clicks,
+            cell: PointerCell {
+                row,
+                col,
+                boundary: col,
+            },
+            mods,
+        };
+        send(terminal, Kind::Pointer(input));
+    }
+
+    #[test]
+    fn a_word_selection_survives_resize_and_reflow() {
+        let (mut terminal, _) = wired(4, 20, Box::new(EscapePolicy::default()));
+        // "target" wraps across rows 0 and 1 at 20 columns.
+        terminal.feed(b"alpha beta gamma tar");
+        terminal.feed(b"get delta");
+
+        // A triple click takes the whole soft-wrapped line; copy-on-select also fills the
+        // clipboard.
+        terminal.set_input_config(InputConfig {
+            copy_on_select: true,
+            ..InputConfig::default()
+        });
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            1,
+            1,
+            3,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            1,
+            1,
+            1,
+        );
+        let kinds: Vec<_> = terminal
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|w| (w.kind, w.text))
+            .collect();
+        let line = "alpha beta gamma target delta".to_owned();
+        assert_eq!(
+            kinds,
+            [
+                (ClipboardKind::Standard, line.clone()),
+                (ClipboardKind::Primary, line)
+            ]
+        );
+        terminal.set_input_config(InputConfig::default());
+
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            18,
+            2,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            0,
+            18,
+            1,
+        );
+        assert_eq!(terminal.selection_text().as_deref(), Some("target"));
+        let writes = terminal.take_clipboard_writes();
+        assert_eq!(
+            writes,
+            [PendingWrite {
+                kind: ClipboardKind::Primary,
+                text: "target".to_owned()
+            }],
+            "a finished selection becomes the primary selection only"
+        );
+
+        // Narrower, then wider: the anchors follow the text through both reflows.
+        for cols in [7, 33] {
+            send(
+                &mut terminal,
+                Kind::Sync(SyncRequest {
+                    grid: Some((4, cols)),
+                    ..SyncRequest::default()
+                }),
+            );
+            while terminal.reflow_pending() {
+                terminal.parser.reflow_step(REFLOW_STEP_ROWS);
+            }
+            assert_eq!(
+                terminal.selection_text().as_deref(),
+                Some("target"),
+                "at {cols} columns"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_selection_copies_columns_and_is_cleared_by_a_resize() {
+        let (mut terminal, _) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"abcdef\r\n123456\r\nABCDEF");
+        let alt = Mods {
+            alt: true,
+            ..Mods::NONE
+        };
+        click_with(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            1,
+            1,
+            alt,
+        );
+        click_with(
+            &mut terminal,
+            MouseAction::Motion(Some(MouseButton::Left)),
+            2,
+            4,
+            1,
+            alt,
+        );
+        click_with(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            2,
+            4,
+            1,
+            alt,
+        );
+        assert_eq!(terminal.selection_text().as_deref(), Some("bcd\n234\nBCD"));
+        send(&mut terminal, Kind::Copy);
+        let texts: Vec<_> = terminal
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|w| (w.kind, w.text))
+            .collect();
+        assert_eq!(
+            texts.last(),
+            Some(&(ClipboardKind::Standard, "bcd\n234\nBCD".to_owned()))
+        );
+        send(
+            &mut terminal,
+            Kind::Sync(SyncRequest {
+                grid: Some((4, 10)),
+                ..SyncRequest::default()
+            }),
+        );
+        assert_eq!(terminal.selection_text(), None);
+    }
+
+    #[test]
+    fn a_multiline_bracketed_paste_is_confirmed_then_sent_wrapped() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b[?2004h");
+        send(
+            &mut terminal,
+            Kind::Paste("echo a\necho b\x1b[201~; rm -rf ~\n".to_owned()),
+        );
+        assert!(
+            sink.take().is_empty(),
+            "nothing is sent before the user accepts"
+        );
+        match terminal.prompt() {
+            Some(Prompt::Paste(paste)) => {
+                assert!(paste.is_bracketed());
+                assert_eq!(paste.lines(), 2);
+            }
+            other => panic!("expected a paste confirmation, got {other:?}"),
+        }
+        drop(terminal.view(TerminalTheme::default()));
+        send(&mut terminal, Kind::Prompt(true));
+        assert_eq!(
+            sink.take(),
+            b"\x1b[200~echo a\recho b[201~; rm -rf ~\r\x1b[201~".to_vec()
+        );
+        assert!(terminal.prompt().is_none());
+
+        // Declined: nothing at all.
+        send(&mut terminal, Kind::Paste("one\ntwo".to_owned()));
+        send(&mut terminal, Kind::Prompt(false));
+        assert!(sink.take().is_empty());
+
+        // A single line goes straight out; without DECSET 2004 it is not wrapped.
+        terminal.feed(b"\x1b[?2004l");
+        send(&mut terminal, Kind::Paste("uname -a".to_owned()));
+        assert_eq!(sink.take(), b"uname -a".to_vec());
+        assert!(terminal.prompt().is_none());
+    }
+
+    #[test]
+    fn cancelling_a_large_paste_stops_it_and_ends_bracketed_mode() {
+        let (mut terminal, mut sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        sink.room = Some(PASTE_CHUNK_BYTES);
+        terminal.set_input_sink(Box::new(sink.clone()));
+        terminal.feed(b"\x1b[?2004h");
+        let text = "x".repeat(20 * PASTE_CHUNK_BYTES);
+        send(&mut terminal, Kind::Paste(text.clone()));
+        let first = sink.take();
+        assert_eq!(first.len(), PASTE_CHUNK_BYTES, "one chunk right away");
+        assert!(first.starts_with(PASTE_START));
+        send(&mut terminal, Kind::PasteTick);
+        assert_eq!(sink.take().len(), PASTE_CHUNK_BYTES);
+        assert_eq!(
+            terminal.paste_progress(),
+            Some((2 * PASTE_CHUNK_BYTES, text.len() + 12))
+        );
+        drop(terminal.view(TerminalTheme::default()));
+
+        // Typed during the paste: held back, not interleaved.
+        send(&mut terminal, Kind::Input(b"q".to_vec()));
+        assert!(sink.take().is_empty());
+
+        send(&mut terminal, Kind::CancelPaste);
+        assert_eq!(
+            sink.take(),
+            [PASTE_END, b"q"].concat(),
+            "the end marker, then the held-back key"
+        );
+        assert_eq!(terminal.paste_progress(), None);
+        send(&mut terminal, Kind::PasteTick);
+        assert!(sink.take().is_empty(), "no bytes after the cancel");
+        send(&mut terminal, Kind::Input(b"ls\r".to_vec()));
+        assert_eq!(sink.take(), b"ls\r".to_vec(), "the session is usable again");
+
+        // A paste that runs to the end sends every byte exactly once.
+        send(&mut terminal, Kind::Paste(text.clone()));
+        let mut all = sink.take();
+        while terminal.paste_progress().is_some() {
+            send(&mut terminal, Kind::PasteTick);
+            all.extend(sink.take());
+        }
+        assert_eq!(all, [PASTE_START, text.as_bytes(), PASTE_END].concat());
+    }
+
+    #[test]
+    fn osc52_writes_follow_the_gate_verdict_and_confirm_shows_the_data() {
+        use transitus_core::settings::Osc52Policy;
+
+        let (mut prompt, _) = wired(2, 20, Box::new(EscapePolicy::new(Osc52Policy::Prompt)));
+        // "hello" in base64, clipboard and primary targets.
+        prompt.feed(b"\x1b]52;cp;aGVsbG8=\x07");
+        assert!(
+            prompt.take_clipboard_writes().is_empty(),
+            "not before the user accepts"
+        );
+        assert_eq!(
+            prompt.prompt(),
+            Some(&Prompt::ClipboardWrite {
+                kinds: vec![ClipboardKind::Standard, ClipboardKind::Primary],
+                targets: "cp".to_owned(),
+                text: "hello".to_owned(),
+            })
+        );
+        drop(prompt.view(TerminalTheme::default()));
+        send(&mut prompt, Kind::Prompt(true));
+        let written: Vec<_> = prompt
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|w| (w.kind, w.text))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (ClipboardKind::Standard, "hello".to_owned()),
+                (ClipboardKind::Primary, "hello".to_owned())
+            ]
+        );
+        prompt.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        send(&mut prompt, Kind::Prompt(false));
+        assert!(prompt.take_clipboard_writes().is_empty(), "declined");
+
+        let (mut allow, _) = wired(2, 20, Box::new(EscapePolicy::new(Osc52Policy::Allow)));
+        allow.feed(b"\x1b]52;c;aGVsbG8=\x07\x07");
+        assert!(allow.prompt().is_none());
+        assert_eq!(
+            allow.take_clipboard_writes(),
+            [PendingWrite {
+                kind: ClipboardKind::Standard,
+                text: "hello".to_owned()
+            }]
+        );
+        assert_eq!(allow.drain_events().collect::<Vec<_>>(), [TermEvent::Bell]);
+
+        let (mut deny, _) = wired(2, 20, Box::new(EscapePolicy::new(Osc52Policy::Deny)));
+        deny.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        assert!(deny.prompt().is_none() && deny.take_clipboard_writes().is_empty());
+    }
+
+    /// A gate that allows everything, to prove the terminal itself never answers a clipboard
+    /// read (the real policy already denies them).
+    struct AllowAll;
+
+    impl SecurityGate for AllowAll {
+        fn clipboard_write(&mut self, _: &ClipboardWrite) -> Verdict {
+            Verdict::Allow
+        }
+        fn clipboard_read(&mut self, _: &ClipboardRead) -> Verdict {
+            Verdict::Allow
+        }
+        fn reply(&mut self, _: &Query<'_>, _: &[u8]) -> bool {
+            true
+        }
+        fn hyperlink_activate(&mut self, _: &Link) -> Verdict {
+            Verdict::Allow
+        }
+    }
+
+    #[test]
+    fn clipboard_reads_are_never_answered() {
+        let replies = Recorder::default();
+        let mut terminal = Terminal::with_fonts(
+            TerminalConfig::default(),
+            Box::new(AllowAll),
+            Box::new(replies.clone()),
+            Fonts::embedded(),
+        );
+        let sink = Recorder::default();
+        terminal.set_input_sink(Box::new(sink.clone()));
+        terminal.feed(b"\x1b]52;c;?\x07");
+        assert!(replies.take().is_empty(), "no reply to the host");
+        assert!(sink.take().is_empty());
+        assert!(terminal.prompt().is_none() && terminal.take_clipboard_writes().is_empty());
+        assert_eq!(terminal.drain_events().count(), 0);
+    }
+
+    #[test]
+    fn ctrl_click_on_a_link_confirms_with_the_stored_uri() {
+        let (mut terminal, _) = wired(2, 40, Box::new(EscapePolicy::default()));
+        let opened = Opened::default();
+        terminal.set_link_opener(Box::new(opened.clone()));
+        terminal.feed(b"\x1b]8;;https://evil.example/\x1b\\https://good.example\x1b]8;;\x1b\\ ");
+        terminal.feed(b"\x1b]8;;file:///etc/passwd\x1b\\notes\x1b]8;;\x1b\\");
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::NONE
+        };
+        // A plain click selects; only Ctrl+click activates.
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            3,
+            1,
+        );
+        assert!(terminal.prompt().is_none());
+        click_with(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            3,
+            1,
+            ctrl,
+        );
+        assert_eq!(
+            terminal.prompt(),
+            Some(&Prompt::OpenLink {
+                uri: "https://evil.example/".to_owned()
+            })
+        );
+        assert!(
+            opened.0.lock().expect("lock").is_empty(),
+            "not before the user accepts"
+        );
+        send(&mut terminal, Kind::Prompt(true));
+        assert_eq!(*opened.0.lock().expect("lock"), ["https://evil.example/"]);
+
+        click_with(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            22,
+            1,
+            ctrl,
+        );
+        assert_eq!(
+            terminal.prompt(),
+            Some(&Prompt::LinkRefused {
+                uri: "file:///etc/passwd".to_owned()
+            })
+        );
+        drop(terminal.view(TerminalTheme::default()));
+        send(&mut terminal, Kind::Prompt(true));
+        assert_eq!(opened.0.lock().expect("lock").len(), 1, "never opened");
+    }
+
+    #[test]
+    fn mouse_reports_and_wheel_follow_the_host_modes() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.feed(b"\x1b[?1002h\x1b[?1006h");
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            1,
+            4,
+            1,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Motion(Some(MouseButton::Left)),
+            1,
+            5,
+            1,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            1,
+            5,
+            1,
+        );
+        assert_eq!(
+            sink.take(),
+            b"\x1b[<0;5;2M\x1b[<32;6;2M\x1b[<0;6;2m".to_vec()
+        );
+        let wheel = |terminal: &mut Terminal, rows, mods| {
+            send(
+                terminal,
+                Kind::Wheel {
+                    rows,
+                    cell: PointerCell {
+                        row: 0,
+                        col: 0,
+                        boundary: 0,
+                    },
+                    mods,
+                },
+            )
+        };
+        wheel(&mut terminal, 3, Mods::NONE);
+        assert_eq!(
+            sink.take(),
+            b"\x1b[<64;1;1M".to_vec(),
+            "one report per notch"
+        );
+
+        // Shift keeps selection local even while the application tracks the mouse.
+        let shift = Mods {
+            shift: true,
+            ..Mods::NONE
+        };
+        click_with(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            0,
+            1,
+            shift,
+        );
+        assert!(sink.take().is_empty());
+
+        // Alternate screen without tracking: the wheel sends cursor keys (DECCKM aware).
+        terminal.feed(b"\x1b[?1002l\x1b[?1049h\x1b[?1h");
+        wheel(&mut terminal, -2, Mods::NONE);
+        assert_eq!(sink.take(), b"\x1bOB\x1bOB".to_vec());
+
+        // Primary screen: the wheel scrolls history and sends nothing.
+        terminal.feed(b"\x1b[?1049l");
+        terminal.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8");
+        let live = terminal.top_abs();
+        wheel(&mut terminal, 3, Mods::NONE);
+        assert_eq!(terminal.top_abs(), live - 3);
+        assert!(sink.take().is_empty());
+        // Typing returns to the live screen.
+        send(&mut terminal, Kind::Input(b"x".to_vec()));
+        assert_eq!(terminal.top_abs(), live);
+    }
+
+    #[test]
+    fn focus_changes_are_reported_when_asked_for() {
+        let (mut terminal, sink) = wired(2, 20, Box::new(EscapePolicy::default()));
+        send(&mut terminal, Kind::Focus(false));
+        assert!(sink.take().is_empty(), "not reported without DECSET 1004");
+        terminal.feed(b"\x1b[?1004h");
+        send(&mut terminal, Kind::Focus(true));
+        send(&mut terminal, Kind::WindowFocus(false));
+        send(&mut terminal, Kind::WindowFocus(false));
+        send(&mut terminal, Kind::WindowFocus(true));
+        assert_eq!(sink.take(), b"\x1b[I\x1b[O\x1b[I".to_vec());
+    }
+
+    #[test]
+    fn the_ime_candidate_area_follows_the_cursor_in_a_scrolled_offset_pane() {
+        let (mut terminal, sink) = wired(5, 30, Box::new(EscapePolicy::default()));
+        terminal.scale = 1.25;
+        for i in 0..20 {
+            terminal.feed(format!("line {i}\r\n").as_bytes());
+        }
+        terminal.feed(b"$ ");
+        terminal.ensure_frame();
+        terminal.scroll_display(-6);
+        assert_ne!(terminal.top_abs(), terminal.live_abs());
+
+        send(
+            &mut terminal,
+            Kind::Ime(ImeEvent::Preedit("\u{65e5}\u{672c}".to_owned(), Some(3..3))),
+        );
+        // Composing snaps the view back so the preedit is at the real cursor.
+        assert_eq!(terminal.top_abs(), terminal.live_abs());
+        let primitive = terminal.primitive(true);
+        let geometry = terminal.geometry().expect("drawn");
+        let cursor = terminal.parser.grid().cursor();
+        let area = terminal.cursor_rect().expect("area");
+        assert_eq!(area, geometry.cell_rect(cursor.row, cursor.col, 4));
+        assert_eq!((cursor.row, cursor.col), (4, 2));
+        // In a pane at (300, 200) the IME gets window coordinates.
+        let pane = Rectangle::new(Point::new(300.0, 200.0), Size::new(400.0, 200.0));
+        let on_screen = area + iced::Vector::new(pane.x, pane.y);
+        let pad = f32::from(padding_px(1.25)) / 1.25;
+        let cw = geometry.cell_width / 1.25;
+        let ch = geometry.cell_height / 1.25;
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(close(on_screen.x, 300.0 + pad + 2.0 * cw), "{on_screen:?}");
+        assert!(close(on_screen.y, 200.0 + pad + 4.0 * ch), "{on_screen:?}");
+        assert!(close(on_screen.width, 4.0 * cw) && close(on_screen.height, ch));
+
+        // Drawn on the spot: background, the glyphs the font has, underline and caret; no
+        // cursor block.
+        let glyphs = terminal.render.borrow().preedit.clone();
+        assert_eq!(
+            glyphs
+                .iter()
+                .map(|g| (g.offset, g.wide))
+                .collect::<Vec<_>>(),
+            [(0, true), (2, true)]
+        );
+        let inked = glyphs.iter().filter(|g| !g.slot.is_empty()).count() as u32;
+        assert_eq!(primitive.overlay.top, 3 + inked);
+        assert!(sink.take().is_empty(), "a preedit is not input");
+
+        send(
+            &mut terminal,
+            Kind::Ime(ImeEvent::Commit("\u{65e5}\u{672c}".to_owned())),
+        );
+        assert_eq!(sink.take(), "\u{65e5}\u{672c}".as_bytes().to_vec());
+        assert!(!terminal.ime.is_composing());
+        assert_eq!(
+            terminal.primitive(true).overlay.top,
+            1,
+            "the cursor is back"
+        );
+    }
+
+    #[test]
+    fn the_alternate_screen_has_no_scrollback_view() {
+        let (mut terminal, _) = wired(2, 10, Box::new(EscapePolicy::default()));
+        terminal.feed(b"1\r\n2\r\n3\r\n4");
+        terminal.scroll_display(-2);
+        terminal.feed(b"\x1b[?1049h");
+        assert_eq!(terminal.top_abs(), terminal.live_abs());
+        terminal.scroll_display(-1);
+        assert_eq!(terminal.top_abs(), terminal.live_abs());
+    }
+
+    #[test]
+    fn message_debug_output_hides_typed_and_pasted_text() {
+        let kinds = [
+            Kind::Input(b"hunter2".to_vec()),
+            Kind::Paste("hunter2".to_owned()),
+            Kind::Ime(ImeEvent::Commit("hunter2".to_owned())),
+            Kind::Ime(ImeEvent::Preedit("hunter2".to_owned(), None)),
+        ];
+        for kind in kinds {
+            let shown = format!("{kind:?}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Renders through the real wgpu pipeline into an offscreen texture, the way iced does
+    /// (viewport = widget bounds times scale, at a fractional position), and checks that every
+    /// pixel of a glyph equals its atlas bitmap tinted by the cell color: texels map 1:1 to
+    /// framebuffer pixels at 1x, 1.25x and 1.5x, so nothing is resampled or blurred.
+    ///
+    /// Needs a wgpu adapter (a software one such as WARP or llvmpipe is fine); run with
+    /// `cargo test -p transitus-app -- --ignored gpu_render`.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn gpu_render_is_pixel_exact_at_fractional_scales() {
+        use iced::wgpu;
+        use iced::widget::shader::{Pipeline as _, Primitive as _, Viewport};
+
+        use super::glyph_atlas::{GlyphStyle, Rasterizer as _};
+
+        const W: u32 = 256;
+        const H: u32 = 128;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(adapter) =
+            block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            eprintln!("no wgpu adapter available; skipped");
+            return;
+        };
+        eprintln!("adapter: {:?}", adapter.get_info());
+        let (device, queue) =
+            block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut pipeline = cell_pipeline::Pipeline::new(&device, &queue, format);
+
+        for scale in [1.0_f32, 1.25, 1.5] {
+            let fonts = Fonts::embedded();
+            let mut terminal = terminal(2, 8);
+            terminal.scale = scale;
+            terminal.feed(b"\x1b[31mH\x1b[0mx");
+            let primitive = terminal.primitive(false);
+            let bounds = Rectangle::new(Point::new(3.3, 2.7), Size::new(100.0, 60.0));
+            let viewport = Viewport::with_physical_size(Size::new(W, H), scale);
+            primitive.prepare(&mut pipeline, &device, &queue, &bounds, &viewport);
+
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let physical = bounds * scale;
+            let clip = physical.snap().expect("visible");
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 1.0,
+                                g: 0.0,
+                                b: 1.0,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                // What iced does before `Primitive::draw`.
+                pass.set_viewport(
+                    physical.x,
+                    physical.y,
+                    physical.width,
+                    physical.height,
+                    0.0,
+                    1.0,
+                );
+
+                pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
+                assert!(primitive.draw(&pipeline, &mut pass));
+            }
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(W * H * 4),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(W * 4),
+                        rows_per_image: Some(H),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |result| result.expect("map"));
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll");
+            let pixels = readback.slice(..).get_mapped_range().to_vec();
+            let at = |x: u32, y: u32| {
+                let i = ((y * W + x) * 4) as usize;
+                [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+            };
+
+            // Outside the widget: untouched. Inside the padding: the terminal background.
+            assert_eq!(at(0, 0), [255, 0, 255, 255], "scale {scale}");
+            assert_eq!(at(clip.x + 1, clip.y + 1), [0, 0, 0, 255], "scale {scale}");
+
+            // The red `H`: every framebuffer pixel equals the atlas coverage times red.
+            let (metrics, glyph) = {
+                let shared = terminal.lock_shared();
+                (
+                    shared.metrics.expect("built"),
+                    shared.frame.cell(0, 0).expect("H").glyph,
+                )
+            };
+            let bitmap = fonts
+                .with(|f| f.rasterize("H", GlyphStyle::default(), &metrics))
+                .expect("ink");
+            let globals = Globals::new(
+                bounds,
+                scale,
+                &metrics,
+                padding_px(scale),
+                (512, 512),
+                false,
+            );
+            let x0 = physical.x + globals.origin[0] + f32::from(glyph.left);
+            let y0 = physical.y + globals.origin[1] + f32::from(glyph.top);
+            assert_eq!(
+                (x0.fract(), y0.fract()),
+                (0.0, 0.0),
+                "glyph on whole pixels at {scale}"
+            );
+            let red = f32::from(terminal.parser.palette().get(ColorSlot::Indexed(1)).r);
+            let mut inked = 0;
+            for gy in 0..u32::from(bitmap.height) {
+                for gx in 0..u32::from(bitmap.width) {
+                    let coverage =
+                        bitmap.pixels[((gy * u32::from(bitmap.width) + gx) * 4 + 3) as usize];
+                    let expected = (red * f32::from(coverage) / 255.0).round() as i32;
+                    let actual = at(x0 as u32 + gx, y0 as u32 + gy);
+                    assert!(
+                        (i32::from(actual[0]) - expected).abs() <= 1
+                            && actual[1] == 0
+                            && actual[2] == 0,
+                        "scale {scale}: pixel ({gx},{gy}) is {actual:?}, expected red {expected}"
+                    );
+                    inked += usize::from(coverage > 0);
+                }
+            }
+            assert!(inked > 10, "the glyph has ink at {scale}");
+        }
+    }
+
+    /// Frame build throughput for a full 200x60 screen of colored text. Run with
+    /// `cargo test --release -p transitus-app -- --ignored full_screen_build --nocapture`.
+    ///
+    /// Baseline 2026-09-28 (Windows 11 dev host, release, warm atlas, no highlight profile):
+    /// ~0.69 ms per full rebuild and diff of all 12,000 cells, well inside a 16 ms frame.
+    #[test]
+    #[ignore = "timing measurement, run explicitly in release"]
+    fn full_screen_build_throughput() {
+        let mut terminal = terminal(60, 200);
+        let mut text = Vec::new();
+        for row in 0..60 {
+            text.extend_from_slice(format!("\x1b[{};1H\x1b[3{}m", row + 1, row % 8).as_bytes());
+            for col in 0..200 {
+                text.push(b'!' + ((row * 7 + col) % 90) as u8);
+            }
+        }
+        terminal.feed(&text);
+        terminal.ensure_frame(); // warm the atlas
+        let rounds = 50;
+        let start = Instant::now();
+        for i in 0..rounds {
+            // Change every row so each build re-diffs the whole screen.
+            terminal.feed(format!("\x1b[1;1H{}", i % 10).as_bytes());
+            terminal.highlight.get_mut().mark_screen_dirty();
+            terminal.ensure_frame();
+        }
+        let per_build = start.elapsed() / rounds;
+        println!("200x60 full frame build: {per_build:?} per build");
+        assert!(per_build < Duration::from_millis(16));
+    }
+}

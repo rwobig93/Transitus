@@ -1,0 +1,439 @@
+//! Theme system: a dark built-in default, a light built-in, and user theme files.
+//!
+//! A theme is a small TOML file (`themes/dark.toml` is the reference shape):
+//!
+//! ```toml
+//! id = "dark"          # lowercase ascii letters, digits, `-` and `_`
+//! name = "Dark"        # shown in the UI
+//!
+//! [palette]            # every key is required, `#rrggbb` only
+//! background = "#1b1d23"
+//! text = "#d7dae0"
+//! primary = "#4f8cff"
+//! success = "#4caf78"
+//! warning = "#e0a030"
+//! danger = "#e05561"
+//! ```
+//!
+//! Unknown keys are rejected so a typo cannot silently fall back to a default color.
+//!
+//! # Loading and errors
+//!
+//! [`ThemeCatalog::load`] starts from the two built-ins (embedded at build time from the
+//! repository's `themes/` directory) and adds every `*.toml` file in the user themes directory
+//! (`<config dir>/themes`). A file that fails to read or validate is never applied and never
+//! replaced by a silent fallback: it is recorded in [`ThemeCatalog::errors`] so the settings
+//! screen can show it. A user theme whose `id` equals a built-in's replaces that built-in; this
+//! is how a user theme is selected today, because `UserSettings::theme` only offers
+//! Dark/Light/System (there is no setting that names another theme).
+//!
+//! # Font
+//!
+//! The bundled monospace font is JetBrains Mono v2.304 (SIL Open Font License 1.1, text in
+//! `assets/fonts/OFL.txt`), used as the default UI and terminal font ([`MONO_FONT`]).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use iced::theme::{Mode, Palette};
+use iced::{Color, Font};
+use serde::Deserialize;
+use transitus_core::settings::ThemeChoice;
+
+/// Id of the built-in dark theme, the default.
+pub const DARK_ID: &str = "dark";
+/// Id of the built-in light theme.
+pub const LIGHT_ID: &str = "light";
+
+const DARK_TOML: &str = include_str!("../../../themes/dark.toml");
+const LIGHT_TOML: &str = include_str!("../../../themes/light.toml");
+
+/// Sub-directory of the config directory that user theme files are read from.
+const USER_THEMES_DIR: &str = "themes";
+
+/// The bundled monospace font, used as the default UI and terminal font.
+pub const MONO_FONT: Font = Font::with_name("JetBrains Mono");
+
+/// Font files handed to iced at startup so [`MONO_FONT`] resolves without a system install.
+pub const FONT_FILES: [&[u8]; 2] = [
+    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+];
+
+/// Why a theme could not be loaded. Deliberately has no `Display`: the wording shown to the user
+/// lives in `strings::theme_error`.
+#[derive(Debug)]
+pub enum ThemeError {
+    Read(std::io::Error),
+    Parse(toml::de::Error),
+    InvalidColor { field: &'static str, value: String },
+    InvalidId(String),
+    EmptyName,
+    DuplicateId(String),
+}
+
+impl From<toml::de::Error> for ThemeError {
+    fn from(err: toml::de::Error) -> Self {
+        Self::Parse(err)
+    }
+}
+
+/// A user theme file that was rejected, kept so the UI can surface it.
+#[derive(Debug)]
+pub struct ThemeLoadError {
+    pub path: PathBuf,
+    pub error: ThemeError,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    id: String,
+    name: String,
+    palette: PaletteFile,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaletteFile {
+    background: String,
+    text: String,
+    primary: String,
+    success: String,
+    warning: String,
+    danger: String,
+}
+
+/// A validated theme, ready to hand to iced.
+#[derive(Clone, Debug)]
+pub struct AppTheme {
+    pub id: String,
+    pub name: String,
+    iced: iced::Theme,
+}
+
+impl AppTheme {
+    /// Parses and validates the contents of a theme file.
+    pub fn parse(source: &str) -> Result<Self, ThemeError> {
+        let file: ThemeFile = toml::from_str(source)?;
+        if !is_valid_id(&file.id) {
+            return Err(ThemeError::InvalidId(file.id));
+        }
+        if file.name.trim().is_empty() {
+            return Err(ThemeError::EmptyName);
+        }
+        let p = &file.palette;
+        let palette = Palette {
+            background: parse_color("background", &p.background)?,
+            text: parse_color("text", &p.text)?,
+            primary: parse_color("primary", &p.primary)?,
+            success: parse_color("success", &p.success)?,
+            warning: parse_color("warning", &p.warning)?,
+            danger: parse_color("danger", &p.danger)?,
+        };
+        let iced = iced::Theme::custom(file.name.clone(), palette);
+        Ok(Self {
+            id: file.id,
+            name: file.name,
+            iced,
+        })
+    }
+
+    /// The theme in the form iced renders with.
+    pub fn iced(&self) -> iced::Theme {
+        self.iced.clone()
+    }
+}
+
+fn is_valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn parse_color(field: &'static str, value: &str) -> Result<Color, ThemeError> {
+    let invalid = || ThemeError::InvalidColor {
+        field,
+        value: value.to_owned(),
+    };
+    let hex = value.strip_prefix('#').ok_or_else(invalid)?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid());
+    Ok(Color::from_rgb8(channel(0)?, channel(2)?, channel(4)?))
+}
+
+/// Every theme available to the app plus the user theme files that were rejected.
+#[derive(Debug)]
+pub struct ThemeCatalog {
+    themes: Vec<AppTheme>,
+    pub errors: Vec<ThemeLoadError>,
+}
+
+impl ThemeCatalog {
+    /// The two built-in themes only.
+    pub fn builtin() -> Self {
+        let parse = |source| AppTheme::parse(source).expect("built-in theme is valid");
+        Self {
+            themes: vec![parse(DARK_TOML), parse(LIGHT_TOML)],
+            errors: Vec::new(),
+        }
+    }
+
+    /// The built-ins plus every `*.toml` file under `<config_dir>/themes`. A missing directory
+    /// is normal (no user themes); every other failure is recorded in [`Self::errors`].
+    pub fn load(config_dir: &Path) -> Self {
+        let mut catalog = Self::builtin();
+        let dir = config_dir.join(USER_THEMES_DIR);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return catalog,
+            Err(err) => {
+                catalog.errors.push(ThemeLoadError {
+                    path: dir,
+                    error: ThemeError::Read(err),
+                });
+                return catalog;
+            }
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+            .collect();
+        paths.sort();
+
+        let mut seen_user_ids: Vec<String> = Vec::new();
+        for path in paths {
+            let loaded = fs::read_to_string(&path)
+                .map_err(ThemeError::Read)
+                .and_then(|source| AppTheme::parse(&source))
+                .and_then(|theme| {
+                    if seen_user_ids.contains(&theme.id) {
+                        Err(ThemeError::DuplicateId(theme.id))
+                    } else {
+                        Ok(theme)
+                    }
+                });
+            match loaded {
+                Ok(theme) => {
+                    seen_user_ids.push(theme.id.clone());
+                    catalog.insert(theme);
+                }
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), ?error, "rejected user theme file");
+                    catalog.errors.push(ThemeLoadError { path, error });
+                }
+            }
+        }
+        catalog
+    }
+
+    /// Adds `theme`, replacing any existing theme with the same id.
+    fn insert(&mut self, theme: AppTheme) {
+        match self.themes.iter_mut().find(|t| t.id == theme.id) {
+            Some(slot) => *slot = theme,
+            None => self.themes.push(theme),
+        }
+    }
+
+    /// Every available theme, built-ins first.
+    #[cfg(test)]
+    pub fn themes(&self) -> &[AppTheme] {
+        &self.themes
+    }
+
+    /// The theme to render with for `choice`; `system` is the OS light/dark mode, used only for
+    /// [`ThemeChoice::System`] (unknown mode counts as dark, the default).
+    pub fn resolve(&self, choice: ThemeChoice, system: Mode) -> &AppTheme {
+        let id = match (choice, system) {
+            (ThemeChoice::Light, _) | (ThemeChoice::System, Mode::Light) => LIGHT_ID,
+            (ThemeChoice::Dark, _) | (ThemeChoice::System, _) => DARK_ID,
+        };
+        self.themes
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap_or(&self.themes[0])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn theme_toml(id: &str, background: &str) -> String {
+        format!(
+            "id = \"{id}\"\nname = \"Custom\"\n[palette]\nbackground = \"{background}\"\n\
+             text = \"#ffffff\"\nprimary = \"#0000ff\"\nsuccess = \"#00ff00\"\n\
+             warning = \"#ffff00\"\ndanger = \"#ff0000\"\n"
+        )
+    }
+
+    #[test]
+    fn builtin_dark_and_light_render_different_colors() {
+        let catalog = ThemeCatalog::builtin();
+
+        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None);
+        let light = catalog.resolve(ThemeChoice::Light, Mode::None);
+
+        assert_eq!(dark.id, DARK_ID);
+        assert_eq!(light.id, LIGHT_ID);
+        let (dark, light) = (dark.iced().palette(), light.iced().palette());
+        assert_ne!(dark.background, light.background);
+        assert_ne!(dark.text, light.text);
+        // Dark means a dark background with light text; light is the reverse.
+        let luma = |c: Color| c.r + c.g + c.b;
+        assert!(luma(dark.background) < luma(dark.text));
+        assert!(luma(light.background) > luma(light.text));
+    }
+
+    #[test]
+    fn system_choice_follows_the_os_mode_and_defaults_to_dark() {
+        let catalog = ThemeCatalog::builtin();
+
+        assert_eq!(
+            catalog.resolve(ThemeChoice::System, Mode::Light).id,
+            LIGHT_ID
+        );
+        assert_eq!(catalog.resolve(ThemeChoice::System, Mode::Dark).id, DARK_ID);
+        assert_eq!(catalog.resolve(ThemeChoice::System, Mode::None).id, DARK_ID);
+        // An explicit choice ignores the OS mode.
+        assert_eq!(catalog.resolve(ThemeChoice::Dark, Mode::Light).id, DARK_ID);
+        assert_eq!(catalog.resolve(ThemeChoice::Light, Mode::Dark).id, LIGHT_ID);
+    }
+
+    #[test]
+    fn parsed_palette_matches_the_file() {
+        let theme = AppTheme::parse(&theme_toml("mine", "#102030")).expect("valid theme");
+
+        let palette = theme.iced().palette();
+        assert_eq!(palette.background, Color::from_rgb8(0x10, 0x20, 0x30));
+        assert_eq!(palette.text, Color::WHITE);
+        assert_eq!(palette.primary, Color::from_rgb8(0, 0, 0xff));
+        assert_eq!(theme.name, "Custom");
+    }
+
+    #[test]
+    fn malformed_theme_sources_are_rejected_with_a_reason() {
+        let color = |source: &str, field: &str| {
+            matches!(
+                AppTheme::parse(source),
+                Err(ThemeError::InvalidColor { field: f, .. }) if f == field
+            )
+        };
+        assert!(color(&theme_toml("mine", "red"), "background"));
+        assert!(color(&theme_toml("mine", "#12345"), "background"));
+        assert!(color(&theme_toml("mine", "#12345g"), "background"));
+        assert!(color(&theme_toml("mine", "#1234567"), "background"));
+
+        assert!(matches!(
+            AppTheme::parse(&theme_toml("Mine!", "#102030")),
+            Err(ThemeError::InvalidId(_))
+        ));
+        assert!(matches!(
+            AppTheme::parse(&theme_toml("", "#102030")),
+            Err(ThemeError::InvalidId(_))
+        ));
+        let blank_name = theme_toml("mine", "#102030").replace("name = \"Custom\"", "name = \" \"");
+        assert!(matches!(
+            AppTheme::parse(&blank_name),
+            Err(ThemeError::EmptyName)
+        ));
+
+        // Not TOML, a misspelled key (missing `danger`), and an unknown key.
+        let misspelled = theme_toml("mine", "#102030").replace("danger", "dangr");
+        let unknown_key = format!("{}extra = 1\n", theme_toml("mine", "#102030"));
+        for source in [
+            "not toml at all = = =",
+            misspelled.as_str(),
+            unknown_key.as_str(),
+        ] {
+            assert!(
+                matches!(AppTheme::parse(source), Err(ThemeError::Parse(_))),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_user_theme_directory_is_not_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let catalog = ThemeCatalog::load(dir.path());
+
+        assert!(catalog.errors.is_empty());
+        assert_eq!(catalog.themes().len(), 2);
+    }
+
+    #[test]
+    fn malformed_user_theme_is_surfaced_and_never_applied() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let themes = dir.path().join(USER_THEMES_DIR);
+        fs::create_dir_all(&themes).expect("mkdir");
+        fs::write(themes.join("broken.toml"), "id = \"dark\"\nname = ").expect("write");
+        fs::write(themes.join("notes.txt"), "ignored, not a theme file").expect("write");
+
+        let catalog = ThemeCatalog::load(dir.path());
+
+        assert_eq!(catalog.errors.len(), 1);
+        assert!(catalog.errors[0].path.ends_with("broken.toml"));
+        assert!(matches!(catalog.errors[0].error, ThemeError::Parse(_)));
+        // The built-in dark theme this file tried to replace is untouched.
+        let builtin = ThemeCatalog::builtin();
+        assert_eq!(
+            catalog
+                .resolve(ThemeChoice::Dark, Mode::None)
+                .iced()
+                .palette(),
+            builtin
+                .resolve(ThemeChoice::Dark, Mode::None)
+                .iced()
+                .palette()
+        );
+    }
+
+    #[test]
+    fn user_theme_with_a_builtin_id_replaces_it_and_others_are_added() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let themes = dir.path().join(USER_THEMES_DIR);
+        fs::create_dir_all(&themes).expect("mkdir");
+        fs::write(themes.join("a.toml"), theme_toml("dark", "#010203")).expect("write");
+        fs::write(themes.join("b.toml"), theme_toml("solar", "#040506")).expect("write");
+        fs::write(themes.join("c.toml"), theme_toml("solar", "#070809")).expect("write");
+
+        let catalog = ThemeCatalog::load(dir.path());
+
+        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None);
+        assert_eq!(dark.iced().palette().background, Color::from_rgb8(1, 2, 3));
+        assert_eq!(
+            catalog.themes().len(),
+            3,
+            "dark, light and the first `solar`"
+        );
+        let solar = catalog
+            .themes()
+            .iter()
+            .find(|t| t.id == "solar")
+            .expect("solar");
+        assert_eq!(solar.iced().palette().background, Color::from_rgb8(4, 5, 6));
+        assert_eq!(catalog.errors.len(), 1);
+        assert!(matches!(
+            catalog.errors[0].error,
+            ThemeError::DuplicateId(_)
+        ));
+    }
+
+    #[test]
+    fn bundled_fonts_are_present_and_the_license_ships_with_them() {
+        for font in FONT_FILES {
+            // TrueType (0x00010000) or OpenType/CFF ("OTTO") magic.
+            assert!(font.starts_with(&[0, 1, 0, 0]) || font.starts_with(b"OTTO"));
+        }
+        let license =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/OFL.txt"))
+                .expect("OFL license text next to the fonts");
+        assert!(license.contains("SIL OPEN FONT LICENSE Version 1.1"));
+    }
+}

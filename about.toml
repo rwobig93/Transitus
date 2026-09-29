@@ -15,4 +15,7 @@ accepted = [
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
+    # 4-1: same additions as deny.toml's allow-list (iced 0.14's dependency tree).
+    "BSL-1.0",
+    "CC0-1.0",
 ]

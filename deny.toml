@@ -12,8 +12,16 @@
 # is set explicitly below so a future cargo-deny upgrade cannot silently loosen this policy by
 # changing its default. `version` is documented as "no longer used" in 0.20.x, so it is not
 # set - it would be a no-op.
+#
+# 4-1 note: both ignores below are unmaintained-crate notices (not vulnerabilities) for
+# transitive dependencies of iced 0.14, which D24 pins. They cannot be upgraded away while
+# iced stays on 0.14; drop them (`unused-ignored-advisory` will flag them) when the dedicated
+# iced migration item moves to a release that no longer pulls these crates in.
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; pulled in by metal via wgpu-hal (iced_wgpu), no safe upgrade" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; pulled in by fontdb (cosmic-text) and ab_glyph (winit's sctk-adwaita), no safe upgrade" },
+]
 yanked = "deny"
 unmaintained = "all"
 unused-ignored-advisory = "deny"
@@ -31,6 +39,10 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
+    # 4-1 (iced 0.14's dependency tree): BSL-1.0 (clipboard-win, error-code) and CC0-1.0
+    # (hexf-parse) are permissive and compatible with this project's MIT license.
+    "BSL-1.0",
+    "CC0-1.0",
 ]
 
 [[licenses.exceptions]]

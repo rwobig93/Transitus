@@ -1,0 +1,498 @@
+//! The session form: every draft field of the editor, with edit, validation, dirty tracking and
+//! the write into a stored [`Session`]. Plain data, no iced, so the rules are tested without a
+//! window.
+//!
+//! # Locked fields
+//!
+//! [`FieldPolicy`] says which fields an administrator policy locks. The form follows the
+//! settings screen's rule (`crate::settings_screen`): a locked field is drawn as plain text
+//! with a lock badge, and [`SessionForm::edit`] also refuses an edit of it, because the UI
+//! is not the policy boundary. A locked field is not validated and is never written
+//! ([`SessionForm::apply_to`]): the stored value stays, so a locked field is not part of what
+//! a save changes.
+
+use transitus_core::model::{CredentialRef, FolderId, Session, SessionId};
+use transitus_core::settings::LockedFields;
+
+use super::general::{GeneralForm, JumpDraft};
+use super::protocol_tabs::{ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
+use super::store::References;
+use crate::panels::session_tree::NameError;
+use crate::settings_screen::RowState;
+
+/// One field of the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FieldId {
+    // General tab
+    Name,
+    Folder,
+    Protocol,
+    Host,
+    Port,
+    Credential,
+    Jump,
+    // SSH tab
+    SshAuthMethod,
+    SshProfile,
+    // Telnet tab
+    TelnetTerminalType,
+    // Serial tab
+    SerialDevice,
+    SerialBaudRate,
+    SerialDataBits,
+    SerialParity,
+    SerialStopBits,
+    SerialFlowControl,
+}
+
+impl FieldId {
+    /// Whether the field is on the General tab (the others are on the protocol's tab).
+    pub const fn on_general_tab(self) -> bool {
+        matches!(
+            self,
+            Self::Name
+                | Self::Folder
+                | Self::Protocol
+                | Self::Host
+                | Self::Port
+                | Self::Credential
+                | Self::Jump
+        )
+    }
+}
+
+/// The fields an administrator policy locks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldPolicy {
+    locked: Vec<FieldId>,
+}
+
+impl FieldPolicy {
+    /// The locks that follow from the admin-managed settings. The policy manages the app-wide
+    /// proxy (`proxy`), so a per-session jump host, which would route around it, is locked with
+    /// it. No other settings field maps to a session field yet.
+    pub fn from_settings(locked: &LockedFields) -> Self {
+        let mut policy = Self::default();
+        if locked.proxy {
+            policy.locked.push(FieldId::Jump);
+        }
+        policy
+    }
+
+    /// A policy locking exactly `fields`, for tests.
+    #[cfg(test)]
+    pub fn locking(fields: impl IntoIterator<Item = FieldId>) -> Self {
+        Self {
+            locked: fields.into_iter().collect(),
+        }
+    }
+
+    /// Whether `field` may be edited, validated and written.
+    pub fn allows(&self, field: FieldId) -> bool {
+        !self.locked.contains(&field)
+    }
+}
+
+/// What is wrong with a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    Name(NameError),
+    FolderRequired,
+    FolderMissing,
+    HostEmpty,
+    HostInvalid,
+    PortInvalid,
+    JumpSelf,
+    JumpMissing,
+    JumpLoop,
+    TerminalTypeInvalid,
+    DeviceInvalid,
+    BaudRateInvalid,
+}
+
+/// A validation problem and the field it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormError {
+    pub field: FieldId,
+    pub kind: ErrorKind,
+}
+
+impl FormError {
+    pub const fn new(field: FieldId, kind: ErrorKind) -> Self {
+        Self { field, kind }
+    }
+}
+
+/// One edit of one field. To add a field: add a variant here (or to a protocol's `*Edit`), its
+/// [`FieldId`], the handling in [`SessionForm::edit`], and the view row.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Name(String),
+    Folder(FolderId),
+    /// The session's protocol (new sessions only).
+    Kind(ProtocolKind),
+    Host(String),
+    Port(String),
+    Credential(Option<CredentialRef>),
+    Jump(JumpDraft),
+    /// A field of the protocol tab.
+    Protocol(ProtocolEdit),
+}
+
+impl Edit {
+    pub fn field(&self) -> FieldId {
+        match self {
+            Self::Name(_) => FieldId::Name,
+            Self::Folder(_) => FieldId::Folder,
+            Self::Kind(_) => FieldId::Protocol,
+            Self::Host(_) => FieldId::Host,
+            Self::Port(_) => FieldId::Port,
+            Self::Credential(_) => FieldId::Credential,
+            Self::Jump(_) => FieldId::Jump,
+            Self::Protocol(edit) => edit.field(),
+        }
+    }
+}
+
+/// An edit that was refused because its field cannot be edited (locked by the administrator,
+/// or the protocol of an existing session).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rejected(pub FieldId);
+
+/// The editor's draft of one session.
+#[derive(Clone, Debug)]
+pub struct SessionForm {
+    id: SessionId,
+    is_new: bool,
+    general: GeneralForm,
+    protocols: ProtocolForms,
+    policy: FieldPolicy,
+    /// The drafts as opened, to tell whether anything changed.
+    initial: (GeneralForm, ProtocolForms),
+}
+
+impl SessionForm {
+    /// A form for a new session, in `folder` when given.
+    pub fn new_session(folder: Option<FolderId>, policy: FieldPolicy) -> Self {
+        Self::build(
+            SessionId::random(),
+            true,
+            GeneralForm::new_session(folder),
+            ProtocolForms::default(),
+            policy,
+        )
+    }
+
+    /// A form for editing `session`.
+    pub fn from_session(session: &Session, policy: FieldPolicy) -> Self {
+        Self::build(
+            session.id,
+            false,
+            GeneralForm::from_session(session),
+            ProtocolForms::from_config(&session.protocol),
+            policy,
+        )
+    }
+
+    fn build(
+        id: SessionId,
+        is_new: bool,
+        general: GeneralForm,
+        protocols: ProtocolForms,
+        policy: FieldPolicy,
+    ) -> Self {
+        Self {
+            id,
+            is_new,
+            initial: (general.clone(), protocols.clone()),
+            general,
+            protocols,
+            policy,
+        }
+    }
+
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.is_new
+    }
+
+    pub fn general(&self) -> &GeneralForm {
+        &self.general
+    }
+
+    pub fn protocols(&self) -> &ProtocolForms {
+        &self.protocols
+    }
+
+    pub fn kind(&self) -> ProtocolKind {
+        self.general.protocol
+    }
+
+    /// Whether anything differs from what the form was opened with.
+    pub fn is_dirty(&self) -> bool {
+        self.general != self.initial.0 || self.protocols != self.initial.1
+    }
+
+    /// Whether `field` can be edited. The protocol of an existing session is fixed (its
+    /// protocol settings would not carry over), which shows as [`RowState::Fixed`].
+    pub fn field_state(&self, field: FieldId) -> RowState {
+        if !self.policy.allows(field) {
+            RowState::AdminLocked
+        } else if field == FieldId::Protocol && !self.is_new {
+            RowState::Fixed
+        } else {
+            RowState::Editable
+        }
+    }
+
+    /// Applies an edit unless its field cannot be edited.
+    pub fn edit(&mut self, edit: Edit) -> Result<(), Rejected> {
+        let field = edit.field();
+        if self.field_state(field) != RowState::Editable {
+            return Err(Rejected(field));
+        }
+        match edit {
+            Edit::Name(value) => self.general.name = value,
+            Edit::Folder(folder) => self.general.folder = Some(folder),
+            Edit::Kind(kind) => self.general.set_protocol(kind),
+            Edit::Host(value) => self.general.host = value,
+            Edit::Port(value) => self.general.port = value,
+            Edit::Credential(credential) => self.general.credential = credential,
+            Edit::Jump(jump) => self.general.jump = jump,
+            Edit::Protocol(edit) => self.protocols.edit(edit),
+        }
+        Ok(())
+    }
+
+    /// Everything wrong with the form, in tab and field order: the General tab first.
+    pub fn validate(&self, refs: &dyn References) -> Vec<FormError> {
+        let mut errors = self.general.validate(self.id, &self.policy, refs);
+        errors.extend(self.protocols.validate(self.kind(), &self.policy));
+        errors
+    }
+
+    /// Writes the form into `session` (an existing session, or one made by
+    /// [`SessionForm::new_session_record`]). Only fields the form holds and the policy allows
+    /// are written; everything else stays as it is in `session`.
+    pub fn apply_to(&self, session: &mut Session) {
+        if ProtocolKind::of(&session.protocol) != self.kind() {
+            session.protocol = blank_config(self.kind());
+        }
+        self.general.apply(session, &self.policy);
+        self.protocols.apply(&mut session.protocol, &self.policy);
+    }
+
+    /// The session a new form creates. Validate first: a form without a folder falls back to a
+    /// folder id that does not exist, which the tree shows at the top level.
+    pub fn new_session_record(&self) -> Session {
+        let mut session = Session {
+            id: self.id,
+            name: String::new(),
+            folder: self.general.folder.unwrap_or_else(FolderId::random),
+            tags: Vec::new(),
+            protocol: blank_config(self.kind()),
+            schema_version: Session::SCHEMA_VERSION,
+        };
+        self.apply_to(&mut session);
+        session
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::model::{ProtocolConfig, SshAuthMethod, SshConfigProfileId};
+
+    use super::super::protocol_tabs::{SerialEdit, SshEdit, TelnetEdit};
+    use super::*;
+
+    struct Refs(FolderId);
+
+    impl References for Refs {
+        fn has_folder(&self, id: FolderId) -> bool {
+            id == self.0
+        }
+        fn has_session(&self, _: SessionId) -> bool {
+            false
+        }
+        fn jump_of(&self, _: SessionId) -> Option<SessionId> {
+            None
+        }
+    }
+
+    fn filled(folder: FolderId) -> SessionForm {
+        let mut form = SessionForm::new_session(Some(folder), FieldPolicy::default());
+        form.edit(Edit::Name("core".to_owned())).expect("name");
+        form.edit(Edit::Host("10.0.0.1".to_owned())).expect("host");
+        form
+    }
+
+    #[test]
+    fn a_new_form_is_clean_until_something_is_edited() {
+        let mut form = SessionForm::new_session(None, FieldPolicy::default());
+        assert!(!form.is_dirty());
+
+        form.edit(Edit::Name("x".to_owned())).expect("edit");
+        assert!(form.is_dirty());
+
+        form.edit(Edit::Name(String::new())).expect("edit back");
+        assert!(!form.is_dirty(), "putting the value back is not a change");
+    }
+
+    #[test]
+    fn a_form_missing_its_name_and_host_does_not_validate() {
+        let folder = FolderId::random();
+        let form = SessionForm::new_session(Some(folder), FieldPolicy::default());
+
+        let fields: Vec<FieldId> = form
+            .validate(&Refs(folder))
+            .iter()
+            .map(|e| e.field)
+            .collect();
+
+        assert_eq!(fields, vec![FieldId::Name, FieldId::Host]);
+    }
+
+    #[test]
+    fn the_general_tab_is_reported_before_the_protocol_tab() {
+        let folder = FolderId::random();
+        let mut form = SessionForm::new_session(Some(folder), FieldPolicy::default());
+        form.edit(Edit::Kind(ProtocolKind::Serial)).expect("kind");
+
+        let fields: Vec<FieldId> = form
+            .validate(&Refs(folder))
+            .iter()
+            .map(|e| e.field)
+            .collect();
+
+        assert_eq!(fields, vec![FieldId::Name, FieldId::SerialDevice]);
+    }
+
+    #[test]
+    fn a_locked_field_refuses_edits_and_stays_out_of_the_saved_session() {
+        let folder = FolderId::random();
+        let mut form =
+            SessionForm::new_session(Some(folder), FieldPolicy::locking([FieldId::Host]));
+        assert_eq!(form.field_state(FieldId::Host), RowState::AdminLocked);
+        assert_eq!(form.field_state(FieldId::Name), RowState::Editable);
+
+        let refused = form.edit(Edit::Host("evil.example".to_owned()));
+        form.edit(Edit::Name("core".to_owned())).expect("name");
+        let session = form.new_session_record();
+
+        assert_eq!(refused, Err(Rejected(FieldId::Host)));
+        assert_eq!(form.general().host, "", "the draft did not change");
+        assert_eq!(session.name, "core");
+        let ProtocolConfig::Ssh(config) = &session.protocol else {
+            panic!("ssh config");
+        };
+        assert_eq!(config.host, "", "the locked field is not in the payload");
+    }
+
+    #[test]
+    fn the_admin_proxy_lock_locks_the_jump_host() {
+        let policy = FieldPolicy::from_settings(&LockedFields {
+            proxy: true,
+            ..LockedFields::default()
+        });
+
+        assert!(!policy.allows(FieldId::Jump));
+        assert!(policy.allows(FieldId::Host));
+        let open = FieldPolicy::from_settings(&LockedFields::default());
+        assert!(open.allows(FieldId::Jump));
+    }
+
+    #[test]
+    fn the_protocol_of_an_existing_session_is_fixed() {
+        let folder = FolderId::random();
+        let session = filled(folder).new_session_record();
+        let mut form = SessionForm::from_session(&session, FieldPolicy::default());
+        assert_eq!(form.field_state(FieldId::Protocol), RowState::Fixed);
+
+        let refused = form.edit(Edit::Kind(ProtocolKind::Telnet));
+
+        assert_eq!(refused, Err(Rejected(FieldId::Protocol)));
+        assert_eq!(form.kind(), ProtocolKind::Ssh);
+    }
+
+    #[test]
+    fn switching_the_protocol_and_back_keeps_every_entered_value() {
+        let folder = FolderId::random();
+        let mut form = filled(folder);
+        form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(
+            SshAuthMethod::Agent,
+        ))))
+        .expect("auth");
+        form.edit(Edit::Kind(ProtocolKind::Serial)).expect("serial");
+        form.edit(Edit::Protocol(ProtocolEdit::Serial(SerialEdit::Device(
+            "COM7".to_owned(),
+        ))))
+        .expect("device");
+        form.edit(Edit::Kind(ProtocolKind::Telnet)).expect("telnet");
+        form.edit(Edit::Protocol(ProtocolEdit::Telnet(
+            TelnetEdit::TerminalType("vt100".to_owned()),
+        )))
+        .expect("terminal type");
+
+        form.edit(Edit::Kind(ProtocolKind::Ssh)).expect("ssh again");
+
+        assert_eq!(form.general().name, "core");
+        assert_eq!(form.general().host, "10.0.0.1");
+        assert_eq!(form.protocols().ssh.auth_method, SshAuthMethod::Agent);
+        assert_eq!(form.protocols().serial.device, "COM7");
+        assert_eq!(form.protocols().telnet.terminal_type, "vt100");
+    }
+
+    #[test]
+    fn a_new_session_record_holds_the_general_and_protocol_fields() {
+        let folder = FolderId::random();
+        let mut form = filled(folder);
+        form.edit(Edit::Port("2222".to_owned())).expect("port");
+        let profile = SshConfigProfileId::random();
+        form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(Some(
+            profile,
+        )))))
+        .expect("profile");
+
+        let session = form.new_session_record();
+
+        assert_eq!(session.id, form.id());
+        assert_eq!(session.folder, folder);
+        assert_eq!(session.name, "core");
+        let ProtocolConfig::Ssh(config) = &session.protocol else {
+            panic!("ssh config");
+        };
+        assert_eq!(config.host, "10.0.0.1");
+        assert_eq!(config.port, 2222);
+        assert_eq!(config.algorithm_profile, Some(profile));
+    }
+
+    #[test]
+    fn choosing_use_default_for_a_profile_stores_no_override() {
+        let folder = FolderId::random();
+        let mut form = filled(folder);
+        let profile = SshConfigProfileId::random();
+        form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(Some(
+            profile,
+        )))))
+        .expect("profile");
+        let mut session = form.new_session_record();
+        assert_eq!(ssh_profile(&session), Some(profile));
+
+        let mut form = SessionForm::from_session(&session, FieldPolicy::default());
+        form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(None))))
+            .expect("use default");
+        form.apply_to(&mut session);
+
+        assert_eq!(ssh_profile(&session), None);
+    }
+
+    fn ssh_profile(session: &Session) -> Option<SshConfigProfileId> {
+        match &session.protocol {
+            ProtocolConfig::Ssh(config) => config.algorithm_profile,
+            other => panic!("expected ssh, found {other:?}"),
+        }
+    }
+}

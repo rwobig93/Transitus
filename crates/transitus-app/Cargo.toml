@@ -50,3 +50,23 @@ assets = [
 ]
 
 [dependencies]
+# Terminal glyph shaping (+ swash rasterization via its default `swash` feature). Pinned to the
+# 0.15 line iced 0.14 already uses so the tree carries one cosmic-text/fontdb/swash; crates.io
+# latest is 0.19.0 (checked 2026-09-28) - move with the iced migration.
+cosmic-text = "0.15.0"
+# `fontdb::Database` for the bundled-fonts-only context; same version cosmic-text 0.15 uses.
+fontdb = "0.23.0"
+# iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
+# `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
+iced = { version = "0.14.0", features = ["advanced", "tokio"] }
+serde = { version = "1.0.229", features = ["derive"] }
+# Reads Windows Terminal color scheme files (profile editors, color import); already in the tree via transitus-core.
+serde_json = "1.0.151"
+toml = "1.1.6"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-term = { version = "0.1.0", path = "../transitus-term" }
+transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

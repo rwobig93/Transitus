@@ -1,0 +1,696 @@
+//! Window primitives every feature that opens windows shares: the [`WindowRegistry`] (which
+//! windows exist, what each is for, its scale factor and the focus order), [`WindowRequest`]
+//! (how a window is opened) and [`FromWindow`] (scoping subscription messages to one window).
+//!
+//! Nothing here knows about terminals, tabs or protocols. `window_modes` builds the Central and
+//! Session-list modes on it; 7-3 (RDP) and 7-6 (VNC) multi-monitor open their per-monitor
+//! windows through the same registry.
+//!
+//! # For other items (7-3, 7-6)
+//!
+//! 1. Add a [`WindowRole`] variant for your windows and its arm in `WindowModes::view`,
+//!    `title` and `window_closed` (the compiler lists every place).
+//! 2. Open with [`WindowRegistry::open`] and a [`WindowRequest`], for example
+//!    [`WindowRequest::borderless_fullscreen_at`] with a point on the target monitor. Keep your
+//!    per-window state in your own map keyed by `window::Id`, and drop it when `window_closed`
+//!    reports the window gone. Close with [`WindowRegistry::close`].
+//! 3. Read [`WindowRegistry::scale_factor`] and [`WindowRegistry::monitor_size`] for the local
+//!    layout you negotiate; both are filled in after the window opens and follow `Rescaled`.
+//!
+//! # What iced 0.14 provides (and what it does not)
+//!
+//! - Opening, closing and focusing windows (`window::open`, `close`, `gain_focus`), per-window
+//!   `Opened`, `Closed`, `Focused`, `Unfocused` and `Rescaled` events, a scale-factor query
+//!   and the size of the monitor a window is on (`window::monitor_size`).
+//! - No monitor enumeration (no list of monitors, positions or per-monitor scale): a platform
+//!   query through the raw window handle (`window::run`) is needed for that (7-3).
+//! - No z-order query and no "which window is focused" query: focus is known only from
+//!   `Focused`/`Unfocused` events, which the registry records. Stacking is the OS's; the
+//!   registry only chooses which window gets focus after the focused one closes.
+//! - Fullscreen (`Mode::Fullscreen`) is borderless on the window's current monitor; placing a
+//!   window on a given monitor means positioning it there first, which Wayland does not allow
+//!   clients to do.
+//!
+//! # Focus after a close
+//!
+//! When the focused window closes, focus moves to the remaining window that had focus most
+//! recently (the main window if none of them ever had focus, then the oldest). If the OS
+//! already reported focus somewhere else, or the app was not focused at all, nothing is
+//! requested: the registry never steals focus from another application.
+
+// Registry queries 7-3/7-6 use (roles, monitor size) have no caller yet.
+#![allow(dead_code, reason = "window primitives for 7-3 and 7-6")]
+
+use std::collections::BTreeMap;
+
+use iced::window::{self, Position};
+use iced::{Point, Size, Subscription, Task, event};
+
+/// A subscription message and the window whose event produced it. `None` marks a message that
+/// belongs to no single window (a timer) or that any window may deliver (the pointer release
+/// ending a drag).
+pub type FromWindow<M> = (Option<window::Id>, M);
+
+/// Whether a message from `source` is for the window `owner` (see [`FromWindow`]).
+pub fn belongs_to(owner: window::Id, source: Option<window::Id>) -> bool {
+    source.is_none_or(|source| source == owner)
+}
+
+/// Narrows a tagged subscription to the messages for `owner`, paired with it. Each owner gets
+/// its own subscription instance, so the same listener used for two windows is not merged.
+pub fn scoped<M>(
+    subscription: Subscription<FromWindow<M>>,
+    owner: window::Id,
+) -> Subscription<(window::Id, M)>
+where
+    M: Send + 'static,
+{
+    subscription
+        .with(owner)
+        .filter_map(|(owner, (source, message))| {
+            belongs_to(owner, source).then_some((owner, message))
+        })
+}
+
+/// Scale factors outside this range are ignored as bogus.
+const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.25..=16.0;
+
+/// What a window is for. Items that open their own windows add a variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WindowRole {
+    /// The main window: toolbar, panels and the workspace or the session list. Closing it
+    /// exits the app.
+    Main,
+    /// A window with its own tabs: a tab dragged out of another window, or a session opened
+    /// in Session-list mode.
+    Workspace,
+}
+
+/// Where a window is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    /// Requested; iced has not reported it open yet.
+    Opening,
+    Open,
+    /// A close was requested; the window is gone once iced reports it closed.
+    Closing,
+}
+
+/// What the registry knows about one window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowInfo {
+    pub role: WindowRole,
+    pub lifecycle: Lifecycle,
+    /// The OS scale factor of the window's monitor; `None` until the first query answers.
+    pub scale_factor: Option<f32>,
+    /// Logical size of the monitor the window is on, when the platform reports it.
+    pub monitor_size: Option<Size>,
+    /// Focus clock value when the window last gained focus; 0 if it never had focus.
+    last_focused: u64,
+}
+
+/// A window that closed: what it was for and which window should get focus now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosedWindow {
+    pub id: window::Id,
+    pub role: WindowRole,
+    /// The window to focus because the closed one had focus (see the module docs).
+    pub refocus: Option<window::Id>,
+}
+
+/// How to open a window.
+#[derive(Clone, Debug)]
+pub struct WindowRequest {
+    settings: window::Settings,
+}
+
+impl WindowRequest {
+    /// A normal decorated window of `size` that cannot shrink below `min_size`.
+    pub fn sized(size: Size, min_size: Size) -> Self {
+        Self {
+            settings: window::Settings {
+                size,
+                min_size: Some(min_size),
+                ..window::Settings::default()
+            },
+        }
+    }
+
+    /// Places the window's top-left corner at `position` (logical desktop coordinates).
+    /// Ignored on Wayland.
+    pub fn at(mut self, position: Point) -> Self {
+        self.settings.position = Position::Specific(position);
+        self
+    }
+
+    /// A borderless fullscreen window on the monitor containing `position`, for per-monitor
+    /// remote displays (7-3, 7-6). Unverified with real monitors, and not possible on Wayland
+    /// (see the module docs).
+    pub fn borderless_fullscreen_at(position: Point) -> Self {
+        Self {
+            settings: window::Settings {
+                position: Position::Specific(position),
+                decorations: false,
+                fullscreen: true,
+                ..window::Settings::default()
+            },
+        }
+    }
+
+    pub fn settings(&self) -> &window::Settings {
+        &self.settings
+    }
+}
+
+/// Window lifecycle events the registry follows.
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// A window event (only the kinds the registry uses are subscribed).
+    Event(window::Id, window::Event),
+    /// The answer to the scale-factor query made when a window opened.
+    ScaleFactor(window::Id, f32),
+    /// The answer to the monitor-size query made when a window opened.
+    MonitorSize(window::Id, Option<Size>),
+}
+
+/// What [`WindowRegistry::update`] hands back.
+pub struct Update<M> {
+    pub task: Task<M>,
+    /// Set when a window closed; its owner drops the window's state.
+    pub closed: Option<ClosedWindow>,
+}
+
+/// Every window of the app. See the module docs.
+#[derive(Debug, Default)]
+pub struct WindowRegistry {
+    /// Keyed by id, which iced hands out in increasing order, so iteration is oldest first.
+    windows: BTreeMap<window::Id, WindowInfo>,
+    focused: Option<window::Id>,
+    clock: u64,
+}
+
+impl WindowRegistry {
+    /// Opens a window and registers it. The task completes when the window exists.
+    pub fn open(
+        &mut self,
+        role: WindowRole,
+        request: &WindowRequest,
+    ) -> (window::Id, Task<window::Id>) {
+        let (id, task) = window::open(request.settings.clone());
+        self.insert(id, role);
+        (id, task)
+    }
+
+    /// Registers a window opened elsewhere (or a simulated one in tests).
+    pub fn insert(&mut self, id: window::Id, role: WindowRole) {
+        self.windows.insert(
+            id,
+            WindowInfo {
+                role,
+                lifecycle: Lifecycle::Opening,
+                scale_factor: None,
+                monitor_size: None,
+                last_focused: 0,
+            },
+        );
+    }
+
+    /// Asks iced to close `id`; its state goes when the close is reported. Asking twice, or
+    /// for an unknown window, does nothing.
+    pub fn close<M: Send + 'static>(&mut self, id: window::Id) -> Task<M> {
+        match self.windows.get_mut(&id) {
+            Some(info) if info.lifecycle != Lifecycle::Closing => {
+                info.lifecycle = Lifecycle::Closing;
+                window::close(id)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Asks the OS to focus `id`.
+    pub fn focus<M: Send + 'static>(&self, id: window::Id) -> Task<M> {
+        if self.windows.contains_key(&id) {
+            window::gain_focus(id)
+        } else {
+            Task::none()
+        }
+    }
+
+    // ---- Queries ----
+
+    pub fn len(&self) -> usize {
+        self.windows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    pub fn contains(&self, id: window::Id) -> bool {
+        self.windows.contains_key(&id)
+    }
+
+    pub fn info(&self, id: window::Id) -> Option<&WindowInfo> {
+        self.windows.get(&id)
+    }
+
+    pub fn role(&self, id: window::Id) -> Option<WindowRole> {
+        self.info(id).map(|info| info.role)
+    }
+
+    /// Every window, oldest first.
+    pub fn ids(&self) -> impl Iterator<Item = window::Id> + '_ {
+        self.windows.keys().copied()
+    }
+
+    /// The windows with `role`, oldest first.
+    pub fn ids_with_role(&self, role: WindowRole) -> impl Iterator<Item = window::Id> + '_ {
+        self.windows
+            .iter()
+            .filter(move |(_, info)| info.role == role)
+            .map(|(id, _)| *id)
+    }
+
+    pub fn scale_factor(&self, id: window::Id) -> Option<f32> {
+        self.info(id)?.scale_factor
+    }
+
+    pub fn monitor_size(&self, id: window::Id) -> Option<Size> {
+        self.info(id)?.monitor_size
+    }
+
+    /// The window that has focus, as last reported; `None` while another application has it.
+    pub fn focused(&self) -> Option<window::Id> {
+        self.focused
+    }
+
+    // ---- State changes (plain, called by `update` and by tests) ----
+
+    pub fn opened(&mut self, id: window::Id) {
+        if let Some(info) = self.windows.get_mut(&id)
+            && info.lifecycle == Lifecycle::Opening
+        {
+            info.lifecycle = Lifecycle::Open;
+        }
+    }
+
+    /// Records the scale factor of `id`; false if it is not a plausible scale factor or the
+    /// window is unknown.
+    pub fn set_scale_factor(&mut self, id: window::Id, scale: f32) -> bool {
+        if !scale.is_finite() || !SCALE_RANGE.contains(&scale) {
+            return false;
+        }
+        match self.windows.get_mut(&id) {
+            Some(info) => {
+                info.scale_factor = Some(scale);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_monitor_size(&mut self, id: window::Id, size: Option<Size>) {
+        if let Some(info) = self.windows.get_mut(&id) {
+            info.monitor_size = size;
+        }
+    }
+
+    pub fn focus_gained(&mut self, id: window::Id) {
+        if let Some(info) = self.windows.get_mut(&id) {
+            self.clock += 1;
+            info.last_focused = self.clock;
+            self.focused = Some(id);
+        }
+    }
+
+    pub fn focus_lost(&mut self, id: window::Id) {
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+    }
+
+    /// Forgets `id` and decides where focus goes (see the module docs). `None` if the window
+    /// was not registered.
+    pub fn closed(&mut self, id: window::Id) -> Option<ClosedWindow> {
+        let info = self.windows.remove(&id)?;
+        let refocus = if self.focused == Some(id) {
+            self.focused = None;
+            let next = self.next_focus();
+            if let Some(next) = next {
+                // Optimistic: the OS confirms with a `Focused` event (or reports otherwise).
+                self.focus_gained(next);
+            }
+            next
+        } else {
+            None
+        };
+        Some(ClosedWindow {
+            id,
+            role: info.role,
+            refocus,
+        })
+    }
+
+    /// The most recently focused window that is not closing; failing that the main window,
+    /// then the oldest.
+    fn next_focus(&self) -> Option<window::Id> {
+        let candidates = || {
+            self.windows
+                .iter()
+                .filter(|(_, info)| info.lifecycle != Lifecycle::Closing)
+        };
+        candidates()
+            .filter(|(_, info)| info.last_focused > 0)
+            .max_by_key(|(_, info)| info.last_focused)
+            .or_else(|| candidates().find(|(_, info)| info.role == WindowRole::Main))
+            .or_else(|| candidates().next())
+            .map(|(id, _)| *id)
+    }
+
+    // ---- iced glue ----
+
+    /// Applies a lifecycle message. Opening a window queries its scale factor and monitor;
+    /// closing the focused window focuses the next one.
+    pub fn update<M: Send + 'static>(
+        &mut self,
+        message: Message,
+        wrap: fn(Message) -> M,
+    ) -> Update<M> {
+        let mut closed = None;
+        let task = match message {
+            Message::Event(id, window::Event::Opened { .. }) => {
+                self.opened(id);
+                Task::batch([
+                    window::scale_factor(id)
+                        .map(move |scale| wrap(Message::ScaleFactor(id, scale))),
+                    window::monitor_size(id).map(move |size| wrap(Message::MonitorSize(id, size))),
+                ])
+            }
+            Message::Event(id, window::Event::Rescaled(scale))
+            | Message::ScaleFactor(id, scale) => {
+                if self.set_scale_factor(id, scale) {
+                    tracing::debug!(?id, scale, "window scale factor");
+                }
+                Task::none()
+            }
+            Message::MonitorSize(id, size) => {
+                self.set_monitor_size(id, size);
+                Task::none()
+            }
+            Message::Event(id, window::Event::Focused) => {
+                self.focus_gained(id);
+                Task::none()
+            }
+            Message::Event(id, window::Event::Unfocused) => {
+                self.focus_lost(id);
+                Task::none()
+            }
+            Message::Event(id, window::Event::Closed) => {
+                closed = self.closed(id);
+                match closed.and_then(|closed| closed.refocus) {
+                    Some(next) => self.focus(next),
+                    None => Task::none(),
+                }
+            }
+            Message::Event(..) => Task::none(),
+        };
+        Update { task, closed }
+    }
+
+    /// The window events the registry follows, for every window.
+    pub fn subscription() -> Subscription<Message> {
+        event::listen_with(lifecycle_event)
+    }
+}
+
+fn lifecycle_event(event: iced::Event, _status: event::Status, id: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Window(
+            event @ (window::Event::Opened { .. }
+            | window::Event::Closed
+            | window::Event::Focused
+            | window::Event::Unfocused
+            | window::Event::Rescaled(_)),
+        ) => Some(Message::Event(id, event)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry_with(roles: &[WindowRole]) -> (WindowRegistry, Vec<window::Id>) {
+        let mut registry = WindowRegistry::default();
+        let ids = roles
+            .iter()
+            .map(|role| {
+                let id = window::Id::unique();
+                registry.insert(id, *role);
+                registry.opened(id);
+                id
+            })
+            .collect();
+        (registry, ids)
+    }
+
+    fn event(
+        registry: &mut WindowRegistry,
+        id: window::Id,
+        event: window::Event,
+    ) -> Update<Message> {
+        registry.update(Message::Event(id, event), std::convert::identity)
+    }
+
+    #[test]
+    fn opening_registers_the_window_until_it_closes() {
+        let mut registry = WindowRegistry::default();
+        let (id, _task) = registry.open(
+            WindowRole::Workspace,
+            &WindowRequest::sized(Size::new(800.0, 600.0), Size::new(400.0, 300.0)),
+        );
+        assert_eq!(registry.role(id), Some(WindowRole::Workspace));
+        assert_eq!(
+            registry.info(id).map(|i| i.lifecycle),
+            Some(Lifecycle::Opening)
+        );
+
+        let _ = event(
+            &mut registry,
+            id,
+            window::Event::Opened {
+                position: None,
+                size: Size::new(800.0, 600.0),
+            },
+        );
+        assert_eq!(
+            registry.info(id).map(|i| i.lifecycle),
+            Some(Lifecycle::Open)
+        );
+
+        let _: Task<()> = registry.close(id);
+        assert_eq!(
+            registry.info(id).map(|i| i.lifecycle),
+            Some(Lifecycle::Closing)
+        );
+        assert!(registry.contains(id), "gone only once iced reports it");
+
+        let update = event(&mut registry, id, window::Event::Closed);
+        assert_eq!(
+            update.closed.map(|c| (c.id, c.role)),
+            Some((id, WindowRole::Workspace))
+        );
+        assert!(registry.is_empty());
+        assert!(
+            event(&mut registry, id, window::Event::Closed)
+                .closed
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn each_window_keeps_its_own_scale_factor() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main, WindowRole::Workspace]);
+        let (main, other) = (ids[0], ids[1]);
+        assert_eq!(registry.scale_factor(main), None, "unknown until reported");
+
+        let _ = registry.update(Message::ScaleFactor(main, 1.0), std::convert::identity);
+        let _ = registry.update(Message::ScaleFactor(other, 1.5), std::convert::identity);
+        assert_eq!(registry.scale_factor(main), Some(1.0));
+        assert_eq!(registry.scale_factor(other), Some(1.5));
+
+        // The second window moves to a 200% monitor; the first is unaffected.
+        let _ = event(&mut registry, other, window::Event::Rescaled(2.0));
+        assert_eq!(registry.scale_factor(main), Some(1.0));
+        assert_eq!(registry.scale_factor(other), Some(2.0));
+    }
+
+    #[test]
+    fn implausible_scale_factors_are_ignored() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main]);
+        assert!(registry.set_scale_factor(ids[0], 1.25));
+        for bogus in [0.0, -1.0, f32::NAN, f32::INFINITY, 100.0] {
+            assert!(!registry.set_scale_factor(ids[0], bogus), "{bogus}");
+        }
+        assert_eq!(registry.scale_factor(ids[0]), Some(1.25));
+        assert!(!registry.set_scale_factor(window::Id::unique(), 1.0));
+    }
+
+    #[test]
+    fn monitor_sizes_are_recorded_per_window() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main, WindowRole::Workspace]);
+        let size = Size::new(2560.0, 1440.0);
+        let _ = registry.update(
+            Message::MonitorSize(ids[1], Some(size)),
+            std::convert::identity,
+        );
+        assert_eq!(registry.monitor_size(ids[1]), Some(size));
+        assert_eq!(registry.monitor_size(ids[0]), None);
+    }
+
+    #[test]
+    fn closing_the_focused_window_focuses_the_most_recently_used_one() {
+        let (mut registry, ids) = registry_with(&[
+            WindowRole::Main,
+            WindowRole::Workspace,
+            WindowRole::Workspace,
+        ]);
+        let (main, a, b) = (ids[0], ids[1], ids[2]);
+        for id in [a, main, b] {
+            let _ = event(&mut registry, id, window::Event::Focused);
+        }
+        assert_eq!(registry.focused(), Some(b));
+
+        let closed = event(&mut registry, b, window::Event::Closed).closed;
+        assert_eq!(
+            closed.and_then(|c| c.refocus),
+            Some(main),
+            "main was used last"
+        );
+        assert_eq!(registry.focused(), Some(main));
+
+        // Now `a` is used, then closed: focus goes back to main, not to the oldest window.
+        let _ = event(&mut registry, a, window::Event::Focused);
+        let closed = event(&mut registry, a, window::Event::Closed).closed;
+        assert_eq!(closed.and_then(|c| c.refocus), Some(main));
+    }
+
+    #[test]
+    fn with_no_focus_history_the_main_window_gets_focus() {
+        let (mut registry, ids) = registry_with(&[
+            WindowRole::Workspace,
+            WindowRole::Main,
+            WindowRole::Workspace,
+        ]);
+        let _ = event(&mut registry, ids[2], window::Event::Focused);
+
+        let closed = event(&mut registry, ids[2], window::Event::Closed).closed;
+
+        assert_eq!(closed.and_then(|c| c.refocus), Some(ids[1]));
+    }
+
+    #[test]
+    fn a_window_that_is_closing_is_never_chosen() {
+        let (mut registry, ids) = registry_with(&[
+            WindowRole::Main,
+            WindowRole::Workspace,
+            WindowRole::Workspace,
+        ]);
+        for id in [ids[0], ids[1], ids[2]] {
+            let _ = event(&mut registry, id, window::Event::Focused);
+        }
+        let _: Task<()> = registry.close(ids[1]);
+
+        let closed = event(&mut registry, ids[2], window::Event::Closed).closed;
+
+        assert_eq!(closed.and_then(|c| c.refocus), Some(ids[0]));
+    }
+
+    #[test]
+    fn focus_is_not_moved_when_the_closed_window_did_not_have_it() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main, WindowRole::Workspace]);
+        let (main, other) = (ids[0], ids[1]);
+        let _ = event(&mut registry, other, window::Event::Focused);
+        let _ = event(&mut registry, main, window::Event::Focused);
+
+        // A background window closes: the focused window keeps focus.
+        let closed = event(&mut registry, other, window::Event::Closed).closed;
+        assert_eq!(closed.and_then(|c| c.refocus), None);
+        assert_eq!(registry.focused(), Some(main));
+
+        // Another application has focus: closing ours never steals it back.
+        let (mut registry, ids) = registry_with(&[WindowRole::Main, WindowRole::Workspace]);
+        let _ = event(&mut registry, ids[1], window::Event::Focused);
+        let _ = event(&mut registry, ids[1], window::Event::Unfocused);
+        let closed = event(&mut registry, ids[1], window::Event::Closed).closed;
+        assert_eq!(closed.and_then(|c| c.refocus), None);
+        assert_eq!(registry.focused(), None);
+    }
+
+    #[test]
+    fn events_for_unknown_windows_change_nothing() {
+        let (mut registry, ids) = registry_with(&[WindowRole::Main]);
+        let stranger = window::Id::unique();
+        let _ = event(&mut registry, stranger, window::Event::Focused);
+        let _ = event(&mut registry, stranger, window::Event::Rescaled(2.0));
+        assert_eq!(registry.focused(), None);
+        assert_eq!(registry.ids().collect::<Vec<_>>(), ids);
+    }
+
+    #[test]
+    fn roles_are_listed_oldest_first() {
+        let (registry, ids) = registry_with(&[
+            WindowRole::Main,
+            WindowRole::Workspace,
+            WindowRole::Workspace,
+        ]);
+        assert_eq!(
+            registry
+                .ids_with_role(WindowRole::Workspace)
+                .collect::<Vec<_>>(),
+            [ids[1], ids[2]]
+        );
+    }
+
+    #[test]
+    fn only_lifecycle_events_are_subscribed() {
+        let id = window::Id::unique();
+        let status = event::Status::Ignored;
+        let window_event = |e| iced::Event::Window(e);
+        assert!(lifecycle_event(window_event(window::Event::Focused), status, id).is_some());
+        assert!(lifecycle_event(window_event(window::Event::Rescaled(1.5)), status, id).is_some());
+        assert!(
+            lifecycle_event(window_event(window::Event::Resized(Size::ZERO)), status, id).is_none()
+        );
+        assert!(
+            lifecycle_event(
+                window_event(window::Event::Moved(Point::ORIGIN)),
+                status,
+                id
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn scoping_keeps_own_and_windowless_messages_only() {
+        let (mine, other) = (window::Id::unique(), window::Id::unique());
+        assert!(belongs_to(mine, Some(mine)));
+        assert!(belongs_to(mine, None));
+        assert!(!belongs_to(mine, Some(other)));
+    }
+
+    #[test]
+    fn requests_carry_their_settings() {
+        let request = WindowRequest::sized(Size::new(800.0, 600.0), Size::new(400.0, 300.0))
+            .at(Point::new(10.0, 20.0));
+        assert_eq!(request.settings().size, Size::new(800.0, 600.0));
+        assert!(matches!(
+            request.settings().position,
+            Position::Specific(p) if p == Point::new(10.0, 20.0)
+        ));
+
+        let fullscreen = WindowRequest::borderless_fullscreen_at(Point::new(1920.0, 0.0));
+        assert!(fullscreen.settings().fullscreen && !fullscreen.settings().decorations);
+    }
+}

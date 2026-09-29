@@ -1,0 +1,12 @@
+# Built-in Transitus dark theme (the default). User themes use the same shape;
+# see crates/transitus-app/src/theme.rs for the format and where they load from.
+id = "dark"
+name = "Dark"
+
+[palette]
+background = "#1b1d23"
+text = "#d7dae0"
+primary = "#4f8cff"
+success = "#4caf78"
+warning = "#e0a030"
+danger = "#e05561"

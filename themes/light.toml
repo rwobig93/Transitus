@@ -1,0 +1,11 @@
+# Built-in Transitus light theme. Same shape as themes/dark.toml.
+id = "light"
+name = "Light"
+
+[palette]
+background = "#fafafa"
+text = "#1f2328"
+primary = "#2563eb"
+success = "#1a7f4b"
+warning = "#9a6700"
+danger = "#cf222e"

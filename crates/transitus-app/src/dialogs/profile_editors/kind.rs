@@ -1,0 +1,538 @@
+//! What the shell needs to know about a profile type ([`ProfileKind`]) and how it reads and
+//! writes the stores ([`ProfileStore`]).
+//!
+//! Every profile type is one `TypedStore` of 2-2 under `profiles/<kind>`. The delete guard lives
+//! here, not in the view: [`ProfileStore::delete`] looks at the saved sessions as they are *now*
+//! and refuses to remove a profile a session still points at unless the caller names what those
+//! sessions use instead. A session file that cannot be read stops the delete too, since it might
+//! be the one that points at the profile.
+
+use std::fmt::Debug;
+use std::io;
+use std::path::Path;
+
+use transitus_core::model::{
+    ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId, KeepaliveProfile,
+    KeepaliveProfileId, ProtocolConfig, Rgb, Session, SessionId, SshConfigProfile,
+    SshConfigProfileId,
+};
+use transitus_core::storage::{LoadError, StoreError, StoredEntity, TypedStore};
+
+use super::defaults::ProfileDefaults;
+
+/// Rotating backups kept per profile, the same as the other 2-2 stores.
+const MAX_BACKUPS: usize = 5;
+
+/// A profile type the shell can list, create, rename, delete and make the default.
+pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
+    /// The name shown in lists.
+    fn name(&self) -> &str;
+
+    fn set_name(&mut self, name: String);
+
+    /// A new profile with a fresh id, `name`, and starting values that work as they are.
+    fn blank(name: String) -> Self;
+
+    /// The profile of this kind that `session` uses, when it can use one. No session field
+    /// points at a color, highlight or keepalive profile yet, so those keep this default.
+    fn referenced_by(session: &Session) -> Option<Self::Id> {
+        let _ = session;
+        None
+    }
+
+    /// Points `session` at `to` (`None` is "use default") instead of the profile it uses now;
+    /// returns whether anything changed.
+    fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let _ = (session, to);
+        false
+    }
+
+    /// The saved default of this kind.
+    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id>;
+
+    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>);
+}
+
+impl ProfileKind for ColorProfile {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn blank(name: String) -> Self {
+        // Starts from the terminal's own default look (xterm colors, light grey on black).
+        const ANSI: [(u8, u8, u8); 16] = [
+            (0x00, 0x00, 0x00),
+            (0xcd, 0x00, 0x00),
+            (0x00, 0xcd, 0x00),
+            (0xcd, 0xcd, 0x00),
+            (0x00, 0x00, 0xee),
+            (0xcd, 0x00, 0xcd),
+            (0x00, 0xcd, 0xcd),
+            (0xe5, 0xe5, 0xe5),
+            (0x7f, 0x7f, 0x7f),
+            (0xff, 0x00, 0x00),
+            (0x00, 0xff, 0x00),
+            (0xff, 0xff, 0x00),
+            (0x5c, 0x5c, 0xff),
+            (0xff, 0x00, 0xff),
+            (0x00, 0xff, 0xff),
+            (0xff, 0xff, 0xff),
+        ];
+        let palette = ANSI.map(|(r, g, b)| Rgb { r, g, b });
+        Self {
+            id: ColorProfileId::random(),
+            name,
+            palette,
+            background: palette[0],
+            foreground: palette[7],
+            cursor: palette[7],
+            schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
+        defaults.color
+    }
+
+    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
+        defaults.color = id;
+    }
+}
+
+impl ProfileKind for HighlightProfile {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn blank(name: String) -> Self {
+        Self {
+            id: HighlightProfileId::random(),
+            name,
+            rules: Vec::new(),
+            schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
+        defaults.highlight
+    }
+
+    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
+        defaults.highlight = id;
+    }
+}
+
+impl ProfileKind for KeepaliveProfile {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn blank(name: String) -> Self {
+        Self {
+            id: KeepaliveProfileId::random(),
+            name,
+            protocol_keepalive: None,
+            protocol_keepalive_count_max: None,
+            tcp_keepalive: None,
+            custom: None,
+            schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
+        defaults.keepalive
+    }
+
+    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
+        defaults.keepalive = id;
+    }
+}
+
+/// The SSH algorithm profile is the one profile a session references today
+/// (`SshSessionConfig::algorithm_profile`), so it is what the delete guard is tested with. Its
+/// editor (which needs 5-3's algorithm catalog) is not registered yet.
+impl ProfileKind for SshConfigProfile {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn blank(name: String) -> Self {
+        Self {
+            id: SshConfigProfileId::random(),
+            name,
+            kex: Vec::new(),
+            host_key_algorithms: Vec::new(),
+            ciphers: Vec::new(),
+            macs: Vec::new(),
+            compression: false,
+            allow_legacy: false,
+            schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    fn referenced_by(session: &Session) -> Option<Self::Id> {
+        match &session.protocol {
+            ProtocolConfig::Ssh(config) => config.algorithm_profile,
+            _ => None,
+        }
+    }
+
+    fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        match &mut session.protocol {
+            ProtocolConfig::Ssh(config) if config.algorithm_profile != to => {
+                config.algorithm_profile = to;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
+        defaults.ssh_config
+    }
+
+    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
+        defaults.ssh_config = id;
+    }
+}
+
+/// A stored profile as the list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileEntry<Id> {
+    pub id: Id,
+    pub name: String,
+}
+
+/// A saved session that uses a profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Referrer {
+    pub id: SessionId,
+    pub name: String,
+}
+
+/// Why a delete did not happen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeleteError {
+    /// These sessions use the profile and no replacement was named.
+    Referenced(Vec<Referrer>),
+    /// The replacement is the profile being deleted, or no longer exists.
+    ReplacementInvalid,
+    /// A session file could not be read, so whether it uses the profile is unknown.
+    SessionsUnreadable,
+    Failed(String),
+}
+
+impl From<StoreError> for DeleteError {
+    fn from(err: StoreError) -> Self {
+        Self::Failed(err.to_string())
+    }
+}
+
+impl From<io::Error> for DeleteError {
+    fn from(err: io::Error) -> Self {
+        Self::Failed(err.to_string())
+    }
+}
+
+/// The profile store of one kind, and the sessions store the delete guard reads.
+pub struct ProfileStore<P: ProfileKind> {
+    profiles: TypedStore<P>,
+    sessions: TypedStore<Session>,
+}
+
+impl<P: ProfileKind> ProfileStore<P> {
+    /// Opens (creating if needed) the stores under `data_root`.
+    pub fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            profiles: TypedStore::open(data_root, MAX_BACKUPS)?,
+            sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
+        })
+    }
+
+    /// Every readable profile, sorted by name. A file that cannot be read is left out.
+    pub fn list(&self) -> io::Result<Vec<ProfileEntry<P::Id>>> {
+        let mut entries = Vec::new();
+        for id in self.profiles.list()? {
+            match self.profiles.load(id) {
+                Ok(loaded) => entries.push(ProfileEntry {
+                    id,
+                    name: loaded.value().name().to_owned(),
+                }),
+                Err(err) => tracing::warn!(error = %err, "a profile file could not be read"),
+            }
+        }
+        entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
+        Ok(entries)
+    }
+
+    pub fn load(&self, id: P::Id) -> Result<P, LoadError> {
+        self.profiles.load(id).map(|loaded| loaded.into_value())
+    }
+
+    pub fn save(&self, profile: &P) -> Result<(), StoreError> {
+        self.profiles.save(profile)
+    }
+
+    /// The saved sessions that use `id`, by name. `Err` when a session file cannot be read.
+    pub fn referrers(&self, id: P::Id) -> Result<Vec<Referrer>, DeleteError> {
+        Ok(self
+            .referencing_sessions(id)?
+            .into_iter()
+            .map(|session| Referrer {
+                id: session.id,
+                name: session.name,
+            })
+            .collect())
+    }
+
+    fn referencing_sessions(&self, id: P::Id) -> Result<Vec<Session>, DeleteError> {
+        let mut found = Vec::new();
+        for session_id in self.sessions.list()? {
+            let Ok(loaded) = self.sessions.load(session_id) else {
+                return Err(DeleteError::SessionsUnreadable);
+            };
+            let session = loaded.into_value();
+            if P::referenced_by(&session) == Some(id) {
+                found.push(session);
+            }
+        }
+        found.sort_by_cached_key(|session| session.name.to_lowercase());
+        Ok(found)
+    }
+
+    /// Deletes profile `id`.
+    ///
+    /// While saved sessions use it this refuses with [`DeleteError::Referenced`], unless
+    /// `reassign` says what they use instead (`Some(None)` is "use default"): then each of them
+    /// is pointed there first and the profile is removed last, so a failure part way leaves
+    /// every session with a profile that exists and the delete can simply be retried.
+    pub fn delete(&self, id: P::Id, reassign: Option<Option<P::Id>>) -> Result<(), DeleteError> {
+        let users = self.referencing_sessions(id)?;
+        if !users.is_empty() {
+            let Some(to) = reassign else {
+                return Err(DeleteError::Referenced(
+                    users
+                        .iter()
+                        .map(|session| Referrer {
+                            id: session.id,
+                            name: session.name.clone(),
+                        })
+                        .collect(),
+                ));
+            };
+            if let Some(target) = to
+                && (target == id || self.profiles.load(target).is_err())
+            {
+                return Err(DeleteError::ReplacementInvalid);
+            }
+            for mut session in users {
+                if P::reassign(&mut session, to) {
+                    self.sessions.save(&session)?;
+                }
+            }
+        }
+        self.profiles.delete(id)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::model::{FolderId, SshAuthMethod, SshSessionConfig};
+
+    use super::*;
+
+    fn ssh_session(name: &str, profile: Option<SshConfigProfileId>) -> Session {
+        Session {
+            id: SessionId::random(),
+            name: name.to_owned(),
+            folder: FolderId::random(),
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                host: "h".to_owned(),
+                port: 22,
+                auth_method: SshAuthMethod::Agent,
+                algorithm_profile: profile,
+                credential: None,
+                proxy: None,
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        store: ProfileStore<SshConfigProfile>,
+        sessions: TypedStore<Session>,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Fixture {
+            store: ProfileStore::open(dir.path()).expect("open"),
+            sessions: TypedStore::open(dir.path(), 1).expect("open sessions"),
+            _dir: dir,
+        }
+    }
+
+    fn profile(store: &ProfileStore<SshConfigProfile>, name: &str) -> SshConfigProfile {
+        let profile = SshConfigProfile::blank(name.to_owned());
+        store.save(&profile).expect("save");
+        profile
+    }
+
+    #[test]
+    fn the_list_is_sorted_by_name_ignoring_case() {
+        let f = fixture();
+        profile(&f.store, "beta");
+        profile(&f.store, "Alpha");
+        profile(&f.store, "gamma");
+
+        let names: Vec<String> = f
+            .store
+            .list()
+            .expect("list")
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+
+        assert_eq!(names, ["Alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn a_profile_no_session_uses_is_deleted() {
+        let f = fixture();
+        let doomed = profile(&f.store, "doomed");
+        f.sessions
+            .save(&ssh_session("unrelated", None))
+            .expect("save");
+
+        f.store.delete(doomed.id, None).expect("delete");
+
+        assert!(f.store.list().expect("list").is_empty());
+    }
+
+    #[test]
+    fn a_profile_a_saved_session_uses_cannot_be_deleted_without_a_replacement() {
+        let f = fixture();
+        let used = profile(&f.store, "used");
+        let session = ssh_session("core-sw", Some(used.id));
+        f.sessions.save(&session).expect("save");
+
+        let result = f.store.delete(used.id, None);
+
+        assert_eq!(
+            result,
+            Err(DeleteError::Referenced(vec![Referrer {
+                id: session.id,
+                name: "core-sw".to_owned()
+            }]))
+        );
+        assert!(f.store.load(used.id).is_ok(), "the profile is still there");
+    }
+
+    #[test]
+    fn deleting_with_a_replacement_repoints_the_sessions_first() {
+        let f = fixture();
+        let used = profile(&f.store, "used");
+        let other = profile(&f.store, "other");
+        let session = ssh_session("core-sw", Some(used.id));
+        f.sessions.save(&session).expect("save");
+
+        f.store
+            .delete(used.id, Some(Some(other.id)))
+            .expect("delete");
+
+        let stored = f.sessions.load(session.id).expect("load").into_value();
+        assert_eq!(SshConfigProfile::referenced_by(&stored), Some(other.id));
+        assert!(f.store.load(used.id).is_err());
+    }
+
+    #[test]
+    fn use_default_is_a_valid_replacement() {
+        let f = fixture();
+        let used = profile(&f.store, "used");
+        let session = ssh_session("core-sw", Some(used.id));
+        f.sessions.save(&session).expect("save");
+
+        f.store.delete(used.id, Some(None)).expect("delete");
+
+        let stored = f.sessions.load(session.id).expect("load").into_value();
+        assert_eq!(SshConfigProfile::referenced_by(&stored), None);
+    }
+
+    #[test]
+    fn a_replacement_that_is_missing_or_the_deleted_profile_is_refused() {
+        let f = fixture();
+        let used = profile(&f.store, "used");
+        f.sessions
+            .save(&ssh_session("core-sw", Some(used.id)))
+            .expect("save");
+
+        for bad in [used.id, SshConfigProfileId::random()] {
+            assert_eq!(
+                f.store.delete(used.id, Some(Some(bad))),
+                Err(DeleteError::ReplacementInvalid)
+            );
+        }
+        assert!(f.store.load(used.id).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_session_file_blocks_the_delete() {
+        let f = fixture();
+        let doomed = profile(&f.store, "doomed");
+        let path = f
+            .sessions
+            .dir()
+            .join(format!("{}.toml", SessionId::random().0));
+        std::fs::write(path, "not toml at all {{{").expect("write");
+
+        assert_eq!(
+            f.store.delete(doomed.id, None),
+            Err(DeleteError::SessionsUnreadable)
+        );
+        assert!(f.store.load(doomed.id).is_ok());
+    }
+
+    #[test]
+    fn kinds_no_session_can_reference_are_never_blocked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: ProfileStore<ColorProfile> = ProfileStore::open(dir.path()).expect("open");
+        let color = ColorProfile::blank("Solarized".to_owned());
+        store.save(&color).expect("save");
+        TypedStore::<Session>::open(dir.path(), 1)
+            .expect("open")
+            .save(&ssh_session("s", None))
+            .expect("save");
+
+        store.delete(color.id, None).expect("delete");
+
+        assert!(store.list().expect("list").is_empty());
+    }
+
+    #[test]
+    fn reassigning_leaves_other_protocols_alone() {
+        let mut session = ssh_session("s", None);
+        let id = SshConfigProfileId::random();
+        assert!(SshConfigProfile::reassign(&mut session, Some(id)));
+        assert!(!SshConfigProfile::reassign(&mut session, Some(id)), "no-op");
+        assert_eq!(SshConfigProfile::referenced_by(&session), Some(id));
+    }
+}

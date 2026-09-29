@@ -1,0 +1,524 @@
+//! What the editor reads from and writes to storage, through 2-2's typed stores.
+//!
+//! [`EditorStore`] loads the folders, sessions and profiles the pickers offer and saves the
+//! session. A save is a read-modify-write of the *stored* session (the form edits only the
+//! fields it owns), and it re-checks the references the form points at against the store as it
+//! is now, not as it was when the dialog opened: a jump host another process just deleted, or
+//! one that now chains back to this session, is refused instead of saved.
+//!
+//! Nothing here reads a credential: a session holds only a `CredentialRef`, and the vault is
+//! asked for its ids by the caller.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::io;
+use std::path::Path;
+
+use transitus_core::model::{
+    CredentialRef, Folder, FolderId, ProxyRef, Session, SessionId, SshConfigProfile,
+    SshConfigProfileId,
+};
+use transitus_core::storage::{LoadError, StoreError, TypedStore};
+
+use super::form::{FormError, SessionForm};
+use super::profiles::ProfileInfo;
+use super::protocol_tabs::ProtocolKind;
+use crate::panels::session_tree::host_of;
+
+/// Rotating backups kept per entity, the same as the other 2-2 stores.
+const MAX_BACKUPS: usize = 5;
+
+/// A folder as the folder picker shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderInfo {
+    pub id: FolderId,
+    /// The names from the top level down, for example `Lab / Core`.
+    pub path: String,
+}
+
+/// A saved session as the jump host picker needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub name: String,
+    pub host: String,
+    /// The session this one jumps through, if it uses a session as its proxy.
+    pub jump: Option<SessionId>,
+}
+
+/// Where a session's jump host, if it has one, points.
+fn jump_target(session: &Session) -> Option<SessionId> {
+    match session.protocol.proxy() {
+        Some(ProxyRef::Session(id)) => Some(*id),
+        Some(ProxyRef::Http { .. } | ProxyRef::Socks { .. }) | None => None,
+    }
+}
+
+/// What the form's references are checked against: the store, or a snapshot of it.
+pub trait References {
+    fn has_folder(&self, id: FolderId) -> bool;
+    fn has_session(&self, id: SessionId) -> bool;
+    /// The session `id` jumps through, if it exists and has one.
+    fn jump_of(&self, id: SessionId) -> Option<SessionId>;
+}
+
+/// Whether choosing `jump` as the jump host of `start` would make a loop: `start` reachable
+/// from `jump` by following jump hosts, or a loop among the other sessions that the chain
+/// would run into.
+pub fn jump_loops(start: SessionId, jump: SessionId, refs: &dyn References) -> bool {
+    let mut seen = Vec::new();
+    let mut current = jump;
+    loop {
+        if current == start || seen.contains(&current) {
+            return true;
+        }
+        seen.push(current);
+        match refs.jump_of(current) {
+            Some(next) => current = next,
+            None => return false,
+        }
+    }
+}
+
+/// Everything the dialog's pickers offer, read once when the dialog opens.
+#[derive(Clone, Default)]
+pub struct EditorContext {
+    pub folders: Vec<FolderInfo>,
+    pub sessions: Vec<SessionInfo>,
+    pub ssh_profiles: Vec<ProfileInfo<SshConfigProfileId>>,
+    /// The vault's credential ids, set by the caller; the vault is not read from here.
+    pub credentials: Vec<CredentialRef>,
+}
+
+/// Counts only: a debug print must not list every session's name and host.
+impl fmt::Debug for EditorContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditorContext")
+            .field("folders", &self.folders.len())
+            .field("sessions", &self.sessions.len())
+            .field("ssh_profiles", &self.ssh_profiles.len())
+            .field("credentials", &self.credentials.len())
+            .finish()
+    }
+}
+
+impl References for EditorContext {
+    fn has_folder(&self, id: FolderId) -> bool {
+        self.folders.iter().any(|folder| folder.id == id)
+    }
+
+    fn has_session(&self, id: SessionId) -> bool {
+        self.sessions.iter().any(|session| session.id == id)
+    }
+
+    fn jump_of(&self, id: SessionId) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .find(|session| session.id == id)
+            .and_then(|session| session.jump)
+    }
+}
+
+/// What opening the dialog loads: the pickers' choices, and for an edit the stored session.
+#[derive(Clone)]
+pub struct EditorData {
+    pub context: EditorContext,
+    pub session: Option<Session>,
+}
+
+impl fmt::Debug for EditorData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditorData")
+            .field("context", &self.context)
+            .field("has_session", &self.session.is_some())
+            .finish()
+    }
+}
+
+/// Why loading or saving failed.
+#[derive(Debug)]
+pub enum EditorError {
+    /// The session being edited was removed (by another process).
+    Gone,
+    /// The stored session now uses another protocol than the one being edited.
+    ProtocolChanged,
+    /// A value the form holds is not acceptable against the store as it is now.
+    Invalid(FormError),
+    Failed(String),
+}
+
+impl From<io::Error> for EditorError {
+    fn from(err: io::Error) -> Self {
+        Self::Failed(err.to_string())
+    }
+}
+
+impl From<StoreError> for EditorError {
+    fn from(err: StoreError) -> Self {
+        Self::Failed(err.to_string())
+    }
+}
+
+impl From<LoadError> for EditorError {
+    fn from(err: LoadError) -> Self {
+        match err {
+            LoadError::NotFound(_) => Self::Gone,
+            other @ LoadError::CorruptNoBackup { .. } => Self::Failed(other.to_string()),
+        }
+    }
+}
+
+/// The folder, session and SSH profile stores under one data directory.
+pub struct EditorStore {
+    folders: TypedStore<Folder>,
+    sessions: TypedStore<Session>,
+    ssh_profiles: TypedStore<SshConfigProfile>,
+}
+
+impl EditorStore {
+    /// Opens (creating if needed) the stores under `data_root`.
+    pub fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            folders: TypedStore::open(data_root, MAX_BACKUPS)?,
+            sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
+            ssh_profiles: TypedStore::open(data_root, MAX_BACKUPS)?,
+        })
+    }
+
+    /// Reads what the pickers offer and, when `edit` names a session, that session. A file that
+    /// cannot be read is left out of the pickers; the session being edited must be readable.
+    pub fn load_data(&self, edit: Option<SessionId>) -> Result<EditorData, EditorError> {
+        let session = match edit {
+            Some(id) => Some(self.sessions.load(id)?.into_value()),
+            None => None,
+        };
+        let mut folders: HashMap<FolderId, Folder> = HashMap::new();
+        for id in self.folders.list()? {
+            match self.folders.load(id) {
+                Ok(loaded) => {
+                    folders.insert(id, loaded.into_value());
+                }
+                Err(err) => tracing::warn!(error = %err, "a folder file could not be read"),
+            }
+        }
+        let mut sessions = Vec::new();
+        for id in self.sessions.list()? {
+            match self.sessions.load(id) {
+                Ok(loaded) => {
+                    let stored = loaded.into_value();
+                    sessions.push(SessionInfo {
+                        id,
+                        name: stored.name.clone(),
+                        host: host_of(&stored).to_owned(),
+                        jump: jump_target(&stored),
+                    });
+                }
+                Err(err) => tracing::warn!(error = %err, "a session file could not be read"),
+            }
+        }
+        sessions.sort_by_cached_key(|info| info.name.to_lowercase());
+        let mut ssh_profiles = Vec::new();
+        for id in self.ssh_profiles.list()? {
+            match self.ssh_profiles.load(id) {
+                Ok(loaded) => ssh_profiles.push(ProfileInfo {
+                    id,
+                    name: loaded.into_value().name,
+                }),
+                Err(err) => tracing::warn!(error = %err, "an SSH profile file could not be read"),
+            }
+        }
+        ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
+
+        Ok(EditorData {
+            context: EditorContext {
+                folders: folder_infos(&folders),
+                sessions,
+                ssh_profiles,
+                credentials: Vec::new(),
+            },
+            session,
+        })
+    }
+
+    /// Saves the form: a new session is created, an existing one is updated in place. Returns
+    /// what was written.
+    pub fn save(&self, form: &SessionForm) -> Result<Session, EditorError> {
+        if let Some(error) = form.validate(self).into_iter().next() {
+            return Err(EditorError::Invalid(error));
+        }
+        let session = if form.is_new() {
+            form.new_session_record()
+        } else {
+            let mut stored = self.sessions.load(form.id())?.into_value();
+            if ProtocolKind::of(&stored.protocol) != form.kind() {
+                return Err(EditorError::ProtocolChanged);
+            }
+            form.apply_to(&mut stored);
+            stored
+        };
+        self.sessions.save(&session)?;
+        Ok(session)
+    }
+}
+
+/// The live store, for the checks a save repeats.
+impl References for EditorStore {
+    fn has_folder(&self, id: FolderId) -> bool {
+        self.folders.load(id).is_ok()
+    }
+
+    fn has_session(&self, id: SessionId) -> bool {
+        self.sessions.load(id).is_ok()
+    }
+
+    fn jump_of(&self, id: SessionId) -> Option<SessionId> {
+        self.sessions
+            .load(id)
+            .ok()
+            .and_then(|loaded| jump_target(loaded.value()))
+    }
+}
+
+/// The folders with their paths, sorted by path.
+fn folder_infos(folders: &HashMap<FolderId, Folder>) -> Vec<FolderInfo> {
+    let mut infos: Vec<FolderInfo> = folders
+        .values()
+        .map(|folder| {
+            let mut names = vec![folder.name.as_str()];
+            let mut parent = folder.parent;
+            // The bound stops a parent cycle in damaged data.
+            for _ in 0..folders.len() {
+                match parent.and_then(|id| folders.get(&id)) {
+                    Some(above) => {
+                        names.push(above.name.as_str());
+                        parent = above.parent;
+                    }
+                    None => break,
+                }
+            }
+            names.reverse();
+            FolderInfo {
+                id: folder.id,
+                path: names.join(" / "),
+            }
+        })
+        .collect();
+    infos.sort_by_cached_key(|info| info.path.to_lowercase());
+    infos
+}
+
+#[cfg(test)]
+pub mod test_support {
+    use transitus_core::model::{ProtocolConfig, SshAuthMethod, SshSessionConfig};
+
+    use super::*;
+
+    pub fn folder(name: &str, parent: Option<FolderId>) -> Folder {
+        Folder {
+            id: FolderId::random(),
+            name: name.to_owned(),
+            parent,
+            schema_version: Folder::SCHEMA_VERSION,
+        }
+    }
+
+    pub fn ssh_session(name: &str, folder: FolderId, host: &str) -> Session {
+        Session {
+            id: SessionId::random(),
+            name: name.to_owned(),
+            folder,
+            tags: vec!["keep".to_owned()],
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                host: host.to_owned(),
+                port: 22,
+                auth_method: SshAuthMethod::Agent,
+                algorithm_profile: None,
+                credential: None,
+                proxy: None,
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+        }
+    }
+
+    /// A store in a fresh temp dir, with `folders` and `sessions` saved.
+    pub fn store_with(
+        folders: &[Folder],
+        sessions: &[Session],
+    ) -> (tempfile::TempDir, EditorStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = EditorStore::open(dir.path()).expect("open");
+        for folder in folders {
+            store.folders.save(folder).expect("save folder");
+        }
+        for session in sessions {
+            store.sessions.save(session).expect("save session");
+        }
+        (dir, store)
+    }
+
+    pub fn save_session(store: &EditorStore, session: &Session) {
+        store.sessions.save(session).expect("save");
+    }
+
+    pub fn delete_session(store: &EditorStore, id: SessionId) {
+        store.sessions.delete(id).expect("delete");
+    }
+
+    pub fn save_ssh_profile(store: &EditorStore, profile: &SshConfigProfile) {
+        store.ssh_profiles.save(profile).expect("save profile");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::model::SshConfigProfile;
+
+    use super::test_support::*;
+    use super::*;
+
+    #[test]
+    fn folder_paths_run_from_the_top_level_down_and_sort() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", Some(lab.id));
+        let cloud = folder("Cloud", None);
+        let (_dir, store) = store_with(&[lab.clone(), core.clone(), cloud.clone()], &[]);
+
+        let data = store.load_data(None).expect("load");
+
+        let paths: Vec<&str> = data
+            .context
+            .folders
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["Cloud", "Lab", "Lab / Core"]);
+    }
+
+    #[test]
+    fn a_parent_cycle_in_damaged_folders_does_not_hang() {
+        let mut a = folder("A", None);
+        let b = folder("B", Some(a.id));
+        a.parent = Some(b.id);
+        let (_dir, store) = store_with(&[a, b], &[]);
+
+        let data = store.load_data(None).expect("load");
+
+        assert_eq!(data.context.folders.len(), 2);
+    }
+
+    #[test]
+    fn loading_an_edit_returns_the_stored_session_and_a_gone_one_is_reported() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (_dir, store) = store_with(&[lab], std::slice::from_ref(&sw));
+
+        let data = store.load_data(Some(sw.id)).expect("load");
+        assert_eq!(data.session, Some(sw));
+
+        let gone = store.load_data(Some(SessionId::random()));
+        assert!(matches!(gone, Err(EditorError::Gone)));
+    }
+
+    #[test]
+    fn the_pickers_list_sessions_with_their_jump_and_profiles_by_name() {
+        let lab = folder("Lab", None);
+        let bastion = ssh_session("bastion", lab.id, "b.example");
+        let mut inner = ssh_session("inner", lab.id, "10.0.0.5");
+        if let transitus_core::model::ProtocolConfig::Ssh(c) = &mut inner.protocol {
+            c.proxy = Some(ProxyRef::Session(bastion.id));
+        }
+        let (_dir, store) = store_with(&[lab], &[bastion.clone(), inner.clone()]);
+        let profile = SshConfigProfile {
+            id: SshConfigProfileId::random(),
+            name: "Modern".to_owned(),
+            kex: Vec::new(),
+            host_key_algorithms: Vec::new(),
+            ciphers: Vec::new(),
+            macs: Vec::new(),
+            compression: false,
+            allow_legacy: false,
+            schema_version: SshConfigProfile::SCHEMA_VERSION,
+        };
+        save_ssh_profile(&store, &profile);
+
+        let context = store.load_data(None).expect("load").context;
+
+        let names: Vec<&str> = context.sessions.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["bastion", "inner"]);
+        assert_eq!(context.sessions[1].jump, Some(bastion.id));
+        assert_eq!(context.sessions[1].host, "10.0.0.5");
+        assert_eq!(context.ssh_profiles.len(), 1);
+        assert_eq!(context.ssh_profiles[0].name, "Modern");
+    }
+
+    struct Chain(Vec<(SessionId, SessionId)>);
+
+    impl References for Chain {
+        fn has_folder(&self, _: FolderId) -> bool {
+            true
+        }
+        fn has_session(&self, _: SessionId) -> bool {
+            true
+        }
+        fn jump_of(&self, id: SessionId) -> Option<SessionId> {
+            self.0
+                .iter()
+                .find(|(from, _)| *from == id)
+                .map(|(_, to)| *to)
+        }
+    }
+
+    #[test]
+    fn a_jump_chain_that_returns_to_the_start_is_a_loop() {
+        let (a, b, c) = (
+            SessionId::random(),
+            SessionId::random(),
+            SessionId::random(),
+        );
+        // b jumps through c, c jumps through a: choosing b as a's jump closes the circle.
+        let refs = Chain(vec![(b, c), (c, a)]);
+
+        assert!(jump_loops(a, a, &refs), "itself");
+        assert!(jump_loops(a, b, &refs), "through b and c");
+        assert!(jump_loops(a, c, &refs), "through c");
+    }
+
+    #[test]
+    fn a_chain_that_ends_is_not_a_loop() {
+        let (a, b, c) = (
+            SessionId::random(),
+            SessionId::random(),
+            SessionId::random(),
+        );
+        let refs = Chain(vec![(b, c)]);
+
+        assert!(!jump_loops(a, b, &refs));
+        assert!(!jump_loops(a, c, &refs));
+    }
+
+    #[test]
+    fn a_loop_among_other_sessions_is_refused_too() {
+        let (a, b, c) = (
+            SessionId::random(),
+            SessionId::random(),
+            SessionId::random(),
+        );
+        let refs = Chain(vec![(b, c), (c, b)]);
+
+        assert!(jump_loops(a, b, &refs));
+    }
+
+    #[test]
+    fn saving_an_edit_of_a_removed_session_reports_it_gone() {
+        use super::super::form::FieldPolicy;
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let data = store.load_data(Some(sw.id)).expect("load");
+        let session = data.session.clone().expect("session");
+        let form = SessionForm::from_session(&session, FieldPolicy::default());
+        delete_session(&store, sw.id);
+
+        assert!(matches!(store.save(&form), Err(EditorError::Gone)));
+    }
+}

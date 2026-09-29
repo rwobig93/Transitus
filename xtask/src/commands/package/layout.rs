@@ -38,6 +38,17 @@ impl TargetOs {
     }
 }
 
+/// The empty marker file convention every portable packager uses to signal
+/// "portable mode" to the settings/policy code in
+/// `temp/todo/2-3-settings-and-policy.md`: a zero-byte file literally named
+/// `portable` (no extension) at the archive root, next to the two binaries.
+/// Chosen over `portable.txt` so the marker cannot be mistaken for
+/// user-facing documentation. Written by both [`PackageLayout::write_portable_marker`]
+/// callers - `ZipPackager` (the Windows portable zip) and `TarballPackager`
+/// (the Linux portable tarball) - so the two portable-mode archives stay in
+/// lockstep.
+pub const PORTABLE_MARKER_FILE_NAME: &str = "portable";
+
 /// A staged, format-agnostic package directory: both binaries, the license,
 /// `THIRD-PARTY-NOTICES` and `python-runtime/` already in place. Kind-specific
 /// packagers (`MsiPackager`, `ZipPackager`, …) read from `dir` and assemble
@@ -153,6 +164,16 @@ impl PackageLayout {
     pub fn python_runtime_dir(&self) -> PathBuf {
         self.dir.join("python-runtime")
     }
+
+    /// Writes the zero-byte [`PORTABLE_MARKER_FILE_NAME`] file into `dir`,
+    /// next to the staged binaries. Both portable-mode packagers
+    /// (`ZipPackager` for Windows, `TarballPackager` for Linux) call this
+    /// instead of writing the marker themselves, so the two archives can
+    /// never drift on the marker's name or contents.
+    pub fn write_portable_marker(&self) -> Result<()> {
+        fs::write(self.dir.join(PORTABLE_MARKER_FILE_NAME), b"")
+            .context("failed to write the portable marker file")
+    }
 }
 
 fn copy_built_binary(target_release_dir: &Path, name: &str, staging_dir: &Path) -> Result<()> {
@@ -172,4 +193,25 @@ fn copy_built_binary(target_release_dir: &Path, name: &str, staging_dir: &Path) 
         )
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_portable_marker_writes_a_zero_byte_file_next_to_the_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = PackageLayout {
+            dir: dir.path().to_path_buf(),
+            workspace_root: PathBuf::new(),
+            os: TargetOs::Linux,
+        };
+
+        layout.write_portable_marker().unwrap();
+
+        let marker = dir.path().join(PORTABLE_MARKER_FILE_NAME);
+        assert!(marker.is_file());
+        assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+    }
 }

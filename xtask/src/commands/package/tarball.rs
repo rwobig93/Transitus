@@ -13,6 +13,8 @@ impl TarballPackager {
         let layout = PackageLayout::stage("tarball", TargetOs::Linux)?;
         layout.assert_binaries_present()?;
 
+        layout.write_portable_marker()?;
+
         let readme_src = layout.workspace_root.join("packaging/tarball/README");
         fs::copy(&readme_src, layout.dir.join("README"))
             .with_context(|| format!("failed to copy `{}`", readme_src.display()))?;

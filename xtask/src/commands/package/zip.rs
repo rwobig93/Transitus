@@ -9,13 +9,6 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 
-/// The empty marker file convention this zip uses to signal "portable mode"
-/// to the settings/policy code in `temp/todo/2-3-settings-and-policy.md`: a
-/// zero-byte file literally named `portable` (no extension) at the archive
-/// root, next to the two binaries. Chosen over `portable.txt` so the
-/// marker cannot be mistaken for user-facing documentation.
-const PORTABLE_MARKER_FILE_NAME: &str = "portable";
-
 pub struct ZipPackager;
 
 impl ZipPackager {
@@ -23,8 +16,7 @@ impl ZipPackager {
         let layout = PackageLayout::stage("zip", TargetOs::Windows)?;
         layout.assert_binaries_present()?;
 
-        fs::write(layout.dir.join(PORTABLE_MARKER_FILE_NAME), b"")
-            .context("failed to write the portable marker file")?;
+        layout.write_portable_marker()?;
 
         let dist_dir = layout
             .workspace_root

@@ -1,0 +1,112 @@
+//! User settings and the admin policy overlay.
+//!
+//! [`UserSettings`] is the user-editable singleton persisted through
+//! [`crate::storage::SingletonStore`]. [`AdminPolicy`] is a separate,
+//! non-user-writable, higher-trust source ([`policy`]'s module docs) that
+//! [`resolve_settings`] overlays onto it with `policy > user > default`
+//! precedence, producing an [`EffectiveSettings`] view plus per-field
+//! [`LockedFields`] metadata for the UI (phase 4).
+//!
+//! [`load_effective`] wires the three pieces together for callers that just
+//! want the resolved settings - for example 2-7 reading the effective
+//! `pkcs11_module_path` (`None` means auto-discovery, `Some(path)` an
+//! explicit PKCS#11 module override, whether that came from the user or
+//! from a locking policy).
+
+mod merge;
+mod policy;
+mod user_settings;
+
+pub use merge::{EffectiveSettings, LockedFields, resolve_settings};
+pub use policy::{
+    AdminPolicy, DEFAULT_LINUX_POLICY_DIR, DEFAULT_WINDOWS_POLICY_KEY, PolicyIssue,
+    merge_policy_files,
+};
+pub use user_settings::{
+    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, ThemeChoice, TimeWindow,
+    TimeWindowError, UpdateMode, UserSettings, WindowMode,
+};
+
+use std::io;
+use std::path::Path;
+
+use crate::storage::{LoadError, SingletonStore, StoreError};
+
+/// Fixed file name [`UserSettings`] is persisted under (a singleton, not a
+/// per-entity store).
+pub const SETTINGS_FILE_NAME: &str = "settings.toml";
+
+/// Matches the `max_backups` convention 2-2's other stores use.
+const MAX_SETTINGS_BACKUPS: usize = 5;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// Opens the [`UserSettings`] singleton store under `data_root` (typically
+/// [`crate::paths::AppPaths::config_dir`]).
+pub fn open_store(data_root: &Path) -> io::Result<SingletonStore<UserSettings>> {
+    SingletonStore::open(data_root, SETTINGS_FILE_NAME, MAX_SETTINGS_BACKUPS)
+}
+
+/// Loads [`UserSettings`] from `data_root` and the platform [`AdminPolicy`],
+/// then resolves them into an [`EffectiveSettings`]/[`LockedFields`] pair
+/// via [`resolve_settings`]. A missing user settings file is not an error -
+/// it resolves as if the user settings equaled [`UserSettings::default`].
+/// The returned [`PolicyIssue`]s are every present-but-invalid admin policy
+/// value [`AdminPolicy::load`] rejected, for a caller (the UI, eventually)
+/// to surface.
+pub fn load_effective(
+    data_root: &Path,
+) -> Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError> {
+    let store = open_store(data_root)?;
+    let user = match store.load() {
+        Ok(loaded) => Some(loaded.into_value()),
+        Err(LoadError::NotFound(_)) => None,
+        Err(err) => return Err(err.into()),
+    };
+    let (policy, issues) = AdminPolicy::load();
+    let default = UserSettings::default();
+
+    let (effective, locked) = resolve_settings(&policy, user.as_ref(), &default);
+    Ok((effective, locked, issues))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_effective_falls_back_to_defaults_when_no_settings_file_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let (effective, locked, issues) = load_effective(dir.path()).expect("load");
+
+        let default = UserSettings::default();
+        assert_eq!(effective.theme, default.theme);
+        assert_eq!(effective.pkcs11_module_path, default.pkcs11_module_path);
+        assert_eq!(locked, LockedFields::default());
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn load_effective_reflects_saved_user_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_store(dir.path()).expect("open store");
+        let settings = UserSettings {
+            theme: ThemeChoice::Light,
+            ..UserSettings::default()
+        };
+        store.save(&settings).expect("save");
+
+        let (effective, _locked, _issues) = load_effective(dir.path()).expect("load");
+
+        assert_eq!(effective.theme, ThemeChoice::Light);
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "transitus-rfb"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+des = "0.9.0"
+thiserror = "2.0.21"
+tokio = { version = "1.53.1", features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1.53.1", features = ["rt", "macros"] }

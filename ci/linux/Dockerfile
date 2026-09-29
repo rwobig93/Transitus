@@ -208,3 +208,22 @@ RUN set -eux; \
     tar -xzf /tmp/glab.tar.gz -C /tmp/glab bin/glab; \
     install -Dm755 /tmp/glab/bin/glab /usr/local/bin/glab; \
     rm -rf /tmp/glab.tar.gz /tmp/glab
+
+# --- Appended by 2-7 (smart card service): libpcsclite-dev and softhsm2, for
+# transitus-smartcard's build (the `pcsc` crate links libpcsclite via pkg-config on Linux) and
+# its own SoftHSM2-backed PKCS#11 test (crates/transitus-smartcard/tests/softhsm.rs). Unpinned
+# apt packages, matching this Dockerfile's existing apt-get block above (no version/checksum
+# pin for anything installed via apt, unlike the prebuilt-binary tools further up) -
+# SoftHSM2 2.6.1-2ubuntu1 and libpcsclite-dev on Ubuntu 22.04 (jammy), checked 2026-09-28.
+# pcscd itself is deliberately not installed: the SoftHSM2 test talks to libsofthsm2.so
+# directly as a PKCS#11 module and never goes through the PC/SC resource manager, and no
+# reader-facing pcsc.rs test needs a running pcscd in CI (there is no reader to expose).
+# TRANSITUS_REQUIRE_SOFTHSM=1 turns "no SoftHSM2 module found by auto-discovery" from a loud
+# skip into a hard test failure, so a broken/removed install in this image cannot silently
+# stop the SoftHSM2 test from running.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libpcsclite-dev \
+        softhsm2 \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV TRANSITUS_REQUIRE_SOFTHSM=1

@@ -1,0 +1,195 @@
+//! Resolves config/data/backup/log directories, switching between OS
+//! user-data paths and portable (relative-to-executable) paths depending on
+//! whether the portable marker file is present.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The empty marker file convention fixed by 1-7's `ZipPackager`
+/// (`xtask/src/commands/package/zip.rs`): a zero-byte file literally named
+/// `portable` (no extension) sitting next to the executables. Both the
+/// Windows portable zip and the Linux portable tarball write this marker
+/// via the shared `PackageLayout::write_portable_marker`
+/// (`xtask/src/commands/package/layout.rs`), so portable mode works
+/// identically on both platforms.
+const PORTABLE_MARKER_FILE_NAME: &str = "portable";
+
+/// Product directory name under the OS user-data root in non-portable mode.
+const APP_DIR_NAME: &str = "Transitus";
+
+/// The OS-convention config/data directory pair for non-portable mode. No
+/// third-party crate is used here: `deny.toml`'s license allow-list (MIT,
+/// Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, plus an MPL-2.0
+/// exception scoped to `serialport`) rejects both candidate crates checked
+/// at implementation time - `notify`/`notify-debouncer-full` (CC0-1.0) and
+/// `directories` (pulls in `option-ext`, MPL-2.0, via `dirs-sys` on
+/// Linux/BSD) - so this resolves the two shipped targets'
+/// (`xtask::commands::package::layout::TargetOs`: Windows, Linux)
+/// conventions directly from environment variables instead.
+struct OsDirs {
+    config_dir: PathBuf,
+    data_dir: PathBuf,
+}
+
+#[cfg(windows)]
+fn os_dirs() -> Result<OsDirs, PathsError> {
+    let roaming = std::env::var_os("APPDATA").ok_or(PathsError::NoUserDirectories)?;
+    let local = std::env::var_os("LOCALAPPDATA").ok_or(PathsError::NoUserDirectories)?;
+    Ok(OsDirs {
+        config_dir: PathBuf::from(roaming).join(APP_DIR_NAME),
+        data_dir: PathBuf::from(local).join(APP_DIR_NAME),
+    })
+}
+
+/// XDG Base Directory convention. Also the fallback for any other unix-like
+/// host; macOS is not a currently shipped target (see `TargetOs` above), so
+/// its `~/Library/...` convention is intentionally not special-cased.
+#[cfg(not(windows))]
+fn os_dirs() -> Result<OsDirs, PathsError> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or(PathsError::NoUserDirectories)?);
+    let config_base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    let data_base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local").join("share"));
+    Ok(OsDirs {
+        config_dir: config_base.join(APP_DIR_NAME),
+        data_dir: data_base.join(APP_DIR_NAME),
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PathsError {
+    #[error("failed to resolve the current executable's path: {0}")]
+    CurrentExe(#[source] io::Error),
+    #[error("could not determine a per-user data directory for the current OS/user")]
+    NoUserDirectories,
+}
+
+/// Config, data, backup and log directories for the app, resolved once at
+/// startup. In portable mode every path lives under a `data` directory next
+/// to the executable; otherwise they follow the OS convention for per-user
+/// application directories (see [`os_dirs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPaths {
+    config_dir: PathBuf,
+    data_dir: PathBuf,
+    backup_dir: PathBuf,
+    log_dir: PathBuf,
+    portable: bool,
+}
+
+impl AppPaths {
+    /// Resolves paths using the real current executable's location.
+    pub fn resolve() -> Result<Self, PathsError> {
+        let exe = std::env::current_exe().map_err(PathsError::CurrentExe)?;
+        let exe_dir = exe.parent().unwrap_or_else(|| Path::new("."));
+        Self::resolve_from(exe_dir)
+    }
+
+    /// Resolves paths given an explicit executable directory, so tests can
+    /// exercise portable-mode detection without touching the real
+    /// executable on disk.
+    pub fn resolve_from(exe_dir: &Path) -> Result<Self, PathsError> {
+        if exe_dir.join(PORTABLE_MARKER_FILE_NAME).is_file() {
+            let data_dir = exe_dir.join("data");
+            return Ok(Self {
+                config_dir: data_dir.join("config"),
+                backup_dir: data_dir.join("backups"),
+                log_dir: data_dir.join("logs"),
+                data_dir,
+                portable: true,
+            });
+        }
+
+        let dirs = os_dirs()?;
+        Ok(Self {
+            config_dir: dirs.config_dir,
+            backup_dir: dirs.data_dir.join("backups"),
+            log_dir: dirs.data_dir.join("logs"),
+            data_dir: dirs.data_dir,
+            portable: false,
+        })
+    }
+
+    /// `true` only when the portable marker file was found next to the
+    /// executable at resolve time.
+    pub fn is_portable(&self) -> bool {
+        self.portable
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn backup_dir(&self) -> &Path {
+        &self.backup_dir
+    }
+
+    pub fn log_dir(&self) -> &Path {
+        &self.log_dir
+    }
+
+    /// Creates every directory this `AppPaths` resolves to, with the
+    /// current-user-only permission convention from
+    /// [`crate::storage::ensure_private_dir`].
+    pub fn ensure_all(&self) -> io::Result<()> {
+        for dir in [
+            &self.config_dir,
+            &self.data_dir,
+            &self.backup_dir,
+            &self.log_dir,
+        ] {
+            crate::storage::ensure_private_dir(dir)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_portable_only_when_marker_file_is_present() {
+        let exe_dir = tempfile::tempdir().expect("tempdir");
+
+        let without_marker = AppPaths::resolve_from(exe_dir.path()).expect("resolve");
+        assert!(!without_marker.is_portable());
+
+        std::fs::write(exe_dir.path().join(PORTABLE_MARKER_FILE_NAME), b"").expect("marker");
+        let with_marker = AppPaths::resolve_from(exe_dir.path()).expect("resolve");
+        assert!(with_marker.is_portable());
+    }
+
+    /// Acceptance criterion: path resolution differs measurably between
+    /// portable and non-portable mode - portable paths are rooted under the
+    /// executable directory, non-portable paths are rooted under the real
+    /// OS user-data directories, which cannot also be the (temp) exe dir.
+    #[test]
+    fn portable_paths_are_rooted_under_the_executable_directory() {
+        let exe_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(exe_dir.path().join(PORTABLE_MARKER_FILE_NAME), b"").expect("marker");
+
+        let portable = AppPaths::resolve_from(exe_dir.path()).expect("resolve");
+
+        assert!(portable.data_dir().starts_with(exe_dir.path()));
+        assert!(portable.config_dir().starts_with(exe_dir.path()));
+        assert!(portable.backup_dir().starts_with(exe_dir.path()));
+        assert!(portable.log_dir().starts_with(exe_dir.path()));
+
+        let non_portable_exe_dir = tempfile::tempdir().expect("tempdir");
+        let non_portable = AppPaths::resolve_from(non_portable_exe_dir.path()).expect("resolve");
+        assert!(!non_portable.data_dir().starts_with(exe_dir.path()));
+        assert!(
+            !non_portable
+                .data_dir()
+                .starts_with(non_portable_exe_dir.path())
+        );
+    }
+}

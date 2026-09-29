@@ -1,0 +1,58 @@
+//! Error types for the RFB protocol engine.
+//!
+//! Every parsing path in this crate returns [`RfbError`] instead of
+//! panicking: malformed or hostile input from a remote server is an
+//! expected, recoverable condition here, never a programming bug that
+//! should abort the process.
+
+/// Errors that can occur while negotiating or driving an RFB/VNC session.
+#[derive(Debug, thiserror::Error)]
+pub enum RfbError {
+    /// The transport returned an I/O error (including unexpected EOF).
+    #[error("rfb transport I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// The server's initial version line was not a well-formed
+    /// `RFB xxx.yyy\n` greeting (RFC 6143 section 7.1.1).
+    #[error("malformed RFB version string: {0:?}")]
+    MalformedVersion([u8; 12]),
+
+    /// The server advertised a protocol version this crate does not speak.
+    #[error("unsupported RFB protocol version {major}.{minor}")]
+    UnsupportedVersion { major: u16, minor: u16 },
+
+    /// A handshake/session method was called out of order relative to the
+    /// state machine's valid transitions.
+    #[error("invalid RFB handshake transition: {0}")]
+    InvalidTransition(&'static str),
+
+    /// The server did not offer any security type this client has
+    /// registered support for.
+    #[error("server offered no security type this client supports: {offered:?}")]
+    NoCommonSecurityType {
+        /// The security-type ids the server offered.
+        offered: Vec<u8>,
+    },
+
+    /// The server's security handshake (type selection or `SecurityResult`)
+    /// failed.
+    #[error("RFB security handshake failed: {0}")]
+    SecurityHandshakeFailed(String),
+
+    /// A security-type-specific authentication exchange (e.g. VNC auth's
+    /// DES challenge-response) failed or received malformed data.
+    #[error("VNC authentication error: {0}")]
+    Authentication(String),
+
+    /// A `FramebufferUpdate` rectangle used an encoding with no registered
+    /// decoder.
+    #[error("no decoder registered for encoding {0}")]
+    UnregisteredEncoding(i32),
+
+    /// A generic malformed-message error carrying a human-readable reason,
+    /// used for wire-format violations not covered by a more specific
+    /// variant (oversized length-prefixed fields, truncated fixed-size
+    /// structures interpreted as invalid, etc).
+    #[error("malformed RFB message: {0}")]
+    Protocol(String),
+}

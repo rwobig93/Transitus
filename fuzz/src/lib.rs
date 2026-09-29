@@ -1,0 +1,134 @@
+//! Shared harness code for the terminal fuzz targets (`fuzz_targets/vt_parser.rs` and
+//! `fuzz_targets/grid_ops.rs` only call into this crate, so the same code also replays the
+//! seed corpus and saved reproducers as plain tests).
+//!
+//! A panic or failed assertion inside a harness is a defect in the code under test
+//! (transitus-term); it must be fixed there, never caught or suppressed here.
+
+pub mod grid_ops;
+pub mod reader;
+pub mod vt_parser;
+
+#[cfg(test)]
+mod seeds;
+
+use transitus_term::gate::{ClipboardRead, ClipboardWrite, DenyAll, Query, SecurityGate, Verdict};
+use transitus_term::grid::Grid;
+use transitus_term::osc::Hyperlink;
+use transitus_term::reply::ReplyChannel;
+use transitus_term::scrollback::ScrollbackConfig;
+
+/// Gate policy selected by the input, so the reply / clipboard / DECRQSS / hyperlink paths
+/// that a deny-all gate never reaches are exercised too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatePolicy {
+    DenyAll,
+    AllowAll,
+    ConfirmAll,
+    /// Allows clipboard and hyperlink requests but drops every gated reply.
+    AllowNoReplies,
+}
+
+impl GatePolicy {
+    pub fn from_bits(bits: u8) -> Self {
+        match bits & 3 {
+            0 => Self::DenyAll,
+            1 => Self::AllowAll,
+            2 => Self::ConfirmAll,
+            _ => Self::AllowNoReplies,
+        }
+    }
+
+    pub fn into_gate(self) -> Box<dyn SecurityGate> {
+        match self {
+            Self::DenyAll => Box::new(DenyAll),
+            Self::AllowAll => Box::new(FixedGate::new(Verdict::Allow, true)),
+            Self::ConfirmAll => Box::new(FixedGate::new(Verdict::Confirm, true)),
+            Self::AllowNoReplies => Box::new(FixedGate::new(Verdict::Allow, false)),
+        }
+    }
+}
+
+/// Gate that answers every request with fixed decisions.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedGate {
+    verdict: Verdict,
+    replies: bool,
+}
+
+impl FixedGate {
+    pub fn new(verdict: Verdict, replies: bool) -> Self {
+        Self { verdict, replies }
+    }
+}
+
+impl SecurityGate for FixedGate {
+    fn clipboard_write(&mut self, _request: &ClipboardWrite) -> Verdict {
+        self.verdict
+    }
+
+    fn clipboard_read(&mut self, _request: &ClipboardRead) -> Verdict {
+        self.verdict
+    }
+
+    fn reply(&mut self, _query: &Query<'_>, _reply: &[u8]) -> bool {
+        self.replies
+    }
+
+    fn hyperlink_activate(&mut self, _link: &Hyperlink) -> Verdict {
+        self.verdict
+    }
+}
+
+/// Reply channel that only counts bytes (touching every byte so the reply buffer is read).
+#[derive(Debug, Default)]
+pub struct CountingReply {
+    bytes: usize,
+    checksum: u8,
+}
+
+impl ReplyChannel for CountingReply {
+    fn send(&mut self, bytes: &[u8]) {
+        self.bytes += bytes.len();
+        self.checksum = bytes.iter().fold(self.checksum, |acc, b| acc ^ b);
+    }
+}
+
+/// Scrollback limits selected by the input: tiny limits reach the eviction paths quickly,
+/// zero lines disables history.
+pub fn scrollback_config(selector: u8) -> ScrollbackConfig {
+    match selector & 3 {
+        0 => ScrollbackConfig::default(),
+        1 => ScrollbackConfig {
+            max_lines: 32,
+            max_bytes: 64 * 1024,
+        },
+        2 => ScrollbackConfig {
+            max_lines: 0,
+            max_bytes: 0,
+        },
+        _ => ScrollbackConfig {
+            max_lines: 100_000,
+            max_bytes: 4 * 1024 * 1024,
+        },
+    }
+}
+
+/// Structural invariants that must hold after every operation (the same set the term
+/// conformance tests use as `assert_consistent`).
+pub fn assert_grid_consistent(grid: &Grid) {
+    let cursor = grid.cursor();
+    assert!(
+        cursor.row < grid.rows() && cursor.col < grid.cols(),
+        "cursor {cursor:?} outside {}x{}",
+        grid.rows(),
+        grid.cols()
+    );
+    let (top, bottom) = grid.scroll_region();
+    assert!(
+        top <= bottom && bottom < grid.rows(),
+        "bad scroll region {top}..={bottom} for {} rows",
+        grid.rows()
+    );
+    assert_eq!(grid.visible_rows().count(), grid.rows());
+}

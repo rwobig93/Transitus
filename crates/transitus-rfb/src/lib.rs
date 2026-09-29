@@ -48,3 +48,5 @@ pub mod version;
 
 pub use client::{RfbClient, ServerMessage};
 pub use error::RfbError;
+pub mod decoders;
+pub mod pseudo;

@@ -1,0 +1,5 @@
+
+# cargo-fuzz output; the seed corpus in corpus/ and reproducers in regressions/ are committed.
+target/
+artifacts/
+coverage/

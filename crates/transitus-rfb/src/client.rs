@@ -18,6 +18,15 @@ use crate::error::RfbError;
 use crate::handshake::{Handshake, HandshakeState, SecurityOffer, expects_security_result};
 use crate::init::ServerInit;
 use crate::pixel_format::PixelFormat;
+use crate::pseudo::ServerFeatures;
+use crate::pseudo::continuous_updates::{
+    CONTINUOUS_UPDATES_MESSAGE, EnableContinuousUpdates, UpdateMode,
+};
+use crate::pseudo::extended_clipboard::{
+    CutText, EXTENDED_CLIPBOARD_ENCODING, ExtendedClipboardMessage,
+};
+use crate::pseudo::fence::{FENCE_MESSAGE, Fence};
+use crate::pseudo::qemu_key_event::QemuExtendedKeyEvent;
 use crate::security::{self, SecurityRegistry};
 use crate::session::SessionState;
 use crate::version::ProtocolVersion;
@@ -36,6 +45,16 @@ pub enum ServerMessage {
     FramebufferUpdate(Vec<DecodedRectangle>),
     Bell,
     ServerCutText(Vec<u8>),
+    /// A server fence. The client has already answered it if it was a
+    /// request (see [`Fence::response`]); this is informational.
+    Fence(Fence),
+    /// The server left ContinuousUpdates mode (or confirmed support for
+    /// it); call [`RfbClient::request_updates`] to (re-)enable it.
+    EndOfContinuousUpdates,
+    /// An Extended Clipboard message; only produced after
+    /// [`crate::pseudo::extended_clipboard::ExtendedClipboardEncoding`] was
+    /// advertised via [`RfbClient::set_encodings`].
+    ExtendedClipboard(ExtendedClipboardMessage),
 }
 
 /// An RFB/VNC client driving the protocol over any async, bidirectional,
@@ -45,6 +64,9 @@ pub struct RfbClient<S> {
     handshake: Handshake,
     security_registry: SecurityRegistry,
     decoders: DecoderRegistry,
+    features: ServerFeatures,
+    continuous_updates_enabled: bool,
+    extended_clipboard_advertised: bool,
 }
 
 impl<S> RfbClient<S>
@@ -61,7 +83,18 @@ where
             handshake: Handshake::new(),
             security_registry: SecurityRegistry::with_baseline(),
             decoders: DecoderRegistry::with_baseline(),
+            features: ServerFeatures::default(),
+            continuous_updates_enabled: false,
+            extended_clipboard_advertised: false,
         }
+    }
+
+    /// The optional extensions the server has confirmed so far. Everything
+    /// is off until the server signals it, so callers can rely on the
+    /// fallbacks in [`Self::request_updates`],
+    /// [`Self::send_key_event_with_keycode`] and the plain cut-text path.
+    pub fn features(&self) -> ServerFeatures {
+        self.features
     }
 
     /// Replaces the security registry - 7-8 uses this to add VeNCrypt,
@@ -138,7 +171,85 @@ where
 
     /// Sends `SetEncodings`.
     pub async fn set_encodings(&mut self, encodings: &EncodingList) -> Result<(), RfbError> {
+        self.extended_clipboard_advertised =
+            encodings.values().contains(&EXTENDED_CLIPBOARD_ENCODING);
         encodings.send(&mut self.stream).await
+    }
+
+    /// Asks for framebuffer updates for a region using the best mechanism
+    /// the server offers: ContinuousUpdates once it has signalled support,
+    /// otherwise an incremental `FramebufferUpdateRequest` (polling). Call
+    /// it again after each update in polling mode, and after a resize or
+    /// [`ServerMessage::EndOfContinuousUpdates`] in continuous mode.
+    pub async fn request_updates(
+        &mut self,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+    ) -> Result<UpdateMode, RfbError> {
+        if !self.features.continuous_updates() {
+            self.request_framebuffer_update(true, x, y, width, height)
+                .await?;
+            return Ok(UpdateMode::Polling);
+        }
+        if !self.continuous_updates_enabled {
+            let message = EnableContinuousUpdates {
+                enable: true,
+                x,
+                y,
+                width,
+                height,
+            };
+            self.stream.write_all(&message.to_bytes()).await?;
+            self.continuous_updates_enabled = true;
+        }
+        Ok(UpdateMode::Continuous)
+    }
+
+    /// Sends a key event, using QEMU's extended key event (keysym plus
+    /// hardware keycode) when the server signalled support and the base
+    /// `KeyEvent` (keysym only) otherwise.
+    pub async fn send_key_event_with_keycode(
+        &mut self,
+        down: bool,
+        keysym: u32,
+        keycode: u32,
+    ) -> Result<(), RfbError> {
+        if self.features.qemu_key_event() {
+            let event = QemuExtendedKeyEvent {
+                down,
+                keysym,
+                keycode,
+            };
+            self.stream.write_all(&event.to_bytes()).await?;
+            Ok(())
+        } else {
+            self.send_key_event(down, keysym).await
+        }
+    }
+
+    /// Sends a fence of your own (the server answers a request fence).
+    pub async fn send_fence(&mut self, fence: &Fence) -> Result<(), RfbError> {
+        self.stream.write_all(&fence.to_bytes()?).await?;
+        Ok(())
+    }
+
+    /// Sends an Extended Clipboard message. Refused unless the encoding
+    /// was advertised, and - other than the `Caps` reply - unless the
+    /// server has sent its own `Caps`; use [`Self::send_cut_text`] then.
+    pub async fn send_extended_clipboard(
+        &mut self,
+        message: &ExtendedClipboardMessage,
+    ) -> Result<(), RfbError> {
+        let is_caps = matches!(message, ExtendedClipboardMessage::Caps { .. });
+        if !self.extended_clipboard_advertised || (!is_caps && !self.features.extended_clipboard())
+        {
+            return Err(RfbError::InvalidTransition(
+                "Extended Clipboard is not negotiated; use plain cut text",
+            ));
+        }
+        message.send(&mut self.stream).await
     }
 
     /// Sends `FramebufferUpdateRequest`.
@@ -197,12 +308,31 @@ where
                     &mut self.decoders,
                 )
                 .await?;
+                self.features.observe_rectangles(&rectangles);
                 Ok(ServerMessage::FramebufferUpdate(rectangles))
             }
             2 => Ok(ServerMessage::Bell),
-            3 => {
-                let text = crate::messages::read_server_cut_text(&mut self.stream).await?;
-                Ok(ServerMessage::ServerCutText(text))
+            3 => match CutText::read(&mut self.stream, self.extended_clipboard_advertised).await? {
+                CutText::Plain(text) => Ok(ServerMessage::ServerCutText(text)),
+                CutText::Extended(message) => {
+                    if matches!(message, ExtendedClipboardMessage::Caps { .. }) {
+                        self.features.mark_extended_clipboard();
+                    }
+                    Ok(ServerMessage::ExtendedClipboard(message))
+                }
+            },
+            CONTINUOUS_UPDATES_MESSAGE => {
+                self.features.mark_continuous_updates();
+                self.continuous_updates_enabled = false;
+                Ok(ServerMessage::EndOfContinuousUpdates)
+            }
+            FENCE_MESSAGE => {
+                let fence = Fence::read(&mut self.stream).await?;
+                self.features.mark_fence();
+                if let Some(response) = fence.response() {
+                    self.stream.write_all(&response.to_bytes()?).await?;
+                }
+                Ok(ServerMessage::Fence(fence))
             }
             other => Err(RfbError::Protocol(format!(
                 "unsupported server message type {other} (SetColourMapEntries and beyond are out of this item's scope)"
@@ -364,5 +494,207 @@ mod tests {
         assert!(
             matches!(result, Err(RfbError::SecurityHandshakeFailed(reason)) if reason == "too many attempts")
         );
+    }
+
+    /// A one-rectangle `FramebufferUpdate` (message type included) whose
+    /// rectangle is a payload-less pseudo-encoding marker.
+    fn marker_update(encoding: i32) -> Vec<u8> {
+        let mut bytes = vec![0u8, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        bytes.extend_from_slice(&encoding.to_be_bytes());
+        bytes
+    }
+
+    fn extended_client(client: tokio::io::DuplexStream) -> RfbClient<tokio::io::DuplexStream> {
+        RfbClient::new(client).with_decoder_registry(DecoderRegistry::with_extended())
+    }
+
+    #[tokio::test]
+    async fn updates_fall_back_to_incremental_polling_without_server_support() {
+        let (mut server, client) = tokio::io::duplex(256);
+        let mut rfb = extended_client(client);
+        let format = PixelFormat::rgb_888();
+
+        assert!(!rfb.features().continuous_updates());
+        assert_eq!(
+            rfb.request_updates(0, 0, 640, 480).await.unwrap(),
+            UpdateMode::Polling
+        );
+        let mut request = [0u8; 10];
+        server.read_exact(&mut request).await.unwrap();
+        assert_eq!(request, [3, 1, 0, 0, 0, 0, 0x02, 0x80, 0x01, 0xE0]);
+
+        // A Fence marker alone does not enable ContinuousUpdates.
+        server
+            .write_all(&marker_update(crate::pseudo::fence::FENCE_ENCODING))
+            .await
+            .unwrap();
+        rfb.read_server_message(&format).await.unwrap();
+        assert!(rfb.features().fence());
+        assert_eq!(
+            rfb.request_updates(0, 0, 640, 480).await.unwrap(),
+            UpdateMode::Polling
+        );
+        server.read_exact(&mut request).await.unwrap();
+        assert_eq!(request[0], 3);
+    }
+
+    #[tokio::test]
+    async fn continuous_updates_are_enabled_once_signalled_and_re_enabled_after_the_server_ends_them()
+     {
+        let (mut server, client) = tokio::io::duplex(256);
+        let mut rfb = extended_client(client);
+        let format = PixelFormat::rgb_888();
+
+        server
+            .write_all(&marker_update(
+                crate::pseudo::continuous_updates::CONTINUOUS_UPDATES_ENCODING,
+            ))
+            .await
+            .unwrap();
+        rfb.read_server_message(&format).await.unwrap();
+        assert!(rfb.features().continuous_updates());
+
+        let mut enable = [0u8; 10];
+        assert_eq!(
+            rfb.request_updates(0, 0, 640, 480).await.unwrap(),
+            UpdateMode::Continuous
+        );
+        server.read_exact(&mut enable).await.unwrap();
+        assert_eq!(enable, [150, 1, 0, 0, 0, 0, 0x02, 0x80, 0x01, 0xE0]);
+
+        // Already enabled: nothing further is sent.
+        assert_eq!(
+            rfb.request_updates(0, 0, 640, 480).await.unwrap(),
+            UpdateMode::Continuous
+        );
+
+        server.write_all(&[150]).await.unwrap();
+        assert_eq!(
+            rfb.read_server_message(&format).await.unwrap(),
+            ServerMessage::EndOfContinuousUpdates
+        );
+        rfb.request_updates(0, 0, 800, 600).await.unwrap();
+        server.read_exact(&mut enable).await.unwrap();
+        // The next bytes on the wire are the re-enable, not a repeat of the earlier call.
+        assert_eq!(enable, [150, 1, 0, 0, 0, 0, 0x03, 0x20, 0x02, 0x58]);
+    }
+
+    #[tokio::test]
+    async fn a_server_fence_request_is_answered_automatically() {
+        let (mut server, client) = tokio::io::duplex(256);
+        let mut rfb = extended_client(client);
+        let request = Fence {
+            flags: crate::pseudo::fence::FENCE_REQUEST | crate::pseudo::fence::FENCE_BLOCK_BEFORE,
+            payload: b"sync".to_vec(),
+        };
+        server
+            .write_all(&request.to_bytes().unwrap())
+            .await
+            .unwrap();
+
+        let message = rfb
+            .read_server_message(&PixelFormat::rgb_888())
+            .await
+            .unwrap();
+        assert_eq!(message, ServerMessage::Fence(request));
+        assert!(rfb.features().fence());
+
+        let mut reply = [0u8; 13];
+        server.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply[0], FENCE_MESSAGE);
+        assert_eq!(
+            u32::from_be_bytes(reply[4..8].try_into().unwrap()),
+            crate::pseudo::fence::FENCE_BLOCK_BEFORE
+        );
+        assert_eq!(&reply[9..], b"sync");
+    }
+
+    #[tokio::test]
+    async fn key_events_use_the_qemu_extended_message_only_after_the_server_signals_it() {
+        let (mut server, client) = tokio::io::duplex(256);
+        let mut rfb = extended_client(client);
+        let format = PixelFormat::rgb_888();
+
+        // Not signalled: the base 8-byte KeyEvent.
+        rfb.send_key_event_with_keycode(true, 0xFF0D, 0x1C)
+            .await
+            .unwrap();
+        let mut base = [0u8; 8];
+        server.read_exact(&mut base).await.unwrap();
+        assert_eq!(base, [4, 1, 0, 0, 0, 0, 0xFF, 0x0D]);
+
+        server
+            .write_all(&marker_update(
+                crate::pseudo::qemu_key_event::QEMU_KEY_EVENT_ENCODING,
+            ))
+            .await
+            .unwrap();
+        rfb.read_server_message(&format).await.unwrap();
+        rfb.send_key_event_with_keycode(true, 0xFF0D, 0x1C)
+            .await
+            .unwrap();
+        let mut extended = [0u8; 12];
+        server.read_exact(&mut extended).await.unwrap();
+        assert_eq!(extended, [255, 0, 0, 1, 0, 0, 0xFF, 0x0D, 0, 0, 0, 0x1C]);
+    }
+
+    #[tokio::test]
+    async fn extended_clipboard_needs_advertisement_and_server_caps_and_otherwise_falls_back() {
+        use crate::pseudo::extended_clipboard::{ClipboardFormats, ExtendedClipboardMessage};
+        let (mut server, client) = tokio::io::duplex(1024);
+        let mut rfb = extended_client(client);
+        let format = PixelFormat::rgb_888();
+        let caps = ExtendedClipboardMessage::Caps {
+            formats: ClipboardFormats::text(),
+            max_sizes: vec![4096],
+        };
+
+        // Not advertised: refused, and a negative-length cut text is a protocol error.
+        assert!(rfb.send_extended_clipboard(&caps).await.is_err());
+        let mut wire = vec![3u8, 0, 0, 0];
+        wire.extend_from_slice(&(-8i32).to_be_bytes());
+        wire.extend_from_slice(&[0; 8]);
+        server.write_all(&wire).await.unwrap();
+        assert!(rfb.read_server_message(&format).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn extended_clipboard_flows_once_advertised_and_the_server_sent_caps() {
+        use crate::pseudo::extended_clipboard::{
+            ClipboardFormats, ExtendedClipboardEncoding, ExtendedClipboardMessage,
+        };
+        let (mut server, client) = tokio::io::duplex(1024);
+        let mut rfb = extended_client(client);
+        let format = PixelFormat::rgb_888();
+        let mut encodings = EncodingList::baseline();
+        encodings.push_pseudo(&ExtendedClipboardEncoding);
+        rfb.set_encodings(&encodings).await.unwrap();
+        let mut sent = vec![0u8; 4 + 3 * 4];
+        server.read_exact(&mut sent).await.unwrap();
+
+        let notify = ExtendedClipboardMessage::Notify(ClipboardFormats::text());
+        let caps = ExtendedClipboardMessage::Caps {
+            formats: ClipboardFormats::text(),
+            max_sizes: vec![4096],
+        };
+        // Only Caps may be sent before the server's own Caps arrive.
+        assert!(rfb.send_extended_clipboard(&notify).await.is_err());
+
+        let mut wire = vec![3u8];
+        let mut incoming = Vec::new();
+        caps.send(&mut incoming).await.unwrap();
+        wire.extend_from_slice(&incoming[1..]);
+        server.write_all(&wire).await.unwrap();
+        assert_eq!(
+            rfb.read_server_message(&format).await.unwrap(),
+            ServerMessage::ExtendedClipboard(caps.clone())
+        );
+        assert!(rfb.features().extended_clipboard());
+
+        rfb.send_extended_clipboard(&caps).await.unwrap();
+        rfb.send_extended_clipboard(&notify).await.unwrap();
+        let mut reply = vec![0u8; (4 + 4 + 8) + (4 + 4 + 4)]; // Caps then Notify
+        server.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply[0], 6);
     }
 }

@@ -1,0 +1,4 @@
+# Seeds and reproducers are raw fuzz inputs. The repository default (`* text=auto eol=lf`)
+# would rewrite CR LF pairs inside them and change what they exercise, so treat them as binary.
+corpus/** binary
+regressions/** binary

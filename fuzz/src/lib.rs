@@ -7,7 +7,14 @@
 
 pub mod grid_ops;
 pub mod reader;
+pub mod scp_parser;
 pub mod vt_parser;
+
+/// The SCP wire codec from transitus-ssh (5-12), compiled in by path so the fuzz build needs none
+/// of transitus-ssh's dependencies (russh, tokio, pcsc, hidapi). The module is self-contained by
+/// rule; its `wire_sources_are_self_contained` test keeps it that way in `cargo xtask ci`.
+#[path = "../../crates/transitus-ssh/src/scp/wire/mod.rs"]
+pub mod scp_wire;
 
 #[cfg(test)]
 mod seeds;

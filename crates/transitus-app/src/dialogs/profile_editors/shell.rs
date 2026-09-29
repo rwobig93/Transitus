@@ -992,6 +992,7 @@ mod tests {
                 algorithm_profile: Some(profile),
                 credential: None,
                 proxy: None,
+                transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
         }

@@ -10,8 +10,10 @@
 //! pulling in the whole settings/policy stack.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
+use cryptoki::error::RvError;
 use cryptoki::session::{Session, UserType};
 use cryptoki::slot::{Slot, TokenInfo};
 use cryptoki::types::AuthPin;
@@ -80,6 +82,28 @@ impl Pkcs11Module {
         Ok(Self { context })
     }
 
+    /// Loads the module at `path` once per process and hands out shared references to it.
+    ///
+    /// A PKCS#11 module can be `C_Initialize`d only once per process, so two consumers (for
+    /// example two concurrent SSH connections) must not each call [`load`](Self::load) for the
+    /// same library. The module is finalized when the last returned `Arc` (and every session
+    /// opened from it) is dropped; a later call loads it afresh.
+    pub fn load_shared(path: &Path) -> Result<Arc<Self>, Pkcs11Error> {
+        static LOADED: Mutex<Vec<(PathBuf, Weak<Pkcs11Module>)>> = Mutex::new(Vec::new());
+        let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.retain(|(_, module)| module.strong_count() > 0);
+        if let Some(module) = loaded
+            .iter()
+            .find(|(loaded_path, _)| loaded_path == path)
+            .and_then(|(_, module)| module.upgrade())
+        {
+            return Ok(module);
+        }
+        let module = Arc::new(Self::load(path)?);
+        loaded.push((path.to_path_buf(), Arc::downgrade(&module)));
+        Ok(module)
+    }
+
     /// Slots that currently have a token present (initialized or not).
     pub fn slots_with_token(&self) -> Result<Vec<Slot>, Pkcs11Error> {
         Ok(self.context.get_slots_with_token()?)
@@ -122,10 +146,23 @@ impl Pkcs11Module {
         Ok(())
     }
 
+    /// Opens a read-only session against `slot` without logging in: enough to enumerate the
+    /// public objects (public keys, certificates) a token exposes before any PIN is asked
+    /// for. Closes on drop like an authenticated [`Pkcs11Session`].
+    pub fn open_public_session(&self, slot: Slot) -> Result<Pkcs11Session, Pkcs11Error> {
+        let session = self.context.open_ro_session_no_drop(slot)?;
+        Ok(Pkcs11Session::new(session))
+    }
+
     /// Opens a read/write session against `slot` and logs the PKCS#11 user
     /// in, prompting for a PIN via `prompt`. On [`PinOutcome::Cancelled`]
     /// the half-open session is closed and [`Pkcs11Error::PinCancelled`] is
     /// returned rather than leaving an unauthenticated session behind.
+    ///
+    /// When the token reports a protected authentication path (a PIN pad on the reader), the
+    /// PIN is entered on the reader: `prompt` is not called and no PIN reaches the host.
+    /// `CKR_USER_ALREADY_LOGGED_IN` (another consumer in this process already authenticated
+    /// the token) counts as success.
     pub async fn open_session(
         &self,
         slot: Slot,
@@ -133,20 +170,33 @@ impl Pkcs11Module {
         request: PinRequest,
     ) -> Result<Pkcs11Session, Pkcs11Error> {
         let session = self.context.open_rw_session_no_drop(slot)?;
-        match prompt.prompt(&request).await {
-            PinOutcome::Pin(pin) => match session.login(UserType::User, Some(&pin)) {
-                Ok(()) => Ok(Pkcs11Session::new(session)),
-                Err(err) => {
+        let pin = if self.token_info(slot)?.protected_authentication_path() {
+            None
+        } else {
+            match prompt.prompt(&request).await {
+                PinOutcome::Pin(pin) => Some(pin),
+                PinOutcome::Cancelled => {
                     let _ = session.close();
-                    Err(err.into())
+                    return Err(Pkcs11Error::PinCancelled);
                 }
-            },
-            PinOutcome::Cancelled => {
+            }
+        };
+        match session.login(UserType::User, pin.as_ref()) {
+            Ok(()) => Ok(Pkcs11Session::new(session)),
+            Err(err) if is_already_logged_in(&err) => Ok(Pkcs11Session::new(session)),
+            Err(err) => {
                 let _ = session.close();
-                Err(Pkcs11Error::PinCancelled)
+                Err(err.into())
             }
         }
     }
+}
+
+fn is_already_logged_in(err: &cryptoki::error::Error) -> bool {
+    matches!(
+        err,
+        cryptoki::error::Error::Pkcs11(RvError::UserAlreadyLoggedIn, _)
+    )
 }
 
 /// An authenticated PKCS#11 session. Logs out and closes on drop, so an

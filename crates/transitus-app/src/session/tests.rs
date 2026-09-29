@@ -1,0 +1,1061 @@
+//! End-to-end tests of the session registry against real transports (an in-process SSH server,
+//! a Telnet server speaking IAC, a fake serial port) and a recording test double.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use transitus_core::model::{
+    DataBits, FlowControl, FolderId, Parity, ProtocolConfig, ProxyRef, SerialSessionConfig,
+    Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig,
+    TransferMode,
+};
+use transitus_core::settings::ProxyMode;
+use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
+use transitus_proto::transport::ConnectTarget;
+use transitus_serial::fake::FakeBackend;
+use transitus_ssh::resources::{Resource, ResourceProbe};
+use transitus_ssh::transfer::{EnqueueError, TransferProtocol, TransferRequest};
+use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
+
+use super::connect::{ConnectionState, DisconnectReason};
+use super::prompt::PromptHub;
+use super::sftp::SessionSftp;
+use super::spec::{ConnectSpec, Target};
+use super::status_bar::{BarAction, Protocol, SftpButton, Warning};
+use super::test_support::{
+    Harness, RecordingTransport, SSH_PASSWORD, SftpFiles, SshServer, TelnetServer, bounded, policy,
+    wait_until,
+};
+use super::transports::{
+    AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts, SystemConnector,
+};
+use super::{Message, Sessions};
+use crate::app;
+use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::sftp_panel::{SftpHost, SftpKey, SftpPanel};
+use crate::panels::{PanelId, Panels};
+use crate::workspace::{self, Content, TabId};
+
+const SERIAL_PORT: &str = "COM-TEST";
+
+fn system(
+    verifier: Arc<dyn HostKeyVerifier>,
+    hub: PromptHub,
+    ports: FakeBackend,
+) -> SystemConnector {
+    SystemConnector {
+        env: ConnectEnv {
+            data_dir: None,
+            verifier,
+            prompter: Arc::new(hub),
+            auth: AuthFactory {
+                sources: AuthSources::prompts_only(),
+                vault: None,
+                counters: Arc::default(),
+                pkcs11_module: None,
+            },
+            serial_ports: SerialPorts::Fake(ports),
+            chain_probe: ResourceProbe::new(),
+        },
+    }
+}
+
+/// A harness connecting for real: SSH to `server` (password prompts answered), Telnet and the
+/// fake serial port.
+fn system_harness(server_key: Option<&SshServer>, ports: FakeBackend) -> Harness {
+    let (hub, rx) = PromptHub::new();
+    let verifier: Arc<dyn HostKeyVerifier> = Arc::new(PinnedHostKeys::new(
+        server_key.map(|server| server.host_key.clone()),
+    ));
+    Harness::new(system(verifier, hub, ports)).answering(rx, Some(SSH_PASSWORD))
+}
+
+fn quick(protocol: QuickProtocol, port: u16) -> ConnectSpec {
+    ConnectSpec::quick(
+        &QuickConnect {
+            protocol,
+            host: "127.0.0.1".into(),
+            port,
+        },
+        &ProxyMode::System,
+    )
+    .expect("spec")
+}
+
+fn ssh_spec(server: &SshServer) -> ConnectSpec {
+    quick(QuickProtocol::Ssh, server.addr.port()).with_username("alice")
+}
+
+fn telnet_spec(server: &TelnetServer) -> ConnectSpec {
+    quick(QuickProtocol::Telnet, server.addr.port())
+}
+
+fn serial_spec() -> ConnectSpec {
+    let session = Session {
+        id: SessionId::random(),
+        name: "console".into(),
+        folder: FolderId::random(),
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Serial(SerialSessionConfig {
+            port: SERIAL_PORT.into(),
+            baud_rate: 115_200,
+            data_bits: DataBits::Eight,
+            parity: Parity::None,
+            stop_bits: StopBits::One,
+            flow_control: FlowControl::None,
+            credential: None,
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+    };
+    ConnectSpec::from_session(
+        &session,
+        &HashMap::<SessionId, Session>::new(),
+        &ProxyMode::System,
+    )
+    .expect("serial spec")
+}
+
+/// Connects `spec` in a new tab and returns the tab.
+fn connect(h: &mut Harness, spec: ConnectSpec) -> TabId {
+    let before: Vec<TabId> = h.sessions.tabs().collect();
+    let _ = h
+        .sessions
+        .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
+    h.sessions
+        .tabs()
+        .find(|tab| !before.contains(tab))
+        .expect("a session tab opened")
+}
+
+fn state(h: &Harness, tab: TabId) -> ConnectionState {
+    h.sessions.state(tab).cloned().expect("session")
+}
+
+/// Pumps until the tab's state satisfies `done`, recording every state seen on the way.
+async fn states_until(
+    h: &mut Harness,
+    tab: TabId,
+    done: impl Fn(&ConnectionState) -> bool,
+) -> Vec<ConnectionState> {
+    let mut seen = vec![state(h, tab)];
+    bounded(async {
+        loop {
+            h.pump();
+            let now = state(h, tab);
+            if seen.last() != Some(&now) {
+                seen.push(now.clone());
+            }
+            if done(&now) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    seen
+}
+
+fn screen(h: &mut Harness, tab: TabId) -> String {
+    let terminal = h.windows.terminal_mut(tab).expect("terminal");
+    let grid = terminal.parser().grid();
+    (0..grid.rows())
+        .filter_map(|row| grid.row(row).map(|row| row.text()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn close_tab(h: &mut Harness, tab: TabId) {
+    let window = h.windows.find_tab(tab).expect("tab window");
+    let workspace = h.windows.workspace_mut(window).expect("workspace");
+    workspace.close_tab(tab);
+    // Called directly (not through `WindowModes::update`), so the workspace keeps its events.
+    for event in workspace.take_events() {
+        let _ =
+            h.sessions
+                .on_workspace_event(window, event, &h.effective, &h.locked, &mut h.windows);
+    }
+}
+
+fn resize(h: &mut Harness, tab: TabId, rows: usize, cols: usize) {
+    let window = h.windows.find_tab(tab).expect("tab window");
+    let _ = h.sessions.on_workspace_event(
+        window,
+        workspace::Event::TerminalResized { tab, rows, cols },
+        &h.effective,
+        &h.locked,
+        &mut h.windows,
+    );
+}
+
+fn bar(h: &mut Harness, tab: TabId, action: BarAction) {
+    let _ = h.sessions.update(
+        Message::Bar(tab, action),
+        &h.effective,
+        &h.locked,
+        &mut h.windows,
+    );
+}
+
+fn is_connected(state: &ConnectionState) -> bool {
+    *state == ConnectionState::Connected
+}
+
+// ---- Acceptance: each transport reaches Connected through the connect flow ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_connects_through_the_prompt_flow_resizes_and_reports_a_killed_server() {
+    let server = SshServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+
+    let tab = connect(&mut h, ssh_spec(&server));
+    let seen = states_until(&mut h, tab, is_connected).await;
+
+    assert_eq!(
+        seen,
+        [ConnectionState::Connecting, ConnectionState::Connected]
+    );
+    assert_eq!(
+        h.prompts_answered, 1,
+        "the password came from the prompt dialog"
+    );
+    h.pump_until(|h| h.sessions.status(tab).is_some_and(|s| s.auth().is_some()))
+        .await;
+    let status = h.sessions.status(tab).expect("status");
+    assert!(status.negotiated().is_some_and(|n| n.strict_kex));
+    assert!(status.warnings().is_empty(), "{:?}", status.warnings());
+    assert!(h.sessions.ssh_client(tab).is_some());
+
+    // Output reaches the terminal, input reaches the server (echoed back).
+    h.pump_until(|_| true).await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+    assert!(h.sessions.send(tab, b"hello-ssh"));
+    wait_for_screen(&mut h, tab, "hello-ssh").await;
+
+    // A resize reaches the PTY.
+    resize(&mut h, tab, 40, 100);
+    wait_until(|| server.log().iter().any(|e| e == "window-change:100x40")).await;
+
+    // The server dies: Disconnected with a reason, not a hang.
+    server.kill();
+    let seen = states_until(&mut h, tab, ConnectionState::is_disconnected).await;
+    let Some(ConnectionState::Disconnected(reason)) = seen.last() else {
+        panic!("{seen:?}");
+    };
+    assert!(
+        matches!(reason, DisconnectReason::ConnectionLost { .. }),
+        "{reason:?}"
+    );
+    assert!(!reason.text().is_empty());
+    assert!(h.sessions.ssh_client(tab).is_none(), "nothing kept alive");
+
+    close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+async fn wait_for_screen(h: &mut Harness, tab: TabId, needle: &str) {
+    h.pump_until(|_| true).await;
+    bounded(async {
+        while !screen(h, tab).contains(needle) {
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telnet_connects_warns_about_cleartext_and_reports_a_closed_server() {
+    let server = TelnetServer::start().await;
+    let mut h = system_harness(None, FakeBackend::new());
+
+    let tab = connect(&mut h, telnet_spec(&server));
+    let seen = states_until(&mut h, tab, is_connected).await;
+
+    assert_eq!(
+        seen,
+        [ConnectionState::Connecting, ConnectionState::Connected]
+    );
+    wait_for_screen(&mut h, tab, "router login:").await;
+    h.pump_until(|h| h.sessions.status(tab).and_then(|s| s.remote_echo()) == Some(true))
+        .await;
+    assert!(matches!(
+        h.sessions.status(tab).expect("status").warnings(),
+        [Warning::Unencrypted { .. }]
+    ));
+    assert!(h.sessions.send(tab, b"admin"));
+    wait_for_screen(&mut h, tab, "admin").await;
+
+    server.kill();
+    let seen = states_until(&mut h, tab, ConnectionState::is_disconnected).await;
+    assert!(
+        matches!(
+            seen.last(),
+            Some(ConnectionState::Disconnected(
+                DisconnectReason::ConnectionLost { .. }
+            ))
+        ),
+        "{seen:?}"
+    );
+    assert!(
+        matches!(
+            h.sessions.status(tab).expect("status").warnings(),
+            [Warning::Unencrypted { .. }]
+        ),
+        "the cleartext warning stays in every state"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serial_connects_passes_bytes_and_shows_reconnecting_after_an_unplug() {
+    let ports = FakeBackend::new();
+    ports.plug(SERIAL_PORT);
+    let mut h = system_harness(None, ports.clone());
+
+    let tab = connect(&mut h, serial_spec());
+    let seen = states_until(&mut h, tab, is_connected).await;
+    assert_eq!(
+        seen,
+        [ConnectionState::Connecting, ConnectionState::Connected]
+    );
+    assert!(h.sessions.serial_control(tab).is_some());
+
+    let mut device = ports.take_peer(SERIAL_PORT).expect("device side");
+    device.write_all(b"Router>").await.expect("device writes");
+    wait_for_screen(&mut h, tab, "Router>").await;
+    assert!(h.sessions.send(tab, b"en\r"));
+    let mut buf = [0u8; 3];
+    bounded(device.read_exact(&mut buf))
+        .await
+        .expect("device reads");
+    assert_eq!(&buf, b"en\r");
+
+    ports.unplug(SERIAL_PORT);
+    states_until(&mut h, tab, |s| *s == ConnectionState::Reconnecting).await;
+    ports.plug(SERIAL_PORT);
+    states_until(&mut h, tab, is_connected).await;
+
+    close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+// ---- Proxy chains (5-4) ----
+
+fn saved(name: &str, protocol: ProtocolConfig) -> Session {
+    Session {
+        id: SessionId::random(),
+        name: name.into(),
+        folder: FolderId::random(),
+        tags: Vec::new(),
+        protocol,
+        schema_version: Session::SCHEMA_VERSION,
+    }
+}
+
+fn ssh_config(port: u16, proxy: Option<ProxyRef>) -> ProtocolConfig {
+    ProtocolConfig::Ssh(SshSessionConfig {
+        host: "127.0.0.1".into(),
+        port,
+        auth_method: SshAuthMethod::Password,
+        algorithm_profile: None,
+        credential: None,
+        proxy,
+        transfer_mode: transitus_core::model::TransferMode::default(),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
+    let server = SshServer::start().await;
+    let port = server.addr.port();
+    let jump = saved("bastion", ssh_config(port, None));
+    let target = saved("inner", ssh_config(port, Some(ProxyRef::Session(jump.id))));
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (target.id, target.clone())].into();
+    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System)
+        .expect("chain")
+        .with_username("alice");
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+
+    let tab = connect(&mut h, spec);
+    states_until(&mut h, tab, is_connected).await;
+
+    assert_eq!(h.prompts_answered, 2, "one password per hop");
+    assert!(
+        server
+            .log()
+            .iter()
+            .any(|entry| entry == &format!("direct-tcpip:127.0.0.1:{port}"))
+    );
+    assert_eq!(
+        h.sessions.status(tab).and_then(|s| s.route()),
+        Some("bastion -> inner")
+    );
+    assert!(h.sessions.ssh_client(tab).is_some());
+    wait_for_screen(&mut h, tab, "welcome").await;
+    resize(&mut h, tab, 30, 90);
+    wait_until(|| server.log().iter().any(|e| e == "window-change:90x30")).await;
+
+    let probe = h.sessions.ssh_probe(tab).expect("chain probe");
+    close_tab(&mut h, tab);
+    wait_until(|| probe.is_idle()).await;
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
+    let ssh = SshServer::start().await;
+    let telnet = TelnetServer::start().await;
+    let jump = saved("bastion", ssh_config(ssh.addr.port(), None));
+    let target = saved(
+        "switch",
+        ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "127.0.0.1".into(),
+            port: telnet.addr.port(),
+            terminal_type: "vt100".into(),
+            credential: None,
+            proxy: Some(ProxyRef::Session(jump.id)),
+        }),
+    );
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (target.id, target.clone())].into();
+    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System).expect("chain");
+    assert!(spec.needs_username(), "the jump host needs a login");
+    let mut h = system_harness(Some(&ssh), FakeBackend::new());
+
+    let tab = connect(&mut h, spec.with_username("alice"));
+    states_until(&mut h, tab, is_connected).await;
+
+    wait_for_screen(&mut h, tab, "router login:").await;
+    assert!(
+        ssh.log()
+            .iter()
+            .any(|entry| entry.starts_with("direct-tcpip:127.0.0.1:"))
+    );
+    close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+// ---- Registry behaviour with a test double ----
+
+/// Launches clones of one recording transport.
+struct Recording(RecordingTransport);
+
+impl Connector for Recording {
+    fn launch(&self, _spec: &ConnectSpec, _cols: u16, _rows: u16) -> Result<Launch, String> {
+        Ok(Launch::spawn(
+            self.0.clone(),
+            ConnectTarget::new("test"),
+            ReconnectPolicy::default(),
+            None,
+        ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_resize_reaches_the_transport_without_losing_output() {
+    let transport = RecordingTransport::new();
+    let peer = transport.peer();
+    let mut h = Harness::new(Recording(transport.clone()));
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+
+    peer.send(b"one ").await;
+    resize(&mut h, tab, 50, 132);
+    peer.send(b"two").await;
+
+    wait_until(|| transport.resizes() == [(132, 50)]).await;
+    wait_for_screen(&mut h, tab, "one two").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport.clone()));
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+    let tasks: TaskProbe = h.sessions.task_probe(tab).expect("live");
+
+    bar(&mut h, tab, BarAction::Disconnect);
+    assert_eq!(
+        state(&h, tab),
+        ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+    );
+    assert!(!h.sessions.send(tab, b"x"), "nothing to send to");
+    wait_until(|| tasks.active() == 0).await;
+    // The tab and the session entry remain.
+    assert_eq!(h.windows.live_tracker().live(), 2);
+
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    assert_eq!(transport.connects(), 2);
+    assert!(h.sessions.send(tab, b"again"));
+    wait_until(|| transport.written().ends_with(b"again")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_output_is_logged_when_the_settings_enable_it() {
+    let transport = RecordingTransport::new();
+    let peer = transport.peer();
+    let mut h = Harness::new(Recording(transport));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.effective.session_logging_default = true;
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+
+    peer.send(b"show version\r\n").await;
+    wait_for_screen(&mut h, tab, "show version").await;
+    close_tab(&mut h, tab);
+
+    let logs: Vec<_> = std::fs::read_dir(dir.join("session-logs"))
+        .expect("log dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let text = std::fs::read_to_string(&logs[0]).expect("log");
+    assert!(text.contains("show version"), "{text:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_lock_keeps_session_logging_off() {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.effective.session_logging_default = false;
+    h.locked.session_logging_default = true;
+
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+
+    assert!(!dir.join("session-logs").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_of_a_replaced_connection_are_ignored() {
+    let transport = RecordingTransport::new();
+    let peer = transport.peer();
+    let mut h = Harness::new(Recording(transport));
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+
+    let _ = h.sessions.update(
+        Message::Pump {
+            tab,
+            generation: 99,
+            event: super::pump::PumpEvent::Transport(
+                transitus_proto::transport::TransportEvent::StateChanged(
+                    transitus_proto::transport::TransportState::Closed,
+                ),
+            ),
+        },
+        &h.effective,
+        &h.locked,
+        &mut h.windows,
+    );
+    assert_eq!(state(&h, tab), ConnectionState::Connected);
+    peer.hang_up();
+    states_until(&mut h, tab, ConnectionState::is_disconnected).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_without_a_username_asks_for_one_first_and_remembers_it() {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport));
+    let spec = quick(QuickProtocol::Ssh, 22);
+
+    let _ = h
+        .sessions
+        .connect_spec(spec.clone(), None, &h.effective, &h.locked, &mut h.windows);
+    assert_eq!(
+        h.sessions.tabs().count(),
+        0,
+        "nothing opens before the username"
+    );
+    assert!(h.sessions.has_prompt());
+    for message in [
+        super::prompt::Message::Input(0, "carol".into()),
+        super::prompt::Message::Submit,
+    ] {
+        let _ = h.sessions.update(
+            Message::Prompt(message),
+            &h.effective,
+            &h.locked,
+            &mut h.windows,
+        );
+    }
+    let tab = h.sessions.tabs().next().expect("opened");
+    assert_eq!(
+        h.sessions.spec(tab).and_then(ConnectSpec::username),
+        Some("carol")
+    );
+
+    // The second connect of the same session does not ask again.
+    let _ = h
+        .sessions
+        .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
+    assert_eq!(h.sessions.tabs().count(), 2);
+    assert!(!h.sessions.has_prompt());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_layout_reconnects_its_session_tabs_in_place() {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport.clone()));
+    let key = super::spec::SessionKey::Quick(QuickConnect {
+        protocol: QuickProtocol::Telnet,
+        host: "switch".into(),
+        port: 23,
+    });
+    let main = h.windows.main_window();
+    let workspace = h.windows.workspace_mut(main).expect("central");
+    let restored = workspace.open_content("switch", Some(key.to_string()), interim());
+    workspace.open_content("plain", None, interim());
+
+    let _ = h.sessions.on_workspace_event(
+        main,
+        workspace::Event::LayoutRestored,
+        &h.effective,
+        &h.locked,
+        &mut h.windows,
+    );
+
+    assert_eq!(h.sessions.tabs().collect::<Vec<_>>(), [restored]);
+    states_until(&mut h, restored, is_connected).await;
+    assert_eq!(transport.connects(), 1);
+}
+
+fn interim() -> Content {
+    Content::Terminal(Box::new(crate::widgets::terminal::Terminal::interim(
+        policy(),
+    )))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connector_error_is_shown_as_the_reason() {
+    struct Failing;
+    impl Connector for Failing {
+        fn launch(&self, _: &ConnectSpec, _: u16, _: u16) -> Result<Launch, String> {
+            Err("no such profile".into())
+        }
+    }
+    let mut h = Harness::new(Failing);
+
+    let tab = connect(&mut h, serial_spec());
+
+    let ConnectionState::Disconnected(reason) = state(&h, tab) else {
+        panic!("not started");
+    };
+    assert!(reason.text().contains("no such profile"));
+}
+
+#[test]
+fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
+    let (mut windows, _) = crate::window_modes::WindowModes::new(
+        transitus_core::settings::WindowMode::Central,
+        policy(),
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (effective, locked, _) =
+        transitus_core::settings::load_effective(dir.path()).expect("settings");
+    let mut sessions = Sessions::new(policy());
+
+    let _ = sessions.connect_spec(serial_spec(), None, &effective, &locked, &mut windows);
+
+    let tab = sessions.tabs().next().expect("tab");
+    assert!(matches!(
+        sessions.state(tab),
+        Some(ConnectionState::Disconnected(
+            DisconnectReason::NotStarted { .. }
+        ))
+    ));
+    drop(sessions.bar(&windows, windows.main_window(), |_| false));
+}
+
+/// Development helper for the GUI smoke test: a Telnet server on 127.0.0.1:23231 for 40 s,
+/// for a debug build started with `TRANSITUS_DEV_QUICK_CONNECT=telnet:127.0.0.1:23231`.
+#[tokio::test]
+#[ignore = "development helper for the GUI smoke test, not a test"]
+async fn smoke_telnet_server() {
+    let _server = TelnetServer::start_on(23231).await;
+    tokio::time::sleep(Duration::from_secs(40)).await;
+}
+
+// ---- Leak regression (Tabby #11718 class) ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_and_closing_fifty_sessions_leaves_nothing_running() {
+    const SESSIONS: usize = 50;
+    let ssh = SshServer::start().await;
+    let telnet = TelnetServer::start().await;
+    let ports = FakeBackend::new();
+    ports.plug(SERIAL_PORT);
+    let mut h = system_harness(Some(&ssh), ports);
+    let runtime = tokio::runtime::Handle::current();
+    let mut ssh_probes: Vec<ResourceProbe> = Vec::new();
+    let mut task_probes: Vec<TaskProbe> = Vec::new();
+    let mut baseline = None;
+
+    for round in 0..SESSIONS {
+        let spec = match round % 3 {
+            0 => ssh_spec(&ssh),
+            1 => telnet_spec(&telnet),
+            _ => serial_spec(),
+        };
+        let tab = connect(&mut h, spec);
+        states_until(&mut h, tab, is_connected).await;
+        ssh_probes.extend(h.sessions.ssh_probe(tab));
+        task_probes.extend(h.sessions.task_probe(tab));
+        assert!(
+            h.windows.live_tracker().live() >= 4,
+            "tab, session and two pump tasks"
+        );
+
+        close_tab(&mut h, tab);
+        wait_until(|| h.windows.live_tracker().live() == 0).await;
+        if round == 2 {
+            // One session of each kind has run: whatever the runtime keeps from here on is
+            // the baseline (servers' accept loops and the like).
+            settle(&runtime).await;
+            baseline = Some(runtime.metrics().num_alive_tasks());
+        }
+    }
+
+    assert_eq!(h.sessions.tabs().count(), 0);
+    for probe in &task_probes {
+        wait_until(|| probe.active() == 0).await;
+    }
+    for probe in &ssh_probes {
+        wait_until(|| probe.is_idle()).await;
+    }
+    assert_eq!(ssh_probes.len(), SESSIONS.div_ceil(3));
+    settle(&runtime).await;
+    let alive = runtime.metrics().num_alive_tasks();
+    let baseline = baseline.expect("measured");
+    assert!(
+        alive <= baseline + 4,
+        "tasks grew from {baseline} to {alive} over {SESSIONS} sessions"
+    );
+}
+
+/// Gives finished connections a moment to wind down (server-side tasks included).
+async fn settle(runtime: &tokio::runtime::Handle) {
+    let mut last = usize::MAX;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let now = runtime.metrics().num_alive_tasks();
+        if now == last {
+            return;
+        }
+        last = now;
+    }
+}
+
+// ---- SFTP panel of an SSH tab (5-7 wired to 5-11) ----
+
+/// The pieces `App` owns around the registry: the panel dock, 5-7's host and the bookkeeping.
+#[derive(Default)]
+struct SftpApp {
+    sftp: SessionSftp,
+    host: SftpHost,
+    panels: Panels<app::Message>,
+    /// The id the tab's first panel gets (known while its session exists).
+    id: Option<PanelId>,
+}
+
+impl SftpApp {
+    fn track(&mut self, h: &Harness, tab: TabId) {
+        let session = h.sessions.spec(tab).expect("spec").key.to_string();
+        self.id = Some(SftpKey::new(format!("{session}#0")).panel_id());
+    }
+
+    fn is_registered(&self) -> bool {
+        let id = self.id.as_ref().expect("tracked");
+        self.panels.host::<SftpPanel>(id).is_some()
+    }
+
+    /// What the bar's button does when the user presses it, run to completion.
+    async fn open(&mut self, h: &mut Harness, tab: TabId) {
+        let job = self
+            .sftp
+            .begin(tab, &h.sessions)
+            .expect("connected SSH tab")
+            .expect("nothing opening yet");
+        let message = bounded(job.run()).await;
+        let _ = self
+            .sftp
+            .on_message(message, &mut h.sessions, &mut self.host, &mut self.panels);
+    }
+
+    /// What `App::after_windows_changed` does for a closed tab.
+    fn close_tab(&mut self, h: &mut Harness, tab: TabId) {
+        let _ = self.sftp.close(tab, &mut self.host, &mut self.panels);
+        close_tab(h, tab);
+    }
+
+    fn reconcile(&mut self, h: &Harness) {
+        let _ = self
+            .sftp
+            .reconcile(&h.sessions, &mut self.host, &mut self.panels);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sftp_panel_opens_on_request_and_closes_with_its_tab() {
+    let files = SftpFiles::new();
+    files.add_dir("/home");
+    let server = SshServer::start_with_sftp(files).await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec(&server));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+    let probe = h.sessions.ssh_probe(tab).expect("probe");
+    let shell = probe.count(Resource::Channel);
+    assert_eq!(shell, 1, "only the shell channel is open before SFTP");
+
+    // Nothing opens by itself; the bar offers it.
+    assert!(!app.is_registered());
+    assert_eq!(
+        SftpButton::for_session(Protocol::Ssh, &state(&h, tab), app.sftp.is_open(tab)),
+        SftpButton::Open
+    );
+
+    // Requesting it opens a panel on its own channel, once.
+    let job = app.sftp.begin(tab, &h.sessions).expect("ok").expect("job");
+    assert!(
+        app.sftp.begin(tab, &h.sessions).expect("ok").is_none(),
+        "a second press while opening does nothing"
+    );
+    let message = bounded(job.run()).await;
+    let _ = app
+        .sftp
+        .on_message(message, &mut h.sessions, &mut app.host, &mut app.panels);
+    assert!(app.sftp.is_open(tab));
+    assert!(app.is_registered());
+    assert_eq!(probe.count(Resource::Channel), shell + 1);
+    assert!(!h.sessions.has_prompt());
+
+    // The button now closes it again, releasing the SFTP channel but not the session.
+    let _ = app
+        .sftp
+        .toggle(tab, &mut h.sessions, &mut app.host, &mut app.panels);
+    assert!(!app.sftp.is_open(tab));
+    assert!(!app.is_registered());
+    wait_until(|| probe.count(Resource::Channel) == shell).await;
+    assert!(h.sessions.is_connected(tab));
+
+    // Closing the tab closes the panel and leaves no resource behind.
+    app.open(&mut h, tab).await;
+    assert!(app.is_registered());
+    app.close_tab(&mut h, tab);
+    assert!(!app.sftp.is_open(tab));
+    assert!(!app.is_registered());
+    wait_until(|| probe.is_idle()).await;
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disconnect_closes_the_sftp_panel_and_a_reconnect_can_open_a_new_one() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec(&server));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    app.open(&mut h, tab).await;
+    assert!(app.is_registered());
+    let probe = h.sessions.ssh_probe(tab).expect("probe");
+
+    h.sessions.disconnect(tab);
+    app.reconcile(&h);
+
+    assert!(!app.sftp.is_open(tab));
+    assert!(!app.is_registered());
+    wait_until(|| probe.is_idle()).await;
+
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    app.reconcile(&h);
+    app.open(&mut h, tab).await;
+    assert!(app.is_registered(), "the key is free again");
+    app.close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_sftp_shows_a_notice_and_the_session_carries_on() {
+    let server = SshServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec(&server));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+    let probe = h.sessions.ssh_probe(tab).expect("probe");
+    let shell = probe.count(Resource::Channel);
+
+    app.open(&mut h, tab).await;
+
+    assert!(!app.sftp.is_open(tab));
+    assert!(!app.is_registered());
+    assert!(h.sessions.has_prompt(), "the notice is waiting");
+    assert!(server.log().iter().any(|e| e == "subsystem:sftp"));
+    wait_until(|| probe.count(Resource::Channel) == shell).await;
+    assert!(h.sessions.is_connected(tab));
+    assert!(h.sessions.send(tab, b"still-here"));
+    wait_for_screen(&mut h, tab, "still-here").await;
+    close_tab(&mut h, tab);
+    wait_until(|| probe.is_idle()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panel_whose_connection_ended_while_opening_is_dropped_quietly() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec(&server));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    let probe = h.sessions.ssh_probe(tab).expect("probe");
+
+    let job = app.sftp.begin(tab, &h.sessions).expect("ok").expect("job");
+    h.sessions.disconnect(tab);
+    let message = bounded(job.run()).await;
+    let _ = app
+        .sftp
+        .on_message(message, &mut h.sessions, &mut app.host, &mut app.panels);
+
+    assert!(!app.sftp.is_open(tab));
+    assert!(!app.is_registered());
+    assert!(!h.sessions.has_prompt(), "nobody asked for it any more");
+    wait_until(|| probe.is_idle()).await;
+}
+
+#[test]
+fn the_sftp_button_is_only_offered_on_a_connected_ssh_tab() {
+    let connected = ConnectionState::Connected;
+    assert_eq!(
+        SftpButton::for_session(Protocol::Ssh, &connected, false),
+        SftpButton::Open
+    );
+    assert_eq!(
+        SftpButton::for_session(Protocol::Ssh, &ConnectionState::Connecting, false),
+        SftpButton::Hidden
+    );
+    assert_eq!(
+        SftpButton::for_session(Protocol::Telnet, &connected, false),
+        SftpButton::Hidden
+    );
+    assert_eq!(
+        SftpButton::for_session(Protocol::Serial, &connected, false),
+        SftpButton::Hidden
+    );
+    // An open panel can always be closed, even while the connection is being replaced.
+    assert_eq!(
+        SftpButton::for_session(Protocol::Ssh, &ConnectionState::Connecting, true),
+        SftpButton::Close
+    );
+}
+
+/// `ssh_spec` for a session whose transfer mode is `mode`.
+fn ssh_spec_with_mode(server: &SshServer, mode: TransferMode) -> ConnectSpec {
+    let mut spec = ssh_spec(server);
+    let Target::Ssh(ssh) = &mut spec.target else {
+        unreachable!("ssh_spec is an SSH target");
+    };
+    ssh.transfer_mode = mode;
+    spec
+}
+
+/// Opens the SFTP panel of a session with `mode` on a server that has SFTP and returns whether
+/// its queue can run SFTP jobs and SCP jobs, in that order.
+async fn queue_backends_for(mode: TransferMode) -> (bool, bool, Vec<String>) {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec_with_mode(&server, mode));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+
+    app.open(&mut h, tab).await;
+
+    assert!(app.is_registered(), "{mode:?}: the panel opens");
+    let id = app.id.clone().expect("tracked");
+    let queue = app
+        .panels
+        .host::<SftpPanel>(&id)
+        .expect("panel")
+        .queue()
+        .clone();
+    let refused = |protocol| {
+        matches!(
+            queue.enqueue(TransferRequest::download(protocol, "/nope", "nope.bin")),
+            Err(EnqueueError::NoBackend(_))
+        )
+    };
+    // A backend that is there would start a job for a file that does not exist; cancel it.
+    let result = (
+        !refused(TransferProtocol::Sftp),
+        !refused(TransferProtocol::Scp),
+        server.log(),
+    );
+    queue.cancel_all();
+    app.close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sftp_panel_runs_transfers_over_the_protocol_of_the_transfer_mode() {
+    let (sftp, scp, _) = queue_backends_for(TransferMode::Sftp).await;
+    assert!(sftp && !scp, "SFTP mode: SFTP only");
+
+    let (sftp, scp, log) = queue_backends_for(TransferMode::Scp).await;
+    assert!(!sftp && scp, "SCP mode: SCP only, never the SFTP backend");
+    assert!(
+        log.iter().any(|e| e == "subsystem:sftp"),
+        "the panel still browses over SFTP"
+    );
+
+    let (sftp, scp, _) = queue_backends_for(TransferMode::SftpWithScpFallback).await;
+    assert!(
+        sftp && !scp,
+        "fallback mode uses SFTP while the server has it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_the_session() {
+    let server = SshServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(
+        &mut h,
+        ssh_spec_with_mode(&server, TransferMode::SftpWithScpFallback),
+    );
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    let probe = h.sessions.ssh_probe(tab).expect("probe");
+    wait_for_screen(&mut h, tab, "welcome").await;
+    let shell = probe.count(Resource::Channel);
+
+    app.open(&mut h, tab).await;
+
+    assert!(!app.sftp.is_open(tab));
+    assert!(!app.is_registered());
+    assert!(h.sessions.has_prompt(), "the notice is waiting");
+    let asked = server
+        .log()
+        .iter()
+        .filter(|e| *e == "subsystem:sftp")
+        .count();
+    assert_eq!(asked, 1, "SFTP was asked for once, not again for browsing");
+    wait_until(|| probe.count(Resource::Channel) == shell).await;
+    assert!(h.sessions.is_connected(tab));
+    close_tab(&mut h, tab);
+    wait_until(|| probe.is_idle()).await;
+}

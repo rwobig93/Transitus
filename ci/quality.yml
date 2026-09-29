@@ -146,6 +146,8 @@ deny:linux:
 
 # xtask has no `audit` subcommand (owned by no phase-1 item yet), so this job calls
 # `cargo audit` directly rather than through scripts/xtask.sh, unlike every other job here.
+# Ignored advisories come from the checked-in `.cargo/audit.toml`, which cargo-audit reads
+# relative to the working directory (the repository root here); keep it in sync with deny.toml.
 audit:linux:
   extends:
     - .linux_job

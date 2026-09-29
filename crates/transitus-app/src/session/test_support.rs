@@ -1,0 +1,699 @@
+//! Test doubles for the session integration: a recording in-memory transport, an in-process
+//! SSH server (russh) and Telnet server, and a harness that drives [`Sessions`] with real
+//! `WindowModes` and delivers pump events without iced.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc, watch};
+use transitus_core::settings::{EffectiveSettings, LockedFields, WindowMode};
+use transitus_proto::transport::{
+    ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
+};
+use transitus_ssh::russh;
+use transitus_ssh::russh::keys::ssh_key::Algorithm;
+use transitus_ssh::russh::keys::{PrivateKey, PublicKey};
+use transitus_ssh::russh::server::{Auth, Msg, Session};
+use transitus_ssh::russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
+use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
+
+use super::Sessions;
+use super::prompt::HubEvent;
+use super::transports::Connector;
+use crate::window_modes::WindowModes;
+
+/// 5-7's in-memory SFTP server (shared with `transitus-ssh`'s tests), for the `sftp` subsystem
+/// of [`SshServer::start_with_sftp`].
+#[path = "../../../transitus-ssh/tests/common/sftp_server.rs"]
+#[allow(
+    dead_code,
+    reason = "the fixture serves transitus-ssh's tests too; this crate uses part of it"
+)]
+mod sftp_server;
+pub use self::sftp_server::SftpFiles;
+
+/// Upper bound for one awaited test step.
+pub async fn bounded<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(30), future)
+        .await
+        .expect("test step timed out")
+}
+
+/// Polls `condition` until it holds (at most 20 s).
+pub async fn wait_until(mut condition: impl FnMut() -> bool) {
+    bounded(async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+pub fn policy() -> SharedEscapePolicy {
+    SharedEscapePolicy::new(EscapePolicy::default())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recording transport
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Recording {
+    resizes: Mutex<Vec<(u16, u16)>>,
+    written: Mutex<Vec<u8>>,
+    far: Mutex<Option<DuplexStream>>,
+    accepted: AtomicUsize,
+    connects: AtomicUsize,
+}
+
+/// An in-memory transport that records resizes and written bytes; its [`TestPeer`] plays the
+/// remote side. Clones share the recording (the lifecycle owns one, the test keeps one).
+pub struct RecordingTransport {
+    shared: Arc<Recording>,
+    near: Option<DuplexStream>,
+    events: broadcast::Sender<TransportEvent>,
+    state: TransportState,
+}
+
+impl Clone for RecordingTransport {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            near: None,
+            events: self.events.clone(),
+            state: TransportState::Closed,
+        }
+    }
+}
+
+impl RecordingTransport {
+    pub fn new() -> Self {
+        Self {
+            shared: Arc::default(),
+            near: None,
+            events: broadcast::channel(8).0,
+            state: TransportState::Closed,
+        }
+    }
+
+    pub fn peer(&self) -> TestPeer {
+        TestPeer(self.shared.clone())
+    }
+
+    pub fn resizes(&self) -> Vec<(u16, u16)> {
+        self.shared.resizes.lock().unwrap().clone()
+    }
+
+    pub fn written(&self) -> Vec<u8> {
+        self.shared.written.lock().unwrap().clone()
+    }
+
+    pub fn connects(&self) -> usize {
+        self.shared.connects.load(Ordering::SeqCst)
+    }
+}
+
+/// The remote end of a [`RecordingTransport`].
+#[derive(Clone)]
+pub struct TestPeer(Arc<Recording>);
+
+impl TestPeer {
+    /// Writes `bytes` towards the client in small pieces, as the transport accepts them.
+    pub async fn send(&self, bytes: &[u8]) {
+        let mut far = loop {
+            if let Some(far) = self.0.far.lock().unwrap().take() {
+                break far;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        };
+        for piece in bytes.chunks(4096) {
+            if far.write_all(piece).await.is_err() {
+                break;
+            }
+            self.0.accepted.fetch_add(piece.len(), Ordering::SeqCst);
+        }
+        *self.0.far.lock().unwrap() = Some(far);
+    }
+
+    /// Bytes the transport has taken so far.
+    pub fn accepted(&self) -> usize {
+        self.0.accepted.load(Ordering::SeqCst)
+    }
+
+    /// Drops the remote end: the client reads EOF.
+    pub fn hang_up(&self) {
+        self.0.far.lock().unwrap().take();
+    }
+}
+
+struct RecordWriter(Arc<Recording>);
+
+impl AsyncWrite for RecordWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.0.written.lock().unwrap().extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl Transport for RecordingTransport {
+    async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+        self.shared.connects.fetch_add(1, Ordering::SeqCst);
+        let (near, far) = tokio::io::duplex(8192);
+        *self.shared.far.lock().unwrap() = Some(far);
+        self.near = Some(near);
+        self.state = TransportState::Connected;
+        Ok(())
+    }
+
+    fn split(&mut self) -> TransportHalves {
+        let near = self.near.take().expect("connected");
+        let (reader, _writer) = tokio::io::split(near);
+        TransportHalves {
+            reader: Box::new(reader),
+            writer: Box::new(RecordWriter(self.shared.clone())),
+        }
+    }
+
+    async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TransportError> {
+        self.shared.resizes.lock().unwrap().push((cols, rows));
+        Ok(())
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.near = None;
+        self.state = TransportState::Closed;
+        Ok(())
+    }
+
+    fn state(&self) -> TransportState {
+        self.state
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+        self.events.subscribe()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// In-process SSH server
+// ---------------------------------------------------------------------------------------------
+
+/// The password the test SSH server accepts.
+pub const SSH_PASSWORD: &str = "correct horse";
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// An SSH server on 127.0.0.1 accepting password [`SSH_PASSWORD`], echoing shell input and
+/// logging `pty-req`/`window-change`. [`kill`](Self::kill) drops every connection abruptly.
+pub struct SshServer {
+    pub addr: SocketAddr,
+    pub host_key: PublicKey,
+    log: Log,
+    kill: watch::Sender<bool>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl SshServer {
+    pub async fn start() -> Self {
+        Self::start_with(None).await
+    }
+
+    /// Like [`start`](Self::start), and serves the `sftp` subsystem over `files`.
+    pub async fn start_with_sftp(files: SftpFiles) -> Self {
+        Self::start_with(Some(files)).await
+    }
+
+    async fn start_with(sftp: Option<SftpFiles>) -> Self {
+        let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
+        let host_key = host.public_key().clone();
+        let config = Arc::new(russh::server::Config {
+            methods: MethodSet::from(&[MethodKind::Password][..]),
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            keys: vec![host],
+            inactivity_timeout: None,
+            ..Default::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let log: Log = Arc::default();
+        let (kill, _) = watch::channel(false);
+        let accept_log = log.clone();
+        let accept_kill = kill.clone();
+        let accept = tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let (mut relay, server_end) = tokio::io::duplex(64 * 1024);
+                let mut killed = accept_kill.subscribe();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = killed.wait_for(|k| *k) => {}
+                        _ = tokio::io::copy_bidirectional(&mut tcp, &mut relay) => {}
+                    }
+                });
+                let handler = ServerHandler {
+                    log: accept_log.clone(),
+                    shells: Vec::new(),
+                    sftp: sftp.clone(),
+                    channels: HashMap::new(),
+                };
+                if let Ok(running) =
+                    russh::server::run_stream(config.clone(), server_end, handler).await
+                {
+                    tokio::spawn(async move {
+                        let _ = running.await;
+                    });
+                }
+            }
+        });
+        Self {
+            addr,
+            host_key,
+            log,
+            kill,
+            accept,
+        }
+    }
+
+    pub fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    pub fn kill(&self) {
+        self.kill.send_replace(true);
+    }
+}
+
+impl Drop for SshServer {
+    fn drop(&mut self) {
+        self.kill.send_replace(true);
+        self.accept.abort();
+    }
+}
+
+struct ServerHandler {
+    log: Log,
+    shells: Vec<ChannelId>,
+    /// Served over the `sftp` subsystem; refused when `None`.
+    sftp: Option<SftpFiles>,
+    /// Session channels not yet claimed by a subsystem.
+    channels: HashMap<ChannelId, Channel<Msg>>,
+}
+
+impl ServerHandler {
+    fn log(&self, entry: impl Into<String>) {
+        self.log.lock().unwrap().push(entry.into());
+    }
+}
+
+impl russh::server::Handler for ServerHandler {
+    type Error = russh::Error;
+
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        Ok(Auth::reject())
+    }
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.log(format!("auth:{user}"));
+        Ok(if password == SSH_PASSWORD {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: russh::server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        self.log("channel:session");
+        self.channels.insert(channel.id(), channel);
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
+        Ok(())
+    }
+
+    /// Serves the `sftp` subsystem from the configured files; anything else is refused.
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.log(format!("subsystem:{name}"));
+        let files = match (&self.sftp, name) {
+            (Some(files), "sftp") => files.clone(),
+            _ => {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+        };
+        let Some(stream) = self.channels.remove(&channel) else {
+            session.channel_failure(channel)?;
+            return Ok(());
+        };
+        session.channel_success(channel)?;
+        russh_sftp::server::run(stream.into_stream(), sftp_server::SftpHandler::new(files)).await;
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        cols: u32,
+        rows: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.log(format!("pty-req:{cols}x{rows}"));
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shells.push(channel);
+        session.channel_success(channel)?;
+        session.data(channel, b"welcome\r\n".to_vec())?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.shells.contains(&channel) {
+            session.data(channel, data.to_vec())?;
+        }
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        _channel: ChannelId,
+        cols: u32,
+        rows: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.log(format!("window-change:{cols}x{rows}"));
+        Ok(())
+    }
+
+    /// Relays `direct-tcpip` like `sshd` does for a jump host.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.log(format!("direct-tcpip:{host}:{port}"));
+        let port = u16::try_from(port).unwrap_or(0);
+        match tokio::net::TcpStream::connect((host, port)).await {
+            Ok(mut target) => {
+                reply.accept().await;
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut target).await;
+                });
+            }
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake Telnet server
+// ---------------------------------------------------------------------------------------------
+
+/// A Telnet server on 127.0.0.1 that offers `WILL ECHO` and `WILL SGA`, sends a greeting and
+/// echoes what it reads. [`kill`](Self::kill) drops every connection.
+pub struct TelnetServer {
+    pub addr: SocketAddr,
+    kill: watch::Sender<bool>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl TelnetServer {
+    pub async fn start() -> Self {
+        Self::start_on(0).await
+    }
+
+    /// On a fixed local port (0 picks a free one).
+    pub async fn start_on(port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (kill, _) = watch::channel(false);
+        let accept_kill = kill.clone();
+        let accept = tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut killed = accept_kill.subscribe();
+                tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    // IAC WILL ECHO, IAC WILL SGA, then the greeting.
+                    let _ = tcp.write_all(&[255, 251, 1, 255, 251, 3]).await;
+                    let _ = tcp.write_all(b"router login: ").await;
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        tokio::select! {
+                            () = until_killed(&mut killed) => return,
+                            read = tcp.read(&mut buf) => match read {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => {
+                                    // Echo user data; negotiation replies (IAC ...) are dropped.
+                                    let data: Vec<u8> =
+                                        buf[..n].iter().copied().filter(|b| *b < 240).collect();
+                                    if tcp.write_all(&data).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        Self { addr, kill, accept }
+    }
+
+    pub fn kill(&self) {
+        self.kill.send_replace(true);
+    }
+}
+
+async fn until_killed(killed: &mut watch::Receiver<bool>) {
+    loop {
+        if *killed.borrow_and_update() {
+            return;
+        }
+        if killed.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+impl Drop for TelnetServer {
+    fn drop(&mut self) {
+        self.kill.send_replace(true);
+        self.accept.abort();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------------------------
+
+/// [`Sessions`] with real Central-mode `WindowModes`, default settings, and pump events
+/// collected for [`pump`](Self::pump) instead of iced tasks.
+pub struct Harness {
+    pub sessions: Sessions,
+    pub windows: WindowModes,
+    pub effective: EffectiveSettings,
+    pub locked: LockedFields,
+    /// Prompts from the connection tasks, answered by [`pump`](Self::pump) through the
+    /// dialog messages: `password` for auth prompts (cancel without one), "accept once" for
+    /// host keys.
+    hub: Option<mpsc::UnboundedReceiver<HubEvent>>,
+    password: Option<String>,
+    /// Auth prompts answered so far.
+    pub prompts_answered: usize,
+    pub dir: tempfile::TempDir,
+}
+
+impl Harness {
+    pub fn new(connector: impl Connector + 'static) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (effective, locked, _) =
+            transitus_core::settings::load_effective(dir.path()).expect("default settings");
+        let (mut windows, _) = WindowModes::new(WindowMode::Central, policy());
+        if let Some(workspace) = windows.workspace_mut(windows.main_window()) {
+            workspace.close_all();
+            workspace.take_events();
+        }
+        windows.take_events();
+        let mut sessions = Sessions::new(policy()).with_connector(Box::new(connector), None);
+        sessions.set_tracker(windows.live_tracker().clone());
+        sessions.collect_pumps();
+        Self {
+            sessions,
+            windows,
+            effective,
+            locked,
+            hub: None,
+            password: None,
+            prompts_answered: 0,
+            dir,
+        }
+    }
+
+    /// Answers the prompts arriving on `hub` (see the field docs).
+    pub fn answering(
+        mut self,
+        hub: mpsc::UnboundedReceiver<HubEvent>,
+        password: Option<&str>,
+    ) -> Self {
+        self.hub = Some(hub);
+        self.password = password.map(str::to_owned);
+        self
+    }
+
+    fn prompt(&mut self, message: super::prompt::Message) {
+        let _ = self.sessions.update(
+            super::Message::Prompt(message),
+            &self.effective,
+            &self.locked,
+            &mut self.windows,
+        );
+    }
+
+    fn answer_prompts(&mut self) {
+        use super::prompt::Message as Prompt;
+        let mut events = Vec::new();
+        if let Some(hub) = &mut self.hub {
+            while let Ok(event) = hub.try_recv() {
+                events.push(event);
+            }
+        }
+        for event in events {
+            let answer = match &event {
+                HubEvent::Auth { .. } => Some(self.password.clone()),
+                HubEvent::HostKey { .. } => None,
+                _ => {
+                    self.hub(event);
+                    continue;
+                }
+            };
+            self.hub(event);
+            match answer {
+                Some(Some(password)) => {
+                    self.prompt(Prompt::Input(0, password));
+                    self.prompt(Prompt::Submit);
+                    self.prompts_answered += 1;
+                }
+                Some(None) => self.prompt(Prompt::Cancel),
+                None => self.prompt(Prompt::HostKey(
+                    transitus_ssh::hostkey::HostKeyPromptResponse::AcceptOnce,
+                )),
+            }
+        }
+    }
+
+    /// Delivers every pump event that is ready (and answers prompts); returns how many.
+    pub fn pump(&mut self) -> usize {
+        self.answer_prompts();
+        let events = self.sessions.take_ready_pump_events();
+        let count = events.len();
+        for message in events {
+            let _ = self
+                .sessions
+                .update(message, &self.effective, &self.locked, &mut self.windows);
+        }
+        count
+    }
+
+    /// Pumps until `condition` holds.
+    pub async fn pump_until(&mut self, mut condition: impl FnMut(&Self) -> bool) {
+        bounded(async {
+            loop {
+                self.pump();
+                if condition(self) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
+    /// Hands the workspace events to the sessions, as `App::after_windows_changed` does.
+    pub fn workspace_events(&mut self) {
+        for (window, event) in self.windows.take_events() {
+            let _ = self.sessions.on_workspace_event(
+                window,
+                event,
+                &self.effective,
+                &self.locked,
+                &mut self.windows,
+            );
+        }
+    }
+
+    /// Feeds a prompt event to the sessions.
+    pub fn hub(&mut self, event: HubEvent) {
+        let _ = self.sessions.update(
+            super::Message::Hub(event),
+            &self.effective,
+            &self.locked,
+            &mut self.windows,
+        );
+    }
+}

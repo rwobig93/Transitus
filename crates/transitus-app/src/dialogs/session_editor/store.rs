@@ -335,6 +335,7 @@ pub mod test_support {
                 algorithm_profile: None,
                 credential: None,
                 proxy: None,
+                transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
         }

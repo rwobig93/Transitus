@@ -1,0 +1,1197 @@
+//! Host key verification policy: [`KnownHostsVerifier`] is the production
+//! [`HostKeyVerifier`] - known_hosts lookup, trust on first use through a
+//! [`HostKeyPrompter`], `@cert-authority` host CAs, `@revoked` keys, changed-key hard fail with
+//! an explicit out-of-band override, strict KEX (Terrapin) and legacy algorithm policy.
+//!
+//! Decision order for a presented key (plain, or the key inside an untrusted certificate):
+//! 1. `@revoked` for the key (or the certificate's CA) in any source: reject, no override.
+//! 2. A trusted CA for the host signed the certificate: accept if the certificate is valid
+//!    ([`cert`](crate::cert)), reject otherwise. No trusted CA: continue with the certified
+//!    key as a plain key (OpenSSH behaviour).
+//! 3. Legacy key (DSA, RSA < 2048 bits) while policy forbids it: reject.
+//! 4. Any plain entry for the host holds this key: accept.
+//! 5. Any plain entry for the host holds another key (of any type): the key CHANGED - reject.
+//!    No code path accepts it; the UI is notified ([`HostKeyPrompter::host_key_changed`]) and
+//!    only [`KnownHostsVerifier::override_changed_key`], which needs the user to re-enter the
+//!    new key's fingerprint after verifying it out of band, replaces the stored key (and logs
+//!    the override). The caller then reconnects.
+//! 6. Unknown host: refuse TOFU when a source could not be read completely, when a malformed
+//!    line names the host, or when policy disables TOFU; otherwise ask the prompter (bounded by
+//!    [`KnownHostsVerifier::with_prompt_timeout`], since the connect timeout is paused while a
+//!    verifier runs) and persist the key on "accept and store". If storing fails the user's
+//!    decision still stands for this connection (logged); the next connection prompts again.
+//!
+//! A source that cannot be read only blocks TOFU (step 6): a key positively listed in a
+//! readable source is still accepted, although a `@revoked` line in the unreadable source
+//! would then be missed.
+//!
+//! Treating a different key *type* as a change is stricter than OpenSSH, which prompts; it
+//! stops an attacker from downgrading a known host to a TOFU prompt by offering another key
+//! type. [`KnownHostsVerifier::prepare_algorithms`] keeps it from firing spuriously by putting
+//! the host key types already known for the host first, as OpenSSH does.
+//!
+//! Strict KEX: [`ensure_strict_kex`] always advertises `kex-strict-c-v00@openssh.com`; the
+//! connection handler warns ([`SshWarning::StrictKexNotNegotiated`]) when the server does not
+//! support it, and [`HostKeyPolicy::strict_kex_required`] refuses such servers.
+//!
+//! [`SshWarning::StrictKexNotNegotiated`]: crate::events::SshWarning::StrictKexNotNegotiated
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use russh::keys::ssh_key::public::KeyData;
+use russh::keys::ssh_key::{Algorithm, EcdsaCurve, Fingerprint, HashAlg};
+use russh::keys::{Certificate, PublicKey, PublicKeyOrCertificate};
+
+use crate::BoxFuture;
+use crate::cert::{CertificateCheck, check_host_certificate, unix_now};
+use crate::events::NegotiatedAlgorithms;
+use crate::known_hosts::{
+    HostName, KnownHostsError, KnownHostsFile, KnownHostsStore, Marker, ReadOnlyKnownHosts,
+    ReplaceOutcome,
+};
+use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdict};
+
+/// Default bound on how long a TOFU prompt may wait for the user.
+pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+/// RSA keys below this size count as legacy.
+pub const MIN_RSA_BITS: u32 = 2048;
+
+// ---------------------------------------------------------------------------------------
+// Fingerprints and randomart
+// ---------------------------------------------------------------------------------------
+
+/// A SHA-256 host key fingerprint, displayed as OpenSSH does (`SHA256:<unpadded base64>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HostKeyFingerprint(Fingerprint);
+
+impl HostKeyFingerprint {
+    pub fn from_key(key: &PublicKey) -> Self {
+        Self::from_key_data(key.key_data())
+    }
+
+    pub fn from_key_data(key: &KeyData) -> Self {
+        Self(key.fingerprint(HashAlg::Sha256))
+    }
+
+    /// Whether user-entered `text` names this fingerprint: with or without the `SHA256:`
+    /// prefix, trailing `=` padding and surrounding whitespace ignored. Base64 is compared
+    /// case-sensitively.
+    pub fn matches_text(&self, text: &str) -> bool {
+        let text = text.trim();
+        let text = text.strip_prefix("SHA256:").unwrap_or(text);
+        let text = text.trim_end_matches('=');
+        let own = self.to_string();
+        let own = own.strip_prefix("SHA256:").unwrap_or(&own);
+        !text.is_empty() && text == own
+    }
+
+    /// OpenSSH-style randomart ("drunken bishop") for this fingerprint, titled with `key`'s
+    /// type and size (`[ED25519 256]`), as `ssh-keygen -lv` prints it.
+    pub fn randomart(&self, key: &KeyData) -> String {
+        self.0.to_randomart(&randomart_title(key))
+    }
+}
+
+impl fmt::Display for HostKeyFingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Randomart title per OpenSSH `sshkey_fingerprint_randomart`: `[TYPE BITS]`, or `[TYPE]` if
+/// that does not fit the 17-column frame.
+fn randomart_title(key: &KeyData) -> String {
+    let (kind, bits) = match key {
+        KeyData::Dsa(dsa) => ("DSA", mpint_bits(dsa.p().as_positive_bytes())),
+        KeyData::Ecdsa(ecdsa) => (
+            "ECDSA",
+            match ecdsa.curve() {
+                EcdsaCurve::NistP256 => 256,
+                EcdsaCurve::NistP384 => 384,
+                EcdsaCurve::NistP521 => 521,
+            },
+        ),
+        KeyData::Ed25519(_) => ("ED25519", 256),
+        KeyData::Rsa(rsa) => ("RSA", rsa.key_size()),
+        KeyData::SkEcdsaSha2NistP256(_) => ("ECDSA-SK", 256),
+        KeyData::SkEd25519(_) => ("ED25519-SK", 256),
+        _ => ("UNKNOWN", 0),
+    };
+    let title = format!("[{kind} {bits}]");
+    if title.len() <= 17 {
+        title
+    } else {
+        format!("[{kind}]")
+    }
+}
+
+fn mpint_bits(bytes: Option<&[u8]>) -> u32 {
+    let bytes = bytes.unwrap_or_default();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return 0;
+    };
+    let rest_bits = u32::try_from(rest.len()).unwrap_or(u32::MAX / 8) * 8;
+    rest_bits + (8 - first.leading_zeros())
+}
+
+// ---------------------------------------------------------------------------------------
+// Algorithm policy helpers
+// ---------------------------------------------------------------------------------------
+
+/// DSA keys and RSA keys under [`MIN_RSA_BITS`].
+pub fn is_legacy_key(key: &KeyData) -> bool {
+    match key {
+        KeyData::Dsa(_) => true,
+        KeyData::Rsa(rsa) => rsa.key_size() < MIN_RSA_BITS,
+        _ => false,
+    }
+}
+
+/// Negotiated host key algorithms signing with SHA-1 or DSA (`ssh-rsa`, `ssh-dss` and their
+/// certificate forms).
+pub fn is_legacy_host_key_algorithm(name: &str) -> bool {
+    matches!(
+        name,
+        "ssh-rsa" | "ssh-dss" | "ssh-rsa-cert-v01@openssh.com" | "ssh-dss-cert-v01@openssh.com"
+    )
+}
+
+fn is_legacy_algorithm(algorithm: &Algorithm) -> bool {
+    matches!(algorithm, Algorithm::Dsa | Algorithm::Rsa { hash: None })
+}
+
+/// Adds the client strict-KEX pseudo-algorithm (`kex-strict-c-v00@openssh.com`, the Terrapin
+/// CVE-2023-48795 countermeasure) to `preferred.kex` if an algorithm profile left it out. It
+/// costs nothing with servers that do not know it (unknown names are ignored), so it is never
+/// removed.
+pub fn ensure_strict_kex(mut preferred: russh::Preferred) -> russh::Preferred {
+    let strict = russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT;
+    if !preferred.kex.contains(&strict) {
+        preferred.kex.to_mut().push(strict);
+    }
+    preferred
+}
+
+/// Whether `algorithm` signs with a key of the same type as `key` (any RSA hash for RSA).
+fn same_key_family(algorithm: &Algorithm, key: &Algorithm) -> bool {
+    match (algorithm, key) {
+        (Algorithm::Rsa { .. }, Algorithm::Rsa { .. }) => true,
+        (a, k) => a == k,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Policy
+// ---------------------------------------------------------------------------------------
+
+/// Effective host key policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostKeyPolicy {
+    /// Trust on first use: prompt for unknown hosts. `false` is OpenSSH
+    /// `StrictHostKeyChecking=yes` - unknown hosts are refused.
+    pub tofu: bool,
+    /// Refuse servers that do not support strict KEX instead of only warning.
+    pub strict_kex_required: bool,
+    /// Accept DSA / short RSA host and CA keys and SHA-1 (`ssh-rsa`) host key signatures.
+    pub allow_legacy_hostkey_algos: bool,
+}
+
+impl Default for HostKeyPolicy {
+    fn default() -> Self {
+        Self {
+            tofu: true,
+            strict_kex_required: false,
+            allow_legacy_hostkey_algos: false,
+        }
+    }
+}
+
+/// One settings layer (user settings or the 2-3 admin policy overlay): `None` leaves the
+/// field to the layer below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostKeyPolicyOverlay {
+    pub tofu: Option<bool>,
+    pub strict_kex_required: Option<bool>,
+    pub allow_legacy_hostkey_algos: Option<bool>,
+}
+
+impl HostKeyPolicy {
+    /// `self` with every field `overlay` sets replaced.
+    pub fn with_overlay(self, overlay: &HostKeyPolicyOverlay) -> Self {
+        Self {
+            tofu: overlay.tofu.unwrap_or(self.tofu),
+            strict_kex_required: overlay
+                .strict_kex_required
+                .unwrap_or(self.strict_kex_required),
+            allow_legacy_hostkey_algos: overlay
+                .allow_legacy_hostkey_algos
+                .unwrap_or(self.allow_legacy_hostkey_algos),
+        }
+    }
+
+    /// Defaults, then user settings, then the admin policy overlay (which wins; the UI should
+    /// show the fields it sets as locked).
+    pub fn resolve(user: &HostKeyPolicyOverlay, admin: &HostKeyPolicyOverlay) -> Self {
+        Self::default().with_overlay(user).with_overlay(admin)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Prompt
+// ---------------------------------------------------------------------------------------
+
+/// A first-seen host key awaiting the user's decision. The UI shows host, key type,
+/// fingerprint and randomart, and must render them as plain text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostKeyPromptRequest {
+    pub host: String,
+    pub port: u16,
+    /// SSH key type, e.g. `ssh-ed25519`.
+    pub key_type: String,
+    pub fingerprint: HostKeyFingerprint,
+    /// Multi-line OpenSSH randomart.
+    pub randomart: String,
+    /// The server presented a certificate from a CA that is not trusted for this host; the
+    /// fingerprint is that of the certified key.
+    pub presented_as_certificate: bool,
+}
+
+/// The user's answer to a [`HostKeyPromptRequest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostKeyPromptResponse {
+    /// Trust the key and add it to the Transitus known_hosts store.
+    AcceptAndStore,
+    /// Trust the key for this connection only.
+    AcceptOnce,
+    Reject,
+    /// No interactive user (headless run): the connection is refused.
+    Unavailable,
+}
+
+/// UI callback for host key decisions (5-11 wires it to the status bar / dialog).
+pub trait HostKeyPrompter: Send + Sync {
+    /// Asks whether to trust a first-seen host key. Only ever called for unknown hosts - never
+    /// for a changed key. The verifier bounds the wait and holds a lock so only one prompt is
+    /// shown at a time.
+    fn confirm_new_host_key<'a>(
+        &'a self,
+        request: &'a HostKeyPromptRequest,
+    ) -> BoxFuture<'a, HostKeyPromptResponse>;
+
+    /// Notification that a connection was refused because the host key changed. The UI shows
+    /// the warning and may offer [`KnownHostsVerifier::override_changed_key`]; there is no
+    /// return value because nothing here can accept the key. Must not block.
+    fn host_key_changed(&self, _change: &ChangedHostKey) {}
+}
+
+/// Prompter for headless sessions: unknown hosts are refused.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoHostKeyPrompter;
+
+impl HostKeyPrompter for NoHostKeyPrompter {
+    fn confirm_new_host_key<'a>(
+        &'a self,
+        _request: &'a HostKeyPromptRequest,
+    ) -> BoxFuture<'a, HostKeyPromptResponse> {
+        Box::pin(async { HostKeyPromptResponse::Unavailable })
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Changed keys and the override flow
+// ---------------------------------------------------------------------------------------
+
+/// Where a trusted key for a host is recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownKeyLocation {
+    pub path: PathBuf,
+    /// 1-based line number.
+    pub line: usize,
+    pub key_type: String,
+    pub fingerprint: HostKeyFingerprint,
+}
+
+impl fmt::Display for KnownKeyLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {} ({}:{})",
+            self.key_type,
+            self.fingerprint,
+            self.path.display(),
+            self.line
+        )
+    }
+}
+
+/// A refused connection whose host presented a key different from every key known for it.
+/// Only [`KnownHostsVerifier`] creates these (no public constructor), so the override flow can
+/// only be fed a change the verifier actually observed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedHostKey {
+    name: HostName,
+    presented: KeyData,
+    presented_fingerprint: HostKeyFingerprint,
+    known: Vec<KnownKeyLocation>,
+}
+
+impl ChangedHostKey {
+    pub fn host(&self) -> &str {
+        self.name.host()
+    }
+
+    pub fn port(&self) -> u16 {
+        self.name.port()
+    }
+
+    pub fn presented_key_type(&self) -> String {
+        self.presented.algorithm().to_string()
+    }
+
+    pub fn presented_fingerprint(&self) -> HostKeyFingerprint {
+        self.presented_fingerprint
+    }
+
+    pub fn presented_randomart(&self) -> String {
+        self.presented_fingerprint.randomart(&self.presented)
+    }
+
+    /// The previously trusted keys for the host.
+    pub fn known(&self) -> &[KnownKeyLocation] {
+        &self.known
+    }
+
+    /// Whether a key of the presented type was known (a same-type change is the classic
+    /// "REMOTE HOST IDENTIFICATION HAS CHANGED"; otherwise the server offered a type never
+    /// seen for this host).
+    pub fn same_key_type(&self) -> bool {
+        let presented = self.presented_key_type();
+        self.known.iter().any(|known| known.key_type == presented)
+    }
+}
+
+/// Result of a successful [`KnownHostsVerifier::override_changed_key`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverrideOutcome {
+    pub store: ReplaceOutcome,
+    /// Old keys still trusted by read-only sources (for example `~/.ssh/known_hosts`), which
+    /// Transitus never edits; the user may want to remove them there.
+    pub still_trusted_elsewhere: Vec<KnownKeyLocation>,
+}
+
+/// Why an override was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum OverrideError {
+    #[error("no pending host key change for {0}; reconnect to observe the current key")]
+    NotPending(String),
+    /// Deliberately does not echo the expected fingerprint, so the error text cannot be
+    /// pasted back as the "confirmation".
+    #[error("the entered fingerprint does not match the presented key; nothing changed")]
+    FingerprintMismatch,
+    #[error("the presented key is revoked ({0}) and cannot be trusted")]
+    Revoked(String),
+    #[error("known_hosts could not be read completely, so the override cannot be checked: {0}")]
+    Unreadable(String),
+    #[error(transparent)]
+    Store(#[from] KnownHostsError),
+    #[error("known_hosts task failed: {0}")]
+    Task(String),
+}
+
+// ---------------------------------------------------------------------------------------
+// Verifier
+// ---------------------------------------------------------------------------------------
+
+/// The known_hosts content consulted for one decision.
+struct Snapshot {
+    sources: Vec<(PathBuf, Arc<KnownHostsFile>)>,
+    /// Sources that could not be read completely; unknown hosts are then refused rather than
+    /// prompted, since a lost entry could turn a changed key into a TOFU prompt.
+    problems: Vec<String>,
+}
+
+enum Lookup {
+    Revoked(KnownKeyLocation),
+    Known,
+    Changed(Vec<KnownKeyLocation>),
+    Unknown,
+}
+
+impl Snapshot {
+    fn load(store: &KnownHostsStore, read_only: &[Arc<ReadOnlyKnownHosts>]) -> Self {
+        let mut snapshot = Snapshot {
+            sources: Vec::new(),
+            problems: Vec::new(),
+        };
+        let own = (store.path().to_path_buf(), store.load());
+        let foreign = read_only
+            .iter()
+            .map(|source| (source.path().to_path_buf(), source.load()));
+        for (path, loaded) in std::iter::once(own).chain(foreign) {
+            match loaded {
+                Ok(file) => {
+                    if file.is_truncated() {
+                        snapshot.problems.push(format!(
+                            "`{}` exceeds the known_hosts size limits",
+                            path.display()
+                        ));
+                    }
+                    snapshot.sources.push((path, file));
+                }
+                Err(err) => snapshot.problems.push(err.to_string()),
+            }
+        }
+        snapshot
+    }
+
+    fn location(
+        path: &std::path::Path,
+        entry: &crate::known_hosts::KnownHostEntry,
+    ) -> KnownKeyLocation {
+        KnownKeyLocation {
+            path: path.to_path_buf(),
+            line: entry.line,
+            key_type: entry.key.algorithm().to_string(),
+            fingerprint: HostKeyFingerprint::from_key(&entry.key),
+        }
+    }
+
+    fn entries<'a>(
+        &'a self,
+        name: &'a HostName,
+        marker: Option<Marker>,
+    ) -> impl Iterator<Item = KnownKeyLocationRef<'a>> + 'a {
+        self.sources.iter().flat_map(move |(path, file)| {
+            file.matching(name)
+                .filter(move |entry| entry.marker == marker)
+                .map(move |entry| KnownKeyLocationRef { path, entry })
+        })
+    }
+
+    fn revoked(&self, name: &HostName, key: &KeyData) -> Option<KnownKeyLocation> {
+        self.entries(name, Some(Marker::Revoked))
+            .find(|found| found.entry.key.key_data() == key)
+            .map(|found| found.location())
+    }
+
+    fn trusted_cas(&self, name: &HostName) -> Vec<KeyData> {
+        self.entries(name, Some(Marker::CertAuthority))
+            .map(|found| found.entry.key.key_data().clone())
+            .collect()
+    }
+
+    fn classify(&self, name: &HostName, key: &KeyData) -> Lookup {
+        if let Some(location) = self.revoked(name, key) {
+            return Lookup::Revoked(location);
+        }
+        let mut known = Vec::new();
+        for found in self.entries(name, None) {
+            if found.entry.key.key_data() == key {
+                return Lookup::Known;
+            }
+            known.push(found.location());
+        }
+        if known.is_empty() {
+            Lookup::Unknown
+        } else {
+            Lookup::Changed(known)
+        }
+    }
+
+    fn malformed_for(&self, name: &HostName) -> Vec<String> {
+        self.sources
+            .iter()
+            .flat_map(|(path, file)| {
+                file.malformed_lines_for(name)
+                    .into_iter()
+                    .map(move |line| format!("{}:{line}", path.display()))
+            })
+            .collect()
+    }
+}
+
+struct KnownKeyLocationRef<'a> {
+    path: &'a PathBuf,
+    entry: &'a crate::known_hosts::KnownHostEntry,
+}
+
+impl KnownKeyLocationRef<'_> {
+    fn location(&self) -> KnownKeyLocation {
+        Snapshot::location(self.path, self.entry)
+    }
+}
+
+fn reject(reason: impl Into<String>) -> HostKeyDecision {
+    HostKeyDecision::Reject {
+        reason: reason.into(),
+    }
+}
+
+/// The production [`HostKeyVerifier`]; see the module docs for the decision order. One
+/// instance can serve every connection (and every jump-host hop, 5-4) of the app.
+pub struct KnownHostsVerifier {
+    store: Arc<KnownHostsStore>,
+    read_only: Vec<Arc<ReadOnlyKnownHosts>>,
+    policy: HostKeyPolicy,
+    prompter: Arc<dyn HostKeyPrompter>,
+    prompt_timeout: Duration,
+    /// One TOFU prompt at a time; a second connection to the same new host re-checks the
+    /// store after the first prompt instead of asking again.
+    prompt_turn: tokio::sync::Mutex<()>,
+    pending: Mutex<HashMap<HostName, ChangedHostKey>>,
+    clock: fn() -> u64,
+}
+
+impl KnownHostsVerifier {
+    pub fn new(store: Arc<KnownHostsStore>, prompter: Arc<dyn HostKeyPrompter>) -> Self {
+        Self {
+            store,
+            read_only: Vec::new(),
+            policy: HostKeyPolicy::default(),
+            prompter,
+            prompt_timeout: DEFAULT_PROMPT_TIMEOUT,
+            prompt_turn: tokio::sync::Mutex::new(()),
+            pending: Mutex::new(HashMap::new()),
+            clock: unix_now,
+        }
+    }
+
+    pub fn with_policy(mut self, policy: HostKeyPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Also consult `source` (for example [`ReadOnlyKnownHosts::openssh_user`]) for lookups,
+    /// CAs and revocations. It is never written.
+    pub fn with_read_only(mut self, source: Arc<ReadOnlyKnownHosts>) -> Self {
+        self.read_only.push(source);
+        self
+    }
+
+    pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
+        self.prompt_timeout = timeout;
+        self
+    }
+
+    /// Clock for certificate validity checks (Unix seconds); tests pin it.
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn policy(&self) -> HostKeyPolicy {
+        self.policy
+    }
+
+    pub fn store(&self) -> &Arc<KnownHostsStore> {
+        &self.store
+    }
+
+    /// The last refused key change for `host:port`, if the override has not been used yet.
+    pub fn pending_change(&self, host: &str, port: u16) -> Option<ChangedHostKey> {
+        let name = HostName::new(host, port).ok()?;
+        self.pending_lock().get(&name).cloned()
+    }
+
+    fn pending_lock(&self) -> std::sync::MutexGuard<'_, HashMap<HostName, ChangedHostKey>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn snapshot(&self) -> Snapshot {
+        let store = self.store.clone();
+        let read_only = self.read_only.clone();
+        match tokio::task::spawn_blocking(move || Snapshot::load(&store, &read_only)).await {
+            Ok(snapshot) => snapshot,
+            Err(err) => Snapshot {
+                sources: Vec::new(),
+                problems: vec![format!("known_hosts load task failed: {err}")],
+            },
+        }
+    }
+
+    /// The explicit "I have verified the new key out of band" flow for a refused key change.
+    /// `confirmed_fingerprint` must be the presented key's SHA-256 fingerprint as the user
+    /// obtained it independently (typed or pasted - a separate confirmation from any dialog
+    /// button). On success the Transitus store trusts only the new key for the host, the
+    /// override is logged, and the caller reconnects. Fails without changing anything if the
+    /// change is not pending, the fingerprint differs, or the key is revoked.
+    pub async fn override_changed_key(
+        &self,
+        change: &ChangedHostKey,
+        confirmed_fingerprint: &str,
+    ) -> Result<OverrideOutcome, OverrideError> {
+        if self.pending_lock().get(&change.name) != Some(change) {
+            return Err(OverrideError::NotPending(change.name.to_string()));
+        }
+        if !change
+            .presented_fingerprint
+            .matches_text(confirmed_fingerprint)
+        {
+            return Err(OverrideError::FingerprintMismatch);
+        }
+        let snapshot = self.snapshot().await;
+        if let Some(location) = snapshot.revoked(&change.name, &change.presented) {
+            return Err(OverrideError::Revoked(location.to_string()));
+        }
+        if !snapshot.problems.is_empty() {
+            return Err(OverrideError::Unreadable(snapshot.problems.join("; ")));
+        }
+        let store = self.store.clone();
+        let (name, key) = (change.name.clone(), change.presented.clone());
+        let outcome = tokio::task::spawn_blocking(move || store.replace_host_key(&name, &key))
+            .await
+            .map_err(|err| OverrideError::Task(err.to_string()))??;
+        let store_path = self.store.path();
+        let still_trusted_elsewhere: Vec<KnownKeyLocation> = snapshot
+            .entries(&change.name, None)
+            .filter(|found| {
+                found.path != store_path && found.entry.key.key_data() != &change.presented
+            })
+            .map(|found| found.location())
+            .collect();
+        let previous: Vec<String> = change.known.iter().map(ToString::to_string).collect();
+        tracing::warn!(
+            host = %change.name.host(),
+            port = change.name.port(),
+            new_key_type = %change.presented_key_type(),
+            new_fingerprint = %change.presented_fingerprint,
+            previous = ?previous,
+            removed = outcome.removed,
+            "host key override: user confirmed the changed host key out of band; stored key replaced"
+        );
+        self.pending_lock().remove(&change.name);
+        Ok(OverrideOutcome {
+            store: outcome,
+            still_trusted_elsewhere,
+        })
+    }
+
+    async fn decide(
+        &self,
+        context: &HostKeyContext,
+        key: &PublicKeyOrCertificate,
+    ) -> HostKeyDecision {
+        let name = match HostName::new(&context.host, context.port) {
+            Ok(name) => name,
+            Err(err) => return reject(err.to_string()),
+        };
+        let snapshot = self.snapshot().await;
+        match key {
+            PublicKeyOrCertificate::Certificate(certificate) => {
+                self.decide_certificate(&name, certificate, snapshot).await
+            }
+            PublicKeyOrCertificate::PublicKey { key, .. } => {
+                self.decide_plain(&name, key.key_data(), false, snapshot)
+                    .await
+            }
+        }
+    }
+
+    async fn decide_certificate(
+        &self,
+        name: &HostName,
+        certificate: &Certificate,
+        snapshot: Snapshot,
+    ) -> HostKeyDecision {
+        for (what, key) in [
+            ("certified host key", certificate.public_key()),
+            ("certificate authority", certificate.signature_key()),
+        ] {
+            if let Some(location) = snapshot.revoked(name, key) {
+                return reject(format!("the {what} of {name} is revoked ({location})"));
+            }
+        }
+        let cas = snapshot.trusted_cas(name);
+        match check_host_certificate(
+            certificate,
+            name,
+            cas.iter(),
+            (self.clock)(),
+            self.policy.allow_legacy_hostkey_algos,
+        ) {
+            CertificateCheck::Trusted { ca } => {
+                tracing::info!(host = %name, %ca, key_id = certificate.key_id(), "host certificate accepted");
+                HostKeyDecision::Accept
+            }
+            CertificateCheck::Invalid { reason } => reject(reason),
+            CertificateCheck::NoTrustedAuthority => {
+                self.decide_plain(name, certificate.public_key(), true, snapshot)
+                    .await
+            }
+        }
+    }
+
+    async fn decide_plain(
+        &self,
+        name: &HostName,
+        key: &KeyData,
+        via_certificate: bool,
+        snapshot: Snapshot,
+    ) -> HostKeyDecision {
+        if !self.policy.allow_legacy_hostkey_algos && is_legacy_key(key) {
+            return reject(format!(
+                "{name} presented a legacy {} host key; policy does not allow legacy host key algorithms",
+                key.algorithm()
+            ));
+        }
+        match snapshot.classify(name, key) {
+            Lookup::Known => HostKeyDecision::Accept,
+            Lookup::Revoked(location) => {
+                reject(format!("the host key of {name} is revoked ({location})"))
+            }
+            Lookup::Changed(known) => self.refuse_changed(name, key, known),
+            Lookup::Unknown => self.first_seen(name, key, via_certificate, snapshot).await,
+        }
+    }
+
+    fn refuse_changed(
+        &self,
+        name: &HostName,
+        key: &KeyData,
+        known: Vec<KnownKeyLocation>,
+    ) -> HostKeyDecision {
+        let change = ChangedHostKey {
+            name: name.clone(),
+            presented: key.clone(),
+            presented_fingerprint: HostKeyFingerprint::from_key_data(key),
+            known,
+        };
+        let known_list: Vec<String> = change.known.iter().map(ToString::to_string).collect();
+        let reason = format!(
+            "the host key of {name} has CHANGED: it presented {} {}, but known_hosts trusts {}. \
+             Someone could be intercepting the connection (man-in-the-middle), or the host key \
+             was replaced. Verify the new fingerprint out of band before overriding.",
+            change.presented_key_type(),
+            change.presented_fingerprint,
+            known_list.join(", ")
+        );
+        tracing::warn!(
+            host = %name.host(),
+            port = name.port(),
+            presented = %change.presented_fingerprint,
+            known = ?known_list,
+            "host key changed; connection refused"
+        );
+        self.pending_lock().insert(name.clone(), change.clone());
+        self.prompter.host_key_changed(&change);
+        reject(reason)
+    }
+
+    async fn first_seen(
+        &self,
+        name: &HostName,
+        key: &KeyData,
+        via_certificate: bool,
+        snapshot: Snapshot,
+    ) -> HostKeyDecision {
+        if let Some(refusal) = self.tofu_refusal(name, &snapshot) {
+            return refusal;
+        }
+        let _turn = self.prompt_turn.lock().await;
+        // Another connection may have stored (or changed) the key while we waited.
+        let snapshot = self.snapshot().await;
+        if let Some(refusal) = self.tofu_refusal(name, &snapshot) {
+            return refusal;
+        }
+        match snapshot.classify(name, key) {
+            Lookup::Known => return HostKeyDecision::Accept,
+            Lookup::Revoked(location) => {
+                return reject(format!("the host key of {name} is revoked ({location})"));
+            }
+            Lookup::Changed(known) => return self.refuse_changed(name, key, known),
+            Lookup::Unknown => {}
+        }
+        let fingerprint = HostKeyFingerprint::from_key_data(key);
+        let request = HostKeyPromptRequest {
+            host: name.host().to_owned(),
+            port: name.port(),
+            key_type: key.algorithm().to_string(),
+            fingerprint,
+            randomart: fingerprint.randomart(key),
+            presented_as_certificate: via_certificate,
+        };
+        let answer = tokio::time::timeout(
+            self.prompt_timeout,
+            self.prompter.confirm_new_host_key(&request),
+        )
+        .await;
+        match answer {
+            Err(_) => reject(format!(
+                "no answer to the host key confirmation for {name} within {:?}",
+                self.prompt_timeout
+            )),
+            Ok(HostKeyPromptResponse::AcceptAndStore) => {
+                let store = self.store.clone();
+                let (stored_name, stored_key) = (name.clone(), key.clone());
+                let stored = tokio::task::spawn_blocking(move || {
+                    store.add_host_key(&stored_name, &stored_key)
+                })
+                .await;
+                match stored {
+                    Ok(Ok(_)) => {
+                        tracing::info!(host = %name.host(), port = name.port(), %fingerprint, "new host key trusted and stored");
+                    }
+                    // The user trusted the key, so this connection proceeds; the next one
+                    // prompts again.
+                    Ok(Err(err)) => {
+                        tracing::error!(host = %name.host(), port = name.port(), error = %err, "could not store the accepted host key");
+                    }
+                    Err(err) => {
+                        tracing::error!(host = %name.host(), port = name.port(), error = %err, "host key store task failed");
+                    }
+                }
+                HostKeyDecision::Accept
+            }
+            Ok(HostKeyPromptResponse::AcceptOnce) => {
+                tracing::info!(host = %name.host(), port = name.port(), %fingerprint, "new host key trusted for this connection only");
+                HostKeyDecision::Accept
+            }
+            Ok(HostKeyPromptResponse::Reject) => reject(format!(
+                "the host key of {name} ({fingerprint}) was not accepted"
+            )),
+            Ok(HostKeyPromptResponse::Unavailable) => reject(format!(
+                "{name} is not a known host and no interactive user is available to confirm its key ({fingerprint})"
+            )),
+        }
+    }
+
+    /// Why an unknown host must not be offered for TOFU, if it must not.
+    fn tofu_refusal(&self, name: &HostName, snapshot: &Snapshot) -> Option<HostKeyDecision> {
+        if !snapshot.problems.is_empty() {
+            return Some(reject(format!(
+                "cannot verify {name}: known_hosts could not be read completely ({})",
+                snapshot.problems.join("; ")
+            )));
+        }
+        let malformed = snapshot.malformed_for(name);
+        if !malformed.is_empty() {
+            return Some(reject(format!(
+                "cannot verify {name}: its known_hosts entry is malformed ({}); fix or remove it",
+                malformed.join(", ")
+            )));
+        }
+        if !self.policy.tofu {
+            return Some(reject(format!(
+                "{name} is not a known host and policy does not allow trusting new host keys"
+            )));
+        }
+        None
+    }
+}
+
+impl HostKeyVerifier for KnownHostsVerifier {
+    fn verify<'a>(
+        &'a self,
+        context: &'a HostKeyContext,
+        key: &'a PublicKeyOrCertificate,
+    ) -> BoxFuture<'a, HostKeyDecision> {
+        Box::pin(self.decide(context, key))
+    }
+
+    /// Puts host key types already known for the host first (so a server with several keys
+    /// presents the one we know) and, when a host CA is trusted for the host and the profile
+    /// does not list certificate algorithms, advertises certificate variants of the allowed
+    /// host key algorithms.
+    fn prepare_algorithms<'a>(
+        &'a self,
+        context: &'a HostKeyContext,
+        mut preferred: russh::Preferred,
+    ) -> BoxFuture<'a, russh::Preferred> {
+        Box::pin(async move {
+            let Ok(name) = HostName::new(&context.host, context.port) else {
+                return preferred;
+            };
+            let snapshot = self.snapshot().await;
+            let known: Vec<Algorithm> = snapshot
+                .entries(&name, None)
+                .map(|found| found.entry.key.algorithm())
+                .collect();
+            if !known.is_empty() {
+                let (mut first, rest): (Vec<Algorithm>, Vec<Algorithm>) = preferred
+                    .key
+                    .iter()
+                    .cloned()
+                    .partition(|a| known.iter().any(|k| same_key_family(a, k)));
+                first.extend(rest);
+                preferred.key = first.into();
+            }
+            if !snapshot.trusted_cas(&name).is_empty() && preferred.host_key_certificates.is_empty()
+            {
+                let allow_legacy = self.policy.allow_legacy_hostkey_algos;
+                preferred.host_key_certificates = preferred
+                    .key
+                    .iter()
+                    .filter(|a| allow_legacy || !is_legacy_algorithm(a))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into();
+            }
+            preferred
+        })
+    }
+
+    fn review_kex(
+        &self,
+        context: &HostKeyContext,
+        negotiated: &NegotiatedAlgorithms,
+    ) -> KexVerdict {
+        if self.policy.strict_kex_required && !negotiated.strict_kex {
+            return KexVerdict::Refuse {
+                reason: format!(
+                    "{}:{} does not support strict key exchange (kex-strict-s-v00@openssh.com) and \
+                     policy requires it (Terrapin, CVE-2023-48795)",
+                    context.host, context.port
+                ),
+            };
+        }
+        if !self.policy.allow_legacy_hostkey_algos
+            && is_legacy_host_key_algorithm(&negotiated.host_key)
+        {
+            return KexVerdict::Refuse {
+                reason: format!(
+                    "{}:{} only offers the legacy host key algorithm {}; policy does not allow \
+                     legacy host key algorithms",
+                    context.host, context.port, negotiated.host_key
+                ),
+            };
+        }
+        KexVerdict::Proceed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use russh::keys::PrivateKey;
+
+    use super::*;
+
+    #[test]
+    fn fingerprint_text_matching_is_lenient_on_format_only() {
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let fp = HostKeyFingerprint::from_key(key.public_key());
+        let text = fp.to_string();
+        assert!(text.starts_with("SHA256:"));
+        let bare = text.strip_prefix("SHA256:").unwrap();
+        assert!(fp.matches_text(&text));
+        assert!(fp.matches_text(&format!("  {bare}=  ")));
+        assert!(!fp.matches_text(""));
+        assert!(!fp.matches_text("SHA256:"));
+        assert!(!fp.matches_text(&bare.to_ascii_lowercase()));
+        assert!(!fp.matches_text(&bare[1..]));
+    }
+
+    /// Vectors printed by OpenSSH 10.3 `ssh-keygen -lv -E sha256 -f <fixture>`.
+    #[test]
+    fn fingerprint_and_randomart_match_ssh_keygen() {
+        let cases = [
+            (
+                include_str!("../tests/fixtures/randomart_ed25519.pub"),
+                "SHA256:QmFx7ET8d1UHmHJ9FrB2gSL0LhTHlvgJtU5B8s+CSk8",
+                "\
++--[ED25519 256]--+
+|      +=++==.=++=|
+|     . o++B=*.o *|
+|      .o o=Boo = |
+|     .  o *o= o  |
+|      ..SE = +   |
+|      ..+ . .    |
+|       . .       |
+|                 |
+|                 |
++----[SHA256]-----+",
+            ),
+            (
+                include_str!("../tests/fixtures/randomart_rsa3072.pub"),
+                "SHA256:abbLfcOEN0ZdBfjZLhGejEA346iND2he7uOiZwvrpZw",
+                "\
++---[RSA 3072]----+
+|         .. +...o|
+|          .+.o. .|
+|          ...* * |
+|       . =  o O .|
+|      o S .o   o |
+|     o = +. = . .|
+|    . o o .= . . |
+|   . *+o.o  +    |
+|   .E+.+=... .   |
++----[SHA256]-----+",
+            ),
+        ];
+        for (public_key, fingerprint, art) in cases {
+            let key = PublicKey::from_openssh(public_key.trim()).unwrap();
+            let fp = HostKeyFingerprint::from_key(&key);
+            assert_eq!(fp.to_string(), fingerprint);
+            assert_eq!(fp.randomart(key.key_data()), art);
+        }
+    }
+
+    #[test]
+    fn policy_overlays_admin_wins() {
+        let user = HostKeyPolicyOverlay {
+            tofu: Some(false),
+            strict_kex_required: Some(false),
+            allow_legacy_hostkey_algos: Some(true),
+        };
+        let admin = HostKeyPolicyOverlay {
+            strict_kex_required: Some(true),
+            allow_legacy_hostkey_algos: Some(false),
+            ..HostKeyPolicyOverlay::default()
+        };
+        assert_eq!(
+            HostKeyPolicy::resolve(&user, &admin),
+            HostKeyPolicy {
+                tofu: false,
+                strict_kex_required: true,
+                allow_legacy_hostkey_algos: false,
+            }
+        );
+        assert_eq!(
+            HostKeyPolicy::resolve(
+                &HostKeyPolicyOverlay::default(),
+                &HostKeyPolicyOverlay::default()
+            ),
+            HostKeyPolicy::default()
+        );
+    }
+
+    #[test]
+    fn strict_kex_is_added_once() {
+        let mut preferred = russh::Preferred::default();
+        preferred.kex = preferred
+            .kex
+            .iter()
+            .copied()
+            .filter(|k| *k != russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT)
+            .collect::<Vec<_>>()
+            .into();
+        let once = ensure_strict_kex(preferred);
+        let twice = ensure_strict_kex(once.clone());
+        let count = |p: &russh::Preferred| {
+            p.kex
+                .iter()
+                .filter(|k| **k == russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT)
+                .count()
+        };
+        assert_eq!(count(&once), 1);
+        assert_eq!(count(&twice), 1);
+    }
+
+    #[test]
+    fn legacy_classification() {
+        assert!(is_legacy_host_key_algorithm("ssh-rsa"));
+        assert!(is_legacy_host_key_algorithm("ssh-dss"));
+        assert!(!is_legacy_host_key_algorithm("rsa-sha2-512"));
+        assert!(!is_legacy_host_key_algorithm("ssh-ed25519"));
+        let ed = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        assert!(!is_legacy_key(ed.public_key().key_data()));
+        let rsa1024 = PublicKey::from_openssh(RSA_1024).unwrap();
+        assert!(is_legacy_key(rsa1024.key_data()));
+        assert_eq!(
+            HostKeyFingerprint::from_key(&rsa1024)
+                .randomart(rsa1024.key_data())
+                .lines()
+                .next(),
+            Some("+---[RSA 1024]----+")
+        );
+        let rsa3072 =
+            PublicKey::from_openssh(include_str!("../tests/fixtures/randomart_rsa3072.pub").trim())
+                .unwrap();
+        assert!(!is_legacy_key(rsa3072.key_data()));
+    }
+
+    /// Generated by OpenSSH 10.3 `ssh-keygen -t rsa -b 1024`.
+    const RSA_1024: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC0tm+LbBKtdcuIDe5HWEMA5CuEsIft/TvEopU2p6QRUYsyJMR4m4lF4sFQwpBE3vVbbCnA/zev56HMsKLpX4ZtBR4MuzoY3bc7wpawgoVkVmcmdntL2GAyHAOnRhIPNBp/PvsLXIaO8SJIafmJUQvWQiCXAZZj28+PSBMn+v6Knw==";
+
+    fn negotiated(host_key: &str, strict_kex: bool) -> NegotiatedAlgorithms {
+        NegotiatedAlgorithms {
+            kex: "curve25519-sha256".into(),
+            host_key: host_key.into(),
+            cipher: "chacha20-poly1305@openssh.com".into(),
+            client_mac: "none".into(),
+            server_mac: "none".into(),
+            strict_kex,
+        }
+    }
+
+    #[test]
+    fn kex_review_applies_strict_kex_and_legacy_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let verifier = |policy| {
+            KnownHostsVerifier::new(store.clone(), Arc::new(NoHostKeyPrompter)).with_policy(policy)
+        };
+        let context = HostKeyContext {
+            host: "h".into(),
+            port: 22,
+        };
+        let default = verifier(HostKeyPolicy::default());
+        assert_eq!(
+            default.review_kex(&context, &negotiated("ssh-ed25519", false)),
+            KexVerdict::Proceed,
+            "missing strict kex only warns by default"
+        );
+        assert!(matches!(
+            default.review_kex(&context, &negotiated("ssh-rsa", true)),
+            KexVerdict::Refuse { .. }
+        ));
+        assert_eq!(
+            default.review_kex(&context, &negotiated("rsa-sha2-512", true)),
+            KexVerdict::Proceed
+        );
+        let strict = verifier(HostKeyPolicy {
+            strict_kex_required: true,
+            ..HostKeyPolicy::default()
+        });
+        assert!(matches!(
+            strict.review_kex(&context, &negotiated("ssh-ed25519", false)),
+            KexVerdict::Refuse { .. }
+        ));
+        assert_eq!(
+            strict.review_kex(&context, &negotiated("ssh-ed25519", true)),
+            KexVerdict::Proceed
+        );
+        let legacy = verifier(HostKeyPolicy {
+            allow_legacy_hostkey_algos: true,
+            ..HostKeyPolicy::default()
+        });
+        assert_eq!(
+            legacy.review_kex(&context, &negotiated("ssh-rsa", true)),
+            KexVerdict::Proceed
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_host_keys_are_refused_unless_policy_allows_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let key = PublicKeyOrCertificate::from(PublicKey::from_openssh(RSA_1024).unwrap());
+        let context = HostKeyContext {
+            host: "h".into(),
+            port: 22,
+        };
+        let strict = KnownHostsVerifier::new(store.clone(), Arc::new(NoHostKeyPrompter));
+        match strict.verify(&context, &key).await {
+            HostKeyDecision::Reject { reason } => assert!(reason.contains("legacy"), "{reason}"),
+            HostKeyDecision::Accept => panic!("1024-bit RSA host key accepted"),
+        }
+        // With legacy allowed it reaches the TOFU step (refused here: no interactive user).
+        let lenient = KnownHostsVerifier::new(store, Arc::new(NoHostKeyPrompter)).with_policy(
+            HostKeyPolicy {
+                allow_legacy_hostkey_algos: true,
+                ..HostKeyPolicy::default()
+            },
+        );
+        match lenient.verify(&context, &key).await {
+            HostKeyDecision::Reject { reason } => {
+                assert!(reason.contains("no interactive user"), "{reason}")
+            }
+            HostKeyDecision::Accept => panic!("accepted without a prompt"),
+        }
+    }
+}

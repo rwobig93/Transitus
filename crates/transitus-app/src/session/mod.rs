@@ -1,0 +1,1004 @@
+//! Terminal sessions: SSH, Telnet and serial connections behind terminal tabs (5-11).
+//!
+//! # Layout of the code
+//!
+//! - [`spec`] resolves what to connect (a saved session or a quick connect, with its proxy
+//!   chain) and the key a tab carries;
+//! - [`transports`] starts the connection for a spec (the [`Connector`] seam);
+//! - [`pump`] moves bytes between the connection and the terminal with bounded queues;
+//! - [`connect`] is the Connecting/Connected/Reconnecting/Disconnected state machine;
+//! - [`status_bar`] is the per-session bar with its standing security warnings;
+//! - [`prompt`] turns auth, host key and username questions into modal dialogs;
+//! - this file is the registry, [`Sessions`]: one [`Entry`] per session tab, the glue to the
+//!   windows (`WindowModes`) and the iced tasks. Everything but the tasks and `view` is plain
+//!   and unit tested.
+//!
+//! # Lifecycle of a session tab
+//!
+//! Connect (tree, quick connect, restored layout) -> the tab opens with a fresh terminal whose
+//! input sink and reply channel feed the session's [`InputQueue`] -> the connector starts the
+//! transport under a `ConnectionLifecycle` -> the pump's events come back as
+//! [`Message::Pump`] and are fed to the terminal on the UI thread -> `TerminalResized` resizes
+//! the remote side -> the tab closes (any path: `TabClosed`) and the entry is dropped, which
+//! cancels the pump and closes the transport, its hops and its tasks. A disconnect keeps the
+//! tab and its scrollback; reconnect starts a new connection into the same terminal.
+//!
+//! # For other items
+//!
+//! - 6-1 (multi-session send), 8-1 (automation): [`Sessions::tabs`], [`Sessions::state`],
+//!   [`Sessions::is_connected`] and [`Sessions::send`] (the same bounded input path as typing;
+//!   escape gating is untouched because input goes to the host, not the parser);
+//!   [`Sessions::connect_spec`], [`Sessions::disconnect`], [`Sessions::reconnect`].
+//! - 5-7 (SFTP), 5-12 (SCP): [`Sessions::ssh_client`] is the live client of an SSH tab (held
+//!   weakly; `None` while disconnected). Open channels on it; the session owns its lifetime.
+//!   [`sftp`] opens the SFTP panel of a connected SSH tab on request (bar button).
+//! - Serial break/DTR/RTS: [`Sessions::serial_control`].
+
+// The query and control API serves 5-7, 5-12, 6-1 and 8-1, which land after this item.
+#![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
+
+pub mod connect;
+pub mod prompt;
+pub mod pump;
+pub mod sftp;
+pub mod spec;
+pub mod status_bar;
+#[cfg(test)]
+pub mod test_support;
+pub mod transports;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use iced::widget::space;
+use iced::{Element, Task, window};
+use tokio::sync::mpsc;
+use transitus_core::model::{Session, SessionId};
+use transitus_core::settings::{EffectiveSettings, LockedFields};
+use transitus_core::storage::{LoadError, TypedStore};
+use transitus_serial::SerialControl;
+use transitus_ssh::client::SshClient;
+use transitus_ssh::fido::MemoryCounterStore;
+use transitus_ssh::hostkey::{
+    ChangedHostKey, HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier,
+};
+use transitus_ssh::known_hosts::{KnownHostsStore, ReadOnlyKnownHosts};
+use transitus_ssh::resources::ResourceProbe;
+use transitus_term::security_gate::SharedEscapePolicy;
+use transitus_term::session_log::{
+    SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata,
+};
+use transitus_vault::Vault;
+
+use self::connect::{ConnectionState, SessionConnection};
+use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
+use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
+use self::spec::{ConnectSpec, SessionKey, SpecError};
+use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
+use self::transports::{
+    AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot, SerialPorts,
+    SystemConnector,
+};
+use crate::dialogs;
+use crate::panels::session_tree::QuickConnect;
+use crate::strings;
+use crate::widgets::terminal::{Terminal, TerminalConfig};
+use crate::window_modes::{self, WindowModes};
+use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
+
+/// Backups kept by the session store opened for connecting (reads only).
+const STORE_BACKUPS: usize = 5;
+/// Session log directory under the data directory.
+const SESSION_LOG_DIR: &str = "session-logs";
+
+/// Every event of the session integration. Routed by `App::update` to [`Sessions::update`].
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// An event of the pump of `tab`'s connection number `generation`.
+    Pump {
+        tab: TabId,
+        generation: u64,
+        event: PumpEvent,
+    },
+    /// A prompt from a connection task.
+    Hub(HubEvent),
+    /// The user answered the prompt dialog.
+    Prompt(prompt::Message),
+    /// A button of a session's status bar.
+    Bar(TabId, BarAction),
+    /// A host key override finished (`Ok` carries the text to show).
+    OverrideDone {
+        host: String,
+        port: u16,
+        result: Result<String, String>,
+    },
+}
+
+/// What the app has to run after a session call: the session's own task and a task of the
+/// windows (a session opened in its own window in Session-list mode).
+#[must_use]
+pub struct Effects {
+    pub task: Task<Message>,
+    pub windows: Task<window_modes::Message>,
+}
+
+impl Effects {
+    fn none() -> Self {
+        Self {
+            task: Task::none(),
+            windows: Task::none(),
+        }
+    }
+
+    fn task(task: Task<Message>) -> Self {
+        Self {
+            task,
+            windows: Task::none(),
+        }
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            task: Task::batch([self.task, other.task]),
+            windows: Task::batch([self.windows, other.windows]),
+        }
+    }
+}
+
+/// A connection that is up (or coming up).
+struct Live {
+    pump: Pump,
+    errors: ErrorSlot,
+    ssh_client: Option<ClientTap>,
+    ssh_probe: Option<ResourceProbe>,
+}
+
+/// One session tab.
+struct Entry {
+    spec: ConnectSpec,
+    connection: SessionConnection,
+    status: SessionStatus,
+    input: InputQueue,
+    live: Option<Live>,
+    /// Numbers the connections of this tab; events of older ones are ignored.
+    generation: u64,
+    logger: Option<SessionLogger>,
+    serial: Option<SerialControl>,
+    _guard: Option<LiveGuard>,
+}
+
+impl Entry {
+    /// Ends the current connection (cancels the pump, which closes the transport).
+    fn stop(&mut self) {
+        self.live = None;
+        self.input.detach();
+    }
+}
+
+/// Session logging as the settings say, computed at connect time.
+#[derive(Clone, Debug)]
+struct LogSettings {
+    enabled: bool,
+    policy: SessionLogPolicy,
+    directory: Option<PathBuf>,
+}
+
+/// The session registry. See the module docs.
+pub struct Sessions {
+    escape_policy: SharedEscapePolicy,
+    connector: Option<Box<dyn Connector>>,
+    /// The production verifier, for the changed-key override (5-2).
+    verifier: Option<Arc<KnownHostsVerifier>>,
+    hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
+    prompts: PromptQueue,
+    entries: BTreeMap<TabId, Entry>,
+    /// Usernames entered this run, by session key (the model has no username).
+    usernames: HashMap<String, String>,
+    tracker: Option<LiveTracker>,
+    data_dir: Option<PathBuf>,
+    log: LogSettings,
+    /// Tests: pump receivers kept instead of iced tasks.
+    #[cfg(test)]
+    collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
+}
+
+impl std::fmt::Debug for Sessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sessions")
+            .field("sessions", &self.entries.len())
+            .field("prompts", &self.prompts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Sessions {
+    /// A registry that cannot connect yet (until [`open_system`](Self::open_system) or
+    /// [`with_connector`](Self::with_connector)); connect requests show a notice.
+    pub fn new(escape_policy: SharedEscapePolicy) -> Self {
+        Self {
+            escape_policy,
+            connector: None,
+            verifier: None,
+            hub_rx: None,
+            prompts: PromptQueue::default(),
+            entries: BTreeMap::new(),
+            usernames: HashMap::new(),
+            tracker: None,
+            data_dir: None,
+            log: LogSettings {
+                enabled: false,
+                policy: SessionLogPolicy::unrestricted(),
+                directory: None,
+            },
+            #[cfg(test)]
+            collected: None,
+        }
+    }
+
+    /// Uses `connector` and reads prompts from `hub`.
+    pub fn with_connector(
+        mut self,
+        connector: Box<dyn Connector>,
+        hub: Option<mpsc::UnboundedReceiver<HubEvent>>,
+    ) -> Self {
+        self.connector = Some(connector);
+        self.hub_rx = hub;
+        self
+    }
+
+    /// Counts sessions and pump tasks with `tracker` (the windows' tracker, so one count covers
+    /// tabs and everything behind them).
+    pub fn set_tracker(&mut self, tracker: LiveTracker) {
+        self.tracker = Some(tracker);
+    }
+
+    /// Connects for real: the known_hosts store in `data_dir` with one verifier for every
+    /// connection and hop (5-2), one FIDO counter store (5-13), the vault when unlocked.
+    pub fn open_system(
+        &mut self,
+        data_dir: &Path,
+        effective: &EffectiveSettings,
+        vault: Option<Arc<Mutex<Vault>>>,
+    ) {
+        let (hub, rx) = PromptHub::new();
+        let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
+            data_dir,
+        )));
+        // No host key settings exist in 2-3 yet: defaults (TOFU on, strict KEX warned).
+        let none = HostKeyPolicyOverlay::default();
+        let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
+            .with_policy(HostKeyPolicy::resolve(&none, &none));
+        if let Some(openssh) = ReadOnlyKnownHosts::openssh_user() {
+            verifier = verifier.with_read_only(Arc::new(openssh));
+        }
+        let verifier = Arc::new(verifier);
+        let env = ConnectEnv {
+            data_dir: Some(data_dir.to_owned()),
+            verifier: verifier.clone(),
+            prompter: Arc::new(hub),
+            auth: AuthFactory {
+                sources: AuthSources::system(),
+                vault,
+                counters: Arc::new(MemoryCounterStore::new()),
+                pkcs11_module: effective.pkcs11_module_path.clone(),
+            },
+            serial_ports: SerialPorts::System,
+            chain_probe: ResourceProbe::new(),
+        };
+        self.connector = Some(Box::new(SystemConnector { env }));
+        self.verifier = Some(verifier);
+        self.hub_rx = Some(rx);
+        self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// The task that delivers prompts from the connection tasks; start it once at boot.
+    pub fn prompt_task(&mut self) -> Task<Message> {
+        match self.hub_rx.take() {
+            Some(rx) => Task::run(receiver_stream(rx), Message::Hub),
+            None => Task::none(),
+        }
+    }
+
+    // ---- Queries (6-1, 8-1, 5-7, 5-12) ----
+
+    /// Every session tab, in id order.
+    pub fn tabs(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.entries.keys().copied()
+    }
+
+    pub fn state(&self, tab: TabId) -> Option<&ConnectionState> {
+        self.entries.get(&tab).map(|entry| entry.connection.state())
+    }
+
+    pub fn is_connected(&self, tab: TabId) -> bool {
+        self.state(tab).is_some_and(ConnectionState::is_connected)
+    }
+
+    pub fn status(&self, tab: TabId) -> Option<&SessionStatus> {
+        self.entries.get(&tab).map(|entry| &entry.status)
+    }
+
+    /// The spec a tab was connected with.
+    pub fn spec(&self, tab: TabId) -> Option<&ConnectSpec> {
+        self.entries.get(&tab).map(|entry| &entry.spec)
+    }
+
+    /// Sends `bytes` to the tab's host as if typed. False when not connected or the input
+    /// queue is full (never blocks).
+    pub fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
+        self.entries
+            .get(&tab)
+            .is_some_and(|entry| entry.live.is_some() && entry.input.push(bytes))
+    }
+
+    /// The live SSH client of an SSH tab.
+    pub fn ssh_client(&self, tab: TabId) -> Option<Arc<SshClient>> {
+        self.entries
+            .get(&tab)?
+            .live
+            .as_ref()?
+            .ssh_client
+            .as_ref()?
+            .get()
+    }
+
+    /// Break/DTR/RTS of a serial tab.
+    pub fn serial_control(&self, tab: TabId) -> Option<&SerialControl> {
+        self.entries.get(&tab)?.serial.as_ref()
+    }
+
+    /// SSH resource counters of a tab's current connection (leak tests).
+    pub fn ssh_probe(&self, tab: TabId) -> Option<ResourceProbe> {
+        self.entries.get(&tab)?.live.as_ref()?.ssh_probe.clone()
+    }
+
+    /// The lifecycle task counter of a tab's current connection (leak tests).
+    pub fn task_probe(&self, tab: TabId) -> Option<transitus_proto::lifecycle::TaskProbe> {
+        Some(self.entries.get(&tab)?.live.as_ref()?.pump.task_probe())
+    }
+
+    /// Where saved sessions are read from and session logs written (set by `open_system`).
+    pub fn set_data_dir(&mut self, data_dir: &Path) {
+        self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// Shows `text` in a notice dialog (for things that go wrong beside a session, such as its
+    /// SFTP panel; the session stays as it is).
+    pub fn notify(&mut self, text: String) {
+        self.prompts.notice(text);
+    }
+
+    /// Whether a prompt dialog is waiting.
+    pub fn has_prompt(&self) -> bool {
+        !self.prompts.is_empty()
+    }
+
+    // ---- Connecting ----
+
+    /// Connects saved session `id` in a new tab.
+    pub fn connect_saved(
+        &mut self,
+        id: SessionId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        match self.saved_spec(id, effective) {
+            Ok(spec) => self.connect_spec(spec, None, effective, locked, windows),
+            Err(error) => self.refuse(&error),
+        }
+    }
+
+    /// Connects a quick-connect request in a new tab.
+    pub fn connect_quick(
+        &mut self,
+        request: &QuickConnect,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        match ConnectSpec::quick(request, &effective.proxy) {
+            Ok(spec) => self.connect_spec(spec, None, effective, locked, windows),
+            Err(error) => self.refuse(&error),
+        }
+    }
+
+    fn saved_spec(
+        &self,
+        id: SessionId,
+        effective: &EffectiveSettings,
+    ) -> Result<ConnectSpec, SpecError> {
+        let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
+        let store = TypedStore::<Session>::open(dir, STORE_BACKUPS)
+            .map_err(|err| SpecError::Chain(err.to_string()))?;
+        let session = match store.load(id) {
+            Ok(loaded) => loaded.into_value(),
+            Err(LoadError::NotFound(_)) => return Err(SpecError::NotFound),
+            Err(err) => return Err(SpecError::Chain(err.to_string())),
+        };
+        ConnectSpec::from_session(&session, &store, &effective.proxy)
+    }
+
+    fn refuse(&mut self, error: &SpecError) -> Effects {
+        self.prompts.notice(strings::spec_error(error));
+        Effects::none()
+    }
+
+    /// Connects `spec` into `tab` (a restored or disconnected tab) or a new tab, asking for the
+    /// username first when the model has none for it.
+    pub fn connect_spec(
+        &mut self,
+        spec: ConnectSpec,
+        tab: Option<TabId>,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        self.log = self.log_settings(effective, locked);
+        let key = spec.key.to_string();
+        let spec = match self.usernames.get(&key) {
+            Some(name) if spec.needs_username() => spec.with_username(name.clone()),
+            _ => spec,
+        };
+        if spec.needs_username() {
+            let suggestion = default_username();
+            let outcome = self.prompts.ask_username(spec, suggestion, tab);
+            return self.focus(outcome);
+        }
+        if let Some(name) = spec.username() {
+            self.usernames.insert(key, name.to_owned());
+        }
+        match tab {
+            Some(tab) if windows.find_tab(tab).is_some() => self.attach(tab, spec, windows),
+            _ => self.open(spec, windows),
+        }
+    }
+
+    fn log_settings(&self, effective: &EffectiveSettings, locked: &LockedFields) -> LogSettings {
+        LogSettings {
+            enabled: effective.session_logging_default,
+            policy: SessionLogPolicy::from_settings(effective, locked),
+            directory: self.data_dir.as_ref().map(|dir| dir.join(SESSION_LOG_DIR)),
+        }
+    }
+
+    /// A fresh terminal wired to `input`.
+    fn terminal(&self, input: &InputQueue) -> Terminal {
+        let mut terminal = Terminal::new(
+            TerminalConfig::default(),
+            Box::new(self.escape_policy.clone()),
+            input.reply(),
+        );
+        terminal.set_input_sink(input.sink());
+        terminal
+    }
+
+    /// Opens a new tab for `spec` and connects it.
+    fn open(&mut self, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
+        let input = InputQueue::default();
+        let terminal = self.terminal(&input);
+        let (placement, window_task) = windows.open_session(
+            spec.title.clone(),
+            Some(spec.key.to_string()),
+            Content::Terminal(Box::new(terminal)),
+        );
+        let effects = self.register(placement.tab, spec, input, windows);
+        Effects {
+            windows: Task::batch([window_task, effects.windows]),
+            ..effects
+        }
+    }
+
+    /// Connects `spec` into the existing tab `tab`, replacing its terminal (a restored tab
+    /// holds a terminal with no session wiring).
+    fn attach(&mut self, tab: TabId, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
+        let input = InputQueue::default();
+        let terminal = self.terminal(&input);
+        match windows.terminal_mut(tab) {
+            Some(slot) => *slot = terminal,
+            None => return Effects::none(),
+        }
+        self.register(tab, spec, input, windows)
+    }
+
+    fn register(
+        &mut self,
+        tab: TabId,
+        spec: ConnectSpec,
+        input: InputQueue,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        let mut status = SessionStatus::new(spec.protocol(), spec.endpoint());
+        status.set_route(spec.route());
+        let logger = self.start_log(&spec, &mut status);
+        if let (Some(logger), Some(terminal)) = (&logger, windows.terminal_mut(tab)) {
+            terminal.parser_mut().set_text_sink(logger.text_sink());
+        }
+        let entry = Entry {
+            spec,
+            connection: SessionConnection::new(),
+            status,
+            input,
+            live: None,
+            generation: 0,
+            logger,
+            serial: None,
+            _guard: self.tracker.as_ref().map(LiveTracker::guard),
+        };
+        // A tab reused for a new spec drops its old session first.
+        self.entries.insert(tab, entry);
+        self.start(tab, windows)
+    }
+
+    fn start_log(&self, spec: &ConnectSpec, status: &mut SessionStatus) -> Option<SessionLogger> {
+        if !self.log.enabled || self.log.policy.is_forced_off() {
+            return None;
+        }
+        let directory = self.log.directory.clone()?;
+        let config = SessionLogConfig {
+            enabled: true,
+            directory,
+            ..SessionLogConfig::default()
+        };
+        let meta = SessionMetadata {
+            session: spec.title.clone(),
+            host: spec
+                .host_port()
+                .map_or_else(|| spec.endpoint(), |(host, _)| host.to_owned()),
+        };
+        match SessionLogger::start(&config, &meta, self.log.policy) {
+            Ok(logger) => Some(logger),
+            Err(err) => {
+                status.warn(Warning::SessionLog {
+                    error: err.to_string(),
+                });
+                None
+            }
+        }
+    }
+
+    /// Starts a connection for the tab's spec (first connect or reconnect).
+    fn start(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+        let (cols, rows) = windows
+            .terminal_mut(tab)
+            .map(|terminal| {
+                let (rows, cols) = terminal.grid_size();
+                (clamp_u16(cols), clamp_u16(rows))
+            })
+            .unwrap_or((80, 24));
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return Effects::none();
+        };
+        entry.stop();
+        entry.generation += 1;
+        let generation = entry.generation;
+        let Some(connector) = self.connector.as_ref() else {
+            entry
+                .connection
+                .not_started(strings::SESSION_NOT_AVAILABLE.to_owned());
+            return Effects::none();
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            entry
+                .connection
+                .not_started(strings::SESSION_NO_RUNTIME.to_owned());
+            return Effects::none();
+        }
+        let launch = match connector.launch(&entry.spec, cols, rows) {
+            Ok(launch) => launch,
+            Err(detail) => {
+                entry.connection.not_started(detail);
+                return Effects::none();
+            }
+        };
+        if let Some(report) = &launch.legacy {
+            entry.status.apply_legacy_report(report);
+        }
+        entry.serial = launch.serial.clone();
+        let receiver = entry.input.attach();
+        let (pump, events) = Pump::spawn(launch.sources, receiver, self.tracker.as_ref());
+        entry.live = Some(Live {
+            pump,
+            errors: launch.errors,
+            ssh_client: launch.ssh_client,
+            ssh_probe: launch.ssh_probe,
+        });
+        #[cfg(test)]
+        if let Some(collected) = &mut self.collected {
+            collected.push((tab, generation, events));
+            return Effects::none();
+        }
+        Effects::task(Task::run(receiver_stream(events), move |event| {
+            Message::Pump {
+                tab,
+                generation,
+                event,
+            }
+        }))
+    }
+
+    /// Tests: keep pump receivers for [`take_ready_pump_events`](Self::take_ready_pump_events)
+    /// instead of iced tasks.
+    #[cfg(test)]
+    pub fn collect_pumps(&mut self) {
+        self.collected = Some(Vec::new());
+    }
+
+    /// Tests: every pump event that is ready now, as messages; drops finished receivers.
+    #[cfg(test)]
+    pub fn take_ready_pump_events(&mut self) -> Vec<Message> {
+        let mut messages = Vec::new();
+        if let Some(collected) = &mut self.collected {
+            collected.retain_mut(|(tab, generation, rx)| {
+                loop {
+                    match rx.try_recv() {
+                        Ok(event) => messages.push(Message::Pump {
+                            tab: *tab,
+                            generation: *generation,
+                            event,
+                        }),
+                        Err(mpsc::error::TryRecvError::Empty) => break true,
+                        Err(mpsc::error::TryRecvError::Disconnected) => break false,
+                    }
+                }
+            });
+        }
+        messages
+    }
+
+    /// Starts a new connection for a disconnected (or live) tab with the same spec.
+    pub fn reconnect(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return Effects::none();
+        };
+        entry.connection.reconnect();
+        self.start(tab, windows)
+    }
+
+    /// Ends the tab's connection and keeps the tab.
+    pub fn disconnect(&mut self, tab: TabId) {
+        if let Some(entry) = self.entries.get_mut(&tab) {
+            entry.connection.disconnect_by_user();
+            entry.stop();
+        }
+    }
+
+    /// Forgets the tab's session: the pump, the transport and the log close now.
+    pub fn close(&mut self, tab: TabId) {
+        if let Some(mut entry) = self.entries.remove(&tab) {
+            entry.connection.disconnect_by_user();
+            entry.stop();
+            if let Some(logger) = entry.logger.take()
+                && let Err(err) = logger.close()
+            {
+                tracing::warn!(error = %err, "session log could not be closed cleanly");
+            }
+        }
+    }
+
+    // ---- Updates ----
+
+    pub fn update(
+        &mut self,
+        message: Message,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        match message {
+            Message::Pump {
+                tab,
+                generation,
+                event,
+            } => self.on_pump(tab, generation, event, windows),
+            Message::Hub(event) => {
+                let outcome = self.prompts.on_hub(event);
+                self.focus(outcome)
+            }
+            Message::Prompt(message) => match self.prompts.update(message) {
+                Outcome::Connect { spec, tab } => {
+                    self.connect_spec(*spec, tab, effective, locked, windows)
+                }
+                Outcome::Override { change, typed } => self.run_override(*change, typed),
+                outcome => self.focus(outcome),
+            },
+            Message::Bar(tab, BarAction::Reconnect) => self.reconnect(tab, windows),
+            Message::Bar(tab, BarAction::Disconnect) => {
+                self.disconnect(tab);
+                Effects::none()
+            }
+            // The panel lives in the app's panel dock; `App::update` handles this before it
+            // reaches the registry (see `sftp`).
+            Message::Bar(_, BarAction::Sftp) => Effects::none(),
+            Message::OverrideDone { host, port, result } => {
+                let ok = result.is_ok();
+                self.prompts.override_finished(&host, port, result);
+                if ok {
+                    self.reconnect_host(&host, port, windows)
+                } else {
+                    Effects::none()
+                }
+            }
+        }
+    }
+
+    fn focus(&self, outcome: Outcome) -> Effects {
+        match outcome {
+            Outcome::Focus => {
+                Effects::task(iced::widget::operation::focus(prompt::PROMPT_INPUT_ID))
+            }
+            _ => Effects::none(),
+        }
+    }
+
+    /// Runs the verifier's override (5-2) off the UI thread.
+    fn run_override(&mut self, change: ChangedHostKey, typed: String) -> Effects {
+        let (host, port) = (change.host().to_owned(), change.port());
+        let Some(verifier) = self.verifier.clone() else {
+            self.prompts.override_finished(
+                &host,
+                port,
+                Err(strings::SESSION_NOT_AVAILABLE.to_owned()),
+            );
+            return Effects::none();
+        };
+        Effects::task(Task::perform(
+            async move {
+                verifier
+                    .override_changed_key(&change, &typed)
+                    .await
+                    .map(|outcome| {
+                        let elsewhere: Vec<String> = outcome
+                            .still_trusted_elsewhere
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect();
+                        strings::hostkey_override_done(&elsewhere)
+                    })
+                    .map_err(|err| err.to_string())
+            },
+            move |result| Message::OverrideDone { host, port, result },
+        ))
+    }
+
+    /// Reconnects the disconnected tabs of `host:port` (after a key override).
+    fn reconnect_host(&mut self, host: &str, port: u16, windows: &mut WindowModes) -> Effects {
+        let tabs: Vec<TabId> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.connection.state().is_disconnected()
+                    && entry.spec.host_port() == Some((host, port))
+            })
+            .map(|(tab, _)| *tab)
+            .collect();
+        tabs.into_iter().fold(Effects::none(), |effects, tab| {
+            effects.and(self.reconnect(tab, windows))
+        })
+    }
+
+    fn on_pump(
+        &mut self,
+        tab: TabId,
+        generation: u64,
+        event: PumpEvent,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return Effects::none();
+        };
+        if entry.generation != generation || entry.live.is_none() {
+            return Effects::none();
+        }
+        match event {
+            PumpEvent::Output(Chunk(bytes)) => {
+                if let Some(logger) = &entry.logger {
+                    logger.log_raw(&bytes);
+                }
+                if let Some(terminal) = windows.terminal_mut(tab) {
+                    terminal.feed(&bytes);
+                    // Bell and title reports are not used by the tab yet; drained so they
+                    // cannot pile up.
+                    let events = terminal.drain_events().count();
+                    if events > 0 {
+                        tracing::trace!(events, "terminal host events drained");
+                    }
+                }
+                if let Some(live) = &entry.live {
+                    live.pump.consumed();
+                }
+            }
+            PumpEvent::Idle => {
+                if let Some(logger) = &entry.logger {
+                    let _ = logger.flush();
+                    if let Some(err) = logger.take_error() {
+                        entry.status.warn(Warning::SessionLog {
+                            error: err.to_string(),
+                        });
+                    }
+                }
+            }
+            PumpEvent::Transport(event) => {
+                if let Some(live) = &entry.live {
+                    entry.connection.set_connect_error(live.errors.take());
+                }
+                if entry.connection.on_event(&event) {
+                    tracing::info!(
+                        ?tab,
+                        protocol = ?entry.spec.protocol(),
+                        state = %strings::connection_state_label(entry.connection.state()),
+                        "session state changed"
+                    );
+                }
+                if entry.connection.state().is_disconnected() {
+                    entry.stop();
+                }
+            }
+            PumpEvent::Ssh(event) => {
+                if let transitus_ssh::events::SshEvent::SessionEnded { reason } = &event {
+                    entry.connection.set_session_ended(reason.clone());
+                }
+                entry.status.on_ssh_event(&event);
+            }
+            PumpEvent::RemoteEcho(echo) => entry.status.set_remote_echo(echo),
+            PumpEvent::Ended => {
+                if let Some(live) = &entry.live {
+                    entry.connection.set_connect_error(live.errors.take());
+                }
+                if entry.connection.pump_ended() {
+                    tracing::info!(
+                        ?tab,
+                        state = %strings::connection_state_label(entry.connection.state()),
+                        "session ended"
+                    );
+                }
+                entry.stop();
+            }
+        }
+        Effects::none()
+    }
+
+    /// Acts on what the windows' workspaces report (drained in `App::after_windows_changed`).
+    pub fn on_workspace_event(
+        &mut self,
+        window: window::Id,
+        event: workspace::Event,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        match event {
+            workspace::Event::TerminalResized { tab, rows, cols } => {
+                if let Some(live) = self.entries.get(&tab).and_then(|entry| entry.live.as_ref()) {
+                    live.pump.resize(clamp_u16(cols), clamp_u16(rows));
+                }
+                Effects::none()
+            }
+            workspace::Event::TabClosed { tab, .. } => {
+                self.close(tab);
+                Effects::none()
+            }
+            workspace::Event::LayoutRestored => self.restore(window, effective, locked, windows),
+            workspace::Event::TabDraggedOut { .. } => Effects::none(),
+        }
+    }
+
+    /// Connects the restored tabs of `window` that carry a session key.
+    fn restore(
+        &mut self,
+        window: window::Id,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        let tabs: Vec<(TabId, String)> = windows
+            .workspace(window)
+            .map(|workspace| {
+                workspace
+                    .tabs()
+                    .filter_map(|tab| Some((tab.id(), tab.session()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut effects = Effects::none();
+        for (tab, key) in tabs {
+            let spec = match key.parse::<SessionKey>() {
+                Ok(SessionKey::Saved(id)) => self.saved_spec(id, effective),
+                Ok(SessionKey::Quick(quick)) => ConnectSpec::quick(&quick, &effective.proxy),
+                Err(()) => continue,
+            };
+            effects = effects.and(match spec {
+                Ok(spec) => self.connect_spec(spec, Some(tab), effective, locked, windows),
+                Err(error) => self.refuse(&error),
+            });
+        }
+        effects
+    }
+
+    // ---- View ----
+
+    /// The status bar of the active session tab of `window`, if its active tab is one.
+    /// `sftp_open` says whether a tab's SFTP panel is open (the app owns the panels).
+    pub fn bar(
+        &self,
+        windows: &WindowModes,
+        window: window::Id,
+        sftp_open: impl Fn(TabId) -> bool,
+    ) -> Option<Element<'_, Message>> {
+        let tab = windows.workspace(window)?.active_tab()?.id();
+        let entry = self.entries.get(&tab)?;
+        let sftp = SftpButton::for_session(
+            entry.status.protocol(),
+            entry.connection.state(),
+            sftp_open(tab),
+        );
+        Some(status_bar::view(
+            &entry.status,
+            entry.connection.state(),
+            sftp,
+            move |action| Message::Bar(tab, action),
+        ))
+    }
+
+    /// Draws the first pending prompt over `base` (every window shows it, so it is seen
+    /// wherever the session is).
+    pub fn overlay<'a, M: 'a>(
+        &'a self,
+        base: Element<'a, M>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        match self.prompts.view() {
+            Some(dialog) => dialogs::modal(base, dialog.map(Message::Prompt).map(wrap)),
+            None => base,
+        }
+    }
+
+    /// An empty element for windows without a session bar (keeps the widget tree stable).
+    pub fn no_bar<'a, M: 'a>() -> Element<'a, M> {
+        space().into()
+    }
+}
+
+fn clamp_u16(value: usize) -> u16 {
+    u16::try_from(value).unwrap_or(u16::MAX).max(1)
+}
+
+/// The OS login name, as a suggestion for the username prompt.
+fn default_username() -> String {
+    ["USER", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_default()
+}
+
+/// A tokio receiver as a stream (iced tasks run streams).
+fn receiver_stream<T: Send + 'static>(
+    rx: impl ReceiverLike<T>,
+) -> impl iced::futures::Stream<Item = T> + Send + 'static {
+    iced::futures::stream::unfold(rx, |mut rx| async move {
+        let item = rx.next().await?;
+        Some((item, rx))
+    })
+}
+
+/// The receivers [`receiver_stream`] accepts.
+trait ReceiverLike<T>: Send + 'static {
+    fn next(&mut self) -> impl std::future::Future<Output = Option<T>> + Send;
+}
+
+impl<T: Send + 'static> ReceiverLike<T> for mpsc::Receiver<T> {
+    fn next(&mut self) -> impl std::future::Future<Output = Option<T>> + Send {
+        self.recv()
+    }
+}
+
+impl<T: Send + 'static> ReceiverLike<T> for mpsc::UnboundedReceiver<T> {
+    fn next(&mut self) -> impl std::future::Future<Output = Option<T>> + Send {
+        self.recv()
+    }
+}
+
+#[cfg(test)]
+mod tests;

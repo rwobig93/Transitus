@@ -432,6 +432,7 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             algorithm_profile: None,
             credential: None,
             proxy: None,
+            transfer_mode: transitus_core::model::TransferMode::default(),
         }),
         ProtocolKind::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
             host: String::new(),
@@ -713,6 +714,7 @@ mod tests {
             algorithm_profile: None,
             credential: None,
             proxy: None,
+            transfer_mode: transitus_core::model::TransferMode::default(),
         };
         let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
         forms.edit(ProtocolEdit::Ssh(SshEdit::Auth(SshAuthMethod::Password)));

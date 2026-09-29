@@ -1,0 +1,509 @@
+//! The russh client [`Handler`](russh::client::Handler): host key hook, banner/KEX events,
+//! and the policy for server-initiated channels. russh's defaults accept every
+//! server-initiated channel (agent, forwarded TCP/IP, X11, even session channels); this
+//! handler rejects all of them unless the session explicitly opted in - agent channels via
+//! [`SshConnectConfig::agent_forwarding`](crate::client::SshConnectConfig), forwarded TCP/IP,
+//! streamlocal and X11 channels via an [`InboundChannels`] handler (5-5/5-6 plug in there).
+
+use std::sync::{Arc, Mutex};
+
+use russh::client::{DisconnectReason, Msg, Session};
+use russh::keys::PublicKeyOrCertificate;
+use russh::{Channel, ChannelOpenFailure};
+use tokio::sync::{broadcast, watch};
+
+use crate::agent::{SshAgentClient, relay_agent_channel};
+use crate::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
+use crate::resources::{Resource, ResourceGuard, ResourceProbe};
+use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdict};
+
+/// A server-initiated channel a session may choose to accept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InboundChannelKind {
+    /// Remote port forwarding (`forwarded-tcpip`, 5-5).
+    ForwardedTcpip {
+        connected_address: String,
+        connected_port: u32,
+        originator_address: String,
+        originator_port: u32,
+    },
+    /// Remote Unix socket forwarding (`forwarded-streamlocal@openssh.com`, 5-5).
+    ForwardedStreamlocal { socket_path: String },
+    /// X11 forwarding (`x11`, 5-6).
+    X11 {
+        originator_address: String,
+        originator_port: u32,
+    },
+}
+
+/// Opt-in acceptance of server-initiated channels. Without one, every such channel is
+/// rejected.
+pub trait InboundChannels: Send + Sync {
+    /// Whether to accept a channel of `kind`. Called before the channel is confirmed.
+    fn should_accept(&self, kind: &InboundChannelKind) -> bool;
+
+    /// Receives an accepted, confirmed channel. Must not block; spawn work instead.
+    fn accepted(&self, kind: InboundChannelKind, channel: Channel<Msg>);
+}
+
+/// How a russh session task ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// The server sent `SSH_MSG_DISCONNECT`, or the session was closed after a local
+    /// disconnect request.
+    Disconnected { description: String },
+    /// The connection failed (I/O error, protocol error, EOF without disconnect).
+    Failed { error: String },
+}
+
+impl SessionEnd {
+    pub fn describe(&self) -> String {
+        match self {
+            SessionEnd::Disconnected { description } if description.is_empty() => {
+                "disconnected".into()
+            }
+            SessionEnd::Disconnected { description } => format!("disconnected: {description}"),
+            SessionEnd::Failed { error } => format!("connection lost: {error}"),
+        }
+    }
+}
+
+type EndListener = Box<dyn Fn(&SessionEnd) + Send + Sync>;
+
+/// State shared between a [`ClientHandler`] (owned by the russh session task) and the
+/// [`SshClient`](crate::client::SshClient)/transport that observes it.
+pub(crate) struct SessionShared {
+    pub events: broadcast::Sender<SshEvent>,
+    pub probe: ResourceProbe,
+    pub host_key_rejection: Mutex<Option<String>>,
+    /// Why [`HostKeyVerifier::review_kex`] refused the initial key exchange.
+    pub kex_refusal: Mutex<Option<String>>,
+    pub negotiated: Mutex<Option<NegotiatedAlgorithms>>,
+    pub agent_forwarding: Option<Arc<dyn SshAgentClient>>,
+    pub inbound: Option<Arc<dyn InboundChannels>>,
+    end_reason: Mutex<Option<SessionEnd>>,
+    ended: watch::Sender<Option<SessionEnd>>,
+    listeners: Mutex<Vec<EndListener>>,
+    /// `true` while the host key verifier runs (pauses the connect timeout).
+    verifying: watch::Sender<bool>,
+}
+
+impl SessionShared {
+    pub fn new(
+        events: broadcast::Sender<SshEvent>,
+        probe: ResourceProbe,
+        agent_forwarding: Option<Arc<dyn SshAgentClient>>,
+        inbound: Option<Arc<dyn InboundChannels>>,
+    ) -> Self {
+        Self {
+            events,
+            probe,
+            host_key_rejection: Mutex::new(None),
+            kex_refusal: Mutex::new(None),
+            negotiated: Mutex::new(None),
+            agent_forwarding,
+            inbound,
+            end_reason: Mutex::new(None),
+            ended: watch::channel(None).0,
+            listeners: Mutex::new(Vec::new()),
+            verifying: watch::channel(false).0,
+        }
+    }
+
+    pub fn subscribe_verifying(&self) -> watch::Receiver<bool> {
+        self.verifying.subscribe()
+    }
+
+    pub fn subscribe_end(&self) -> watch::Receiver<Option<SessionEnd>> {
+        self.ended.subscribe()
+    }
+
+    /// Registers `listener` to run once when the session task ends; runs it immediately if
+    /// the session already ended.
+    pub fn on_end(&self, listener: EndListener) {
+        // Check-and-register under the listeners lock; `finish` publishes the end under the
+        // same lock, so a listener can never be registered after `finish` drained the list.
+        let mut listeners = lock(&self.listeners);
+        let ended = self.ended.borrow().clone();
+        match ended {
+            Some(end) => {
+                drop(listeners);
+                listener(&end);
+            }
+            None => listeners.push(listener),
+        }
+    }
+
+    fn record_end_reason(&self, end: SessionEnd) {
+        lock(&self.end_reason).get_or_insert(end);
+    }
+
+    /// Publishes the final end reason. Called from the handler's `Drop`, i.e. only once the
+    /// russh session task has really finished with the connection.
+    fn finish(&self) {
+        let end = lock(&self.end_reason)
+            .take()
+            .unwrap_or_else(|| SessionEnd::Failed {
+                error: "session task ended".into(),
+            });
+        let _ = self.events.send(SshEvent::SessionEnded {
+            reason: end.describe(),
+        });
+        let listeners = {
+            let mut listeners = lock(&self.listeners);
+            self.ended.send_replace(Some(end.clone()));
+            std::mem::take(&mut *listeners)
+        };
+        for listener in &listeners {
+            listener(&end);
+        }
+    }
+}
+
+struct VerifyingGuard<'a>(&'a watch::Sender<bool>);
+
+impl<'a> VerifyingGuard<'a> {
+    fn new(flag: &'a watch::Sender<bool>) -> Self {
+        flag.send_replace(true);
+        Self(flag)
+    }
+}
+
+impl Drop for VerifyingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// russh client handler for one connection. Not constructible outside this crate; exposed
+/// only as the type parameter of [`SshClient::handle`](crate::client::SshClient::handle).
+pub struct ClientHandler {
+    context: HostKeyContext,
+    verifier: Arc<dyn HostKeyVerifier>,
+    shared: Arc<SessionShared>,
+    /// Set once the initial key exchange completed (later `kex_done` calls are rekeys).
+    initial_kex_done: bool,
+    _session: ResourceGuard,
+}
+
+impl ClientHandler {
+    pub(crate) fn new(
+        context: HostKeyContext,
+        verifier: Arc<dyn HostKeyVerifier>,
+        shared: Arc<SessionShared>,
+    ) -> Self {
+        let session = shared.probe.track(Resource::Session);
+        Self {
+            context,
+            verifier,
+            shared,
+            initial_kex_done: false,
+            _session: session,
+        }
+    }
+
+    fn reject_unexpected(&self, channel_type: &str) {
+        tracing::warn!(
+            channel_type,
+            "rejected server-initiated channel the session did not request"
+        );
+        let _ = self
+            .shared
+            .events
+            .send(SshEvent::Warning(SshWarning::UnexpectedChannelRejected(
+                channel_type.into(),
+            )));
+    }
+
+    async fn inbound(
+        &self,
+        channel_type: &str,
+        kind: InboundChannelKind,
+        channel: Channel<Msg>,
+        reply: russh::client::ChannelOpenHandle,
+    ) {
+        match &self.shared.inbound {
+            Some(inbound) if inbound.should_accept(&kind) => {
+                reply.accept().await;
+                inbound.accepted(kind, channel);
+            }
+            _ => {
+                self.reject_unexpected(channel_type);
+                reply
+                    .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
+            }
+        }
+    }
+}
+
+impl Drop for ClientHandler {
+    fn drop(&mut self) {
+        self.shared.finish();
+    }
+}
+
+impl russh::client::Handler for ClientHandler {
+    type Error = russh::Error;
+
+    async fn auth_banner(
+        &mut self,
+        banner: &str,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let _ = self.shared.events.send(SshEvent::Banner(banner.to_owned()));
+        Ok(())
+    }
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let decision = {
+            // Pauses the connect timeout; the guard resumes it even if this future is dropped.
+            let _paused = VerifyingGuard::new(&self.shared.verifying);
+            self.verifier.verify(&self.context, server_public_key).await
+        };
+        match decision {
+            HostKeyDecision::Accept => Ok(true),
+            HostKeyDecision::Reject { reason } => {
+                tracing::warn!(host = %self.context.host, port = self.context.port, %reason, "host key rejected");
+                *lock(&self.shared.host_key_rejection) = Some(reason);
+                Ok(false)
+            }
+        }
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &russh::Names,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let negotiated = NegotiatedAlgorithms {
+            kex: names.kex.as_ref().to_owned(),
+            host_key: names.key.to_string(),
+            cipher: names.cipher.as_ref().to_owned(),
+            client_mac: names.client_mac.as_ref().to_owned(),
+            server_mac: names.server_mac.as_ref().to_owned(),
+            strict_kex: names.strict_kex(),
+        };
+        *lock(&self.shared.negotiated) = Some(negotiated.clone());
+        let _ = self
+            .shared
+            .events
+            .send(SshEvent::Negotiated(negotiated.clone()));
+        if std::mem::replace(&mut self.initial_kex_done, true) {
+            return Ok(());
+        }
+        // Initial key exchange. russh 0.63 calls this before `check_server_key`, so a policy
+        // refusal happens before any TOFU prompt.
+        if !negotiated.strict_kex {
+            tracing::warn!(host = %self.context.host, port = self.context.port, "server does not support strict KEX (Terrapin, CVE-2023-48795)");
+            let _ = self
+                .shared
+                .events
+                .send(SshEvent::Warning(SshWarning::StrictKexNotNegotiated));
+        }
+        if let KexVerdict::Refuse { reason } = self.verifier.review_kex(&self.context, &negotiated)
+        {
+            tracing::warn!(host = %self.context.host, port = self.context.port, %reason, "key exchange refused");
+            *lock(&self.shared.kex_refusal) = Some(reason);
+            return Err(russh::Error::Kex);
+        }
+        Ok(())
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(agent) = self.shared.agent_forwarding.clone() else {
+            tracing::warn!("server opened an agent channel but agent forwarding is disabled");
+            let _ = self.shared.events.send(SshEvent::Warning(
+                SshWarning::AgentForwardingChannelRejected,
+            ));
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        reply.accept().await;
+        let guard = self.shared.probe.track(Resource::Task);
+        tokio::spawn(async move {
+            let _guard = guard;
+            relay_agent_channel(channel, agent).await;
+        });
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        originator_address: &str,
+        originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let kind = InboundChannelKind::ForwardedTcpip {
+            connected_address: connected_address.to_owned(),
+            connected_port,
+            originator_address: originator_address.to_owned(),
+            originator_port,
+        };
+        self.inbound("forwarded-tcpip", kind, channel, reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(
+        &mut self,
+        channel: Channel<Msg>,
+        socket_path: &str,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let kind = InboundChannelKind::ForwardedStreamlocal {
+            socket_path: socket_path.to_owned(),
+        };
+        self.inbound("forwarded-streamlocal@openssh.com", kind, channel, reply)
+            .await;
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        channel: Channel<Msg>,
+        originator_address: &str,
+        originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let kind = InboundChannelKind::X11 {
+            originator_address: originator_address.to_owned(),
+            originator_port,
+        };
+        self.inbound("x11", kind, channel, reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.reject_unexpected("session");
+        reply
+            .reject(ChannelOpenFailure::AdministrativelyProhibited)
+            .await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_tcpip(
+        &mut self,
+        _channel: Channel<Msg>,
+        _host_to_connect: &str,
+        _port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.reject_unexpected("direct-tcpip");
+        reply
+            .reject(ChannelOpenFailure::AdministrativelyProhibited)
+            .await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_streamlocal(
+        &mut self,
+        _channel: Channel<Msg>,
+        _socket_path: &str,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.reject_unexpected("direct-streamlocal@openssh.com");
+        reply
+            .reject(ChannelOpenFailure::AdministrativelyProhibited)
+            .await;
+        Ok(())
+    }
+
+    async fn disconnected(
+        &mut self,
+        reason: DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        match reason {
+            DisconnectReason::ReceivedDisconnect(info) => {
+                self.shared.record_end_reason(SessionEnd::Disconnected {
+                    description: info.message,
+                });
+                Ok(())
+            }
+            DisconnectReason::Error(err) => {
+                self.shared.record_end_reason(SessionEnd::Failed {
+                    error: err.to_string(),
+                });
+                Err(err)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn end_listeners_run_exactly_once_whether_registered_before_or_after_the_end() {
+        let shared = SessionShared::new(crate::events::channel(), ResourceProbe::new(), None, None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let early = calls.clone();
+        shared.on_end(Box::new(move |end| {
+            assert_eq!(
+                end,
+                &SessionEnd::Disconnected {
+                    description: "bye".into()
+                }
+            );
+            early.fetch_add(1, Ordering::SeqCst);
+        }));
+        shared.record_end_reason(SessionEnd::Disconnected {
+            description: "bye".into(),
+        });
+        // A later reason never overwrites the first one.
+        shared.record_end_reason(SessionEnd::Failed {
+            error: "late".into(),
+        });
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "not before the session ends"
+        );
+        shared.finish();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let late = calls.clone();
+        shared.on_end(Box::new(move |_| {
+            late.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "late listener runs immediately"
+        );
+    }
+}

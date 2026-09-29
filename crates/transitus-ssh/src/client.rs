@@ -1,0 +1,427 @@
+//! Connection setup and session lifecycle: [`SshConnectConfig`] and [`SshClient`].
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::Disconnect;
+use russh::client::Handle;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::sync::broadcast;
+use transitus_core::model::{KeepaliveProfile, SshSessionConfig};
+
+pub use crate::handler::{ClientHandler, InboundChannelKind, InboundChannels, SessionEnd};
+
+use crate::agent::{SshAgentClient, SystemAgent};
+use crate::auth::{AuthNegotiator, AuthRegistry, AuthSession, AuthSuccess};
+use crate::error::SshError;
+use crate::events::{self, NegotiatedAlgorithms, SshEvent};
+use crate::forward::ForwardRouter;
+use crate::handler::SessionShared;
+use crate::prompt::AuthPrompter;
+use crate::pty::{SessionRequest, SshSession};
+use crate::resources::{Resource, ResourceGuard, ResourceProbe};
+use crate::verifier::{HostKeyContext, HostKeyVerifier};
+
+/// Default bound for TCP connect plus SSH version exchange and key exchange.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Default wait for a `keepalive@openssh.com` reply.
+pub const DEFAULT_KEEPALIVE_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Default wait for the server to answer a pty/shell/exec channel request.
+pub const DEFAULT_CHANNEL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Everything needed to open one SSH connection.
+#[derive(Clone)]
+pub struct SshConnectConfig {
+    pub host: String,
+    pub port: u16,
+    /// Login name. `SshSessionConfig` (2-1) has no user field yet, so callers supply it.
+    pub username: String,
+    /// Bound on TCP connect + SSH handshake (version exchange and key exchange). The clock is
+    /// paused while the [`HostKeyVerifier`] runs, so a TOFU prompt waiting on the user does not
+    /// time out the connection; the verifier bounds its own prompt.
+    pub connect_timeout: Duration,
+    /// Keepalive profile: `tcp_keepalive` is applied to the socket at connect time;
+    /// `protocol_keepalive`/`custom` are driven by the 2-6 scheduler through
+    /// [`SshTransport::keepalive`](crate::transport::SshTransport::keepalive).
+    pub keepalive: Option<KeepaliveProfile>,
+    pub keepalive_reply_timeout: Duration,
+    pub channel_request_timeout: Duration,
+    /// Agent forwarding. Off by default; enabling it emits
+    /// [`SshWarning::AgentForwardingEnabled`](crate::events::SshWarning::AgentForwardingEnabled)
+    /// when the forwarding request is sent.
+    pub agent_forwarding: bool,
+    /// Agent used to serve forwarded agent channels (defaults to [`SystemAgent::detect`]).
+    pub forwarding_agent: Option<Arc<dyn SshAgentClient>>,
+    /// Opt-in acceptance of server-initiated channels other than remote port forwards (5-6 X11,
+    /// streamlocal). `forwarded-tcpip` channels are accepted only for the forwards of a
+    /// [`ForwardManager`](crate::forward::ForwardManager) and never reach this handler.
+    pub inbound_channels: Option<Arc<dyn InboundChannels>>,
+    /// Algorithm preferences (5-3 fills these from the session's `SshConfigProfile`).
+    pub algorithms: russh::Preferred,
+    /// Event stream shared by every connection made with this config (clones share it).
+    pub events: broadcast::Sender<SshEvent>,
+    /// Live-resource counters for teardown tests.
+    pub probe: ResourceProbe,
+}
+
+impl SshConnectConfig {
+    pub fn new(host: impl Into<String>, port: u16, username: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            username: username.into(),
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            keepalive: None,
+            keepalive_reply_timeout: DEFAULT_KEEPALIVE_REPLY_TIMEOUT,
+            channel_request_timeout: DEFAULT_CHANNEL_REQUEST_TIMEOUT,
+            agent_forwarding: false,
+            forwarding_agent: None,
+            inbound_channels: None,
+            algorithms: russh::Preferred::default(),
+            events: events::channel(),
+            probe: ResourceProbe::new(),
+        }
+    }
+
+    /// Host and port from a saved session; the username is supplied separately (see
+    /// [`SshConnectConfig::username`]).
+    pub fn from_session(session: &SshSessionConfig, username: impl Into<String>) -> Self {
+        Self::new(session.host.clone(), session.port, username)
+    }
+}
+
+impl fmt::Debug for SshConnectConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SshConnectConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("agent_forwarding", &self.agent_forwarding)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One SSH connection: handshake done, optionally authenticated.
+///
+/// Teardown: [`SshClient::disconnect`] sends `SSH_MSG_DISCONNECT`, which ends russh's session
+/// task; that closes every channel reader/writer derived from this client even if callers
+/// still hold them, so no russh handle outlives the connection. Dropping the client without
+/// disconnecting ends the session once its channels are dropped too.
+pub struct SshClient {
+    /// Shared with the port forwarding tasks (5-5); see [`SshClient::authenticate`].
+    handle: Arc<Handle<ClientHandler>>,
+    shared: Arc<SessionShared>,
+    router: Arc<ForwardRouter>,
+    config: SshConnectConfig,
+    authenticated: Option<AuthSuccess>,
+    _guard: ResourceGuard,
+}
+
+impl SshClient {
+    /// Opens a TCP connection to `config.host:config.port` and performs the SSH handshake,
+    /// all within `config.connect_timeout` (time spent inside the host key verifier - a TOFU
+    /// prompt waiting on the user - does not count; see [`SshConnectConfig::connect_timeout`]).
+    pub async fn connect(
+        config: SshConnectConfig,
+        verifier: Arc<dyn HostKeyVerifier>,
+    ) -> Result<Self, SshError> {
+        let timeout = config.connect_timeout;
+        let started = tokio::time::Instant::now();
+        let stream = match tokio::time::timeout(
+            timeout,
+            TcpStream::connect((config.host.as_str(), config.port)),
+        )
+        .await
+        {
+            Ok(stream) => stream?,
+            Err(_) => return Err(timeout_error(&config)),
+        };
+        if let Err(err) = stream.set_nodelay(true) {
+            tracing::debug!(error = %err, "could not disable Nagle on ssh socket");
+        }
+        if let Some(idle) = config.keepalive.as_ref().and_then(|k| k.tcp_keepalive)
+            && let Err(err) = transitus_proto::keepalive::apply_tcp_keepalive(&stream, idle)
+        {
+            tracing::warn!(error = %err, "could not enable TCP keepalive on ssh socket");
+        }
+        let budget = timeout.saturating_sub(started.elapsed());
+        Self::handshake(stream, config, verifier, budget).await
+    }
+
+    /// Performs the SSH handshake over an existing byte stream - the building block for 5-4
+    /// jump chaining, where hop N+1 runs over hop N's `direct-tcpip` channel. Bounded by
+    /// `config.connect_timeout` like [`SshClient::connect`].
+    pub async fn connect_stream<S>(
+        stream: S,
+        config: SshConnectConfig,
+        verifier: Arc<dyn HostKeyVerifier>,
+    ) -> Result<Self, SshError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let budget = config.connect_timeout;
+        Self::handshake(stream, config, verifier, budget).await
+    }
+
+    async fn handshake<S>(
+        stream: S,
+        config: SshConnectConfig,
+        verifier: Arc<dyn HostKeyVerifier>,
+        budget: Duration,
+    ) -> Result<Self, SshError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let forwarding_agent = config.agent_forwarding.then(|| {
+            config
+                .forwarding_agent
+                .clone()
+                .unwrap_or_else(|| Arc::new(SystemAgent::detect()))
+        });
+        // Every inbound channel goes through the forward router: it accepts `forwarded-tcpip`
+        // only for active remote forwards and passes the other opt-in kinds on.
+        let router = Arc::new(ForwardRouter::new(
+            config.inbound_channels.clone(),
+            config.probe.clone(),
+        ));
+        let shared = Arc::new(SessionShared::new(
+            config.events.clone(),
+            config.probe.clone(),
+            forwarding_agent,
+            Some(router.clone()),
+        ));
+        let context = HostKeyContext {
+            host: config.host.clone(),
+            port: config.port,
+        };
+        // Strict KEX (Terrapin mitigation) is always advertised, whatever the profile says.
+        let preferred = verifier
+            .prepare_algorithms(
+                &context,
+                crate::hostkey::ensure_strict_kex(config.algorithms.clone()),
+            )
+            .await;
+        let handler = ClientHandler::new(context, verifier, shared.clone());
+        let russh_config = Arc::new(russh::client::Config {
+            preferred,
+            // Keepalive is driven by the 2-6 scheduler through `SshClient::ping`, and idle
+            // sessions must not be dropped by russh on its own.
+            keepalive_interval: None,
+            inactivity_timeout: None,
+            nodelay: true,
+            ..Default::default()
+        });
+        let handshake = russh::client::connect_stream(russh_config, stream, handler);
+        let Some(result) = pausable_timeout(budget, shared.subscribe_verifying(), handshake).await
+        else {
+            return Err(timeout_error(&config));
+        };
+        match result {
+            Ok(handle) => {
+                let guard = config.probe.track(Resource::Client);
+                Ok(Self {
+                    handle: Arc::new(handle),
+                    shared,
+                    router,
+                    config,
+                    authenticated: None,
+                    _guard: guard,
+                })
+            }
+            Err(err) => {
+                let take = |slot: &std::sync::Mutex<Option<String>>| {
+                    slot.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                };
+                Err(
+                    match (take(&shared.kex_refusal), take(&shared.host_key_rejection)) {
+                        (Some(reason), _) => SshError::KexRefused(reason),
+                        (None, Some(reason)) => SshError::HostKeyRejected(reason),
+                        (None, None) => SshError::Protocol(err),
+                    },
+                )
+            }
+        }
+    }
+
+    /// Runs the registry's auth plan (see [`AuthNegotiator`]) and records the winner.
+    ///
+    /// Fails with [`SshError::HandleShared`] while a
+    /// [`ForwardManager`](crate::forward::ForwardManager) (which shares the connection) is
+    /// alive; authenticate before creating one.
+    pub async fn authenticate(
+        &mut self,
+        registry: &AuthRegistry,
+        prompter: Arc<dyn AuthPrompter>,
+    ) -> Result<AuthSuccess, SshError> {
+        let handle = Arc::get_mut(&mut self.handle).ok_or(SshError::HandleShared)?;
+        let mut session = AuthSession::new(
+            handle,
+            self.config.username.clone(),
+            self.config.host.clone(),
+            self.config.port,
+            prompter,
+            self.shared.events.clone(),
+        );
+        let success = AuthNegotiator::run(registry, &mut session).await?;
+        self.authenticated = Some(success.clone());
+        Ok(success)
+    }
+
+    /// The successful authentication, if any.
+    pub fn authenticated(&self) -> Option<&AuthSuccess> {
+        self.authenticated.as_ref()
+    }
+
+    /// Opens a session channel (PTY + shell/exec per `request`).
+    pub async fn open_session(&self, request: &SessionRequest) -> Result<SshSession, SshError> {
+        if self.authenticated.is_none() {
+            return Err(SshError::NotAuthenticated);
+        }
+        crate::pty::open_session(
+            &self.handle,
+            &self.shared,
+            request,
+            self.config.channel_request_timeout,
+        )
+        .await
+    }
+
+    /// The underlying russh handle, for channel types owned by later items (direct-tcpip for
+    /// 5-4/5-5, SFTP subsystem for 5-7, ...).
+    pub fn handle(&self) -> &Handle<ClientHandler> {
+        &self.handle
+    }
+
+    pub fn config(&self) -> &SshConnectConfig {
+        &self.config
+    }
+
+    /// A share of the russh handle for tasks that outlive a borrow of the client (5-5 forwards).
+    pub(crate) fn shared_handle(&self) -> Arc<Handle<ClientHandler>> {
+        self.handle.clone()
+    }
+
+    pub(crate) fn forward_router(&self) -> Arc<ForwardRouter> {
+        self.router.clone()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<SshEvent> {
+        self.shared.events.subscribe()
+    }
+
+    /// Algorithms negotiated by the last key exchange.
+    pub fn negotiated(&self) -> Option<NegotiatedAlgorithms> {
+        self.shared
+            .negotiated
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether the russh session task has ended.
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    /// Waits until the russh session task has ended and returns why.
+    pub async fn closed(&self) -> SessionEnd {
+        let mut ended = self.shared.subscribe_end();
+        loop {
+            if let Some(end) = ended.borrow_and_update().clone() {
+                return end;
+            }
+            if ended.changed().await.is_err() {
+                return SessionEnd::Failed {
+                    error: "session state dropped".into(),
+                };
+            }
+        }
+    }
+
+    /// Sends `keepalive@openssh.com` (want-reply) and waits up to `timeout` for the answer.
+    pub async fn ping(&self, timeout: Duration) -> Result<(), SshError> {
+        match tokio::time::timeout(timeout, self.handle.send_ping()).await {
+            Err(_) => Err(SshError::Timeout {
+                target: format!("{}:{} keepalive", self.config.host, self.config.port),
+                timeout,
+            }),
+            Ok(Err(err)) => Err(SshError::Protocol(err)),
+            // russh resolves the ping as soon as its reply slot is dropped, which also
+            // happens when the session dies; only a still-open session counts as a reply.
+            Ok(Ok(())) if self.handle.is_closed() => Err(SshError::Closed),
+            Ok(Ok(())) => Ok(()),
+        }
+    }
+
+    /// Sends `SSH_MSG_DISCONNECT` (by application). Idempotent: a closed session is `Ok`.
+    pub async fn disconnect(&self) -> Result<(), SshError> {
+        match self
+            .handle
+            .disconnect(Disconnect::ByApplication, "", "en")
+            .await
+        {
+            Ok(()) | Err(russh::Error::SendError) => Ok(()),
+            Err(err) => Err(SshError::Protocol(err)),
+        }
+    }
+
+    pub(crate) fn on_session_end(&self, listener: Box<dyn Fn(&SessionEnd) + Send + Sync>) {
+        self.shared.on_end(listener);
+    }
+}
+
+fn timeout_error(config: &SshConnectConfig) -> SshError {
+    SshError::Timeout {
+        target: format!("{}:{}", config.host, config.port),
+        timeout: config.connect_timeout,
+    }
+}
+
+/// Runs `future` with a `budget` that only elapses while `paused` is `false`. Returns `None`
+/// when the budget runs out. Used so the connect timeout bounds network/protocol time but not
+/// a host key verifier waiting on the user.
+async fn pausable_timeout<F: Future>(
+    budget: Duration,
+    mut paused: tokio::sync::watch::Receiver<bool>,
+    future: F,
+) -> Option<F::Output> {
+    tokio::pin!(future);
+    let mut remaining = budget;
+    let mut pause_open = true;
+    loop {
+        if pause_open && *paused.borrow_and_update() {
+            tokio::select! {
+                output = &mut future => return Some(output),
+                changed = paused.changed() => pause_open = changed.is_ok(),
+            }
+            continue;
+        }
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            output = &mut future => return Some(output),
+            _ = tokio::time::sleep(remaining) => return None,
+            changed = paused.changed(), if pause_open => {
+                pause_open = changed.is_ok();
+                remaining = remaining.saturating_sub(started.elapsed());
+            }
+        }
+    }
+}
+
+impl fmt::Debug for SshClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SshClient")
+            .field("config", &self.config)
+            .field(
+                "authenticated",
+                &self.authenticated.as_ref().map(|a| a.method),
+            )
+            .field("closed", &self.is_closed())
+            .finish()
+    }
+}

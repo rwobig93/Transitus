@@ -16,3 +16,15 @@
 - iced 0.14 (pinned, D24) brings two unmaintained-crate advisories (paste, ttf-parser) and BSL-1.0/CC0-1.0 licenses: `deny.toml` carries matching `ignore` entries and `allow` additions (mirrored in `about.toml`); remove the ignores when iced is migrated (`unused-ignored-advisory` flags them). iced also floods the INFO log with wgpu shader dumps (log filter is level-only).
 - GPU pixel tests in transitus-app are `#[ignore]` (need a wgpu adapter; WARP works on Windows): `cargo test -p transitus-app -- --ignored gpu_render`; smoke-run the GUI with a copied `transitus.exe` plus a `portable` marker in a scratch dir and `TRANSITUS_DEV_TERMINAL_DEMO=1`, and stop it by PID, never by image name.
 - The Linux container test command also needs `libxkbcommon-dev` for transitus-app (phase 4); phase 5 adds `libudev-dev` + `pkg-config` (FIDO via ctap-hid-fido2/hidapi).
+- `scripts/linux-check.sh <packages...>` runs Linux clippy + tests in the CI Rust image with SoftHSM2 (prefer it over ad-hoc docker commands; extend it for extra apt packages like libxkbcommon-dev/libudev-dev).
+- Parallel cargo builds on this Windows host can run out of memory or hit a rustc ICE ("no resolution for an import") or report a missing rlib; re-run, then `cargo clean -p <crate>`, then full `cargo clean`.
+- `scripts/sftp-e2e.sh` runs real OpenSSH sshd/sftp-server in Docker against `tests/sftp_e2e.rs` (ignored, gated by `TRANSITUS_SFTP_E2E=1`).
+- `scripts/kerberos-e2e.sh` runs the Kerberos e2e (MIT KDC + sshd in Docker; `KRB5_E2E_IMAGE` overrides the default Docker Hub image) with `TRANSITUS_KRB5_E2E=1`.
+- The agent scratchpad is shared by sibling agents in one session - use unique log file name prefixes.
+- `fuzz/src/lib.rs includes crates/transitus-ssh/src/scp/wire/ by #[path]; files there may only use std, super:: and thiserror (enforced by wire_sources_are_self_contained); keep fuzz thiserror major in step with transitus-ssh`.
+- Docker scripts building transitus-ssh on Linux need libpcsclite-dev libudev-dev pkg-config.
+- `scripts/scp-e2e.sh` can reuse a warm target volume via SCP_E2E_TARGET=transitus-sftp-target.
+- fuzz Docker run mounts transitus-fuzz-cargo at /usr/local/cargo and transitus-fuzz-rustup at /usr/local/rustup.
+- Agent worktree isolation creates the worktree from origin/main, not the local feature branch; in a fresh agent worktree run `git reset --hard <feature branch>` before work (ff-only merges fail when main has moved)
+- Commits are GPG-signed (commit.gpgsign=true); a pinentry timeout means the passphrase cache expired - ask the user to unlock (`echo test | gpg --clearsign > /dev/null`), never disable signing
+- GitLab MRs into main may squash: after a squash merge of a base branch, stacked branches merge `origin/main` with `-s ours` once the main tree equals the already-contained base tip (verify with `git diff origin/main <base-tip>` being empty)

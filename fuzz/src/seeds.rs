@@ -1,7 +1,7 @@
 //! Seed corpus generator and corpus replay test (test builds only).
 //!
 //! `cargo test --manifest-path fuzz/Cargo.toml -- --ignored write_seeds` regenerates
-//! `fuzz/corpus/vt_parser/` and `fuzz/corpus/grid_ops/`; the always-on
+//! `fuzz/corpus/vt_parser/`, `fuzz/corpus/grid_ops/` and `fuzz/corpus/scp_parser/`; the always-on
 //! `corpus_and_regressions_replay_cleanly` test runs every committed seed and every saved
 //! reproducer under `fuzz/regressions/<target>/` through the same harness the fuzzer uses.
 //!
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::grid_ops::Op;
 use crate::vt_parser::VtParserCase;
-use crate::{grid_ops, vt_parser};
+use crate::{grid_ops, scp_parser, vt_parser};
 
 const GATE_DENY: u8 = 0;
 const GATE_ALLOW: u8 = 1;
@@ -463,11 +463,187 @@ fn write_grid_ops_seeds() {
     write_seed(target, "odd_code_points", &prints.build());
 }
 
+// scp_parser seeds
+
+/// Header bits of the `scp_parser` input (see `scp_parser.rs`).
+const SCP_RECURSIVE: u8 = 1 << 3;
+const SCP_TIGHT: u8 = 1 << 4;
+
+/// A `scp_parser` input: header (flags, top-name selector) + the peer's bytes.
+fn scp_input(flags: u8, top: u8, stream: &[u8]) -> Vec<u8> {
+    let mut input = vec![flags, top];
+    input.extend_from_slice(stream);
+    input
+}
+
+fn write_scp_parser_seeds() {
+    let target = "scp_parser";
+    let seed = |name: &str, flags: u8, top: u8, stream: &[u8]| {
+        write_seed(target, name, &scp_input(flags, top, stream));
+    };
+    // Well-formed transfers (top names: 0 file.txt, 1 top, 2 "a b", 3 ..x, 4 d).
+    seed("file", 0, 0, b"C0644 5 file.txt\nhello\0");
+    seed("file_one_byte_chunks", 1, 0, b"C0644 5 file.txt\nhello\0");
+    seed("file_seven_byte_chunks", 4, 0, b"C0644 5 file.txt\nhello\0");
+    seed("file_name_with_spaces", 0, 2, b"C0600 3 a b\nabc\0");
+    seed("file_dotted_name", 0, 3, b"C0644 1 ..x\nx\0");
+    seed("zero_length_file", 0, 0, b"C0644 0 file.txt\n\0");
+    seed(
+        "times_then_file",
+        SCP_RECURSIVE,
+        0,
+        b"T1700000000 0 1700000001 0\nC0644 2 file.txt\nhi\0",
+    );
+    seed(
+        "tree",
+        SCP_RECURSIVE,
+        1,
+        b"T1 0 2 0\nD0755 0 top\nC0644 2 a\nhi\0D0700 0 sub\nC0644 0 b\n\0E\nE\n",
+    );
+    seed(
+        "tree_chunked_by_three",
+        SCP_RECURSIVE | 3,
+        1,
+        b"D0755 0 top\nD0755 0 sub\nT5 0 6 0\nC0644 1 f\nx\0E\nE\n",
+    );
+    seed("empty_directory", SCP_RECURSIVE, 4, b"D0755 0 d\nE\n");
+    seed("big_size_field", 0, 0, b"C0644 5368709120 file.txt\n");
+    // Attacks.
+    seed(
+        "cve_2019_6111_other_name",
+        0,
+        0,
+        b"C0644 3 authorized_keys\nabc\0",
+    );
+    seed(
+        "cve_2019_6111_other_dir",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 .ssh\nC0644 3 authorized_keys\nabc\0E\n",
+    );
+    seed(
+        "cve_2018_20685_dot_dir",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 top\nD0755 0 .\nE\nE\n",
+    );
+    seed(
+        "dotdot_dir",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 top\nD0755 0 ..\nE\nE\n",
+    );
+    seed(
+        "empty_name",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 top\nC0644 1 \nx\0E\n",
+    );
+    seed(
+        "traversal_name",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 top\nC0644 1 ../../etc/passwd\nx\0E\n",
+    );
+    seed(
+        "backslash_name",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 top\nC0644 1 ..\\evil\nx\0E\n",
+    );
+    seed(
+        "newline_in_name",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 top\nC0644 1 a\nb\nx\0E\n",
+    );
+    seed(
+        "escape_in_name",
+        SCP_RECURSIVE,
+        1,
+        b"D0755 0 top\nC0644 1 \x1b[2Jevil\nx\0E\n",
+    );
+    seed("invalid_utf8_name", 0, 0, b"C0644 1 \xff\xfe\nx\0");
+    seed(
+        "second_top_level_entry",
+        0,
+        0,
+        b"C0644 1 file.txt\nx\0C0644 1 other\ny\0",
+    );
+    seed("unbalanced_end", SCP_RECURSIVE, 1, b"D0755 0 top\nE\nE\n");
+    seed("dangling_times", SCP_RECURSIVE, 1, b"T1 0 2 0\nT1 0 2 0\n");
+    seed("directory_without_r", 0, 1, b"D0755 0 top\nE\n");
+    seed("bad_status_byte", 0, 0, b"C0644 1 file.txt\nx\x07");
+    seed(
+        "oversized_size",
+        0,
+        0,
+        b"C0644 99999999999999999999 file.txt\n",
+    );
+    seed(
+        "size_over_i64",
+        0,
+        0,
+        b"C0644 9223372036854775808 file.txt\n",
+    );
+    seed("bad_mode", 0, 0, b"C0999 1 file.txt\nx\0");
+    seed(
+        "times_out_of_range",
+        SCP_RECURSIVE,
+        0,
+        b"T1 1000000 2 0\nC0644 0 file.txt\n\0",
+    );
+    let mut long_line = b"C0644 1 ".to_vec();
+    long_line.extend(std::iter::repeat_n(b'a', 2000));
+    seed("unterminated_long_line", 0, 0, &long_line);
+    seed(
+        "too_many_entries_tight",
+        SCP_RECURSIVE | SCP_TIGHT,
+        1,
+        b"D0755 0 top\nC0644 0 a\n\0C0644 0 b\n\0C0644 0 c\n\0C0644 0 d\n\0C0644 0 e\n\0C0644 0 f\n\0C0644 0 g\n\0C0644 0 h\n\0",
+    );
+    seed(
+        "too_deep_tight",
+        SCP_RECURSIVE | SCP_TIGHT,
+        1,
+        b"D0755 0 top\nD0755 0 a\nD0755 0 b\nD0755 0 c\nE\nE\nE\nE\n",
+    );
+    seed(
+        "total_over_limit_tight",
+        SCP_RECURSIVE | SCP_TIGHT,
+        1,
+        b"D0755 0 top\nC0644 60 a\n\0C0644 60 b\n\0C0644 60 c\n\0C0644 60 d\n\0",
+    );
+    // Messages and acknowledgements.
+    seed("ack_ok", 0, 0, b"\0\0\0");
+    seed(
+        "ack_warning",
+        0,
+        0,
+        b"\x01scp: /x: No such file or directory\n",
+    );
+    seed(
+        "ack_fatal_with_escapes",
+        0,
+        0,
+        b"\x02\x1b[2J\x1b]0;evil\x07gone\n",
+    );
+    seed("ack_unterminated", 0, 0, b"\x01no newline");
+    seed("ack_junk", 0, 0, b"C0644 1 f\n");
+    // Remote paths for the quoting check (the stream is the path).
+    seed("path_plain", 0, 0, b"/srv/data/file.txt");
+    seed("path_injection", 0, 0, b"/srv/x'; touch /tmp/pwned; echo '");
+    seed("path_expansions", 0, 0, b"$(reboot) `id` ${HOME} ~/x *.txt");
+    seed("path_leading_dash", 0, 0, b"-rf /");
+    seed("path_device", 0, 0, b"flash:/image.bin");
+}
+
 #[test]
 #[ignore = "regenerates the committed seed corpus"]
 fn write_seeds() {
     write_vt_parser_seeds();
     write_grid_ops_seeds();
+    write_scp_parser_seeds();
 }
 
 /// Feeds every file in `dir` to `run`.
@@ -493,6 +669,7 @@ fn corpus_and_regressions_replay_cleanly() {
     for (target, run) in [
         ("vt_parser", vt_parser::run as fn(&[u8])),
         ("grid_ops", grid_ops::run as fn(&[u8])),
+        ("scp_parser", scp_parser::run as fn(&[u8])),
     ] {
         let seeds = replay(&root.join("corpus").join(target), run);
         assert!(seeds > 0, "no seeds found for {target}");

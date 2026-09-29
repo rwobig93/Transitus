@@ -88,6 +88,20 @@ pub enum SshAuthMethod {
     KeyboardInteractive,
 }
 
+/// Which protocol carries file transfers for an SSH session (5-12). An explicit per-session
+/// choice: the client never negotiates between the two on its own, so a server that has no
+/// SFTP is never quietly switched to legacy SCP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TransferMode {
+    /// SFTP only. A server without the `sftp` subsystem fails instead of falling back.
+    #[default]
+    Sftp,
+    /// Legacy SCP over an exec channel only, for devices that have no SFTP subsystem.
+    Scp,
+    /// SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem.
+    SftpWithScpFallback,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SshSessionConfig {
     pub host: String,
@@ -99,6 +113,9 @@ pub struct SshSessionConfig {
     pub algorithm_profile: Option<crate::model::SshConfigProfileId>,
     pub credential: Option<CredentialRef>,
     pub proxy: Option<ProxyRef>,
+    /// File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+    #[serde(default)]
+    pub transfer_mode: TransferMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -196,6 +213,7 @@ mod tests {
                 algorithm_profile: None,
                 credential: Some(CredentialRef::random()),
                 proxy: None,
+                transfer_mode: TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
         }
@@ -226,6 +244,47 @@ mod tests {
         assert_eq!(original, reconstructed);
     }
 
+    #[test]
+    fn the_transfer_mode_defaults_to_sftp_and_sessions_saved_without_it_still_load() {
+        assert_eq!(TransferMode::default(), TransferMode::Sftp);
+
+        let mut value = serde_json::to_value(sample_session()).expect("serialize");
+        let ssh = value
+            .get_mut("protocol")
+            .and_then(|protocol| protocol.as_object_mut())
+            .expect("protocol");
+        assert!(
+            ssh.remove("transfer_mode").is_some(),
+            "the field is written"
+        );
+        let session: Session = serde_json::from_value(value).expect("an older session loads");
+
+        let ProtocolConfig::Ssh(config) = session.protocol else {
+            panic!("ssh session");
+        };
+        assert_eq!(config.transfer_mode, TransferMode::Sftp);
+    }
+
+    #[test]
+    fn every_transfer_mode_round_trips_through_toml() {
+        for mode in [
+            TransferMode::Sftp,
+            TransferMode::Scp,
+            TransferMode::SftpWithScpFallback,
+        ] {
+            let mut session = sample_session();
+            let ProtocolConfig::Ssh(config) = &mut session.protocol else {
+                panic!("ssh session");
+            };
+            config.transfer_mode = mode;
+
+            let text = toml::to_string(&session).expect("serialize");
+            let back: Session = toml::from_str(&text).expect("deserialize");
+
+            assert_eq!(back, session, "{mode:?}");
+        }
+    }
+
     /// Constructs one of every [`ProtocolConfig`] variant and checks that
     /// `credential` (all variants) and `proxy` (all but serial) round-trip
     /// through the accessor methods, proving every variant actually carries
@@ -247,6 +306,7 @@ mod tests {
                 algorithm_profile: None,
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
+                transfer_mode: TransferMode::default(),
             }),
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "host".into(),

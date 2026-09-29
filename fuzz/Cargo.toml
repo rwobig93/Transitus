@@ -24,6 +24,11 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4.13"
 transitus-term = { path = "../crates/transitus-term" }
 transitus-rfb = { path = "../crates/transitus-rfb" }
+# 5-12: `scp_parser` compiles `crates/transitus-ssh/src/scp/wire/` in by `#[path]` (see src/lib.rs)
+# instead of depending on transitus-ssh, which would put russh, tokio, pcsc and hidapi into every
+# target's sanitizer build. `thiserror` is that module's only dependency; keep its major version
+# in step with crates/transitus-ssh/Cargo.toml.
+thiserror = "2.0.21"
 
 [workspace]
 
@@ -62,6 +67,16 @@ bench = false
 [[bin]]
 name = "rfb_tight"
 path = "fuzz_targets/rfb_tight.rs"
+test = false
+doc = false
+bench = false
+
+# --- 5-12: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build; not
+# scheduled by ci/fuzz-scheduled.yml, select it with `cargo xtask fuzz --target scp_parser`)
+
+[[bin]]
+name = "scp_parser"
+path = "fuzz_targets/scp_parser.rs"
 test = false
 doc = false
 bench = false

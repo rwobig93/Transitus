@@ -84,7 +84,7 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
 use transitus_term::security_gate::SharedEscapePolicy;
 
-pub use content::{Content, LiveTracker, Tab, TabId};
+pub use content::{Content, LiveGuard, LiveTracker, Tab, TabId};
 use persist::{SavedLayout, SavedTab, WorkspaceStore};
 pub use tabs::Tile;
 use tabs::{DragOutcome, DropTarget, RENAME_INPUT_ID, TabDrag};

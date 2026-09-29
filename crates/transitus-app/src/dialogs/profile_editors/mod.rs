@@ -9,8 +9,8 @@
 //!   it until `UserSettings` has the fields; see that module's docs);
 //! - [`shell`] is the state and view shared by every type: the list, name, save, delete,
 //!   set-as-default and the unsaved-changes prompt, generic over [`shell::ProfileEditor`];
-//! - [`color`], [`highlight`] and [`keepalive`] are the per-type editors; [`color_import`] reads
-//!   scheme files for [`color`];
+//! - [`color`], [`highlight`], [`keepalive`] and [`ssh_config`] are the per-type editors;
+//!   [`color_import`] reads scheme files for [`color`];
 //! - this file is the thin iced shell: [`ProfileEditors`] owns the open dialog and draws it as a
 //!   modal over the app.
 //!
@@ -20,10 +20,10 @@
 //! [`ProfileEditors::overlay`]; the dialog's messages come back through
 //! `Message::ProfileEditors`. Saving needs no message elsewhere: the stores are the hand-off.
 //!
-//! # Adding a profile type (the SSH algorithm profile, 5-3)
+//! # Adding a profile type (as the SSH algorithm profile, 5-15, did)
 //!
-//! 1. Implement [`kind::ProfileKind`] for the type (`SshConfigProfile` already has it, including
-//!    the session reference the delete guard follows).
+//! 1. Implement [`kind::ProfileKind`] for the type (`SshConfigProfile` has it, including the
+//!    session reference the delete guard follows).
 //! 2. Write an editor implementing [`shell::ProfileEditor`] in its own file, declare it here.
 //! 3. Add one line to the `profile_types!` list below, and the strings the compiler asks for
 //!    (`strings::profile_type_label` matches on [`ProfileType`] without a wildcard).
@@ -40,6 +40,7 @@ pub mod highlight;
 pub mod keepalive;
 pub mod kind;
 pub mod shell;
+pub mod ssh_config;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -137,6 +138,7 @@ profile_types! {
     Color => color::ColorEditor,
     Highlight => highlight::HighlightEditor,
     Keepalive => keepalive::KeepaliveEditor,
+    SshConfig => ssh_config::SshConfigEditor,
 }
 
 enum State {

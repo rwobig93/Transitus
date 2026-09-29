@@ -749,6 +749,7 @@ name = "transitus-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "thiserror",
  "transitus-rfb",
  "transitus-term",
 ]

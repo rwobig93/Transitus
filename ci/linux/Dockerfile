@@ -227,3 +227,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ENV TRANSITUS_REQUIRE_SOFTHSM=1
+
+# --- Appended by 5-13 (FIDO security keys): libudev-dev, for transitus-ssh's CTAP2-over-HID
+# backend. ctap-hid-fido2 3.6.0 forces hidapi's `linux-static-hidraw` feature, whose build
+# script compiles hidapi's C hidraw backend and links libudev via pkg-config (no pure-Rust
+# hidapi backend can be selected through ctap-hid-fido2). Unpinned apt package, matching the
+# blocks above. Runtime needs only libudev1, present on every systemd-based distribution.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libudev-dev \
+    && rm -rf /var/lib/apt/lists/*

@@ -62,11 +62,30 @@ iced = { version = "0.14.0", features = ["advanced", "tokio"] }
 serde = { version = "1.0.229", features = ["derive"] }
 # Reads Windows Terminal color scheme files (profile editors, color import); already in the tree via transitus-core.
 serde_json = "1.0.151"
+# 5-7 SFTP panel: `spawn_blocking` for local folder listings (iced's `tokio` feature runs tasks on it).
+# 5-11 sessions: the pump tasks, bounded channels and prompt replies. Same versions the
+# protocol crates and iced's `tokio` executor already use.
+tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
+tokio-util = "0.7.19"
 toml = "1.1.6"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
+transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
+# 5-7 SFTP panel: the transfer queue and `RemoteFs`; 5-11 connects sessions with the same crate.
+transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
+transitus-telnet = { version = "0.1.0", path = "../transitus-telnet" }
 transitus-term = { version = "0.1.0", path = "../transitus-term" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+# Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses.
+uuid = "1.26.1"
+# Typed prompt answers are wiped when a prompt ends; same version transitus-ssh uses.
+zeroize = "1.9.0"
 
 [dev-dependencies]
+# Test-time host key generation for the in-process SSH server (no key material committed).
+rand = "0.10.3"
+# The in-memory SFTP server the tests share with transitus-ssh (`test_support::SftpFiles`).
+russh-sftp = "3.0.1"
 tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

@@ -1,0 +1,1050 @@
+//! Turning a [`ConnectSpec`] into a running connection: the transport for its protocol (SSH
+//! directly or through a 5-4 proxy chain, Telnet directly or tunnelled, serial), its keepalive,
+//! algorithm profile and auth registry, all started under a `ConnectionLifecycle`.
+//!
+//! [`Connector`] is the seam: [`SystemConnector`] builds the real transports; tests swap in
+//! fakes where hardware or the network is not available.
+//!
+//! # Defaults for what the model does not say (reported as gaps)
+//!
+//! - Reconnect: off for SSH and Telnet (a silent reconnect could hide a host key change),
+//!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting").
+//! - Keepalive: the app's default keepalive profile (profile editors), no per-session choice.
+//! - Algorithms: the session's SSH profile, else the default, else "Modern"; no admin
+//!   algorithm policy exists yet, so the default (unrestricted) policy applies.
+//! - Auth: every available method, the session's auth method first (see [`AuthFactory`]).
+//! - No agent forwarding, X11 forwarding or port forwards: the model has no settings for them.
+//! - SSH jump hosts use the destination's username (hops have no username in the model).
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+use tokio::sync::broadcast;
+use transitus_core::model::{
+    CredentialRef, KeepaliveProfile, SerialSessionConfig, SshAuthMethod, SshConfigProfile,
+    SshConfigProfileId,
+};
+use transitus_core::storage::TypedStore;
+use transitus_proto::keepalive::{KeepaliveHooks, ProtocolKeepaliveHook};
+use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy};
+use transitus_proto::transport::{
+    ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
+};
+use transitus_serial::{PortBackend, SerialConfig, SerialControl, SerialTransport};
+use transitus_ssh::BoxFuture;
+use transitus_ssh::agent::{AgentSigner, SystemAgent};
+use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, PasswordSource};
+use transitus_ssh::client::{SshClient, SshConnectConfig};
+use transitus_ssh::credentials::{CredentialProvider, VaultCredentials};
+use transitus_ssh::events::SshEvent;
+use transitus_ssh::fido::{FidoKeySource, FidoKeySpec, FidoSigner, MemoryCounterStore};
+use transitus_ssh::gssapi::{KerberosBackend, KerberosConfig};
+use transitus_ssh::jump::{
+    ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, SshHop, SshHopSetup,
+};
+use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, LegacyReport, ProfileLibrary};
+use transitus_ssh::prompt::AuthPrompter;
+use transitus_ssh::pty::{
+    PtyRequest, SessionControl, SessionRequest, SshChannelReader, SshChannelWriter,
+};
+use transitus_ssh::resources::ResourceProbe;
+use transitus_ssh::signer::{KeySource, KeySpec, LocalKeySigner};
+use transitus_ssh::smartcard::SmartCardSigner;
+use transitus_ssh::transport::SshTransport;
+use transitus_ssh::verifier::HostKeyVerifier;
+use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
+use transitus_vault::Vault;
+
+use super::pump::PumpSources;
+use super::spec::{ConnectSpec, SshTarget, Target};
+use crate::dialogs::profile_editors::defaults::{DefaultProfiles, FileDefaults};
+
+// ---------------------------------------------------------------------------------------------
+// Error capture
+// ---------------------------------------------------------------------------------------------
+
+/// The text of the error that ended the latest connect attempt. `ConnectionLifecycle` reports
+/// only an [`ErrorKind`]; this keeps the words for the user.
+#[derive(Clone, Debug, Default)]
+pub struct ErrorSlot(Arc<Mutex<Option<String>>>);
+
+impl ErrorSlot {
+    fn set(&self, text: Option<String>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = text;
+    }
+
+    /// Takes the recorded error, if any.
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// A transport that records the text of every failed connect in an [`ErrorSlot`] and is
+/// otherwise its inner transport.
+pub struct ErrorCapture<T> {
+    inner: T,
+    slot: ErrorSlot,
+}
+
+impl<T: Transport> ErrorCapture<T> {
+    pub fn new(inner: T, slot: ErrorSlot) -> Self {
+        Self { inner, slot }
+    }
+}
+
+impl<T: Transport> Transport for ErrorCapture<T> {
+    async fn connect(&mut self, target: ConnectTarget) -> Result<(), TransportError> {
+        let result = self.inner.connect(target).await;
+        self.slot
+            .set(result.as_ref().err().map(ToString::to_string));
+        result
+    }
+
+    fn split(&mut self) -> TransportHalves {
+        self.inner.split()
+    }
+
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.inner.resize(cols, rows)
+    }
+
+    fn close(&mut self) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.inner.close()
+    }
+
+    fn state(&self) -> TransportState {
+        self.inner.state()
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+        self.inner.subscribe_events()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Launch
+// ---------------------------------------------------------------------------------------------
+
+/// The live SSH client of a session, held weakly: it never keeps a closed connection alive.
+/// 5-7 (SFTP) and 5-12 (SCP) open their channels on it.
+#[derive(Clone, Debug, Default)]
+pub struct ClientTap(Arc<Mutex<Weak<SshClient>>>);
+
+impl ClientTap {
+    fn set(&self, client: Option<&Arc<SshClient>>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            client.map_or_else(Weak::new, Arc::downgrade);
+    }
+
+    /// The client while the connection is up.
+    pub fn get(&self) -> Option<Arc<SshClient>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()
+    }
+}
+
+/// [`SshTransport`] with its live client published through a [`ClientTap`].
+struct SshTap {
+    inner: SshTransport,
+    tap: ClientTap,
+}
+
+impl Transport for SshTap {
+    async fn connect(&mut self, target: ConnectTarget) -> Result<(), TransportError> {
+        self.tap.set(None);
+        let result = self.inner.connect(target).await;
+        self.tap.set(self.inner.client().as_ref());
+        result
+    }
+
+    fn split(&mut self) -> TransportHalves {
+        self.inner.split()
+    }
+
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.inner.resize(cols, rows)
+    }
+
+    fn close(&mut self) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.tap.set(None);
+        self.inner.close()
+    }
+
+    fn state(&self) -> TransportState {
+        self.inner.state()
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+        self.inner.subscribe_events()
+    }
+}
+
+/// A started connection, ready for the pump.
+pub struct Launch {
+    pub sources: PumpSources,
+    pub errors: ErrorSlot,
+    /// The live SSH client (SSH sessions).
+    pub ssh_client: Option<ClientTap>,
+    /// The algorithm profile's standing legacy warning (SSH).
+    pub legacy: Option<LegacyReport>,
+    /// Break/DTR/RTS for serial sessions.
+    pub serial: Option<SerialControl>,
+    /// SSH live-resource counters (clients, channels, tasks), for leak tests.
+    pub ssh_probe: Option<ResourceProbe>,
+}
+
+impl Launch {
+    /// Starts `transport` under a lifecycle, capturing its connect errors.
+    pub fn spawn<T: Transport>(
+        transport: T,
+        target: ConnectTarget,
+        policy: ReconnectPolicy,
+        keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
+    ) -> Self {
+        let errors = ErrorSlot::default();
+        let lifecycle = ConnectionLifecycle::spawn(
+            ErrorCapture::new(transport, errors.clone()),
+            target,
+            policy,
+            keepalive,
+        );
+        Self {
+            sources: PumpSources {
+                lifecycle,
+                ssh_events: None,
+                telnet_options: None,
+            },
+            errors,
+            ssh_client: None,
+            legacy: None,
+            serial: None,
+            ssh_probe: None,
+        }
+    }
+}
+
+/// Starts connections. Called on the UI thread inside the tokio runtime; must not block.
+pub trait Connector {
+    /// Starts connecting `spec` with an initial terminal size of `cols` x `rows`. An `Err` is
+    /// a configuration problem shown as the reason; network errors arrive through the lifecycle.
+    fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------------------------
+
+/// Which credential sources a registry may use. Everything is on in the app; tests switch off
+/// what depends on the machine (agent, `~/.ssh`, Kerberos, cards, security keys).
+#[derive(Clone, Debug)]
+pub struct AuthSources {
+    pub agent: bool,
+    /// Directory holding the default identity files (`~/.ssh`); `None` for none.
+    pub key_dir: Option<PathBuf>,
+    pub kerberos: bool,
+    pub smart_card: bool,
+    pub security_keys: bool,
+}
+
+impl AuthSources {
+    /// Every source this machine offers.
+    pub fn system() -> Self {
+        Self {
+            agent: true,
+            key_dir: home_dir().map(|home| home.join(".ssh")),
+            kerberos: true,
+            smart_card: true,
+            security_keys: true,
+        }
+    }
+
+    /// Only prompts (password, keyboard-interactive, passphrases) and stored credentials.
+    pub fn prompts_only() -> Self {
+        Self {
+            agent: false,
+            key_dir: None,
+            kerberos: false,
+            smart_card: false,
+            security_keys: false,
+        }
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// OpenSSH's default identity files, in its order.
+const DEFAULT_KEYS: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
+/// OpenSSH's default security key files.
+const DEFAULT_SK_KEYS: [&str; 2] = ["id_ed25519_sk", "id_ecdsa_sk"];
+
+/// Builds a session's (or a jump hop's) [`AuthRegistry`] from its configuration.
+#[derive(Clone)]
+pub struct AuthFactory {
+    pub sources: AuthSources,
+    /// The unlocked vault, when there is one (none until the unlock flow exists).
+    pub vault: Option<Arc<Mutex<Vault>>>,
+    /// Shared by every session so FIDO counter checks span connections (5-13).
+    pub counters: Arc<MemoryCounterStore>,
+    /// The effective `pkcs11_module_path` setting.
+    pub pkcs11_module: Option<PathBuf>,
+}
+
+impl AuthFactory {
+    /// The attempt order: `none` first (it discovers the server's methods), then the
+    /// session's method, then the rest in the default order.
+    pub fn order(method: &SshAuthMethod) -> AuthOrder {
+        let preferred = match method {
+            SshAuthMethod::Password => AuthMethodKind::Password,
+            SshAuthMethod::KeyboardInteractive => AuthMethodKind::KeyboardInteractive,
+            SshAuthMethod::PublicKey | SshAuthMethod::Agent => AuthMethodKind::PublicKey,
+        };
+        AuthOrder::new(
+            [AuthMethodKind::None, preferred]
+                .into_iter()
+                .chain(AuthOrder::DEFAULT),
+        )
+    }
+
+    fn credentials(&self) -> Option<Arc<dyn CredentialProvider>> {
+        self.vault.as_ref().map(|vault| {
+            Arc::new(VaultCredentials::new(vault.clone())) as Arc<dyn CredentialProvider>
+        })
+    }
+
+    /// The registry: agent keys first (5-1), then the credential's key and the default key
+    /// files, security keys (5-13), smart cards (5-14), Kerberos (5-10), the stored password
+    /// and finally a password prompt. Without an unlocked vault a stored credential cannot be
+    /// read, so the password is asked for instead.
+    pub fn registry(
+        &self,
+        method: &SshAuthMethod,
+        credential: Option<CredentialRef>,
+    ) -> AuthRegistry {
+        let mut registry = AuthRegistry::standard(Self::order(method));
+        let credentials = self.credentials();
+        if self.sources.agent {
+            registry.register_signer(Arc::new(AgentSigner::new(Arc::new(SystemAgent::detect()))));
+        }
+        let mut keys = Vec::new();
+        if let (Some(credential), Some(_)) = (credential, &credentials)
+            && !matches!(method, SshAuthMethod::Password)
+        {
+            keys.push(KeySpec::new(KeySource::Vault(credential)));
+        }
+        let key_dir = self.sources.key_dir.as_deref();
+        keys.extend(
+            existing_files(key_dir, &DEFAULT_KEYS).map(|path| KeySpec::new(KeySource::File(path))),
+        );
+        if !keys.is_empty() {
+            registry.register_signer(Arc::new(LocalKeySigner::new(keys, credentials.clone())));
+        }
+        if self.sources.security_keys {
+            let specs: Vec<FidoKeySpec> = existing_files(key_dir, &DEFAULT_SK_KEYS)
+                .map(|path| FidoKeySpec::new(FidoKeySource::File(path)))
+                .collect();
+            if !specs.is_empty() {
+                match FidoSigner::platform(specs, self.counters.clone()) {
+                    Ok(signer) => {
+                        let signer = match &credentials {
+                            Some(provider) => signer.with_credentials(provider.clone()),
+                            None => signer,
+                        };
+                        registry.register_signer(Arc::new(signer));
+                    }
+                    Err(err) => tracing::info!(error = %err, "security keys unavailable"),
+                }
+            }
+        }
+        if self.sources.smart_card {
+            self.register_smart_card(&mut registry);
+        }
+        if self.sources.kerberos {
+            registry.register_gssapi(Arc::new(KerberosBackend::system(KerberosConfig::default())));
+        }
+        if let (Some(credential), Some(provider)) = (credential, credentials) {
+            registry.register_password(PasswordSource::Credential {
+                provider,
+                credential,
+            });
+        }
+        registry.register_password(PasswordSource::Prompt);
+        registry
+    }
+
+    fn register_smart_card(&self, registry: &mut AuthRegistry) {
+        // PKCS#11 only when a module is configured: loading a discovered module for every
+        // connection would slow down everyone without a card.
+        if let Some(module) = self.pkcs11_module.as_deref() {
+            match SmartCardSigner::pkcs11(Some(module)) {
+                Ok(signer) => {
+                    registry.register_signer(Arc::new(signer));
+                }
+                Err(err) => tracing::info!(error = %err, "PKCS#11 smart card signer unavailable"),
+            }
+        }
+        #[cfg(windows)]
+        registry.register_signer(Arc::new(SmartCardSigner::windows_cng()));
+    }
+}
+
+fn existing_files<'a>(
+    dir: Option<&'a Path>,
+    names: &'a [&'a str],
+) -> impl Iterator<Item = PathBuf> + 'a {
+    names
+        .iter()
+        .filter_map(move |name| dir.map(|dir| dir.join(name)))
+        .filter(|path| path.is_file())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------------------------
+
+/// The profiles a connection uses, read from the data directory at connect time.
+#[derive(Clone, Debug, Default)]
+pub struct ProfileSet {
+    pub keepalive: Option<KeepaliveProfile>,
+    pub ssh_default: Option<SshConfigProfileId>,
+    pub ssh_library: ProfileLibrary,
+}
+
+impl ProfileSet {
+    /// Reads the default keepalive profile and every SSH algorithm profile. Problems are
+    /// logged and leave the built-ins.
+    pub fn load(data_dir: &Path) -> Self {
+        let defaults = FileDefaults::open(data_dir).ok();
+        let keepalive = defaults
+            .as_ref()
+            .and_then(DefaultProfiles::default_id::<KeepaliveProfile>)
+            .and_then(|id| {
+                TypedStore::<KeepaliveProfile>::open(data_dir, 1)
+                    .ok()?
+                    .load(id)
+                    .map_err(
+                        |err| tracing::warn!(error = %err, "default keepalive profile unreadable"),
+                    )
+                    .ok()
+                    .map(transitus_core::storage::Loaded::into_value)
+            });
+        let ssh_default = defaults
+            .as_ref()
+            .and_then(DefaultProfiles::default_id::<SshConfigProfile>);
+        let stored: Vec<SshConfigProfile> = TypedStore::<SshConfigProfile>::open(data_dir, 1)
+            .ok()
+            .map(|store| {
+                store
+                    .list()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|id| {
+                        store
+                            .load(id)
+                            .ok()
+                            .map(transitus_core::storage::Loaded::into_value)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (ssh_library, rejected) = ProfileLibrary::load(stored.iter());
+        for (id, err) in rejected {
+            tracing::warn!(?id, error = %err, "invalid SSH algorithm profile skipped");
+        }
+        Self {
+            keepalive,
+            ssh_default,
+            ssh_library,
+        }
+    }
+
+    /// The profile a session uses (5-3); no fallback on failure.
+    pub fn ssh_profile(
+        &self,
+        session_override: Option<SshConfigProfileId>,
+    ) -> Result<&AlgorithmProfile, String> {
+        self.ssh_library
+            .select(
+                self.ssh_default,
+                session_override,
+                &AlgorithmPolicy::default(),
+            )
+            .map_err(|err| err.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// SSH over a proxy chain
+// ---------------------------------------------------------------------------------------------
+
+/// Settings every SSH hop and the destination share.
+#[derive(Clone)]
+struct SshShared {
+    username: String,
+    verifier: Arc<dyn HostKeyVerifier>,
+    prompter: Arc<dyn AuthPrompter>,
+    auth: AuthFactory,
+    profiles: ProfileSet,
+    keepalive: Option<KeepaliveProfile>,
+    /// Events of every hop and of the destination go to one stream: hop warnings stay visible,
+    /// and the destination negotiates and authenticates last, so its values win.
+    events: broadcast::Sender<SshEvent>,
+}
+
+impl SshShared {
+    fn config(
+        &self,
+        host: &str,
+        port: u16,
+        profile: Option<SshConfigProfileId>,
+    ) -> Result<SshConnectConfig, String> {
+        let mut config = SshConnectConfig::new(host, port, self.username.clone());
+        self.profiles
+            .ssh_profile(profile)?
+            .apply_to(&mut config)
+            .map_err(|err| err.to_string())?;
+        config.keepalive = self.keepalive.clone();
+        config.events = self.events.clone();
+        Ok(config)
+    }
+}
+
+/// Supplies each jump hop's settings from that hop's own saved session (5-4).
+struct AppChainEnv(SshShared);
+
+impl ChainEnvironment for AppChainEnv {
+    fn ssh_hop<'a>(&'a self, hop: &'a SshHop) -> BoxFuture<'a, Result<SshHopSetup, HopSetupError>> {
+        let setup = (|| {
+            let ssh = hop.ssh_config();
+            let config = self
+                .0
+                .config(
+                    &hop.host,
+                    hop.port,
+                    ssh.and_then(|ssh| ssh.algorithm_profile),
+                )
+                .map_err(HopSetupError)?;
+            let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| ssh.auth_method.clone());
+            let registry = self.0.auth.registry(&method, hop.credential);
+            Ok(SshHopSetup::new(
+                config,
+                self.0.verifier.clone(),
+                registry,
+                self.0.prompter.clone(),
+            ))
+        })();
+        Box::pin(async move { setup })
+    }
+}
+
+type ClientSlot = Arc<Mutex<Option<(Arc<SshClient>, SessionControl)>>>;
+
+fn slot_lock(
+    slot: &Mutex<Option<(Arc<SshClient>, SessionControl)>>,
+) -> std::sync::MutexGuard<'_, Option<(Arc<SshClient>, SessionControl)>> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// SSH to the destination through a proxy chain: `ChainConnector::open_ssh` gives an
+/// authenticated client that owns every hop; its session channel is the byte stream. Closing
+/// disconnects the destination, which tears the hops down last-first.
+pub struct ChainSshTransport {
+    connector: ChainConnector,
+    chain: ProxyChain,
+    shared: SshShared,
+    profile: Option<SshConfigProfileId>,
+    registry: AuthRegistry,
+    request: SessionRequest,
+    live: ClientSlot,
+    tap: ClientTap,
+    io: Option<(SshChannelReader, SshChannelWriter)>,
+    state: TransportState,
+    events: broadcast::Sender<TransportEvent>,
+}
+
+impl ChainSshTransport {
+    /// Keepalive hooks (`keepalive@openssh.com` to the destination); they hold the client
+    /// weakly, so a scheduler never keeps a closed chain alive.
+    fn keepalive(&self) -> Option<(KeepaliveProfile, KeepaliveHooks)> {
+        let profile = self.shared.keepalive.clone()?;
+        let tap = self.tap.clone();
+        let timeout = transitus_ssh::client::DEFAULT_KEEPALIVE_REPLY_TIMEOUT;
+        let hook = ProtocolKeepaliveHook::new(move || {
+            let client = tap.get();
+            async move {
+                let client = client.ok_or(TransportError::Closed)?;
+                client
+                    .ping(timeout)
+                    .await
+                    .map_err(|err| TransportError::Keepalive(err.to_string()))
+            }
+        });
+        Some((
+            profile,
+            KeepaliveHooks {
+                protocol: Some(hook),
+                custom_write: None,
+            },
+        ))
+    }
+
+    fn set_state(&mut self, state: TransportState) {
+        if self.state != state {
+            self.state = state;
+            let _ = self.events.send(TransportEvent::StateChanged(state));
+        }
+    }
+}
+
+async fn close_live(live: Option<(Arc<SshClient>, SessionControl)>) {
+    if let Some((client, control)) = live {
+        control.close().await;
+        let _ = client.disconnect().await;
+    }
+}
+
+impl Transport for ChainSshTransport {
+    async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+        self.tap.set(None);
+        let previous = slot_lock(&self.live).take();
+        close_live(previous).await;
+        self.io = None;
+        self.set_state(TransportState::Connecting);
+        let result = async {
+            let (host, port) = {
+                let destination = self.chain.destination();
+                (destination.host.clone(), destination.port)
+            };
+            let config = self
+                .shared
+                .config(&host, port, self.profile)
+                .map_err(TransportError::Connect)?;
+            let setup = SshHopSetup::new(
+                config,
+                self.shared.verifier.clone(),
+                self.registry.clone(),
+                self.shared.prompter.clone(),
+            );
+            let client = self.connector.open_ssh(&self.chain, setup).await?;
+            let mut session = match client.open_session(&self.request).await {
+                Ok(session) => session,
+                Err(err) => {
+                    let _ = client.disconnect().await;
+                    return Err(TransportError::from(err));
+                }
+            };
+            let io = session.take_io();
+            Ok((client, session.control(), io))
+        }
+        .await;
+        match result {
+            Ok((client, control, io)) => {
+                self.io = io;
+                let client = Arc::new(client);
+                self.tap.set(Some(&client));
+                *slot_lock(&self.live) = Some((client, control));
+                self.set_state(TransportState::Connected);
+                Ok(())
+            }
+            Err(err) => {
+                self.set_state(TransportState::Failed(err.kind()));
+                Err(err)
+            }
+        }
+    }
+
+    fn split(&mut self) -> TransportHalves {
+        let (reader, writer) = self
+            .io
+            .take()
+            .expect("split called before connect, or more than once");
+        TransportHalves {
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+        }
+    }
+
+    async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TransportError> {
+        let control = slot_lock(&self.live)
+            .as_ref()
+            .map(|(_, control)| control.clone())
+            .ok_or(TransportError::Closed)?;
+        control
+            .resize(u32::from(cols), u32::from(rows))
+            .await
+            .map_err(TransportError::from)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.tap.set(None);
+        let live = slot_lock(&self.live).take();
+        self.io = None;
+        close_live(live).await;
+        self.set_state(TransportState::Closed);
+        Ok(())
+    }
+
+    fn state(&self) -> TransportState {
+        self.state
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+        self.events.subscribe()
+    }
+}
+
+impl Drop for ChainSshTransport {
+    fn drop(&mut self) {
+        let live = slot_lock(&self.live).take();
+        if live.is_some()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(close_live(live));
+        }
+    }
+}
+
+/// Telnet through a proxy chain: the chain's tunnel carries the Telnet protocol
+/// (`TelnetTransport::attach_stream`, 5-8).
+pub struct TunneledTelnet {
+    inner: TelnetTransport,
+    connector: ChainConnector,
+    chain: ProxyChain,
+}
+
+impl Transport for TunneledTelnet {
+    async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+        let tunnel = self.connector.open(&self.chain).await?;
+        self.inner.attach_stream(tunnel).await
+    }
+
+    fn split(&mut self) -> TransportHalves {
+        self.inner.split()
+    }
+
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.inner.resize(cols, rows)
+    }
+
+    fn close(&mut self) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.inner.close()
+    }
+
+    fn state(&self) -> TransportState {
+        self.inner.state()
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+        self.inner.subscribe_events()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The system connector
+// ---------------------------------------------------------------------------------------------
+
+/// Where serial ports come from.
+#[derive(Clone)]
+pub enum SerialPorts {
+    System,
+    #[cfg(test)]
+    Fake(transitus_serial::fake::FakeBackend),
+}
+
+/// Everything [`SystemConnector`] needs from the app, shared by every connection.
+#[derive(Clone)]
+pub struct ConnectEnv {
+    /// Where profiles are read from; `None` uses the built-ins only.
+    pub data_dir: Option<PathBuf>,
+    /// One verifier for every connection and every jump hop (5-2).
+    pub verifier: Arc<dyn HostKeyVerifier>,
+    /// Auth, host key and PIN prompts go to the UI through this.
+    pub prompter: Arc<dyn AuthPrompter>,
+    pub auth: AuthFactory,
+    pub serial_ports: SerialPorts,
+    /// Probe for chains, so a leak test sees every hop.
+    pub chain_probe: ResourceProbe,
+}
+
+/// Builds the real transports. See the module docs.
+pub struct SystemConnector {
+    pub env: ConnectEnv,
+}
+
+impl SystemConnector {
+    fn profiles(&self) -> ProfileSet {
+        self.env
+            .data_dir
+            .as_deref()
+            .map(ProfileSet::load)
+            .unwrap_or_default()
+    }
+
+    fn shared(&self, username: &str, profiles: ProfileSet) -> SshShared {
+        SshShared {
+            username: username.to_owned(),
+            verifier: self.env.verifier.clone(),
+            prompter: self.env.prompter.clone(),
+            auth: self.env.auth.clone(),
+            keepalive: profiles.keepalive.clone(),
+            profiles,
+            events: broadcast::channel(64).0,
+        }
+    }
+
+    fn chain_connector(&self, shared: SshShared) -> ChainConnector {
+        ChainConnector::new(Arc::new(AppChainEnv(shared))).with_probe(self.env.chain_probe.clone())
+    }
+
+    fn launch_ssh(&self, ssh: &SshTarget, cols: u16, rows: u16) -> Result<Launch, String> {
+        let username = ssh
+            .username
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| "no username".to_owned())?;
+        let profiles = self.profiles();
+        let legacy = profiles.ssh_profile(ssh.algorithm_profile)?.legacy_report();
+        let shared = self.shared(&username, profiles);
+        let registry = self.env.auth.registry(&ssh.auth_method, ssh.credential);
+        let request = SessionRequest::shell(PtyRequest {
+            cols: u32::from(cols),
+            rows: u32::from(rows),
+            ..PtyRequest::default()
+        })
+        .inherit_locale();
+        let ssh_events = shared.events.subscribe();
+        let tap = ClientTap::default();
+        let mut launch = match &ssh.chain {
+            None => {
+                let config = shared.config(&ssh.host, ssh.port, ssh.algorithm_profile)?;
+                let probe = config.probe.clone();
+                let transport = SshTransport::new(
+                    config,
+                    shared.verifier.clone(),
+                    registry,
+                    shared.prompter.clone(),
+                    request,
+                );
+                let keepalive = transport.keepalive();
+                let mut launch = Launch::spawn(
+                    SshTap {
+                        inner: transport,
+                        tap: tap.clone(),
+                    },
+                    ConnectTarget::new(""),
+                    ReconnectPolicy::default(),
+                    keepalive,
+                );
+                launch.ssh_probe = Some(probe);
+                launch
+            }
+            Some(chain) => {
+                let transport = ChainSshTransport {
+                    connector: self.chain_connector(shared.clone()),
+                    chain: chain.clone(),
+                    profile: ssh.algorithm_profile,
+                    shared,
+                    registry,
+                    request,
+                    live: Arc::default(),
+                    tap: tap.clone(),
+                    io: None,
+                    state: TransportState::Closed,
+                    events: broadcast::channel(16).0,
+                };
+                let keepalive = transport.keepalive();
+                let mut launch = Launch::spawn(
+                    transport,
+                    ConnectTarget::new(""),
+                    ReconnectPolicy::default(),
+                    keepalive,
+                );
+                launch.ssh_probe = Some(self.env.chain_probe.clone());
+                launch
+            }
+        };
+        launch.sources.ssh_events = Some(ssh_events);
+        launch.ssh_client = Some(tap);
+        launch.legacy = Some(legacy);
+        Ok(launch)
+    }
+
+    fn launch_telnet(
+        &self,
+        config: &transitus_core::model::TelnetSessionConfig,
+        chain: Option<&ProxyChain>,
+        username: Option<&str>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Launch, String> {
+        let profiles = self.profiles();
+        let keepalive_profile = profiles.keepalive.clone();
+        let mut telnet = TelnetConfig::from_session(config);
+        telnet.cols = cols;
+        telnet.rows = rows;
+        telnet.tcp_keepalive = keepalive_profile.as_ref().and_then(|p| p.tcp_keepalive);
+        let transport = TelnetTransport::new(telnet);
+        let options = transport.subscribe_options();
+        let keepalive = keepalive_profile.map(|profile| {
+            (
+                profile,
+                KeepaliveHooks {
+                    protocol: Some(transport.keepalive_hook()),
+                    custom_write: None,
+                },
+            )
+        });
+        let mut launch = match chain {
+            None => Launch::spawn(
+                transport,
+                connect_target(config),
+                ReconnectPolicy::default(),
+                keepalive,
+            ),
+            Some(chain) => {
+                let shared = self.shared(username.unwrap_or_default(), profiles);
+                let tunneled = TunneledTelnet {
+                    inner: transport,
+                    connector: self.chain_connector(shared),
+                    chain: chain.clone(),
+                };
+                Launch::spawn(
+                    tunneled,
+                    ConnectTarget::new(""),
+                    ReconnectPolicy::default(),
+                    keepalive,
+                )
+            }
+        };
+        launch.sources.telnet_options = Some(options);
+        Ok(launch)
+    }
+
+    fn launch_serial(&self, serial: &SerialSessionConfig) -> Launch {
+        match &self.env.serial_ports {
+            SerialPorts::System => {
+                serial_launch(SerialTransport::new(SerialConfig::from(serial)), serial)
+            }
+            #[cfg(test)]
+            SerialPorts::Fake(backend) => serial_launch(
+                SerialTransport::with_backend(backend.clone(), SerialConfig::from(serial)),
+                serial,
+            ),
+        }
+    }
+}
+
+fn serial_launch<B: PortBackend>(
+    transport: SerialTransport<B>,
+    serial: &SerialSessionConfig,
+) -> Launch {
+    let control = transport.control();
+    let mut launch = Launch::spawn(
+        transport,
+        ConnectTarget::new(serial.port.clone()),
+        transitus_serial::reconnect_policy(transitus_serial::DEFAULT_RECONNECT_INTERVAL),
+        None,
+    );
+    launch.serial = Some(control);
+    launch
+}
+
+impl Connector for SystemConnector {
+    fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String> {
+        match &spec.target {
+            Target::Ssh(ssh) => self.launch_ssh(ssh, cols, rows),
+            Target::Telnet {
+                config,
+                chain,
+                username,
+            } => self.launch_telnet(config, chain.as_ref(), username.as_deref(), cols, rows),
+            Target::Serial(serial) => Ok(self.launch_serial(serial)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sessions_method_comes_right_after_none() {
+        assert_eq!(
+            AuthFactory::order(&SshAuthMethod::Password).kinds(),
+            [
+                AuthMethodKind::None,
+                AuthMethodKind::Password,
+                AuthMethodKind::PublicKey,
+                AuthMethodKind::GssapiWithMic,
+                AuthMethodKind::KeyboardInteractive,
+            ]
+        );
+        assert_eq!(
+            AuthFactory::order(&SshAuthMethod::Agent).kinds()[..2],
+            [AuthMethodKind::None, AuthMethodKind::PublicKey]
+        );
+    }
+
+    #[test]
+    fn default_key_files_are_offered_only_when_they_exist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("id_ed25519"), b"not a key").expect("write");
+        let found: Vec<PathBuf> = existing_files(Some(dir.path()), &DEFAULT_KEYS).collect();
+        assert_eq!(found, [dir.path().join("id_ed25519")]);
+        assert_eq!(existing_files(None, &DEFAULT_KEYS).count(), 0);
+    }
+
+    #[test]
+    fn a_prompt_only_registry_plans_password_after_none() {
+        let factory = AuthFactory {
+            sources: AuthSources::prompts_only(),
+            vault: None,
+            counters: Arc::default(),
+            pkcs11_module: None,
+        };
+        let registry = factory.registry(&SshAuthMethod::Password, Some(CredentialRef::random()));
+        let kinds: Vec<AuthMethodKind> = registry.plan().iter().map(|m| m.kind()).collect();
+        assert_eq!(
+            kinds,
+            [
+                AuthMethodKind::None,
+                AuthMethodKind::Password,
+                AuthMethodKind::KeyboardInteractive
+            ],
+            "no vault: the stored password is not registered, the prompt is"
+        );
+        assert!(registry.signers().is_empty());
+    }
+
+    #[test]
+    fn the_built_in_profiles_apply_without_a_data_dir() {
+        let profiles = ProfileSet::default();
+        let modern = profiles.ssh_profile(None).expect("modern");
+        assert!(!modern.legacy_report().needs_warning());
+        assert!(
+            profiles
+                .ssh_profile(Some(SshConfigProfileId::random()))
+                .is_err(),
+            "an unknown profile fails instead of falling back"
+        );
+    }
+}

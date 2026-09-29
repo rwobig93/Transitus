@@ -1,0 +1,308 @@
+//! The SFTP panel of an SSH session tab: 5-7's panel wired to 5-11's sessions.
+//!
+//! # On demand, not automatic
+//!
+//! A connected SSH tab shows an "Open SFTP" button in its status bar; the panel is created when
+//! the user presses it and the button then reads "Close SFTP". Opening one on every connect
+//! would put a two-pane browser in the bottom dock for every shell tab (most are never used
+//! for file transfer) and would open an extra SFTP channel on servers that only offer a shell.
+//!
+//! # Life of a panel
+//!
+//! 1. [`SessionSftp::toggle`] takes the tab's live client ([`Sessions::ssh_client`]) and returns
+//!    a task that runs an [`OpenJob`]: a `TransferQueue::new(Handle::current())` (built inside the
+//!    task, because `update` runs outside the tokio runtime) with the backend the session's
+//!    [`TransferMode`] asks for registered on it (`transitus_ssh::scp::prepare_transfers`), and an
+//!    `SftpSession` on a new channel for the browse panes.
+//! 2. [`SessionSftp::on_message`] opens the panel through [`SftpHost`]. A server without the
+//!    `sftp` subsystem, or a connection that ended or was replaced while opening, opens no panel;
+//!    the former shows a notice, and the session is never touched either way.
+//! 3. The panel closes (its transfers are cancelled and its channel released) when the user
+//!    presses "Close SFTP", when its tab closes ([`SessionSftp::close`], called next to
+//!    `Sessions::close` on every `TabClosed`), and when the connection ends or is replaced by a
+//!    reconnect ([`SessionSftp::reconcile`], called after every session change).
+//!
+//! The panel key is `<session key>#<n>` with the smallest `n` no live panel of that session
+//! uses, so a session's pin and collapse state comes back on the next open and the layout file
+//! does not grow with every connection.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Weak};
+
+use iced::Task;
+use tokio::runtime::Handle;
+use transitus_core::model::TransferMode;
+use transitus_ssh::client::SshClient;
+use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
+use transitus_ssh::sftp::SftpSession;
+use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
+
+use super::Sessions;
+use super::status_bar::clean_remote_text;
+use crate::app;
+use crate::panels::Panels;
+use crate::panels::sftp_panel::{OpenSpec, SftpHost, SftpKey};
+use crate::strings;
+use crate::workspace::TabId;
+
+/// Longest remote error text shown in a notice, in characters.
+const MAX_REASON_CHARS: usize = 200;
+
+/// A panel that is open, and the connection it belongs to.
+struct Panel {
+    key: SftpKey,
+    /// Identifies the connection (held weakly: the session owns the client's lifetime).
+    client: Weak<SshClient>,
+}
+
+/// Which SSH tabs have an SFTP panel open (or opening). See the module docs.
+#[derive(Default)]
+pub struct SessionSftp {
+    open: BTreeMap<TabId, Panel>,
+    opening: BTreeMap<TabId, SftpKey>,
+}
+
+/// What an [`OpenJob`] opened.
+#[derive(Clone)]
+pub struct Ready {
+    /// Browses the server (SCP cannot list folders, so every panel needs SFTP for this).
+    sftp: Arc<SftpSession>,
+    queue: TransferQueue,
+    /// What the queue's backend speaks: the session's transfer mode, as prepared.
+    protocol: TransferProtocol,
+}
+
+impl fmt::Debug for Ready {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ready").finish_non_exhaustive()
+    }
+}
+
+/// Answers of the open task; routed to [`SessionSftp::on_message`].
+#[derive(Clone, Debug)]
+pub enum Message {
+    Opened {
+        tab: TabId,
+        key: SftpKey,
+        client: Weak<SshClient>,
+        /// `Err` carries the notice text.
+        result: Result<Ready, String>,
+    },
+}
+
+/// The asynchronous half of opening a panel: SFTP on a new channel of the tab's connection.
+pub struct OpenJob {
+    tab: TabId,
+    key: SftpKey,
+    client: Arc<SshClient>,
+    mode: TransferMode,
+}
+
+impl OpenJob {
+    pub async fn run(self) -> Message {
+        let client = Arc::downgrade(&self.client);
+        let result = open(&self.client, self.mode).await;
+        Message::Opened {
+            tab: self.tab,
+            key: self.key,
+            client,
+            result,
+        }
+    }
+}
+
+/// Registers the transfer backend `mode` asks for and opens the SFTP the panel browses with.
+///
+/// The browse panes and the transfer planning (`plan_upload`, `plan_download`) list and stat the
+/// server over SFTP, and SCP has no listing, so a panel always needs an SFTP session: in
+/// [`TransferMode::Scp`] it is opened here for browsing only and the queue gets only the SCP
+/// backend, so the bytes still move over SCP. When SFTP is refused after `prepare_transfers`
+/// fell back to SCP there is nothing to browse with, and no panel opens.
+async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
+    let queue = TransferQueue::new(Handle::current());
+    let setup = prepare_transfers(client, mode, &queue, ScpOptions::default())
+        .await
+        .map_err(|err| match err {
+            TransferSetupError::Sftp(err) => sftp_unavailable(&err),
+            TransferSetupError::Scp(err) => strings::session_scp_unavailable(&clean_remote_text(
+                &err.to_string(),
+                MAX_REASON_CHARS,
+            )),
+        })?;
+    let sftp = match setup.sftp {
+        Some(sftp) => sftp,
+        None if setup.fell_back => return Err(strings::SESSION_SFTP_FELL_BACK.to_owned()),
+        None => Arc::new(
+            SftpSession::open(client)
+                .await
+                .map_err(|err| sftp_unavailable(&err))?,
+        ),
+    };
+    Ok(Ready {
+        sftp,
+        queue,
+        protocol: setup.protocol,
+    })
+}
+
+fn sftp_unavailable(err: &impl fmt::Display) -> String {
+    strings::session_sftp_unavailable(&clean_remote_text(&err.to_string(), MAX_REASON_CHARS))
+}
+
+impl SessionSftp {
+    /// Whether `tab` has a panel open (the status bar button reads "Close SFTP").
+    pub fn is_open(&self, tab: TabId) -> bool {
+        self.open.contains_key(&tab)
+    }
+
+    /// Tests: records a panel opened by hand as `tab`'s.
+    #[cfg(test)]
+    pub fn adopt(&mut self, tab: TabId, key: SftpKey, client: Weak<SshClient>) {
+        self.open.insert(tab, Panel { key, client });
+    }
+
+    /// The bar's SFTP button: closes the tab's panel, or starts opening one.
+    pub fn toggle(
+        &mut self,
+        tab: TabId,
+        sessions: &mut Sessions,
+        host: &mut SftpHost,
+        panels: &mut Panels<app::Message>,
+    ) -> Task<app::Message> {
+        if self.is_open(tab) {
+            return self.close(tab, host, panels);
+        }
+        match self.begin(tab, sessions) {
+            Ok(Some(job)) => Task::perform(job.run(), app::Message::SessionSftp),
+            Ok(None) => Task::none(),
+            Err(notice) => {
+                sessions.notify(notice);
+                Task::none()
+            }
+        }
+    }
+
+    /// Reserves a panel key for `tab`; `None` while one is already opening.
+    pub fn begin(&mut self, tab: TabId, sessions: &Sessions) -> Result<Option<OpenJob>, String> {
+        if self.opening.contains_key(&tab) {
+            return Ok(None);
+        }
+        let not_connected = || strings::SESSION_SFTP_NOT_CONNECTED.to_owned();
+        let client = sessions
+            .ssh_client(tab)
+            .filter(|_| sessions.is_connected(tab))
+            .ok_or_else(not_connected)?;
+        let spec = sessions.spec(tab).ok_or_else(not_connected)?;
+        let mode = spec.transfer_mode();
+        let key = self.free_key(&spec.key.to_string());
+        self.opening.insert(tab, key.clone());
+        Ok(Some(OpenJob {
+            tab,
+            key,
+            client,
+            mode,
+        }))
+    }
+
+    /// The smallest `<session>#<n>` no open or opening panel uses.
+    fn free_key(&self, session: &str) -> SftpKey {
+        let used = |candidate: &SftpKey| {
+            self.open.values().any(|panel| &panel.key == candidate)
+                || self.opening.values().any(|key| key == candidate)
+        };
+        (0_u32..)
+            .map(|n| SftpKey::new(format!("{session}#{n}")))
+            .find(|candidate| !used(candidate))
+            .unwrap_or_else(|| SftpKey::new(session))
+    }
+
+    /// Opens the panel for a finished [`OpenJob`], unless its connection is gone.
+    pub fn on_message(
+        &mut self,
+        message: Message,
+        sessions: &mut Sessions,
+        host: &mut SftpHost,
+        panels: &mut Panels<app::Message>,
+    ) -> Task<app::Message> {
+        let Message::Opened {
+            tab,
+            key,
+            client,
+            result,
+        } = message;
+        self.opening.remove(&tab);
+        if !Self::is_connection(tab, &client, sessions) {
+            // The connection ended or was replaced meanwhile; dropping the result closes its
+            // channel and nothing is shown for a panel nobody asked for any more.
+            return Task::none();
+        }
+        let ready = match result {
+            Ok(ready) => ready,
+            Err(notice) => {
+                sessions.notify(notice);
+                return Task::none();
+            }
+        };
+        let spec = OpenSpec {
+            key: key.clone(),
+            session_name: sessions
+                .spec(tab)
+                .map_or_else(String::new, |spec| spec.title.clone()),
+            remote: ready.sftp,
+            queue: ready.queue,
+            protocol: ready.protocol,
+            local_start: None,
+        };
+        match host.open_for_session(panels, spec) {
+            Ok(task) => {
+                self.open.insert(tab, Panel { key, client });
+                task
+            }
+            Err(err) => {
+                sessions.notify(strings::session_sftp_panel_failed(&err.to_string()));
+                Task::none()
+            }
+        }
+    }
+
+    /// Closes `tab`'s panel, if it has one: unfinished transfers are cancelled and the SFTP
+    /// channel is released with the panel. Call next to `Sessions::close` on `TabClosed`.
+    pub fn close(
+        &mut self,
+        tab: TabId,
+        host: &mut SftpHost,
+        panels: &mut Panels<app::Message>,
+    ) -> Task<app::Message> {
+        self.opening.remove(&tab);
+        self.open
+            .remove(&tab)
+            .and_then(|panel| host.close_for_session(panels, &panel.key))
+            .unwrap_or_else(Task::none)
+    }
+
+    /// Closes the panels whose connection has ended or been replaced (disconnect, lost
+    /// connection, reconnect). Call after every change to the sessions.
+    pub fn reconcile(
+        &mut self,
+        sessions: &Sessions,
+        host: &mut SftpHost,
+        panels: &mut Panels<app::Message>,
+    ) -> Task<app::Message> {
+        let stale: Vec<TabId> = self
+            .open
+            .iter()
+            .filter(|(tab, panel)| !Self::is_connection(**tab, &panel.client, sessions))
+            .map(|(tab, _)| *tab)
+            .collect();
+        Task::batch(stale.into_iter().map(|tab| self.close(tab, host, panels)))
+    }
+
+    /// Whether `client` is `tab`'s live, connected SSH connection.
+    fn is_connection(tab: TabId, client: &Weak<SshClient>, sessions: &Sessions) -> bool {
+        sessions.is_connected(tab)
+            && sessions
+                .ssh_client(tab)
+                .is_some_and(|current| Weak::ptr_eq(client, &Arc::downgrade(&current)))
+    }
+}

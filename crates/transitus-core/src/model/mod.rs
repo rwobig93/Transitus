@@ -28,7 +28,7 @@ pub use resolve::{ProfileResolver, resolve};
 pub use session::{
     DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig, RdpDisplaySettings,
     RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    StopBits, TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+    StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
 

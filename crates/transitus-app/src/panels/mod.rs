@@ -50,6 +50,8 @@
 
 pub mod dock;
 pub mod session_tree;
+// 5-7: the per-session SFTP browser and transfer queue.
+pub mod sftp_panel;
 pub mod state;
 mod view;
 

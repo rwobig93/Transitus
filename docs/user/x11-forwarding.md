@@ -1,0 +1,55 @@
+# X11 forwarding
+
+Audience: end users who want to run graphical programs on an SSH host and see their windows on their own desktop
+
+X11 forwarding is off by default and is turned on per session. When it is on, a graphical program started in the SSH session opens its window on your local screen
+
+## Quickstart
+
+1. Have a local X server running (see [Local X server](#local-x-server))
+2. Turn on X11 forwarding for the session
+3. Connect, then start a graphical program on the host, for example `xclock`
+4. The window opens on your desktop
+
+If anything stops forwarding from working, the session still connects and a warning tells you why
+
+## Local X server
+
+| System | What you need |
+| --- | --- |
+| Linux (X11 or XWayland) | Nothing extra - Transitus uses your `DISPLAY` |
+| Windows | An X server such as VcXsrv or X410, started before you connect |
+
+On Windows there is no built-in X server. Install VcXsrv or X410, start it, then enter its address in the session's X11 settings, in `host:display` form. For a server on the same machine that is usually:
+
+```text
+localhost:0
+```
+
+The address `tcp:HOST:PORT` also works when the server listens on a port other than 6000 plus the display number
+
+If the server cannot be reached, Transitus shows a warning naming the address it tried and starts the session without X11
+
+## Untrusted and trusted forwarding
+
+| Mode | What the remote host can do | Default |
+| --- | --- | --- |
+| Untrusted | Show windows and receive input for its own windows only - the X server blocks reading other windows and injecting keystrokes into them | Yes |
+| Trusted | Everything you can do in your X server: read the screen, capture keystrokes, control other windows | No |
+
+Trusted mode gives the remote host full access to your local X server for as long as the connection is open. Choose it only for hosts you fully control. Selecting it asks for an explicit confirmation, and a warning is shown each time a session uses it
+
+Untrusted mode needs the X SECURITY extension in your X server. Some servers do not have it, including XWayland. Without it the session runs with no X11 and a warning says untrusted forwarding is unavailable. Transitus never switches to trusted mode on its own
+
+In both modes the remote host only ever receives a random substitute for your X authentication cookie. Transitus swaps in the real one locally, so your real cookie never leaves your machine
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Warning "no local X server" | On Linux `DISPLAY` is not set, on Windows no address is configured | Start a desktop session or X server, or enter the X server address in the session's X11 settings |
+| Warning "the local X server at ... is unreachable" | The X server is not running or is listening elsewhere | Start it, check the address and that it accepts connections from this machine |
+| Warning "the local X server refused the connection" | The X server did not accept your cookie | Check `XAUTHORITY`, or on Windows start the X server with access control matching your setup |
+| Warning "does not support the SECURITY extension" | Untrusted mode is not available on this X server | Use an X server with the extension, or choose trusted mode if you fully trust the host |
+| Warning that the server refused X11 forwarding | The host has `X11Forwarding no` in its `sshd_config` | Ask the host administrator to enable it |
+| Program says "Can't open display" | The host has no `xauth` installed, or `DISPLAY` was not set by the host | Install `xauth` on the host and check `echo $DISPLAY` inside the session |

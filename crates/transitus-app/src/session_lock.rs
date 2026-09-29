@@ -18,6 +18,7 @@
 //! practice, suspended). [`ResumeDetector`] reports that and the vault locks. Screen lock
 //! without a suspend (Win+L, logind `Lock`) is not detected.
 
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use transitus_core::model::CredentialRef;
@@ -66,18 +67,28 @@ pub enum Message {
     Tick,
 }
 
-/// Owns the vault handle the app locks on suspend; `None` until a vault is attached.
+/// Owns the vault handle the app locks on suspend; `None` until a vault is attached. The handle
+/// is shared with the session integration (5-11), which reads credentials through it.
 pub struct SessionLock {
-    vault: Option<Vault>,
+    vault: Option<Arc<Mutex<Vault>>>,
     detector: ResumeDetector,
+}
+
+fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
+    vault.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SessionLock {
     pub fn new(vault: Option<Vault>) -> Self {
         Self {
-            vault,
+            vault: vault.map(|vault| Arc::new(Mutex::new(vault))),
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
         }
+    }
+
+    /// The shared vault handle for credential lookups, if a vault is attached.
+    pub fn vault(&self) -> Option<Arc<Mutex<Vault>>> {
+        self.vault.clone()
     }
 
     pub fn update(&mut self, message: Message) {
@@ -93,8 +104,8 @@ impl SessionLock {
 
     /// Locks the vault if one is attached; locking an already locked vault is a no-op.
     pub fn lock(&mut self) {
-        if let Some(vault) = self.vault.as_mut() {
-            vault.lock();
+        if let Some(vault) = self.vault.as_ref() {
+            guard(vault).lock();
         }
     }
 
@@ -104,7 +115,7 @@ impl SessionLock {
         let Some(vault) = self.vault.as_ref() else {
             return Vec::new();
         };
-        vault.list_entries().unwrap_or_else(|err| {
+        guard(vault).list_entries().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the vault's credentials could not be listed");
             Vec::new()
         })
@@ -112,7 +123,9 @@ impl SessionLock {
 
     #[cfg(test)]
     pub fn vault_is_unlocked(&self) -> bool {
-        self.vault.as_ref().is_some_and(Vault::is_unlocked)
+        self.vault
+            .as_ref()
+            .is_some_and(|vault| guard(vault).is_unlocked())
     }
 }
 

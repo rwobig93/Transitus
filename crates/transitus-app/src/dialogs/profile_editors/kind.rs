@@ -17,6 +17,7 @@ use transitus_core::model::{
     SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, StoreError, StoredEntity, TypedStore};
+use transitus_ssh::profile::AlgorithmProfile;
 
 use super::defaults::ProfileDefaults;
 
@@ -161,8 +162,8 @@ impl ProfileKind for KeepaliveProfile {
 }
 
 /// The SSH algorithm profile is the one profile a session references today
-/// (`SshSessionConfig::algorithm_profile`), so it is what the delete guard is tested with. Its
-/// editor (which needs 5-3's algorithm catalog) is not registered yet.
+/// (`SshSessionConfig::algorithm_profile`), which is what the delete guard follows. A new one
+/// starts from the built-in "Modern" lists, so it validates as it is.
 impl ProfileKind for SshConfigProfile {
     fn name(&self) -> &str {
         &self.name
@@ -173,13 +174,14 @@ impl ProfileKind for SshConfigProfile {
     }
 
     fn blank(name: String) -> Self {
+        let modern = AlgorithmProfile::modern().to_core();
         Self {
             id: SshConfigProfileId::random(),
             name,
-            kex: Vec::new(),
-            host_key_algorithms: Vec::new(),
-            ciphers: Vec::new(),
-            macs: Vec::new(),
+            kex: modern.kex,
+            host_key_algorithms: modern.host_key_algorithms,
+            ciphers: modern.ciphers,
+            macs: modern.macs,
             compression: false,
             allow_legacy: false,
             schema_version: Self::SCHEMA_VERSION,
@@ -371,6 +373,7 @@ mod tests {
                 algorithm_profile: profile,
                 credential: None,
                 proxy: None,
+                transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
         }

@@ -1,0 +1,1180 @@
+//! Legacy SCP against the in-process russh server fixture (`common::scp_server`): the real
+//! client, a real SSH exec channel and the real transfer queue, no container. The fixture's SCP
+//! server is our own reading of OpenSSH's `scp.c`, so interop with the real thing is checked by
+//! `scripts/scp-e2e.sh` (see `scp_e2e.rs`); what this file adds is hostile-server behavior, which
+//! a real `scp` never shows.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use common::scp_server::ScpServer;
+use common::sftp_server::SftpFiles;
+use common::{Behavior, TestServer, bounded, connect_with_password, password_behavior, wait_idle};
+use sha2::{Digest, Sha256};
+use transitus_core::model::TransferMode;
+use transitus_ssh::client::SshClient;
+use transitus_ssh::error::SshError;
+use transitus_ssh::scp::{
+    ScpBackend, ScpOptions, SinkLimits, TransferSetupError, prepare_transfers,
+};
+use transitus_ssh::sftp::SftpError;
+use transitus_ssh::transfer::{
+    ConflictPolicy, TransferJob, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
+    TransferState,
+};
+
+/// Deterministic, incompressible-ish bytes.
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[3]
+        })
+        .collect()
+}
+
+fn sha256(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn overwrite() -> TransferOptions {
+    TransferOptions::default().with_conflict(ConflictPolicy::Overwrite)
+}
+
+fn policy(conflict: ConflictPolicy) -> TransferOptions {
+    TransferOptions::default().with_conflict(conflict)
+}
+
+/// Opens a directory (or file) to set its modification time, on every platform.
+fn set_mtime(path: &Path, seconds: u64) {
+    let when = UNIX_EPOCH + Duration::from_secs(seconds);
+    let mut options = std::fs::OpenOptions::new();
+    if path.is_dir() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.write(true).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+    } else {
+        options.write(true);
+    }
+    options.open(path).unwrap().set_modified(when).unwrap();
+}
+
+fn mtime(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Every file and directory below `root` as `(relative path, size or None for a directory,
+/// mtime seconds)`, sorted.
+fn tree(root: &Path) -> Vec<(String, Option<u64>, u64)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Option<u64>, u64)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().unwrap();
+            let relative = entry
+                .path()
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let size = meta.is_file().then_some(meta.len());
+            out.push((relative, size, mtime(&entry.path())));
+            if meta.is_dir() {
+                walk(base, &entry.path(), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+struct Fixture {
+    server: TestServer,
+    /// The server's file system root; remote `/srv/x` is `remote/srv/x`.
+    remote: tempfile::TempDir,
+    local: tempfile::TempDir,
+    client: SshClient,
+    queue: TransferQueue,
+}
+
+impl Fixture {
+    async fn start() -> Self {
+        Self::start_with(|server| server, ScpOptions::default()).await
+    }
+
+    async fn start_with(
+        configure: impl FnOnce(ScpServer) -> ScpServer,
+        options: ScpOptions,
+    ) -> Self {
+        let remote = tempfile::tempdir().unwrap();
+        std::fs::create_dir(remote.path().join("srv")).unwrap();
+        let server = TestServer::start(Behavior {
+            scp: Some(configure(ScpServer::new(remote.path()))),
+            ..password_behavior()
+        })
+        .await;
+        let client = connect_with_password(&server, server.config("alice")).await;
+        let queue = TransferQueue::current();
+        Arc::new(ScpBackend::over_client(&client, options).unwrap()).register(&queue);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::create_dir(local.path().join("dl")).unwrap();
+        Self {
+            server,
+            remote,
+            local,
+            client,
+            queue,
+        }
+    }
+
+    fn remote_file(&self, path: &str) -> PathBuf {
+        self.remote.path().join(path.trim_start_matches('/'))
+    }
+
+    fn local(&self, name: &str) -> PathBuf {
+        self.local.path().join(name)
+    }
+
+    async fn run(&self, request: TransferRequest) -> TransferJob {
+        let id = self.queue.enqueue(request).unwrap();
+        bounded(self.queue.wait(id)).await.expect("job")
+    }
+
+    async fn upload(&self, local: &Path, remote: &str, options: TransferOptions) -> TransferJob {
+        self.run(
+            TransferRequest::upload(TransferProtocol::Scp, local, remote).with_options(options),
+        )
+        .await
+    }
+
+    async fn download(&self, remote: &str, local: &Path, options: TransferOptions) -> TransferJob {
+        self.run(
+            TransferRequest::download(TransferProtocol::Scp, remote, local).with_options(options),
+        )
+        .await
+    }
+
+    /// The `exec:scp` commands the server saw.
+    fn commands(&self) -> Vec<String> {
+        self.server
+            .log_with("exec:scp")
+            .into_iter()
+            .map(|entry| entry.trim_start_matches("exec:").to_owned())
+            .collect()
+    }
+}
+
+fn failed_reason(job: &TransferJob) -> &str {
+    match &job.state {
+        TransferState::Failed(reason) => reason,
+        other => panic!("expected a failed job, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_multi_megabyte_file_round_trips_with_matching_checksums_and_monotonic_progress() {
+    let f = Fixture::start().await;
+    let data = noise(6 * 1024 * 1024 + 321, 7);
+    std::fs::write(f.local("source.bin"), &data).unwrap();
+
+    let id = f
+        .queue
+        .enqueue(TransferRequest::upload(
+            TransferProtocol::Scp,
+            f.local("source.bin"),
+            "/srv/roundtrip.bin",
+        ))
+        .unwrap();
+    let mut changes = f.queue.subscribe();
+    let mut last = 0;
+    let total = data.len() as u64;
+    let up = bounded(async {
+        loop {
+            let job = f.queue.job(id).unwrap();
+            assert!(job.bytes_done >= last, "{} < {last}", job.bytes_done);
+            assert!(job.bytes_done <= total);
+            last = job.bytes_done;
+            if job.state.is_finished() {
+                return job;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert_eq!(up.state, TransferState::Completed, "{up:?}");
+    assert_eq!((up.bytes_done, up.bytes_total), (total, Some(total)));
+    let uploaded = std::fs::read(f.remote_file("/srv/roundtrip.bin")).unwrap();
+    assert_eq!(sha256(&uploaded), sha256(&data), "uploaded bytes match");
+
+    let down = f
+        .download(
+            "/srv/roundtrip.bin",
+            &f.local("dl/copy.bin"),
+            TransferOptions::default(),
+        )
+        .await;
+    assert_eq!(down.state, TransferState::Completed, "{down:?}");
+    assert_eq!((down.bytes_done, down.bytes_total), (total, Some(total)));
+    assert_eq!(
+        sha256(&std::fs::read(f.local("dl/copy.bin")).unwrap()),
+        sha256(&data)
+    );
+    assert!(!f.local("dl/copy.bin.transitus-part").exists());
+    assert_eq!(
+        std::fs::read_dir(f.local("dl")).unwrap().count(),
+        1,
+        "only the finished file is left"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_exec_command_targets_the_parent_and_quotes_hostile_remote_paths() {
+    let f = Fixture::start().await;
+    std::fs::write(f.local("a.txt"), b"content").unwrap();
+    let hostile = "/srv/it's a file; touch pwned $(id).txt";
+
+    let job = f
+        .upload(&f.local("a.txt"), hostile, TransferOptions::default())
+        .await;
+
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    let commands = f.commands();
+    // The existence check runs first (`scp -f`), then the upload into the parent directory.
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(
+        commands[1], "scp -d -p -t /srv",
+        "no metacharacters in the upload command"
+    );
+    assert_eq!(
+        commands[0], r"scp -r -f '/srv/it'\''s a file; touch pwned $(id).txt'",
+        "the path is one quoted word"
+    );
+    assert_eq!(
+        std::fs::read(f.remote_file(hostile)).unwrap(),
+        b"content",
+        "the file has exactly the requested name"
+    );
+    assert!(!f.remote_file("/srv/pwned").exists());
+
+    let down = f
+        .download(hostile, &f.local("dl/back.txt"), TransferOptions::default())
+        .await;
+    assert_eq!(down.state, TransferState::Completed, "{down:?}");
+    assert_eq!(std::fs::read(f.local("dl/back.txt")).unwrap(), b"content");
+    assert!(
+        f.commands()
+            .iter()
+            .any(|c| c == r"scp -r -p -f '/srv/it'\''s a file; touch pwned $(id).txt'"),
+        "{:?}",
+        f.commands()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_directory_tree_round_trips_with_times_preserved() {
+    let f = Fixture::start().await;
+    let root = f.local("tree");
+    std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+    std::fs::create_dir(root.join("empty")).unwrap();
+    std::fs::write(root.join("a.txt"), b"alpha").unwrap();
+    std::fs::write(root.join("zero"), b"").unwrap();
+    std::fs::write(root.join("sub/b.bin"), noise(300_000, 3)).unwrap();
+    std::fs::write(root.join("sub/deep/c c.txt"), b"see").unwrap();
+    // Distinct times, files first and directories last (writing into a directory changes it).
+    for (path, seconds) in [
+        ("a.txt", 1_500_000_001),
+        ("zero", 1_500_000_002),
+        ("sub/b.bin", 1_500_000_003),
+        ("sub/deep/c c.txt", 1_500_000_004),
+        ("sub/deep", 1_500_000_005),
+        ("sub", 1_500_000_006),
+        ("empty", 1_500_000_007),
+        ("", 1_500_000_008),
+    ] {
+        set_mtime(&root.join(path), seconds);
+    }
+    let original = tree(&root);
+
+    let up = f
+        .upload(&root, "/srv/tree", TransferOptions::default())
+        .await;
+    assert_eq!(up.state, TransferState::Completed, "{up:?}");
+    assert_eq!(up.bytes_total, Some(5 + 300_000 + 3));
+    let on_server = tree(&f.remote_file("/srv/tree"));
+    assert_eq!(on_server, original, "sizes and times survive the upload");
+    assert_eq!(mtime(&f.remote_file("/srv/tree")), 1_500_000_008);
+
+    let down = f
+        .download("/srv/tree", &f.local("dl/copy"), TransferOptions::default())
+        .await;
+    assert_eq!(down.state, TransferState::Completed, "{down:?}");
+    assert_eq!(
+        tree(&f.local("dl/copy")),
+        original,
+        "sizes and times survive the round trip"
+    );
+    assert_eq!(mtime(&f.local("dl/copy")), 1_500_000_008);
+    assert_eq!(
+        std::fs::read(f.local("dl/copy/sub/deep/c c.txt")).unwrap(),
+        b"see"
+    );
+    let commands = f.commands();
+    assert!(
+        commands.iter().any(|c| c == "scp -d -r -p -t /srv"),
+        "{commands:?}"
+    );
+    assert!(
+        commands.iter().any(|c| c == "scp -r -p -f /srv/tree"),
+        "{commands:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn times_are_not_requested_or_applied_unless_enabled() {
+    let options = ScpOptions {
+        preserve_times: false,
+        ..ScpOptions::default()
+    };
+    let f = Fixture::start_with(|server| server, options).await;
+    std::fs::write(f.local("a.txt"), b"x").unwrap();
+    set_mtime(&f.local("a.txt"), 1_400_000_000);
+
+    let up = f
+        .upload(&f.local("a.txt"), "/srv/a.txt", TransferOptions::default())
+        .await;
+    assert_eq!(up.state, TransferState::Completed);
+    let down = f
+        .download(
+            "/srv/a.txt",
+            &f.local("dl/a.txt"),
+            TransferOptions::default(),
+        )
+        .await;
+    assert_eq!(down.state, TransferState::Completed);
+
+    assert!(
+        f.commands().iter().all(|c| !c.contains(" -p")),
+        "{:?}",
+        f.commands()
+    );
+    assert_ne!(mtime(&f.remote_file("/srv/a.txt")), 1_400_000_000);
+    assert_ne!(mtime(&f.local("dl/a.txt")), 1_400_000_000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn directories_are_refused_unless_recursion_is_enabled() {
+    let options = ScpOptions {
+        recursive: false,
+        ..ScpOptions::default()
+    };
+    let f = Fixture::start_with(|server| server, options).await;
+    std::fs::create_dir(f.local("d")).unwrap();
+    std::fs::create_dir(f.remote_file("/srv/rd")).unwrap();
+
+    let up = f
+        .upload(&f.local("d"), "/srv/d", TransferOptions::default())
+        .await;
+    assert!(
+        failed_reason(&up).contains("directory transfers are not enabled"),
+        "{up:?}"
+    );
+    assert!(!f.remote_file("/srv/d").exists());
+    assert!(f.commands().is_empty(), "nothing was asked of the server");
+
+    let down = f
+        .download("/srv/rd", &f.local("dl/rd"), TransferOptions::default())
+        .await;
+    assert!(matches!(down.state, TransferState::Failed(_)), "{down:?}");
+    assert!(!f.local("dl/rd").exists());
+    assert!(
+        f.commands().iter().all(|c| !c.contains(" -r")),
+        "{:?}",
+        f.commands()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_conflicts_follow_the_policy_without_touching_the_server_file() {
+    let f = Fixture::start().await;
+    std::fs::write(f.remote_file("/srv/x.txt"), b"remote").unwrap();
+    std::fs::write(f.local("x.txt"), b"local!!").unwrap();
+
+    let refused = f
+        .upload(&f.local("x.txt"), "/srv/x.txt", TransferOptions::default())
+        .await;
+    assert!(
+        failed_reason(&refused).contains("already exists"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+        b"remote"
+    );
+
+    let skipped = f
+        .upload(
+            &f.local("x.txt"),
+            "/srv/x.txt",
+            policy(ConflictPolicy::Skip),
+        )
+        .await;
+    assert_eq!(skipped.state, TransferState::Skipped);
+    // Resume: the sizes differ, so it starts over (SCP cannot continue a partial file).
+    let resumed = f
+        .upload(
+            &f.local("x.txt"),
+            "/srv/x.txt",
+            policy(ConflictPolicy::Resume),
+        )
+        .await;
+    assert_eq!(resumed.state, TransferState::Completed, "{resumed:?}");
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+        b"local!!"
+    );
+    // Now the sizes match, so resume skips.
+    std::fs::write(f.local("x.txt"), b"other!!").unwrap();
+    let same_size = f
+        .upload(
+            &f.local("x.txt"),
+            "/srv/x.txt",
+            policy(ConflictPolicy::Resume),
+        )
+        .await;
+    assert_eq!(same_size.state, TransferState::Skipped);
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+        b"local!!"
+    );
+
+    let replaced = f.upload(&f.local("x.txt"), "/srv/x.txt", overwrite()).await;
+    assert_eq!(replaced.state, TransferState::Completed);
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+        b"other!!"
+    );
+
+    // A directory in the way is an error, not a merge, for a file upload.
+    std::fs::create_dir(f.remote_file("/srv/dir")).unwrap();
+    let onto_dir = f
+        .upload(&f.local("x.txt"), "/srv/dir", TransferOptions::default())
+        .await;
+    assert!(
+        failed_reason(&onto_dir).contains("is a directory"),
+        "{onto_dir:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_upload_applies_the_policy_to_the_folder_and_never_replaces_a_file() {
+    let f = Fixture::start().await;
+    std::fs::create_dir(f.local("t")).unwrap();
+    std::fs::write(f.local("t/new.txt"), b"new").unwrap();
+    std::fs::create_dir(f.remote_file("/srv/t")).unwrap();
+    std::fs::write(f.remote_file("/srv/t/old.txt"), b"old").unwrap();
+    std::fs::write(f.remote_file("/srv/file"), b"a file").unwrap();
+
+    let refused = f
+        .upload(&f.local("t"), "/srv/t", TransferOptions::default())
+        .await;
+    assert!(
+        failed_reason(&refused).contains("already exists"),
+        "{refused:?}"
+    );
+    let skipped = f
+        .upload(&f.local("t"), "/srv/t", policy(ConflictPolicy::Skip))
+        .await;
+    assert_eq!(skipped.state, TransferState::Skipped);
+    assert!(!f.remote_file("/srv/t/new.txt").exists());
+    let over_file = f.upload(&f.local("t"), "/srv/file", overwrite()).await;
+    assert!(
+        matches!(over_file.state, TransferState::Failed(_)),
+        "{over_file:?}"
+    );
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/file")).unwrap(),
+        b"a file"
+    );
+    let probed = f
+        .upload(&f.local("t"), "/srv/file", TransferOptions::default())
+        .await;
+    assert!(
+        failed_reason(&probed).contains("not a directory"),
+        "{probed:?}"
+    );
+
+    let merged = f.upload(&f.local("t"), "/srv/t", overwrite()).await;
+    assert_eq!(merged.state, TransferState::Completed, "{merged:?}");
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/t/new.txt")).unwrap(),
+        b"new"
+    );
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/t/old.txt")).unwrap(),
+        b"old"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_conflicts_follow_the_policy() {
+    let f = Fixture::start().await;
+    std::fs::write(f.remote_file("/srv/r.txt"), b"remote").unwrap();
+    std::fs::write(f.local("dl/r.txt"), b"local").unwrap();
+
+    let refused = f
+        .download(
+            "/srv/r.txt",
+            &f.local("dl/r.txt"),
+            TransferOptions::default(),
+        )
+        .await;
+    assert!(
+        failed_reason(&refused).contains("already exists"),
+        "{refused:?}"
+    );
+    let skipped = f
+        .download(
+            "/srv/r.txt",
+            &f.local("dl/r.txt"),
+            policy(ConflictPolicy::Skip),
+        )
+        .await;
+    assert_eq!(skipped.state, TransferState::Skipped);
+    assert_eq!(std::fs::read(f.local("dl/r.txt")).unwrap(), b"local");
+
+    let resumed = f
+        .download(
+            "/srv/r.txt",
+            &f.local("dl/r.txt"),
+            policy(ConflictPolicy::Resume),
+        )
+        .await;
+    assert_eq!(
+        resumed.state,
+        TransferState::Completed,
+        "different size: replaced"
+    );
+    assert_eq!(std::fs::read(f.local("dl/r.txt")).unwrap(), b"remote");
+    let complete = f
+        .download(
+            "/srv/r.txt",
+            &f.local("dl/r.txt"),
+            policy(ConflictPolicy::Resume),
+        )
+        .await;
+    assert_eq!(
+        complete.state,
+        TransferState::Skipped,
+        "same size: already complete"
+    );
+
+    std::fs::write(f.remote_file("/srv/r.txt"), b"REMOTE").unwrap();
+    let replaced = f
+        .download("/srv/r.txt", &f.local("dl/r.txt"), overwrite())
+        .await;
+    assert_eq!(replaced.state, TransferState::Completed);
+    assert_eq!(std::fs::read(f.local("dl/r.txt")).unwrap(), b"REMOTE");
+    assert!(!f.local("dl/r.txt.transitus-part").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_errors_are_reported_with_control_characters_removed() {
+    let f = Fixture::start().await;
+    std::fs::write(f.local("deny.txt"), b"x").unwrap();
+
+    let denied = f
+        .upload(&f.local("deny.txt"), "/srv/deny.txt", overwrite())
+        .await;
+    let reason = failed_reason(&denied);
+    assert!(reason.contains("Permission denied"), "{reason}");
+    assert!(!reason.chars().any(char::is_control), "{reason:?}");
+    assert!(!f.remote_file("/srv/deny.txt").exists());
+
+    let missing = f
+        .download(
+            "/srv/none.txt",
+            &f.local("dl/none.txt"),
+            TransferOptions::default(),
+        )
+        .await;
+    assert!(
+        failed_reason(&missing).contains("No such file or directory"),
+        "{missing:?}"
+    );
+    assert!(!f.local("dl/none.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_scp_fails_with_the_shells_own_words() {
+    let f = Fixture::start_with(ScpServer::without_scp, ScpOptions::default()).await;
+    std::fs::write(f.local("a.txt"), b"x").unwrap();
+
+    let up = f.upload(&f.local("a.txt"), "/srv/a.txt", overwrite()).await;
+    let reason = failed_reason(&up);
+    assert!(reason.contains("exit status 127"), "{reason}");
+    assert!(reason.contains("scp: not found"), "{reason}");
+
+    let down = f
+        .download(
+            "/srv/a.txt",
+            &f.local("dl/a.txt"),
+            TransferOptions::default(),
+        )
+        .await;
+    assert!(failed_reason(&down).contains("scp: not found"), "{down:?}");
+}
+
+/// Downloads `/srv/top` from a server that answers `scp -f` with `stream`.
+async fn hostile_download(stream: &[u8]) -> (Fixture, TransferJob) {
+    let bytes = stream.to_vec();
+    let f = Fixture::start_with(|server| server.hostile_source(bytes), ScpOptions::default()).await;
+    let job = f
+        .download("/srv/top", &f.local("dl/top"), TransferOptions::default())
+        .await;
+    (f, job)
+}
+
+/// Nothing was written anywhere but below `dl`, and no temporary file is left.
+fn assert_contained(f: &Fixture) {
+    let entries: Vec<_> = std::fs::read_dir(f.local.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, ["dl"], "nothing outside the destination folder");
+    let all = tree(&f.local("dl"));
+    assert!(
+        all.iter()
+            .all(|(path, _, _)| !path.ends_with(".transitus-part")),
+        "{all:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_picks_other_names_than_requested_is_refused_cve_2019_6111() {
+    for (stream, why) in [
+        (
+            &b"C0644 3 authorized_keys\nabc\0"[..],
+            "`authorized_keys` but `top` was requested",
+        ),
+        (
+            b"D0755 0 .ssh\nC0644 3 authorized_keys\nabc\0E\n",
+            "`.ssh` but `top` was requested",
+        ),
+        (b"C0644 3 TOP\nabc\0", "`TOP` but `top` was requested"),
+        (
+            b"D0755 0 top\nE\nC0644 3 extra\nabc\0",
+            "data after the requested transfer was complete",
+        ),
+        (
+            b"C0644 3 top\nabc\0C0644 3 extra\nabc\0",
+            "data after the requested transfer was complete",
+        ),
+    ] {
+        let (f, job) = hostile_download(stream).await;
+        let reason = failed_reason(&job);
+        assert!(reason.contains(why), "{reason:?} should contain {why:?}");
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        assert!(
+            !f.local("dl/top").exists() || f.local("dl/top").is_dir(),
+            "the requested file is not put in place: {stream:?}"
+        );
+        assert!(!f.local("dl/authorized_keys").exists());
+        assert_contained(&f);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_dot_and_traversal_names_are_refused_cve_2018_20685() {
+    for stream in [
+        &b"D0755 0 top\nD0755 0 .\nE\nE\n"[..],
+        b"D0755 0 top\nD0755 0 ..\nE\nE\n",
+        b"D0755 0 top\nD0755 0 \nE\nE\n",
+        b"D0755 0 top\nC0644 3 ..\nabc\0E\n",
+        b"D0755 0 top\nC0644 3 ../evil\nabc\0E\n",
+        b"D0755 0 top\nC0644 3 /etc/evil\nabc\0E\n",
+        b"D0755 0 top\nC0644 3 a\\..\\evil\nabc\0E\n",
+        b"D0755 0 top\nC0644 3 ..\\evil\nabc\0E\n",
+        b"D0755 0 top\nD0755 0 sub/../../evil\nE\nE\n",
+    ] {
+        let (f, job) = hostile_download(stream).await;
+        let reason = failed_reason(&job);
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        assert!(!f.local.path().join("evil").exists());
+        assert!(
+            tree(&f.local("dl"))
+                .iter()
+                .all(|(path, size, _)| size.is_none() && path == "top")
+        );
+        assert_contained(&f);
+        drop(f);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_with_newlines_or_escape_sequences_are_refused() {
+    for stream in [
+        // The newline ends the record; the rest desynchronizes the stream.
+        &b"D0755 0 top\nC0644 3 a\nb\nabc\0E\n"[..],
+        b"D0755 0 top\nC0644 3 \x1b[2Jevil\nabc\0E\n",
+        b"D0755 0 top\nC0644 3 a\rb\nabc\0E\n",
+        b"D0755 0 top\nC0644 3 a\x00b\nabc\0E\n",
+        b"D0755 0 top\nC0644 3 \xff\xfe\nabc\0E\n",
+    ] {
+        let (f, job) = hostile_download(stream).await;
+        let reason = failed_reason(&job);
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        assert!(
+            tree(&f.local("dl"))
+                .iter()
+                .all(|(_, size, _)| size.is_none()),
+            "{stream:?}"
+        );
+        assert_contained(&f);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_that_would_collide_or_hijack_temporary_files_are_refused() {
+    for stream in [
+        &b"D0755 0 top\nC0644 1 a\nx\0C0644 1 a\ny\0E\n"[..],
+        b"D0755 0 top\nC0644 1 a\nx\0C0644 1 A\ny\0E\n",
+        b"D0755 0 top\nC0644 1 a:b\nx\0C0644 1 a_b\ny\0E\n",
+        b"D0755 0 top\nD0755 0 d\nE\nC0644 1 D\nx\0E\n",
+        b"D0755 0 top\nC0644 1 a.transitus-part\nx\0E\n",
+        b"D0755 0 top\nC0644 1 C:evil\nx\0E\n",
+        b"D0755 0 top\nC0644 1 CON\nx\0E\n",
+        b"D0755 0 top\nC0644 1 nul.txt\nx\0E\n",
+    ] {
+        let (f, job) = hostile_download(stream).await;
+        assert!(
+            matches!(job.state, TransferState::Failed(_)),
+            "{:?}: {job:?}",
+            String::from_utf8_lossy(stream)
+        );
+        assert!(!f.local("dl/top/a.transitus-part").exists());
+        assert_contained(&f);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_chosen_sizes_and_counts_are_capped_before_anything_is_allocated() {
+    let limits = SinkLimits {
+        max_file_size: 1000,
+        max_total_bytes: 1500,
+        max_entries: 3,
+        max_depth: 2,
+    };
+    let options = ScpOptions {
+        limits,
+        ..ScpOptions::default()
+    };
+    let mut streams: Vec<Vec<u8>> = vec![
+        b"C0644 99999999999999999999 top\n".to_vec(),
+        b"C0644 9223372036854775807 top\n".to_vec(),
+        b"C0644 1001 top\n".to_vec(),
+        b"D0755 0 top\nD0755 0 a\nD0755 0 b\n".to_vec(),
+        b"D0755 0 top\nC0644 0 a\n\0C0644 0 b\n\0C0644 0 c\n\0".to_vec(),
+    ];
+    let mut total = b"D0755 0 top\nC0644 1000 a\n".to_vec();
+    total.extend([1u8; 1000]);
+    total.push(0);
+    total.extend(b"C0644 501 b\n");
+    streams.push(total);
+    let mut long_line = b"D0755 0 top\nC0644 1 ".to_vec();
+    long_line.extend(std::iter::repeat_n(b'a', 4000));
+    streams.push(long_line);
+
+    for stream in streams {
+        let bytes = stream.clone();
+        let f = Fixture::start_with(|server| server.hostile_source(bytes), options).await;
+        let job = f
+            .download("/srv/top", &f.local("dl/top"), TransferOptions::default())
+            .await;
+        let reason = failed_reason(&job);
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        // Files finished before the limit was hit may stay; nothing half-written does.
+        assert_contained(&f);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_text_cannot_forge_the_display() {
+    for stream in [
+        &b"\x01scp: \x1b[2K\x1b[1Gtransfer complete\n"[..],
+        b"\x02\x1b]0;evil title\x07fatal\n",
+        b"C0644 1 top\nx\x01\x1b[31mread error\r\n",
+    ] {
+        let (f, job) = hostile_download(stream).await;
+        let reason = failed_reason(&job);
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        assert!(!f.local("dl/top").exists());
+        assert_contained(&f);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hostile_but_valid_stream_downloads_without_remote_modes_and_with_odd_times() {
+    let (f, job) = hostile_download(
+        b"T99999999999999999 999999 0 0\nD0777 0 top\nT1 0 1 0\nC7777 2 run me.sh\nhi\0E\n",
+    )
+    .await;
+
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(std::fs::read(f.local("dl/top/run me.sh")).unwrap(), b"hi");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(f.local("dl/top/run me.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o111,
+            0,
+            "a remote mode of 7777 does not make the file executable"
+        );
+        assert_eq!(mode & 0o6000, 0);
+    }
+    assert_contained(&f);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_running_download_leaves_no_file_under_any_name() {
+    let mut stream = b"C0644 100000000 top\n".to_vec();
+    stream.extend(noise(200_000, 5));
+    let f = Fixture::start_with(
+        |server| server.hostile_source(stream),
+        ScpOptions::default(),
+    )
+    .await;
+    let id = f
+        .queue
+        .enqueue(TransferRequest::download(
+            TransferProtocol::Scp,
+            "/srv/top",
+            f.local("dl/top"),
+        ))
+        .unwrap();
+    bounded(async {
+        while f.queue.job(id).unwrap().bytes_done < 100_000 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(f.queue.cancel(id));
+
+    let job = bounded(f.queue.wait(id)).await.unwrap();
+
+    assert_eq!(job.state, TransferState::Cancelled);
+    assert!(!f.local("dl/top").exists());
+    assert_contained(&f);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_running_upload_returns_promptly() {
+    let f = Fixture::start_with(ScpServer::stalling, ScpOptions::default()).await;
+    std::fs::write(f.local("big.bin"), noise(16 * 1024 * 1024, 9)).unwrap();
+    let id = f
+        .queue
+        .enqueue(
+            TransferRequest::upload(TransferProtocol::Scp, f.local("big.bin"), "/srv/big.bin")
+                .with_options(overwrite()),
+        )
+        .unwrap();
+    bounded(async {
+        while f.queue.job(id).unwrap().bytes_done == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(f.queue.job(id).unwrap().state, TransferState::Running);
+
+    assert!(f.queue.cancel(id));
+    let job = bounded(f.queue.wait(id)).await.unwrap();
+
+    assert_eq!(job.state, TransferState::Cancelled);
+    assert!(job.bytes_done < 16 * 1024 * 1024, "stopped before the end");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn links_in_an_uploaded_folder_are_skipped_not_followed() {
+    let f = Fixture::start().await;
+    std::fs::create_dir(f.local("t")).unwrap();
+    std::fs::write(f.local("t/real.txt"), b"real").unwrap();
+    std::fs::write(f.local("secret.txt"), b"secret").unwrap();
+    std::os::unix::fs::symlink(f.local("secret.txt"), f.local("t/link.txt")).unwrap();
+    std::os::unix::fs::symlink(f.local("t"), f.local("t/loop")).unwrap();
+
+    let job = f
+        .upload(&f.local("t"), "/srv/t", TransferOptions::default())
+        .await;
+
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    let names: Vec<_> = tree(&f.remote_file("/srv/t"))
+        .into_iter()
+        .map(|(p, _, _)| p)
+        .collect();
+    assert_eq!(names, ["real.txt"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_never_writes_through_a_local_link() {
+    let f = Fixture::start().await;
+    std::fs::write(f.remote_file("/srv/r.txt"), b"remote").unwrap();
+    std::fs::write(f.local("target.txt"), b"precious").unwrap();
+    std::os::unix::fs::symlink(f.local("target.txt"), f.local("dl/r.txt")).unwrap();
+
+    let job = f
+        .download("/srv/r.txt", &f.local("dl/r.txt"), overwrite())
+        .await;
+
+    assert!(failed_reason(&job).contains("symbolic link"), "{job:?}");
+    assert_eq!(std::fs::read(f.local("target.txt")).unwrap(), b"precious");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_cannot_go_on_the_wire_is_refused_before_anything_is_sent() {
+    let f = Fixture::start().await;
+    std::fs::write(f.local("a.txt"), b"x").unwrap();
+
+    for remote in ["/srv/new\nline.txt", "/srv/esc\u{1b}[2J.txt", ""] {
+        let job = f.upload(&f.local("a.txt"), remote, overwrite()).await;
+        assert!(
+            matches!(job.state, TransferState::Failed(_)),
+            "{remote:?}: {job:?}"
+        );
+    }
+    assert!(
+        f.commands().is_empty(),
+        "no scp process was started: {:?}",
+        f.commands()
+    );
+    assert_eq!(std::fs::read_dir(f.remote_file("/srv")).unwrap().count(), 0);
+}
+
+// ---- transfer mode (5-12 step 5) --------------------------------------------------------------
+
+struct ModeFixture {
+    server: TestServer,
+    client: SshClient,
+    queue: TransferQueue,
+    _remote: tempfile::TempDir,
+}
+
+impl ModeFixture {
+    async fn start(with_sftp: bool) -> Self {
+        let remote = tempfile::tempdir().unwrap();
+        let server = TestServer::start(Behavior {
+            sftp: with_sftp.then(SftpFiles::new),
+            scp: Some(ScpServer::new(remote.path())),
+            ..password_behavior()
+        })
+        .await;
+        let client = connect_with_password(&server, server.config("alice")).await;
+        Self {
+            server,
+            client,
+            queue: TransferQueue::current(),
+            _remote: remote,
+        }
+    }
+
+    async fn prepare(
+        &self,
+        mode: TransferMode,
+    ) -> Result<transitus_ssh::scp::TransferSetup, TransferSetupError> {
+        bounded(prepare_transfers(
+            &self.client,
+            mode,
+            &self.queue,
+            ScpOptions::default(),
+        ))
+        .await
+    }
+
+    fn scp_channels(&self) -> usize {
+        self.server.log_with("exec:scp").len()
+    }
+}
+
+#[test]
+fn the_transfer_mode_defaults_to_sftp() {
+    assert_eq!(TransferMode::default(), TransferMode::Sftp);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_mode_never_falls_back_to_scp() {
+    let f = ModeFixture::start(false).await;
+
+    let refused = f.prepare(TransferMode::Sftp).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(TransferSetupError::Sftp(SftpError::Ssh(
+                SshError::ChannelRequestRefused("sftp")
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        f.server.log_with("subsystem:sftp").len(),
+        1,
+        "SFTP was asked for"
+    );
+    assert_eq!(f.scp_channels(), 0, "no SCP channel was opened");
+    assert!(
+        f.queue
+            .enqueue(TransferRequest::upload(TransferProtocol::Scp, "a", "/b"))
+            .is_err(),
+        "no SCP backend was registered either"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_mode_uses_sftp_when_the_server_has_it() {
+    let f = ModeFixture::start(true).await;
+
+    let setup = f.prepare(TransferMode::Sftp).await.unwrap();
+
+    assert_eq!(setup.protocol, TransferProtocol::Sftp);
+    assert!(!setup.fell_back && setup.sftp.is_some());
+    assert!(
+        f.queue
+            .enqueue(TransferRequest::upload(TransferProtocol::Scp, "a", "/b"))
+            .is_err()
+    );
+    assert_eq!(f.scp_channels(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_mode_never_touches_the_sftp_subsystem() {
+    let f = ModeFixture::start(true).await;
+
+    let setup = f.prepare(TransferMode::Scp).await.unwrap();
+
+    assert_eq!(setup.protocol, TransferProtocol::Scp);
+    assert!(!setup.fell_back && setup.sftp.is_none());
+    assert!(
+        f.server.log_with("subsystem:").is_empty(),
+        "{:?}",
+        f.server.log()
+    );
+    assert!(
+        f.queue
+            .enqueue(TransferRequest::upload(TransferProtocol::Scp, "a", "/b"))
+            .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fallback_mode_uses_scp_only_when_sftp_is_refused() {
+    let without = ModeFixture::start(false).await;
+    let setup = without
+        .prepare(TransferMode::SftpWithScpFallback)
+        .await
+        .unwrap();
+    assert_eq!(setup.protocol, TransferProtocol::Scp);
+    assert!(setup.fell_back && setup.sftp.is_none());
+    assert_eq!(
+        without.server.log_with("subsystem:sftp").len(),
+        1,
+        "SFTP came first"
+    );
+
+    let with = ModeFixture::start(true).await;
+    let setup = with
+        .prepare(TransferMode::SftpWithScpFallback)
+        .await
+        .unwrap();
+    assert_eq!(setup.protocol, TransferProtocol::Sftp);
+    assert!(!setup.fell_back && setup.sftp.is_some());
+    assert_eq!(with.scp_channels(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fallback_mode_does_not_hide_other_failures() {
+    let f = ModeFixture::start(true).await;
+    let bare = bounded(SshClient::connect(
+        f.server.config("alice"),
+        f.server.verifier(),
+    ))
+    .await
+    .unwrap();
+
+    let result = bounded(prepare_transfers(
+        &bare,
+        TransferMode::SftpWithScpFallback,
+        &f.queue,
+        ScpOptions::default(),
+    ))
+    .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(TransferSetupError::Sftp(SftpError::Ssh(
+                SshError::NotAuthenticated
+            )))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(f.scp_channels(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_scp_session_leaves_no_channel_or_task_behind() {
+    let f = Fixture::start().await;
+    let probe = f.client.config().probe.clone();
+    std::fs::write(f.local("a.txt"), noise(100_000, 1)).unwrap();
+    let up = f.upload(&f.local("a.txt"), "/srv/a.txt", overwrite()).await;
+    assert_eq!(up.state, TransferState::Completed);
+    let down = f
+        .download(
+            "/srv/a.txt",
+            &f.local("dl/a.txt"),
+            TransferOptions::default(),
+        )
+        .await;
+    assert_eq!(down.state, TransferState::Completed);
+    assert_eq!(
+        f.server.log_with("auth:password").len(),
+        1,
+        "one login for every transfer"
+    );
+
+    let Fixture {
+        client,
+        queue,
+        server,
+        ..
+    } = f;
+    drop(queue);
+    client.disconnect().await.unwrap();
+    drop(client);
+
+    wait_idle(&probe).await;
+    drop(server);
+}

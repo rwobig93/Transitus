@@ -52,7 +52,11 @@ use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::layout::{self, Screen};
 use crate::panels::session_tree::{self, SessionTree};
+use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
+use crate::session::sftp::SessionSftp;
+use crate::session::status_bar::BarAction;
+use crate::session::{self, Sessions};
 use crate::session_lock::{self, SessionLock};
 use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
@@ -60,6 +64,7 @@ use crate::theme::{self, ThemeCatalog};
 use crate::widgets::terminal::TerminalTheme;
 use crate::window_modes::{self, WindowModes};
 use crate::windows::{self, WindowRole};
+use crate::workspace;
 
 /// Every event the app reacts to. See the module docs for how to add a variant.
 #[derive(Clone, Debug)]
@@ -83,6 +88,12 @@ pub enum Message {
     Windows(window_modes::Message),
     /// The profile editors dialog (color, highlight, keepalive), opened from the toolbar.
     ProfileEditors(profile_editors::Message),
+    /// The SFTP panels of connected sessions (one per session, see `sftp_panel`).
+    Sftp(sftp_panel::Event),
+    /// Terminal sessions (5-11): pump events, connect prompts and status bar actions.
+    Session(session::Message),
+    /// An SFTP panel of an SSH session tab finished opening (5-11 with 5-7).
+    SessionSftp(session::sftp::Message),
 }
 
 /// The application state.
@@ -102,6 +113,13 @@ pub struct App {
     session_editor: SessionEditor,
     /// The profile editors dialog, a modal drawn over the whole window in `view`.
     profile_editors: ProfileEditors,
+    /// Opens and routes the per-session SFTP panels (registered in `panels` as sessions
+    /// connect).
+    sftp: SftpHost,
+    /// The SSH/Telnet/serial session behind every session tab, and the connect prompts.
+    sessions: Sessions,
+    /// Which session tabs have an SFTP panel open (opened on demand from the session bar).
+    session_sftp: SessionSftp,
 }
 
 impl App {
@@ -117,15 +135,31 @@ impl App {
         let session_tree_ready = app.open_session_tree(paths.data_dir());
         app.session_editor.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
+        app.sessions.open_system(
+            paths.data_dir(),
+            app.settings.effective(),
+            app.session_lock.vault(),
+        );
+        let prompts = app.sessions.prompt_task().map(Message::Session);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
         #[cfg(debug_assertions)]
-        let demo = app.windows.dev_demo().map(Message::Windows);
+        let demo = Task::batch([
+            app.windows.dev_demo().map(Message::Windows),
+            app.dev_quick_connect(),
+        ]);
         #[cfg(not(debug_assertions))]
         let demo = Task::none();
         (
             app,
-            Task::batch([open, system_mode, panels_ready, session_tree_ready, demo]),
+            Task::batch([
+                open,
+                system_mode,
+                panels_ready,
+                session_tree_ready,
+                demo,
+                prompts,
+            ]),
         )
     }
 
@@ -142,7 +176,10 @@ impl App {
         if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
             tracing::error!(error = %err, "the session tree panel could not be registered");
         }
+        let mut sessions = Sessions::new(escape_policy.clone());
+        sessions.set_tracker(windows.live_tracker().clone());
         let app = Self {
+            sessions,
             screen: Screen::default(),
             windows,
             escape_policy,
@@ -153,6 +190,8 @@ impl App {
             panels,
             session_editor: SessionEditor::default(),
             profile_editors: ProfileEditors::default(),
+            sftp: SftpHost::default(),
+            session_sftp: SessionSftp::default(),
         };
         (app, open.map(Message::Windows))
     }
@@ -165,14 +204,14 @@ impl App {
                 self.escape_policy.set(self.settings.escape_policy());
                 if let Some(mode) = self.settings.take_window_mode_request() {
                     self.windows.request_mode(mode, &mut self.settings);
-                    self.after_windows_changed();
+                    return self.after_windows_changed();
                 }
             }
             Message::SessionLock(message) => self.session_lock.update(message),
             Message::Panels(message) => {
                 let task = self.panels.update(message);
-                self.after_windows_changed();
-                return task;
+                let sessions = self.after_windows_changed();
+                return Task::batch([task, sessions]);
             }
             Message::SessionTree(message) => return self.route_session_tree(message),
             Message::SystemThemeMode(mode) => self.system_mode = mode,
@@ -184,25 +223,139 @@ impl App {
                     Task::none()
                 };
                 let task = self.windows.update(message, &mut self.settings);
-                self.after_windows_changed();
-                return Task::batch([claimed, task.map(Message::Windows)]);
+                let sessions = self.after_windows_changed();
+                return Task::batch([claimed, task.map(Message::Windows), sessions]);
             }
             Message::SessionEditor(message) => self.session_editor.update(message),
             Message::ProfileEditors(message) => self.profile_editors.update(message),
+            Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
+            Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
+                let task = self.session_sftp.toggle(
+                    tab,
+                    &mut self.sessions,
+                    &mut self.sftp,
+                    &mut self.panels,
+                );
+                return task;
+            }
+            Message::SessionSftp(message) => {
+                return self.session_sftp.on_message(
+                    message,
+                    &mut self.sessions,
+                    &mut self.sftp,
+                    &mut self.panels,
+                );
+            }
+            Message::Session(message) => {
+                let effects = self.sessions.update(
+                    message,
+                    self.settings.effective(),
+                    self.settings.locked(),
+                    &mut self.windows,
+                );
+                return self.session_effects(effects);
+            }
         }
         Task::none()
     }
 
-    /// Keeps the main window's terminals off the keyboard while a panel has focus, and hands on
-    /// what the windows' workspaces report.
-    fn after_windows_changed(&mut self) {
+    /// Opens the SFTP panel of a connected session. `session::sftp` does the same through
+    /// [`SftpHost`] when the user asks for it on a connected SSH tab; see the `sftp_panel`
+    /// module docs for the steps. Fails if that session already has a panel.
+    #[allow(
+        dead_code,
+        reason = "session::sftp drives SftpHost directly; kept for the panel tests"
+    )]
+    pub fn open_sftp_for_session(
+        &mut self,
+        spec: sftp_panel::OpenSpec,
+    ) -> Result<Task<Message>, panels::RegisterError> {
+        self.sftp.open_for_session(&mut self.panels, spec)
+    }
+
+    /// Closes a session's SFTP panel: cancels its unfinished transfers and unregisters it.
+    /// `None` when it has no panel.
+    #[allow(
+        dead_code,
+        reason = "session::sftp drives SftpHost directly; kept for the panel tests"
+    )]
+    pub fn close_sftp_for_session(&mut self, key: &sftp_panel::SftpKey) -> Option<Task<Message>> {
+        self.sftp.close_for_session(&mut self.panels, key)
+    }
+
+    /// With `TRANSITUS_DEV_QUICK_CONNECT=<ssh|telnet>:<host>:<port>` (debug builds), quick
+    /// connects at startup, so the session path can be smoke-tested without clicking.
+    #[cfg(debug_assertions)]
+    fn dev_quick_connect(&mut self) -> Task<Message> {
+        let Ok(target) = std::env::var("TRANSITUS_DEV_QUICK_CONNECT") else {
+            return Task::none();
+        };
+        match format!("quick:{target}").parse::<session::spec::SessionKey>() {
+            Ok(session::spec::SessionKey::Quick(request)) => {
+                tracing::info!(?request, "development quick connect");
+                self.session_tree_action(session_tree::Action::QuickConnect(request))
+            }
+            _ => {
+                tracing::warn!("TRANSITUS_DEV_QUICK_CONNECT is not <protocol>:<host>:<port>");
+                Task::none()
+            }
+        }
+    }
+
+    /// Keeps the main window's terminals off the keyboard while a panel has focus, and hands
+    /// what the windows' workspaces report to the sessions (resize the remote side, tear down
+    /// on `TabClosed` from any window, reconnect a restored layout).
+    fn after_windows_changed(&mut self) -> Task<Message> {
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some());
-        // No transports yet: 5-11 handles `TerminalResized` and `TabClosed` (from every window,
-        // tagged with it); until then the events are only logged.
+        let mut tasks = Vec::new();
         for (window, event) in self.windows.take_events() {
-            tracing::debug!(?window, ?event, "workspace event not handled yet");
+            if let workspace::Event::TabClosed { tab, .. } = &event {
+                tasks.push(
+                    self.session_sftp
+                        .close(*tab, &mut self.sftp, &mut self.panels),
+                );
+            }
+            let effects = self.sessions.on_workspace_event(
+                window,
+                event,
+                self.settings.effective(),
+                self.settings.locked(),
+                &mut self.windows,
+            );
+            tasks.push(Self::effects_task(effects));
         }
+        // Panels of connections that ended (disconnect, lost connection) or were replaced.
+        tasks.push(
+            self.session_sftp
+                .reconcile(&self.sessions, &mut self.sftp, &mut self.panels),
+        );
+        Task::batch(tasks)
+    }
+
+    /// Runs what a session call asks for, then hands on what it did to the windows.
+    fn session_effects(&mut self, effects: session::Effects) -> Task<Message> {
+        let task = Self::effects_task(effects);
+        let windows = self.after_windows_changed();
+        Task::batch([task, windows])
+    }
+
+    /// A session tab just opened in the main window (Central mode, no prompt waiting): give
+    /// the keyboard to its terminal instead of the session tree it was opened from.
+    fn focus_new_session(&mut self, tabs_before: usize) -> Task<Message> {
+        let opened = self.sessions.tabs().count() > tabs_before;
+        if opened && self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
+            self.panels.focus_workspace()
+        } else {
+            Task::none()
+        }
+    }
+
+    fn effects_task(effects: session::Effects) -> Task<Message> {
+        Task::batch([
+            effects.task.map(Message::Session),
+            effects.windows.map(Message::Windows),
+        ])
     }
 
     /// Draws window `window`: the main window with its toolbar, panels and status bar, a
@@ -210,14 +363,30 @@ impl App {
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         let theme = TerminalTheme::from_palette(&self.active_theme().iced().palette());
         match self.windows.role(window) {
-            Some(WindowRole::Main) => self.main_view(theme),
-            Some(WindowRole::Workspace) => self
-                .windows
-                .workspace_window_view(window, theme)
-                .map(Message::Windows),
+            Some(WindowRole::Main) => {
+                let main = self.main_view(theme);
+                self.sessions.overlay(main, Message::Session)
+            }
+            Some(WindowRole::Workspace) => {
+                let content = column![
+                    self.windows
+                        .workspace_window_view(window, theme)
+                        .map(Message::Windows),
+                    self.session_bar(window),
+                ]
+                .height(Length::Fill);
+                self.sessions.overlay(content.into(), Message::Session)
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
+    }
+
+    /// The status bar of the session in `window`'s active tab (5-11), or nothing.
+    fn session_bar(&self, window: window::Id) -> Element<'_, Message> {
+        self.sessions
+            .bar(&self.windows, window, |tab| self.session_sftp.is_open(tab))
+            .map_or_else(Sessions::no_bar, |bar| bar.map(Message::Session))
     }
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
@@ -236,8 +405,12 @@ impl App {
             .windows
             .confirmation_view()
             .map_or_else(|| space().into(), |view| view.map(Message::Windows));
+        let bar = match self.screen {
+            Screen::Workspace => self.session_bar(self.windows.main_window()),
+            Screen::Settings => Sessions::no_bar(),
+        };
         let workspace = Some(
-            column![question, content.unwrap_or_else(|| space().into())]
+            column![question, content.unwrap_or_else(|| space().into()), bar]
                 .height(Length::Fill)
                 .into(),
         );
@@ -302,6 +475,7 @@ impl App {
         Subscription::batch([
             system::theme_changes().map(Message::SystemThemeMode),
             panels,
+            self.sftp_subscription(),
             self.session_tree_subscription(),
             self.windows
                 .subscription(main_workspace_shown)
@@ -320,6 +494,16 @@ impl App {
             return Task::none();
         };
         tree.open(data_dir).map(Message::SessionTree)
+    }
+
+    /// The SFTP panels' timer, drag release and file-drop listeners. Files are dropped on the
+    /// main window, where the panels live.
+    fn sftp_subscription(&self) -> Subscription<Message> {
+        windows::scoped(
+            self.sftp.subscription(&self.panels),
+            self.windows.main_window(),
+        )
+        .map(|(_, event)| Message::Sftp(event))
     }
 
     fn session_tree_subscription(&self) -> Subscription<Message> {
@@ -355,8 +539,27 @@ impl App {
         match action {
             // 5-11 (terminal session integration) opens a terminal tab for the session; the
             // quick connect has no saved session and connects to the host directly.
-            session_tree::Action::Connect(_) | session_tree::Action::QuickConnect(_) => {
-                Task::none()
+            session_tree::Action::Connect(id) => {
+                let before = self.sessions.tabs().count();
+                let effects = self.sessions.connect_saved(
+                    id,
+                    self.settings.effective(),
+                    self.settings.locked(),
+                    &mut self.windows,
+                );
+                let focus = self.focus_new_session(before);
+                Task::batch([focus, self.session_effects(effects)])
+            }
+            session_tree::Action::QuickConnect(request) => {
+                let before = self.sessions.tabs().count();
+                let effects = self.sessions.connect_quick(
+                    &request,
+                    self.settings.effective(),
+                    self.settings.locked(),
+                    &mut self.windows,
+                );
+                let focus = self.focus_new_session(before);
+                Task::batch([focus, self.session_effects(effects)])
             }
             session_tree::Action::Edit(id) => {
                 let (credentials, policy) = self.session_editor_inputs();
@@ -661,6 +864,63 @@ mod tests {
         assert_eq!(keyboard(&app), Some(true));
     }
 
+    // ---- Sessions (5-11) ----
+
+    #[test]
+    fn a_quick_connect_opens_a_session_tab_that_closes_with_its_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let tabs_before = app.windows.main_workspace().map_or(0, |w| w.tabs().count());
+
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                host: "switch".into(),
+                port: 23,
+            },
+        ));
+
+        let tab = app.sessions.tabs().next().expect("a session tab");
+        assert_eq!(
+            app.windows.main_workspace().map(|w| w.tabs().count()),
+            Some(tabs_before + 1)
+        );
+        assert_eq!(app.windows.find_tab(tab), Some(main));
+        // No connector outside `boot`: the tab says why instead of hanging in Connecting.
+        assert!(
+            app.sessions
+                .state(tab)
+                .is_some_and(session::connect::ConnectionState::is_disconnected)
+        );
+        drop(app.view(main));
+
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            crate::workspace::Message::CloseTab(tab),
+        )));
+
+        assert_eq!(
+            app.sessions.tabs().count(),
+            0,
+            "TabClosed tore the session down"
+        );
+    }
+
+    #[test]
+    fn a_saved_session_that_is_gone_shows_a_notice_instead_of_a_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+
+        let _ = app.session_tree_action(session_tree::Action::Connect(
+            transitus_core::model::SessionId::random(),
+        ));
+
+        assert_eq!(app.sessions.tabs().count(), 0);
+        assert!(app.sessions.has_prompt());
+        drop(app.view(app.windows.main_window()));
+    }
+
     #[test]
     fn closing_the_main_window_shuts_the_app_down() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -674,5 +934,86 @@ mod tests {
         assert!(app.windows.is_shutting_down());
         assert_eq!(app.windows.live_tracker().live(), 0);
         drop(app.view(main));
+    }
+
+    // ---- SFTP panel (5-7) ----
+
+    #[tokio::test]
+    async fn a_connected_session_gets_an_sftp_panel_in_the_bottom_slot_until_it_closes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let key = sftp_panel::SftpKey::new("tab-1");
+        let id = key.panel_id();
+        let remote: std::sync::Arc<dyn transitus_ssh::sftp::RemoteFs> =
+            std::sync::Arc::new(transitus_ssh::sftp::MemoryFs::new());
+        let spec = sftp_panel::OpenSpec {
+            key: key.clone(),
+            session_name: "prod".to_owned(),
+            remote,
+            queue: transitus_ssh::transfer::TransferQueue::current(),
+            protocol: transitus_ssh::transfer::TransferProtocol::Sftp,
+            local_start: Some(dir.path().to_owned()),
+        };
+
+        let _ = app.open_sftp_for_session(spec).expect("registers");
+
+        assert_eq!(app.panels.dock().slot_of(&id), Some(Slot::Bottom));
+        drop(app.view(main));
+        drop(app.subscription());
+        let typed = sftp_panel::Message::PathEdited(sftp_panel::Side::Local, "typed".to_owned());
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(id.clone(), typed)));
+        let panel = app
+            .panels
+            .host::<sftp_panel::SftpPanel>(&id)
+            .expect("the message went to the session's panel");
+        assert_eq!(panel.pane(sftp_panel::Side::Local).input(), "typed");
+
+        assert!(app.close_sftp_for_session(&key).is_some());
+        assert!(app.panels.host::<sftp_panel::SftpPanel>(&id).is_none());
+        assert_eq!(app.panels.dock().slot_of(&id), None);
+        drop(app.view(main));
+        assert!(app.close_sftp_for_session(&key).is_none());
+    }
+
+    #[tokio::test]
+    async fn closing_a_session_tab_closes_its_sftp_panel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                host: "switch".into(),
+                port: 23,
+            },
+        ));
+        let tab = app.sessions.tabs().next().expect("a session tab");
+        let key = sftp_panel::SftpKey::new("tab-panel");
+        let id = key.panel_id();
+        let remote: std::sync::Arc<dyn transitus_ssh::sftp::RemoteFs> =
+            std::sync::Arc::new(transitus_ssh::sftp::MemoryFs::new());
+        let _ = app
+            .open_sftp_for_session(sftp_panel::OpenSpec {
+                key: key.clone(),
+                session_name: "switch".to_owned(),
+                remote,
+                queue: transitus_ssh::transfer::TransferQueue::current(),
+                protocol: transitus_ssh::transfer::TransferProtocol::Sftp,
+                local_start: Some(dir.path().to_owned()),
+            })
+            .expect("registers");
+        app.session_sftp.adopt(tab, key, std::sync::Weak::new());
+        assert!(app.session_sftp.is_open(tab));
+        drop(app.view(main));
+
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            crate::workspace::Message::CloseTab(tab),
+        )));
+
+        assert!(!app.session_sftp.is_open(tab));
+        assert!(app.panels.host::<sftp_panel::SftpPanel>(&id).is_none());
+        assert_eq!(app.panels.dock().slot_of(&id), None);
     }
 }

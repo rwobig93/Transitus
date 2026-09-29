@@ -20,6 +20,7 @@ use transitus_core::model::{
 };
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
+use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
 use transitus_term::gate::Verdict;
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 
@@ -38,7 +39,12 @@ use crate::layout::Region;
 use crate::panels::session_tree::{
     MenuCommand, MoveError, NameError, QuickConnectError, QuickProtocol,
 };
+use crate::session::connect::{ConnectionState, DisconnectReason};
+use crate::session::spec::SpecError;
+use crate::session::status_bar::{Protocol as SessionProtocol, Warning as SessionWarning};
 use crate::theme::ThemeError;
+use transitus_ssh::events::{NegotiatedAlgorithms, SshWarning};
+use transitus_ssh::prompt::PromptKind;
 
 // Application
 pub const APP_NAME: &str = "Transitus";
@@ -188,6 +194,148 @@ pub fn panel_layout_save_failed(reason: &str) -> String {
 /// Hover label of an OSC 8 hyperlink; `uri` is the stored target, never the linked text.
 pub fn terminal_link_target(uri: &str) -> String {
     format!("Link: {uri}")
+}
+
+// --- SFTP panel (5-7) ---
+pub const SFTP_ICON: &str = "F";
+pub const SFTP_LOCAL_HEADING: &str = "This computer";
+pub const SFTP_REMOTE_HEADING: &str = "Server";
+pub const SFTP_UP: &str = "Up";
+pub const SFTP_REFRESH: &str = "Refresh";
+pub const SFTP_PATH_PLACEHOLDER: &str = "Folder";
+pub const SFTP_COLUMN_NAME: &str = "Name";
+pub const SFTP_COLUMN_SIZE: &str = "Size";
+pub const SFTP_COLUMN_PERMISSIONS: &str = "Permissions";
+pub const SFTP_COLUMN_MODIFIED: &str = "Modified (UTC)";
+pub const SFTP_UPLOAD: &str = "Upload >";
+pub const SFTP_DOWNLOAD: &str = "< Download";
+pub const SFTP_LOADING: &str = "Loading...";
+pub const SFTP_EMPTY_FOLDER: &str = "This folder is empty";
+pub const SFTP_MARK_FOLDER: &str = "[+]";
+pub const SFTP_MARK_LINK: &str = "[>]";
+pub const SFTP_MARK_FILE: &str = "   ";
+pub const SFTP_PERMISSIONS_READ_ONLY: &str = "read-only";
+pub const SFTP_PERMISSIONS_READ_WRITE: &str = "read-write";
+pub const SFTP_PERMISSIONS_UNKNOWN: &str = "-";
+pub const SFTP_CHMOD_LABEL: &str = "Permissions (octal)";
+pub const SFTP_CHMOD_PLACEHOLDER: &str = "644";
+pub const SFTP_CHMOD_APPLY: &str = "Apply";
+pub const SFTP_CONFLICT_LABEL: &str = "If a file exists";
+pub const SFTP_QUEUE_HEADING: &str = "Transfers";
+pub const SFTP_QUEUE_EMPTY: &str =
+    "No transfers yet. Drag files between the panes, or drop files from your file manager.";
+pub const SFTP_CLEAR_FINISHED: &str = "Clear finished";
+pub const SFTP_CANCEL: &str = "Cancel";
+pub const SFTP_RETRY: &str = "Retry";
+pub const SFTP_REMOVE: &str = "Remove";
+pub const SFTP_DISMISS: &str = "Dismiss";
+pub const SFTP_NO_TRANSFER_BACKEND: &str = "Transfers are not available for this session";
+pub const SFTP_NOTHING_SELECTED: &str = "Select a file or folder first";
+
+pub fn sftp_title(session: &str) -> String {
+    format!("SFTP - {session}")
+}
+
+pub fn sftp_item_count(count: usize) -> String {
+    match count {
+        1 => "1 item".to_owned(),
+        n => format!("{n} items"),
+    }
+}
+
+pub fn sftp_rows_hidden(count: usize) -> String {
+    format!("{count} more not shown; open a subfolder or narrow it down")
+}
+
+pub fn sftp_listing_failed(reason: &str) -> String {
+    format!("Cannot open the folder: {reason}")
+}
+
+/// The local permission column: POSIX bits where the OS has them, otherwise only whether the
+/// file is read-only (Windows), shown but not editable.
+pub fn sftp_local_permissions(mode: Option<u32>, posix: bool, symbolic: &str) -> String {
+    match (mode, posix) {
+        (None, _) => SFTP_PERMISSIONS_UNKNOWN.to_owned(),
+        (Some(_), true) => symbolic.to_owned(),
+        (Some(bits), false) if bits & 0o222 == 0 => SFTP_PERMISSIONS_READ_ONLY.to_owned(),
+        (Some(_), false) => SFTP_PERMISSIONS_READ_WRITE.to_owned(),
+    }
+}
+
+pub const fn sftp_chmod_problem(problem: transitus_ssh::sftp::mode::ModeError) -> &'static str {
+    use transitus_ssh::sftp::mode::ModeError;
+    match problem {
+        ModeError::Empty => "Enter the permissions as octal digits, for example 644",
+        ModeError::Length => "The permissions need 3 or 4 octal digits, for example 755",
+        ModeError::NotOctal => "Permissions only use the digits 0 to 7",
+    }
+}
+
+pub fn sftp_chmod_done(name: &str, octal: &str) -> String {
+    format!("Permissions of {name} are now {octal}")
+}
+
+pub fn sftp_chmod_failed(reason: &str) -> String {
+    format!("Cannot change the permissions: {reason}")
+}
+
+pub const fn sftp_conflict_label(policy: transitus_ssh::transfer::ConflictPolicy) -> &'static str {
+    use transitus_ssh::transfer::ConflictPolicy;
+    match policy {
+        ConflictPolicy::Fail => "Stop with an error",
+        ConflictPolicy::Skip => "Skip the file",
+        ConflictPolicy::Overwrite => "Replace it",
+        ConflictPolicy::Resume => "Resume or replace",
+    }
+}
+
+pub const fn sftp_direction_label(
+    direction: transitus_ssh::transfer::TransferDirection,
+) -> &'static str {
+    use transitus_ssh::transfer::TransferDirection;
+    match direction {
+        TransferDirection::Upload => "Upload",
+        TransferDirection::Download => "Download",
+    }
+}
+
+pub fn sftp_state_label(state: &transitus_ssh::transfer::TransferState) -> String {
+    use transitus_ssh::transfer::TransferState;
+    match state {
+        TransferState::Queued => "Waiting".to_owned(),
+        TransferState::Running => "Transferring".to_owned(),
+        TransferState::Cancelling => "Cancelling".to_owned(),
+        TransferState::Completed => "Done".to_owned(),
+        TransferState::Skipped => "Skipped (already there)".to_owned(),
+        TransferState::Cancelled => "Cancelled".to_owned(),
+        TransferState::Failed(reason) => format!("Failed: {reason}"),
+    }
+}
+
+pub fn sftp_progress(done: &str, total: Option<&str>) -> String {
+    match total {
+        Some(total) => format!("{done} of {total}"),
+        None => done.to_owned(),
+    }
+}
+
+pub fn sftp_planned(files: usize) -> String {
+    match files {
+        0 => "Nothing to transfer".to_owned(),
+        1 => "Added 1 file to the transfers".to_owned(),
+        n => format!("Added {n} files to the transfers"),
+    }
+}
+
+pub fn sftp_plan_skipped(count: usize, first_name: &str, first_reason: &str) -> String {
+    match count {
+        1 => format!("Left out {first_name}: {first_reason}"),
+        n => format!("Left out {n} items, the first was {first_name}: {first_reason}"),
+    }
+}
+
+pub fn sftp_plan_failed(reason: &str) -> String {
+    format!("Cannot start the transfer: {reason}")
 }
 
 // --- Session tree panel (4-5) ---
@@ -717,11 +865,29 @@ pub const KEEPALIVE_PAYLOAD: &str = "Payload";
 pub const KEEPALIVE_SEND_EVERY: &str = "Repeat every (seconds)";
 pub const KEEPALIVE_AFTER_IDLE: &str = "After idle (seconds)";
 
+// --- SSH algorithm profile editor (5-15) ---
+pub const SSH_NEW_NAME: &str = "New SSH algorithm profile";
+pub const SSH_ORDER_NOTE: &str =
+    "Algorithms are offered to the server in list order; the first one it supports is used";
+pub const SSH_MOVE_UP: &str = "Up";
+pub const SSH_MOVE_DOWN: &str = "Down";
+pub const SSH_REMOVE: &str = "Remove";
+pub const SSH_ADD_PLACEHOLDER: &str = "Add an algorithm";
+pub const SSH_LIST_EMPTY: &str = "This list is empty; add at least one algorithm";
+pub const SSH_COMPRESSION: &str = "Compression";
+pub const SSH_COMPRESSION_NOTE: &str =
+    "Offers zlib compression to the server; uncompressed stays acceptable";
+pub const SSH_ALLOW_LEGACY: &str = "Allow legacy algorithms";
+pub const SSH_ALLOW_LEGACY_NOTE: &str = "Off by default. Legacy algorithms are weak or deprecated: turn this on only for old equipment that offers nothing better";
+pub const SSH_STRICT_KEX_NOTE: &str =
+    "Key exchange extensions (ext-info and strict key exchange) are always added automatically";
+
 pub const fn profile_type_label(ty: ProfileType) -> &'static str {
     match ty {
         ProfileType::Color => "Color",
         ProfileType::Highlight => "Highlight",
         ProfileType::Keepalive => "Keepalive",
+        ProfileType::SshConfig => "SSH algorithms",
     }
 }
 
@@ -938,6 +1104,316 @@ pub const fn keepalive_problem(problem: KeepaliveProblem) -> &'static str {
         }
         KeepaliveProblem::CustomInterval => "The custom repeat interval must be 1 to 86400 seconds",
         KeepaliveProblem::CustomIdle => "The custom idle time must be 0 to 86400 seconds",
+    }
+}
+
+pub const fn ssh_list_title(kind: AlgorithmKind) -> &'static str {
+    match kind {
+        AlgorithmKind::Kex => "Key exchange",
+        AlgorithmKind::HostKey => "Host key",
+        AlgorithmKind::Cipher => "Ciphers",
+        AlgorithmKind::Mac => "MACs",
+        AlgorithmKind::Compression => "Compression",
+    }
+}
+
+/// An entry of the add list.
+pub fn ssh_add_option(name: &str, legacy: bool) -> String {
+    if legacy {
+        format!("{name} (legacy)")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The note under a legacy entry, worded by whether the profile allows legacy algorithms.
+pub fn ssh_legacy_entry(reason: &str, allowed: bool) -> String {
+    if allowed {
+        format!("Legacy: {reason}")
+    } else {
+        format!("Legacy: {reason}. It cannot be saved until legacy algorithms are allowed")
+    }
+}
+
+/// What is wrong with one entry, short enough to sit under it.
+pub fn ssh_issue_note(problem: &IssueKind) -> String {
+    match problem {
+        IssueKind::Unknown => "Not a supported algorithm; remove it".to_owned(),
+        IssueKind::Unsupported { reason } => format!("Not available: {reason}"),
+        IssueKind::AutoManaged => "Added automatically by the client; remove it".to_owned(),
+        IssueKind::Duplicate => "Listed more than once".to_owned(),
+        IssueKind::Empty => SSH_LIST_EMPTY.to_owned(),
+        IssueKind::LegacyNotAllowed { reason } => ssh_legacy_entry(reason, false),
+    }
+}
+
+/// A validation problem as the save step lists it.
+pub fn ssh_problem(kind: AlgorithmKind, name: &str, problem: &IssueKind) -> String {
+    let title = ssh_list_title(kind);
+    if name.is_empty() {
+        format!("{title}: {}", ssh_issue_note(problem))
+    } else {
+        format!("{title}: {name}: {}", ssh_issue_note(problem))
+    }
+}
+
+/// Why a legacy algorithm stops the save while legacy algorithms are not allowed.
+pub fn ssh_legacy_blocked(kind: AlgorithmKind, name: &str, reason: &str) -> String {
+    format!(
+        "{}: {name} is legacy ({reason}). Turn on \"{SSH_ALLOW_LEGACY}\" to save it, or remove it",
+        ssh_list_title(kind)
+    )
+}
+
+/// The standing warning while a profile allows legacy algorithms.
+pub fn ssh_legacy_banner(listed: usize) -> String {
+    let listing = match listed {
+        0 => "none is listed now".to_owned(),
+        1 => "1 is listed".to_owned(),
+        n => format!("{n} are listed"),
+    };
+    format!(
+        "Legacy algorithms are allowed for this profile ({listing}). Sessions that use it show a warning while they are open"
+    )
+}
+
+// Sessions (5-11): status bar
+pub const STATUS_SEPARATOR: &str = "  |  ";
+pub const SESSION_RECONNECT: &str = "Reconnect";
+pub const SESSION_DISCONNECT: &str = "Disconnect";
+pub const SESSION_NOT_AVAILABLE: &str = "Connecting is not available in this window";
+pub const SESSION_NO_RUNTIME: &str = "Connecting is not available: no async runtime";
+pub const SESSION_SFTP_OPEN: &str = "Open SFTP";
+pub const SESSION_SFTP_CLOSE: &str = "Close SFTP";
+pub const SESSION_SFTP_NOT_CONNECTED: &str = "SFTP needs a connected SSH session";
+
+/// The server refused or failed the `sftp` subsystem; the session itself stays up.
+pub fn session_sftp_unavailable(reason: &str) -> String {
+    format!("SFTP is not available on this server: {reason}")
+}
+
+/// The SCP client could not be set up for a session whose transfer mode uses it.
+pub fn session_scp_unavailable(reason: &str) -> String {
+    format!("SCP is not available for this session: {reason}")
+}
+
+/// SFTP was refused and the transfer mode fell back to SCP, which cannot list folders.
+pub const SESSION_SFTP_FELL_BACK: &str =
+    "This server has no SFTP, so the file browser cannot open (SCP cannot list folders)";
+
+pub fn session_sftp_panel_failed(reason: &str) -> String {
+    format!("The SFTP panel could not be opened: {reason}")
+}
+
+pub const fn session_protocol_label(protocol: SessionProtocol) -> &'static str {
+    match protocol {
+        SessionProtocol::Ssh => "SSH",
+        SessionProtocol::Telnet => "Telnet",
+        SessionProtocol::Serial => "Serial",
+    }
+}
+
+pub fn connection_state_label(state: &ConnectionState) -> String {
+    match state {
+        ConnectionState::Connecting => "Connecting...".to_owned(),
+        ConnectionState::Connected => "Connected".to_owned(),
+        ConnectionState::Reconnecting => "Reconnecting...".to_owned(),
+        ConnectionState::Disconnected(reason) => format!("Disconnected: {}", reason.text()),
+    }
+}
+
+pub fn disconnect_reason(reason: &DisconnectReason) -> String {
+    let with = |text: &str, detail: &Option<String>| match detail {
+        Some(detail) => format!("{text} ({detail})"),
+        None => text.to_owned(),
+    };
+    match reason {
+        DisconnectReason::ClosedByUser => "closed by you".to_owned(),
+        DisconnectReason::Closed => "the connection was closed".to_owned(),
+        DisconnectReason::ConnectFailed { detail } => with("could not connect", detail),
+        DisconnectReason::ConnectionLost { detail } => with("the connection was lost", detail),
+        DisconnectReason::Protocol { detail } => with("protocol error", detail),
+        DisconnectReason::KeepaliveFailed { detail } => {
+            with("the server stopped answering keepalives", detail)
+        }
+        DisconnectReason::NotStarted { detail } => format!("not started ({detail})"),
+    }
+}
+
+pub fn session_route(route: &str) -> String {
+    format!("via {route}")
+}
+
+pub fn session_algorithms(negotiated: &NegotiatedAlgorithms) -> String {
+    format!(
+        "KEX {}, host key {}, cipher {}, MAC {}",
+        negotiated.kex, negotiated.host_key, negotiated.cipher, negotiated.client_mac
+    )
+}
+
+pub fn session_auth(label: &str) -> String {
+    format!("Auth: {label}")
+}
+
+pub const fn session_remote_echo(echo: bool) -> &'static str {
+    if echo {
+        "Server echo on"
+    } else {
+        "Server echo off"
+    }
+}
+
+pub fn session_exit_status(status: u32) -> String {
+    format!("Exit status {status}")
+}
+
+pub fn session_banner(banner: &str) -> String {
+    format!("Server banner: {banner}")
+}
+
+pub fn session_warning(warning: &SessionWarning) -> String {
+    match warning {
+        SessionWarning::Unencrypted { message } => format!("Warning: {message}"),
+        SessionWarning::LegacyProfile { summary } => format!("Warning: {summary}"),
+        SessionWarning::LegacyNegotiated { names } => format!(
+            "Warning: this connection uses legacy SSH algorithms: {}",
+            names.join(", ")
+        ),
+        SessionWarning::Ssh(warning) => ssh_warning(warning),
+        SessionWarning::SessionLog { error } => {
+            format!("Warning: the session log stopped: {error}")
+        }
+    }
+}
+
+fn ssh_warning(warning: &SshWarning) -> String {
+    match warning {
+        SshWarning::AgentForwardingEnabled => "Warning: agent forwarding is on; the remote host \
+            can use your local agent's keys while this session is open"
+            .to_owned(),
+        SshWarning::AgentForwardingChannelRejected => {
+            "Warning: the server tried to use agent forwarding, which is off; refused".to_owned()
+        }
+        SshWarning::UnexpectedChannelRejected(kind) => {
+            format!("Warning: the server tried to open an unrequested {kind} channel; refused")
+        }
+        SshWarning::StrictKexNotNegotiated => "Warning: the server does not support strict key \
+            exchange; this session is exposed to the Terrapin attack (CVE-2023-48795)"
+            .to_owned(),
+        SshWarning::NonLoopbackForwardBind(address) => {
+            format!("Warning: a port forward listens on {address}, reachable from other machines")
+        }
+        SshWarning::X11ForwardingUnavailable(reason) => {
+            format!("Warning: X11 forwarding is not available: {reason}")
+        }
+        SshWarning::X11TrustedForwardingEnabled => format!(
+            "Warning: {}",
+            transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING
+        ),
+        SshWarning::X11ForwardingRefused => "Warning: the server refused X11 forwarding".to_owned(),
+        SshWarning::X11ChannelRejected(reason) => {
+            format!("Warning: an X11 connection was refused: {reason}")
+        }
+    }
+}
+
+pub fn spec_error(error: &SpecError) -> String {
+    match error {
+        SpecError::Unsupported(protocol) => {
+            format!("{protocol} sessions cannot be opened yet")
+        }
+        SpecError::NotFound => "The session no longer exists".to_owned(),
+        SpecError::Chain(reason) => format!("The session cannot be connected: {reason}"),
+    }
+}
+
+// Sessions (5-11): prompts
+pub const PROMPT_OK: &str = "OK";
+pub const PROMPT_CANCEL: &str = "Cancel";
+pub const PROMPT_SUBMIT: &str = "Continue";
+pub const PROMPT_CLOSE: &str = "Close";
+pub const PROMPT_CONNECT: &str = "Connect";
+pub const PROMPT_ANSWER_PLACEHOLDER: &str = "";
+pub const PROMPT_USERNAME_HINT: &str = "The login name on the server; remembered until Transitus \
+    closes";
+pub const PROMPT_USERNAME_PLACEHOLDER: &str = "Username";
+
+pub fn prompt_more_waiting(count: usize) -> String {
+    format!("{count} more waiting")
+}
+
+pub fn prompt_auth_title(kind: &PromptKind) -> String {
+    match kind {
+        PromptKind::KeyboardInteractive => "The server asks for input".to_owned(),
+        PromptKind::Password => "Password".to_owned(),
+        PromptKind::KeyPassphrase { key_label } => format!("Passphrase for key {key_label}"),
+        PromptKind::Pin { device_label } => format!("PIN for {device_label}"),
+        PromptKind::Touch { device_label } => format!("Touch your security key {device_label}"),
+    }
+}
+
+pub fn prompt_for(username: &str, host: &str) -> String {
+    format!("{username} on {host}")
+}
+
+pub fn prompt_attempt(attempt: u32) -> String {
+    format!("Attempt {attempt}: the previous answer was not accepted")
+}
+
+pub fn prompt_username_title(session: &str) -> String {
+    format!("Username for {session}")
+}
+
+pub const HOSTKEY_UNKNOWN_TITLE: &str = "Unknown host key";
+pub const HOSTKEY_UNTRUSTED_CERTIFICATE: &str = "The server presented a certificate from an \
+    authority that is not trusted for this host; the fingerprint is of the certified key.";
+pub const HOSTKEY_VERIFY_ADVICE: &str = "Compare the fingerprint with one obtained from the \
+    server's administrator before trusting it.";
+pub const HOSTKEY_REJECT: &str = "Reject";
+pub const HOSTKEY_ACCEPT_ONCE: &str = "Accept once";
+pub const HOSTKEY_ACCEPT_STORE: &str = "Accept and remember";
+pub const HOSTKEY_CHANGED_TITLE: &str = "HOST KEY CHANGED";
+pub const HOSTKEY_OVERRIDE_ADVICE: &str = "The connection was refused. Someone may be \
+    intercepting it, or the server was reinstalled. To trust the new key, verify it out of band \
+    and type its SHA256 fingerprint below.";
+pub const HOSTKEY_OVERRIDE_PLACEHOLDER: &str = "SHA256:...";
+pub const HOSTKEY_OVERRIDE: &str = "Trust the new key";
+
+pub fn hostkey_unknown_intro(host: &str, port: u16) -> String {
+    format!("The authenticity of {host} port {port} cannot be established.")
+}
+
+pub fn hostkey_type(key_type: &str) -> String {
+    format!("Key type: {key_type}")
+}
+
+pub fn hostkey_fingerprint(fingerprint: &str) -> String {
+    format!("Fingerprint: {fingerprint}")
+}
+
+pub fn hostkey_changed_intro(host: &str, port: u16, same_type: bool) -> String {
+    if same_type {
+        format!("The host key of {host} port {port} is different from the one you trusted.")
+    } else {
+        format!(
+            "{host} port {port} presented a key of a type never seen for it; this is treated as \
+             a changed key."
+        )
+    }
+}
+
+pub fn hostkey_known(location: &str) -> String {
+    format!("Trusted before: {location}")
+}
+
+pub fn hostkey_override_done(still_trusted_elsewhere: &[String]) -> String {
+    if still_trusted_elsewhere.is_empty() {
+        "The new key is trusted; reconnecting.".to_owned()
+    } else {
+        format!(
+            "The new key is trusted; reconnecting. The old key is still listed in: {}",
+            still_trusted_elsewhere.join("; ")
+        )
     }
 }
 

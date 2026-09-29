@@ -9,3 +9,11 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+thiserror = "2.0.21"
+tokio = { version = "1.53.1", features = ["sync", "time", "io-util", "rt"] }
+tokio-serial = "5.5.0"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
+
+[dev-dependencies]
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-util"] }

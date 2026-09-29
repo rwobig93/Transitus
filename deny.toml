@@ -13,14 +13,36 @@
 # changing its default. `version` is documented as "no longer used" in 0.20.x, so it is not
 # set - it would be a no-op.
 #
-# 4-1 note: both ignores below are unmaintained-crate notices (not vulnerabilities) for
-# transitive dependencies of iced 0.14, which D24 pins. They cannot be upgraded away while
-# iced stays on 0.14; drop them (`unused-ignored-advisory` will flag them) when the dedicated
-# iced migration item moves to a release that no longer pulls these crates in.
+# 5-1 note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
+# with no fixed upstream version; ignoring it was explicitly approved by the user. Drop the
+# ignore (`unused-ignored-advisory` will flag it) once rsa ships a fix. Keep the id in sync with
+# `.cargo/audit.toml`, which makes the CI `cargo audit` job ignore the same advisory.
+#
+# Only the platforms the product ships on are checked (scope.md: Windows and Linux; macOS is out
+# of scope). Every check (advisories, bans, licenses, sources) sees only the dependency graph of
+# these targets, so Apple-only crates (metal -> paste via wgpu-hal) are not evaluated. This is a
+# cargo-deny feature; `cargo audit` has no equivalent (its `[target]` only filters advisories that
+# carry `affected` os/arch metadata and always scans every package in Cargo.lock).
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+# 4-1 note: the ttf-parser ignore below is an unmaintained-crate notice (not a vulnerability)
+# for a transitive dependency of iced 0.14, which D24 pins. It cannot be removed while iced stays
+# on 0.14: iced_graphics/iced_wgpu/iced_tiny_skia depend on cosmic-text 0.15, which depends on
+# fontdb 0.23, which depends on ttf-parser (no 0.15.x or 0.23.x patch exists; fontdb 0.24 and
+# cosmic-text 0.16+ are semver-incompatible with iced 0.14 and would need a [patch]). Turning
+# off winit's sctk-adwaita (ab_glyph -> ttf-parser) is not enough, the fontdb path stays. Drop the
+# ignore (`unused-ignored-advisory` will flag it) when the dedicated iced migration item moves to
+# a release whose cosmic-text no longer pulls ttf-parser (RUSTSEC-2026-0192 recommends skrifa).
+
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; pulled in by metal via wgpu-hal (iced_wgpu), no safe upgrade" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; pulled in by fontdb (cosmic-text) and ab_glyph (winit's sctk-adwaita), no safe upgrade" },
+    { id = "RUSTSEC-2023-0071", reason = "rsa: no fix upstream; needed by russh for RSA host key verification and RSA user-key signing (and later IronRDP); the SSH client only signs locally and verifies server signatures, no network-observable RSA decryption" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; iced 0.14 (pinned, D24) needs cosmic-text 0.15 -> fontdb 0.23 -> ttf-parser, and winit 0.30 sctk-adwaita -> ab_glyph -> ttf-parser; fontdb 0.24 drops it but no iced 0.14 compatible cosmic-text uses it, so it needs the iced migration" },
 ]
 yanked = "deny"
 unmaintained = "all"

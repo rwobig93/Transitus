@@ -1,0 +1,90 @@
+//! SSH-specific UI/status events. `transitus_proto::transport::TransportEvent` is a closed
+//! enum shared by every protocol, so SSH detail (banner, negotiated algorithms, which auth
+//! method won, security warnings) travels on this separate stream instead - see
+//! [`SshClient::subscribe`](crate::client::SshClient::subscribe) and
+//! [`SshTransport::subscribe_ssh_events`](crate::transport::SshTransport::subscribe_ssh_events).
+
+use tokio::sync::broadcast;
+
+use crate::auth::AuthMethodKind;
+
+pub(crate) const EVENTS_CAPACITY: usize = 64;
+
+/// Algorithms negotiated by the last key exchange, for the 5-11 status bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NegotiatedAlgorithms {
+    pub kex: String,
+    pub host_key: String,
+    pub cipher: String,
+    pub client_mac: String,
+    pub server_mac: String,
+    /// Whether strict KEX (Terrapin mitigation) was negotiated; 5-2 decides how to warn.
+    pub strict_kex: bool,
+}
+
+/// Security-relevant conditions the UI must surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SshWarning {
+    /// The caller explicitly enabled agent forwarding for this session; the remote host (and
+    /// anyone with root there) can use the local agent's keys while the session is open.
+    AgentForwardingEnabled,
+    /// The server tried to open an agent channel although forwarding was not enabled; the
+    /// channel was rejected.
+    AgentForwardingChannelRejected,
+    /// The server tried to open a channel type this session did not ask for (forwarded
+    /// TCP/IP, X11, ...); it was rejected. Carries the SSH channel type name.
+    UnexpectedChannelRejected(String),
+    /// The server did not offer strict key exchange (`kex-strict-s-v00@openssh.com`), so the
+    /// session is exposed to the Terrapin prefix-truncation attack (CVE-2023-48795). Sent
+    /// once, on the initial key exchange; the condition lasts for the whole session, so the
+    /// UI keeps the indicator until the session ends (also readable afterwards as
+    /// `NegotiatedAlgorithms::strict_kex == false`).
+    StrictKexNotNegotiated,
+
+    /// A port forward was created that is reachable beyond this machine (a non-loopback local
+    /// or dynamic bind, or a remote bind on a non-loopback server address). Carries the bind
+    /// address; anyone who can reach it can use the forward.
+    NonLoopbackForwardBind(String),
+    /// X11 forwarding was requested for a session but cannot work (no local X server,
+    /// unreachable server, untrusted mode unsupported, ...); the session runs without it. The
+    /// text is the reason, safe to show.
+    X11ForwardingUnavailable(String),
+    /// Trusted X11 forwarding was requested: the remote host gets full access to the local X
+    /// server for the life of the connection.
+    X11TrustedForwardingEnabled,
+    /// The server refused the `x11-req` (for example `X11Forwarding no` in `sshd_config`).
+    X11ForwardingRefused,
+    /// A forwarded X11 connection was closed without relaying (wrong cookie, malformed setup,
+    /// local server gone). The text is the reason, safe to show.
+    X11ChannelRejected(String),
+}
+
+/// SSH session events delivered to subscribers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SshEvent {
+    /// Server authentication banner (`SSH_MSG_USERAUTH_BANNER`), verbatim - the UI must render
+    /// it as plain text, never through the terminal emulator.
+    Banner(String),
+    /// Key exchange finished with these algorithms.
+    Negotiated(NegotiatedAlgorithms),
+    /// The negotiator is about to try `method` (`label` is the method's display label).
+    AuthAttempt {
+        method: AuthMethodKind,
+        label: String,
+    },
+    /// Authentication succeeded with `method`; the status bar shows `label`.
+    AuthSucceeded {
+        method: AuthMethodKind,
+        label: String,
+    },
+    /// A security warning for the UI.
+    Warning(SshWarning),
+    /// The remote command/shell exited with this status.
+    ExitStatus(u32),
+    /// The SSH session ended; `reason` is a human-readable cause.
+    SessionEnded { reason: String },
+}
+
+pub(crate) fn channel() -> broadcast::Sender<SshEvent> {
+    broadcast::channel(EVENTS_CAPACITY).0
+}

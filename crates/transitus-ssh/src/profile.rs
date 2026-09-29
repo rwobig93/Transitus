@@ -1,0 +1,943 @@
+//! SSH algorithm profiles: ordered preference lists mapped onto russh's [`Preferred`], the
+//! built-in "Modern" and "Legacy network gear" profiles, per-session selection under admin
+//! policy, and the legacy-algorithm report behind the persistent warning indicator.
+//!
+//! [`AlgorithmProfile`] is the typed, validated form. The persisted form is
+//! `transitus_core::model::SshConfigProfile` (names as strings); [`AlgorithmProfile::from_core`]
+//! is the save-time gate (unknown names are rejected with per-name diagnostics before anything
+//! is persisted) and [`AlgorithmProfile::to_preferred`] re-validates at connect time.
+//!
+//! There is never an automatic downgrade: a connection that fails under a strict profile stays
+//! failed. Legacy algorithms appear only in profiles with `allow_legacy` set, and only after
+//! every modern option of their list.
+//!
+//! Wiring for a session:
+//! ```text
+//! let library = ProfileLibrary::new();               // + save() for stored profiles
+//! let profile = library.select(default_id, session.algorithm_profile, &policy)?;
+//! profile.apply_to(&mut connect_config)?;             // fills SshConnectConfig::algorithms
+//! let indicator = profile.legacy_report();            // 4-9 / 5-11 standing warning
+//! ```
+
+use std::borrow::Cow;
+
+use russh::Preferred;
+use transitus_core::model::{SshConfigProfile as StoredProfile, SshConfigProfileId};
+use uuid::Uuid;
+
+use crate::algorithms::{
+    AlgorithmCatalog, AlgorithmKind, CipherAlgo, CompressionAlgo, HostKeyAlgo, KEX_EXTENSIONS,
+    KexAlgo, MacAlgo, ProfileError, ProfileIssue, SshAlgorithm, resolve_names,
+};
+use crate::client::SshConnectConfig;
+use crate::events::NegotiatedAlgorithms;
+
+/// Stable id of the built-in "Modern" profile, so sessions can reference it like a saved one.
+pub const MODERN_PROFILE_ID: SshConfigProfileId =
+    SshConfigProfileId(Uuid::from_u128(0x7f2d_a8c1_5b3e_4c6a_9d10_0000_0000_0001));
+/// Stable id of the built-in "Legacy network gear" profile.
+pub const LEGACY_NETWORK_GEAR_PROFILE_ID: SshConfigProfileId =
+    SshConfigProfileId(Uuid::from_u128(0x7f2d_a8c1_5b3e_4c6a_9d10_0000_0000_0002));
+
+/// Ordered algorithm preferences for one SSH connection. Order is the negotiation preference
+/// (first entry wins when the server supports it); every list must be non-empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlgorithmProfile {
+    pub id: SshConfigProfileId,
+    pub name: String,
+    pub kex: Vec<KexAlgo>,
+    /// Host key algorithms. Certificate variants ([`HostKeyAlgo::is_certificate`]) are routed
+    /// to russh's certificate list, which russh always advertises ahead of plain keys.
+    pub host_key: Vec<HostKeyAlgo>,
+    pub cipher: Vec<CipherAlgo>,
+    pub mac: Vec<MacAlgo>,
+    pub compression: Vec<CompressionAlgo>,
+    /// Explicit opt-in for legacy algorithms; without it a profile listing one is invalid.
+    pub allow_legacy: bool,
+}
+
+impl AlgorithmProfile {
+    pub const MODERN_NAME: &'static str = "Modern";
+    pub const LEGACY_NETWORK_GEAR_NAME: &'static str = "Legacy network gear";
+
+    /// The default profile: post-quantum hybrid and modern KEX first, AEAD ciphers, ETM MACs,
+    /// no compression, no legacy algorithms.
+    ///
+    /// OpenSSH host certificate algorithms are supported by the type but not listed here:
+    /// advertising them makes a server present a certificate, which only a host key verifier
+    /// that trusts certificate authorities (5-2) can accept.
+    pub fn modern() -> Self {
+        use CipherAlgo::*;
+        use HostKeyAlgo::*;
+        use KexAlgo::*;
+        use MacAlgo::*;
+        Self {
+            id: MODERN_PROFILE_ID,
+            name: Self::MODERN_NAME.to_owned(),
+            kex: vec![
+                Mlkem768x25519Sha256,
+                Curve25519Sha256,
+                Curve25519Libssh,
+                EcdhNistp256,
+                EcdhNistp384,
+                EcdhNistp521,
+                DhGexSha256,
+                DhG16Sha512,
+                DhG18Sha512,
+                DhG14Sha256,
+            ],
+            host_key: vec![
+                Ed25519,
+                EcdsaNistp256,
+                EcdsaNistp384,
+                EcdsaNistp521,
+                RsaSha512,
+                RsaSha256,
+            ],
+            cipher: vec![
+                Chacha20Poly1305,
+                Aes256Gcm,
+                Aes128Gcm,
+                Aes256Ctr,
+                Aes192Ctr,
+                Aes128Ctr,
+            ],
+            mac: vec![HmacSha512Etm, HmacSha256Etm, HmacSha512, HmacSha256],
+            compression: vec![CompressionAlgo::Uncompressed],
+            allow_legacy: false,
+        }
+    }
+
+    /// [`modern`](Self::modern) plus the legacy algorithms old network gear still requires,
+    /// appended after every modern option (never first, never alone). `allow_legacy` is set,
+    /// so every session using it shows the standing warning.
+    pub fn legacy_network_gear() -> Self {
+        let mut profile = Self::modern();
+        profile.id = LEGACY_NETWORK_GEAR_PROFILE_ID;
+        profile.name = Self::LEGACY_NETWORK_GEAR_NAME.to_owned();
+        profile
+            .kex
+            .extend([KexAlgo::DhGexSha1, KexAlgo::DhG14Sha1, KexAlgo::DhG1Sha1]);
+        profile.host_key.push(HostKeyAlgo::SshRsa);
+        profile.cipher.extend([
+            CipherAlgo::Aes256Cbc,
+            CipherAlgo::Aes192Cbc,
+            CipherAlgo::Aes128Cbc,
+        ]);
+        profile
+            .mac
+            .extend([MacAlgo::HmacSha1Etm, MacAlgo::HmacSha1]);
+        profile.allow_legacy = true;
+        profile
+    }
+
+    /// Both built-ins, in display order.
+    pub fn builtins() -> [Self; 2] {
+        [Self::modern(), Self::legacy_network_gear()]
+    }
+
+    pub fn is_builtin(id: SshConfigProfileId) -> bool {
+        id == MODERN_PROFILE_ID || id == LEGACY_NETWORK_GEAR_PROFILE_ID
+    }
+
+    /// Checks the profile: no empty list, no duplicate name, and no legacy algorithm unless
+    /// `allow_legacy` is set. Reports every problem, not just the first.
+    pub fn validate(&self) -> Result<(), ProfileError> {
+        let mut issues = Vec::new();
+        self.collect_issues(&mut issues);
+        self.issues_to_result(issues)
+    }
+
+    fn collect_issues(&self, issues: &mut Vec<ProfileIssue>) {
+        fn check<A: SshAlgorithm>(list: &[A], allow_legacy: bool, issues: &mut Vec<ProfileIssue>) {
+            let names: Vec<String> = list.iter().map(|a| a.name().to_owned()).collect();
+            let _: Vec<A> = resolve_names(&names, allow_legacy, issues);
+        }
+        check(&self.kex, self.allow_legacy, issues);
+        check(&self.host_key, self.allow_legacy, issues);
+        check(&self.cipher, self.allow_legacy, issues);
+        check(&self.mac, self.allow_legacy, issues);
+        check(&self.compression, self.allow_legacy, issues);
+    }
+
+    fn issues_to_result(&self, issues: Vec<ProfileIssue>) -> Result<(), ProfileError> {
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(ProfileError {
+                profile: self.name.clone(),
+                issues,
+            })
+        }
+    }
+
+    /// Builds russh's algorithm preferences, validating first (connect-time check). The KEX
+    /// list gets russh's `ext-info` and strict-KEX markers appended; they are not user
+    /// choices (see [`KEX_EXTENSIONS`]).
+    pub fn to_preferred(&self) -> Result<Preferred, ProfileError> {
+        self.validate()?;
+        let kex = self
+            .kex
+            .iter()
+            .map(|a| a.to_russh())
+            .chain(KEX_EXTENSIONS)
+            .collect::<Vec<_>>();
+        let (certificates, keys): (Vec<HostKeyAlgo>, Vec<HostKeyAlgo>) = self
+            .host_key
+            .iter()
+            .copied()
+            .partition(|a| a.is_certificate());
+        Ok(Preferred {
+            kex: Cow::Owned(kex),
+            key: Cow::Owned(keys.into_iter().map(HostKeyAlgo::to_russh).collect()),
+            host_key_certificates: Cow::Owned(
+                certificates
+                    .into_iter()
+                    .map(HostKeyAlgo::to_russh)
+                    .collect(),
+            ),
+            cipher: Cow::Owned(self.cipher.iter().map(|a| a.to_russh()).collect()),
+            mac: Cow::Owned(self.mac.iter().map(|a| a.to_russh()).collect()),
+            compression: Cow::Owned(self.compression.iter().map(|a| a.to_russh()).collect()),
+        })
+    }
+
+    /// Sets `config.algorithms` from this profile (validated).
+    pub fn apply_to(&self, config: &mut SshConnectConfig) -> Result<(), ProfileError> {
+        config.algorithms = self.to_preferred()?;
+        Ok(())
+    }
+
+    /// Save-time gate for a persisted profile: resolves every name against the catalog and
+    /// returns per-name diagnostics for anything unknown, unavailable, duplicated, empty or
+    /// legacy-without-opt-in. Persist the stored profile only when this returns `Ok`.
+    ///
+    /// The stored model has a single `compression` flag: `true` becomes
+    /// `zlib@openssh.com, zlib, none` and `false` becomes `none`.
+    pub fn from_core(stored: &StoredProfile) -> Result<Self, ProfileError> {
+        let mut issues = Vec::new();
+        let allow = stored.allow_legacy;
+        let kex = resolve_names(&stored.kex, allow, &mut issues);
+        let host_key = resolve_names(&stored.host_key_algorithms, allow, &mut issues);
+        let cipher = resolve_names(&stored.ciphers, allow, &mut issues);
+        let mac = resolve_names(&stored.macs, allow, &mut issues);
+        if issues.is_empty() {
+            Ok(Self {
+                id: stored.id,
+                name: stored.name.clone(),
+                kex,
+                host_key,
+                cipher,
+                mac,
+                compression: if stored.compression {
+                    vec![
+                        CompressionAlgo::ZlibOpenssh,
+                        CompressionAlgo::Zlib,
+                        CompressionAlgo::Uncompressed,
+                    ]
+                } else {
+                    vec![CompressionAlgo::Uncompressed]
+                },
+                allow_legacy: allow,
+            })
+        } else {
+            Err(ProfileError {
+                profile: stored.name.clone(),
+                issues,
+            })
+        }
+    }
+
+    /// The persisted form. `compression` is `true` when any compression algorithm is listed.
+    pub fn to_core(&self) -> StoredProfile {
+        fn names<A: SshAlgorithm>(list: &[A]) -> Vec<String> {
+            list.iter().map(|a| a.name().to_owned()).collect()
+        }
+        StoredProfile {
+            id: self.id,
+            name: self.name.clone(),
+            kex: names(&self.kex),
+            host_key_algorithms: names(&self.host_key),
+            ciphers: names(&self.cipher),
+            macs: names(&self.mac),
+            compression: self
+                .compression
+                .iter()
+                .any(|c| *c != CompressionAlgo::Uncompressed),
+            allow_legacy: self.allow_legacy,
+            schema_version: StoredProfile::SCHEMA_VERSION,
+        }
+    }
+
+    /// Legacy algorithms this profile offers and whether the standing warning applies.
+    pub fn legacy_report(&self) -> LegacyReport {
+        fn collect<A: SshAlgorithm>(list: &[A], out: &mut Vec<LegacyUse>) {
+            out.extend(list.iter().filter_map(|a| {
+                a.legacy_reason().map(|reason| LegacyUse {
+                    kind: A::KIND,
+                    name: a.name(),
+                    reason,
+                })
+            }));
+        }
+        let mut offered = Vec::new();
+        collect(&self.kex, &mut offered);
+        collect(&self.host_key, &mut offered);
+        collect(&self.cipher, &mut offered);
+        collect(&self.mac, &mut offered);
+        LegacyReport {
+            profile: self.name.clone(),
+            allow_legacy: self.allow_legacy,
+            offered,
+        }
+    }
+}
+
+/// One legacy algorithm, with the reason the UI shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyUse {
+    pub kind: AlgorithmKind,
+    pub name: &'static str,
+    pub reason: &'static str,
+}
+
+/// What a session's standing legacy warning shows (4-9 tab indicator, 5-11 status bar). The
+/// indicator is derived from the active profile, not from an event, so it stays visible for
+/// the life of the session regardless of tab focus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyReport {
+    pub profile: String,
+    pub allow_legacy: bool,
+    /// Legacy algorithms the profile offers to the server.
+    pub offered: Vec<LegacyUse>,
+}
+
+impl LegacyReport {
+    /// Whether the session must show the standing warning.
+    pub fn needs_warning(&self) -> bool {
+        self.allow_legacy || !self.offered.is_empty()
+    }
+
+    /// One-line text for a tooltip or status bar.
+    pub fn summary(&self) -> String {
+        if !self.needs_warning() {
+            return String::new();
+        }
+        let mut text = format!(
+            "Profile \"{}\" allows legacy SSH algorithms: ",
+            self.profile
+        );
+        if self.offered.is_empty() {
+            text.push_str("none currently listed");
+        }
+        for (i, used) in self.offered.iter().enumerate() {
+            if i > 0 {
+                text.push_str(", ");
+            }
+            text.push_str(used.name);
+        }
+        text
+    }
+}
+
+/// Legacy algorithms in what a connection actually negotiated (host key, KEX, cipher, MACs).
+/// Non-empty means the live session is running on a legacy algorithm, which is a stronger
+/// signal than [`LegacyReport::offered`].
+pub fn legacy_in_use(negotiated: &NegotiatedAlgorithms) -> Vec<LegacyUse> {
+    let mut out: Vec<LegacyUse> = Vec::new();
+    let mut check = |kind: AlgorithmKind, name: &str| {
+        if let Some(info) = AlgorithmCatalog::find(kind, name)
+            && let Some(reason) = info.legacy
+            && !out.iter().any(|u| u.kind == kind && u.name == info.name)
+        {
+            out.push(LegacyUse {
+                kind,
+                name: info.name,
+                reason,
+            });
+        }
+    };
+    check(AlgorithmKind::Kex, &negotiated.kex);
+    check(AlgorithmKind::HostKey, &negotiated.host_key);
+    check(AlgorithmKind::Cipher, &negotiated.cipher);
+    check(AlgorithmKind::Mac, &negotiated.client_mac);
+    check(AlgorithmKind::Mac, &negotiated.server_mac);
+    out
+}
+
+/// Admin policy for algorithm profiles. It always wins over user selection and never falls
+/// back to another profile: a denied session fails with the reason.
+///
+/// `transitus_core`'s `AdminPolicy` has no SSH fields yet, so the app constructs this from
+/// whatever 2-3 settles on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AlgorithmPolicy {
+    /// Forbid every profile with `allow_legacy` set.
+    pub forbid_legacy: bool,
+    /// When `Some`, only these profiles may be used.
+    pub allowed_profiles: Option<Vec<SshConfigProfileId>>,
+}
+
+/// Why a profile could not be selected for a session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelectError {
+    #[error("SSH algorithm profile {0:?} does not exist")]
+    UnknownProfile(SshConfigProfileId),
+    #[error("admin policy forbids legacy SSH algorithms; profile `{profile}` allows them")]
+    LegacyForbidden { profile: String },
+    #[error("admin policy does not allow SSH algorithm profile `{profile}`")]
+    NotAllowed { profile: String },
+}
+
+/// Why a profile could not be saved.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SaveError {
+    #[error(transparent)]
+    Invalid(#[from] ProfileError),
+    #[error("built-in profile `{0}` cannot be modified; save a copy instead")]
+    BuiltinReadOnly(String),
+}
+
+/// The built-in profiles plus the user's saved ones, validated.
+#[derive(Clone, Debug)]
+pub struct ProfileLibrary {
+    profiles: Vec<AlgorithmProfile>,
+}
+
+impl Default for ProfileLibrary {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProfileLibrary {
+    /// A library holding only the built-ins.
+    pub fn new() -> Self {
+        Self {
+            profiles: AlgorithmProfile::builtins().into(),
+        }
+    }
+
+    /// Builds a library from persisted profiles. Invalid ones are left out and returned so the
+    /// UI can show them; they are not silently repaired.
+    pub fn load<'a>(
+        stored: impl IntoIterator<Item = &'a StoredProfile>,
+    ) -> (Self, Vec<(SshConfigProfileId, SaveError)>) {
+        let mut library = Self::new();
+        let mut rejected = Vec::new();
+        for profile in stored {
+            if let Err(err) = library.save(profile) {
+                rejected.push((profile.id, err));
+            }
+        }
+        (library, rejected)
+    }
+
+    /// Validates and stores (or replaces, by id) a profile. Call this before persisting: an
+    /// `Err` means the profile must not be written.
+    pub fn save(&mut self, stored: &StoredProfile) -> Result<&AlgorithmProfile, SaveError> {
+        if AlgorithmProfile::is_builtin(stored.id) {
+            return Err(SaveError::BuiltinReadOnly(stored.name.clone()));
+        }
+        let profile = AlgorithmProfile::from_core(stored)?;
+        let index = match self.profiles.iter().position(|p| p.id == profile.id) {
+            Some(i) => {
+                self.profiles[i] = profile;
+                i
+            }
+            None => {
+                self.profiles.push(profile);
+                self.profiles.len() - 1
+            }
+        };
+        Ok(&self.profiles[index])
+    }
+
+    /// Removes a saved profile; built-ins cannot be removed. Sessions still referencing the
+    /// id fail with [`SelectError::UnknownProfile`] rather than falling back.
+    pub fn remove(&mut self, id: SshConfigProfileId) -> bool {
+        if AlgorithmProfile::is_builtin(id) {
+            return false;
+        }
+        let before = self.profiles.len();
+        self.profiles.retain(|p| p.id != id);
+        self.profiles.len() != before
+    }
+
+    pub fn get(&self, id: SshConfigProfileId) -> Option<&AlgorithmProfile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    /// Built-ins first, then saved profiles in insertion order.
+    pub fn profiles(&self) -> &[AlgorithmProfile] {
+        &self.profiles
+    }
+
+    /// Picks the profile for a session: the session's own reference if set, else the app-wide
+    /// default, else "Modern". The result is checked against `policy`; there is no fallback
+    /// on any failure. Dropping the session override reverts to the default on the next call.
+    pub fn select(
+        &self,
+        default: Option<SshConfigProfileId>,
+        session_override: Option<SshConfigProfileId>,
+        policy: &AlgorithmPolicy,
+    ) -> Result<&AlgorithmProfile, SelectError> {
+        let id = session_override.or(default).unwrap_or(MODERN_PROFILE_ID);
+        let profile = self.get(id).ok_or(SelectError::UnknownProfile(id))?;
+        if policy.forbid_legacy && profile.allow_legacy {
+            return Err(SelectError::LegacyForbidden {
+                profile: profile.name.clone(),
+            });
+        }
+        if let Some(allowed) = &policy.allowed_profiles
+            && !allowed.contains(&id)
+        {
+            return Err(SelectError::NotAllowed {
+                profile: profile.name.clone(),
+            });
+        }
+        Ok(profile)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use russh::kex;
+
+    use super::*;
+    use crate::algorithms::IssueKind;
+
+    fn stored(name: &str) -> StoredProfile {
+        AlgorithmProfile {
+            name: name.to_owned(),
+            id: SshConfigProfileId::random(),
+            ..AlgorithmProfile::modern()
+        }
+        .to_core()
+    }
+
+    #[test]
+    fn built_in_profiles_validate_and_have_stable_ids() {
+        for profile in AlgorithmProfile::builtins() {
+            assert_eq!(profile.validate(), Ok(()), "{}", profile.name);
+            assert!(AlgorithmProfile::is_builtin(profile.id));
+        }
+        assert_ne!(MODERN_PROFILE_ID, LEGACY_NETWORK_GEAR_PROFILE_ID);
+    }
+
+    #[test]
+    fn modern_has_no_legacy_and_leads_with_the_post_quantum_hybrid() {
+        let modern = AlgorithmProfile::modern();
+        assert!(!modern.allow_legacy);
+        assert_eq!(modern.kex[0], KexAlgo::Mlkem768x25519Sha256);
+        assert_eq!(modern.cipher[0], CipherAlgo::Chacha20Poly1305);
+        assert!(!modern.legacy_report().needs_warning());
+        assert_eq!(modern.legacy_report().summary(), "");
+        assert!(modern.legacy_report().offered.is_empty());
+    }
+
+    #[test]
+    fn legacy_profile_appends_legacy_after_every_modern_option() {
+        let modern = AlgorithmProfile::modern();
+        let legacy = AlgorithmProfile::legacy_network_gear();
+        assert!(legacy.allow_legacy);
+
+        fn tail_is_legacy<A: SshAlgorithm>(modern: &[A], legacy: &[A]) {
+            assert_eq!(&legacy[..modern.len()], modern, "modern prefix preserved");
+            assert!(legacy.len() > modern.len(), "{}: no legacy added", A::KIND);
+            assert!(legacy[..modern.len()].iter().all(|a| !a.is_legacy()));
+            assert!(legacy[modern.len()..].iter().all(|a| a.is_legacy()));
+        }
+        tail_is_legacy(&modern.kex, &legacy.kex);
+        tail_is_legacy(&modern.host_key, &legacy.host_key);
+        tail_is_legacy(&modern.cipher, &legacy.cipher);
+        tail_is_legacy(&modern.mac, &legacy.mac);
+        assert_eq!(modern.compression, legacy.compression);
+        assert!(legacy.kex.contains(&KexAlgo::DhG1Sha1));
+        assert!(legacy.host_key.contains(&HostKeyAlgo::SshRsa));
+        assert!(legacy.cipher.contains(&CipherAlgo::Aes128Cbc));
+        assert!(legacy.mac.contains(&MacAlgo::HmacSha1));
+    }
+
+    #[test]
+    fn legacy_profile_reports_every_legacy_algorithm_it_offers() {
+        let report = AlgorithmProfile::legacy_network_gear().legacy_report();
+        assert!(report.needs_warning());
+        let names: Vec<_> = report.offered.iter().map(|u| u.name).collect();
+        assert!(names.contains(&"diffie-hellman-group1-sha1"));
+        assert!(names.contains(&"ssh-rsa"));
+        assert!(names.contains(&"aes128-cbc"));
+        assert!(names.contains(&"hmac-sha1"));
+        assert!(report.summary().contains("Legacy network gear"));
+        assert!(report.summary().contains("ssh-rsa"));
+    }
+
+    #[test]
+    fn allow_legacy_alone_triggers_the_warning() {
+        let mut profile = AlgorithmProfile::modern();
+        profile.allow_legacy = true;
+        let report = profile.legacy_report();
+        assert!(report.offered.is_empty());
+        assert!(report.needs_warning());
+    }
+
+    #[test]
+    fn to_preferred_preserves_order_and_appends_kex_extensions() {
+        let preferred = AlgorithmProfile::modern().to_preferred().expect("valid");
+        let kex_names: Vec<&str> = preferred.kex.iter().map(|k| k.as_ref()).collect();
+        assert_eq!(
+            &kex_names[..3],
+            [
+                "mlkem768x25519-sha256",
+                "curve25519-sha256",
+                "curve25519-sha256@libssh.org"
+            ]
+        );
+        let tail: Vec<&str> = kex_names[kex_names.len() - 4..].to_vec();
+        assert_eq!(
+            tail,
+            [
+                "ext-info-c",
+                "ext-info-s",
+                "kex-strict-c-v00@openssh.com",
+                "kex-strict-s-v00@openssh.com"
+            ]
+        );
+        assert!(preferred.host_key_certificates.is_empty());
+        let keys: Vec<String> = preferred.key.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            keys,
+            [
+                "ssh-ed25519",
+                "ecdsa-sha2-nistp256",
+                "ecdsa-sha2-nistp384",
+                "ecdsa-sha2-nistp521",
+                "rsa-sha2-512",
+                "rsa-sha2-256"
+            ]
+        );
+        assert_eq!(
+            preferred.cipher[0].as_ref(),
+            "chacha20-poly1305@openssh.com"
+        );
+        assert_eq!(preferred.mac[0].as_ref(), "hmac-sha2-512-etm@openssh.com");
+        assert_eq!(preferred.compression.len(), 1);
+    }
+
+    #[test]
+    fn to_preferred_orders_a_custom_list_exactly_as_given() {
+        let mut profile = AlgorithmProfile::modern();
+        profile.kex = vec![KexAlgo::DhG14Sha256, KexAlgo::Curve25519Sha256];
+        profile.cipher = vec![CipherAlgo::Aes128Ctr, CipherAlgo::Chacha20Poly1305];
+        let preferred = profile.to_preferred().expect("valid");
+        assert_eq!(preferred.kex[0], kex::DH_G14_SHA256);
+        assert_eq!(preferred.kex[1], kex::CURVE25519);
+        assert_eq!(preferred.cipher[0].as_ref(), "aes128-ctr");
+        assert_eq!(
+            preferred.cipher[1].as_ref(),
+            "chacha20-poly1305@openssh.com"
+        );
+    }
+
+    #[test]
+    fn certificate_algorithms_are_routed_to_the_certificate_list() {
+        let mut profile = AlgorithmProfile::modern();
+        profile.host_key = vec![
+            HostKeyAlgo::Ed25519Cert,
+            HostKeyAlgo::Ed25519,
+            HostKeyAlgo::RsaSha512Cert,
+            HostKeyAlgo::RsaSha512,
+        ];
+        let preferred = profile.to_preferred().expect("valid");
+        let certs: Vec<String> = preferred
+            .host_key_certificates
+            .iter()
+            .map(|a| a.to_certificate_type())
+            .collect();
+        assert_eq!(
+            certs,
+            [
+                "ssh-ed25519-cert-v01@openssh.com",
+                "rsa-sha2-512-cert-v01@openssh.com"
+            ]
+        );
+        let keys: Vec<String> = preferred.key.iter().map(ToString::to_string).collect();
+        assert_eq!(keys, ["ssh-ed25519", "rsa-sha2-512"]);
+    }
+
+    #[test]
+    fn legacy_profile_builds_preferences_that_include_the_legacy_names() {
+        let preferred = AlgorithmProfile::legacy_network_gear()
+            .to_preferred()
+            .expect("valid");
+        assert!(preferred.kex.contains(&kex::DH_G1_SHA1));
+        assert!(preferred.key.iter().any(|k| k.to_string() == "ssh-rsa"));
+        assert!(preferred.cipher.iter().any(|c| c.as_ref() == "aes128-cbc"));
+        assert!(preferred.mac.iter().any(|m| m.as_ref() == "hmac-sha1"));
+        assert_ne!(preferred.kex[0], kex::DH_G1_SHA1, "legacy is never first");
+    }
+
+    #[test]
+    fn a_legacy_algorithm_without_allow_legacy_is_rejected_at_connect_time() {
+        let mut profile = AlgorithmProfile::modern();
+        profile.kex.push(KexAlgo::DhG1Sha1);
+        let err = profile.to_preferred().expect_err("legacy not allowed");
+        assert_eq!(err.issues.len(), 1);
+        assert!(matches!(
+            err.issues[0].problem,
+            IssueKind::LegacyNotAllowed { .. }
+        ));
+    }
+
+    #[test]
+    fn empty_and_duplicate_lists_fail_validation() {
+        let mut profile = AlgorithmProfile::modern();
+        profile.mac.clear();
+        profile.cipher.push(CipherAlgo::Chacha20Poly1305);
+        let err = profile.validate().expect_err("invalid");
+        assert!(
+            err.issues
+                .iter()
+                .any(|i| i.kind == AlgorithmKind::Mac && i.problem == IssueKind::Empty)
+        );
+        assert!(
+            err.issues
+                .iter()
+                .any(|i| i.kind == AlgorithmKind::Cipher && i.problem == IssueKind::Duplicate)
+        );
+    }
+
+    #[test]
+    fn apply_to_fills_the_connect_config() {
+        let mut config = SshConnectConfig::new("h", 22, "u");
+        AlgorithmProfile::legacy_network_gear()
+            .apply_to(&mut config)
+            .expect("valid");
+        assert!(config.algorithms.kex.contains(&kex::DH_G1_SHA1));
+        let mut bad = AlgorithmProfile::modern();
+        bad.kex.clear();
+        assert!(bad.apply_to(&mut config).is_err());
+    }
+
+    #[test]
+    fn from_core_rejects_unknown_names_with_diagnostics() {
+        let mut profile = stored("custom");
+        profile.kex.insert(0, "curve9999-sha256".into());
+        profile.ciphers.push("rot13".into());
+        profile.macs.push("hmac-md5".into());
+        profile.host_key_algorithms.push("ssh-dss".into());
+        let err = AlgorithmProfile::from_core(&profile).expect_err("unknown names");
+        assert_eq!(err.profile, "custom");
+        let by_name = |name: &str| err.issues.iter().find(|i| i.name == name).expect(name);
+        assert_eq!(by_name("curve9999-sha256").problem, IssueKind::Unknown);
+        assert_eq!(by_name("rot13").problem, IssueKind::Unknown);
+        assert!(matches!(
+            by_name("hmac-md5").problem,
+            IssueKind::Unsupported { .. }
+        ));
+        assert!(matches!(
+            by_name("ssh-dss").problem,
+            IssueKind::Unsupported { .. }
+        ));
+        let text = err.to_string();
+        assert!(
+            text.contains("`curve9999-sha256`") && text.contains("`rot13`"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn from_core_requires_allow_legacy_for_legacy_names() {
+        let mut profile = stored("custom");
+        profile.kex.push("diffie-hellman-group1-sha1".into());
+        let err = AlgorithmProfile::from_core(&profile).expect_err("legacy without opt-in");
+        assert!(matches!(
+            err.issues[0].problem,
+            IssueKind::LegacyNotAllowed { .. }
+        ));
+        profile.allow_legacy = true;
+        assert!(AlgorithmProfile::from_core(&profile).is_ok());
+    }
+
+    #[test]
+    fn built_ins_round_trip_through_the_stored_model() {
+        for profile in AlgorithmProfile::builtins() {
+            let stored = profile.to_core();
+            assert_eq!(AlgorithmProfile::from_core(&stored).as_ref(), Ok(&profile));
+        }
+    }
+
+    #[test]
+    fn stored_compression_flag_maps_to_algorithm_lists() {
+        let mut profile = stored("z");
+        profile.compression = true;
+        let typed = AlgorithmProfile::from_core(&profile).expect("valid");
+        assert_eq!(typed.compression[0], CompressionAlgo::ZlibOpenssh);
+        assert!(typed.to_core().compression);
+        profile.compression = false;
+        let typed = AlgorithmProfile::from_core(&profile).expect("valid");
+        assert_eq!(typed.compression, [CompressionAlgo::Uncompressed]);
+        assert!(!typed.to_core().compression);
+    }
+
+    #[test]
+    fn library_rejects_invalid_profiles_before_they_are_stored() {
+        let mut library = ProfileLibrary::new();
+        let mut bad = stored("bad");
+        bad.ciphers = vec!["nope".into()];
+        assert!(matches!(library.save(&bad), Err(SaveError::Invalid(_))));
+        assert!(library.get(bad.id).is_none());
+        assert_eq!(library.profiles().len(), 2);
+    }
+
+    #[test]
+    fn library_save_replaces_by_id_and_protects_built_ins() {
+        let mut library = ProfileLibrary::new();
+        let mut custom = stored("mine");
+        library.save(&custom).expect("valid");
+        custom.name = "renamed".into();
+        library.save(&custom).expect("valid");
+        assert_eq!(library.profiles().len(), 3);
+        assert_eq!(
+            library.get(custom.id).map(|p| p.name.as_str()),
+            Some("renamed")
+        );
+
+        let mut builtin = AlgorithmProfile::modern().to_core();
+        builtin.name = "hacked".into();
+        assert!(matches!(
+            library.save(&builtin),
+            Err(SaveError::BuiltinReadOnly(_))
+        ));
+        assert!(!library.remove(MODERN_PROFILE_ID));
+        assert!(library.remove(custom.id));
+        assert!(!library.remove(custom.id));
+    }
+
+    #[test]
+    fn library_load_reports_invalid_stored_profiles() {
+        let good = stored("good");
+        let mut bad = stored("bad");
+        bad.kex = vec!["nope".into()];
+        let (library, rejected) = ProfileLibrary::load([&good, &bad]);
+        assert!(library.get(good.id).is_some());
+        assert!(library.get(bad.id).is_none());
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].0, bad.id);
+    }
+
+    #[test]
+    fn selection_prefers_the_session_override_then_default_then_modern() {
+        let mut library = ProfileLibrary::new();
+        let custom = stored("custom");
+        library.save(&custom).expect("valid");
+        let policy = AlgorithmPolicy::default();
+
+        let picked = |default, session| library.select(default, session, &policy).map(|p| p.id);
+        assert_eq!(picked(None, None), Ok(MODERN_PROFILE_ID));
+        assert_eq!(
+            picked(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), None),
+            Ok(LEGACY_NETWORK_GEAR_PROFILE_ID)
+        );
+        // The override wins over the default.
+        assert_eq!(
+            picked(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), Some(custom.id)),
+            Ok(custom.id)
+        );
+        // Removing the override reverts to the default on the next connect.
+        assert_eq!(
+            picked(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), None),
+            Ok(LEGACY_NETWORK_GEAR_PROFILE_ID)
+        );
+    }
+
+    #[test]
+    fn selecting_an_unknown_profile_fails_instead_of_falling_back() {
+        let library = ProfileLibrary::new();
+        let missing = SshConfigProfileId::random();
+        assert_eq!(
+            library
+                .select(
+                    Some(MODERN_PROFILE_ID),
+                    Some(missing),
+                    &AlgorithmPolicy::default()
+                )
+                .map(|p| p.id),
+            Err(SelectError::UnknownProfile(missing))
+        );
+    }
+
+    #[test]
+    fn policy_forbidding_legacy_overrides_the_user_selection() {
+        let library = ProfileLibrary::new();
+        let policy = AlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: None,
+        };
+        assert_eq!(
+            library
+                .select(None, Some(LEGACY_NETWORK_GEAR_PROFILE_ID), &policy)
+                .map(|p| p.id),
+            Err(SelectError::LegacyForbidden {
+                profile: "Legacy network gear".into()
+            })
+        );
+        assert!(
+            library
+                .select(None, Some(MODERN_PROFILE_ID), &policy)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn policy_can_pin_the_allowed_profile_set() {
+        let library = ProfileLibrary::new();
+        let policy = AlgorithmPolicy {
+            forbid_legacy: false,
+            allowed_profiles: Some(vec![MODERN_PROFILE_ID]),
+        };
+        assert!(library.select(None, None, &policy).is_ok());
+        assert_eq!(
+            library
+                .select(Some(LEGACY_NETWORK_GEAR_PROFILE_ID), None, &policy)
+                .map(|p| p.id),
+            Err(SelectError::NotAllowed {
+                profile: "Legacy network gear".into()
+            })
+        );
+    }
+
+    fn negotiated(kex: &str, host_key: &str, cipher: &str, mac: &str) -> NegotiatedAlgorithms {
+        NegotiatedAlgorithms {
+            kex: kex.into(),
+            host_key: host_key.into(),
+            cipher: cipher.into(),
+            client_mac: mac.into(),
+            server_mac: mac.into(),
+            strict_kex: true,
+        }
+    }
+
+    #[test]
+    fn legacy_in_use_flags_negotiated_legacy_algorithms_once() {
+        let used = legacy_in_use(&negotiated(
+            "diffie-hellman-group1-sha1",
+            "ssh-ed25519",
+            "aes128-cbc",
+            "hmac-sha1",
+        ));
+        let names: Vec<_> = used.iter().map(|u| u.name).collect();
+        assert_eq!(
+            names,
+            ["diffie-hellman-group1-sha1", "aes128-cbc", "hmac-sha1"]
+        );
+
+        let modern = legacy_in_use(&negotiated(
+            "mlkem768x25519-sha256",
+            "ssh-ed25519",
+            "chacha20-poly1305@openssh.com",
+            "none",
+        ));
+        assert!(modern.is_empty());
+    }
+}

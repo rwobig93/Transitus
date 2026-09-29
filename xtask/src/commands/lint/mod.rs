@@ -1,9 +1,14 @@
-//! `xtask lint`: runs clippy with warnings denied.
+//! `xtask lint`: enforces `[workspace.metadata.transitus].dev-only-features` (2-8),
+//! then runs clippy with warnings denied.
 
-use super::{XtaskCommand, run_streaming};
+mod dev_only_features;
+
+use super::{XtaskCommand, run_streaming, workspace_root};
 use anyhow::Result;
+use dev_only_features::DevOnlyFeatureCheck;
 
-/// Runs `cargo clippy --workspace --all-targets -- -D warnings`.
+/// Runs the dev-only-feature check, then
+/// `cargo clippy --workspace --all-targets -- -D warnings`.
 pub struct LintCommand;
 
 impl XtaskCommand for LintCommand {
@@ -12,6 +17,9 @@ impl XtaskCommand for LintCommand {
     }
 
     fn run(&self) -> Result<()> {
+        let workspace_root = workspace_root();
+        DevOnlyFeatureCheck::from_workspace(&workspace_root)?.check_workspace(&workspace_root)?;
+
         run_streaming(
             "cargo",
             &[

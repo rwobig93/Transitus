@@ -1,0 +1,1060 @@
+//! Admin policy overlay: a separate, non-user-writable settings source the
+//! app only ever reads - Windows `HKLM\Software\Policies\Transitus`
+//! (machine-wide registry) and Linux `/etc/transitus/policy.d/*.toml`
+//! (root-owned directory). Per `temp/research/security.md` section 10,
+//! "Policy overrides user config and locks UI": any field present here is
+//! authoritative and marked locked by [`crate::settings::resolve_settings`].
+//!
+//! Value-mapping (registry values / TOML fields -> [`AdminPolicy`]) is kept
+//! separate from I/O ([`map_registry_policy`], [`parse_policy_toml`]) so it
+//! is unit-testable on any host OS without touching the real registry or
+//! filesystem locations; only the real I/O entry points
+//! (`windows_io::load_from_registry`, [`load_from_directory`]) are
+//! OS-specific.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::user_settings::{
+    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, ThemeChoice, TimeWindow, UpdateMode,
+    WindowMode,
+};
+
+/// One admin policy value that was present but invalid: rejected (the
+/// corresponding [`AdminPolicy`] field stays `None`/unmanaged), logged via
+/// `tracing::warn!`, and recorded here so a caller (eventually the UI) can
+/// surface it without scraping logs. `source` identifies where the value
+/// came from - `"registry"` on Windows, or the policy TOML file's path on
+/// Linux; `key` is the registry value name or TOML key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PolicyIssue {
+    pub source: String,
+    pub key: String,
+    pub value: String,
+    pub reason: String,
+}
+
+impl PolicyIssue {
+    fn record(
+        issues: &mut Vec<Self>,
+        source: impl Into<String>,
+        key: impl Into<String>,
+        value: impl Into<String>,
+        reason: impl Into<String>,
+    ) {
+        let issue = Self {
+            source: source.into(),
+            key: key.into(),
+            value: value.into(),
+            reason: reason.into(),
+        };
+        tracing::warn!(
+            source = %issue.source,
+            key = %issue.key,
+            value = %issue.value,
+            reason = %issue.reason,
+            "admin policy: invalid value ignored"
+        );
+        issues.push(issue);
+    }
+}
+
+/// Validates a port DWORD/integer without truncating it: `0` and anything
+/// above `u16::MAX` are rejected rather than wrapped. Shared by the
+/// registry (`ProxyPort` DWORD) and TOML (`proxy.port`) admin policy paths.
+fn validate_port(raw: u32) -> Result<u16, String> {
+    if raw == 0 {
+        return Err("port must be 1-65535, got 0".to_string());
+    }
+    u16::try_from(raw).map_err(|_| format!("port must be 1-65535, got {raw}"))
+}
+
+/// Default Windows policy key, relative to `HKEY_LOCAL_MACHINE`.
+pub const DEFAULT_WINDOWS_POLICY_KEY: &str = r"Software\Policies\Transitus";
+
+/// Default Linux policy directory.
+pub const DEFAULT_LINUX_POLICY_DIR: &str = "/etc/transitus/policy.d";
+
+/// Mirrors [`super::UserSettings`]'s lockable fields. Every field is
+/// `Option<T>`: absent means "not managed by policy" (editable by the
+/// user); present means locked to that value regardless of what the user
+/// settings file contains. `pkcs11_module_path` is `Option<Option<PathBuf>>`
+/// because its own effective type is already `Option<PathBuf>` (see
+/// [`super::UserSettings::pkcs11_module_path`]) - the outer `Option`
+/// answers "does policy manage this field", the inner one is the managed
+/// value itself (`None` locks it to auto-discovery, `Some` to a specific
+/// module path).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AdminPolicy {
+    pub theme: Option<ThemeChoice>,
+    pub window_mode: Option<WindowMode>,
+    pub update_mode: Option<UpdateMode>,
+    pub session_logging_default: Option<bool>,
+    pub osc52_policy: Option<Osc52Policy>,
+    pub local_api_enabled: Option<bool>,
+    pub proxy: Option<ProxyMode>,
+    pub log_level: Option<LogLevel>,
+    pub pkcs11_module_path: Option<Option<PathBuf>>,
+}
+
+impl AdminPolicy {
+    /// Loads the platform admin policy: the registry on Windows, `/etc`
+    /// policy files on unix. Never an error - a missing/unreadable source
+    /// is "no policy", not a failure. Any present-but-invalid value is
+    /// rejected (the field stays unmanaged) and reported in the returned
+    /// [`PolicyIssue`] list rather than silently dropped.
+    #[cfg(windows)]
+    pub fn load() -> (Self, Vec<PolicyIssue>) {
+        windows_io::load_from_registry(DEFAULT_WINDOWS_POLICY_KEY)
+    }
+
+    /// Loads the platform admin policy: the registry on Windows, `/etc`
+    /// policy files on unix. Never an error - a missing/unreadable source
+    /// is "no policy", not a failure. Any present-but-invalid value is
+    /// rejected (the field stays unmanaged) and reported in the returned
+    /// [`PolicyIssue`] list rather than silently dropped.
+    #[cfg(unix)]
+    pub fn load() -> (Self, Vec<PolicyIssue>) {
+        load_from_directory(Path::new(DEFAULT_LINUX_POLICY_DIR))
+    }
+}
+
+/// Merges one field, later (`overlay`) winning over `base` when both are
+/// present - the single generic helper every field of [`merge_admin_policy`]
+/// goes through.
+fn merge_field<T>(base: Option<T>, overlay: Option<T>) -> Option<T> {
+    overlay.or(base)
+}
+
+/// Merges two [`AdminPolicy`] values, `overlay` taking precedence per field.
+fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
+    AdminPolicy {
+        theme: merge_field(base.theme, overlay.theme),
+        window_mode: merge_field(base.window_mode, overlay.window_mode),
+        update_mode: merge_field(base.update_mode, overlay.update_mode),
+        session_logging_default: merge_field(
+            base.session_logging_default,
+            overlay.session_logging_default,
+        ),
+        osc52_policy: merge_field(base.osc52_policy, overlay.osc52_policy),
+        local_api_enabled: merge_field(base.local_api_enabled, overlay.local_api_enabled),
+        proxy: merge_field(base.proxy, overlay.proxy),
+        log_level: merge_field(base.log_level, overlay.log_level),
+        pkcs11_module_path: merge_field(base.pkcs11_module_path, overlay.pkcs11_module_path),
+    }
+}
+
+/// [`AdminPolicy`] field names as they appear as TOML keys (the struct's
+/// field names verbatim - no `#[serde(rename)]` on it). Any top-level key
+/// in a policy TOML file outside this list is unknown (e.g. a typo) and
+/// reported via [`PolicyIssue`] rather than silently ignored.
+const KNOWN_TOML_KEYS: &[&str] = &[
+    "theme",
+    "window_mode",
+    "update_mode",
+    "session_logging_default",
+    "osc52_policy",
+    "local_api_enabled",
+    "proxy",
+    "log_level",
+    "pkcs11_module_path",
+];
+
+fn toml_value_display(value: &toml::Value) -> String {
+    value.to_string()
+}
+
+/// Removes `key` from `table` and deserializes it into `T`, recording a
+/// [`PolicyIssue`] (and leaving the field `None`) rather than failing the
+/// whole file when the value doesn't match `T`'s shape (e.g. an unknown
+/// enum variant, or a `LogLevel` spelled in the wrong case).
+fn toml_field<T>(
+    table: &mut toml::Table,
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+    key: &str,
+) -> Option<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let value = table.remove(key)?;
+    let display = toml_value_display(&value);
+    match value.try_into::<T>() {
+        Ok(parsed) => Some(parsed),
+        Err(err) => {
+            PolicyIssue::record(issues, source, key, display, err.to_string());
+            None
+        }
+    }
+}
+
+/// TOML counterpart of [`map_registry_policy`]'s `Auto` handling: decodes
+/// `update_mode`, then re-validates any `Auto` variant's `install_window`
+/// through the same [`TimeWindow::try_new`] range check the registry path
+/// uses, since `start_hour`/`start_minute`/etc. deserializing as valid `u8`s
+/// (0-255) does not mean they are valid wall-clock components (0-23/0-59).
+fn toml_update_mode(
+    table: &mut toml::Table,
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+) -> Option<UpdateMode> {
+    match toml_field::<UpdateMode>(table, issues, source, "update_mode")? {
+        UpdateMode::Notify => Some(UpdateMode::Notify),
+        UpdateMode::Auto { install_window } => match TimeWindow::try_new(
+            install_window.start_hour as u32,
+            install_window.start_minute as u32,
+            install_window.end_hour as u32,
+            install_window.end_minute as u32,
+        ) {
+            Ok(install_window) => Some(UpdateMode::Auto { install_window }),
+            Err(err) => {
+                PolicyIssue::record(
+                    issues,
+                    source,
+                    "update_mode.install_window",
+                    format!("{install_window:?}"),
+                    err.to_string(),
+                );
+                None
+            }
+        },
+    }
+}
+
+/// TOML counterpart of [`map_registry_policy`]'s `Custom` proxy handling:
+/// decodes `proxy`, then rejects a `Custom` variant with an empty host or an
+/// invalid port (`0`, matching [`validate_port`]) instead of accepting it
+/// as-is.
+fn toml_proxy_mode(
+    table: &mut toml::Table,
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+) -> Option<ProxyMode> {
+    match toml_field::<ProxyMode>(table, issues, source, "proxy")? {
+        ProxyMode::System => Some(ProxyMode::System),
+        ProxyMode::Custom(config) => {
+            if config.host.trim().is_empty() {
+                PolicyIssue::record(
+                    issues,
+                    source,
+                    "proxy.host",
+                    config.host.clone(),
+                    "ProxyMode=Custom requires a non-empty host",
+                );
+                return None;
+            }
+            match validate_port(config.port as u32) {
+                Ok(port) => Some(ProxyMode::Custom(ProxyConfig { port, ..config })),
+                Err(reason) => {
+                    PolicyIssue::record(
+                        issues,
+                        source,
+                        "proxy.port",
+                        config.port.to_string(),
+                        reason,
+                    );
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Builds an [`AdminPolicy`] from an already-parsed TOML table: unknown
+/// top-level keys and per-field decode/validation failures are each
+/// reported as a [`PolicyIssue`] and leave that field unmanaged, without
+/// discarding the rest of the table's valid keys.
+fn build_admin_policy_from_toml(
+    mut table: toml::Table,
+    source: &str,
+) -> (AdminPolicy, Vec<PolicyIssue>) {
+    let mut issues = Vec::new();
+
+    let unknown_keys: Vec<String> = table
+        .keys()
+        .filter(|key| !KNOWN_TOML_KEYS.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    for key in unknown_keys {
+        let value = table.get(&key).map(toml_value_display).unwrap_or_default();
+        PolicyIssue::record(&mut issues, source, &key, value, "unknown admin policy key");
+    }
+
+    let theme = toml_field::<ThemeChoice>(&mut table, &mut issues, source, "theme");
+    let window_mode = toml_field::<WindowMode>(&mut table, &mut issues, source, "window_mode");
+    let update_mode = toml_update_mode(&mut table, &mut issues, source);
+    let session_logging_default =
+        toml_field::<bool>(&mut table, &mut issues, source, "session_logging_default");
+    let osc52_policy = toml_field::<Osc52Policy>(&mut table, &mut issues, source, "osc52_policy");
+    let local_api_enabled =
+        toml_field::<bool>(&mut table, &mut issues, source, "local_api_enabled");
+    let proxy = toml_proxy_mode(&mut table, &mut issues, source);
+    let log_level = toml_field::<LogLevel>(&mut table, &mut issues, source, "log_level");
+    let pkcs11_module_path =
+        toml_field::<Option<PathBuf>>(&mut table, &mut issues, source, "pkcs11_module_path");
+
+    (
+        AdminPolicy {
+            theme,
+            window_mode,
+            update_mode,
+            session_logging_default,
+            osc52_policy,
+            local_api_enabled,
+            proxy,
+            log_level,
+            pkcs11_module_path,
+        },
+        issues,
+    )
+}
+
+/// Parses one policy TOML file's contents into an [`AdminPolicy`] plus any
+/// [`PolicyIssue`]s found along the way. Every field is independently
+/// optional (missing key -> `None`, not an error), matching the "absent
+/// means unmanaged" convention. Only returns `Err` when `raw` is not valid
+/// TOML at all (structural parse failure) - a present-but-invalid value for
+/// a known key is instead reported as a [`PolicyIssue`] so the rest of the
+/// file's valid keys still apply. `source` (the file path, as displayed)
+/// identifies the file in each [`PolicyIssue`].
+fn parse_policy_toml(
+    raw: &str,
+    source: &str,
+) -> Result<(AdminPolicy, Vec<PolicyIssue>), toml::de::Error> {
+    let table: toml::Table = toml::from_str(raw)?;
+    Ok(build_admin_policy_from_toml(table, source))
+}
+
+/// Reads every `*.toml` file directly under `dir`, parses each with
+/// [`parse_policy_toml`], and merges them in lexicographic filename order
+/// (later files override earlier ones for any field both set) into one
+/// [`AdminPolicy`], collecting every file's [`PolicyIssue`]s along the way.
+/// A missing `dir` resolves to an empty (no-op) policy, not an error. A
+/// file that fails to parse as TOML at all is skipped (with a warning)
+/// rather than aborting the whole load; a file that parses but has
+/// individual invalid/unknown keys still contributes its other valid keys.
+/// No ownership check is performed here - see [`load_from_directory`] for
+/// the unix entry point that adds one. `pub` (and not `cfg(unix)`-gated) so
+/// the Linux reader's I/O is unit-testable by pointing it at a tempdir on
+/// any host OS, per this item's testability requirement.
+pub fn merge_policy_files(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return (AdminPolicy::default(), Vec::new()),
+    };
+
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .collect();
+    paths.sort();
+
+    let mut policy = AdminPolicy::default();
+    let mut issues = Vec::new();
+
+    for path in paths {
+        let source = path.display().to_string();
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(_) => {
+                tracing::warn!(path = %source, "failed to read admin policy file, skipping");
+                continue;
+            }
+        };
+        match parse_policy_toml(&raw, &source) {
+            Ok((overlay, mut file_issues)) => {
+                issues.append(&mut file_issues);
+                policy = merge_admin_policy(policy, overlay);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %source,
+                    error = %err,
+                    "failed to parse admin policy file, skipping"
+                );
+            }
+        }
+    }
+
+    (policy, issues)
+}
+
+/// `true` when `dir`'s owning uid is `0` (root). Unix-only - ownership in
+/// this sense has no equivalent on Windows, which uses the registry
+/// instead of a filesystem policy directory.
+#[cfg(unix)]
+fn directory_is_root_owned(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::metadata(dir)
+        .map(|meta| meta.uid() == 0)
+        .unwrap_or(false)
+}
+
+/// unix entry point: honors `dir` only when it exists and its ownership
+/// check passes (best-effort - see module docs and
+/// `temp/research/security.md` section 10). A directory that fails or is
+/// unsupported for the check is logged and ignored rather than trusted.
+#[cfg(unix)]
+pub fn load_from_directory(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
+    if !dir.exists() {
+        return (AdminPolicy::default(), Vec::new());
+    }
+    if !directory_is_root_owned(dir) {
+        tracing::warn!(
+            dir = %dir.display(),
+            "admin policy directory is not root-owned, ignoring"
+        );
+        return (AdminPolicy::default(), Vec::new());
+    }
+    merge_policy_files(dir)
+}
+
+/// Reads a single named value from an admin policy source, abstracted so
+/// [`map_registry_policy`] is unit-testable with a mock source that never
+/// touches the real registry.
+pub(crate) trait PolicySource {
+    fn string(&self, name: &str) -> Option<String>;
+    fn dword(&self, name: &str) -> Option<u32>;
+}
+
+/// Reads `name` as a string and maps it through `parse`, rejecting a
+/// present-but-unrecognized value instead of silently returning `None`:
+/// records a [`PolicyIssue`] and warns naming `name` and the raw value.
+/// Shared by every plain-enum registry value (`Theme`, `WindowMode`,
+/// `Osc52Policy`, `LogLevel`); `UpdateMode` and `ProxyMode` have extra
+/// dependent DWORDs/values so they're handled separately below.
+fn registry_enum<T>(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
+    let raw = source.string(name)?;
+    match parse(&raw) {
+        Some(value) => Some(value),
+        None => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                name,
+                raw,
+                "unrecognized value (accepted values are case-sensitive exact names)",
+            );
+            None
+        }
+    }
+}
+
+fn registry_update_mode(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+) -> Option<UpdateMode> {
+    let raw = source.string("UpdateMode")?;
+    match raw.as_str() {
+        "Notify" => Some(UpdateMode::Notify),
+        "Auto" => {
+            let start_hour = source.dword("UpdateInstallWindowStartHour").unwrap_or(0);
+            let start_minute = source.dword("UpdateInstallWindowStartMinute").unwrap_or(0);
+            let end_hour = source.dword("UpdateInstallWindowEndHour").unwrap_or(0);
+            let end_minute = source.dword("UpdateInstallWindowEndMinute").unwrap_or(0);
+            match TimeWindow::try_new(start_hour, start_minute, end_hour, end_minute) {
+                Ok(install_window) => Some(UpdateMode::Auto { install_window }),
+                Err(err) => {
+                    PolicyIssue::record(
+                        issues,
+                        "registry",
+                        "UpdateInstallWindow",
+                        format!("{start_hour}:{start_minute}-{end_hour}:{end_minute}"),
+                        err.to_string(),
+                    );
+                    None
+                }
+            }
+        }
+        _ => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                "UpdateMode",
+                raw,
+                "unrecognized value (accepted values are case-sensitive exact names)",
+            );
+            None
+        }
+    }
+}
+
+fn registry_custom_proxy(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+) -> Option<ProxyMode> {
+    let host = match source.string("ProxyHost") {
+        Some(host) if !host.trim().is_empty() => host,
+        _ => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                "ProxyHost",
+                String::new(),
+                "ProxyMode=Custom requires a non-empty ProxyHost",
+            );
+            return None;
+        }
+    };
+
+    let port_raw = match source.dword("ProxyPort") {
+        Some(port_raw) => port_raw,
+        None => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                "ProxyPort",
+                String::new(),
+                "ProxyMode=Custom requires a ProxyPort",
+            );
+            return None;
+        }
+    };
+    let port = match validate_port(port_raw) {
+        Ok(port) => port,
+        Err(reason) => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                "ProxyPort",
+                port_raw.to_string(),
+                reason,
+            );
+            return None;
+        }
+    };
+
+    let kind = match source.string("ProxyKind").as_deref() {
+        None => ProxyKind::Http,
+        Some("Http") => ProxyKind::Http,
+        Some("Socks") => ProxyKind::Socks,
+        Some(other) => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                "ProxyKind",
+                other.to_string(),
+                "unrecognized value (accepted values are case-sensitive exact names)",
+            );
+            return None;
+        }
+    };
+
+    Some(ProxyMode::Custom(ProxyConfig {
+        kind,
+        host,
+        port,
+        credential: None,
+    }))
+}
+
+fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> Option<ProxyMode> {
+    let raw = source.string("ProxyMode")?;
+    match raw.as_str() {
+        "System" => Some(ProxyMode::System),
+        "Custom" => registry_custom_proxy(source, issues),
+        _ => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                "ProxyMode",
+                raw,
+                "unrecognized value (accepted values are case-sensitive exact names)",
+            );
+            None
+        }
+    }
+}
+
+/// Maps named registry values to [`AdminPolicy`] fields, plus every
+/// [`PolicyIssue`] found along the way. Pure value-mapping, no registry
+/// I/O, so it is unit-testable on any host OS via a mock [`PolicySource`].
+///
+/// Accepted values are case-sensitive exact names; a present-but-invalid
+/// value (unrecognized enum string, DWORD out of range, unknown
+/// `ProxyKind`, `ProxyMode=Custom` missing/invalid host or port) is
+/// rejected rather than mapped to a default or truncated - the field stays
+/// unmanaged (`None`) and the rejection is reported as a [`PolicyIssue`]
+/// (and `tracing::warn!`), never a panic.
+///
+/// Value names: `Theme`, `WindowMode`, `UpdateMode` (+
+/// `UpdateInstallWindowStart{Hour,Minute}` / `...End{Hour,Minute}` DWORDs
+/// when `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
+/// `LocalApiEnabled` (DWORD), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
+/// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
+/// empty locks to auto-discovery).
+pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
+    let mut issues = Vec::new();
+
+    let theme = registry_enum(source, &mut issues, "Theme", |value| match value {
+        "Dark" => Some(ThemeChoice::Dark),
+        "Light" => Some(ThemeChoice::Light),
+        "System" => Some(ThemeChoice::System),
+        _ => None,
+    });
+
+    let window_mode = registry_enum(source, &mut issues, "WindowMode", |value| match value {
+        "Central" => Some(WindowMode::Central),
+        "SessionList" => Some(WindowMode::SessionList),
+        _ => None,
+    });
+
+    let update_mode = registry_update_mode(source, &mut issues);
+
+    let session_logging_default = source
+        .dword("SessionLoggingDefault")
+        .map(|value| value != 0);
+
+    let osc52_policy = registry_enum(source, &mut issues, "Osc52Policy", |value| match value {
+        "Deny" => Some(Osc52Policy::Deny),
+        "Prompt" => Some(Osc52Policy::Prompt),
+        "Allow" => Some(Osc52Policy::Allow),
+        _ => None,
+    });
+
+    let local_api_enabled = source.dword("LocalApiEnabled").map(|value| value != 0);
+
+    let proxy = registry_proxy(source, &mut issues);
+
+    let log_level = registry_enum(source, &mut issues, "LogLevel", |value| match value {
+        "Error" => Some(LogLevel::Error),
+        "Warn" => Some(LogLevel::Warn),
+        "Info" => Some(LogLevel::Info),
+        "Debug" => Some(LogLevel::Debug),
+        "Trace" => Some(LogLevel::Trace),
+        _ => None,
+    });
+
+    let pkcs11_module_path = source.string("Pkcs11ModulePath").map(|value| {
+        if value.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(value))
+        }
+    });
+
+    (
+        AdminPolicy {
+            theme,
+            window_mode,
+            update_mode,
+            session_logging_default,
+            osc52_policy,
+            local_api_enabled,
+            proxy,
+            log_level,
+            pkcs11_module_path,
+        },
+        issues,
+    )
+}
+
+#[cfg(windows)]
+mod windows_io {
+    use super::{AdminPolicy, PolicyIssue, PolicySource, map_registry_policy};
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+
+    impl PolicySource for RegKey {
+        fn string(&self, name: &str) -> Option<String> {
+            self.get_value(name).ok()
+        }
+
+        fn dword(&self, name: &str) -> Option<u32> {
+            self.get_value(name).ok()
+        }
+    }
+
+    /// Real registry I/O: opens `key_path` under `HKEY_LOCAL_MACHINE` and
+    /// maps its values. A missing key/hive is "no policy", not an error.
+    /// Never writes to the registry.
+    pub fn load_from_registry(key_path: &str) -> (AdminPolicy, Vec<PolicyIssue>) {
+        match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(key_path) {
+            Ok(key) => map_registry_policy(&key),
+            Err(_) => (AdminPolicy::default(), Vec::new()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct MockSource {
+        strings: HashMap<&'static str, String>,
+        dwords: HashMap<&'static str, u32>,
+    }
+
+    impl PolicySource for MockSource {
+        fn string(&self, name: &str) -> Option<String> {
+            self.strings.get(name).cloned()
+        }
+
+        fn dword(&self, name: &str) -> Option<u32> {
+            self.dwords.get(name).copied()
+        }
+    }
+
+    #[test]
+    fn map_registry_policy_reads_only_present_values() {
+        let source = MockSource {
+            strings: HashMap::from([("Theme", "Dark".to_string())]),
+            dwords: HashMap::new(),
+        };
+
+        let (policy, issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.theme, Some(ThemeChoice::Dark));
+        assert_eq!(policy.window_mode, None);
+        assert_eq!(policy.local_api_enabled, None);
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn map_registry_policy_maps_every_field() {
+        let source = MockSource {
+            strings: HashMap::from([
+                ("Theme", "Light".to_string()),
+                ("WindowMode", "SessionList".to_string()),
+                ("UpdateMode", "Auto".to_string()),
+                ("Osc52Policy", "Allow".to_string()),
+                ("ProxyMode", "Custom".to_string()),
+                ("ProxyKind", "Socks".to_string()),
+                ("ProxyHost", "proxy.example".to_string()),
+                ("LogLevel", "Trace".to_string()),
+                ("Pkcs11ModulePath", "/usr/lib/opensc-pkcs11.so".to_string()),
+            ]),
+            dwords: HashMap::from([
+                ("UpdateInstallWindowStartHour", 1),
+                ("UpdateInstallWindowStartMinute", 30),
+                ("UpdateInstallWindowEndHour", 3),
+                ("UpdateInstallWindowEndMinute", 0),
+                ("SessionLoggingDefault", 1),
+                ("LocalApiEnabled", 1),
+                ("ProxyPort", 1080),
+            ]),
+        };
+
+        let (policy, issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.theme, Some(ThemeChoice::Light));
+        assert_eq!(policy.window_mode, Some(WindowMode::SessionList));
+        assert_eq!(
+            policy.update_mode,
+            Some(UpdateMode::Auto {
+                install_window: TimeWindow {
+                    start_hour: 1,
+                    start_minute: 30,
+                    end_hour: 3,
+                    end_minute: 0,
+                }
+            })
+        );
+        assert_eq!(policy.session_logging_default, Some(true));
+        assert_eq!(policy.osc52_policy, Some(Osc52Policy::Allow));
+        assert_eq!(policy.local_api_enabled, Some(true));
+        assert_eq!(
+            policy.proxy,
+            Some(ProxyMode::Custom(ProxyConfig {
+                kind: ProxyKind::Socks,
+                host: "proxy.example".into(),
+                port: 1080,
+                credential: None,
+            }))
+        );
+        assert_eq!(policy.log_level, Some(LogLevel::Trace));
+        assert_eq!(
+            policy.pkcs11_module_path,
+            Some(Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")))
+        );
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn map_registry_policy_empty_pkcs11_path_locks_to_auto_discovery() {
+        let source = MockSource {
+            strings: HashMap::from([("Pkcs11ModulePath", String::new())]),
+            dwords: HashMap::new(),
+        };
+
+        let (policy, _issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.pkcs11_module_path, Some(None));
+    }
+
+    /// Acceptance criterion: an unrecognized (including merely lowercase)
+    /// enum string is rejected rather than silently mapped to `None` - the
+    /// field stays unmanaged *and* a `PolicyIssue` naming the registry value
+    /// and the bad value is recorded. Covers problem 1 (`Osc52Policy =
+    /// "deny"`, a lowercase variant of a valid name).
+    #[test]
+    fn map_registry_policy_rejects_unrecognized_enum_string_and_records_an_issue() {
+        let source = MockSource {
+            strings: HashMap::from([("Osc52Policy", "deny".to_string())]),
+            dwords: HashMap::new(),
+        };
+
+        let (policy, issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.osc52_policy, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].source, "registry");
+        assert_eq!(issues[0].key, "Osc52Policy");
+        assert_eq!(issues[0].value, "deny");
+    }
+
+    /// Acceptance criterion: an out-of-range install-window DWORD (hour
+    /// `300`) is rejected outright, not truncated (`300 as u8 == 44`).
+    /// Covers problem 2's install-window truncation.
+    #[test]
+    fn map_registry_policy_rejects_out_of_range_install_window_hour_instead_of_truncating() {
+        let source = MockSource {
+            strings: HashMap::from([("UpdateMode", "Auto".to_string())]),
+            dwords: HashMap::from([("UpdateInstallWindowStartHour", 300)]),
+        };
+
+        let (policy, issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.update_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].reason, "hour 300 is out of range 0-23");
+    }
+
+    /// Acceptance criterion: an out-of-range `ProxyPort` DWORD (`70000`,
+    /// above `u16::MAX`) is rejected outright, not truncated
+    /// (`70000 as u16 == 4464`). Covers problem 2's port truncation.
+    #[test]
+    fn map_registry_policy_rejects_out_of_range_proxy_port_instead_of_truncating() {
+        let source = MockSource {
+            strings: HashMap::from([
+                ("ProxyMode", "Custom".to_string()),
+                ("ProxyHost", "proxy.example".to_string()),
+            ]),
+            dwords: HashMap::from([("ProxyPort", 70_000)]),
+        };
+
+        let (policy, issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.proxy, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ProxyPort");
+        assert_eq!(issues[0].value, "70000");
+    }
+
+    /// Acceptance criterion: an unknown `ProxyKind` is rejected, not
+    /// defaulted to `Http`. Covers problem 2's silent `ProxyKind` fallback.
+    #[test]
+    fn map_registry_policy_rejects_unknown_proxy_kind_instead_of_defaulting_to_http() {
+        let source = MockSource {
+            strings: HashMap::from([
+                ("ProxyMode", "Custom".to_string()),
+                ("ProxyHost", "proxy.example".to_string()),
+                ("ProxyKind", "Wireguard".to_string()),
+            ]),
+            dwords: HashMap::from([("ProxyPort", 1080)]),
+        };
+
+        let (policy, issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.proxy, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ProxyKind");
+        assert_eq!(issues[0].value, "Wireguard");
+    }
+
+    /// Acceptance criterion: `ProxyMode = Custom` with no `ProxyHost` is
+    /// rejected with a recorded issue, not silently mapped to `None`.
+    #[test]
+    fn map_registry_policy_rejects_custom_proxy_missing_host() {
+        let source = MockSource {
+            strings: HashMap::from([("ProxyMode", "Custom".to_string())]),
+            dwords: HashMap::from([("ProxyPort", 1080)]),
+        };
+
+        let (policy, issues) = map_registry_policy(&source);
+
+        assert_eq!(policy.proxy, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ProxyHost");
+    }
+
+    /// Acceptance criterion: the Windows policy reader returns an
+    /// empty/no-op `AdminPolicy` (not an error) when the registry key does
+    /// not exist. Runs for real against `HKEY_LOCAL_MACHINE` with a bogus
+    /// subkey path - no write, no dependency on an actual policy key.
+    #[test]
+    #[cfg(windows)]
+    fn windows_reader_returns_empty_policy_when_key_is_missing() {
+        let (policy, issues) =
+            windows_io::load_from_registry(r"Software\Policies\TransitusDoesNotExist-2-3-test");
+
+        assert_eq!(policy, AdminPolicy::default());
+        assert!(issues.is_empty());
+    }
+
+    /// Acceptance criterion: the Linux reader returns an empty/no-op
+    /// `AdminPolicy` (not an error) when `/etc/transitus/policy.d/` (or any
+    /// directory) does not exist. Cross-platform: this exercises the pure
+    /// I/O helper directly, not the unix-gated ownership-checked entry
+    /// point, so it runs on this Windows host too.
+    #[test]
+    fn merge_policy_files_returns_empty_policy_when_directory_is_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("does-not-exist");
+
+        let (policy, issues) = merge_policy_files(&missing);
+
+        assert_eq!(policy, AdminPolicy::default());
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn merge_policy_files_merges_files_in_lexicographic_order_later_wins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-base.toml"),
+            "theme = \"Dark\"\nlocal_api_enabled = false\n",
+        )
+        .expect("write base");
+        std::fs::write(dir.path().join("20-override.toml"), "theme = \"Light\"\n")
+            .expect("write override");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(policy.theme, Some(ThemeChoice::Light));
+        assert_eq!(policy.local_api_enabled, Some(false));
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn merge_policy_files_skips_unparsable_files_without_failing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("10-bad.toml"), "not = = valid toml").expect("write bad");
+        std::fs::write(
+            dir.path().join("20-good.toml"),
+            "local_api_enabled = true\n",
+        )
+        .expect("write good");
+
+        let (policy, _issues) = merge_policy_files(dir.path());
+
+        assert_eq!(policy.local_api_enabled, Some(true));
+    }
+
+    /// Acceptance criterion: a misspelled top-level TOML key (`osc52_polcy`)
+    /// is reported as an issue rather than silently ignored by serde, while
+    /// the file's other, correctly-spelled keys still apply. Covers problem
+    /// 3's unknown-key check.
+    #[test]
+    fn merge_policy_files_warns_on_misspelled_key_but_still_applies_other_keys_in_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-policy.toml"),
+            "osc52_polcy = \"Deny\"\ntheme = \"Dark\"\n",
+        )
+        .expect("write policy file");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(policy.osc52_policy, None);
+        assert_eq!(policy.theme, Some(ThemeChoice::Dark));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "osc52_polcy");
+        assert_eq!(issues[0].reason, "unknown admin policy key");
+    }
+
+    /// Acceptance criterion: an in-range-for-`u8` but semantically invalid
+    /// hour (`30`) in a TOML `update_mode.install_window` is rejected
+    /// rather than accepted as-is. Covers problem 3's range check.
+    #[test]
+    fn merge_policy_files_rejects_toml_install_window_hour_out_of_range() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-policy.toml"),
+            concat!(
+                "[update_mode]\n",
+                "mode = \"Auto\"\n",
+                "[update_mode.install_window]\n",
+                "start_hour = 30\n",
+                "start_minute = 0\n",
+                "end_hour = 3\n",
+                "end_minute = 0\n",
+            ),
+        )
+        .expect("write policy file");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(policy.update_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "update_mode.install_window");
+        assert_eq!(issues[0].reason, "hour 30 is out of range 0-23");
+    }
+
+    /// Acceptance criterion: a TOML `proxy.port` of `0` is rejected the same
+    /// way an out-of-range registry `ProxyPort` DWORD is.
+    #[test]
+    fn merge_policy_files_rejects_toml_proxy_port_zero() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-policy.toml"),
+            concat!(
+                "[proxy]\n",
+                "Custom = { kind = \"Http\", host = \"proxy.example\", port = 0 }\n",
+            ),
+        )
+        .expect("write policy file");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(policy.proxy, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "proxy.port");
+    }
+
+    /// Acceptance criterion: a Linux policy directory owned by a non-root
+    /// user is ignored (logged and skipped) rather than honored. unix-only:
+    /// the root-ownership check has no meaning on Windows, and a tempdir on
+    /// this Windows host has no unix uid to assert against. When the test
+    /// process itself runs as root (e.g. CI containers), `tempfile` hands
+    /// back a root-owned directory, which the check under test would honor
+    /// - so this reassigns ownership to a non-root uid first, proving the
+    /// check regardless of the running uid. Outside root this reassignment
+    /// is a no-op path: the tempdir is already non-root-owned.
+    #[test]
+    #[cfg(unix)]
+    fn non_root_owned_policy_directory_is_ignored() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let policy_file = dir.path().join("10-policy.toml");
+        std::fs::write(&policy_file, "session_logging_default = true\n")
+            .expect("write policy file");
+
+        let running_as_root = std::fs::metadata(dir.path())
+            .expect("tempdir metadata")
+            .uid()
+            == 0;
+        if running_as_root {
+            const NON_ROOT_UID: u32 = 65534;
+            std::os::unix::fs::chown(dir.path(), Some(NON_ROOT_UID), Some(NON_ROOT_UID))
+                .expect("chown tempdir to non-root uid");
+            std::os::unix::fs::chown(&policy_file, Some(NON_ROOT_UID), Some(NON_ROOT_UID))
+                .expect("chown policy file to non-root uid");
+        }
+
+        let (policy, issues) = load_from_directory(dir.path());
+
+        assert_eq!(policy, AdminPolicy::default());
+        assert!(issues.is_empty());
+    }
+}

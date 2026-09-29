@@ -1,0 +1,779 @@
+//! Typed, one-file-per-entity TOML stores built on
+//! [`super::atomic_write::AtomicWriter`], [`super::backup::BackupRotator`],
+//! [`super::lock::FileLock`] and [`super::migration::Migrator`]: a
+//! [`TypedStore<T>`] holds many entities under `<kind>/<uuid>.toml`, and a
+//! [`SingletonStore<T>`] holds exactly one entity at a fixed file name (used
+//! by 2-3's `UserSettings`).
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+
+use super::atomic_write::{AtomicWriteError, AtomicWriter};
+use super::backup::BackupRotator;
+use super::lock::{FileLock, LockError};
+use super::migration::{MigrationError, Migrator};
+
+/// A store's write lock is only ever held for the duration of one save,
+/// delete, purge or update (see [`super::lock`]); a stuck lock past this
+/// timeout means another process is genuinely wedged, not just mid-write.
+const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A serializable type carrying 2-1's `schema_version` convention.
+/// Implemented for every stored type in `storage.rs` rather than in
+/// `model/`, which stays pure data per its module docs.
+pub trait Versioned: Serialize + DeserializeOwned + Clone {
+    /// Current schema version this type's Rust definition matches.
+    const SCHEMA_VERSION: u32;
+    fn schema_version(&self) -> u32;
+}
+
+/// A [`Versioned`] type with a stable id, stored one file per entity under
+/// its own kind directory (e.g. `sessions/`, `profiles/color/`).
+pub trait StoredEntity: Versioned {
+    type Id: Copy + Eq + std::hash::Hash + Send + 'static;
+    /// Directory name (relative to the store root) entities of this type
+    /// live under; may contain `/` for nested kinds (e.g. `profiles/color`).
+    const KIND_DIR: &'static str;
+
+    fn id(&self) -> Self::Id;
+    fn id_uuid(id: Self::Id) -> Uuid;
+    fn id_from_uuid(uuid: Uuid) -> Self::Id;
+}
+
+/// The result of a successful load: either the primary file parsed cleanly,
+/// or it was corrupt and the newest valid backup was used instead. Callers
+/// that care should surface [`Loaded::FromBackup`] as a warning; storage
+/// itself already logs one via `tracing::warn!`.
+#[derive(Debug, Clone)]
+pub enum Loaded<T> {
+    Fresh(T),
+    FromBackup { value: T, backup_path: PathBuf },
+}
+
+impl<T> Loaded<T> {
+    pub fn value(&self) -> &T {
+        match self {
+            Loaded::Fresh(value) | Loaded::FromBackup { value, .. } => value,
+        }
+    }
+
+    pub fn into_value(self) -> T {
+        match self {
+            Loaded::Fresh(value) | Loaded::FromBackup { value, .. } => value,
+        }
+    }
+
+    pub fn used_backup(&self) -> bool {
+        matches!(self, Loaded::FromBackup { .. })
+    }
+
+    /// Applies a fallible conversion to the value, keeping whether it came
+    /// from a backup.
+    pub fn try_map<U, E>(self, f: impl FnOnce(T) -> Result<U, E>) -> Result<Loaded<U>, E> {
+        Ok(match self {
+            Loaded::Fresh(value) => Loaded::Fresh(f(value)?),
+            Loaded::FromBackup { value, backup_path } => Loaded::FromBackup {
+                value: f(value)?,
+                backup_path,
+            },
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    /// No file exists for the requested id/name - distinct from a failed
+    /// load, not an error condition callers need to treat as corruption.
+    #[error("no entity found for `{0}`")]
+    NotFound(String),
+    /// The primary file and every backup failed to load.
+    #[error("failed to load `{path}`, and no backup could be loaded either: {last_error}")]
+    CorruptNoBackup { path: PathBuf, last_error: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error(transparent)]
+    Write(#[from] AtomicWriteError),
+    #[error("failed to rotate backup: {0}")]
+    Backup(#[source] io::Error),
+    #[error("failed to serialize value as TOML: {0}")]
+    Serialize(#[from] toml::ser::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ParseFailure {
+    #[error("failed to read file: {0}")]
+    Io(#[from] io::Error),
+    #[error("failed to parse TOML: {0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("file has no `schema_version` field")]
+    MissingSchemaVersion,
+    #[error("file's schema_version {0} is newer than this build supports ({1})")]
+    FutureSchema(u32, u32),
+    #[error(transparent)]
+    Migration(#[from] MigrationError),
+    #[error("migrated value does not match the target type: {0}")]
+    Deserialize(String),
+}
+
+fn parse_with_migration<T: Versioned>(
+    raw: &str,
+    migrator: &Migrator<T>,
+) -> Result<T, ParseFailure> {
+    let value: toml::Value = toml::from_str(raw)?;
+    let stored_version = match &value {
+        toml::Value::Table(table) => table
+            .get("schema_version")
+            .and_then(toml::Value::as_integer),
+        _ => None,
+    }
+    .ok_or(ParseFailure::MissingSchemaVersion)? as u32;
+
+    let value = match stored_version.cmp(&T::SCHEMA_VERSION) {
+        std::cmp::Ordering::Greater => {
+            return Err(ParseFailure::FutureSchema(
+                stored_version,
+                T::SCHEMA_VERSION,
+            ));
+        }
+        std::cmp::Ordering::Less => migrator.migrate(value, stored_version, T::SCHEMA_VERSION)?,
+        std::cmp::Ordering::Equal => value,
+    };
+
+    value
+        .try_into()
+        .map_err(|err: toml::de::Error| ParseFailure::Deserialize(err.to_string()))
+}
+
+fn read_and_parse<T: Versioned>(path: &Path, migrator: &Migrator<T>) -> Result<T, ParseFailure> {
+    let raw = fs::read_to_string(path)?;
+    parse_with_migration(&raw, migrator)
+}
+
+/// Shared load-with-backup-fallback logic for [`TypedStore`] and
+/// [`SingletonStore`]: a corrupt/unparsable primary file logs a warning and
+/// falls back to the newest backup that parses, only erroring when every
+/// backup also fails.
+fn load_with_fallback<T: Versioned>(
+    primary: &Path,
+    rotator: &BackupRotator,
+    migrator: &Migrator<T>,
+    display_name: &str,
+) -> Result<Loaded<T>, LoadError> {
+    if !primary.exists() {
+        return Err(LoadError::NotFound(display_name.to_string()));
+    }
+
+    match read_and_parse(primary, migrator) {
+        Ok(value) => Ok(Loaded::Fresh(value)),
+        Err(primary_err) => {
+            tracing::warn!(
+                path = %primary.display(),
+                error = %primary_err,
+                "store file failed to load, attempting the newest valid backup"
+            );
+
+            let backups = rotator.list_backups(display_name).unwrap_or_default();
+            for backup_path in backups {
+                if let Ok(value) = read_and_parse(&backup_path, migrator) {
+                    tracing::warn!(
+                        primary = %primary.display(),
+                        backup = %backup_path.display(),
+                        "loaded from backup after the primary file failed to parse"
+                    );
+                    return Ok(Loaded::FromBackup { value, backup_path });
+                }
+            }
+
+            Err(LoadError::CorruptNoBackup {
+                path: primary.to_path_buf(),
+                last_error: primary_err.to_string(),
+            })
+        }
+    }
+}
+
+/// Backs up the current file (if any), then atomically writes `value` in
+/// its place, holding `lock_dir`'s advisory lock for the duration.
+fn save_with_lock<T: Versioned>(
+    path: &Path,
+    lock_dir: &Path,
+    rotator: &BackupRotator,
+    display_name: &str,
+    value: &T,
+) -> Result<(), StoreError> {
+    let _lock = FileLock::acquire_timeout(lock_dir, DEFAULT_LOCK_TIMEOUT)?;
+    write_locked(path, rotator, display_name, value)
+}
+
+/// The backup-then-atomic-write step; the caller must already hold the
+/// store's lock ([`FileLock`] is not re-entrant).
+fn write_locked<T: Versioned>(
+    path: &Path,
+    rotator: &BackupRotator,
+    display_name: &str,
+    value: &T,
+) -> Result<(), StoreError> {
+    rotator
+        .rotate(display_name, path)
+        .map_err(StoreError::Backup)?;
+    let contents = toml::to_string_pretty(value)?;
+    AtomicWriter::write(path, contents.as_bytes())?;
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), StoreError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(StoreError::Io(err)),
+    }
+}
+
+/// One directory of `<uuid>.toml` files for a single [`StoredEntity`] type.
+pub struct TypedStore<T: StoredEntity> {
+    dir: PathBuf,
+    rotator: BackupRotator,
+    migrator: Migrator<T>,
+}
+
+impl<T: StoredEntity> TypedStore<T> {
+    /// Opens (creating if needed) `<data_root>/<T::KIND_DIR>` as this
+    /// type's store directory, with the private-directory permission
+    /// convention applied to it and its `.backups` subdirectory.
+    pub fn open(data_root: &Path, max_backups: usize) -> io::Result<Self> {
+        let dir = data_root.join(T::KIND_DIR);
+        super::ensure_private_dir(&dir)?;
+        let backup_dir = dir.join(".backups");
+        super::ensure_private_dir(&backup_dir)?;
+        Ok(Self {
+            dir,
+            rotator: BackupRotator::new(backup_dir, max_backups),
+            migrator: Migrator::new(),
+        })
+    }
+
+    #[must_use]
+    pub fn with_migrator(mut self, migrator: Migrator<T>) -> Self {
+        self.migrator = migrator;
+        self
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn file_stem(id: T::Id) -> String {
+        T::id_uuid(id).to_string()
+    }
+
+    fn entity_path(&self, id: T::Id) -> PathBuf {
+        self.dir.join(format!("{}.toml", Self::file_stem(id)))
+    }
+
+    pub fn load(&self, id: T::Id) -> Result<Loaded<T>, LoadError> {
+        load_with_fallback(
+            &self.entity_path(id),
+            &self.rotator,
+            &self.migrator,
+            &Self::file_stem(id),
+        )
+    }
+
+    pub fn save(&self, value: &T) -> Result<(), StoreError> {
+        let id = value.id();
+        save_with_lock(
+            &self.entity_path(id),
+            &self.dir,
+            &self.rotator,
+            &Self::file_stem(id),
+            value,
+        )
+    }
+
+    /// Every id with a `<uuid>.toml` file directly in this store's
+    /// directory (the `.backups` subdirectory and `.lock` file are not
+    /// entities and are skipped).
+    pub fn list(&self) -> io::Result<Vec<T::Id>> {
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+                continue;
+            }
+            if let Some(uuid) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| Uuid::parse_str(stem).ok())
+            {
+                ids.push(T::id_from_uuid(uuid));
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Backs up and removes the entity's file. Removing an id with no file
+    /// is not an error.
+    pub fn delete(&self, id: T::Id) -> Result<(), StoreError> {
+        let path = self.entity_path(id);
+        let _lock = FileLock::acquire_timeout(&self.dir, DEFAULT_LOCK_TIMEOUT)?;
+        self.rotator
+            .rotate(&Self::file_stem(id), &path)
+            .map_err(StoreError::Backup)?;
+        remove_if_exists(&path)
+    }
+
+    /// Removes the entity's file and every backup of it, without taking a
+    /// new one - for data that must not outlive its deletion (the vault's
+    /// encrypted entries). Removing an id with no file is not an error, so
+    /// a purge that failed partway can simply be retried. Files are
+    /// unlinked, not overwritten: on SSDs and copy-on-write filesystems an
+    /// overwrite gives no erasure guarantee anyway.
+    pub fn purge(&self, id: T::Id) -> Result<(), StoreError> {
+        let _lock = FileLock::acquire_timeout(&self.dir, DEFAULT_LOCK_TIMEOUT)?;
+        remove_if_exists(&self.entity_path(id))?;
+        self.rotator.purge(&Self::file_stem(id))?;
+        Ok(())
+    }
+}
+
+/// A single fixed-name file (e.g. `settings.toml`) sharing `TypedStore`'s
+/// atomic-write, backup and lock primitives, for [`Versioned`] types that
+/// have exactly one instance rather than an id-keyed collection - 2-3's
+/// `UserSettings`.
+pub struct SingletonStore<T: Versioned> {
+    path: PathBuf,
+    name: String,
+    rotator: BackupRotator,
+    migrator: Migrator<T>,
+}
+
+impl<T: Versioned> SingletonStore<T> {
+    /// Opens `<data_root>/<file_name>` as this singleton's file, with the
+    /// private-directory permission convention applied to `data_root` and
+    /// its `.backups` subdirectory.
+    pub fn open(data_root: &Path, file_name: &str, max_backups: usize) -> io::Result<Self> {
+        super::ensure_private_dir(data_root)?;
+        let backup_dir = data_root.join(".backups");
+        super::ensure_private_dir(&backup_dir)?;
+        Ok(Self {
+            path: data_root.join(file_name),
+            name: file_name.trim_end_matches(".toml").to_string(),
+            rotator: BackupRotator::new(backup_dir, max_backups),
+            migrator: Migrator::new(),
+        })
+    }
+
+    #[must_use]
+    pub fn with_migrator(mut self, migrator: Migrator<T>) -> Self {
+        self.migrator = migrator;
+        self
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn load(&self) -> Result<Loaded<T>, LoadError> {
+        load_with_fallback(&self.path, &self.rotator, &self.migrator, &self.name)
+    }
+
+    pub fn save(&self, value: &T) -> Result<(), StoreError> {
+        save_with_lock(
+            &self.path,
+            self.lock_dir(),
+            &self.rotator,
+            &self.name,
+            value,
+        )
+    }
+
+    /// Load-modify-save as one step under the store's lock, so concurrent
+    /// updaters (the GUI and the headless CLI) never lose each other's
+    /// change the way a separate [`Self::load`] then [`Self::save`] can.
+    ///
+    /// `apply` gets the current value (`None` when no file exists yet) and
+    /// returns the value to write plus a result for the caller; an `Err`
+    /// from `apply` aborts without writing anything. The lock is not
+    /// re-entrant, so `apply` must not call `save` or `update` on a store
+    /// for the same directory.
+    pub fn update<R, E, F>(&self, apply: F) -> Result<R, E>
+    where
+        F: FnOnce(Option<Loaded<T>>) -> Result<(T, R), E>,
+        E: From<StoreError> + From<LoadError>,
+    {
+        let _lock = FileLock::acquire_timeout(self.lock_dir(), DEFAULT_LOCK_TIMEOUT)
+            .map_err(StoreError::from)?;
+        let current = match self.load() {
+            Ok(loaded) => Some(loaded),
+            Err(LoadError::NotFound(_)) => None,
+            Err(err) => return Err(err.into()),
+        };
+        let (next, result) = apply(current)?;
+        write_locked(&self.path, &self.rotator, &self.name, &next)?;
+        Ok(result)
+    }
+
+    fn lock_dir(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
+    }
+}
+
+/// Implements [`Versioned`] and [`StoredEntity`] for one of 2-1's model
+/// types. Kept here rather than in `model/` per that module's "pure data,
+/// no storage I/O" convention.
+macro_rules! impl_stored_entity {
+    ($ty:ty, $id:ident, $kind_dir:literal) => {
+        impl Versioned for $ty {
+            const SCHEMA_VERSION: u32 = <$ty>::SCHEMA_VERSION;
+
+            fn schema_version(&self) -> u32 {
+                self.schema_version
+            }
+        }
+
+        impl StoredEntity for $ty {
+            type Id = $id;
+            const KIND_DIR: &'static str = $kind_dir;
+
+            fn id(&self) -> Self::Id {
+                self.id
+            }
+
+            fn id_uuid(id: Self::Id) -> Uuid {
+                id.0
+            }
+
+            fn id_from_uuid(uuid: Uuid) -> Self::Id {
+                $id(uuid)
+            }
+        }
+    };
+}
+
+use crate::model::{
+    BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, Folder,
+    FolderId, HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, Session,
+    SessionId, SshConfigProfile, SshConfigProfileId,
+};
+
+impl_stored_entity!(Session, SessionId, "sessions");
+impl_stored_entity!(Folder, FolderId, "folders");
+impl_stored_entity!(ColorProfile, ColorProfileId, "profiles/color");
+impl_stored_entity!(HighlightProfile, HighlightProfileId, "profiles/highlight");
+impl_stored_entity!(KeepaliveProfile, KeepaliveProfileId, "profiles/keepalive");
+impl_stored_entity!(SshConfigProfile, SshConfigProfileId, "profiles/ssh-config");
+impl_stored_entity!(ButtonBar, ButtonBarId, "button-bars");
+impl_stored_entity!(BroadcastGroup, BroadcastGroupId, "broadcast-groups");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Folder;
+
+    fn sample_folder() -> Folder {
+        Folder {
+            id: FolderId::random(),
+            name: "Datacenter A".into(),
+            parent: None,
+            schema_version: Folder::SCHEMA_VERSION,
+        }
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+
+        store.save(&folder).expect("save");
+        let loaded = store.load(folder.id).expect("load");
+
+        assert!(!loaded.used_backup());
+        assert_eq!(loaded.into_value(), folder);
+    }
+
+    #[test]
+    fn load_of_unknown_id_is_not_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+
+        let result = store.load(FolderId::random());
+
+        assert!(matches!(result, Err(LoadError::NotFound(_))));
+    }
+
+    #[test]
+    fn list_reports_saved_ids_and_ignores_backups_and_lock_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let a = sample_folder();
+        let b = sample_folder();
+        store.save(&a).expect("save a");
+        store.save(&b).expect("save b");
+        // A second save of `a` produces a backup file alongside the
+        // `.lock` file `open`/`save` already created; neither should show
+        // up in `list()`.
+        store.save(&a).expect("re-save a");
+
+        let mut ids = store.list().expect("list");
+        ids.sort_by_key(|id| id.0);
+        let mut expected = vec![a.id, b.id];
+        expected.sort_by_key(|id| id.0);
+
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn delete_removes_the_file_and_is_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+        store.save(&folder).expect("save");
+
+        store.delete(folder.id).expect("delete");
+        assert!(matches!(store.load(folder.id), Err(LoadError::NotFound(_))));
+
+        store.delete(folder.id).expect("second delete is a no-op");
+    }
+
+    /// Regression test directly modeling mRemoteNG #2278 (malformed store
+    /// crashes next launch): a corrupted primary file must not be a hard
+    /// error as long as a valid backup exists, and it must not silently
+    /// return empty/default data either.
+    #[test]
+    fn load_falls_back_to_the_newest_valid_backup_when_primary_is_corrupt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let mut folder = sample_folder();
+        folder.name = "v1".into();
+        store.save(&folder).expect("save v1");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        folder.name = "v2".into();
+        store.save(&folder).expect("save v2, backs up v1");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        folder.name = "v3".into();
+        store.save(&folder).expect("save v3, backs up v2");
+
+        // Corrupt the primary file (currently "v3") in place, simulating
+        // mRemoteNG's malformed-import crash trigger.
+        let path = dir
+            .path()
+            .join("folders")
+            .join(format!("{}.toml", folder.id.0));
+        fs::write(&path, b"this is not valid = = = toml").expect("corrupt primary");
+
+        let loaded = store.load(folder.id).expect("falls back to backup");
+
+        assert!(loaded.used_backup());
+        assert_eq!(
+            loaded.value().name,
+            "v2",
+            "must use the newest backup, not just any"
+        );
+    }
+
+    #[test]
+    fn load_errors_when_primary_and_every_backup_are_corrupt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+        store.save(&folder).expect("save v1");
+        store.save(&folder).expect("save v2, backs up v1");
+
+        let folder_dir = dir.path().join("folders");
+        let path = folder_dir.join(format!("{}.toml", folder.id.0));
+        fs::write(&path, b"not valid toml").expect("corrupt primary");
+        for backup in store
+            .rotator
+            .list_backups(&folder.id.0.to_string())
+            .unwrap()
+        {
+            fs::write(backup, b"also not valid toml").expect("corrupt backup");
+        }
+
+        let result = store.load(folder.id);
+
+        assert!(matches!(result, Err(LoadError::CorruptNoBackup { .. })));
+    }
+
+    #[test]
+    fn singleton_store_round_trips_and_reports_not_found_before_first_save() {
+        #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+        struct Settings {
+            theme: String,
+            schema_version: u32,
+        }
+        impl Versioned for Settings {
+            const SCHEMA_VERSION: u32 = 1;
+            fn schema_version(&self) -> u32 {
+                self.schema_version
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<Settings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+
+        assert!(matches!(store.load(), Err(LoadError::NotFound(_))));
+
+        let settings = Settings {
+            theme: "dark".into(),
+            schema_version: 1,
+        };
+        store.save(&settings).expect("save");
+
+        assert_eq!(store.load().expect("load").into_value(), settings);
+    }
+
+    #[test]
+    fn purge_removes_the_file_and_every_backup_and_is_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+        let other = sample_folder();
+        for _ in 0..3 {
+            store.save(&folder).expect("save");
+        }
+        store.save(&other).expect("save other");
+        store.save(&other).expect("re-save other");
+        let stem = folder.id.0.to_string();
+        assert!(!store.rotator.list_backups(&stem).unwrap().is_empty());
+
+        store.purge(folder.id).expect("purge");
+
+        assert!(matches!(store.load(folder.id), Err(LoadError::NotFound(_))));
+        assert!(store.rotator.list_backups(&stem).unwrap().is_empty());
+        assert_eq!(
+            store
+                .rotator
+                .list_backups(&other.id.0.to_string())
+                .unwrap()
+                .len(),
+            1,
+            "other entities' backups are untouched"
+        );
+        store.purge(folder.id).expect("second purge is a no-op");
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+    struct Counter {
+        count: u32,
+        schema_version: u32,
+    }
+
+    impl Versioned for Counter {
+        const SCHEMA_VERSION: u32 = 1;
+        fn schema_version(&self) -> u32 {
+            self.schema_version
+        }
+    }
+
+    impl Counter {
+        fn new(count: u32) -> Self {
+            Self {
+                count,
+                schema_version: Self::SCHEMA_VERSION,
+            }
+        }
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum UpdateTestError {
+        #[error(transparent)]
+        Store(#[from] StoreError),
+        #[error(transparent)]
+        Load(#[from] LoadError),
+        #[error("refused")]
+        Refused,
+    }
+
+    /// Two updaters, each with its own store handle (as two processes would
+    /// have), increment one counter concurrently. The read-modify-write
+    /// window is widened with a sleep; without the lock spanning load
+    /// through write, increments would be lost.
+    #[test]
+    fn concurrent_updates_are_serialised_with_no_lost_update() {
+        const PER_THREAD: u32 = 25;
+        let dir = tempfile::tempdir().expect("tempdir");
+        SingletonStore::open(dir.path(), "counter.toml", 0)
+            .expect("open")
+            .save(&Counter::new(0))
+            .expect("seed");
+
+        let updater = |root: PathBuf| {
+            move || {
+                let store: SingletonStore<Counter> =
+                    SingletonStore::open(&root, "counter.toml", 0).expect("open");
+                for _ in 0..PER_THREAD {
+                    store
+                        .update(|current| {
+                            let count = current.expect("seeded").into_value().count;
+                            std::thread::sleep(Duration::from_millis(1));
+                            Ok::<_, UpdateTestError>((Counter::new(count + 1), ()))
+                        })
+                        .expect("update");
+                }
+            }
+        };
+        let a = std::thread::spawn(updater(dir.path().to_path_buf()));
+        let b = std::thread::spawn(updater(dir.path().to_path_buf()));
+        a.join().expect("updater a");
+        b.join().expect("updater b");
+
+        let store: SingletonStore<Counter> =
+            SingletonStore::open(dir.path(), "counter.toml", 0).expect("open");
+        assert_eq!(store.load().expect("load").value().count, 2 * PER_THREAD);
+    }
+
+    #[test]
+    fn update_sees_a_missing_file_as_none_and_an_error_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<Counter> =
+            SingletonStore::open(dir.path(), "counter.toml", 5).expect("open");
+
+        let refused = store.update(|current| {
+            assert!(current.is_none());
+            Err::<(Counter, ()), _>(UpdateTestError::Refused)
+        });
+        assert!(matches!(refused, Err(UpdateTestError::Refused)));
+        assert!(!store.path().exists(), "an aborted update writes nothing");
+
+        let created = store.update(|current| {
+            assert!(current.is_none());
+            Ok::<_, UpdateTestError>((Counter::new(7), "created"))
+        });
+        assert_eq!(created.expect("create"), "created");
+        assert_eq!(store.load().expect("load").value().count, 7);
+    }
+
+    #[test]
+    fn try_map_keeps_the_backup_provenance() {
+        let path = PathBuf::from("backup.toml");
+        let mapped: Result<Loaded<u32>, ()> = Loaded::FromBackup {
+            value: 2u32,
+            backup_path: path.clone(),
+        }
+        .try_map(|v| Ok(v * 10));
+        assert!(matches!(
+            mapped,
+            Ok(Loaded::FromBackup { value: 20, backup_path }) if backup_path == path
+        ));
+        assert!(Loaded::Fresh(1u32).try_map(|_| Err::<u32, _>(())).is_err());
+    }
+}

@@ -1,0 +1,55 @@
+//! Domain model: sessions, folders, profiles, button bars, broadcast
+//! groups, and the generic profile resolver shared between them.
+//!
+//! This module defines pure data - no storage I/O (2-2), no settings/policy
+//! (2-3), no vault contents (2-4), no transport (2-6).
+
+mod broadcast_group;
+mod button_bar;
+mod color_profile;
+mod credential_ref;
+mod highlight_profile;
+mod keepalive_profile;
+mod proxy_ref;
+mod resolve;
+mod session;
+mod ssh_config_profile;
+
+pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
+pub use button_bar::{Button, ButtonBar, ButtonBarId};
+pub use color_profile::{ColorProfile, ColorProfileId, Rgb};
+pub use credential_ref::CredentialRef;
+pub use highlight_profile::{HighlightProfile, HighlightProfileId, HighlightRule, TextStyle};
+pub use keepalive_profile::{
+    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence,
+};
+pub use proxy_ref::ProxyRef;
+pub use resolve::{ProfileResolver, resolve};
+pub use session::{
+    DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig, RdpDisplaySettings,
+    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
+    StopBits, TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+};
+pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
+
+/// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent
+/// serde support, used for every opaque entity id and reference in the model
+/// (sessions, folders, profiles, credentials).
+macro_rules! id_type {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(pub ::uuid::Uuid);
+
+        impl $name {
+            /// Generates a new random id.
+            pub fn random() -> Self {
+                Self(::uuid::Uuid::new_v4())
+            }
+        }
+    };
+}
+pub(crate) use id_type;

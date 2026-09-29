@@ -10,11 +10,13 @@ members = [
     "crates/transitus-serial",
     "crates/transitus-display",
     "crates/transitus-rdp",
+    "crates/transitus-rfb",
     "crates/transitus-script",
     "crates/transitus-import",
     "crates/transitus-update",
     "crates/transitus-app",
     "crates/transitus-cli",
+    "crates/transitus-smartcard",
     "xtask",
 ]
 
@@ -32,3 +34,11 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = "warn"
+
+# `crate/feature` pairs that must only ever be enabled from `[dev-dependencies]`
+# (or a target-specific `[target.'cfg(..)'.dev-dependencies]`). Cargo has no
+# built-in way to restrict a feature to dev-dependencies, so `cargo xtask lint`
+# enforces this list itself (2-8) - see
+# `xtask/src/commands/lint/dev_only_features.rs`.
+[workspace.metadata.transitus]
+dev-only-features = ["transitus-vault/test-util"]

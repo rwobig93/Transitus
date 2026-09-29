@@ -1,0 +1,146 @@
+//! Crash-safe file writes: write to a same-directory temp file, `fsync`, then
+//! rename over the target. Rename is atomic on both NTFS and same-volume
+//! Linux filesystems, so a reader never observes a partially written file -
+//! the design-around for mRemoteNG's truncated/overwritten connection files
+//! (#1395, #2278, see `temp/research/known-issues.md`).
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// Distinguishes "the write itself failed, the original file at `path` is
+/// still exactly what it was before" from "the write succeeded but the
+/// rename into place failed", which is safe to retry (the temp file's
+/// contents are durable, only the final rename needs to happen again).
+#[derive(Debug, thiserror::Error)]
+pub enum AtomicWriteError {
+    #[error("failed writing `{path}`; the original file is untouched: {source}")]
+    WriteFailed { path: PathBuf, source: io::Error },
+    #[error("wrote `{path}` but the rename into place failed; retrying is safe: {source}")]
+    RenameFailed { path: PathBuf, source: io::Error },
+}
+
+/// Writes files by the temp-file-plus-rename pattern described in the
+/// module docs.
+pub struct AtomicWriter;
+
+impl AtomicWriter {
+    /// Atomically replaces `target` with `contents`.
+    pub fn write(target: &Path, contents: &[u8]) -> Result<(), AtomicWriteError> {
+        Self::write_with(target, |file| file.write_all(contents))
+    }
+
+    /// Atomically replaces `target` with whatever `write_fn` writes into the
+    /// temp file. Exposed separately from [`AtomicWriter::write`] so tests
+    /// can inject a write failure partway through and prove the original
+    /// file at `target` is left byte-for-byte unchanged.
+    pub fn write_with<F>(target: &Path, write_fn: F) -> Result<(), AtomicWriteError>
+    where
+        F: FnOnce(&mut File) -> io::Result<()>,
+    {
+        let dir = target.parent().unwrap_or_else(|| Path::new("."));
+        let mut temp = tempfile::Builder::new()
+            .prefix(&temp_prefix(target))
+            .tempfile_in(dir)
+            .map_err(|source| AtomicWriteError::WriteFailed {
+                path: target.to_path_buf(),
+                source,
+            })?;
+
+        write_fn(temp.as_file_mut()).map_err(|source| AtomicWriteError::WriteFailed {
+            path: target.to_path_buf(),
+            source,
+        })?;
+        temp.as_file()
+            .sync_all()
+            .map_err(|source| AtomicWriteError::WriteFailed {
+                path: target.to_path_buf(),
+                source,
+            })?;
+
+        temp.persist(target)
+            .map_err(|err| AtomicWriteError::RenameFailed {
+                path: target.to_path_buf(),
+                source: err.error,
+            })?;
+
+        // Best-effort: on unix, fsync-ing the directory entry after rename
+        // guards against losing the rename itself on a power loss (the file
+        // content fsync above only guards the file's own data). No portable
+        // equivalent exists on Windows, where `File::sync_all` already maps
+        // to `FlushFileBuffers` for the file fsync above.
+        #[cfg(unix)]
+        let _ = sync_parent_dir(dir);
+
+        Ok(())
+    }
+}
+
+fn temp_prefix(target: &Path) -> String {
+    let stem = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("tmp");
+    format!(".{stem}.tmp-")
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn write_replaces_target_contents() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("session.toml");
+        std::fs::write(&target, b"old").expect("seed original");
+
+        AtomicWriter::write(&target, b"new").expect("write");
+
+        assert_eq!(std::fs::read(&target).expect("read"), b"new");
+    }
+
+    /// Regression test for mRemoteNG #1395/#2278: simulate a write that is
+    /// interrupted before the rename step (the "process killed mid-save"
+    /// scenario) and assert the original file is byte-for-byte unchanged.
+    #[test]
+    fn interrupted_write_leaves_original_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("session.toml");
+        let original = b"schema_version = 1\nname = \"core-sw-1\"\n";
+        std::fs::write(&target, original).expect("seed original");
+
+        let result = AtomicWriter::write_with(&target, |file| {
+            file.write_all(b"garbage-partial-writ")?;
+            Err(io::Error::other("simulated crash before rename"))
+        });
+
+        assert!(matches!(result, Err(AtomicWriteError::WriteFailed { .. })));
+        let mut on_disk = Vec::new();
+        File::open(&target)
+            .expect("original still present")
+            .read_to_end(&mut on_disk)
+            .expect("read original");
+        assert_eq!(on_disk, original);
+    }
+
+    /// Deterministic cross-platform trigger for the rename-failed path: a
+    /// directory sitting at the target path cannot be replaced by a file
+    /// rename, so `persist` fails after the temp file was fully written.
+    #[test]
+    fn rename_failure_is_reported_as_retry_safe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("occupied-by-dir");
+        std::fs::create_dir(&target).expect("seed directory at target path");
+
+        let result = AtomicWriter::write(&target, b"new");
+
+        assert!(matches!(result, Err(AtomicWriteError::RenameFailed { .. })));
+        assert!(target.is_dir(), "original directory must be untouched");
+    }
+}

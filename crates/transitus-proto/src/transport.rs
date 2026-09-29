@@ -1,0 +1,167 @@
+//! The [`Transport`] trait every protocol crate (SSH, Telnet, Serial, and
+//! RDP/VNC via `transitus-display`) implements against.
+
+use std::fmt;
+use std::future::Future;
+use std::io;
+
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::broadcast;
+
+/// Address/target passed to [`Transport::connect`]: `host:port`, a serial
+/// device path, a URI, ... kept as an opaque string since parsing and
+/// validating a concrete target is protocol-specific (5-1, 5-8, 5-9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectTarget(pub String);
+
+impl ConnectTarget {
+    pub fn new(target: impl Into<String>) -> Self {
+        Self(target.into())
+    }
+}
+
+impl fmt::Display for ConnectTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Coarse classification of a [`TransportError`], carried by
+/// [`TransportState::Failed`] so the state itself stays `Copy` (the error
+/// that produced it is not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    Connect,
+    Io,
+    Protocol,
+    Keepalive,
+}
+
+/// Error produced by a [`Transport`] operation.
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("connect failed: {0}")]
+    Connect(String),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+    #[error("keepalive hook failed: {0}")]
+    Keepalive(String),
+    #[error("transport already closed")]
+    Closed,
+}
+
+impl TransportError {
+    /// The [`ErrorKind`] this error maps to, for [`TransportState::Failed`].
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            TransportError::Connect(_) => ErrorKind::Connect,
+            TransportError::Io(_) | TransportError::Closed => ErrorKind::Io,
+            TransportError::Protocol(_) => ErrorKind::Protocol,
+            TransportError::Keepalive(_) => ErrorKind::Keepalive,
+        }
+    }
+}
+
+/// Connection state of a [`Transport`], mirrored by
+/// [`TransportEvent::StateChanged`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportState {
+    Connecting,
+    Connected,
+    Reconnecting,
+    Closed,
+    Failed(ErrorKind),
+}
+
+/// State-change and health notifications delivered through
+/// [`Transport::subscribe_events`] (and [`ConnectionLifecycle`]'s own event
+/// stream), letting phase-4 UI reflect connection health without polling.
+///
+/// [`ConnectionLifecycle`]: crate::lifecycle::ConnectionLifecycle
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransportEvent {
+    StateChanged(TransportState),
+    /// The protocol-native keepalive missed `protocol_keepalive_count_max`
+    /// replies in a row. This does not by itself close the connection -
+    /// the lifecycle/reconnect layer or the UI decides the response.
+    KeepaliveTimeout,
+    /// The transport's read side observed a disconnect (EOF or I/O error).
+    Disconnected,
+}
+
+/// Owned read/write halves returned by [`Transport::split`]. Boxed rather
+/// than exposed as associated types so callers generic over `T: Transport`
+/// (such as [`ConnectionLifecycle`]) do not also need to be generic over
+/// each implementor's concrete I/O types. The byte stream is a direct
+/// `AsyncRead`/`AsyncWrite` passthrough with no internal unbounded
+/// buffering, so backpressure comes from the underlying transport (socket,
+/// duplex, serial port, ...) itself.
+///
+/// [`ConnectionLifecycle`]: crate::lifecycle::ConnectionLifecycle
+pub struct TransportHalves {
+    pub reader: Box<dyn AsyncRead + Send + Unpin>,
+    pub writer: Box<dyn AsyncWrite + Send + Unpin>,
+}
+
+/// Common transport abstraction every protocol crate implements against.
+///
+/// ## Split, not `reader()`/`writer()`
+/// An earlier shape of this trait had `fn reader(&mut self) -> impl
+/// AsyncRead` and `fn writer(&mut self) -> impl AsyncWrite`, both borrowing
+/// `&mut self`; that cannot be held simultaneously (two live `&mut self`
+/// borrows), so a caller could never read and write at once. [`split`]
+/// instead hands out owned read/write halves together, mirroring
+/// `tokio::io::split`: implementors typically split their own connection
+/// once inside `split` and box the resulting halves.
+///
+/// ## async-trait mechanism
+/// Every async method is declared as `fn foo(&mut self, ..) -> impl
+/// Future<Output = ..> + Send` rather than using `async fn` sugar directly
+/// in the trait. Edition 2024 supports native `async fn` in traits, but a
+/// plain `async fn` trait method does not add a `Send` bound to its
+/// returned future, and [`ConnectionLifecycle`] must `tokio::spawn` futures
+/// built from `T::connect`/`T::resize`/etc. onto a multi-thread runtime,
+/// which requires `Send + 'static`. The `async-trait` crate is not used
+/// either: `Transport` is never boxed as `dyn Transport` (callers are
+/// generic over `T: Transport` instead), so trait-object dyn-compatibility
+/// does not apply and the extra allocation `async-trait` introduces would
+/// be pure overhead. Implementations may still write ordinary `async fn`
+/// bodies - the compiler accepts an `async fn` impl for a trait method
+/// spelled `impl Future<..> + Send` as long as the produced future actually
+/// is `Send` (see [`mock::MockTransport`](crate::mock::MockTransport)).
+///
+/// [`split`]: Transport::split
+/// [`ConnectionLifecycle`]: crate::lifecycle::ConnectionLifecycle
+pub trait Transport: Send + 'static {
+    /// Establishes the connection. Must be called (and succeed) before
+    /// [`split`](Transport::split).
+    fn connect(
+        &mut self,
+        target: ConnectTarget,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send;
+
+    /// Hands out the owned read/write halves for the current connection.
+    /// Panics if called before a successful `connect`, or more than once
+    /// per connection (matching `tokio::io::split`'s own contract).
+    fn split(&mut self) -> TransportHalves;
+
+    /// Resizes the remote pty/display, where applicable. A no-op for
+    /// transports without a resizable surface (e.g. serial).
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send;
+
+    /// Tears down the connection. Idempotent.
+    fn close(&mut self) -> impl Future<Output = Result<(), TransportError>> + Send;
+
+    /// The transport's current state.
+    fn state(&self) -> TransportState;
+
+    /// Subscribes to state-change and health events; each call returns an
+    /// independent receiver.
+    fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent>;
+}

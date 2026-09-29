@@ -8,4 +8,27 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Exposes `KeyringStore` and the `with_store` KEK constructors for tests (8-4 enables it
+# under [dev-dependencies] only). Never enable it in a production dependency.
+# Enforced (not just documented): `cargo xtask lint` fails any workspace member that
+# enables this feature outside [dev-dependencies] - see
+# `[workspace.metadata.transitus].dev-only-features` in the root `Cargo.toml`.
+test-util = []
+
 [dependencies]
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+base64ct = { version = "1.8.3", features = ["alloc"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4.3"
+keyring = "4.2.0"
+region = "4.0.1"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+uuid = { version = "1.26.1", features = ["v4", "serde"] }
+zeroize = "1.9.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

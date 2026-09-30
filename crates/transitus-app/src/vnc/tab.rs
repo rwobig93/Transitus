@@ -242,10 +242,6 @@ impl VncTab {
         scale_mode(self.recipe.target.settings.scale)
     }
 
-    pub fn title(&self) -> &str {
-        &self.recipe.target.title
-    }
-
     /// Draws into `targets` from now on (empty: spanning again), shown as a split from `source`.
     pub fn set_split(&mut self, source: SplitSource, targets: Vec<MonitorTarget>) {
         self.split_shown = (!targets.is_empty()).then_some((source, targets.len()));

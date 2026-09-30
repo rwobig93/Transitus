@@ -458,9 +458,10 @@ impl App {
             );
             tasks.push(Self::effects_task(effects));
         }
-        // 7-3: closed monitor windows end their RDP session.
-        self.rdp
-            .monitor_groups_closed(&self.windows.take_closed_monitor_groups());
+        // Closed monitor windows end their RDP session (7-3) and their VNC split (7-17).
+        let closed = self.windows.take_closed_monitor_groups();
+        self.rdp.monitor_groups_closed(&closed);
+        self.vnc.monitor_groups_closed(&closed, &mut self.windows);
         // Panels of connections that ended (disconnect, lost connection) or were replaced.
         tasks.push(
             self.session_sftp

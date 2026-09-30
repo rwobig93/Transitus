@@ -1875,13 +1875,9 @@ pub fn vnc_split_summary(windows: usize, server_reported: bool) -> String {
         "inferred split"
     };
     format!(
-        "Shown in {windows} screen windows ({source}). Move each window to a monitor and press \
-         Ctrl+Alt+Enter there for full screen."
+        "Shown in {windows} screen windows ({source}). Close a window or press Ctrl+Alt+Enter \
+         in one to return to this tab."
     )
-}
-
-pub fn vnc_monitor_title(title: &str, index: usize, count: usize) -> String {
-    format!("{title} - screen {index} of {count}")
 }
 
 /// The server answered a screen layout request with a refusal.

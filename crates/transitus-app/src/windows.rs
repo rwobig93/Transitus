@@ -3,10 +3,11 @@
 //! (how a window is opened) and [`FromWindow`] (scoping subscription messages to one window).
 //!
 //! Nothing here knows about terminals, tabs or protocols. `window_modes` builds the Central and
-//! Session-list modes on it; 7-3 (RDP) and 7-6 (VNC) multi-monitor open their per-monitor
-//! windows through the same registry.
+//! Session-list modes on it. Windows showing a remote desktop (RDP and VNC multi-monitor) all
+//! go through `monitor_windows::MonitorWindows` (owned by `WindowModes`, role
+//! [`WindowRole::RemoteMonitor`]); that is the one pattern for them.
 //!
-//! # For other items (7-3, 7-6)
+//! # For other items
 //!
 //! 1. Add a [`WindowRole`] variant for your windows and its arm in `WindowModes::view`,
 //!    `title` and `window_closed` (the compiler lists every place).
@@ -38,8 +39,8 @@
 //! already reported focus somewhere else, or the app was not focused at all, nothing is
 //! requested: the registry never steals focus from another application.
 
-// Registry queries 7-3/7-6 use (roles, monitor size) have no caller yet.
-#![allow(dead_code, reason = "window primitives for 7-3 and 7-6")]
+// Registry queries 7-3/7-17 use (roles, monitor size) have no caller yet.
+#![allow(dead_code, reason = "window primitives for 7-3 and 7-17")]
 
 use std::collections::BTreeMap;
 
@@ -84,7 +85,7 @@ pub enum WindowRole {
     /// A window with its own tabs: a tab dragged out of another window, or a session opened
     /// in Session-list mode.
     Workspace,
-    /// A borderless full-screen window showing one monitor of a remote desktop (7-3, 7-6;
+    /// A borderless full-screen window showing one monitor of a remote desktop (7-3, 7-17;
     /// `monitor_windows`).
     RemoteMonitor,
 }
@@ -147,7 +148,7 @@ impl WindowRequest {
     }
 
     /// A borderless fullscreen window on the monitor containing `position`, for per-monitor
-    /// remote displays (7-3, 7-6). Unverified with real monitors, and not possible on Wayland
+    /// remote displays (7-3, 7-17). Unverified with real monitors, and not possible on Wayland
     /// (see the module docs).
     pub fn borderless_fullscreen_at(position: Point) -> Self {
         Self {

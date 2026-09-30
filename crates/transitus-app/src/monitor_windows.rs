@@ -1,7 +1,9 @@
-//! Per-monitor remote display windows (7-3 RDP; protocol-neutral for 7-6 VNC): one borderless
-//! full-screen window per monitor of a `transitus_display::MonitorLayout`, each with its own
-//! [`RemoteDisplay`] over that monitor's framebuffer, grouped under the tab that owns the
-//! session. `WindowModes` owns the [`MonitorWindows`] and its windows.
+//! Per-monitor remote display windows (7-3 RDP, 7-17 VNC): one borderless full-screen window
+//! per monitor of a `transitus_display::MonitorLayout` (or per remote screen,
+//! [`MonitorWindows::open_screens`]), each with its own [`RemoteDisplay`] over that monitor's
+//! framebuffer, grouped under the tab that owns the session. `WindowModes` owns the
+//! [`MonitorWindows`] and its windows; this is the one way the app opens windows for a remote
+//! desktop.
 //!
 //! # Using it (through `WindowModes`)
 //!
@@ -20,6 +22,11 @@
 //!    gone `WindowModes::take_closed_monitor_groups` reports the group (once). End or detach
 //!    the session then; a newer group of the same tab is unaffected.
 //!
+//! Remote screens that are not one-to-one with local monitors (VNC splits) open through
+//! [`MonitorWindows::open_screens`]: each [`ScreenWindow`] names its monitor, or none when the
+//! local layout has fewer monitors than the desktop has screens ([`assign_monitors`]); that
+//! window is an ordinary decorated one. The exit rules are the same.
+//!
 //! Placement is best effort: a window opens at its monitor's centre, converted to logical
 //! pixels with the scale the OS places new windows with, then goes full screen on the monitor
 //! it landed on. Wayland ignores positions (see `windows`), so there every window may land on
@@ -27,13 +34,16 @@
 
 use std::collections::BTreeMap;
 
-use iced::{Element, Task, window};
-use transitus_display::{MonitorLayout, ScaleMode, SharedFramebuffer};
+use iced::{Element, Size, Task, window};
+use transitus_display::{Monitor, MonitorLayout, ScaleMode, SharedFramebuffer};
 
 use crate::monitors;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::windows::{WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::TabId;
+
+/// Smallest window of a screen without a monitor.
+const MIN_WINDOW: Size = Size::new(320.0, 200.0);
 
 /// One opened set of monitor windows. Numbers are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,6 +60,24 @@ impl Message {
     pub fn window(&self) -> window::Id {
         self.window
     }
+}
+
+/// One window of a group opened by [`MonitorWindows::open_screens`].
+#[derive(Debug)]
+pub struct ScreenWindow {
+    /// The local monitor it goes full screen on; `None` opens a decorated window.
+    pub monitor: Option<Monitor>,
+    /// Where the framebuffer's top-left is in the remote desktop (added to pointer positions).
+    pub origin: (u32, u32),
+    pub scale: ScaleMode,
+    pub framebuffer: SharedFramebuffer,
+}
+
+/// The monitor of `layout` for each of `count` screens, in order; screens beyond the layout's
+/// monitors, or all of them without a layout, get none.
+pub fn assign_monitors(layout: Option<&MonitorLayout>, count: usize) -> Vec<Option<&Monitor>> {
+    let monitors = layout.map_or(&[][..], MonitorLayout::monitors);
+    (0..count).map(|index| monitors.get(index)).collect()
 }
 
 struct MonitorWindow {
@@ -87,22 +115,56 @@ impl MonitorWindows {
         framebuffers: impl IntoIterator<Item = SharedFramebuffer>,
         placement_scale: f32,
     ) -> (MonitorGroup, Task<window::Id>) {
+        let screens = layout
+            .monitors()
+            .iter()
+            .zip(framebuffers)
+            .enumerate()
+            .filter_map(|(index, (monitor, framebuffer))| {
+                let rect = layout.desktop_rect(index)?;
+                Some(ScreenWindow {
+                    monitor: Some(monitor.clone()),
+                    origin: (rect.x, rect.y),
+                    scale: ScaleMode::Actual,
+                    framebuffer,
+                })
+            })
+            .collect();
+        self.open_screens(registry, owner, screens, placement_scale)
+    }
+
+    /// Opens one window per entry of `screens` (see the module docs).
+    pub fn open_screens(
+        &mut self,
+        registry: &mut WindowRegistry,
+        owner: TabId,
+        screens: Vec<ScreenWindow>,
+        placement_scale: f32,
+    ) -> (MonitorGroup, Task<window::Id>) {
         self.next_group += 1;
         let group = MonitorGroup(self.next_group);
         let mut tasks = Vec::new();
-        for (index, (monitor, framebuffer)) in
-            layout.monitors().iter().zip(framebuffers).enumerate()
-        {
-            let Some(rect) = layout.desktop_rect(index) else {
-                continue;
+        for (index, screen) in screens.into_iter().enumerate() {
+            let request = match &screen.monitor {
+                Some(monitor) => WindowRequest::borderless_fullscreen_at(monitors::window_point(
+                    monitor,
+                    placement_scale,
+                )),
+                None => {
+                    let framebuffer = screen.framebuffer.lock();
+                    let (width, height) = (framebuffer.width() as f32, framebuffer.height() as f32);
+                    drop(framebuffer);
+                    WindowRequest::sized(
+                        Size::new(width / placement_scale, height / placement_scale),
+                        MIN_WINDOW,
+                    )
+                }
             };
-            let mut display = RemoteDisplay::new(framebuffer);
-            display.set_scale_mode(ScaleMode::Actual);
-            display.input_mut().set_desktop_origin(rect.x, rect.y);
-            let request = WindowRequest::borderless_fullscreen_at(monitors::window_point(
-                monitor,
-                placement_scale,
-            ));
+            let mut display = RemoteDisplay::new(screen.framebuffer);
+            display.set_scale_mode(screen.scale);
+            display
+                .input_mut()
+                .set_desktop_origin(screen.origin.0, screen.origin.1);
             let (id, task) = registry.open(WindowRole::RemoteMonitor, &request);
             self.windows.insert(
                 id,
@@ -288,6 +350,59 @@ mod tests {
             ]
         );
         assert_eq!(monitors.describe(ids[0]).map(|d| d.0), Some(tab));
+    }
+
+    #[test]
+    fn screens_map_to_layout_monitors_in_order_and_extra_screens_fall_back_to_none() {
+        let layout = layout();
+        let assigned = assign_monitors(Some(&layout), 3);
+        // The primary comes first in a layout, then the monitor to its left.
+        assert_eq!(assigned[0].map(|m| m.x), Some(0));
+        assert_eq!(assigned[1].map(|m| m.x), Some(-1280));
+        assert!(assigned[2].is_none(), "no third monitor");
+        assert!(assign_monitors(None, 2).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn screen_windows_open_with_their_own_origin_and_without_a_monitor() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let layout = layout();
+        let framebuffer =
+            || SharedFramebuffer::new(transitus_display::Framebuffer::new(8, 4).unwrap());
+        let screens = vec![
+            ScreenWindow {
+                monitor: Some(layout.primary().clone()),
+                origin: (0, 0),
+                scale: ScaleMode::Smart,
+                framebuffer: framebuffer(),
+            },
+            ScreenWindow {
+                monitor: None,
+                origin: (8, 2),
+                scale: ScaleMode::Smart,
+                framebuffer: framebuffer(),
+            },
+        ];
+        let (group, _task) = monitors.open_screens(&mut registry, TabId::test(1), screens, 1.0);
+
+        assert_eq!(registry.ids_with_role(WindowRole::RemoteMonitor).count(), 2);
+        let moved: Vec<_> = monitors
+            .displays_mut(group)
+            .into_iter()
+            .map(|display| {
+                display
+                    .input_mut()
+                    .map(LocalInput::PointerMoved { x: 1, y: 1 })
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                vec![RemoteInputEvent::PointerMove { x: 1, y: 1 }],
+                vec![RemoteInputEvent::PointerMove { x: 9, y: 3 }],
+            ]
+        );
     }
 
     #[test]

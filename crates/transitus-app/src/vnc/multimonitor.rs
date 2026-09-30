@@ -1,4 +1,4 @@
-//! VNC multi-monitor (7-6): a VNC tab's desktop split into one window per remote screen.
+//! VNC multi-monitor (7-6, 7-17): a VNC tab's desktop split into one window per remote screen.
 //!
 //! # Model
 //!
@@ -11,15 +11,21 @@
 //! one head per port), otherwise side-by-side columns the client infers for x11vnc/RealVNC-style
 //! single framebuffers ([`SplitPlan`]).
 //!
+//! The per-screen framebuffers are not `DesktopSurfaces`: those cut a desktop into the local
+//! monitors' rectangles, while a screen here is a rectangle of the remote desktop that need not
+//! match any monitor, can overlap another, and is filled by copying from the tab's framebuffer
+//! (which CopyRect needs), so [`SplitSink`] keeps its own framebuffers.
+//!
 //! # Windows
 //!
-//! [`VncMonitors`] opens one tab-bar-less window per screen through
-//! `WindowModes::open_display_window`; each shows a [`MonitorChrome`] remote display whose
-//! `InputMapper` origin is the screen's position, so its input goes to the VNC tab's session
-//! in desktop coordinates. iced 0.14 cannot list monitors, so the windows open at the default
-//! position sized to their screen; the user moves each to a monitor and presses Ctrl+Alt+Enter
-//! (full screen on that monitor). Closing a monitor window drops that screen; closing the VNC tab
-//! (or Span) closes them all.
+//! [`VncSplits`] opens the windows through `WindowModes::open_screen_windows`, like RDP's
+//! (`monitor_windows`): screen `i` goes full screen on the local monitor at position `i` of the
+//! enumerated layout (`monitors::local_monitors`, primary first then left to right); screens
+//! beyond the local monitors (or all of them where the platform cannot enumerate) open as
+//! ordinary windows. Each window shows its screen with the tab's scale mode and an `InputMapper`
+//! origin at the screen's position, so its input reaches the VNC tab's session in desktop
+//! coordinates. Closing any window or pressing Ctrl+Alt+Enter closes the group and the tab
+//! spans again; closing the VNC tab closes the windows.
 //!
 //! # Mixed DPI
 //!
@@ -27,39 +33,25 @@
 //! monitor's scale factor (the display's scale mode, `Smart` by default: whole multiples or
 //! fractions, never blurred). This is a client-side approximation, not a negotiated value.
 //! "Fit remote to monitors" asks the server (SetDesktopSize) for screens of each window's
-//! monitor size in physical pixels, side by side and top-aligned, keeping the screen ids;
-//! a total above the client's ceiling is refused with an error before anything is sent.
-//!
-//! # Seam for a shared manager (7-3)
-//!
-//! Everything protocol-specific is the [`SplitPlan`] and the session calls in `super`;
-//! [`VncMonitors`] only needs a list of rectangles and hands out [`MonitorTarget`]s, so a
-//! protocol-neutral monitor-window manager (with real monitor enumeration and
-//! `WindowRequest::borderless_fullscreen_at` placement) can replace it without touching the
-//! pixel path.
+//! monitor size in physical pixels (the enumerated sizes), side by side and top-aligned,
+//! keeping the screen ids; a total above the client's ceiling is refused with an error before
+//! anything is sent.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use iced::{Element, Size, Task, window};
-use transitus_display::{Framebuffer, Rect, ScaleMode, SharedFramebuffer};
+use iced::Task;
+use transitus_display::{Framebuffer, Monitor, MonitorLayout, Rect, ScaleMode, SharedFramebuffer};
 use transitus_rfb::multimonitor::{
     LayoutError, MAX_DESKTOP_SIDE, Screen, ScreenLayout, SetDesktopSize,
 };
 use transitus_rfb::session::{DrawOp, FramebufferSink};
 
 use super::connect::DisplaySink;
-use crate::strings;
-use crate::widgets::remote_display::RemoteDisplay;
+use crate::monitor_windows::{MonitorGroup, ScreenWindow, assign_monitors};
+use crate::monitors;
 use crate::window_modes::WindowModes;
-use crate::windows::{WindowRegistry, WindowRequest};
-use crate::workspace::{self, Chrome, ChromeMessage, Content, TabId};
-
-/// The saved-layout name of a monitor window's tab.
-pub const MONITOR_KIND: &str = "vnc-monitor";
-
-/// Smallest monitor window.
-const MIN_WINDOW: Size = Size::new(320.0, 200.0);
+use crate::workspace::TabId;
 
 /// Most monitor windows a split opens for a server-reported layout.
 pub const MAX_SPLIT_SCREENS: usize = 16;
@@ -173,14 +165,6 @@ pub fn fit_to_monitors(
         })
         .collect();
     SetDesktopSize::enclosing(fitted)
-}
-
-/// Physical size of the monitor `window` is on, once the registry knows its size and scale.
-pub fn monitor_physical_size(registry: &WindowRegistry, window: window::Id) -> Option<(u32, u32)> {
-    let size = registry.monitor_size(window)?;
-    let scale = registry.scale_factor(window)?;
-    let physical = |v: f32| (v * scale).round().clamp(1.0, f32::from(u16::MAX)) as u32;
-    Some((physical(size.width), physical(size.height)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -335,51 +319,19 @@ fn crop(master: &Framebuffer, rect: Rect) -> Vec<u8> {
 // Windows
 // ---------------------------------------------------------------------------------------------
 
-/// The chrome of a monitor window's tab: the display alone. Its input is routed to the VNC
-/// tab by `VncSessions::on_workspace_event`.
-#[derive(Debug, Default)]
-pub struct MonitorChrome;
-
-impl Chrome for MonitorChrome {
-    fn kind(&self) -> &str {
-        MONITOR_KIND
-    }
-
-    fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
-        display.view().map(workspace::Message::RemoteDisplay)
-    }
-
-    fn update(&mut self, _message: &ChromeMessage) -> Task<workspace::Message> {
-        Task::none()
-    }
-}
-
-#[derive(Debug)]
-struct MonitorWindow {
-    screen: Screen,
-    tab: TabId,
-    window: window::Id,
-    framebuffer: SharedFramebuffer,
-}
-
-impl MonitorWindow {
-    fn target(&self) -> MonitorTarget {
-        MonitorTarget {
-            screen: self.screen,
-            framebuffer: self.framebuffer.clone(),
-        }
-    }
-}
-
+/// The monitor windows of one split tab: the group `MonitorWindows` opened and what it shows.
 #[derive(Debug)]
 struct Split {
+    group: MonitorGroup,
     source: SplitSource,
     /// The framebuffer size the screens were planned for.
     size: (u16, u16),
-    monitors: Vec<MonitorWindow>,
+    targets: Vec<MonitorTarget>,
+    /// Physical size of the local monitor each screen's window is full screen on, if it has one.
+    monitors: Vec<Option<(u32, u32)>>,
 }
 
-/// What [`VncMonitors::resync`] did.
+/// What [`VncSplits::resync`] did.
 #[derive(Debug)]
 pub enum Resync {
     /// Nothing split, or nothing changed.
@@ -390,26 +342,24 @@ pub enum Resync {
     Ended,
 }
 
-/// The monitor windows of every split VNC tab. See the module docs.
+/// The split each VNC tab has, if any. The windows belong to `WindowModes`' `MonitorWindows`;
+/// this keeps the screens they show. See the module docs.
 #[derive(Debug, Default)]
-pub struct VncMonitors {
+pub struct VncSplits {
     splits: HashMap<TabId, Split>,
-    /// Monitor tab -> the VNC tab it shows.
-    parents: HashMap<TabId, TabId>,
 }
 
-impl VncMonitors {
-    /// The VNC tab a monitor tab belongs to.
-    pub fn parent_of(&self, tab: TabId) -> Option<TabId> {
-        self.parents.get(&tab).copied()
+impl VncSplits {
+    /// The monitor window group of `parent`'s split.
+    pub fn group_of(&self, parent: TabId) -> Option<MonitorGroup> {
+        self.splits.get(&parent).map(|split| split.group)
     }
 
-    /// The monitor tabs of `parent`.
-    pub fn monitor_tabs(&self, parent: TabId) -> Vec<TabId> {
+    /// How many screens `parent`'s split shows.
+    pub fn screen_count(&self, parent: TabId) -> usize {
         self.splits
             .get(&parent)
-            .map(|split| split.monitors.iter().map(|m| m.tab).collect())
-            .unwrap_or_default()
+            .map_or(0, |split| split.targets.len())
     }
 
     /// The size the split of `parent` was planned for.
@@ -418,70 +368,63 @@ impl VncMonitors {
     }
 
     /// Opens one window per screen of `plan` for VNC tab `parent` of framebuffer `size`,
-    /// titled after `title`, drawing with `scale`. Returns the targets for the tab's
-    /// [`MonitorSplit`] and the task opening the windows.
+    /// drawing with `scale`, on the local `monitors` in order (see
+    /// `monitor_windows::assign_monitors`). Returns the targets for the tab's [`MonitorSplit`]
+    /// and the task opening the windows.
     pub fn open<M: Send + 'static>(
         &mut self,
         parent: TabId,
-        title: &str,
         plan: &SplitPlan,
         size: (u16, u16),
         scale: ScaleMode,
+        monitors: &[Monitor],
         windows: &mut WindowModes,
     ) -> (Vec<MonitorTarget>, Task<M>) {
-        let mut tasks = vec![self.close(parent, windows)];
-        // Logical window size from the VNC tab's window scale (monitors are unknown, 7-3).
-        let os_scale = windows
-            .find_tab(parent)
-            .and_then(|window| windows.registry().scale_factor(window))
-            .unwrap_or(1.0);
-        let count = plan.screens.len();
-        let mut monitors = Vec::with_capacity(count);
-        for (index, screen) in plan.screens.iter().enumerate() {
-            let Ok(framebuffer) =
-                Framebuffer::new(u32::from(screen.width), u32::from(screen.height))
-            else {
-                continue;
-            };
-            let framebuffer = SharedFramebuffer::new(framebuffer);
-            let mut display = RemoteDisplay::new(framebuffer.clone());
-            display.set_scale_mode(scale);
-            display.set_negotiated_scale(1.0);
-            display
-                .input_mut()
-                .set_desktop_origin(screen.x.into(), screen.y.into());
-            let request = WindowRequest::sized(
-                Size::new(
-                    f32::from(screen.width) / os_scale,
-                    f32::from(screen.height) / os_scale,
-                ),
-                MIN_WINDOW,
-            );
-            let (placement, task) = windows.open_display_window(
-                strings::vnc_monitor_title(title, index + 1, count),
-                &request,
-                Content::RemoteDisplay(Box::new(display)),
-            );
-            windows.attach_chrome(placement.tab, Box::new(MonitorChrome));
-            tasks.push(task.discard());
-            self.parents.insert(placement.tab, parent);
-            monitors.push(MonitorWindow {
-                screen: *screen,
-                tab: placement.tab,
-                window: placement.window,
-                framebuffer,
-            });
+        let close = self.close(parent, windows);
+        let targets: Vec<_> = plan
+            .screens
+            .iter()
+            .filter_map(|screen| {
+                let framebuffer =
+                    Framebuffer::new(u32::from(screen.width), u32::from(screen.height)).ok()?;
+                Some(MonitorTarget {
+                    screen: *screen,
+                    framebuffer: SharedFramebuffer::new(framebuffer),
+                })
+            })
+            .collect();
+        if targets.is_empty() {
+            return (targets, close);
         }
-        let targets = monitors.iter().map(MonitorWindow::target).collect();
+        let layout = MonitorLayout::new(monitors.iter().cloned());
+        let assigned = assign_monitors(layout.as_ref(), targets.len());
+        let sizes = assigned
+            .iter()
+            .map(|monitor| monitor.map(|m| (m.width, m.height)))
+            .collect();
+        let screens = targets
+            .iter()
+            .zip(assigned)
+            .map(|(target, monitor)| ScreenWindow {
+                monitor: monitor.cloned(),
+                origin: (target.screen.x.into(), target.screen.y.into()),
+                scale,
+                framebuffer: target.framebuffer.clone(),
+            })
+            .collect();
+        let (group, task) =
+            windows.open_screen_windows(parent, screens, monitors::placement_scale(monitors));
         self.splits.insert(
             parent,
             Split {
+                group,
                 source: plan.source,
                 size,
-                monitors,
+                targets: targets.clone(),
+                monitors: sizes,
             },
         );
-        (targets, Task::batch(tasks))
+        (targets, Task::batch([close, task.discard()]))
     }
 
     /// Closes the monitor windows of `parent`.
@@ -490,18 +433,10 @@ impl VncMonitors {
         parent: TabId,
         windows: &mut WindowModes,
     ) -> Task<M> {
-        let Some(split) = self.splits.remove(&parent) else {
-            return Task::none();
-        };
-        let tasks: Vec<_> = split
-            .monitors
-            .iter()
-            .map(|monitor| {
-                self.parents.remove(&monitor.tab);
-                windows.close_window(monitor.window)
-            })
-            .collect();
-        Task::batch(tasks)
+        match self.splits.remove(&parent) {
+            Some(split) => windows.close_monitor_windows(split.group).discard(),
+            None => Task::none(),
+        }
     }
 
     /// Follows a new `plan` for `parent` (a changed layout or framebuffer size): in place when
@@ -520,7 +455,7 @@ impl VncMonitors {
         // inferred split the server adopted through "Fit remote to monitors" stays open.
         let same = plan
             .as_ref()
-            .is_some_and(|plan| plan.ids().eq(split.monitors.iter().map(|m| m.screen.id)));
+            .is_some_and(|plan| plan.ids().eq(split.targets.iter().map(|t| t.screen.id)));
         let Some(plan) = plan.filter(|_| same) else {
             return (Resync::Ended, self.close(parent, windows));
         };
@@ -529,61 +464,52 @@ impl VncMonitors {
             && plan
                 .screens
                 .iter()
-                .eq(split.monitors.iter().map(|m| &m.screen))
+                .eq(split.targets.iter().map(|t| &t.screen))
         {
             return (Resync::Unchanged, Task::none());
         }
         split.source = plan.source;
-        for (monitor, screen) in split.monitors.iter_mut().zip(&plan.screens) {
-            monitor.screen = *screen;
-            if let Some((display, _)) = windows.display_tab_mut::<MonitorChrome>(monitor.tab) {
-                display
-                    .input_mut()
-                    .set_desktop_origin(screen.x.into(), screen.y.into());
-            }
+        for (target, screen) in split.targets.iter_mut().zip(&plan.screens) {
+            target.screen = *screen;
         }
-        let targets = split.monitors.iter().map(MonitorWindow::target).collect();
-        (Resync::Updated(targets), Task::none())
+        for (display, screen) in windows
+            .monitor_displays_mut(split.group)
+            .into_iter()
+            .zip(&plan.screens)
+        {
+            display
+                .input_mut()
+                .set_desktop_origin(screen.x.into(), screen.y.into());
+        }
+        (Resync::Updated(split.targets.clone()), Task::none())
     }
 
-    /// A tab closed. A VNC tab takes its monitor windows with it (the task); a monitor tab
-    /// leaves its VNC tab's split, which gets the remaining targets (empty: spanning again).
-    pub fn on_tab_closed<M: Send + 'static>(
-        &mut self,
-        tab: TabId,
-        windows: &mut WindowModes,
-    ) -> (Task<M>, Option<(TabId, Vec<MonitorTarget>)>) {
-        if self.splits.contains_key(&tab) {
-            return (self.close(tab, windows), None);
+    /// Monitor window groups closed (by the user, the OS, Ctrl+Alt+Enter or [`Self::close`]):
+    /// the VNC tabs whose split ended with them, which span again.
+    pub fn groups_closed(&mut self, groups: &[MonitorGroup]) -> Vec<TabId> {
+        let ended: Vec<_> = self
+            .splits
+            .iter()
+            .filter(|(_, split)| groups.contains(&split.group))
+            .map(|(parent, _)| *parent)
+            .collect();
+        for parent in &ended {
+            self.splits.remove(parent);
         }
-        let Some(parent) = self.parents.remove(&tab) else {
-            return (Task::none(), None);
-        };
-        let Some(split) = self.splits.get_mut(&parent) else {
-            return (Task::none(), None);
-        };
-        split.monitors.retain(|monitor| monitor.tab != tab);
-        let targets: Vec<_> = split.monitors.iter().map(MonitorWindow::target).collect();
-        if targets.is_empty() {
-            self.splits.remove(&parent);
-        }
-        (Task::none(), Some((parent, targets)))
+        ended
     }
 
-    /// Each screen of `parent`'s split with the physical size of its window's monitor, when
-    /// known, for [`fit_to_monitors`].
-    pub fn monitor_sizes(
-        &self,
-        parent: TabId,
-        registry: &WindowRegistry,
-    ) -> Vec<(Screen, Option<(u32, u32)>)> {
+    /// Each screen of `parent`'s split with the physical size of the local monitor its window
+    /// is full screen on, when it has one, for [`fit_to_monitors`].
+    pub fn monitor_sizes(&self, parent: TabId) -> Vec<(Screen, Option<(u32, u32)>)> {
         self.splits
             .get(&parent)
             .map(|split| {
                 split
-                    .monitors
+                    .targets
                     .iter()
-                    .map(|m| (m.screen, monitor_physical_size(registry, m.window)))
+                    .map(|target| target.screen)
+                    .zip(split.monitors.iter().copied())
                     .collect()
             })
             .unwrap_or_default()
@@ -597,6 +523,7 @@ mod tests {
 
     use super::*;
     use crate::session::test_support::policy;
+    use crate::windows::WindowRole;
 
     fn screen(id: u32, x: u16, y: u16, width: u16, height: u16) -> Screen {
         Screen {
@@ -794,17 +721,13 @@ mod tests {
 
     #[test]
     fn fitting_mixed_dpi_monitors_asks_for_physical_sizes_side_by_side_within_the_ceiling() {
-        // A 100% 1080p monitor and a 200% 4K monitor (1920x1080 logical).
-        let registry_size = |logical: (f32, f32), scale: f32| {
-            let mut registry = WindowRegistry::default();
-            let id = window::Id::unique();
-            registry.insert(id, crate::windows::WindowRole::Workspace);
-            registry.set_monitor_size(id, Some(Size::new(logical.0, logical.1)));
-            assert!(registry.set_scale_factor(id, scale));
-            monitor_physical_size(&registry, id)
-        };
-        let hd = registry_size((1920.0, 1080.0), 1.0);
-        let uhd = registry_size((1920.0, 1080.0), 2.0);
+        // A 100% 1080p monitor and a 200% 4K monitor, as enumerated (physical pixels).
+        let physical = |m: Monitor| Some((m.width, m.height));
+        let hd = physical(monitor(0, 1920, 1080, true));
+        let uhd = physical(Monitor {
+            scale: 2.0,
+            ..monitor(1920, 3840, 2160, false)
+        });
         assert_eq!((hd, uhd), (Some((1920, 1080)), Some((3840, 2160))));
 
         // Listed right screen first: the order follows the desktop, ids stay.
@@ -867,47 +790,106 @@ mod tests {
         windows
     }
 
+    fn monitor(x: i32, width: u32, height: u32, primary: bool) -> Monitor {
+        Monitor {
+            name: String::new(),
+            x,
+            y: 0,
+            width,
+            height,
+            scale: 1.0,
+            primary,
+        }
+    }
+
+    /// A 1920x1080 primary with a 1280x1024 monitor to its right.
+    fn two_monitors() -> Vec<Monitor> {
+        vec![
+            monitor(0, 1920, 1080, true),
+            monitor(1920, 1280, 1024, false),
+        ]
+    }
+
     #[test]
-    fn split_windows_offset_the_pointer_follow_layouts_and_close_with_their_tab() {
+    fn screens_open_on_the_enumerated_monitors_in_order_and_extra_screens_have_none() {
         let mut windows = windows();
-        let mut monitors = VncMonitors::default();
+        let mut splits = VncSplits::default();
+        let parent = TabId::test(902);
+        let plan = SplitPlan::inferred((48, 16), 3).unwrap();
+        let (targets, _task) = splits.open::<()>(
+            parent,
+            &plan,
+            (48, 16),
+            ScaleMode::Smart,
+            &two_monitors(),
+            &mut windows,
+        );
+        assert_eq!(targets.len(), 3);
+        assert_eq!(
+            windows
+                .registry()
+                .ids_with_role(WindowRole::RemoteMonitor)
+                .count(),
+            3,
+            "one monitor window per screen, all through MonitorWindows"
+        );
+        assert_eq!(
+            splits
+                .monitor_sizes(parent)
+                .iter()
+                .map(|(_, m)| *m)
+                .collect::<Vec<_>>(),
+            [Some((1920, 1080)), Some((1280, 1024)), None],
+            "the third screen has no monitor left"
+        );
+
+        // Without enumeration (or with no monitors) every screen is a plain window.
+        let (_, _task) =
+            splits.open::<()>(parent, &plan, (48, 16), ScaleMode::Smart, &[], &mut windows);
+        assert_eq!(splits.monitor_sizes(parent).len(), 3);
+        assert!(
+            splits
+                .monitor_sizes(parent)
+                .iter()
+                .all(|(_, m)| m.is_none())
+        );
+    }
+
+    #[test]
+    fn split_windows_offset_the_pointer_follow_layouts_and_end_with_their_group() {
+        let mut windows = windows();
+        let mut splits = VncSplits::default();
         let parent = TabId::test(900);
         let plan = SplitPlan {
             source: SplitSource::ServerReported,
             screens: vec![screen(7, 0, 0, 16, 16), screen(9, 16, 4, 8, 8)],
         };
-        let (targets, _task) = monitors.open::<()>(
+        let (targets, _task) = splits.open::<()>(
             parent,
-            "desk",
             &plan,
             (24, 16),
             ScaleMode::Smart,
+            &two_monitors(),
             &mut windows,
         );
         assert_eq!(targets.len(), 2);
-        let tabs = monitors.monitor_tabs(parent);
-        assert_eq!(tabs.len(), 2);
+        assert_eq!(splits.screen_count(parent), 2);
         assert_eq!(
             windows.registry().len(),
             3,
             "the main window and one per screen"
         );
-        assert_eq!(monitors.parent_of(tabs[1]), Some(parent));
+        let group = splits.group_of(parent).expect("a group");
 
         // The second screen's window maps its pointer into the desktop at (16, 4).
-        let (display, _) = windows
-            .display_tab_mut::<MonitorChrome>(tabs[1])
-            .expect("a monitor tab");
-        assert_eq!(
-            display
+        let point = |windows: &mut WindowModes, screen: usize, x, y| {
+            windows.monitor_displays_mut(group)[screen]
                 .input_mut()
-                .map(LocalInput::PointerMoved { x: 3, y: 5 }),
+                .map(LocalInput::PointerMoved { x, y })
+        };
+        assert_eq!(
+            point(&mut windows, 1, 3, 5),
             vec![RemoteInputEvent::PointerMove { x: 19, y: 9 }]
-        );
-        assert!(
-            windows
-                .title(windows.find_tab(tabs[1]).unwrap())
-                .contains("desk")
         );
 
         // The server moved screen 9: same ids, updated in place with a new origin.
@@ -915,59 +897,55 @@ mod tests {
             screens: vec![screen(7, 0, 0, 16, 16), screen(9, 16, 0, 8, 8)],
             ..plan.clone()
         };
-        let (resync, _) = monitors.resync::<()>(parent, Some(moved), (24, 16), &mut windows);
+        let (resync, _) = splits.resync::<()>(parent, Some(moved), (24, 16), &mut windows);
         assert!(matches!(resync, Resync::Updated(ref t) if t[1].screen.y == 0));
-        let (display, _) = windows.display_tab_mut::<MonitorChrome>(tabs[1]).unwrap();
         assert_eq!(
-            display
-                .input_mut()
-                .map(LocalInput::PointerMoved { x: 1, y: 1 }),
+            point(&mut windows, 1, 1, 1),
             vec![RemoteInputEvent::PointerMove { x: 17, y: 1 }]
         );
 
-        // Closing one monitor tab leaves the other screen in the split.
-        let (_, left) = monitors.on_tab_closed::<()>(tabs[0], &mut windows);
-        let (owner, remaining) = left.expect("the VNC tab's new targets");
-        assert_eq!(owner, parent);
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].screen.id, 9);
-
-        // A new screen set ends the split; so does closing the VNC tab.
-        let (resync, _) = monitors.resync::<()>(
+        // A new screen set ends the split and closes its group.
+        let (resync, _) = splits.resync::<()>(
             parent,
             SplitPlan::inferred((24, 16), 2),
             (24, 16),
             &mut windows,
         );
         assert!(matches!(resync, Resync::Ended));
-        assert!(monitors.monitor_tabs(parent).is_empty());
-        let (targets, _) = monitors.open::<()>(
+        assert_eq!(splits.screen_count(parent), 0);
+
+        // The group closing (a window closed, or Ctrl+Alt+Enter) ends the split, once.
+        let (targets, _) = splits.open::<()>(
             parent,
-            "desk",
             &plan,
             (24, 16),
             ScaleMode::Smart,
+            &two_monitors(),
             &mut windows,
         );
         assert_eq!(targets.len(), 2);
-        let (_, none) = monitors.on_tab_closed::<()>(parent, &mut windows);
-        assert!(none.is_none());
-        assert!(monitors.monitor_tabs(parent).is_empty());
-        assert!(monitors.parents.is_empty());
+        let reopened = splits.group_of(parent).unwrap();
+        assert_ne!(
+            reopened, group,
+            "the old group's report does not end the new split"
+        );
+        assert!(splits.groups_closed(&[group]).is_empty());
+        assert_eq!(splits.groups_closed(&[reopened]), [parent]);
+        assert_eq!(splits.screen_count(parent), 0);
     }
 
     #[test]
     fn an_inferred_split_the_server_adopts_stays_open_with_the_server_rectangles() {
         let mut windows = windows();
-        let mut monitors = VncMonitors::default();
+        let mut splits = VncSplits::default();
         let parent = TabId::test(901);
         let inferred = SplitPlan::inferred((40, 10), 2).unwrap();
-        let _ = monitors.open::<()>(
+        let _ = splits.open::<()>(
             parent,
-            "desk",
             &inferred,
             (40, 10),
             ScaleMode::Smart,
+            &two_monitors(),
             &mut windows,
         );
         // "Fit remote to monitors" kept ids 0 and 1; the server now reports unequal heads.
@@ -975,13 +953,13 @@ mod tests {
             source: SplitSource::ServerReported,
             screens: vec![screen(0, 0, 0, 30, 20), screen(1, 30, 0, 60, 40)],
         };
-        let (resync, _) = monitors.resync::<()>(parent, Some(fitted), (90, 40), &mut windows);
+        let (resync, _) = splits.resync::<()>(parent, Some(fitted), (90, 40), &mut windows);
         let Resync::Updated(targets) = resync else {
             panic!("updated in place");
         };
         assert_eq!(targets[1].screen, screen(1, 30, 0, 60, 40));
-        assert_eq!(monitors.splits[&parent].source, SplitSource::ServerReported);
-        assert_eq!(monitors.planned_size(parent), Some((90, 40)));
+        assert_eq!(splits.splits[&parent].source, SplitSource::ServerReported);
+        assert_eq!(splits.planned_size(parent), Some((90, 40)));
     }
 
     /// 7-6 against a real server, configured like `transitus-rfb`'s live test (the

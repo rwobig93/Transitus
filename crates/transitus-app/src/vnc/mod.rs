@@ -11,7 +11,8 @@
 //!   workspace tab's generic `Content::RemoteDisplay`, shared with RDP;
 //! - [`input`] maps display input to RFB keysyms, QEMU key codes and pointer masks;
 //! - [`pins`] is the on-disk store of trusted server certificates and RA2 keys;
-//! - [`multimonitor`] splits a tab's desktop into one window per remote screen (7-6);
+//! - [`multimonitor`] splits a tab's desktop into one window per remote screen (7-6), shown
+//!   through the shared monitor windows (7-17);
 //! - this file is the registry, [`VncSessions`]: it opens tabs and routes connection events
 //!   (which arrive on one hub, tagged with the tab) to them.
 //!
@@ -57,18 +58,17 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::model::{Session, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::{LoadError, TypedStore};
-use transitus_display::ClipboardError;
+use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
 use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
 use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
 
 use self::connect::{Recipe, VncTarget};
-use self::multimonitor::{
-    MonitorChrome, Request, Resync, SplitPlan, SplitSource, VncMonitors, fit_to_monitors,
-};
+use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
 use self::pins::FilePinStore;
 use self::tab::VncTab;
+use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::QuickConnect;
 use crate::strings;
 use crate::widgets::remote_display;
@@ -164,8 +164,10 @@ pub struct VncSessions {
     hub_rx: Option<mpsc::UnboundedReceiver<Message>>,
     pins: HashMap<PathBuf, Arc<FilePinStore>>,
     policy: ReconnectPolicy,
-    /// The monitor windows of split tabs (7-6).
-    monitors: VncMonitors,
+    /// The splits of tabs shown on monitor windows (7-6, 7-17).
+    monitors: VncSplits,
+    /// Lists the local monitors (the platform's; tests replace it).
+    monitor_source: fn() -> Vec<Monitor>,
 }
 
 impl Default for VncSessions {
@@ -176,7 +178,8 @@ impl Default for VncSessions {
             hub_rx: Some(rx),
             pins: HashMap::new(),
             policy: ReconnectPolicy::default(),
-            monitors: VncMonitors::default(),
+            monitors: VncSplits::default(),
+            monitor_source: crate::monitors::local_monitors,
         }
     }
 }
@@ -310,8 +313,8 @@ impl VncSessions {
 
     /// What the windows' workspaces report about VNC tabs: the display's input goes to the
     /// server and its full-screen request to `window` (7-14, the same event RDP tabs raise).
-    /// A monitor window's display (7-6) speaks for its VNC tab; a closed tab takes its monitor
-    /// windows with it, and a closed monitor window leaves its tab's split.
+    /// A monitor window's display (7-17) is reported as its VNC tab's; a closed tab takes its
+    /// monitor windows with it.
     pub fn on_workspace_event(
         &mut self,
         window: window::Id,
@@ -323,8 +326,7 @@ impl VncSessions {
             workspace::Event::TabClosed { tab, .. } => return self.tab_closed(*tab, windows),
             _ => return Task::none(),
         };
-        let owner = self.monitors.parent_of(tab).unwrap_or(tab);
-        let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(owner) else {
+        let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
             return Task::none();
         };
         if *event == remote_display::Event::ToggleFullscreen {
@@ -335,14 +337,16 @@ impl VncSessions {
     }
 
     fn tab_closed(&mut self, tab: TabId, windows: &mut WindowModes) -> Task<Message> {
-        let (task, left) = self.monitors.on_tab_closed(tab, windows);
-        if let Some((parent, targets)) = left
-            && let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(parent)
-        {
-            let source = vnc.split_source().unwrap_or(SplitSource::Inferred);
-            vnc.set_split(source, targets);
+        self.monitors.close(tab, windows)
+    }
+
+    /// The monitor windows of `groups` are gone (7-17): their tabs span again and stay.
+    pub fn monitor_groups_closed(&mut self, groups: &[MonitorGroup], windows: &mut WindowModes) {
+        for tab in self.monitors.groups_closed(groups) {
+            if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
+                vnc.set_split(SplitSource::Inferred, Vec::new());
+            }
         }
-        task
     }
 
     /// Split, span or fit the monitor windows of VNC tab `tab` (7-6).
@@ -361,8 +365,11 @@ impl VncSessions {
                 let Some(plan) = SplitPlan::new(vnc.layout(), size) else {
                     return Task::none();
                 };
-                let (title, scale) = (vnc.title().to_owned(), vnc.scale_mode());
-                let (targets, task) = self.monitors.open(tab, &title, &plan, size, scale, windows);
+                let scale = vnc.scale_mode();
+                let monitors = (self.monitor_source)();
+                let (targets, task) = self
+                    .monitors
+                    .open(tab, &plan, size, scale, &monitors, windows);
                 if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
                     vnc.set_split(plan.source, targets);
                 }
@@ -373,7 +380,7 @@ impl VncSessions {
                 self.monitors.close(tab, windows)
             }
             Request::FitToMonitors => {
-                let sizes = self.monitors.monitor_sizes(tab, windows.registry());
+                let sizes = self.monitors.monitor_sizes(tab);
                 if let (false, Some((_, vnc))) =
                     (sizes.is_empty(), windows.display_tab_mut::<VncTab>(tab))
                 {
@@ -408,7 +415,7 @@ impl VncSessions {
         let plan = match SplitPlan::new(vnc.layout(), size) {
             Some(plan) if plan.source == SplitSource::ServerReported => Some(plan),
             _ if source == SplitSource::Inferred => {
-                SplitPlan::inferred(size, self.monitors.monitor_tabs(tab).len())
+                SplitPlan::inferred(size, self.monitors.screen_count(tab))
             }
             other => other,
         };
@@ -455,13 +462,12 @@ impl VncSessions {
                 };
                 let task = vnc.on_session_event(display, generation, event);
                 // The monitor windows show the same pointer shape (7-6).
-                if let Some(image) = cursor.and_then(tab::cursor_image) {
-                    for monitor in self.monitors.monitor_tabs(tab) {
-                        if let Some((display, _)) =
-                            windows.display_tab_mut::<MonitorChrome>(monitor)
-                        {
-                            display.set_cursor(image.clone());
-                        }
+                if let (Some(image), Some(group)) = (
+                    cursor.and_then(tab::cursor_image),
+                    self.monitors.group_of(tab),
+                ) {
+                    for display in windows.monitor_displays_mut(group) {
+                        display.set_cursor(image.clone());
                     }
                 }
                 if follow && current {

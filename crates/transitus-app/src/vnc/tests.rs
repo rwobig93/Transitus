@@ -563,15 +563,17 @@ async fn serve_positions(
     }
 }
 
-/// 7-6 in process: a connected tab split into inferred screens gets one tab-bar-less window per
-/// screen showing exactly its part of the desktop, a pointer in the second window reaches the
-/// server in desktop coordinates, and Span closes the windows again.
+/// 7-6 and 7-17 in process: a connected tab split into inferred screens gets one monitor window
+/// per screen (the second without a monitor, only one is enumerated) showing exactly its part of
+/// the desktop, a pointer in the second window reaches the server in desktop coordinates, and
+/// the windows closing or Span ends the split.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer() {
-    use super::multimonitor::{MonitorChrome, Request};
+    use super::multimonitor::Request;
     use crate::widgets::remote_display;
+    use crate::windows::WindowRole;
     use crate::workspace::Event;
-    use transitus_display::LocalInput;
+    use transitus_display::{LocalInput, Monitor};
 
     let (addr, mut pointer) = position_server().await;
     let target = session(
@@ -595,7 +597,20 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         chains: &no_chains,
     };
     let mut windows = windows();
-    let mut vnc = VncSessions::default();
+    let mut vnc = VncSessions {
+        monitor_source: || {
+            vec![Monitor {
+                name: String::new(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 1.0,
+                primary: true,
+            }]
+        },
+        ..VncSessions::default()
+    };
     let mut hub = vnc.take_hub();
     let _opened = vnc.open(resolved, &env, &mut windows);
     let tab = only_tab(&windows);
@@ -616,43 +631,72 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         },
         &mut windows,
     );
-    let monitors = vnc.monitors.monitor_tabs(tab);
-    assert_eq!(monitors.len(), 2, "32x16 is split into two 16x16 columns");
+    let group = vnc
+        .monitors
+        .group_of(tab)
+        .expect("the split's window group");
+    assert_eq!(
+        vnc.monitors.screen_count(tab),
+        2,
+        "32x16 is split into two 16x16 columns"
+    );
     assert_eq!(windows.registry().len(), 3);
-    for (index, monitor) in monitors.iter().enumerate() {
-        let (display, _) = windows
-            .display_tab_mut::<MonitorChrome>(*monitor)
-            .expect("a monitor tab");
-        let framebuffer = display.framebuffer().lock();
-        assert_eq!((framebuffer.width(), framebuffer.height()), (16, 16));
-        let first = &framebuffer.pixels()[..4];
-        assert_eq!(
-            first,
-            &[16 * index as u8, 0, 7, 255],
-            "screen {index} starts there"
-        );
-        let last = &framebuffer.pixels()[(16 * 16 - 1) * 4..];
-        assert_eq!(last, &[16 * index as u8 + 15, 15, 7, 255]);
+    let crops: Vec<_> = windows
+        .monitor_displays_mut(group)
+        .into_iter()
+        .map(|display| {
+            let framebuffer = display.framebuffer().lock();
+            assert_eq!((framebuffer.width(), framebuffer.height()), (16, 16));
+            let last = (16 * 16 - 1) * 4;
+            (
+                framebuffer.pixels()[..4].to_vec(),
+                framebuffer.pixels()[last..][..4].to_vec(),
+            )
+        })
+        .collect();
+    for (index, (first, last)) in crops.iter().enumerate() {
+        let x = 16 * index as u8;
+        assert_eq!(first, &[x, 0, 7, 255], "screen {index} starts there");
+        assert_eq!(last, &[x + 15, 15, 7, 255]);
     }
 
-    // A pointer 3,4 into the second window is 19,4 on the server.
-    let window = windows.find_tab(monitors[1]).expect("its window");
-    let events = {
-        let (display, _) = windows
-            .display_tab_mut::<MonitorChrome>(monitors[1])
-            .unwrap();
-        display
-            .input_mut()
-            .map(LocalInput::PointerMoved { x: 3, y: 4 })
-    };
+    // A pointer 3,4 into the second window is 19,4 on the server; the window reports it as its
+    // VNC tab's, like every monitor window.
+    let window = windows
+        .registry()
+        .ids_with_role(WindowRole::RemoteMonitor)
+        .nth(1)
+        .expect("the second screen's window");
+    let events = windows.monitor_displays_mut(group)[1]
+        .input_mut()
+        .map(LocalInput::PointerMoved { x: 3, y: 4 });
     let event = Event::RemoteDisplay {
-        tab: monitors[1],
+        tab,
         event: remote_display::Event::Input(events),
     };
     let _ = vnc.on_workspace_event(window, &event, &mut windows);
     let sent = bounded(async { pointer.recv().await.expect("a pointer event") }).await;
     assert_eq!(sent, (19, 4));
 
+    // Closing the windows (here by the group closing) ends the split and the tab spans again.
+    vnc.monitor_groups_closed(&[group], &mut windows);
+    assert!(vnc.monitors.group_of(tab).is_none());
+    assert_eq!(
+        windows
+            .display_tab_mut::<VncTab>(tab)
+            .and_then(|(_, vnc)| vnc.split_source()),
+        None
+    );
+
+    // Splitting again and then Span closes the new group.
+    let _ = vnc.update(
+        Message::Monitors {
+            tab,
+            request: Request::Split,
+        },
+        &mut windows,
+    );
+    assert!(vnc.monitors.group_of(tab).is_some());
     let _ = vnc.update(
         Message::Monitors {
             tab,
@@ -660,9 +704,5 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         },
         &mut windows,
     );
-    assert!(vnc.monitors.monitor_tabs(tab).is_empty());
-    assert!(
-        vnc.monitors.parent_of(monitors[0]).is_none(),
-        "the windows are closing and forgotten"
-    );
+    assert!(vnc.monitors.group_of(tab).is_none());
 }

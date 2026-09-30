@@ -25,6 +25,8 @@
 //!   Direction policy (deny by default) stays in the protocol crate.
 //! - **Monitors (7-3/7-6).** One framebuffer and display per monitor window; each display's
 //!   [`InputMapper::set_desktop_origin`] offsets its pointer positions into the remote desktop.
+//!   Decode into [`DesktopSurfaces`] (one whole-desktop framebuffer, or one per monitor of a
+//!   [`MonitorLayout`]); see [`monitors`].
 //!
 //! # Frame rate
 //!
@@ -35,6 +37,7 @@ pub mod clipboard;
 pub mod cursor;
 pub mod framebuffer;
 pub mod input;
+pub mod monitors;
 pub mod rect;
 pub mod scale;
 
@@ -45,6 +48,7 @@ pub use input::{
     InputMapper, KeyEvent, KeyboardLayout, LocalInput, Modifiers, PointerButton, RemoteInputEvent,
     Scancode, WheelDelta,
 };
+pub use monitors::{DesktopSurfaces, MAX_MONITORS, Monitor, MonitorLayout};
 pub use rect::{DirtyRegion, Rect};
 pub use scale::{DisplayRequest, Placement, ScaleMode};
 

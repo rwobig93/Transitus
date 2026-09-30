@@ -23,6 +23,7 @@ use transitus_rdp::{TrustDecision, TrustProblem, UntrustedCertificate};
 use zeroize::Zeroize;
 
 use super::RdpTarget;
+use super::monitor_picker::{self, MonitorPicker};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::workspace::TabId;
@@ -86,6 +87,8 @@ enum Pending {
         request: AccountRequest,
         username: String,
         password: String,
+        /// 7-3: a tab or monitors.
+        monitors: MonitorPicker,
     },
     Trust {
         ask: TrustAsk,
@@ -109,6 +112,8 @@ pub enum Message {
     Cancel,
     Trust(TrustDecision),
     Dismiss,
+    /// The monitor choice of the account dialog (7-3).
+    Monitors(monitor_picker::Message),
 }
 
 /// What the dialog asks the session integration to do.
@@ -119,6 +124,8 @@ pub enum Outcome {
         username: String,
         /// `None` when the vault supplies it.
         password: Option<Secret<String>>,
+        /// 7-3: where the desktop goes (`MonitorPicker::setup`) and the choice to remember.
+        monitors: Box<MonitorPicker>,
     },
 }
 
@@ -142,11 +149,17 @@ impl PromptQueue {
         self.items.is_empty()
     }
 
-    pub fn ask_account(&mut self, request: AccountRequest, username: String) {
+    pub fn ask_account(
+        &mut self,
+        request: AccountRequest,
+        username: String,
+        monitors: MonitorPicker,
+    ) {
         self.items.push_back(Pending::Account {
             request,
             username,
             password: String::new(),
+            monitors,
         });
     }
 
@@ -177,12 +190,17 @@ impl PromptQueue {
                 password.zeroize();
                 *password = std::mem::take(&mut value);
             }
+            (Pending::Account { monitors, .. }, Message::Monitors(message)) => {
+                monitors.update(message);
+            }
             (Pending::Account { username, .. }, Message::Submit) if username.trim().is_empty() => {}
+            (Pending::Account { monitors, .. }, Message::Submit) if !monitors.is_ready() => {}
             (
                 Pending::Account {
                     request,
                     username,
                     password,
+                    monitors,
                 },
                 Message::Submit,
             ) => {
@@ -191,12 +209,14 @@ impl PromptQueue {
                 let password = request
                     .needs_password
                     .then(|| Secret::new(std::mem::take(password)));
+                let monitors = Box::new(monitors.clone());
                 // Dropping the prompt zeroizes what is left of the draft.
                 self.items.pop_front();
                 return Outcome::Connect {
                     request,
                     username,
                     password,
+                    monitors,
                 };
             }
             (Pending::Trust { ask }, Message::Trust(decision)) => {
@@ -229,7 +249,8 @@ impl PromptQueue {
                 request,
                 username,
                 password,
-            } => account_view(request, username, password),
+                monitors,
+            } => account_view(request, username, password, monitors),
             Pending::Trust { ask } => trust_view(&ask.certificate),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
@@ -261,6 +282,7 @@ fn account_view<'a>(
     request: &'a AccountRequest,
     username: &'a str,
     password: &'a str,
+    monitors: &'a MonitorPicker,
 ) -> Element<'a, Message> {
     let mut content = column![
         text(strings::RDP_ACCOUNT_TITLE).size(18),
@@ -281,6 +303,9 @@ fn account_view<'a>(
     } else {
         content = content.push(text(strings::RDP_PASSWORD_FROM_VAULT).size(13));
     }
+    if let Some(picker) = monitors.view() {
+        content = content.push(picker.map(Message::Monitors));
+    }
     let submit = button(text(strings::RDP_CONNECT));
     content
         .push(
@@ -289,7 +314,7 @@ fn account_view<'a>(
                 button(text(strings::PROMPT_CANCEL))
                     .style(button::secondary)
                     .on_press(Message::Cancel),
-                if username.trim().is_empty() {
+                if username.trim().is_empty() || !monitors.is_ready() {
                     submit
                 } else {
                     submit.on_press(Message::Submit)
@@ -438,6 +463,7 @@ mod tests {
 
     use super::*;
     use crate::rdp_session::RdpKey;
+    use crate::rdp_session::monitor_picker::MonitorChoice;
 
     fn target() -> RdpTarget {
         RdpTarget {
@@ -489,6 +515,7 @@ mod tests {
                 needs_password: true,
             },
             String::new(),
+            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
         );
         assert!(matches!(queue.update(Message::Submit), Outcome::None));
         queue.update(Message::Username(r" CORP\alice ".into()));
@@ -503,6 +530,52 @@ mod tests {
         assert_eq!(username, r"CORP\alice");
         assert_eq!(password.expect("typed").expose_secret(), "hunter2");
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn the_account_dialog_hands_over_the_chosen_monitors() {
+        let monitor = |name: &str, x: i32| transitus_display::Monitor {
+            name: name.into(),
+            x,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1.25,
+            primary: x == 0,
+        };
+        let mut queue = PromptQueue::default();
+        queue.ask_account(
+            AccountRequest {
+                target: target(),
+                tab: None,
+                needs_password: false,
+            },
+            "alice".into(),
+            MonitorPicker::new(
+                vec![monitor("A", 0), monitor("B", 1920)],
+                &MonitorChoice::default(),
+            ),
+        );
+        queue.update(Message::Monitors(monitor_picker::Message::OnMonitors(true)));
+        for index in 0..2 {
+            queue.update(Message::Monitors(monitor_picker::Message::Select(
+                index, false,
+            )));
+        }
+        assert!(
+            matches!(queue.update(Message::Submit), Outcome::None),
+            "no monitor selected"
+        );
+        queue.update(Message::Monitors(monitor_picker::Message::Select(1, true)));
+
+        let Outcome::Connect { monitors, .. } = queue.update(Message::Submit) else {
+            panic!("connects");
+        };
+        let setup = monitors.setup().expect("monitors");
+        assert_eq!(setup.layout.len(), 1);
+        assert_eq!(setup.layout.primary().name, "B");
+        assert_eq!(setup.placement_scale, 1.25);
+        assert_ne!(monitors.choice(), MonitorChoice::default());
     }
 
     #[test]

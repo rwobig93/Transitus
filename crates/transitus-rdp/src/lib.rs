@@ -28,7 +28,8 @@
 //!   `ironrdp-session`. EGFX (`ironrdp-egfx` 0.3) only decodes AVC420 (needs an H.264 decoder)
 //!   and uncompressed surfaces itself; not offered. Bulk compression is off (IronRDP wires it
 //!   for fast-path only).
-//! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]).
+//! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]);
+//!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`] (7-3).
 //!
 //! # Tunnels
 //!
@@ -43,6 +44,7 @@ pub mod display;
 pub mod error;
 pub mod input;
 mod kdc;
+pub mod multimonitor;
 pub mod pins;
 pub mod reconnect;
 pub mod session;
@@ -52,6 +54,7 @@ pub mod tls;
 pub use config::{Credentials, DEFAULT_KEYBOARD_LAYOUT, RdpConfig};
 pub use display::{DesktopLayout, ResizeNegotiator};
 pub use error::RdpError;
+pub use multimonitor::MultiMonitor;
 pub use pins::{FilePinStore, Fingerprint, MemoryPinStore, PinStore};
 pub use reconnect::Reconnector;
 pub use session::{ConnectionInfo, RdpEvent, RdpSession, SessionEnv};

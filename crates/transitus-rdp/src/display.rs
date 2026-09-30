@@ -78,6 +78,8 @@ pub struct ResizeNegotiator {
     /// The display control channel is open (capabilities received).
     dynamic: bool,
     debounce: Duration,
+    /// The layout never follows the widget (multi-monitor sessions, `multimonitor`).
+    fixed: bool,
 }
 
 impl ResizeNegotiator {
@@ -88,7 +90,21 @@ impl ResizeNegotiator {
             scale_override,
             dynamic: false,
             debounce: RESIZE_DEBOUNCE,
+            fixed: false,
         }
+    }
+
+    /// Keeps `initial` for good: widget requests are ignored (7-3 monitor windows have the
+    /// size of their monitors; the monitor layout is sent separately).
+    #[must_use]
+    pub fn fixed(mut self) -> Self {
+        self.fixed = true;
+        self
+    }
+
+    /// The per-session scale override in percent.
+    pub fn scale_override(&self) -> Option<u32> {
+        self.scale_override
     }
 
     /// The layout to connect (or reconnect) with: the newest request, sent or not.
@@ -106,6 +122,9 @@ impl ResizeNegotiator {
 
     /// The widget asked for `request` at `now`.
     pub fn request(&mut self, request: DisplayRequest, now: Instant) {
+        if self.fixed {
+            return;
+        }
         let layout = DesktopLayout::from_request(request, self.scale_override);
         self.pending = (layout != self.sent).then_some((layout, now + self.debounce));
     }
@@ -199,6 +218,22 @@ mod tests {
             n.take_due(start + Duration::from_secs(1)).map(|l| l.width),
             Some(1600)
         );
+    }
+
+    #[test]
+    fn a_fixed_layout_ignores_widget_requests() {
+        let start = Instant::now();
+        let initial = DesktopLayout {
+            width: 3840,
+            height: 1080,
+            scale_percent: 150,
+        };
+        let mut n = ResizeNegotiator::new(initial, Some(125)).fixed();
+        n.set_dynamic();
+        n.request(request(800, 600, 1.0), start);
+        assert_eq!(n.deadline(), None);
+        assert_eq!(n.connect_layout(), initial, "reconnects keep it too");
+        assert_eq!(n.scale_override(), Some(125));
     }
 
     #[test]

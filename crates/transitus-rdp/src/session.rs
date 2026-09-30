@@ -24,23 +24,27 @@ use std::time::Duration;
 
 use ironrdp_connector::connection_activation::ConnectionActivationState;
 use ironrdp_connector::credssp::KerberosConfig;
-use ironrdp_connector::{ClientConnector, ServerName};
+use ironrdp_connector::{ClientConnector, ConnectorResult, Sequence, ServerName, Written};
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::DecodedPointer;
+use ironrdp_pdu::Action;
 use ironrdp_pdu::geometry::{InclusiveRectangle, Rectangle as _};
+use ironrdp_pdu::rdp::headers::{
+    ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
+};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, fast_path};
-use ironrdp_tokio::{FramedWrite as _, TokioFramed, single_sequence_step_read, split_tokio_framed};
+use ironrdp_tokio::{FramedWrite as _, TokioFramed, split_tokio_framed};
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use transitus_core::model::RdpSecurity;
 use transitus_display::{
-    CursorImage, DisplayRequest, Rect, RemoteInputEvent, SharedFramebuffer, TARGET_FRAME_RATE,
+    CursorImage, DesktopSurfaces, DisplayRequest, Rect, RemoteInputEvent, TARGET_FRAME_RATE,
 };
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::TransportState;
@@ -50,6 +54,7 @@ use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
 use crate::input::InputEncoder;
 use crate::kdc::KdcClient;
+use crate::multimonitor::{self, MultiMonitor};
 use crate::pins::Fingerprint;
 use crate::reconnect::{Next, Reconnector};
 use crate::stream::{Dialer, RdpStream};
@@ -125,25 +130,35 @@ pub struct RdpSession {
 }
 
 impl RdpSession {
-    /// Starts connecting on a new session thread. The desktop is written into `framebuffer`;
-    /// events arrive on the returned receiver until the session ends.
+    /// Starts connecting on a new session thread. The desktop is written into `surfaces` (a
+    /// `SharedFramebuffer`, or one per monitor for a multi-monitor `config`); events arrive
+    /// on the returned receiver until the session ends.
     pub fn spawn(
         config: RdpConfig,
         env: SessionEnv,
-        framebuffer: SharedFramebuffer,
+        surfaces: impl Into<DesktopSurfaces>,
     ) -> std::io::Result<(Self, mpsc::Receiver<RdpEvent>)> {
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (events, event_rx) = mpsc::channel(EVENT_CAPACITY);
         let close = CancellationToken::new();
         let cancel = CancellationToken::new();
+        // 7-3: a multi-monitor session keeps its layout whatever the widgets ask for.
+        let negotiator = match &config.monitors {
+            Some(monitors) => ResizeNegotiator::new(
+                monitors.connect_desktop(env.scale_override),
+                env.scale_override,
+            )
+            .fixed(),
+            None => ResizeNegotiator::new(config.desktop, env.scale_override),
+        };
         let mut cx = Context {
             commands: command_rx,
             events,
-            negotiator: ResizeNegotiator::new(config.desktop, env.scale_override),
+            negotiator,
             close: close.clone(),
         };
         let name = format!("rdp {}", config.endpoint());
-        let driver = RdpDriver::new(config, env.dialer, env.trust.clone(), framebuffer);
+        let driver = RdpDriver::new(config, env.dialer, env.trust.clone(), surfaces.into());
         let supervisor = Supervisor {
             trust: env.trust,
             prompter: env.prompter,
@@ -348,7 +363,10 @@ struct RdpDriver {
     config: RdpConfig,
     dialer: Dialer,
     trust: Arc<CertificateTrust>,
-    framebuffer: SharedFramebuffer,
+    surfaces: DesktopSurfaces,
+    /// 7-3: where the server desktop's top-left lies in the monitor layout (see
+    /// `multimonitor`); (0, 0) otherwise.
+    origin: (u32, u32),
     active: Option<Active>,
 }
 
@@ -357,13 +375,14 @@ impl RdpDriver {
         config: RdpConfig,
         dialer: Dialer,
         trust: Arc<CertificateTrust>,
-        framebuffer: SharedFramebuffer,
+        surfaces: DesktopSurfaces,
     ) -> Self {
         Self {
             config,
             dialer,
             trust,
-            framebuffer,
+            surfaces,
+            origin: (0, 0),
             active: None,
         }
     }
@@ -462,14 +481,19 @@ impl RdpDriver {
         })
     }
 
-    fn resize_framebuffer(&self, width: u16, height: u16) -> Result<(), RdpError> {
-        self.framebuffer
-            .lock()
-            .resize(u32::from(width), u32::from(height))
+    fn resize_framebuffer(&mut self, width: u16, height: u16) -> Result<(), RdpError> {
+        let size = (u32::from(width), u32::from(height));
+        self.origin = self
+            .config
+            .monitors
+            .as_ref()
+            .map_or((0, 0), |monitors| monitors.server_origin(size));
+        self.surfaces
+            .resize(size.0, size.1)
             .map_err(|err| RdpError::Protocol(err.to_string()))
     }
 
-    /// Copies an updated region of the decoded desktop into the framebuffer. The region is
+    /// Copies an updated region of the decoded desktop into the framebuffers. The region is
     /// clipped to the desktop: IronRDP already skips tiles outside it (xrdp sends a few at the
     /// new size before its Deactivate-Reactivate sequence), so nothing outside was drawn.
     fn copy_region(
@@ -505,20 +529,27 @@ impl RdpDriver {
                     .flat_map(|p| [p[0], p[1], p[2], 0xFF]),
             );
         }
-        self.framebuffer
-            .lock()
-            .apply_update(rect, &pixels)
+        let (x, y) = self.origin;
+        let at = Rect::new(rect.x + x, rect.y + y, rect.width, rect.height);
+        self.surfaces
+            .apply_update(at, &pixels)
             .map_err(|err| RdpError::Protocol(err.to_string()))
     }
 
-    /// The Deactivation-Reactivation sequence (MS-RDPBCGR 1.3.1.3): a new desktop size.
-    async fn reactivate(&self, active: &mut Active) -> Result<(u16, u16), RdpError> {
+    /// The Deactivation-Reactivation sequence (MS-RDPBCGR 1.3.1.3): a new desktop size, and
+    /// the updates that arrived before it finished (7-3, see [`reactivation_step`]).
+    async fn reactivate(
+        &mut self,
+        active: &mut Active,
+    ) -> Result<(u16, u16, Vec<Vec<u8>>), RdpError> {
         let mut sequence = active.activation.create();
         let mut buf = WriteBuf::new();
+        let mut early = Vec::new();
         loop {
-            let written = single_sequence_step_read(&mut active.reader, &mut sequence, &mut buf)
-                .await
-                .map_err(|e| RdpError::from_connector(&e))?;
+            let written =
+                reactivation_step(&mut active.reader, &mut sequence, &mut buf, &mut early)
+                    .await
+                    .map_err(|e| RdpError::from_connector(&e))?;
             if written.size().is_some() {
                 active
                     .writer
@@ -551,9 +582,28 @@ impl RdpDriver {
                     .stage
                     .set_enable_server_pointer(enable_server_pointer);
                 self.resize_framebuffer(desktop_size.width, desktop_size.height)?;
-                return Ok((desktop_size.width, desktop_size.height));
+                return Ok((desktop_size.width, desktop_size.height, early));
             }
         }
+    }
+
+    /// Draws the slow-path updates that arrived during a reactivation (7-3), now that the new
+    /// desktop is active; one that still fails is dropped (the server redraws after a
+    /// reactivation anyway).
+    fn replay(&self, active: &mut Active, early: &[Vec<u8>]) -> Result<(), RdpError> {
+        for frame in early {
+            match active.stage.process(&mut active.image, Action::X224, frame) {
+                Ok(outputs) => {
+                    for output in outputs {
+                        if let ActiveStageOutput::GraphicsUpdate(region) = output {
+                            self.copy_region(&active.image, &region)?;
+                        }
+                    }
+                }
+                Err(err) => tracing::debug!(error = %err, "an early update was dropped"),
+            }
+        }
+        Ok(())
     }
 
     async fn active_loop(&mut self, active: &mut Active, cx: &mut Context) -> Ended {
@@ -581,6 +631,7 @@ impl RdpDriver {
                 },
                 command = cx.commands.recv() => match command {
                     Some(Command::Input(events)) => {
+                        let events = multimonitor::to_server(events, self.origin);
                         let events = InputEncoder::encode(&events);
                         active.stage.process_fastpath_input(&mut active.image, &events)
                     }
@@ -633,8 +684,11 @@ impl RdpDriver {
                         }
                     }
                     ActiveStageOutput::DeactivateAll => match self.reactivate(active).await {
-                        Ok((width, height)) => {
+                        Ok((width, height, early)) => {
                             cx.emit(desktop_event(width, height, &cx.negotiator)).await;
+                            if let Err(err) = self.replay(active, &early) {
+                                return Ended::Lost(err);
+                            }
                             drew = true;
                         }
                         Err(err) => return Ended::Lost(err),
@@ -649,6 +703,13 @@ impl RdpDriver {
             }
             if !cx.negotiator.is_dynamic() && active.display_control.load(Ordering::Acquire) {
                 cx.negotiator.set_dynamic();
+                // 7-3: a multi-monitor session switches to its layout now (see multimonitor).
+                if let Some(monitors) = &self.config.monitors
+                    && let Err(err) =
+                        send_monitor_layout(active, monitors, cx.negotiator.scale_override()).await
+                {
+                    return Ended::Lost(err);
+                }
                 let (width, height) = (active.image.width(), active.image.height());
                 cx.emit(desktop_event(width, height, &cx.negotiator)).await;
             }
@@ -692,6 +753,50 @@ fn is_short_deactivate_all(frame: &[u8]) -> bool {
     }
 }
 
+/// Whether `frame` is a slow-path graphics or pointer update (Share Data on the IO channel).
+fn is_slow_path_update(frame: &[u8]) -> bool {
+    let Ok(indication) = ironrdp_pdu::mcs::decode_send_data_indication(frame) else {
+        return false;
+    };
+    matches!(
+        indication.decode_user_data::<ShareControlHeader>(),
+        Ok(ShareControlHeader {
+            share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
+                share_data_pdu: ShareDataPdu::Update(_) | ShareDataPdu::Pointer(_),
+                ..
+            }),
+            ..
+        })
+    )
+}
+
+/// `single_sequence_step_read` for the reactivation sequence, keeping slow-path updates in
+/// `early` for [`RdpDriver::replay`]: xrdp sends them before its Synchronize PDU when it applies
+/// a multi-monitor layout (7-3), and the connector's finalization refuses them.
+async fn reactivation_step(
+    reader: &mut Reader,
+    sequence: &mut dyn Sequence,
+    buf: &mut WriteBuf,
+    early: &mut Vec<Vec<u8>>,
+) -> ConnectorResult<Written> {
+    loop {
+        buf.clear();
+        let Some(hint) = sequence.next_pdu_hint() else {
+            return sequence.step_no_input(buf);
+        };
+        let pdu = reader
+            .read_by_hint(hint)
+            .await
+            .map_err(|e| ironrdp_connector::custom_err!("read frame by hint", e))?;
+        // Checked before stepping: a refused frame leaves the sequence consumed, and an update
+        // is never part of the activation sequence itself.
+        if !is_slow_path_update(&pdu) {
+            return sequence.step(&pdu, buf);
+        }
+        early.push(pdu.to_vec());
+    }
+}
+
 async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -722,6 +827,24 @@ fn encode_layout(
         Some(frame) => Ok(vec![ActiveStageOutput::ResponseFrame(frame?)]),
         None => Ok(Vec::new()),
     }
+}
+
+/// Sends the monitor layout of a multi-monitor session (7-3).
+async fn send_monitor_layout(
+    active: &mut Active,
+    monitors: &MultiMonitor,
+    scale_override: Option<u32>,
+) -> Result<(), RdpError> {
+    let layout = monitors.monitor_layout(scale_override)?;
+    let Some(frame) = crate::multimonitor::encode(&mut active.stage, layout) else {
+        return Ok(());
+    };
+    let frame = frame.map_err(|err| RdpError::from_session(&err))?;
+    active
+        .writer
+        .write_all(&frame)
+        .await
+        .map_err(|err| RdpError::Io(err.to_string()))
 }
 
 /// Asks the server to end the session politely, then gives it a moment to answer.
@@ -769,7 +892,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    use transitus_display::Framebuffer;
+    use transitus_display::{Framebuffer, SharedFramebuffer};
     use transitus_proto::transport::ErrorKind;
 
     use super::*;
@@ -1078,6 +1201,36 @@ mod tests {
             10, 0, 0x16, 0, 0xEA, 0x03, 1, 0, 0, 0
         ])));
         assert!(!is_short_deactivate_all(&[3, 0, 0, 4]));
+    }
+
+    /// Share Data of type `pdu_type2` carrying `payload`, laid out as xrdp sends it on the IO
+    /// channel (IronRDP cannot encode updates).
+    fn share_data(pdu_type2: u8, payload: &[u8]) -> Vec<u8> {
+        let total = u16::try_from(18 + payload.len()).expect("small");
+        let mut data = Vec::new();
+        data.extend(total.to_le_bytes());
+        data.extend([0x17, 0x00, 0xEA, 0x03]); // PDUTYPE_DATAPDU, pduSource 1002
+        data.extend(0x0001_03EA_u32.to_le_bytes()); // shareId
+        data.extend([0, 1]); // pad1, STREAM_LOW
+        data.extend(total.to_le_bytes()); // uncompressedLength
+        data.extend([pdu_type2, 0, 0, 0]); // pduType2, no compression
+        data.extend(payload);
+        indication(&data)
+    }
+
+    #[test]
+    fn slow_path_updates_are_recognised_and_finalization_messages_are_not() {
+        const UPDATE: u8 = 0x02;
+        const POINTER: u8 = 0x1B;
+        const SYNCHRONIZE: u8 = 0x1F;
+        assert!(is_slow_path_update(&share_data(UPDATE, &[1, 0, 0, 0])));
+        assert!(is_slow_path_update(&share_data(POINTER, &[1, 0, 0, 0])));
+        // messageType SYNCMSGTYPE_SYNC, targetUser 1002.
+        assert!(!is_slow_path_update(&share_data(
+            SYNCHRONIZE,
+            &[1, 0, 0xEA, 0x03]
+        )));
+        assert!(!is_slow_path_update(&[3, 0, 0, 4]));
     }
 
     #[tokio::test]

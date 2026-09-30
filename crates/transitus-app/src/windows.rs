@@ -22,8 +22,8 @@
 //! - Opening, closing and focusing windows (`window::open`, `close`, `gain_focus`), per-window
 //!   `Opened`, `Closed`, `Focused`, `Unfocused` and `Rescaled` events, a scale-factor query
 //!   and the size of the monitor a window is on (`window::monitor_size`).
-//! - No monitor enumeration (no list of monitors, positions or per-monitor scale): a platform
-//!   query through the raw window handle (`window::run`) is needed for that (7-3).
+//! - No monitor enumeration (no list of monitors, positions or per-monitor scale): `monitors`
+//!   asks the platform directly (7-3; no window handle needed).
 //! - No z-order query and no "which window is focused" query: focus is known only from
 //!   `Focused`/`Unfocused` events, which the registry records. Stacking is the OS's; the
 //!   registry only chooses which window gets focus after the focused one closes.
@@ -84,6 +84,9 @@ pub enum WindowRole {
     /// A window with its own tabs: a tab dragged out of another window, or a session opened
     /// in Session-list mode.
     Workspace,
+    /// A borderless full-screen window showing one monitor of a remote desktop (7-3, 7-6;
+    /// `monitor_windows`).
+    RemoteMonitor,
 }
 
 /// Where a window is in its life.

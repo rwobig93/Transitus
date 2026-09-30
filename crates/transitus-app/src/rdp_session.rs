@@ -21,7 +21,18 @@
 //! in `Secret`s and are never logged; manual reconnects ask again. Sessions with a proxy or
 //! jump host are refused (not connected directly) until tunnelling is wired (follow-up), and so
 //! is an app-wide custom proxy.
+//!
+//! # Multi-monitor (7-3)
+//!
+//! The account dialog also asks where the desktop goes ([`monitor_picker`]): the tab, or full
+//! screen on all or some local monitors (`crate::monitors`), optionally spanned as one remote
+//! monitor. Then the tab stays as the session's handle (status bar, disconnect, reconnect)
+//! and the session connects at once into one framebuffer per monitor, shown by a group of
+//! monitor windows (`crate::monitor_windows`). Closing any of them, or Ctrl+Alt+Enter in one,
+//! closes the group and disconnects; a session that ends closes the group; closing the tab
+//! does both.
 
+pub mod monitor_picker;
 pub mod prompt;
 
 use std::collections::{BTreeMap, HashMap};
@@ -40,16 +51,18 @@ use transitus_core::model::{
 };
 use transitus_core::settings::{EffectiveSettings, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
-use transitus_display::{DisplayRequest, KeyboardLayout};
+use transitus_display::{DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
     BoxFuture, CertificateTrust, Credentials, DEFAULT_KEYBOARD_LAYOUT, DesktopLayout, Dialer,
-    FilePinStore, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv, TrustDecision,
-    TrustPrompter, UntrustedCertificate,
+    FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv,
+    TrustDecision, TrustPrompter, UntrustedCertificate,
 };
 use transitus_vault::{EntryKind, Vault};
 
+use self::monitor_picker::{MonitorChoice, MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use crate::dialogs;
+use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::connect::{ConnectionState, SessionConnection};
 use crate::session::status_bar::{BarAction, clean_remote_text};
@@ -251,6 +264,10 @@ struct Entry {
     reconnect: Option<(u32, u32)>,
     /// The latest reason the server or the connection gave.
     reason: Option<String>,
+    /// 7-3: the monitors the desktop is shown on instead of the tab, and their windows while
+    /// open.
+    monitors: Option<MonitorSetup>,
+    group: Option<MonitorGroup>,
     _guard: Option<LiveGuard>,
 }
 
@@ -265,6 +282,10 @@ pub struct RdpSessions {
     entries: BTreeMap<TabId, Entry>,
     /// User names entered this run, by tab key (the model has none).
     usernames: HashMap<String, String>,
+    /// 7-3: the monitor choice made this run, by tab key.
+    monitor_choices: HashMap<String, MonitorChoice>,
+    /// Lists the local monitors (the platform's; tests replace it).
+    monitor_source: fn() -> Vec<Monitor>,
     tracker: Option<LiveTracker>,
 }
 
@@ -289,6 +310,8 @@ impl Default for RdpSessions {
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
             usernames: HashMap::new(),
+            monitor_choices: HashMap::new(),
+            monitor_source: crate::monitors::local_monitors,
             tracker: None,
         }
     }
@@ -379,11 +402,14 @@ impl RdpSessions {
             }
         };
         let needs_password = self.vault_password(target.credential).is_none();
-        let username = self
-            .usernames
-            .get(&target.key.to_string())
-            .cloned()
-            .unwrap_or_default();
+        let key = target.key.to_string();
+        let username = self.usernames.get(&key).cloned().unwrap_or_default();
+        let monitors = MonitorPicker::new(
+            (self.monitor_source)(),
+            self.monitor_choices
+                .get(&key)
+                .unwrap_or(&MonitorChoice::default()),
+        );
         self.prompts.ask_account(
             AccountRequest {
                 target,
@@ -391,6 +417,7 @@ impl RdpSessions {
                 needs_password,
             },
             username,
+            monitors,
         );
         Effects::task(focus_input())
     }
@@ -406,12 +433,14 @@ impl RdpSessions {
         }
     }
 
-    /// Opens (or reuses) the tab and waits for its display size before connecting.
+    /// Opens (or reuses) the tab and waits for its display size before connecting (a
+    /// multi-monitor session connects at once).
     fn open(
         &mut self,
         request: AccountRequest,
         username: String,
         password: Option<Secret<String>>,
+        monitors: Option<MonitorSetup>,
         windows: &mut WindowModes,
     ) -> Effects {
         let AccountRequest { target, tab, .. } = request;
@@ -444,6 +473,10 @@ impl RdpSessions {
                 .set_keyboard_layout(Some(KeyboardLayout(DEFAULT_KEYBOARD_LAYOUT)));
         }
         let previous = self.entries.remove(&tab);
+        // 7-3: the previous session's monitor windows go with it.
+        if let Some(group) = previous.as_ref().and_then(|entry| entry.group) {
+            window_task = Task::batch([window_task, windows.close_monitor_windows(group)]);
+        }
         let entry = Entry {
             generation: previous.as_ref().map_or(0, |entry| entry.generation) + 1,
             request: previous.and_then(|entry| entry.request),
@@ -454,40 +487,56 @@ impl RdpSessions {
             desktop: None,
             reconnect: None,
             reason: None,
+            monitors,
+            group: None,
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
         let generation = entry.generation;
-        let known_size = entry.request.is_some();
+        let known_size = entry.request.is_some() || entry.monitors.is_some();
         self.entries.insert(tab, entry);
-        let task = if known_size {
+        let started = if known_size {
             self.start(tab, windows)
         } else {
             // The timer is created when iced runs the task (on its runtime), not here.
             let wait = async { tokio::time::sleep(START_FALLBACK).await };
-            Task::perform(wait, move |()| Message::StartDue { tab, generation })
+            Effects::task(Task::perform(wait, move |()| Message::StartDue {
+                tab,
+                generation,
+            }))
         };
         Effects {
-            task,
-            windows: window_task,
+            task: started.task,
+            windows: Task::batch([window_task, started.windows]),
         }
     }
 
-    /// Starts the waiting session of `tab`.
-    fn start(&mut self, tab: TabId, windows: &mut WindowModes) -> Task<Message> {
+    /// Starts the waiting session of `tab`: into the tab's display, or (7-3) into one
+    /// framebuffer per monitor, opening the monitor windows.
+    fn start(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
         let Some(framebuffer) = display(windows, tab).map(|d| d.framebuffer().clone()) else {
-            return Task::none();
+            return Effects::none();
         };
         let Some(entry) = self.entries.get_mut(&tab) else {
-            return Task::none();
+            return Effects::none();
         };
         let Some(credentials) = entry.waiting.take() else {
-            return Task::none();
+            return Effects::none();
         };
         let Some(trust) = self.trust.clone() else {
             entry
                 .connection
                 .not_started(strings::SESSION_NOT_AVAILABLE.to_owned());
-            return Task::none();
+            return Effects::none();
+        };
+        let surfaces = match &entry.monitors {
+            Some(setup) => match DesktopSurfaces::per_monitor(&setup.layout) {
+                Ok(surfaces) => surfaces,
+                Err(err) => {
+                    entry.connection.not_started(strings::rdp_not_started(&err));
+                    return Effects::none();
+                }
+            },
+            None => DesktopSurfaces::whole(framebuffer),
         };
         let target = &entry.target;
         let mut config = RdpConfig::new(target.host.clone(), target.port, credentials);
@@ -495,6 +544,10 @@ impl RdpSessions {
         if let Some(request) = entry.request {
             config.desktop = DesktopLayout::from_request(request, target.scale_percent);
         }
+        config.monitors = entry
+            .monitors
+            .as_ref()
+            .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
         let env = SessionEnv {
             dialer: Dialer::tcp(target.host.clone(), target.port),
             trust,
@@ -502,23 +555,82 @@ impl RdpSessions {
             reconnect: Reconnector::policy(target.reconnect_attempts),
             scale_override: target.scale_percent,
         };
-        let (session, events) = match RdpSession::spawn(config, env, framebuffer) {
+        let (session, events) = match RdpSession::spawn(config, env, surfaces.clone()) {
             Ok(started) => started,
             Err(err) => {
                 entry.connection.not_started(strings::rdp_not_started(&err));
-                return Task::none();
+                return Effects::none();
             }
         };
         entry.session = Some(session);
+        let monitor_windows = match &entry.monitors {
+            Some(setup) => {
+                let (group, task) = windows.open_monitor_windows(
+                    tab,
+                    &setup.layout,
+                    surfaces.framebuffers().cloned(),
+                    setup.placement_scale,
+                );
+                for display in windows.monitor_displays_mut(group) {
+                    display
+                        .input_mut()
+                        .set_keyboard_layout(Some(KeyboardLayout(DEFAULT_KEYBOARD_LAYOUT)));
+                }
+                entry.group = Some(group);
+                task
+            }
+            None => Task::none(),
+        };
         let generation = entry.generation;
-        Task::run(ended(stream(events)), move |event| match event {
-            Some(event) => Message::Event {
-                tab,
-                generation,
-                event,
-            },
-            None => Message::Ended { tab, generation },
-        })
+        Effects {
+            task: Task::run(ended(stream(events)), move |event| match event {
+                Some(event) => Message::Event {
+                    tab,
+                    generation,
+                    event,
+                },
+                None => Message::Ended { tab, generation },
+            }),
+            windows: monitor_windows,
+        }
+    }
+
+    /// The monitor windows of `group` closed (7-3): their session ends; the tab stays.
+    pub fn monitor_groups_closed(&mut self, groups: &[MonitorGroup]) {
+        let tabs: Vec<TabId> = self
+            .entries
+            .iter_mut()
+            .filter(|(_, entry)| entry.group.is_some_and(|group| groups.contains(&group)))
+            .map(|(tab, entry)| {
+                entry.group = None;
+                *tab
+            })
+            .collect();
+        for tab in tabs {
+            if !self
+                .entries
+                .get(&tab)
+                .is_some_and(|entry| entry.connection.state().is_disconnected())
+            {
+                self.disconnect(tab);
+            }
+        }
+    }
+
+    /// Closes the monitor windows of `tab`'s session, if it has any open (7-3).
+    fn close_monitor_windows(
+        &mut self,
+        tab: TabId,
+        windows: &mut WindowModes,
+    ) -> Task<window_modes::Message> {
+        match self
+            .entries
+            .get_mut(&tab)
+            .and_then(|entry| entry.group.take())
+        {
+            Some(group) => windows.close_monitor_windows(group),
+            None => Task::none(),
+        }
     }
 
     /// Ends the tab's session and keeps the tab.
@@ -545,20 +657,21 @@ impl RdpSessions {
                 tab,
                 generation,
                 event,
-            } => {
-                self.on_event(tab, generation, event, windows);
-                Effects::none()
-            }
+            } => self.on_event(tab, generation, event, windows),
             Message::Ended { tab, generation } => {
-                if let Some(entry) = self.current(tab, generation) {
-                    entry.connection.pump_ended();
-                    entry.session = None;
+                let Some(entry) = self.current(tab, generation) else {
+                    return Effects::none();
+                };
+                entry.connection.pump_ended();
+                entry.session = None;
+                Effects {
+                    task: Task::none(),
+                    windows: self.close_monitor_windows(tab, windows),
                 }
-                Effects::none()
             }
             Message::StartDue { tab, generation } => {
                 if self.current(tab, generation).is_some() {
-                    return Effects::task(self.start(tab, windows));
+                    return self.start(tab, windows);
                 }
                 Effects::none()
             }
@@ -571,7 +684,12 @@ impl RdpSessions {
                     request,
                     username,
                     password,
-                } => self.open(request, username, password, windows),
+                    monitors,
+                } => {
+                    self.monitor_choices
+                        .insert(request.target.key.to_string(), monitors.choice());
+                    self.open(request, username, password, monitors.setup(), windows)
+                }
                 Outcome::None => Effects::none(),
             },
             Message::Bar(tab, BarAction::Disconnect) => {
@@ -602,15 +720,23 @@ impl RdpSessions {
         generation: u64,
         event: RdpEvent,
         windows: &mut WindowModes,
-    ) {
+    ) -> Effects {
         let Some(entry) = self.current(tab, generation) else {
-            return;
+            return Effects::none();
         };
+        let group = entry.group;
         match event {
             RdpEvent::State(state) => {
                 entry.connection.on_state(state);
                 if entry.connection.state().is_connected() {
                     entry.reconnect = None;
+                }
+                // 7-3: an ended session takes its monitor windows with it.
+                if entry.connection.state().is_disconnected() {
+                    return Effects {
+                        task: Task::none(),
+                        windows: self.close_monitor_windows(tab, windows),
+                    };
                 }
             }
             RdpEvent::Error(reason) => {
@@ -629,21 +755,20 @@ impl RdpSessions {
                 scale,
             } => {
                 entry.desktop = Some((width, height, scale));
-                if let Some(display) = display(windows, tab) {
+                for_each_display(windows, tab, group, |display| {
                     display.set_negotiated_scale(scale);
-                }
+                });
             }
             RdpEvent::Cursor(cursor) => {
-                if let Some(display) = display(windows, tab) {
-                    match cursor {
-                        Some(cursor) => display.set_cursor(cursor),
-                        None => display.clear_cursor(),
-                    }
-                }
+                for_each_display(windows, tab, group, |display| match &cursor {
+                    Some(cursor) => display.set_cursor(cursor.clone()),
+                    None => display.clear_cursor(),
+                });
             }
             // The message itself makes iced redraw the display.
             RdpEvent::Frame => {}
         }
+        Effects::none()
     }
 
     /// What the windows' workspaces report about RDP tabs.
@@ -659,8 +784,12 @@ impl RdpSessions {
                 self.on_display(tab, window, event, windows)
             }
             workspace::Event::TabClosed { tab, .. } => {
+                let monitors = self.close_monitor_windows(tab, windows);
                 self.close(tab);
-                Effects::none()
+                Effects {
+                    task: Task::none(),
+                    windows: monitors,
+                }
             }
             workspace::Event::LayoutRestored => self.restore(window, &effective.proxy, windows),
             workspace::Event::TerminalResized { .. } | workspace::Event::TabDraggedOut { .. } => {
@@ -688,11 +817,14 @@ impl RdpSessions {
             }
             remote_display::Event::Resize(request) => {
                 entry.request = Some(request);
-                if let Some(session) = &entry.session {
+                if entry.monitors.is_some() {
+                    // 7-3: the monitor layout is fixed; the tab's size is kept for later.
+                    Effects::none()
+                } else if let Some(session) = &entry.session {
                     session.request_display(request);
                     Effects::none()
                 } else if entry.waiting.is_some() {
-                    Effects::task(self.start(tab, windows))
+                    self.start(tab, windows)
                 } else {
                     Effects::none()
                 }
@@ -775,6 +907,24 @@ fn display(windows: &mut WindowModes, tab: TabId) -> Option<&mut RemoteDisplay> 
     windows.workspace_mut(window)?.display_mut(tab)
 }
 
+/// Runs `apply` on the tab's display and every display of its monitor windows (7-3).
+fn for_each_display(
+    windows: &mut WindowModes,
+    tab: TabId,
+    group: Option<MonitorGroup>,
+    mut apply: impl FnMut(&mut RemoteDisplay),
+) {
+    if let Some(display) = display(windows, tab) {
+        apply(display);
+    }
+    if let Some(group) = group {
+        windows
+            .monitor_displays_mut(group)
+            .into_iter()
+            .for_each(apply);
+    }
+}
+
 impl Entry {
     /// The summary line: protocol, endpoint, state, security, desktop, reconnect attempt.
     fn summary(&self) -> String {
@@ -787,6 +937,9 @@ impl Entry {
         ];
         if let Some((width, height, scale)) = self.desktop {
             parts.push(strings::rdp_desktop(width, height, scale));
+        }
+        if let Some(setup) = &self.monitors {
+            parts.push(strings::rdp_on_monitors(setup.layout.len(), setup.span));
         }
         if let (ConnectionState::Reconnecting, Some((attempt, max))) = (state, self.reconnect) {
             parts.push(strings::rdp_reconnect_attempt(attempt, max));

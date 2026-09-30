@@ -6421,6 +6421,8 @@ dependencies = [
  "transitus-term",
  "transitus-vault",
  "uuid",
+ "windows-sys 0.61.2",
+ "x11rb",
  "zeroize",
 ]
 
@@ -6482,6 +6484,7 @@ dependencies = [
  "ironrdp-graphics",
  "ironrdp-pdu",
  "ironrdp-session",
+ "ironrdp-svc",
  "ironrdp-tokio",
  "rcgen",
  "rustls-platform-verifier",

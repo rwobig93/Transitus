@@ -1797,6 +1797,42 @@ pub fn rdp_cert_changed_title(endpoint: &str) -> String {
     format!("The TLS certificate of {endpoint} has changed")
 }
 
+// 7-3 RDP multi-monitor
+
+pub const RDP_DISPLAY_IN_TAB: &str = "Show the desktop in a tab";
+pub const RDP_DISPLAY_ON_MONITORS: &str = "Show the desktop full screen on monitors";
+pub const RDP_SPAN_MONITORS: &str = "Span the selected monitors as one remote monitor";
+pub const RDP_SELECT_A_MONITOR: &str = "Select at least one monitor.";
+
+/// A monitor in the account dialog's picker.
+pub fn rdp_monitor_label(number: usize, monitor: &transitus_display::Monitor) -> String {
+    let primary = if monitor.primary { ", primary" } else { "" };
+    format!(
+        "Monitor {number}: {}x{} at {} %{primary}",
+        monitor.width,
+        monitor.height,
+        monitor.scale_percent()
+    )
+}
+
+/// The status bar part of a multi-monitor session.
+pub fn rdp_on_monitors(count: usize, span: bool) -> String {
+    match (span, count) {
+        (true, _) => format!("spanning {count} monitor(s)"),
+        (false, 1) => "full screen on 1 monitor".to_owned(),
+        (false, _) => format!("full screen on {count} monitors"),
+    }
+}
+
+/// The title of a monitor window: its session tab's title and the monitor's number.
+pub fn remote_monitor_window_title(session: Option<&str>, index: usize) -> String {
+    let number = index + 1;
+    match session {
+        Some(title) => format!("{title} - monitor {number} - {APP_NAME}"),
+        None => format!("Monitor {number} - {APP_NAME}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

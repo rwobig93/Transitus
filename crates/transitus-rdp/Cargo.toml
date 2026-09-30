@@ -20,6 +20,8 @@ ironrdp-dvc = "0.8.0"
 ironrdp-graphics = "0.9.0"
 ironrdp-pdu = "0.9.0"
 ironrdp-session = "0.11.0"
+# 7-3: `ChannelFlags` for the multi-monitor layout PDU (encode_dvc_messages); already in the tree.
+ironrdp-svc = "0.8.0"
 ironrdp-tokio = "0.10.0"
 # Server certificate validation: the OS trust store, then the pinned fingerprints. `ring` as the
 # crypto provider (aws-lc-sys carries the OpenSSL license, which deny.toml does not allow).

@@ -10,6 +10,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::RdpSecurity;
 
 use crate::display::DesktopLayout;
+use crate::multimonitor::MultiMonitor;
 
 /// US English, the keyboard layout sent when the platform's is unknown. Keys go out as
 /// scancodes, which the server maps with this layout.
@@ -80,6 +81,9 @@ pub struct RdpConfig {
     pub keyboard_layout: u32,
     /// This computer's name as the server shows it; cut to 15 characters.
     pub client_name: String,
+    /// 7-3: show the desktop on these monitors (`desktop` and display requests are then
+    /// ignored); `None` for one display following its widget.
+    pub monitors: Option<MultiMonitor>,
 }
 
 impl RdpConfig {
@@ -92,6 +96,7 @@ impl RdpConfig {
             desktop: DesktopLayout::default(),
             keyboard_layout: DEFAULT_KEYBOARD_LAYOUT,
             client_name: default_client_name(),
+            monitors: None,
         }
     }
 

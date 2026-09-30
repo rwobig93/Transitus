@@ -89,7 +89,7 @@ impl Placement {
     }
 }
 
-fn positive(value: f32) -> f32 {
+pub(crate) fn positive(value: f32) -> f32 {
     if value.is_finite() && value > 0.0 {
         value
     } else {

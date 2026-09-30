@@ -6,6 +6,8 @@
 mod app;
 mod dialogs;
 mod layout;
+mod monitor_windows;
+mod monitors;
 mod panels;
 mod rdp_session;
 mod session;

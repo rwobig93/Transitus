@@ -15,12 +15,14 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
-use transitus_display::{DisplayRequest, Framebuffer, SharedFramebuffer};
+use transitus_display::{
+    DesktopSurfaces, DisplayRequest, Framebuffer, Monitor, MonitorLayout, SharedFramebuffer,
+};
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::TransportState;
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Credentials, Dialer, MemoryPinStore, RdpConfig, RdpEvent,
-    RdpSecurity, RdpSession, SessionEnv, TrustDecision, TrustProblem, TrustPrompter,
+    BoxFuture, CertificateTrust, Credentials, Dialer, MemoryPinStore, MultiMonitor, RdpConfig,
+    RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision, TrustProblem, TrustPrompter,
     UntrustedCertificate,
 };
 
@@ -550,4 +552,93 @@ async fn rdp_e2e_a_killed_link_reconnects_with_backoff_up_to_the_limit() {
         events.iter().filter_map(state).next_back(),
         Some(TransportState::Failed(_))
     ));
+}
+
+/// A framebuffer's size, locked once.
+fn size(framebuffer: &SharedFramebuffer) -> (u32, u32) {
+    let fb = framebuffer.lock();
+    (fb.width(), fb.height())
+}
+
+fn monitor(x: i32, y: i32, width: u32, height: u32, scale: f32, primary: bool) -> Monitor {
+    Monitor {
+        name: String::new(),
+        x,
+        y,
+        width,
+        height,
+        scale,
+        primary,
+    }
+}
+
+/// 7-3: a 1024x768 primary and an 800x600 monitor at 150 % to its left, 100 px higher (a
+/// vertically offset, mixed-scale arrangement with a negative position). The session connects
+/// with the primary alone, sends the two-monitor layout once display control opens, the
+/// desktop grows to the bounding box, and each monitor's framebuffer shows its part of it.
+#[tokio::test]
+#[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
+async fn rdp_e2e_a_multi_monitor_layout_fills_each_monitors_framebuffer() {
+    let env = env();
+    let layout = MonitorLayout::new([
+        monitor(0, 0, 1024, 768, 1.0, true),
+        monitor(-800, -100, 800, 600, 1.5, false),
+    ])
+    .expect("layout");
+    let surfaces = DesktopSurfaces::per_monitor(&layout).expect("surfaces");
+    let credentials = Credentials::new(&env.username, Secret::new(env.password.clone()));
+    let mut config = RdpConfig::new(env.host.clone(), env.tls_port, credentials);
+    config.security = RdpSecurity::TlsOnly;
+    config.monitors = Some(MultiMonitor::new(layout, false));
+    let session_env = SessionEnv {
+        dialer: Dialer::tcp(env.host.clone(), env.tls_port),
+        trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        prompter: Prompter::new(TrustDecision::AcceptOnce),
+        reconnect: no_reconnect(),
+        scale_override: None,
+    };
+    let (session, mut events) =
+        RdpSession::spawn(config, session_env, surfaces.clone()).expect("spawn");
+
+    // Bounding box: x -800..1024, y -100..768.
+    let (mut desktops, mut errors) = (Vec::new(), Vec::new());
+    wait_for(&mut events, "the layout to be applied", |e| match e {
+        RdpEvent::Desktop { width, height, .. } => {
+            desktops.push((*width, *height));
+            (*width, *height).eq(&(1824, 868)).then_some(())
+        }
+        RdpEvent::Error(error) => {
+            errors.push(error.clone());
+            None
+        }
+        RdpEvent::Connected(_) if !desktops.is_empty() => {
+            panic!("reconnected instead of applying the layout: {desktops:?}")
+        }
+        RdpEvent::State(TransportState::Failed(_) | TransportState::Closed) => {
+            panic!("the session ended: {desktops:?} {errors:?}")
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        desktops.first(),
+        Some(&(1024, 768)),
+        "the primary alone first"
+    );
+    let framebuffers: Vec<_> = surfaces.framebuffers().cloned().collect();
+    for (fb, what) in framebuffers
+        .iter()
+        .zip(["the primary", "the second monitor"])
+    {
+        wait_for_color(fb, [0x33, 0x66, 0x99], what).await;
+    }
+    let sizes: Vec<_> = framebuffers.iter().map(size).collect();
+    assert_eq!(sizes, [(1024, 768), (800, 600)]);
+
+    session.disconnect();
+    let rest = drain(&mut events).await;
+    assert_eq!(
+        rest.iter().filter_map(state).next_back(),
+        Some(TransportState::Closed)
+    );
 }

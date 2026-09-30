@@ -1,5 +1,6 @@
 use transitus_core::model::{FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig};
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
+use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
 
 use super::*;
@@ -282,6 +283,126 @@ fn a_user_disconnect_is_final_and_closing_the_tab_forgets_the_session() {
         &mut windows,
     );
     assert!(!rdp.contains(tab));
+}
+
+/// Two local monitors: a 150 % primary and a 100 % one to its left, 200 px lower.
+fn two_monitors() -> Vec<Monitor> {
+    let monitor = |name: &str, x: i32, y: i32, scale: f32| Monitor {
+        name: name.into(),
+        x,
+        y,
+        width: 1920,
+        height: 1080,
+        scale,
+        primary: x == 0,
+    };
+    vec![
+        monitor("\\\\.\\DISPLAY1", 0, 0, 1.5),
+        monitor("\\\\.\\DISPLAY2", -1920, 200, 1.0),
+    ]
+}
+
+fn monitor_windows(windows: &WindowModes) -> Vec<window::Id> {
+    windows
+        .registry()
+        .ids_with_role(crate::windows::WindowRole::RemoteMonitor)
+        .filter(|id| {
+            windows
+                .registry()
+                .info(*id)
+                .is_some_and(|info| info.lifecycle != crate::windows::Lifecycle::Closing)
+        })
+        .collect()
+}
+
+#[test]
+fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    // Real trust store so the session starts (it dials a closed local port and fails).
+    rdp.open_system(dir.path(), None);
+    rdp.monitor_source = two_monitors;
+    let mut windows = windows();
+    let target = RdpTarget::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Rdp,
+            host: "127.0.0.1".into(),
+            port: 1,
+        },
+        &ProxyMode::System,
+    )
+    .expect("RDP")
+    .expect("connectable");
+
+    let _ = rdp.ask_account(Ok(target.clone()), None);
+    for message in [
+        prompt::Message::Username("alice".into()),
+        prompt::Message::Password("pw".into()),
+        prompt::Message::Monitors(monitor_picker::Message::OnMonitors(true)),
+        prompt::Message::Submit,
+    ] {
+        let _ = rdp.update(Message::Prompt(message), &mut windows);
+    }
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.id())
+        .expect("a tab opened");
+
+    // Connected at once, without waiting for the tab's size, on both monitors.
+    assert_eq!(monitor_windows(&windows).len(), 2);
+    let (summary, _) = rdp.status(tab).expect("status");
+    assert!(
+        summary.contains(&strings::rdp_on_monitors(2, false)),
+        "{summary}"
+    );
+    // The tab's own size requests do not reach a multi-monitor session.
+    let _ = rdp.on_display(
+        tab,
+        windows.main_window(),
+        remote_display::Event::Resize(DisplayRequest {
+            width: 800,
+            height: 600,
+            scale: 1.0,
+        }),
+        &mut windows,
+    );
+
+    // The user closes the monitor windows: the session is disconnected, the tab stays.
+    let group = rdp
+        .entries
+        .get(&tab)
+        .and_then(|entry| entry.group)
+        .expect("group");
+    let _ = windows.close_monitor_windows(group);
+    rdp.monitor_groups_closed(&[group]);
+    assert_eq!(
+        rdp.state(tab),
+        Some(&ConnectionState::Disconnected(
+            DisconnectReason::ClosedByUser
+        ))
+    );
+    assert!(rdp.contains(tab));
+
+    // A reconnect remembers the choice; the session ending closes its windows.
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    for message in [
+        prompt::Message::Password("pw".into()),
+        prompt::Message::Submit,
+    ] {
+        let _ = rdp.update(Message::Prompt(message), &mut windows);
+    }
+    let reopened = monitor_windows(&windows);
+    assert_eq!(reopened.len(), 2, "{reopened:?}");
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 2,
+            event: RdpEvent::State(TransportState::Failed(ErrorKind::Connect)),
+        },
+        &mut windows,
+    );
+    assert!(monitor_windows(&windows).is_empty());
 }
 
 #[test]

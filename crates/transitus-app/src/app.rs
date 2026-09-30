@@ -455,6 +455,9 @@ impl App {
             );
             tasks.push(Self::effects_task(effects));
         }
+        // 7-3: closed monitor windows end their RDP session.
+        self.rdp
+            .monitor_groups_closed(&self.windows.take_closed_monitor_groups());
         // Panels of connections that ended (disconnect, lost connection) or were replaced.
         tasks.push(
             self.session_sftp
@@ -526,6 +529,11 @@ impl App {
                 let content = self.rdp.overlay(content.into(), Message::Rdp);
                 self.sessions.overlay(content, Message::Session)
             }
+            // 7-3: one monitor of a remote desktop, nothing else.
+            Some(WindowRole::RemoteMonitor) => self
+                .windows
+                .monitor_window_view(window)
+                .map(Message::Windows),
             // A window that is still opening or already closed.
             None => space().into(),
         }

@@ -771,7 +771,7 @@ impl RdpdrBackend for DriveBackend {
         _: DeviceControlRequest<ScardIoCtlCode>,
         _: ScardCall,
     ) -> PduResult<()> {
-        // No smart card is announced (7-11), so none is ever addressed.
+        // Smart card calls go to `super::smartcard` (7-11); `super::Devices` routes them.
         Ok(())
     }
 

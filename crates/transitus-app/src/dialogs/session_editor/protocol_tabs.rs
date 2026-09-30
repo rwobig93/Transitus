@@ -28,7 +28,9 @@ use std::fmt;
 
 use iced::Element;
 use iced::widget::{checkbox, column, text, text_input};
-use transitus_core::model::{ClipboardSharing, RdpChannelSettings, RdpDriveShare};
+use transitus_core::model::{
+    ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
+};
 use transitus_core::model::{
     DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
@@ -370,6 +372,8 @@ pub enum RdpEdit {
     DriveFolder(String),
     /// The user read the drive warning and accepts it.
     DriveAccepted(bool),
+    /// 7-11: the local reader to redirect, `None` for none.
+    SmartCardReader(Option<String>),
 }
 
 impl RdpEdit {
@@ -380,6 +384,7 @@ impl RdpEdit {
             Self::Reconnects(_) => FieldId::RdpReconnects,
             Self::Clipboard(_) => FieldId::RdpClipboard,
             Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
+            Self::SmartCardReader(_) => FieldId::RdpSmartCard,
         }
     }
 }
@@ -471,6 +476,8 @@ pub struct RdpForm {
     pub clipboard: ClipboardSharing,
     /// The shared folder (7-4), none by default.
     pub drive: DriveForm,
+    /// The redirected smart card reader (7-11), none by default.
+    pub smartcard: Option<String>,
 }
 
 impl Default for RdpForm {
@@ -481,6 +488,7 @@ impl Default for RdpForm {
             reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
             clipboard: ClipboardSharing::default(),
             drive: DriveForm::default(),
+            smartcard: None,
         }
     }
 }
@@ -497,6 +505,11 @@ impl RdpForm {
             reconnects: config.reconnect_attempts.to_string(),
             clipboard: config.channels.clipboard,
             drive: DriveForm::from_config(&config.channels),
+            smartcard: config
+                .channels
+                .smartcard
+                .as_ref()
+                .map(|share| share.reader.clone()),
         }
     }
 
@@ -512,6 +525,7 @@ impl RdpForm {
                 self.drive.folder = value;
             }
             RdpEdit::DriveAccepted(accepted) => self.drive.accepted = accepted,
+            RdpEdit::SmartCardReader(reader) => self.smartcard = reader,
         }
     }
 
@@ -560,6 +574,12 @@ impl RdpForm {
             && let Ok(drive) = self.drive.share()
         {
             config.channels.drive = drive;
+        }
+        if policy.allows(FieldId::RdpSmartCard) {
+            config.channels.smartcard = self
+                .smartcard
+                .clone()
+                .map(|reader| RdpSmartCardShare { reader });
         }
     }
 
@@ -802,7 +822,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
-        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp),
+        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, &context.smartcard_readers),
     }
 }
 
@@ -960,7 +980,11 @@ fn ssh_view<'a>(
     .into()
 }
 
-fn rdp_view<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+fn rdp_view<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+    readers: &[String],
+) -> Element<'a, Message> {
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
     let nla = form.nla;
     let scale = form.scale.clone();
@@ -1006,6 +1030,7 @@ fn rdp_view<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> 
             },
         ))
         .push(rdp_channel_rows(fields, form))
+        .push(rdp_smartcard_rows(fields, form, readers))
         .into()
 }
 
@@ -1061,6 +1086,54 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
                     .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
                     .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
             );
+    }
+    rows.into()
+}
+
+/// The reader choices of the smart card row (7-11): none, the local readers, and the stored
+/// reader when it is not attached now.
+fn smartcard_choices(readers: &[String], current: Option<&str>) -> Vec<Choice<Option<String>>> {
+    let mut choices = vec![Choice {
+        label: strings::EDITOR_RDP_SMARTCARD_NONE.to_owned(),
+        value: None,
+    }];
+    choices.extend(readers.iter().map(|reader| Choice {
+        label: reader.clone(),
+        value: Some(reader.clone()),
+    }));
+    if let Some(current) = current.filter(|current| !readers.iter().any(|r| r == current)) {
+        choices.push(Choice {
+            label: strings::editor_rdp_smartcard_missing(current),
+            value: Some(current.to_owned()),
+        });
+    }
+    choices
+}
+
+/// The smart card row of the RDP tab (7-11): one local reader, picked from the attached ones.
+fn rdp_smartcard_rows<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+    readers: &[String],
+) -> Element<'a, Message> {
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let current = form.smartcard.clone();
+    let shown = current
+        .clone()
+        .unwrap_or_else(|| strings::EDITOR_RDP_SMARTCARD_NONE.to_owned());
+    let choices = smartcard_choices(readers, current.as_deref());
+    let mut rows = column![fields.row(
+        FieldId::RdpSmartCard,
+        strings::EDITOR_RDP_SMARTCARD,
+        shown,
+        move || choice_list(choices, Some(&current), move |v| rdp(
+            RdpEdit::SmartCardReader(v)
+        )),
+    )]
+    .spacing(10);
+    let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
+    if editable && form.smartcard.is_some() {
+        rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger));
     }
     rows.into()
 }
@@ -1425,6 +1498,59 @@ mod tests {
         assert_eq!(
             saved_channels(&forms, &policy),
             RdpChannelSettings::default()
+        );
+    }
+
+    /// 7-11: the picked reader is saved and read back; an admin policy that turns smart card
+    /// redirection off locks the field so a picked reader is not saved.
+    #[test]
+    fn the_smartcard_reader_is_saved_unless_the_admin_policy_locks_it() {
+        let reader = "Yubico YubiKey CCID 0".to_owned();
+        let mut forms = ProtocolForms::default();
+        assert_eq!(saved_channels(&forms, &none()).smartcard, None);
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(Some(
+            reader.clone(),
+        ))));
+        let saved = saved_channels(&forms, &none());
+        assert_eq!(
+            saved.smartcard,
+            Some(RdpSmartCardShare {
+                reader: reader.clone()
+            })
+        );
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert_eq!(reopened.rdp.smartcard, Some(reader.clone()));
+
+        let locked = transitus_core::settings::LockedFields {
+            rdp_smartcard_redirection: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpSmartCard) && policy.allows(FieldId::RdpDrive));
+        assert_eq!(saved_channels(&forms, &policy).smartcard, None);
+    }
+
+    /// 7-11: the picker offers none, the attached readers, and a stored reader that is gone.
+    #[test]
+    fn the_reader_picker_offers_attached_readers_and_keeps_a_missing_stored_one() {
+        let readers = vec!["A 0".to_owned(), "B 1".to_owned()];
+        let values = |current: Option<&str>| {
+            smartcard_choices(&readers, current)
+                .into_iter()
+                .map(|choice| choice.value)
+                .collect::<Vec<_>>()
+        };
+        let attached = vec![None, Some("A 0".to_owned()), Some("B 1".to_owned())];
+        assert_eq!(values(None), attached);
+        assert_eq!(values(Some("B 1")), attached);
+        let choices = smartcard_choices(&readers, Some("Gone 2"));
+        assert_eq!(choices.len(), 4);
+        assert_eq!(choices[3].value.as_deref(), Some("Gone 2"));
+        assert_eq!(
+            choices[3].label,
+            strings::editor_rdp_smartcard_missing("Gone 2")
         );
     }
 

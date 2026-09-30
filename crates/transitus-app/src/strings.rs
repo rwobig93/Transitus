@@ -1900,6 +1900,20 @@ pub fn vnc_layout_not_sent(error: &dyn Display) -> String {
 pub const CHANGED_IDENTITY_FORBIDDEN: &str =
     "Your administrator does not allow accepting a changed server identity";
 
+// 7-11 RDP smart card
+pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
+pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";
+pub const EDITOR_RDP_SMARTCARD_WARNING: &str = "The server can use the card in this reader \
+     while the session is connected: it asks for the PIN itself, and a server that tries \
+     wrong PINs can block the card. Redirect a reader only to a server you trust.";
+pub const RDP_SMARTCARD_SHARED_WARNING: &str = "A local smart card reader is redirected: the \
+     server can use the card in it.";
+
+/// A stored reader that is not attached now.
+pub fn editor_rdp_smartcard_missing(reader: &str) -> String {
+    format!("{reader} (not attached)")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

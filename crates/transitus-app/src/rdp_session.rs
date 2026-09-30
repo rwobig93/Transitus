@@ -1058,6 +1058,9 @@ impl Entry {
         if self.channels.shares_drive() {
             warnings.push(strings::RDP_DRIVE_SHARED_WARNING);
         }
+        if self.channels.shares_smartcard() {
+            warnings.push(strings::RDP_SMARTCARD_SHARED_WARNING);
+        }
         warnings
     }
 }

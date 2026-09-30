@@ -97,6 +97,7 @@ async fn rdp_channels_e2e_clipboard_text_round_trips_with_xrdp() {
     let (session, mut events) = start(ChannelConfig {
         clipboard: ClipboardSharing::Both,
         drive: None,
+        smartcard: None,
     });
     wait_for(&mut events, "connection", |e| {
         matches!(e, RdpEvent::Connected(_))
@@ -212,6 +213,7 @@ async fn rdp_channels_e2e_only_the_shared_folder_is_visible_to_xrdp() {
     let (session, mut events) = start(ChannelConfig {
         clipboard: ClipboardSharing::Off,
         drive: Some(DriveShare::new(&share).expect("drive")),
+        smartcard: None,
     });
     wait_for(&mut events, "connection", |e| {
         matches!(e, RdpEvent::Connected(_))

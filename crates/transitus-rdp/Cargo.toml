@@ -41,6 +41,8 @@ tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
+# 7-11: smart card redirection replays the server's PC/SC calls through the shared service.
+transitus-smartcard = { version = "0.1.0", path = "../transitus-smartcard" }
 # The certificate's public key for CredSSP and its names for the trust prompt; the version the
 # IronRDP crates already pull in.
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }

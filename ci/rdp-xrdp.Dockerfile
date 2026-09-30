@@ -16,6 +16,31 @@
 # index digest. apt packages float with the Ubuntu archive; the pushed image itself is what CI
 # pins by digest (see ci/rdp-tests.yml).
 ARG BASE_IMAGE=mcr.microsoft.com/mirror/docker/library/ubuntu:24.04@sha256:c35e29c9450151419d9448b0fd75374fec4fff364a27f176fb458d472dfc9e54
+
+# 7-11: xrdp serves a redirected smart card reader on a socket of its own protocol, which only
+# xrdp's own client library speaks (sesman/chansrv/pcsc/xrdp_pcsc.c, Apache-2.0, not packaged
+# by Ubuntu; the system libpcsclite refuses the socket). It is built here from the source of
+# the xrdp release Ubuntu ships, pinned by hash, with a stand-in for the one xrdp helper it uses.
+FROM ${BASE_IMAGE} AS xrdp-pcsc
+ARG XRDP_PCSC_URL=https://raw.githubusercontent.com/neutrinolabs/xrdp/v0.9.24/sesman/chansrv/pcsc/xrdp_pcsc.c
+ARG XRDP_PCSC_SHA256=b643f053dc20ab42e0425a066e936d7057add3d4143e70e53635c453289d5bd0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY <<'HEADER' /build/string_calls.h
+#include <stdlib.h>
+/* ":10.0" -> 10, as xrdp's common/string_calls.c does; -1 when there is no display number. */
+static int g_get_display_num_from_display(const char *display)
+{
+    const char *colon = display == NULL ? NULL : strrchr(display, ':');
+    return colon == NULL || colon[1] < '0' || colon[1] > '9' ? -1 : atoi(colon + 1);
+}
+HEADER
+RUN cd /build \
+    && curl -fsSL "${XRDP_PCSC_URL}" -o xrdp_pcsc.c \
+    && echo "${XRDP_PCSC_SHA256}  xrdp_pcsc.c" | sha256sum -c - \
+    && gcc -shared -fPIC -O2 -include string.h -I. -o libpcsclite.so.1 xrdp_pcsc.c -lpthread
+
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -25,11 +50,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # xrdp + xorgxrdp: the server under test on 3389; xvfb + freerdp2-shadow-x11 + winpr-utils: the
 # NLA server on 3390 and the tool that writes its SAM file; x11-xserver-utils: xsetroot (paints
 # the root windows so the desktops are not uniformly black); openssl: the certificates; xclip +
-# fuse3: the clipboard and shared-drive probes of the channel tests (7-4, .xsession below).
+# fuse3: the clipboard and shared-drive probes of the channel tests (7-4, .xsession below);
+# pcsc-tools: the smart card probe (7-11).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         xrdp xorgxrdp xserver-xorg-core dbus-x11 x11-xserver-utils \
-        xvfb freerdp2-shadow-x11 winpr-utils openssl xclip fuse3 \
+        xvfb freerdp2-shadow-x11 winpr-utils openssl xclip fuse3 pcsc-tools \
     && rm -rf /var/lib/apt/lists/*
 
 # The xrdp session: paints the desktop, then probes the channels for
@@ -54,8 +80,22 @@ while sleep 1; do
             echo "escape:"; cat "${drive}escape/secret.txt" 2>/dev/null || echo "refused"
         } > "${drive}probe-result.tmp" && mv "${drive}probe-result.tmp" "${drive}probe-result"
     done
+    # Smart card (7-11): once xrdp serves a redirected reader (~/.pcsc<display>/pcscd.comm),
+    # list the readers and send a VERIFY with the virtual test card's PIN (1234) through xrdp's
+    # client library, then copy the result to the clipboard as `scard:...`.
+    for socket in "$HOME"/.pcsc*/pcscd.comm; do
+        [ -S "$socket" ] && [ ! -f "$HOME/.scard-probed" ] || continue
+        touch "$HOME/.scard-probed"
+        result=$(
+            export LD_LIBRARY_PATH=/opt/xrdp-pcsc XRDP_SESSION="${XRDP_SESSION:-1}"
+            echo "readers:"; timeout 20 pcsc_scan -r 2>&1
+            echo "verify:"; printf '00 20 00 00 04 31 32 33 34\n' | timeout 20 scriptor 2>&1
+        )
+        printf 'scard:%s' "$result" | xclip -selection clipboard
+    done
 done
 XSESSION
+COPY --from=xrdp-pcsc /build/libpcsclite.so.1 /opt/xrdp-pcsc/libpcsclite.so.1
 
 RUN useradd -m -s /bin/bash "$RDP_USER" \
     && echo "$RDP_USER:$RDP_PASSWORD" | chpasswd \

@@ -57,6 +57,8 @@ pub enum FieldId {
     // RDP channels (7-4)
     RdpClipboard,
     RdpDrive,
+    // RDP smart card (7-11)
+    RdpSmartCard,
 }
 
 impl FieldId {
@@ -95,6 +97,9 @@ impl FieldPolicy {
         }
         if locked.rdp_drive_redirection {
             policy.locked.push(FieldId::RdpDrive);
+        }
+        if locked.rdp_smartcard_redirection {
+            policy.locked.push(FieldId::RdpSmartCard);
         }
         policy
     }

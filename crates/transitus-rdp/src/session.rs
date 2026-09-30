@@ -399,7 +399,7 @@ struct RdpDriver {
     /// `multimonitor`); (0, 0) otherwise.
     origin: (u32, u32),
     active: Option<Active>,
-    /// Clipboard and drive (7-4).
+    /// Clipboard and drive (7-4), smart card (7-11).
     channels: Channels,
 }
 
@@ -693,6 +693,13 @@ impl RdpDriver {
                     }
                     None => return Ended::Closed,
                 },
+                // 7-11: answers of the smart card threads.
+                replies = self.channels.smartcard_replies() => {
+                    match self.channels.smartcard(replies, &active.stage) {
+                        Ok(frame) => Ok(frame.map(ActiveStageOutput::ResponseFrame).into_iter().collect()),
+                        Err(err) => return Ended::Lost(err),
+                    }
+                }
                 () = sleep_until(resize_due), if resize_due.is_some() => {
                     match cx.negotiator.take_due(Instant::now()) {
                         Some(layout) => encode_layout(active, layout),

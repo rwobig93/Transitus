@@ -780,6 +780,7 @@ mod tests {
                 .collect(),
             ssh_profiles: Vec::new(),
             credentials,
+            smartcard_readers: Vec::new(),
         }
     }
 

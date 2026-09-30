@@ -229,12 +229,21 @@ pub struct RdpChannelSettings {
     /// The one local folder the server may use as a drive; `None` shares no files. Only this
     /// folder and what is inside it is visible to the server, never the rest of the disk.
     pub drive: Option<RdpDriveShare>,
+    /// The one local smart card reader the server may use (7-11); `None` redirects none.
+    /// Other local readers stay hidden from the server.
+    pub smartcard: Option<RdpSmartCardShare>,
 }
 
 /// A local folder shared with an RDP server as a drive (7-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RdpDriveShare {
     pub path: std::path::PathBuf,
+}
+
+/// A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RdpSmartCardShare {
+    pub reader: String,
 }
 
 /// The administrator's switches for RDP virtual channels (7-4, security.md section 10): a
@@ -244,6 +253,8 @@ pub struct RdpDriveShare {
 pub struct RdpChannelGate {
     pub clipboard: bool,
     pub drive_redirection: bool,
+    /// Smart card redirection (7-11).
+    pub smartcard_redirection: bool,
 }
 
 impl Default for RdpChannelGate {
@@ -251,6 +262,7 @@ impl Default for RdpChannelGate {
         Self {
             clipboard: true,
             drive_redirection: true,
+            smartcard_redirection: true,
         }
     }
 }
@@ -265,6 +277,10 @@ impl RdpChannelGate {
                 ClipboardSharing::Off
             },
             drive: settings.drive.clone().filter(|_| self.drive_redirection),
+            smartcard: settings
+                .smartcard
+                .clone()
+                .filter(|_| self.smartcard_redirection),
         }
     }
 }
@@ -484,6 +500,7 @@ mod tests {
         assert_eq!(config.channels, RdpChannelSettings::default());
         assert_eq!(config.channels.clipboard, ClipboardSharing::Off);
         assert_eq!(config.channels.drive, None);
+        assert_eq!(config.channels.smartcard, None);
     }
 
     #[test]
@@ -492,6 +509,9 @@ mod tests {
             clipboard: ClipboardSharing::Both,
             drive: Some(RdpDriveShare {
                 path: std::path::PathBuf::from("/home/me/share"),
+            }),
+            smartcard: Some(RdpSmartCardShare {
+                reader: "Yubico YubiKey OTP+FIDO+CCID 0".into(),
             }),
         };
         let text = toml::to_string(&channels).expect("serialize");
@@ -515,6 +535,15 @@ mod tests {
         .apply(&channels);
         assert_eq!(no_drive.drive, None);
         assert_eq!(no_drive.clipboard, ClipboardSharing::Both);
+        assert_eq!(no_drive.smartcard, channels.smartcard);
+        // 7-11: the smart card switch turns off the smart card and nothing else.
+        let no_smartcard = RdpChannelGate {
+            smartcard_redirection: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&channels);
+        assert_eq!(no_smartcard.smartcard, None);
+        assert_eq!(no_smartcard.drive, channels.drive);
     }
 
     /// Constructs one of every [`ProtocolConfig`] variant and checks that

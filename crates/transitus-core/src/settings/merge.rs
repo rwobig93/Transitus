@@ -67,6 +67,8 @@ pub struct LockedFields {
     pub rdp_clipboard: bool,
     /// The admin policy turned RDP drive redirection off (7-4), likewise.
     pub rdp_drive_redirection: bool,
+    /// The admin policy turned RDP smart card redirection off (7-11), likewise.
+    pub rdp_smartcard_redirection: bool,
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
@@ -131,9 +133,11 @@ pub fn resolve_settings(
     // changes anything, and that locks the channel's per-session choice.
     let rdp_clipboard_off = policy.rdp_clipboard == Some(false);
     let rdp_drive_off = policy.rdp_drive_redirection == Some(false);
+    let rdp_smartcard_off = policy.rdp_smartcard_redirection == Some(false);
     let rdp_channels = RdpChannelGate {
         clipboard: !rdp_clipboard_off,
         drive_redirection: !rdp_drive_off,
+        smartcard_redirection: !rdp_smartcard_off,
     };
 
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
@@ -166,6 +170,7 @@ pub fn resolve_settings(
             pkcs11_module_path: pkcs11_module_path_locked,
             rdp_clipboard: rdp_clipboard_off,
             rdp_drive_redirection: rdp_drive_off,
+            rdp_smartcard_redirection: rdp_smartcard_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
         },
@@ -290,6 +295,17 @@ mod tests {
         assert!(!effective.rdp_channels.drive_redirection);
         assert!(!locked.rdp_clipboard);
         assert!(locked.rdp_drive_redirection);
+        assert!(effective.rdp_channels.smartcard_redirection && !locked.rdp_smartcard_redirection);
+
+        // 7-11: the smart card switch likewise.
+        let policy = AdminPolicy {
+            rdp_smartcard_redirection: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.smartcard_redirection);
+        assert!(locked.rdp_smartcard_redirection);
+        assert!(effective.rdp_channels.drive_redirection && !locked.rdp_drive_redirection);
     }
 
     /// 7-16: off unless the policy says `true`; `false` is managed but restricts nothing.

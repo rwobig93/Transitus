@@ -11,13 +11,16 @@
 //!   reads the local clipboard and offers it when it changed; the server gets the text only
 //!   when it pastes.
 //!
+//! - **Smart card (7-11):** the one reader the session names is redirected, the same way (off by
+//!   default, the admin policy wins); the server then asks for the PIN itself.
+//!
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
 
 use iced::Task;
 use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings};
 use transitus_display::{ClipboardBridge, ClipboardContent, ClipboardError, RemoteInputEvent};
-use transitus_rdp::{ChannelConfig, DriveShare, RdpSession};
+use transitus_rdp::{ChannelConfig, DriveShare, RdpSession, SmartCardShare};
 
 use super::Message;
 use crate::strings;
@@ -28,6 +31,7 @@ use crate::workspace::TabId;
 pub struct TabChannels {
     clipboard: ClipboardSharing,
     drive: bool,
+    smartcard: bool,
     bridge: ClipboardBridge,
     /// The text exchanged last, either way: not offered back to where it came from.
     last: Option<String>,
@@ -48,14 +52,20 @@ impl TabChannels {
             },
             None => (None, None),
         };
+        // 7-11: the reader is looked for when the server asks; a missing one is simply empty.
+        let smartcard = allowed
+            .smartcard
+            .map(|share| SmartCardShare::new(share.reader));
         let channels = Self {
             clipboard: allowed.clipboard,
             drive: drive.is_some(),
+            smartcard: smartcard.is_some(),
             ..Self::default()
         };
         let config = ChannelConfig {
             clipboard: allowed.clipboard,
             drive,
+            smartcard,
         };
         (config, channels, notice)
     }
@@ -63,6 +73,11 @@ impl TabChannels {
     /// Whether a local folder is shared (a standing warning).
     pub fn shares_drive(&self) -> bool {
         self.drive
+    }
+
+    /// Whether a local smart card reader is redirected (a standing warning, 7-11).
+    pub fn shares_smartcard(&self) -> bool {
+        self.smartcard
     }
 
     /// The server copied text: bring it home when that direction is on.
@@ -126,15 +141,20 @@ impl TabChannels {
 mod tests {
     use std::path::PathBuf;
 
-    use transitus_core::model::RdpDriveShare;
+    use transitus_core::model::{RdpDriveShare, RdpSmartCardShare};
     use transitus_display::PointerButton;
 
     use super::*;
+
+    const READER: &str = "Test Reader 0";
 
     fn settings(folder: Option<PathBuf>) -> RdpChannelSettings {
         RdpChannelSettings {
             clipboard: ClipboardSharing::Both,
             drive: folder.map(|path| RdpDriveShare { path }),
+            smartcard: Some(RdpSmartCardShare {
+                reader: READER.into(),
+            }),
         }
     }
 
@@ -144,9 +164,11 @@ mod tests {
             TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
         assert_eq!(config, ChannelConfig::default());
         assert!(!channels.shares_drive() && notice.is_none());
+        assert!(!channels.shares_smartcard());
     }
 
-    /// Acceptance: a channel the admin policy turns off stays off whatever the session says.
+    /// Acceptance (7-4, 7-11): a channel the admin policy turns off stays off whatever the
+    /// session says.
     #[test]
     fn the_admin_policy_wins_over_the_session() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -155,14 +177,21 @@ mod tests {
         let (config, channels, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
         assert_eq!(config.clipboard, ClipboardSharing::Both);
         assert!(config.drive.is_some() && channels.shares_drive());
+        assert_eq!(
+            config.smartcard.as_ref().map(SmartCardShare::reader),
+            Some(READER)
+        );
+        assert!(channels.shares_smartcard());
 
         let off = RdpChannelGate {
             clipboard: false,
             drive_redirection: false,
+            smartcard_redirection: false,
         };
         let (config, channels, notice) = TabChannels::plan(&wanted, off);
         assert_eq!(config, ChannelConfig::default());
         assert!(!channels.shares_drive() && notice.is_none());
+        assert!(!channels.shares_smartcard());
         assert!(!channels.wants_local(&[click()]));
     }
 

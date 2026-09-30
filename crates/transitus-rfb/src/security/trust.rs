@@ -4,10 +4,16 @@
 //! the same way. Decision order for a presented identity:
 //! 1. TLS certificate that validates against the OS trust store: accept.
 //! 2. Pinned fingerprint for (host, port, kind) matches: accept.
-//! 3. A different fingerprint is pinned: the identity CHANGED - reject without prompting.
-//! 4. Unknown: ask the [`IdentityPrompter`] (bounded by [`ServerTrust::with_prompt_timeout`]);
-//!    persist the pin on [`TrustDecision::AcceptAndStore`]. No prompter, a timeout or a
-//!    rejection fails closed - a self-signed certificate is never accepted silently.
+//! 3. A different fingerprint is pinned: the identity CHANGED. Ask the [`IdentityPrompter`]
+//!    with the previous fingerprint (bounded by [`ServerTrust::with_prompt_timeout`]). Only
+//!    [`TrustDecision::AcceptAndStore`] continues, and it replaces the pin; there is no
+//!    accept-once for a changed identity, so the store and the user's decision never diverge.
+//!    Anything else (reject, no prompter, timeout) fails closed with
+//!    [`UntrustedReason::Changed`] and keeps the old pin.
+//! 4. Unknown: ask the [`IdentityPrompter`] the same way, with no previous fingerprint;
+//!    persist the pin on [`TrustDecision::AcceptAndStore`], or trust for this connection on
+//!    [`TrustDecision::AcceptOnce`]. No prompter, a timeout or a rejection fails closed - a
+//!    self-signed certificate is never accepted silently.
 //!
 //! Every check runs before any credential or RFB byte is exchanged over the new channel.
 
@@ -107,25 +113,31 @@ pub struct PresentedIdentity {
 /// The user's answer to an identity prompt (same shape as SSH's `HostKeyPromptResponse`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustDecision {
-    /// Trust and pin the fingerprint.
+    /// Trust and pin the fingerprint. For a changed identity this replaces the old pin.
     AcceptAndStore,
-    /// Trust for this connection only.
+    /// Trust for this connection only. Not offered for a changed identity: there it counts as
+    /// [`TrustDecision::Reject`].
     AcceptOnce,
     Reject,
     /// No interactive user (headless run): refuse.
     Unavailable,
 }
 
-/// UI callback for unknown server identities (7-9 wires it to the prompt dialog). Only called
-/// for unknown identities, never for a changed one.
+/// UI callback for server identities that need the user (7-9 wires it to the in-tab prompt).
+///
+/// `previous` is `None` for an unknown identity and the pinned fingerprint for one that
+/// CHANGED - the prompt must then say so and show both fingerprints. For a changed identity
+/// only [`TrustDecision::AcceptAndStore`] (replace the pin) continues; every other answer,
+/// including [`TrustDecision::AcceptOnce`], closes the connection.
 pub trait IdentityPrompter: Send + Sync {
     fn confirm_identity<'a>(
         &'a self,
         identity: &'a PresentedIdentity,
+        previous: Option<Fingerprint>,
     ) -> BoxFuture<'a, TrustDecision>;
 }
 
-/// Prompter for headless use: unknown identities are refused.
+/// Prompter for headless use: unknown and changed identities are refused.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoIdentityPrompter;
 
@@ -133,6 +145,7 @@ impl IdentityPrompter for NoIdentityPrompter {
     fn confirm_identity<'a>(
         &'a self,
         _identity: &'a PresentedIdentity,
+        _previous: Option<Fingerprint>,
     ) -> BoxFuture<'a, TrustDecision> {
         Box::pin(async { TrustDecision::Unavailable })
     }
@@ -184,11 +197,13 @@ impl PinStore for MemoryPinStore {
 /// Why a presented identity was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UntrustedReason {
-    /// A different fingerprint is pinned for this server - possible interception. No prompt is
-    /// offered; the user must remove the old pin out of band.
+    /// A different fingerprint is pinned for this server - possible interception - and the
+    /// user did not accept the new one (rejected, no prompter or the prompt timed out). The
+    /// old pin is kept.
     Changed {
         pinned: Fingerprint,
     },
+    /// An unknown identity was rejected by the user.
     Rejected,
     PromptUnavailable,
     PromptTimedOut,
@@ -278,33 +293,44 @@ impl ServerTrust {
         let pinned = self
             .store
             .pinned(&identity.host, identity.port, identity.kind);
-        let reason = match pinned {
-            Some(pin) if pin == identity.fingerprint => return Ok(()),
-            Some(pin) => UntrustedReason::Changed { pinned: pin },
-            None => {
-                let decision = tokio::time::timeout(
-                    self.prompt_timeout,
-                    self.prompter.confirm_identity(&identity),
-                )
-                .await;
-                match decision {
-                    Ok(TrustDecision::AcceptAndStore) => {
-                        // As in SSH: a failed store keeps the decision for this connection;
-                        // the next connection prompts again.
-                        let _ = self.store.pin(
-                            &identity.host,
-                            identity.port,
-                            identity.kind,
-                            identity.fingerprint,
-                        );
-                        return Ok(());
-                    }
-                    Ok(TrustDecision::AcceptOnce) => return Ok(()),
-                    Ok(TrustDecision::Reject) => UntrustedReason::Rejected,
-                    Ok(TrustDecision::Unavailable) => UntrustedReason::PromptUnavailable,
-                    Err(_) => UntrustedReason::PromptTimedOut,
+        if pinned == Some(identity.fingerprint) {
+            return Ok(());
+        }
+        let decision = tokio::time::timeout(
+            self.prompt_timeout,
+            self.prompter.confirm_identity(&identity, pinned),
+        )
+        .await;
+        let reason = match (decision, pinned) {
+            (Ok(TrustDecision::AcceptAndStore), _) => {
+                // As in SSH: a failed store keeps the decision for this connection; the next
+                // connection prompts again.
+                if let Err(error) = self.store.pin(
+                    &identity.host,
+                    identity.port,
+                    identity.kind,
+                    identity.fingerprint,
+                ) {
+                    tracing::warn!(
+                        host = %identity.host,
+                        port = identity.port,
+                        %error,
+                        "the accepted server identity could not be pinned"
+                    );
                 }
+                return Ok(());
             }
+            (Ok(TrustDecision::AcceptOnce), None) => return Ok(()),
+            // Accept-once is not offered for a changed identity (it would trust a key the
+            // store does not hold), so it counts as a rejection.
+            (
+                Ok(TrustDecision::AcceptOnce | TrustDecision::Reject | TrustDecision::Unavailable),
+                Some(pinned),
+            )
+            | (Err(_), Some(pinned)) => UntrustedReason::Changed { pinned },
+            (Ok(TrustDecision::Reject), None) => UntrustedReason::Rejected,
+            (Ok(TrustDecision::Unavailable), None) => UntrustedReason::PromptUnavailable,
+            (Err(_), None) => UntrustedReason::PromptTimedOut,
         };
         Err(RfbError::UntrustedServer(Box::new(UntrustedServer {
             identity,
@@ -321,14 +347,18 @@ mod tests {
     struct Scripted {
         answer: TrustDecision,
         calls: AtomicUsize,
+        /// The `previous` of every prompt.
+        asked: Mutex<Vec<Option<Fingerprint>>>,
     }
 
     impl IdentityPrompter for Scripted {
         fn confirm_identity<'a>(
             &'a self,
             _identity: &'a PresentedIdentity,
+            previous: Option<Fingerprint>,
         ) -> BoxFuture<'a, TrustDecision> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.asked.lock().unwrap().push(previous);
             let answer = self.answer;
             Box::pin(async move { answer })
         }
@@ -340,6 +370,7 @@ mod tests {
         fn confirm_identity<'a>(
             &'a self,
             _identity: &'a PresentedIdentity,
+            _previous: Option<Fingerprint>,
         ) -> BoxFuture<'a, TrustDecision> {
             Box::pin(std::future::pending())
         }
@@ -360,6 +391,7 @@ mod tests {
         let prompter = Arc::new(Scripted {
             answer,
             calls: AtomicUsize::new(0),
+            asked: Mutex::new(Vec::new()),
         });
         let store = Arc::new(MemoryPinStore::new());
         (
@@ -412,9 +444,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_changed_identity_is_refused_without_prompting() {
-        let (trust, prompter, store) = scripted(TrustDecision::AcceptAndStore);
+    fn pin_old(store: &MemoryPinStore) {
         store
             .pin(
                 "vnc.test",
@@ -423,14 +453,106 @@ mod tests {
                 Fingerprint::of(b"old"),
             )
             .unwrap();
-        let result = trust.verify(identity(b"new"), false).await;
+    }
+
+    fn pinned(store: &MemoryPinStore) -> Option<Fingerprint> {
+        store.pinned("vnc.test", 5900, IdentityKind::TlsCertificate)
+    }
+
+    #[tokio::test]
+    async fn a_changed_identity_prompts_with_the_previous_fingerprint_and_accept_replaces_the_pin()
+    {
+        let (trust, prompter, store) = scripted(TrustDecision::AcceptAndStore);
+        pin_old(&store);
+        trust.verify(identity(b"new"), false).await.unwrap();
         assert_eq!(
-            reason(result),
-            UntrustedReason::Changed {
-                pinned: Fingerprint::of(b"old")
-            }
+            *prompter.asked.lock().unwrap(),
+            vec![Some(Fingerprint::of(b"old"))]
         );
-        assert_eq!(prompter.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(pinned(&store), Some(Fingerprint::of(b"new")));
+        // The replaced pin matches now: the next connection does not prompt.
+        trust.verify(identity(b"new"), false).await.unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_identity_prompts_without_a_previous_fingerprint() {
+        let (trust, prompter, _) = scripted(TrustDecision::AcceptOnce);
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(*prompter.asked.lock().unwrap(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn a_changed_identity_that_is_not_accepted_keeps_the_old_pin_and_fails_closed() {
+        // Accept-once is not offered for a changed identity, so it also closes.
+        for answer in [
+            TrustDecision::Reject,
+            TrustDecision::Unavailable,
+            TrustDecision::AcceptOnce,
+        ] {
+            let (trust, prompter, store) = scripted(answer);
+            pin_old(&store);
+            let result = trust.verify(identity(b"new"), false).await;
+            assert_eq!(
+                reason(result),
+                UntrustedReason::Changed {
+                    pinned: Fingerprint::of(b"old")
+                },
+                "{answer:?}"
+            );
+            assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(pinned(&store), Some(Fingerprint::of(b"old")), "{answer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_changed_identity_without_a_prompter_or_an_answer_fails_closed() {
+        let store = Arc::new(MemoryPinStore::new());
+        pin_old(&store);
+        let trust = ServerTrust::new(store.clone(), Arc::new(NoIdentityPrompter));
+        let expected = UntrustedReason::Changed {
+            pinned: Fingerprint::of(b"old"),
+        };
+        assert_eq!(
+            reason(trust.verify(identity(b"new"), false).await),
+            expected
+        );
+        assert_eq!(pinned(&store), Some(Fingerprint::of(b"old")));
+
+        let trust = ServerTrust::new(store.clone(), Arc::new(Never))
+            .with_prompt_timeout(Duration::from_millis(20));
+        assert_eq!(
+            reason(trust.verify(identity(b"new"), false).await),
+            expected
+        );
+        assert_eq!(pinned(&store), Some(Fingerprint::of(b"old")));
+    }
+
+    /// A store whose writes fail.
+    struct ReadOnlyStore;
+
+    impl PinStore for ReadOnlyStore {
+        fn pinned(&self, _: &str, _: u16, _: IdentityKind) -> Option<Fingerprint> {
+            Some(Fingerprint::of(b"old"))
+        }
+
+        fn pin(&self, _: &str, _: u16, _: IdentityKind, _: Fingerprint) -> Result<(), String> {
+            Err("disk full".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_pin_update_keeps_the_decision_for_this_connection_only() {
+        let prompter = Arc::new(Scripted {
+            answer: TrustDecision::AcceptAndStore,
+            calls: AtomicUsize::new(0),
+            asked: Mutex::new(Vec::new()),
+        });
+        let trust = ServerTrust::new(Arc::new(ReadOnlyStore), prompter.clone());
+        trust.verify(identity(b"new"), false).await.unwrap();
+        // Nothing was persisted, so the next connection asks again.
+        trust.verify(identity(b"new"), false).await.unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

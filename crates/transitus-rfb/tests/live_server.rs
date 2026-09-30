@@ -48,6 +48,7 @@ impl IdentityPrompter for AcceptOnce {
     fn confirm_identity<'a>(
         &'a self,
         identity: &'a PresentedIdentity,
+        _previous: Option<Fingerprint>,
     ) -> BoxFuture<'a, TrustDecision> {
         eprintln!(
             "accepting {:?} {} once (test configuration)",

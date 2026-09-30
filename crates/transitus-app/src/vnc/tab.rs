@@ -17,7 +17,9 @@ use transitus_display::{
     SharedFramebuffer,
 };
 use transitus_rfb::pseudo::ServerFeatures;
-use transitus_rfb::security::{BoxFuture, IdentityPrompter, PresentedIdentity, TrustDecision};
+use transitus_rfb::security::{
+    BoxFuture, Fingerprint, IdentityPrompter, PresentedIdentity, TrustDecision,
+};
 use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
 use zeroize::Zeroizing;
 
@@ -74,10 +76,45 @@ pub enum TabState {
     },
 }
 
-/// An unknown server identity waiting for the user.
+/// A server identity waiting for the user: unknown, or changed when `previous` (the pinned
+/// fingerprint) is set.
 struct IdentityPrompt {
     identity: PresentedIdentity,
+    previous: Option<Fingerprint>,
     reply: Reply<TrustDecision>,
+}
+
+/// The buttons of the changed-identity prompt, in display order and with what each answers.
+/// Close comes first and is the primary button (iced buttons take no keyboard focus, so the
+/// default is expressed as position and style); accepting is never the default and there is
+/// no trust-once for a changed identity.
+const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
+    (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
+    (strings::VNC_CHANGED_UPDATE, TrustDecision::AcceptAndStore),
+];
+
+/// What the changed-identity prompt shows.
+#[derive(Debug, PartialEq, Eq)]
+struct ChangedIdentityText {
+    title: String,
+    previous: String,
+    current: String,
+    display: String,
+}
+
+impl IdentityPrompt {
+    /// The text of the changed-identity prompt; `None` for an unknown identity.
+    fn changed_text(&self) -> Option<ChangedIdentityText> {
+        let previous = self.previous?;
+        let identity = &self.identity;
+        let endpoint = crate::session::spec::endpoint(&identity.host, identity.port);
+        Some(ChangedIdentityText {
+            title: strings::vnc_changed_title(identity.kind, &endpoint),
+            previous: previous.to_string(),
+            current: identity.fingerprint.to_string(),
+            display: strings::vnc_changed_display_fingerprint(&identity.display_fingerprint),
+        })
+    }
 }
 
 struct Live {
@@ -361,15 +398,21 @@ impl VncTab {
         }
     }
 
-    /// The server's identity needs the user (TLS certificate or RA2 key not trusted yet).
+    /// The server's identity needs the user (TLS certificate or RA2 key not trusted yet, or
+    /// changed from the pinned `previous` fingerprint).
     pub fn on_identity(
         &mut self,
         generation: u64,
         identity: PresentedIdentity,
+        previous: Option<Fingerprint>,
         reply: Reply<TrustDecision>,
     ) {
         if generation == self.generation {
-            self.prompt = Some(IdentityPrompt { identity, reply });
+            self.prompt = Some(IdentityPrompt {
+                identity,
+                previous,
+                reply,
+            });
         }
     }
 
@@ -599,7 +642,53 @@ impl VncTab {
             .into()
     }
 
+    /// The changed-identity prompt: the warning, both fingerprints side by side, then Close and
+    /// Update.
+    fn changed_view(&self, shown: ChangedIdentityText) -> Element<'_, TabMessage> {
+        let fingerprint = |label: &'static str, value: String| {
+            column![
+                text(label).size(13),
+                text(value).font(iced::Font::MONOSPACE).size(13),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(1))
+        };
+        let fingerprints = row![
+            fingerprint(strings::VNC_CHANGED_PREVIOUS, shown.previous),
+            fingerprint(strings::VNC_CHANGED_CURRENT, shown.current),
+        ]
+        .spacing(16);
+        let mut buttons = row![].spacing(8);
+        for (index, (label, decision)) in CHANGED_CHOICES.into_iter().enumerate() {
+            let style = if index == 0 {
+                button::primary
+            } else {
+                button::danger
+            };
+            buttons = buttons.push(
+                button(text(label))
+                    .style(style)
+                    .on_press(self.message(Action::Trust(decision))),
+            );
+        }
+        let lines = column![
+            text(shown.title).size(16),
+            text(strings::VNC_CHANGED_WARNING)
+                .size(13)
+                .style(text::danger),
+            fingerprints,
+            text(shown.display).size(13),
+            buttons,
+        ]
+        .spacing(10)
+        .max_width(760);
+        container(lines).center(Length::Fill).into()
+    }
+
     fn identity_view<'a>(&'a self, prompt: &'a IdentityPrompt) -> Element<'a, TabMessage> {
+        if let Some(changed) = prompt.changed_text() {
+            return self.changed_view(changed);
+        }
         let identity = &prompt.identity;
         let endpoint = crate::session::spec::endpoint(&identity.host, identity.port);
         let mut lines = column![
@@ -678,12 +767,14 @@ impl IdentityPrompter for TabPrompter {
     fn confirm_identity<'a>(
         &'a self,
         identity: &'a PresentedIdentity,
+        previous: Option<Fingerprint>,
     ) -> BoxFuture<'a, TrustDecision> {
         let (tx, rx) = oneshot::channel();
         let asked = self.hub.send(Message::Identity {
             tab: self.tab,
             generation: self.generation,
             identity: Box::new(identity.clone()),
+            previous,
             reply: Reply::new(tx),
         });
         Box::pin(async move {
@@ -699,7 +790,7 @@ impl IdentityPrompter for TabPrompter {
 mod tests {
     use transitus_core::model::VncDisplaySettings;
     use transitus_rfb::security::{
-        Fingerprint, IdentityKind, MemoryPinStore, NegotiatedSecurity, TightAuth, VencryptSubtype,
+        IdentityKind, MemoryPinStore, NegotiatedSecurity, TightAuth, VencryptSubtype,
     };
     use transitus_rfb::session::{ReconnectPolicy, SessionState};
     use transitus_rfb::version::ProtocolVersion;
@@ -776,27 +867,35 @@ mod tests {
         assert_eq!(tab.state, TabState::Connected);
     }
 
-    #[tokio::test]
-    async fn an_unknown_identity_is_asked_in_the_tab_and_the_answer_reaches_the_connection() {
-        let (mut tab, mut hub) = tab();
+    fn presented(data: &[u8]) -> PresentedIdentity {
+        PresentedIdentity {
+            host: "kvm.lan".into(),
+            port: 5900,
+            kind: IdentityKind::TlsCertificate,
+            fingerprint: Fingerprint::of(data),
+            display_fingerprint: Fingerprint::of(data).to_string(),
+            chain_error: Some("UnknownIssuer".into()),
+        }
+    }
+
+    /// Asks the tab (through its prompter and the hub, as a connection does) and returns the
+    /// pending answer.
+    async fn ask(
+        tab: &mut VncTab,
+        hub: &mut tokio::sync::mpsc::UnboundedReceiver<Message>,
+        identity: &PresentedIdentity,
+        previous: Option<Fingerprint>,
+    ) -> tokio::task::JoinHandle<TrustDecision> {
         let prompter = TabPrompter {
             hub: tab.hub.clone(),
             tab: TabId::test(1),
             generation: 0,
         };
-        let identity = PresentedIdentity {
-            host: "kvm.lan".into(),
-            port: 5900,
-            kind: IdentityKind::TlsCertificate,
-            fingerprint: Fingerprint::of(b"cert"),
-            display_fingerprint: Fingerprint::of(b"cert").to_string(),
-            chain_error: Some("UnknownIssuer".into()),
-        };
         let asked = identity.clone();
-        let answer = tokio::spawn(async move { prompter.confirm_identity(&asked).await });
-
+        let answer = tokio::spawn(async move { prompter.confirm_identity(&asked, previous).await });
         let Some(Message::Identity {
             identity: shown,
+            previous: routed,
             reply,
             generation,
             ..
@@ -804,12 +903,78 @@ mod tests {
         else {
             panic!("an identity question");
         };
-        assert_eq!(*shown, identity);
-        tab.on_identity(generation, *shown, reply);
+        assert_eq!(*shown, *identity);
+        assert_eq!(routed, previous, "the previous fingerprint reaches the tab");
+        tab.on_identity(generation, *shown, routed, reply);
         assert!(tab.prompt.is_some());
+        answer
+    }
+
+    #[tokio::test]
+    async fn an_unknown_identity_is_asked_in_the_tab_and_the_answer_reaches_the_connection() {
+        let (mut tab, mut hub) = tab();
+        let identity = presented(b"cert");
+        let answer = ask(&mut tab, &mut hub, &identity, None).await;
+        assert!(
+            tab.prompt.as_ref().unwrap().changed_text().is_none(),
+            "an unknown identity gets the unknown-identity prompt"
+        );
         let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptAndStore)));
         assert!(tab.prompt.is_none());
         assert_eq!(answer.await.unwrap(), TrustDecision::AcceptAndStore);
+    }
+
+    #[test]
+    fn the_changed_identity_prompt_shows_both_fingerprints_and_maps_its_buttons() {
+        let (tab, _hub) = tab();
+        let previous = Fingerprint::of(b"old");
+        let current = presented(b"new");
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let prompt = IdentityPrompt {
+            identity: current.clone(),
+            previous: Some(previous),
+            reply: Reply::new(tx),
+        };
+        let shown = prompt.changed_text().expect("a changed identity");
+        assert_eq!(shown.previous, previous.to_string());
+        assert_eq!(shown.current, current.fingerprint.to_string());
+        assert_ne!(shown.previous, shown.current);
+        assert!(shown.title.contains("kvm.lan:5900") && shown.title.contains("changed"));
+        assert!(shown.display.contains(&current.display_fingerprint));
+        // Builds without panicking.
+        let _ = tab.changed_view(shown);
+
+        // Close first (the default) answers Reject; only Update answers AcceptAndStore; there
+        // is no trust-once.
+        assert_eq!(
+            CHANGED_CHOICES,
+            [
+                (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
+                (strings::VNC_CHANGED_UPDATE, TrustDecision::AcceptAndStore),
+            ]
+        );
+        assert_eq!(strings::VNC_CHANGED_UPDATE, "Update and connect");
+        assert_eq!(strings::VNC_CHANGED_CLOSE, "Close");
+    }
+
+    #[tokio::test]
+    async fn a_changed_identity_is_asked_with_both_fingerprints_and_close_or_update_answers() {
+        for (choice, expected) in [
+            (0, TrustDecision::Reject),
+            (1, TrustDecision::AcceptAndStore),
+        ] {
+            let (mut tab, mut hub) = tab();
+            let identity = presented(b"new");
+            let answer = ask(&mut tab, &mut hub, &identity, Some(Fingerprint::of(b"old"))).await;
+            let shown = tab.prompt.as_ref().unwrap().changed_text();
+            assert!(shown.is_some(), "a changed identity gets its own prompt");
+
+            let (label, decision) = CHANGED_CHOICES[choice];
+            assert!(!label.is_empty());
+            let _ = tab.update(tab.message(Action::Trust(decision)));
+            assert!(tab.prompt.is_none());
+            assert_eq!(answer.await.unwrap(), expected);
+        }
     }
 
     #[test]

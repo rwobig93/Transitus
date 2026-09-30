@@ -26,7 +26,9 @@
 //! Credentials come from the vault by reference (or are typed into the tab and kept only in
 //! memory, zeroized); nothing here logs them. An unencrypted or legacy-crypto session shows a
 //! warning in its bar for the session's life, with no dismiss. Unknown server identities are
-//! asked about in the tab and pinned in `<data>/vnc/known_servers`; a changed one is refused.
+//! asked about in the tab and pinned in `<data>/vnc/known_servers`; a changed one is asked
+//! about too (both fingerprints side by side, Close first) and only "Update and connect"
+//! replaces the pin - Close, a timeout or a closed tab keeps it and never reconnects.
 //! Clipboard directions are off unless the session enables them, and view-only sends nothing.
 //!
 //! # Gaps (see the module docs of `tab` and `connect`)
@@ -52,7 +54,7 @@ use transitus_core::model::{Session, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_display::ClipboardError;
-use transitus_rfb::security::{PinStore, PresentedIdentity, TrustDecision};
+use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
 use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
 use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
@@ -114,11 +116,13 @@ pub enum Message {
         generation: u64,
         event: SessionEvent,
     },
-    /// The server's identity is unknown; the tab asks the user.
+    /// The server's identity is unknown or changed; the tab asks the user. `previous` is the
+    /// pinned fingerprint of a changed identity.
     Identity {
         tab: TabId,
         generation: u64,
         identity: Box<PresentedIdentity>,
+        previous: Option<Fingerprint>,
         reply: Reply<TrustDecision>,
     },
     /// The server's clipboard text arrived (or its transfer failed or timed out).
@@ -300,10 +304,11 @@ impl VncSessions {
             Message::Identity {
                 generation,
                 identity,
+                previous,
                 reply,
                 ..
             } => {
-                vnc.on_identity(generation, *identity, reply);
+                vnc.on_identity(generation, *identity, previous, reply);
                 Task::none()
             }
             Message::ClipboardReceived {

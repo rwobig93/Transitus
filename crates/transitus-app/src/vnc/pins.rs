@@ -4,8 +4,8 @@
 //! `<data dir>/vnc/known_servers`, its own directory (so its lock file does not contend with
 //! other stores), one pin per line: `host port kind fingerprint`, with `kind` `tls` or `ra2`
 //! and the SHA-256 fingerprint in its colon-separated hex form. Lines that do not parse are
-//! kept on rewrite and otherwise ignored; a changed identity is never overwritten here (7-8
-//! refuses it before asking to pin).
+//! kept on rewrite and otherwise ignored; a changed identity replaces its pin only after the
+//! user accepted it (7-13).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -102,8 +102,8 @@ impl PinStore for FilePinStore {
             .read()
             .lines()
             .filter(|line| {
-                // Replace an earlier pin for the same server and kind (only reached when the
-                // user accepted an unknown identity, so there is none in practice).
+                // Replace an earlier pin for the same server and kind (the user accepted a
+                // changed identity).
                 parse(line).is_none_or(|(h, p, k, _)| {
                     !(h.eq_ignore_ascii_case(host) && p == port && k == name)
                 })
@@ -154,6 +154,40 @@ mod tests {
         assert!(path.ends_with("vnc/known_servers"));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(&format!("vnc.lan 5900 tls {cert}")));
+    }
+
+    #[test]
+    fn pinning_again_replaces_the_pin_of_that_server_and_kind_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = FilePinStore::default_path(dir.path());
+        let store = FilePinStore::new(&path);
+        let (old, new, other) = (
+            Fingerprint::of(b"old"),
+            Fingerprint::of(b"new"),
+            Fingerprint::of(b"other"),
+        );
+        store
+            .pin("vnc.lan", 5900, IdentityKind::TlsCertificate, old)
+            .unwrap();
+        store
+            .pin("vnc.lan", 5900, IdentityKind::Ra2PublicKey, other)
+            .unwrap();
+        store
+            .pin("vnc.lan", 5900, IdentityKind::TlsCertificate, new)
+            .unwrap();
+
+        let reopened = FilePinStore::new(&path);
+        assert_eq!(
+            reopened.pinned("vnc.lan", 5900, IdentityKind::TlsCertificate),
+            Some(new)
+        );
+        assert_eq!(
+            reopened.pinned("vnc.lan", 5900, IdentityKind::Ra2PublicKey),
+            Some(other)
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 2, "one line per server and kind");
+        assert!(!text.contains(&old.to_string()));
     }
 
     #[test]

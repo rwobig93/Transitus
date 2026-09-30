@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use common::*;
 use rsa::pkcs8::DecodePrivateKey;
@@ -141,11 +141,40 @@ impl IdentityPrompter for AcceptAndStore {
     fn confirm_identity<'a>(
         &'a self,
         identity: &'a PresentedIdentity,
+        previous: Option<Fingerprint>,
     ) -> BoxFuture<'a, TrustDecision> {
         assert_eq!(identity.kind, IdentityKind::Ra2PublicKey);
         // RealVNC-style display fingerprint: 8 bytes, dash separated.
         assert_eq!(identity.display_fingerprint.len(), 8 * 3 - 1);
+        assert_eq!(previous, None, "an unknown key has no previous fingerprint");
         Box::pin(async { TrustDecision::AcceptAndStore })
+    }
+}
+
+/// Answers a changed-key prompt and records the `previous` fingerprint it was given.
+struct ChangedKey {
+    answer: TrustDecision,
+    previous: Mutex<Vec<Option<Fingerprint>>>,
+}
+
+impl ChangedKey {
+    fn new(answer: TrustDecision) -> Arc<Self> {
+        Arc::new(Self {
+            answer,
+            previous: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl IdentityPrompter for ChangedKey {
+    fn confirm_identity<'a>(
+        &'a self,
+        _identity: &'a PresentedIdentity,
+        previous: Option<Fingerprint>,
+    ) -> BoxFuture<'a, TrustDecision> {
+        self.previous.lock().unwrap().push(previous);
+        let answer = self.answer;
+        Box::pin(async move { answer })
     }
 }
 
@@ -201,8 +230,7 @@ async fn ra2_prompts_for_the_server_key_pins_it_and_encrypts_the_session() {
     server.await.unwrap().unwrap();
 }
 
-#[tokio::test]
-async fn a_changed_ra2_key_aborts_before_the_client_sends_its_key() {
+fn store_with_old_key() -> Arc<MemoryPinStore> {
     let store = Arc::new(MemoryPinStore::new());
     store
         .pin(
@@ -212,15 +240,74 @@ async fn a_changed_ra2_key_aborts_before_the_client_sends_its_key() {
             Fingerprint::of(b"old key"),
         )
         .unwrap();
-    let trust = ServerTrust::new(store, Arc::new(AcceptAndStore));
+    store
+}
+
+#[tokio::test]
+async fn a_changed_ra2_key_that_is_not_accepted_aborts_before_the_client_sends_its_key() {
+    let no_prompter: Option<TrustDecision> = None;
+    for answer in [
+        Some(TrustDecision::Reject),
+        Some(TrustDecision::AcceptOnce),
+        no_prompter,
+    ] {
+        let store = store_with_old_key();
+        let trust = match answer {
+            Some(answer) => ServerTrust::new(store.clone(), ChangedKey::new(answer)),
+            None => ServerTrust::new(
+                store.clone(),
+                Arc::new(transitus_rfb::security::NoIdentityPrompter),
+            ),
+        };
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let server = tokio::spawn(ra2_server(server));
+        let err = ra2_negotiator(trust).negotiate(client).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                RfbError::UntrustedServer(u) if u.reason
+                    == UntrustedReason::Changed { pinned: Fingerprint::of(b"old key") }
+            ),
+            "{answer:?}: {err:?}"
+        );
+        assert_eq!(server.await.unwrap(), None, "{answer:?}");
+        assert_eq!(
+            store.pinned(HOST, PORT, IdentityKind::Ra2PublicKey),
+            Some(Fingerprint::of(b"old key")),
+            "{answer:?}: the old pin is kept"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_changed_ra2_key_prompts_and_accept_replaces_the_pin() {
+    let store = store_with_old_key();
+    let prompter = ChangedKey::new(TrustDecision::AcceptAndStore);
+    let trust = ServerTrust::new(store.clone(), prompter.clone());
     let (client, server) = tokio::io::duplex(1 << 16);
     let server = tokio::spawn(ra2_server(server));
-    let err = ra2_negotiator(trust).negotiate(client).await.unwrap_err();
-    assert!(matches!(
-        &err,
-        RfbError::UntrustedServer(u) if matches!(u.reason, UntrustedReason::Changed { .. })
-    ));
-    assert_eq!(server.await.unwrap(), None);
+    let negotiated = ra2_negotiator(trust).negotiate(client).await.unwrap();
+    negotiated.into_client().init(true).await.unwrap();
+    assert_eq!(server.await.unwrap().unwrap(), b"alice:s3cret");
+
+    assert_eq!(
+        *prompter.previous.lock().unwrap(),
+        vec![Some(Fingerprint::of(b"old key"))]
+    );
+    let wire_key = WireKey::from_public_key(&server_key().to_public_key());
+    assert_eq!(
+        store.pinned(HOST, PORT, IdentityKind::Ra2PublicKey),
+        Some(Fingerprint::of(&wire_key.to_bytes()))
+    );
+
+    // The replaced pin matches, so the next connection does not prompt.
+    let trust = ServerTrust::new(store, Arc::new(transitus_rfb::security::NoIdentityPrompter));
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(ra2_server(server));
+    let negotiated = ra2_negotiator(trust).negotiate(client).await.unwrap();
+    negotiated.into_client().init(true).await.unwrap();
+    server.await.unwrap().unwrap();
+    assert_eq!(prompter.previous.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

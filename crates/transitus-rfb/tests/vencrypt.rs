@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::*;
@@ -142,14 +141,28 @@ fn pinned_trust() -> ServerTrust {
 struct Recording {
     answer: TrustDecision,
     asked: Mutex<Vec<PresentedIdentity>>,
+    /// The `previous` fingerprint of every prompt.
+    previous: Mutex<Vec<Option<Fingerprint>>>,
+}
+
+impl Recording {
+    fn new(answer: TrustDecision) -> Arc<Self> {
+        Arc::new(Self {
+            answer,
+            asked: Mutex::new(Vec::new()),
+            previous: Mutex::new(Vec::new()),
+        })
+    }
 }
 
 impl IdentityPrompter for Recording {
     fn confirm_identity<'a>(
         &'a self,
         identity: &'a PresentedIdentity,
+        previous: Option<Fingerprint>,
     ) -> BoxFuture<'a, TrustDecision> {
         self.asked.lock().unwrap().push(identity.clone());
+        self.previous.lock().unwrap().push(previous);
         let answer = self.answer;
         Box::pin(async move { answer })
     }
@@ -182,10 +195,7 @@ async fn x509_with_a_self_signed_certificate_and_no_pin_fails_closed() {
 
 #[tokio::test]
 async fn an_unknown_certificate_prompts_and_accept_and_store_pins_it() {
-    let prompter = Arc::new(Recording {
-        answer: TrustDecision::AcceptAndStore,
-        asked: Mutex::new(Vec::new()),
-    });
+    let prompter = Recording::new(TrustDecision::AcceptAndStore);
     let store = Arc::new(MemoryPinStore::new());
     let trust = ServerTrust::new(store.clone(), prompter.clone());
 
@@ -208,17 +218,19 @@ async fn an_unknown_certificate_prompts_and_accept_and_store_pins_it() {
     assert_eq!(asked[0].kind, IdentityKind::TlsCertificate);
     assert_eq!(asked[0].host, HOST);
     assert_eq!(
+        *prompter.previous.lock().unwrap(),
+        vec![None],
+        "an unknown identity has no previous fingerprint"
+    );
+    assert_eq!(
         store.pinned(HOST, PORT, IdentityKind::TlsCertificate),
         Some(Fingerprint::of(CERT_DER))
     );
 }
 
 #[tokio::test]
-async fn a_rejected_prompt_and_a_changed_pin_both_fail_closed() {
-    let prompter = Arc::new(Recording {
-        answer: TrustDecision::Reject,
-        asked: Mutex::new(Vec::new()),
-    });
+async fn a_rejected_prompt_fails_closed() {
+    let prompter = Recording::new(TrustDecision::Reject);
     let (client, server) = tokio::io::duplex(1 << 16);
     let server = tokio::spawn(vencrypt_server(server, vec![262]));
     let err = SecurityNegotiator::new(HOST, PORT)
@@ -232,18 +244,9 @@ async fn a_rejected_prompt_and_a_changed_pin_both_fail_closed() {
         server.await.unwrap().inner.is_empty(),
         "no credentials sent"
     );
+}
 
-    let prompts = Arc::new(AtomicUsize::new(0));
-    struct Counting(Arc<AtomicUsize>);
-    impl IdentityPrompter for Counting {
-        fn confirm_identity<'a>(
-            &'a self,
-            _identity: &'a PresentedIdentity,
-        ) -> BoxFuture<'a, TrustDecision> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { TrustDecision::AcceptAndStore })
-        }
-    }
+fn store_with_old_pin() -> Arc<MemoryPinStore> {
     let store = Arc::new(MemoryPinStore::new());
     store
         .pin(
@@ -253,24 +256,96 @@ async fn a_rejected_prompt_and_a_changed_pin_both_fail_closed() {
             Fingerprint::of(b"old certificate"),
         )
         .unwrap();
+    store
+}
+
+#[tokio::test]
+async fn a_changed_certificate_prompts_and_accept_replaces_the_pin() {
+    let prompter = Recording::new(TrustDecision::AcceptAndStore);
+    let store = store_with_old_pin();
     let (client, server) = tokio::io::duplex(1 << 16);
     let server = tokio::spawn(vencrypt_server(server, vec![260]));
-    let err = SecurityNegotiator::new(HOST, PORT)
-        .with_trust(ServerTrust::new(store, Arc::new(Counting(prompts.clone()))))
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .with_trust(ServerTrust::new(store.clone(), prompter.clone()))
         .negotiate(client)
         .await
-        .unwrap_err();
-    assert!(matches!(
-        &err,
-        RfbError::UntrustedServer(u) if matches!(u.reason, UntrustedReason::Changed { .. })
-    ));
+        .unwrap();
+    negotiated.into_client().init(true).await.unwrap();
+    server.await.unwrap();
+
     assert_eq!(
-        prompts.load(Ordering::SeqCst),
-        0,
-        "a changed identity is never prompted"
+        *prompter.previous.lock().unwrap(),
+        vec![Some(Fingerprint::of(b"old certificate"))],
+        "the prompter learns which pin the identity replaces"
     );
-    // The mock server's task fails once the client hangs up; only the client side matters.
-    let _ = server.await;
+    assert_eq!(
+        prompter.asked.lock().unwrap()[0].fingerprint,
+        Fingerprint::of(CERT_DER)
+    );
+    assert_eq!(
+        store.pinned(HOST, PORT, IdentityKind::TlsCertificate),
+        Some(Fingerprint::of(CERT_DER)),
+        "the new certificate replaced the old pin"
+    );
+
+    // The replaced pin matches: the next connection needs no prompt at all.
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![260]));
+    let trust = ServerTrust::new(store, Arc::new(transitus_rfb::security::NoIdentityPrompter));
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .with_trust(trust)
+        .negotiate(client)
+        .await
+        .unwrap();
+    negotiated.into_client().init(true).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(prompter.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_changed_certificate_that_is_not_accepted_closes_and_keeps_the_old_pin() {
+    // Reject and accept-once (not offered for a changed identity) both close; a headless run
+    // (no prompter) does too.
+    let no_prompter: Option<TrustDecision> = None;
+    for answer in [
+        Some(TrustDecision::Reject),
+        Some(TrustDecision::AcceptOnce),
+        no_prompter,
+    ] {
+        let store = store_with_old_pin();
+        let trust = match answer {
+            Some(answer) => ServerTrust::new(store.clone(), Recording::new(answer)),
+            None => ServerTrust::new(
+                store.clone(),
+                Arc::new(transitus_rfb::security::NoIdentityPrompter),
+            ),
+        };
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let server = tokio::spawn(vencrypt_server(server, vec![258]));
+        let err = SecurityNegotiator::new(HOST, PORT)
+            .with_credentials(Credentials::new().with_password("secret42"))
+            .with_trust(trust)
+            .negotiate(client)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                RfbError::UntrustedServer(u) if u.reason
+                    == UntrustedReason::Changed { pinned: Fingerprint::of(b"old certificate") }
+            ),
+            "{answer:?}: {err:?}"
+        );
+        assert!(
+            server.await.unwrap().inner.is_empty(),
+            "{answer:?}: nothing may cross the tunnel"
+        );
+        assert_eq!(
+            store.pinned(HOST, PORT, IdentityKind::TlsCertificate),
+            Some(Fingerprint::of(b"old certificate")),
+            "{answer:?}: the old pin is kept"
+        );
+    }
 }
 
 /// TLSNone / TLSVnc / TLSPlain: 7-5's None and VNC auth and the Plain credentials run inside

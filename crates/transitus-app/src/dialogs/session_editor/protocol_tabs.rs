@@ -374,6 +374,8 @@ pub enum RdpEdit {
     DriveAccepted(bool),
     /// 7-11: the local reader to redirect, `None` for none.
     SmartCardReader(Option<String>),
+    /// 7-12: sign in with the redirected card at the server's sign-in screen, NLA off.
+    SmartCardSignIn(bool),
 }
 
 impl RdpEdit {
@@ -385,6 +387,7 @@ impl RdpEdit {
             Self::Clipboard(_) => FieldId::RdpClipboard,
             Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
             Self::SmartCardReader(_) => FieldId::RdpSmartCard,
+            Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
         }
     }
 }
@@ -478,6 +481,9 @@ pub struct RdpForm {
     pub drive: DriveForm,
     /// The redirected smart card reader (7-11), none by default.
     pub smartcard: Option<String>,
+    /// 7-12: sign in with that reader's card at the server's sign-in screen (NLA off for this
+    /// session); off by default and only offered with a reader.
+    pub smartcard_sign_in: bool,
 }
 
 impl Default for RdpForm {
@@ -489,6 +495,7 @@ impl Default for RdpForm {
             clipboard: ClipboardSharing::default(),
             drive: DriveForm::default(),
             smartcard: None,
+            smartcard_sign_in: false,
         }
     }
 }
@@ -510,6 +517,11 @@ impl RdpForm {
                 .smartcard
                 .as_ref()
                 .map(|share| share.reader.clone()),
+            smartcard_sign_in: config
+                .channels
+                .smartcard
+                .as_ref()
+                .is_some_and(|share| share.sign_in_without_nla),
         }
     }
 
@@ -526,6 +538,7 @@ impl RdpForm {
             }
             RdpEdit::DriveAccepted(accepted) => self.drive.accepted = accepted,
             RdpEdit::SmartCardReader(reader) => self.smartcard = reader,
+            RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
         }
     }
 
@@ -576,10 +589,21 @@ impl RdpForm {
             config.channels.drive = drive;
         }
         if policy.allows(FieldId::RdpSmartCard) {
-            config.channels.smartcard = self
+            // 7-12: a locked sign-in choice stays as stored.
+            let stored_sign_in = config
+                .channels
                 .smartcard
-                .clone()
-                .map(|reader| RdpSmartCardShare { reader });
+                .as_ref()
+                .is_some_and(|share| share.sign_in_without_nla);
+            let sign_in = if policy.allows(FieldId::RdpSmartCardSignIn) {
+                self.smartcard_sign_in
+            } else {
+                stored_sign_in
+            };
+            config.channels.smartcard = self.smartcard.clone().map(|reader| RdpSmartCardShare {
+                reader,
+                sign_in_without_nla: sign_in,
+            });
         }
     }
 
@@ -1031,6 +1055,7 @@ fn rdp_view<'a>(
         ))
         .push(rdp_channel_rows(fields, form))
         .push(rdp_smartcard_rows(fields, form, readers))
+        .push(rdp_smartcard_sign_in_rows(fields, form))
         .into()
 }
 
@@ -1134,6 +1159,33 @@ fn rdp_smartcard_rows<'a>(
     let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
     if editable && form.smartcard.is_some() {
         rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger));
+    }
+    rows.into()
+}
+
+/// The smart card sign-in row of the RDP tab (7-12), under the reader: only with a reader
+/// picked. Turning it on turns NLA off for this session and shows why that is a risk; an admin
+/// policy that forbids it locks the row off.
+fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    if form.smartcard.is_none() {
+        return column![].into();
+    }
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let editable = fields.form.field_state(FieldId::RdpSmartCardSignIn) == RowState::Editable;
+    let on = form.smartcard_sign_in && editable;
+    let mut rows = column![fields.row(
+        FieldId::RdpSmartCardSignIn,
+        strings::EDITOR_RDP_SMARTCARD_SIGN_IN,
+        strings::vnc_yes_no(on).to_owned(),
+        move || {
+            checkbox(on)
+                .on_toggle(move |on| rdp(RdpEdit::SmartCardSignIn(on)))
+                .into()
+        },
+    )]
+    .spacing(10);
+    if on {
+        rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING).style(text::danger));
     }
     rows.into()
 }
@@ -1515,7 +1567,8 @@ mod tests {
         assert_eq!(
             saved.smartcard,
             Some(RdpSmartCardShare {
-                reader: reader.clone()
+                reader: reader.clone(),
+                sign_in_without_nla: false,
             })
         );
         let mut stored = stored_rdp();
@@ -1530,6 +1583,62 @@ mod tests {
         let policy = FieldPolicy::from_settings(&locked);
         assert!(!policy.allows(FieldId::RdpSmartCard) && policy.allows(FieldId::RdpDrive));
         assert_eq!(saved_channels(&forms, &policy).smartcard, None);
+    }
+
+    /// 7-12: smart card sign-in is saved with the reader, off by default, reopens as saved,
+    /// leaves the session's own NLA choice alone, and a policy that forbids it keeps what is
+    /// stored.
+    #[test]
+    fn smart_card_sign_in_is_saved_with_the_reader_unless_the_admin_policy_locks_it() {
+        let reader = "Yubico YubiKey CCID 0".to_owned();
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(Some(
+            reader.clone(),
+        ))));
+        let share = |channels: RdpChannelSettings| channels.smartcard.expect("the reader");
+        assert!(!share(saved_channels(&forms, &none())).sign_in_without_nla);
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardSignIn(true)));
+        let saved = saved_channels(&forms, &none());
+        assert!(share(saved.clone()).sign_in_without_nla);
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let ProtocolConfig::Rdp(applied) = ({
+            let mut config = ProtocolConfig::Rdp(stored.clone());
+            forms.apply(&mut config, &none());
+            config
+        }) else {
+            panic!("rdp config");
+        };
+        assert_eq!(
+            applied.security,
+            RdpSecurity::Nla,
+            "the NLA choice is its own"
+        );
+        let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert!(reopened.rdp.smartcard_sign_in);
+
+        // No reader, no sign-in.
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(None)));
+        assert_eq!(saved_channels(&forms, &none()).smartcard, None);
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(Some(
+            reader.clone(),
+        ))));
+
+        let locked = transitus_core::settings::LockedFields {
+            rdp_smartcard_nla_fallback: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpSmartCardSignIn));
+        assert!(
+            policy.allows(FieldId::RdpSmartCard),
+            "the reader stays editable"
+        );
+        assert!(
+            !share(saved_channels(&forms, &policy)).sign_in_without_nla,
+            "the locked choice stays as stored (off)"
+        );
     }
 
     /// 7-11: the picker offers none, the attached readers, and a stored reader that is gone.

@@ -53,3 +53,5 @@ zeroize = "1.9.0"
 rcgen = "0.14.10"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+# 7-12: the PIN log scan captures every tracing event of the test process.
+tracing-subscriber = "0.3.23"

@@ -244,6 +244,11 @@ pub struct RdpDriveShare {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RdpSmartCardShare {
     pub reader: String,
+    /// 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the
+    /// card signs in at the server's own sign-in screen. Off by default and for sessions saved
+    /// before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
+    #[serde(default)]
+    pub sign_in_without_nla: bool,
 }
 
 /// The administrator's switches for RDP virtual channels (7-4, security.md section 10): a
@@ -255,6 +260,8 @@ pub struct RdpChannelGate {
     pub drive_redirection: bool,
     /// Smart card redirection (7-11).
     pub smartcard_redirection: bool,
+    /// 7-12: a session may turn NLA off to sign in with its redirected smart card.
+    pub smartcard_nla_fallback: bool,
 }
 
 impl Default for RdpChannelGate {
@@ -263,6 +270,7 @@ impl Default for RdpChannelGate {
             clipboard: true,
             drive_redirection: true,
             smartcard_redirection: true,
+            smartcard_nla_fallback: true,
         }
     }
 }
@@ -280,8 +288,35 @@ impl RdpChannelGate {
             smartcard: settings
                 .smartcard
                 .clone()
-                .filter(|_| self.smartcard_redirection),
+                .filter(|_| self.smartcard_redirection)
+                .map(|share| RdpSmartCardShare {
+                    sign_in_without_nla: share.sign_in_without_nla && self.smartcard_nla_fallback,
+                    ..share
+                }),
         }
+    }
+
+    /// What a session connecting with `security` may share (7-12): [`Self::apply`], and when
+    /// the policy forbids the smart card fallback, no reader for a session without NLA - a
+    /// reader redirected before logon lets the card sign in at the server's screen, which is
+    /// the fallback reached through the TLS-only opt-out instead of the smart card switch.
+    pub fn apply_for(
+        &self,
+        settings: &RdpChannelSettings,
+        security: RdpSecurity,
+    ) -> RdpChannelSettings {
+        let mut allowed = self.apply(settings);
+        if !self.smartcard_nla_fallback && security == RdpSecurity::TlsOnly {
+            allowed.smartcard = None;
+        }
+        allowed
+    }
+
+    /// Whether a session with `settings` signs in with its smart card, NLA off (7-12).
+    pub fn signs_in_with_card(&self, settings: &RdpChannelSettings) -> bool {
+        self.apply(settings)
+            .smartcard
+            .is_some_and(|share| share.sign_in_without_nla)
     }
 }
 
@@ -512,6 +547,7 @@ mod tests {
             }),
             smartcard: Some(RdpSmartCardShare {
                 reader: "Yubico YubiKey OTP+FIDO+CCID 0".into(),
+                sign_in_without_nla: false,
             }),
         };
         let text = toml::to_string(&channels).expect("serialize");
@@ -544,6 +580,62 @@ mod tests {
         .apply(&channels);
         assert_eq!(no_smartcard.smartcard, None);
         assert_eq!(no_smartcard.drive, channels.drive);
+    }
+
+    /// 7-12: smart card sign-in without NLA is per session, off for sessions saved before it,
+    /// and the admin policy turns it off - including the TLS-only route to the same thing.
+    #[test]
+    fn the_smart_card_nla_fallback_is_per_session_and_the_policy_forbids_it() {
+        let text = "[smartcard]\nreader = \"Reader 0\"\n";
+        let older: RdpChannelSettings = toml::from_str(text).expect("a 7-11 share loads");
+        assert_eq!(
+            older.smartcard.as_ref().map(|s| s.sign_in_without_nla),
+            Some(false)
+        );
+        let allowed = RdpChannelGate::default();
+        assert!(!allowed.signs_in_with_card(&older));
+
+        let signing_in = RdpChannelSettings {
+            smartcard: Some(RdpSmartCardShare {
+                reader: "Reader 0".into(),
+                sign_in_without_nla: true,
+            }),
+            ..RdpChannelSettings::default()
+        };
+        let text = toml::to_string(&signing_in).expect("serialize");
+        assert_eq!(
+            toml::from_str::<RdpChannelSettings>(&text).expect("deserialize"),
+            signing_in
+        );
+        assert!(allowed.signs_in_with_card(&signing_in));
+        assert_eq!(allowed.apply_for(&signing_in, RdpSecurity::Nla), signing_in);
+        assert_eq!(
+            allowed.apply_for(&older, RdpSecurity::TlsOnly),
+            older,
+            "allowed: a TLS-only session keeps its reader"
+        );
+
+        let forbidden = RdpChannelGate {
+            smartcard_nla_fallback: false,
+            ..RdpChannelGate::default()
+        };
+        assert!(!forbidden.signs_in_with_card(&signing_in));
+        assert_eq!(
+            forbidden.apply_for(&signing_in, RdpSecurity::Nla),
+            older,
+            "the reader stays, redirected into an NLA session"
+        );
+        assert_eq!(
+            forbidden.apply_for(&older, RdpSecurity::TlsOnly).smartcard,
+            None,
+            "no reader before a logon screen the policy forbids"
+        );
+        assert_eq!(
+            forbidden
+                .apply_for(&signing_in, RdpSecurity::TlsOnly)
+                .smartcard,
+            None
+        );
     }
 
     /// Constructs one of every [`ProtocolConfig`] variant and checks that

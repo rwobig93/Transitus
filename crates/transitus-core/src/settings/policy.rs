@@ -104,6 +104,10 @@ pub struct AdminPolicy {
     pub rdp_drive_redirection: Option<bool>,
     /// RDP smart card redirection (7-11), with the same meaning as `rdp_clipboard`.
     pub rdp_smartcard_redirection: Option<bool>,
+    /// RDP smart card sign-in without NLA (7-12 fallback): `Some(false)` forbids it in every
+    /// session (a session asking for it keeps NLA, and a TLS-only session gets no reader) and
+    /// locks the per-session choice; `Some(true)` or absent leaves it to each session.
+    pub rdp_smartcard_nla_fallback: Option<bool>,
 
     /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
@@ -164,6 +168,10 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.rdp_smartcard_redirection,
             overlay.rdp_smartcard_redirection,
         ),
+        rdp_smartcard_nla_fallback: merge_field(
+            base.rdp_smartcard_nla_fallback,
+            overlay.rdp_smartcard_nla_fallback,
+        ),
 
         forbid_changed_identity_update: merge_field(
             base.forbid_changed_identity_update,
@@ -189,6 +197,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_clipboard",
     "rdp_drive_redirection",
     "rdp_smartcard_redirection",
+    "rdp_smartcard_nla_fallback",
     "forbid_changed_identity_update",
 ];
 
@@ -329,6 +338,12 @@ fn build_admin_policy_from_toml(
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_drive_redirection");
     let rdp_smartcard_redirection =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_smartcard_redirection");
+    let rdp_smartcard_nla_fallback = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "rdp_smartcard_nla_fallback",
+    );
 
     let forbid_changed_identity_update = toml_field::<bool>(
         &mut table,
@@ -351,6 +366,7 @@ fn build_admin_policy_from_toml(
             rdp_clipboard,
             rdp_drive_redirection,
             rdp_smartcard_redirection,
+            rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
         },
@@ -669,6 +685,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
 /// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
 /// (DWORDs, 0 turns the channel off), `RdpSmartCardRedirection` (DWORD, likewise),
+/// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
 /// allows it; other values are rejected).
 #[cfg(any(windows, test))]
@@ -729,6 +746,10 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_smartcard_redirection = source
         .dword("RdpSmartCardRedirection")
         .map(|value| value != 0);
+    // 7-12: likewise for the smart card sign-in without NLA.
+    let rdp_smartcard_nla_fallback = source
+        .dword("RdpSmartCardNlaFallback")
+        .map(|value| value != 0);
 
     // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
     // and the field stays unmanaged (a mistyped value must not silently pick a side).
@@ -749,6 +770,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_clipboard,
             rdp_drive_redirection,
             rdp_smartcard_redirection,
+            rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
         },
@@ -932,6 +954,25 @@ mod tests {
             },
         );
         assert_eq!(merged.rdp_smartcard_redirection, Some(true));
+    }
+
+    /// 7-12: the smart card NLA fallback switch maps like the RDP channel switches and is its
+    /// own field (turning it off leaves smart card redirection alone).
+    #[test]
+    fn rdp_smartcard_nla_fallback_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpSmartCardNlaFallback", 0)]),
+        });
+        assert_eq!(policy.rdp_smartcard_nla_fallback, Some(false));
+        assert_eq!(policy.rdp_smartcard_redirection, None);
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("rdp_smartcard_nla_fallback = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.rdp_smartcard_nla_fallback, Some(false));
+        assert!(issues.is_empty(), "a known key");
+        let merged = merge_admin_policy(AdminPolicy::default(), policy);
+        assert_eq!(merged.rdp_smartcard_nla_fallback, Some(false));
     }
 
     #[test]

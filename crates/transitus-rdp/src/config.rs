@@ -113,15 +113,41 @@ impl RdpConfig {
         }
     }
 
+    /// Whether this session signs in with its redirected smart card at the server's sign-in
+    /// screen, NLA off (7-12, [`crate::SmartCardShare::sign_in_without_nla`]).
+    pub fn signs_in_with_card(&self) -> bool {
+        self.channels
+            .smartcard
+            .as_ref()
+            .is_some_and(crate::SmartCardShare::signs_in_without_nla)
+    }
+
+    /// The security this connection uses: [`Self::security`], or TLS only when the session
+    /// signs in with its smart card (7-12). Nothing outside this one config is changed.
+    pub fn security_in_use(&self) -> RdpSecurity {
+        if self.signs_in_with_card() {
+            RdpSecurity::TlsOnly
+        } else {
+            self.security
+        }
+    }
+
     /// The IronRDP connector settings. NLA offers only CredSSP (HYBRID/HYBRID_EX), so a
     /// server that picks plain TLS fails the negotiation instead of silently downgrading;
     /// the TLS-only opt-out offers only TLS and logs on through the server's own screen
-    /// (with auto-logon when a password is known).
+    /// (with auto-logon when a password is known). Smart card sign-in (7-12) is TLS only
+    /// with neither auto-logon nor a password: the card signs in at the server's screen.
     pub(crate) fn connector_config(&self, desktop: DesktopLayout) -> ironrdp_connector::Config {
-        let nla = self.security == RdpSecurity::Nla;
+        let nla = self.security_in_use() == RdpSecurity::Nla;
+        let card = self.signs_in_with_card();
+        let password = if card {
+            String::new()
+        } else {
+            self.credentials.password().to_owned()
+        };
         let credentials = ironrdp_connector::Credentials::UsernamePassword {
             username: self.credentials.username.clone(),
-            password: self.credentials.password().to_owned(),
+            password,
         };
         let codecs = client_codecs_capabilities(&[]).unwrap_or_default();
         ironrdp_connector::Config {
@@ -156,7 +182,7 @@ impl RdpConfig {
             platform: platform(),
             hardware_id: None,
             request_data: None,
-            autologon: !nla && !self.credentials.password().is_empty(),
+            autologon: !nla && !card && !self.credentials.password().is_empty(),
             enable_audio_playback: false,
             performance_flags: PerformanceFlags::default(),
             license_cache: None,
@@ -221,6 +247,53 @@ mod tests {
         config.security = RdpSecurity::TlsOnly;
         let tls = config.connector_config(DesktopLayout::default());
         assert!(!tls.enable_credssp && tls.enable_tls && tls.autologon);
+    }
+
+    /// Acceptance (7-12): smart card sign-in turns NLA off for the session holding the share
+    /// and for no other, sends no password and never logs on by itself.
+    #[test]
+    fn smart_card_sign_in_turns_nla_off_for_this_session_only() {
+        use crate::SmartCardShare;
+        use crate::channels::ChannelConfig;
+
+        let with_card = |share: SmartCardShare| {
+            let mut config = RdpConfig::new("h", 3389, Credentials::new("u", secret("hunter2")));
+            config.channels = ChannelConfig {
+                smartcard: Some(share),
+                ..ChannelConfig::default()
+            };
+            config
+        };
+        // The platform's PC/SC service is only asked once a server uses the reader.
+        let share = || SmartCardShare::new("Reader 0");
+
+        let signing_in = with_card(share().sign_in_without_nla());
+        assert_eq!(signing_in.security, RdpSecurity::Nla, "the stored choice");
+        assert!(signing_in.signs_in_with_card());
+        assert_eq!(signing_in.security_in_use(), RdpSecurity::TlsOnly);
+        let connector = signing_in.connector_config(DesktopLayout::default());
+        assert!(!connector.enable_credssp && connector.enable_tls);
+        assert!(!connector.autologon, "the card signs in, not a password");
+        let ironrdp_connector::Credentials::UsernamePassword { username, password } =
+            &connector.credentials
+        else {
+            panic!("a user name and password");
+        };
+        assert_eq!(username, "u");
+        assert!(password.is_empty(), "no password is sent");
+        assert!(!format!("{signing_in:?}").contains("hunter2"));
+
+        // A session redirecting the same reader without sign-in, and one without a reader,
+        // keep NLA.
+        for other in [
+            with_card(share()),
+            RdpConfig::new("h", 3389, Credentials::new("u", secret("pw"))),
+        ] {
+            assert!(!other.signs_in_with_card());
+            assert_eq!(other.security_in_use(), RdpSecurity::Nla);
+            let connector = other.connector_config(DesktopLayout::default());
+            assert!(connector.enable_credssp && !connector.enable_tls);
+        }
     }
 
     #[test]

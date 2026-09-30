@@ -7,7 +7,8 @@
 //! `TRANSITUS_RDP_SMARTCARD_READER` / `TRANSITUS_RDP_SMARTCARD_OTHER_READER` naming the reader
 //! with the card and the one that must stay hidden. The xrdp session lists the readers it sees,
 //! connects to the card and sends a VERIFY with its PIN, then copies the result to the
-//! clipboard (see the test for why the VERIFY itself is not asserted).
+//! clipboard (see the test for why the VERIFY itself is not asserted). A second test (7-12)
+//! connects with smart card sign-in, which turns NLA off for that session.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -123,4 +124,65 @@ async fn rdp_smartcard_e2e_only_the_selected_reader_reaches_the_xrdp_session() {
         verify.contains("Using T=1 protocol"),
         "the session connected to the card: {probe}"
     );
+}
+
+/// Acceptance (7-12): a session that keeps NLA in its own settings but signs in with its
+/// redirected card connects to xrdp (which has no NLA, so an NLA session is refused, see
+/// `rdp_e2e_nla_is_enforced_against_a_server_without_it`) with TLS only, and reports it. xrdp
+/// then shows its own sign-in screen; it has no Windows smart card logon, so the sign-in itself
+/// is on the manual Windows Server checklist.
+#[tokio::test]
+#[ignore = "needs xrdp and a virtual smart card (scripts/rdp-smartcard-e2e.sh)"]
+async fn rdp_smartcard_e2e_card_sign_in_connects_without_nla() {
+    let reader = var("TRANSITUS_RDP_SMARTCARD_READER");
+    assert_eq!(
+        std::env::var("TRANSITUS_RDP_E2E").as_deref(),
+        Ok("1"),
+        "set TRANSITUS_RDP_E2E=1 (scripts/rdp-smartcard-e2e.sh does) to run this test"
+    );
+    let host = var("TRANSITUS_RDP_HOST");
+    let port: u16 = var("TRANSITUS_RDP_TLS_PORT").parse().expect("port");
+    let credentials = Credentials::new(
+        &var("TRANSITUS_RDP_USERNAME"),
+        Secret::new(var("TRANSITUS_RDP_PASSWORD")),
+    );
+    let mut config = RdpConfig::new(host.clone(), port, credentials);
+    assert_eq!(
+        config.security,
+        RdpSecurity::Nla,
+        "the session's own choice"
+    );
+    config.channels = ChannelConfig {
+        smartcard: Some(SmartCardShare::new(reader).sign_in_without_nla()),
+        ..ChannelConfig::default()
+    };
+    assert_eq!(config.security_in_use(), RdpSecurity::TlsOnly);
+    let env = SessionEnv {
+        dialer: Dialer::tcp(host, port),
+        trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        prompter: Arc::new(AcceptOnce),
+        reconnect: ReconnectPolicy {
+            enabled: false,
+            ..ReconnectPolicy::default()
+        },
+        scale_override: None,
+    };
+    let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("framebuffer"));
+    let (session, mut events) = RdpSession::spawn(config, env, framebuffer).expect("spawn");
+    let info = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(event) = events.recv().await {
+            match event {
+                RdpEvent::Connected(info) => return info,
+                RdpEvent::State(state @ (TransportState::Closed | TransportState::Failed(_))) => {
+                    panic!("the session ended: {state:?}")
+                }
+                _ => {}
+            }
+        }
+        panic!("the session ended without connecting")
+    })
+    .await
+    .expect("connected in time");
+    session.disconnect();
+    assert_eq!(info.security, RdpSecurity::TlsOnly);
 }

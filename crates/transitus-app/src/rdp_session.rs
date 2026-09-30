@@ -22,7 +22,8 @@
 //! jump host are refused (not connected directly) until tunnelling is wired (follow-up), and so
 //! is an app-wide custom proxy. Clipboard and the shared folder (7-4, [`channels`]) are off
 //! unless the session turns them on and the admin policy allows them; a shared folder is a
-//! standing warning.
+//! standing warning. Smart card sign-in (7-12, [`channels`]) turns NLA off for that session
+//! alone, asks for and sends no password, and adds its own standing warning.
 //!
 //! # Multi-monitor (7-3)
 //!
@@ -450,7 +451,11 @@ impl RdpSessions {
                 return Effects::none();
             }
         };
-        let needs_password = self.vault_password(target.credential).is_none();
+        // 7-12: a session signing in with its smart card sends no password.
+        let card_sign_in = self
+            .gate
+            .signs_in_with_card(&self.channel_settings(&target.key));
+        let needs_password = !card_sign_in && self.vault_password(target.credential).is_none();
         let key = target.key.to_string();
         let username = self.usernames.get(&key).cloned().unwrap_or_default();
         let monitors = MonitorPicker::new(
@@ -464,6 +469,7 @@ impl RdpSessions {
                 target,
                 tab,
                 needs_password,
+                card_sign_in,
             },
             username,
             monitors,
@@ -492,13 +498,23 @@ impl RdpSessions {
         monitors: Option<MonitorSetup>,
         windows: &mut WindowModes,
     ) -> Effects {
-        let AccountRequest { target, tab, .. } = request;
+        let AccountRequest {
+            target,
+            tab,
+            card_sign_in,
+            ..
+        } = request;
         let key = target.key.to_string();
-        let password = match password.or_else(|| self.vault_password(target.credential)) {
-            Some(password) => password,
-            None => {
-                // The vault locked between the dialog and now: ask again.
-                return self.ask_account(Ok(target), tab);
+        let password = if card_sign_in {
+            // 7-12: the card signs in at the server's screen; no password is looked up or sent.
+            Secret::new(String::new())
+        } else {
+            match password.or_else(|| self.vault_password(target.credential)) {
+                Some(password) => password,
+                None => {
+                    // The vault locked between the dialog and now: ask again.
+                    return self.ask_account(Ok(target), tab);
+                }
             }
         };
         self.usernames.insert(key.clone(), username.clone());
@@ -566,11 +582,15 @@ impl RdpSessions {
         let Some(framebuffer) = display(windows, tab).map(|d| d.framebuffer().clone()) else {
             return Effects::none();
         };
-        let Some(key) = self.entries.get(&tab).map(|entry| entry.target.key.clone()) else {
+        let Some((key, security)) = self
+            .entries
+            .get(&tab)
+            .map(|entry| (entry.target.key.clone(), entry.target.security))
+        else {
             return Effects::none();
         };
         let (channel_config, channels, channel_notice) =
-            TabChannels::plan(&self.channel_settings(&key), self.gate);
+            TabChannels::plan(&self.channel_settings(&key), self.gate, security);
         if let Some(notice) = channel_notice {
             self.prompts.notice(notice);
         }
@@ -1035,7 +1055,7 @@ impl Entry {
             strings::RDP_PROTOCOL_LABEL.to_owned(),
             self.target.endpoint(),
             strings::connection_state_label(state),
-            strings::rdp_security_label(self.target.security).to_owned(),
+            strings::rdp_security_label(self.security()).to_owned(),
         ];
         if let Some((width, height, scale)) = self.desktop {
             parts.push(strings::rdp_desktop(width, height, scale));
@@ -1049,11 +1069,24 @@ impl Entry {
         parts.join(strings::STATUS_SEPARATOR)
     }
 
+    /// The security the session connects with: its own choice, or TLS only while it signs in
+    /// with its smart card (7-12).
+    fn security(&self) -> RdpSecurity {
+        if self.channels.signs_in_with_card() {
+            RdpSecurity::TlsOnly
+        } else {
+            self.target.security
+        }
+    }
+
     /// The standing warnings, shown in every state for the life of the tab.
     fn warnings(&self) -> Vec<&'static str> {
         let mut warnings = Vec::new();
-        if self.target.security == RdpSecurity::TlsOnly {
+        if self.security() == RdpSecurity::TlsOnly {
             warnings.push(strings::RDP_NLA_OFF_WARNING);
+        }
+        if self.channels.signs_in_with_card() {
+            warnings.push(strings::RDP_SMARTCARD_SIGN_IN_WARNING);
         }
         if self.channels.shares_drive() {
             warnings.push(strings::RDP_DRIVE_SHARED_WARNING);

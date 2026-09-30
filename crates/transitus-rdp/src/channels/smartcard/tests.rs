@@ -675,3 +675,111 @@ fn reader_lists_follow_the_character_set_of_the_call() {
     assert!(names(&encoded(ScardIoCtlCode::ListReadersA)).starts_with(b"AB\0\0"));
     assert!(names(&encoded(ScardIoCtlCode::ListReadersW)).starts_with(b"A\0B\0\0\0\0\0"));
 }
+
+// ---- 7-12: smart card sign-in without NLA ----
+
+/// Every tracing event of this test process, at every level and on every thread (card workers
+/// run on threads of their own).
+static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        CAPTURED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn capture_logs() -> bool {
+    static INSTALLED: OnceLock<bool> = OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(|| Capture)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).is_ok()
+    })
+}
+
+/// Acceptance (7-12): with smart card sign-in the PIN is typed into the server's sign-in
+/// screen and reaches the card as a VERIFY APDU through this redirection; neither the right
+/// nor a wrong PIN appears in the log at TRACE, in any form.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_pin_never_reaches_the_log() {
+    assert!(capture_logs(), "this test owns the global subscriber");
+    std::thread::spawn(|| tracing::trace!("capture-probe"))
+        .join()
+        .expect("probe thread");
+
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    let Answer::Connect { handle, .. } = h.connect(context, SELECTED).await else {
+        panic!("connect");
+    };
+    let begin = Harness::card_call(context, handle, 0);
+    assert_eq!(
+        h.call(ScardIoCtlCode::BeginTransaction, begin).await,
+        Answer::Long(ReturnCode::Success)
+    );
+    const WRONG: &[u8] = b"987654";
+    assert_eq!(
+        h.transmit(context, handle, &verify(WRONG), 258).await,
+        Answer::Transmit(ReturnCode::Success, CardData(vec![0x63, 0xC2]))
+    );
+    assert_eq!(
+        h.transmit(context, handle, &verify(PIN), 258).await,
+        Answer::Transmit(ReturnCode::Success, CardData(vec![0x90, 0x00]))
+    );
+    let end = Harness::card_call(context, handle, 0);
+    h.call(ScardIoCtlCode::EndTransaction, end).await;
+
+    let log = String::from_utf8_lossy(
+        &CAPTURED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
+    assert!(
+        log.contains("capture-probe"),
+        "the capture sees other threads"
+    );
+    for pin in [PIN, WRONG] {
+        let decimal = pin.iter().map(u8::to_string).collect::<Vec<_>>();
+        let hex = pin.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>();
+        let hex_upper = pin.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>();
+        let forms = [
+            String::from_utf8_lossy(pin).into_owned(),
+            decimal.join(", "),
+            hex.join(""),
+            hex.join(" "),
+            hex_upper.join(""),
+            hex_upper.join(" "),
+        ];
+        for form in forms {
+            assert!(!log.contains(&form), "the PIN ({form}) leaked:\n{log}");
+        }
+    }
+}
+
+/// 7-12: the sign-in flag belongs to the share it was set on and shows in `Debug`.
+#[test]
+fn sign_in_without_nla_is_set_on_one_share_only() {
+    let host: Arc<dyn CardHost> = Arc::new(NoService);
+    let plain = SmartCardShare::with_host(SELECTED, host.clone());
+    let signing_in = plain.clone().sign_in_without_nla();
+    assert!(!plain.signs_in_without_nla());
+    assert!(signing_in.signs_in_without_nla());
+    assert_ne!(plain, signing_in);
+    assert_eq!(signing_in.reader(), SELECTED);
+    assert!(format!("{signing_in:?}").contains("sign_in_without_nla: true"));
+}

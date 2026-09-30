@@ -10,7 +10,9 @@
 //! - **NLA.** [`RdpSecurity::Nla`] (the default) offers only CredSSP, so a server without NLA
 //!   fails instead of downgrading; [`RdpSecurity::TlsOnly`] is the per-session opt-out, which
 //!   the UI must flag for the whole session. CredSSP uses NTLM, or Kerberos when sspi finds a
-//!   KDC for the user's realm ([`kdc`]).
+//!   KDC for the user's realm ([`kdc`]). Smart card NLA is not supported (7-12 no-go); a session
+//!   whose redirected reader has [`SmartCardShare::sign_in_without_nla`] connects TLS only,
+//!   without auto-logon or password, for that session alone ([`RdpConfig::security_in_use`]).
 //! - **Credentials** arrive per connection in [`Credentials`] (the password is a
 //!   `transitus_core::logging::Secret`) and are never logged by this crate. IronRDP's own
 //!   `Debug` of its connector config would show the password, so that config is built only

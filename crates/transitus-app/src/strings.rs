@@ -1914,6 +1914,22 @@ pub fn editor_rdp_smartcard_missing(reader: &str) -> String {
     format!("{reader} (not attached)")
 }
 
+// 7-12 smart card NLA
+pub const EDITOR_RDP_SMARTCARD_SIGN_IN: &str =
+    "Sign in with this smart card at the server's sign-in screen (turns NLA off)";
+pub const EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING: &str = "Smart card sign-in through Network \
+     Level Authentication is not supported, so this session connects without NLA: the server \
+     shows its sign-in screen before anyone authenticates, which exposes it to everyone who \
+     can reach it. Sign in there with the card and its PIN; no password is sent. Other \
+     sessions keep NLA.";
+pub const RDP_SMARTCARD_SIGN_IN_WARNING: &str = "NLA is off so the redirected smart card can \
+     sign in at the server's sign-in screen; no password is sent.";
+pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
+    "Sign in with the smart card at the server's sign-in screen; no password is needed.";
+pub const RDP_SMARTCARD_SIGN_IN_FORBIDDEN: &str = "Your administrator does not allow smart \
+     card sign-in without Network Level Authentication, so the smart card reader was not \
+     redirected to this session (it connects without NLA).";
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

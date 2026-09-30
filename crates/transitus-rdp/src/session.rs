@@ -498,7 +498,7 @@ impl RdpDriver {
             display_control,
         });
         cx.emit(RdpEvent::Connected(ConnectionInfo {
-            security: self.config.security,
+            security: self.config.security_in_use(),
             certificate: Fingerprint::of(&certificate),
         }))
         .await;

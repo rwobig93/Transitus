@@ -13,12 +13,16 @@
 //!
 //! - **Smart card (7-11):** the one reader the session names is redirected, the same way (off by
 //!   default, the admin policy wins); the server then asks for the PIN itself.
+//! - **Smart card sign-in (7-12):** a session may turn NLA off for itself so its card signs in at
+//!   the server's sign-in screen (smart card NLA is a no-go). The admin policy can forbid that;
+//!   then the session keeps NLA, and a session that turned NLA off by itself gets no reader,
+//!   with a notice.
 //!
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
 
 use iced::Task;
-use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings};
+use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpSecurity};
 use transitus_display::{ClipboardBridge, ClipboardContent, ClipboardError, RemoteInputEvent};
 use transitus_rdp::{ChannelConfig, DriveShare, RdpSession, SmartCardShare};
 
@@ -32,19 +36,27 @@ pub struct TabChannels {
     clipboard: ClipboardSharing,
     drive: bool,
     smartcard: bool,
+    /// 7-12: the session turns NLA off to sign in with the card.
+    card_sign_in: bool,
     bridge: ClipboardBridge,
     /// The text exchanged last, either way: not offered back to where it came from.
     last: Option<String>,
 }
 
 impl TabChannels {
-    /// What a session shares: `settings` less what `gate` forbids. The text says why a folder
-    /// was left out.
+    /// What a session connecting with `security` (its own NLA choice) shares: `settings` less
+    /// what `gate` forbids. The text says why a folder or the reader was left out.
     pub fn plan(
         settings: &RdpChannelSettings,
         gate: RdpChannelGate,
+        security: RdpSecurity,
     ) -> (ChannelConfig, Self, Option<String>) {
-        let allowed = gate.apply(settings);
+        let allowed = gate.apply_for(settings, security);
+        // 7-12: the policy took the reader from a session that turned NLA off by itself.
+        let card_notice = (settings.smartcard.is_some()
+            && gate.smartcard_redirection
+            && allowed.smartcard.is_none())
+        .then(|| strings::RDP_SMARTCARD_SIGN_IN_FORBIDDEN.to_owned());
         let (drive, notice) = match &allowed.drive {
             Some(share) => match DriveShare::new(&share.path) {
                 Ok(drive) => (Some(drive), None),
@@ -53,19 +65,31 @@ impl TabChannels {
             None => (None, None),
         };
         // 7-11: the reader is looked for when the server asks; a missing one is simply empty.
-        let smartcard = allowed
-            .smartcard
-            .map(|share| SmartCardShare::new(share.reader));
+        let smartcard = allowed.smartcard.map(|share| {
+            let redirected = SmartCardShare::new(share.reader);
+            if share.sign_in_without_nla {
+                redirected.sign_in_without_nla()
+            } else {
+                redirected
+            }
+        });
         let channels = Self {
             clipboard: allowed.clipboard,
             drive: drive.is_some(),
             smartcard: smartcard.is_some(),
+            card_sign_in: smartcard
+                .as_ref()
+                .is_some_and(SmartCardShare::signs_in_without_nla),
             ..Self::default()
         };
         let config = ChannelConfig {
             clipboard: allowed.clipboard,
             drive,
             smartcard,
+        };
+        let notice = match (notice, card_notice) {
+            (Some(drive), Some(card)) => Some(format!("{drive}\n{card}")),
+            (drive, card) => drive.or(card),
         };
         (config, channels, notice)
     }
@@ -78,6 +102,12 @@ impl TabChannels {
     /// Whether a local smart card reader is redirected (a standing warning, 7-11).
     pub fn shares_smartcard(&self) -> bool {
         self.smartcard
+    }
+
+    /// Whether the session turns NLA off to sign in with its smart card (standing warnings,
+    /// 7-12).
+    pub fn signs_in_with_card(&self) -> bool {
+        self.card_sign_in
     }
 
     /// The server copied text: bring it home when that direction is on.
@@ -147,6 +177,7 @@ mod tests {
     use super::*;
 
     const READER: &str = "Test Reader 0";
+    const NLA: RdpSecurity = RdpSecurity::Nla;
 
     fn settings(folder: Option<PathBuf>) -> RdpChannelSettings {
         RdpChannelSettings {
@@ -154,14 +185,71 @@ mod tests {
             drive: folder.map(|path| RdpDriveShare { path }),
             smartcard: Some(RdpSmartCardShare {
                 reader: READER.into(),
+                sign_in_without_nla: false,
             }),
         }
     }
 
+    fn signing_in() -> RdpChannelSettings {
+        RdpChannelSettings {
+            smartcard: Some(RdpSmartCardShare {
+                reader: READER.into(),
+                sign_in_without_nla: true,
+            }),
+            ..RdpChannelSettings::default()
+        }
+    }
+
+    /// Acceptance (7-12): a session asking for smart card sign-in gets a reader that turns
+    /// NLA off for it; under the admin policy it keeps NLA and its reader, and a session that
+    /// turned NLA off by itself gets no reader and a notice saying why.
+    #[test]
+    fn smart_card_sign_in_follows_the_session_and_the_admin_policy() {
+        let (config, channels, notice) =
+            TabChannels::plan(&signing_in(), RdpChannelGate::default(), NLA);
+        let share = config.smartcard.as_ref().expect("the reader");
+        assert!(share.signs_in_without_nla() && channels.signs_in_with_card());
+        assert!(channels.shares_smartcard() && notice.is_none());
+
+        let (config, channels, _) =
+            TabChannels::plan(&settings(None), RdpChannelGate::default(), NLA);
+        assert!(!config.smartcard.expect("the reader").signs_in_without_nla());
+        assert!(!channels.signs_in_with_card());
+
+        let forbidden = RdpChannelGate {
+            smartcard_nla_fallback: false,
+            ..RdpChannelGate::default()
+        };
+        let (config, channels, notice) = TabChannels::plan(&signing_in(), forbidden, NLA);
+        let share = config.smartcard.as_ref().expect("the reader stays");
+        assert!(!share.signs_in_without_nla() && !channels.signs_in_with_card());
+        assert!(notice.is_none());
+
+        for wanted in [signing_in(), settings(None)] {
+            let (config, channels, notice) =
+                TabChannels::plan(&wanted, forbidden, RdpSecurity::TlsOnly);
+            assert!(config.smartcard.is_none() && !channels.shares_smartcard());
+            assert_eq!(
+                notice.as_deref(),
+                Some(strings::RDP_SMARTCARD_SIGN_IN_FORBIDDEN)
+            );
+        }
+        // Smart card redirection itself forbidden: no reader, and no sign-in notice.
+        let no_cards = RdpChannelGate {
+            smartcard_redirection: false,
+            ..forbidden
+        };
+        let (config, _, notice) = TabChannels::plan(&signing_in(), no_cards, RdpSecurity::TlsOnly);
+        assert!(config.smartcard.is_none() && notice.is_none());
+    }
+
     #[test]
     fn nothing_is_shared_unless_the_session_asks() {
-        let (config, channels, notice) =
-            TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
+        let (config, channels, notice) = TabChannels::plan(
+            &RdpChannelSettings::default(),
+            RdpChannelGate::default(),
+            NLA,
+        );
         assert_eq!(config, ChannelConfig::default());
         assert!(!channels.shares_drive() && notice.is_none());
         assert!(!channels.shares_smartcard());
@@ -174,7 +262,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let wanted = settings(Some(dir.path().to_owned()));
 
-        let (config, channels, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
+        let (config, channels, _) = TabChannels::plan(&wanted, RdpChannelGate::default(), NLA);
         assert_eq!(config.clipboard, ClipboardSharing::Both);
         assert!(config.drive.is_some() && channels.shares_drive());
         assert_eq!(
@@ -187,8 +275,9 @@ mod tests {
             clipboard: false,
             drive_redirection: false,
             smartcard_redirection: false,
+            smartcard_nla_fallback: false,
         };
-        let (config, channels, notice) = TabChannels::plan(&wanted, off);
+        let (config, channels, notice) = TabChannels::plan(&wanted, off, NLA);
         assert_eq!(config, ChannelConfig::default());
         assert!(!channels.shares_drive() && notice.is_none());
         assert!(!channels.shares_smartcard());
@@ -201,6 +290,7 @@ mod tests {
         let (config, channels, notice) = TabChannels::plan(
             &settings(Some(dir.path().join("gone"))),
             RdpChannelGate::default(),
+            NLA,
         );
         assert!(config.drive.is_none() && !channels.shares_drive());
         assert!(notice.is_some());
@@ -222,7 +312,8 @@ mod tests {
 
     #[test]
     fn only_a_click_with_sending_on_reads_the_local_clipboard() {
-        let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+        let (_, mut channels, _) =
+            TabChannels::plan(&settings(None), RdpChannelGate::default(), NLA);
         assert!(channels.wants_local(&[click()]));
         let release = RemoteInputEvent::PointerButton {
             button: PointerButton::Left,

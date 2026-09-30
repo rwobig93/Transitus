@@ -80,6 +80,9 @@ pub struct AccountRequest {
     pub tab: Option<TabId>,
     /// Whether the password has to be typed (no vault credential for it).
     pub needs_password: bool,
+    /// 7-12: the session signs in with its smart card at the server's screen, so neither a
+    /// password nor a user name is needed.
+    pub card_sign_in: bool,
 }
 
 enum Pending {
@@ -201,7 +204,12 @@ impl PromptQueue {
             (Pending::Account { monitors, .. }, Message::Monitors(message)) => {
                 monitors.update(message);
             }
-            (Pending::Account { username, .. }, Message::Submit) if username.trim().is_empty() => {}
+            (
+                Pending::Account {
+                    request, username, ..
+                },
+                Message::Submit,
+            ) if username.trim().is_empty() && !request.card_sign_in => {}
             (Pending::Account { monitors, .. }, Message::Submit) if !monitors.is_ready() => {}
             (
                 Pending::Account {
@@ -314,6 +322,8 @@ fn account_view<'a>(
                 .on_input(Message::Password)
                 .on_submit(Message::Submit),
         );
+    } else if request.card_sign_in {
+        content = content.push(text(strings::RDP_SMARTCARD_SIGN_IN_ACCOUNT).size(13));
     } else {
         content = content.push(text(strings::RDP_PASSWORD_FROM_VAULT).size(13));
     }
@@ -543,6 +553,7 @@ mod tests {
                 target: target(),
                 tab: None,
                 needs_password: true,
+                card_sign_in: false,
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
@@ -562,6 +573,35 @@ mod tests {
         assert!(queue.is_empty());
     }
 
+    /// 7-12: smart card sign-in asks for no password and needs no user name.
+    #[test]
+    fn smart_card_sign_in_connects_without_a_password_or_user_name() {
+        let mut queue = PromptQueue::default();
+        queue.ask_account(
+            AccountRequest {
+                target: target(),
+                tab: None,
+                needs_password: false,
+                card_sign_in: true,
+            },
+            String::new(),
+            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
+        );
+        queue.update(Message::Password("typed anyway".into()));
+        let Outcome::Connect {
+            request,
+            username,
+            password,
+            ..
+        } = queue.update(Message::Submit)
+        else {
+            panic!("smart card sign-in connects without a user name");
+        };
+        assert!(request.card_sign_in);
+        assert!(username.is_empty());
+        assert!(password.is_none(), "no password is handed over");
+    }
+
     #[test]
     fn the_account_dialog_hands_over_the_chosen_monitors() {
         let monitor = |name: &str, x: i32| transitus_display::Monitor {
@@ -579,6 +619,7 @@ mod tests {
                 target: target(),
                 tab: None,
                 needs_password: false,
+                card_sign_in: false,
             },
             "alice".into(),
             MonitorPicker::new(

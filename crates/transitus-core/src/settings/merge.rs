@@ -69,6 +69,8 @@ pub struct LockedFields {
     pub rdp_drive_redirection: bool,
     /// The admin policy turned RDP smart card redirection off (7-11), likewise.
     pub rdp_smartcard_redirection: bool,
+    /// The admin policy forbids smart card sign-in without NLA (7-12), likewise.
+    pub rdp_smartcard_nla_fallback: bool,
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
@@ -134,10 +136,12 @@ pub fn resolve_settings(
     let rdp_clipboard_off = policy.rdp_clipboard == Some(false);
     let rdp_drive_off = policy.rdp_drive_redirection == Some(false);
     let rdp_smartcard_off = policy.rdp_smartcard_redirection == Some(false);
+    let rdp_smartcard_nla_fallback_off = policy.rdp_smartcard_nla_fallback == Some(false);
     let rdp_channels = RdpChannelGate {
         clipboard: !rdp_clipboard_off,
         drive_redirection: !rdp_drive_off,
         smartcard_redirection: !rdp_smartcard_off,
+        smartcard_nla_fallback: !rdp_smartcard_nla_fallback_off,
     };
 
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
@@ -171,6 +175,7 @@ pub fn resolve_settings(
             rdp_clipboard: rdp_clipboard_off,
             rdp_drive_redirection: rdp_drive_off,
             rdp_smartcard_redirection: rdp_smartcard_off,
+            rdp_smartcard_nla_fallback: rdp_smartcard_nla_fallback_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
         },
@@ -306,6 +311,19 @@ mod tests {
         assert!(!effective.rdp_channels.smartcard_redirection);
         assert!(locked.rdp_smartcard_redirection);
         assert!(effective.rdp_channels.drive_redirection && !locked.rdp_drive_redirection);
+        assert!(
+            effective.rdp_channels.smartcard_nla_fallback && !locked.rdp_smartcard_nla_fallback
+        );
+
+        // 7-12: the smart card NLA fallback switch likewise, and only that.
+        let policy = AdminPolicy {
+            rdp_smartcard_nla_fallback: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.smartcard_nla_fallback);
+        assert!(locked.rdp_smartcard_nla_fallback);
+        assert!(effective.rdp_channels.smartcard_redirection && !locked.rdp_smartcard_redirection);
     }
 
     /// 7-16: off unless the policy says `true`; `false` is managed but restricts nothing.

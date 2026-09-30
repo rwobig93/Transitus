@@ -59,6 +59,8 @@ pub enum FieldId {
     RdpDrive,
     // RDP smart card (7-11)
     RdpSmartCard,
+    // RDP smart card sign-in without NLA (7-12)
+    RdpSmartCardSignIn,
 }
 
 impl FieldId {
@@ -100,6 +102,9 @@ impl FieldPolicy {
         }
         if locked.rdp_smartcard_redirection {
             policy.locked.push(FieldId::RdpSmartCard);
+        }
+        if locked.rdp_smartcard_nla_fallback {
+            policy.locked.push(FieldId::RdpSmartCardSignIn);
         }
         policy
     }

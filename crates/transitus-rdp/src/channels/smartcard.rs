@@ -57,6 +57,17 @@
 //!
 //! The rest of MS-RDPESC this module needs from IronRDP is public, so the handler is a
 //! candidate for upstreaming as an `RdpdrBackend` helper once proven.
+//!
+//! # Smart card sign-in without NLA (7-12)
+//!
+//! Smart card NLA (PKINIT in CredSSP) is a no-go for now: IronRDP's `Credentials::SmartCard`
+//! needs the card's private key in software, and sspi's real-card path cannot share this
+//! application's PKCS#11 module (spike `temp/spikes/7-12-rdp-smartcard-nla.md`). The fallback
+//! lives here, on the share: [`SmartCardShare::sign_in_without_nla`] marks the one session
+//! that turns NLA off so the redirected card signs in at the server's own sign-in screen, where
+//! the server asks for the PIN and sends it to the card as a VERIFY APDU through this module.
+//! `RdpConfig` then offers TLS only, without auto-logon and without sending a password, for
+//! that session alone; the caller shows the standing warning and applies the admin policy.
 
 mod decode;
 
@@ -112,6 +123,8 @@ const INFINITE: u32 = u32::MAX;
 pub struct SmartCardShare {
     reader: String,
     host: Arc<dyn CardHost>,
+    /// 7-12: the session turns NLA off so the card signs in at the server's sign-in screen.
+    sign_in: bool,
 }
 
 impl SmartCardShare {
@@ -125,6 +138,7 @@ impl SmartCardShare {
         Self {
             reader: reader.into(),
             host,
+            sign_in: false,
         }
     }
 
@@ -143,6 +157,7 @@ impl fmt::Debug for SmartCardShare {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SmartCardShare")
             .field("reader", &self.reader)
+            .field("sign_in_without_nla", &self.sign_in)
             .finish_non_exhaustive()
     }
 }
@@ -150,6 +165,7 @@ impl fmt::Debug for SmartCardShare {
 impl PartialEq for SmartCardShare {
     fn eq(&self, other: &Self) -> bool {
         self.reader == other.reader
+            && self.sign_in == other.sign_in
             && std::ptr::addr_eq(Arc::as_ptr(&self.host), Arc::as_ptr(&other.host))
     }
 }
@@ -1071,6 +1087,23 @@ fn io(card: &dyn CardIo, op: CardOp) -> Answer {
         CardOp::Begin | CardOp::End(_) | CardOp::Disconnect(_) => {
             Answer::Long(ReturnCode::InternalError)
         }
+    }
+}
+
+// ---- 7-12: smart card sign-in without NLA (the smart card NLA fallback) ----
+
+impl SmartCardShare {
+    /// This share with the session's NLA turned off, so the card signs in at the server's
+    /// sign-in screen (see the module docs). Only the session holding this share is affected.
+    #[must_use]
+    pub fn sign_in_without_nla(mut self) -> Self {
+        self.sign_in = true;
+        self
+    }
+
+    /// Whether the session signs in with this card, NLA off.
+    pub fn signs_in_without_nla(&self) -> bool {
+        self.sign_in
     }
 }
 

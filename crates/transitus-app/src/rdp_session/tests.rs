@@ -428,3 +428,131 @@ fn a_manual_reconnect_asks_for_the_account_again_with_the_user_name_remembered()
         .unwrap_or_default();
     assert_eq!(tabs, 1);
 }
+
+// ---- 7-12: smart card sign-in without NLA ----
+
+/// A saved session on a closed local port (the connection fails fast) redirecting a reader,
+/// signing in with it when `sign_in` is set.
+fn smartcard_session(dir: &Path, sign_in: bool) -> RdpTarget {
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "127.0.0.1".into();
+        config.port = 1;
+        config.channels.smartcard = Some(transitus_core::model::RdpSmartCardShare {
+            reader: "Reader 0".into(),
+            sign_in_without_nla: sign_in,
+        });
+    }
+    TypedStore::<Session>::open(dir, STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    RdpTarget::from_session(&session, &ProxyMode::System)
+        .expect("an RDP session")
+        .expect("connectable")
+}
+
+/// Goes through the account dialog (typing a user name and `password` when it asks for one)
+/// and starts the session as the tab's first size report does.
+fn start_saved(
+    rdp: &mut RdpSessions,
+    windows: &mut WindowModes,
+    target: RdpTarget,
+    password: Option<&str>,
+) -> TabId {
+    let _ = rdp.ask_account(Ok(target), None);
+    if let Some(password) = password {
+        for message in [
+            prompt::Message::Username("alice".into()),
+            prompt::Message::Password(password.into()),
+        ] {
+            let _ = rdp.update(Message::Prompt(message), windows);
+        }
+    }
+    let _ = rdp.update(Message::Prompt(prompt::Message::Submit), windows);
+    assert!(!rdp.has_prompt(), "the dialog closed");
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.id())
+        .expect("a tab opened");
+    let window = windows.main_window();
+    let _ = rdp.on_display(
+        tab,
+        window,
+        remote_display::Event::Resize(DisplayRequest {
+            width: 800,
+            height: 600,
+            scale: 1.0,
+        }),
+        windows,
+    );
+    assert!(
+        rdp.entries
+            .get(&tab)
+            .is_some_and(|entry| entry.session.is_some()),
+        "the session started"
+    );
+    tab
+}
+
+/// Acceptance (7-12): a session with smart card sign-in connects without NLA and without a
+/// password, shows the standing warnings in every state, and changes no other session; under
+/// the admin policy the same session keeps NLA and asks for its password.
+#[test]
+fn smart_card_sign_in_turns_nla_off_for_that_session_only_unless_the_policy_forbids_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let signing_in = smartcard_session(dir.path(), true);
+    let plain = smartcard_session(dir.path(), false);
+
+    // Neither a password nor a user name is asked for.
+    let tab = start_saved(&mut rdp, &mut windows, signing_in.clone(), None);
+    let (summary, warnings) = rdp.status(tab).expect("status");
+    assert!(
+        summary.contains(strings::rdp_security_label(RdpSecurity::TlsOnly)),
+        "{summary}"
+    );
+    for warning in [
+        strings::RDP_NLA_OFF_WARNING,
+        strings::RDP_SMARTCARD_SIGN_IN_WARNING,
+        strings::RDP_SMARTCARD_SHARED_WARNING,
+    ] {
+        assert!(warnings.contains(&warning), "{warnings:?}");
+    }
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 1,
+            event: RdpEvent::State(TransportState::Failed(ErrorKind::Connect)),
+        },
+        &mut windows,
+    );
+    let (_, after) = rdp.status(tab).expect("status");
+    assert_eq!(after, warnings, "the warnings stay in every state");
+
+    // Another session redirecting a reader keeps NLA.
+    let other = start_saved(&mut rdp, &mut windows, plain, Some("pw"));
+    let (summary, warnings) = rdp.status(other).expect("status");
+    assert!(
+        summary.contains(strings::rdp_security_label(RdpSecurity::Nla)),
+        "{summary}"
+    );
+    assert_eq!(warnings, [strings::RDP_SMARTCARD_SHARED_WARNING]);
+
+    // The admin policy forbids the fallback: the per-session choice does not turn NLA off,
+    // and the password is asked for again.
+    rdp.gate = RdpChannelGate {
+        smartcard_nla_fallback: false,
+        ..RdpChannelGate::default()
+    };
+    let forbidden = start_saved(&mut rdp, &mut windows, signing_in, Some("pw"));
+    let (summary, warnings) = rdp.status(forbidden).expect("status");
+    assert!(
+        summary.contains(strings::rdp_security_label(RdpSecurity::Nla)),
+        "{summary}"
+    );
+    assert_eq!(warnings, [strings::RDP_SMARTCARD_SHARED_WARNING]);
+}

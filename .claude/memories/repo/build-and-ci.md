@@ -1,4 +1,4 @@
-# Build and CI facts (verified 2026-09-28)
+# Build and CI facts (verified 2026-09-30)
 
 - `cargo xtask <cmd>` (alias in `.cargo/config.toml`) and `scripts/xtask.{sh,ps1}` run xtask from `target/xtask`; never run it from `target/debug` - nested nextest builds relink xtask and Windows refuses to overwrite the running exe.
 - `cargo xtask ci` = fmt-check, lint (clippy -D warnings), test (nextest), deny; must pass before any commit.
@@ -28,3 +28,4 @@
 - Agent worktree isolation creates the worktree from origin/main, not the local feature branch; in a fresh agent worktree run `git reset --hard <feature branch>` before work (ff-only merges fail when main has moved)
 - Commits are GPG-signed (commit.gpgsign=true); a pinentry timeout means the passphrase cache expired - ask the user to unlock (`echo test | gpg --clearsign > /dev/null`), never disable signing
 - GitLab MRs into main may squash: after a squash merge of a base branch, stacked branches merge `origin/main` with `-s ours` once the main tree equals the already-contained base tip (verify with `git diff origin/main <base-tip>` being empty)
+- Each agent worktree builds its own target/ (13-24 GB); twelve worktrees filled the 499 GB C: drive on 2026-09-29 (ENOSPC stalls agents). Delete a worktree's target/ right after its commit is merged and cap concurrent building agents at about 3

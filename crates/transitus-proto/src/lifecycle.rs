@@ -90,7 +90,7 @@ impl Default for ReconnectPolicy {
 impl ReconnectPolicy {
     /// Exponential backoff (base `initial_backoff`, doubling per attempt)
     /// with full jitter, capped at `max_backoff`.
-    fn backoff_for(&self, attempt: u32) -> Duration {
+    pub fn backoff_for(&self, attempt: u32) -> Duration {
         let factor = 1u32.checked_shl(attempt.min(16)).unwrap_or(u32::MAX);
         let exponential = self
             .initial_backoff

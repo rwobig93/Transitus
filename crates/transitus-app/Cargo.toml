@@ -74,6 +74,8 @@ transitus-core = { version = "0.1.0", path = "../transitus-core" }
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
+# 7-2: RDP sessions (rdp_session) on the IronRDP client core.
+transitus-rdp = { version = "0.1.0", path = "../transitus-rdp" }
 transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
 # 5-7 SFTP panel: the transfer queue and `RemoteFs`; 5-11 connects sessions with the same crate.
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }

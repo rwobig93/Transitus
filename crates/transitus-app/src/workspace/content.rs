@@ -13,12 +13,15 @@ use iced::{Element, Length};
 
 use super::Message;
 use crate::strings;
+use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 
 /// The persisted name of [`Content::Terminal`].
 pub const KIND_TERMINAL: &str = "terminal";
 /// The persisted name of [`Content::Vnc`] (7-9); a restored one is a placeholder.
 pub const KIND_VNC: &str = "vnc";
+/// The persisted name of [`Content::RemoteDisplay`] (7-2).
+pub const KIND_REMOTE_DISPLAY: &str = "remote-display";
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -48,6 +51,9 @@ pub enum Content {
     Placeholder { kind: String },
     /// A VNC session (7-9): remote display and connection, dropped with the tab.
     Vnc(Box<crate::vnc::tab::VncTab>),
+    /// A remote desktop (RDP, 7-2). The session behind it is owned by whoever opened the tab,
+    /// like a terminal's.
+    RemoteDisplay(Box<RemoteDisplay>),
 }
 
 impl Content {
@@ -57,20 +63,35 @@ impl Content {
             Self::Terminal(_) => KIND_TERMINAL,
             Self::Placeholder { kind } => kind,
             Self::Vnc(_) => KIND_VNC,
+            Self::RemoteDisplay(_) => KIND_REMOTE_DISPLAY,
         }
     }
 
     pub fn terminal(&self) -> Option<&Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } | Self::Vnc(_) => None,
+            Self::Placeholder { .. } | Self::Vnc(_) | Self::RemoteDisplay(_) => None,
         }
     }
 
     pub fn terminal_mut(&mut self) -> Option<&mut Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } | Self::Vnc(_) => None,
+            Self::Placeholder { .. } | Self::Vnc(_) | Self::RemoteDisplay(_) => None,
+        }
+    }
+
+    pub fn display(&self) -> Option<&RemoteDisplay> {
+        match self {
+            Self::RemoteDisplay(display) => Some(display),
+            Self::Terminal(_) | Self::Placeholder { .. } | Self::Vnc(_) => None,
+        }
+    }
+
+    pub fn display_mut(&mut self) -> Option<&mut RemoteDisplay> {
+        match self {
+            Self::RemoteDisplay(display) => Some(display),
+            Self::Terminal(_) | Self::Placeholder { .. } | Self::Vnc(_) => None,
         }
     }
 
@@ -78,6 +99,7 @@ impl Content {
     pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         match self {
             Self::Terminal(terminal) => terminal.view(theme).map(Message::Terminal),
+            Self::RemoteDisplay(display) => display.view().map(Message::RemoteDisplay),
             Self::Placeholder { kind } => container(text(strings::workspace_placeholder(kind)))
                 .center(Length::Fill)
                 .into(),

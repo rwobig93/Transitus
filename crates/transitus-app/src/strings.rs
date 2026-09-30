@@ -657,7 +657,6 @@ pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
 pub const EDITOR_NO_FOLDERS: &str =
     "There are no folders yet. Create a folder in the session tree first.";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
-pub const EDITOR_NO_EXTRA_SETTINGS: &str = "This protocol has no additional settings yet";
 pub const EDITOR_TELNET_WARNING: &str =
     "Telnet is not encrypted: everything sent, including passwords, can be read on the network";
 
@@ -747,6 +746,10 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::TerminalTypeInvalid => "Use 1 to 40 letters, digits or symbols, without spaces",
         ErrorKind::DeviceInvalid => "Enter the serial device",
         ErrorKind::BaudRateInvalid => "The baud rate must be a positive number",
+        ErrorKind::RdpScaleInvalid => {
+            "The desktop scale is a whole percentage from 100 to 500, or empty"
+        }
+        ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
     }
 }
 
@@ -1687,6 +1690,96 @@ pub fn vnc_identity_chain_error(error: &str) -> String {
 
 pub fn vnc_clipboard_failed(error: &dyn Display) -> String {
     format!("Clipboard transfer failed: {error}")
+}
+
+// 7-2 RDP
+pub const RDP_PROTOCOL_LABEL: &str = "RDP";
+pub const RDP_ACCOUNT_TITLE: &str = "Sign in to the remote desktop";
+pub const RDP_USERNAME_PLACEHOLDER: &str = "User name (user, DOMAIN\\user or user@domain)";
+pub const RDP_PASSWORD_PLACEHOLDER: &str = "Password";
+pub const RDP_PASSWORD_FROM_VAULT: &str = "The password comes from the vault.";
+pub const RDP_CONNECT: &str = "Connect";
+pub const RDP_CERT_UNKNOWN_TITLE: &str = "Unknown server certificate";
+pub const RDP_CERT_CHANGED_TITLE: &str = "The server certificate has changed";
+pub const RDP_CERT_VERIFY_ADVICE: &str = "Compare the fingerprint with the one the server or its \
+     administrator shows before trusting it. Rejecting it does not connect.";
+pub const RDP_CERT_CHANGED_ADVICE: &str = "This can mean the server was reinstalled, or that \
+     someone is intercepting the connection. Check the new fingerprint out of band and type it \
+     below to trust it; it replaces the remembered one.";
+pub const RDP_CERT_REJECT: &str = "Reject";
+pub const RDP_CERT_ACCEPT_ONCE: &str = "Trust for this session";
+pub const RDP_CERT_REMEMBER: &str = "Trust and remember";
+pub const RDP_CERT_REPLACE: &str = "Trust the new certificate";
+pub const RDP_CERT_TYPE_PLACEHOLDER: &str = "New fingerprint";
+pub const RDP_NLA_OFF_WARNING: &str = "Network Level Authentication is off for this session: \
+     the server shows its logon screen before anyone authenticates, which exposes it to \
+     everyone who can reach it.";
+pub const RDP_PROXY_UNSUPPORTED: &str = "RDP through a proxy or jump host is not available yet. \
+     The session was not connected (it would have bypassed the proxy).";
+pub const EDITOR_RDP_NLA: &str = "Require Network Level Authentication (recommended)";
+pub const EDITOR_RDP_NLA_OFF: &str = "Without NLA the server's logon screen is exposed before \
+     authentication; the session shows a warning while connected.";
+pub const EDITOR_RDP_SCALE: &str = "Desktop scale (%)";
+pub const EDITOR_RDP_SCALE_PLACEHOLDER: &str = "Follow the screen";
+pub const EDITOR_RDP_RECONNECTS: &str = "Reconnect attempts";
+pub const EDITOR_RDP_RECONNECTS_PLACEHOLDER: &str = "0 turns auto-reconnect off";
+
+pub fn rdp_account_intro(endpoint: &str) -> String {
+    format!("Account for {endpoint}")
+}
+
+pub fn rdp_cert_unknown_intro(endpoint: &str, reason: &str) -> String {
+    format!(
+        "{endpoint} presented a certificate that is not trusted by this computer and was not \
+         accepted before ({reason})."
+    )
+}
+
+pub fn rdp_cert_changed_intro(endpoint: &str) -> String {
+    format!("{endpoint} presented a different certificate than the one you trusted before.")
+}
+
+pub fn rdp_cert_subject(subject: &str) -> String {
+    format!("Issued to: {subject}")
+}
+
+pub fn rdp_cert_issuer(issuer: &str) -> String {
+    format!("Issued by: {issuer}")
+}
+
+pub fn rdp_cert_expires(not_after: &str) -> String {
+    format!("Valid until: {not_after}")
+}
+
+pub fn rdp_cert_fingerprint(fingerprint: &str) -> String {
+    format!("SHA-256: {fingerprint}")
+}
+
+pub fn rdp_cert_pinned(fingerprint: &str) -> String {
+    format!("Trusted before: {fingerprint}")
+}
+
+pub fn rdp_security_label(security: transitus_core::model::RdpSecurity) -> &'static str {
+    match security {
+        transitus_core::model::RdpSecurity::Nla => "NLA",
+        transitus_core::model::RdpSecurity::TlsOnly => "TLS only (no NLA)",
+    }
+}
+
+pub fn rdp_desktop(width: u32, height: u32, scale: f32) -> String {
+    format!("{width}x{height} at {:.0} %", scale * 100.0)
+}
+
+pub fn rdp_reconnect_attempt(attempt: u32, max: u32) -> String {
+    format!("reconnect attempt {attempt} of {max}")
+}
+
+pub fn rdp_server_reason(reason: &str) -> String {
+    format!("Last reason: {reason}")
+}
+
+pub fn rdp_not_started(error: &dyn Display) -> String {
+    format!("the RDP session could not start ({error})")
 }
 
 #[cfg(test)]

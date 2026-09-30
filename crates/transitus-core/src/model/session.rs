@@ -168,10 +168,34 @@ pub struct SerialSessionConfig {
     pub credential: Option<CredentialRef>,
 }
 
-/// Placeholder for RDP display negotiation (resolution, color depth,
-/// scaling, multi-monitor); filled out by 7-2.
+/// RDP display negotiation (7-2). The resolution always follows the window; multi-monitor
+/// layout is 7-3's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct RdpDisplaySettings {}
+pub struct RdpDisplaySettings {
+    /// Desktop scale factor to ask the server for, in percent (100-500), overriding the OS
+    /// scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
+    #[serde(default)]
+    pub scale_percent: Option<u32>,
+}
+
+/// How an RDP session authenticates before the desktop is shown (security.md section 4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RdpSecurity {
+    /// Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must
+    /// support it or the connection fails. The default.
+    #[default]
+    Nla,
+    /// Legacy opt-out: TLS only, the server's own logon screen after connecting. A standing
+    /// warning is shown for the life of the session.
+    TlsOnly,
+}
+
+/// Auto-reconnect attempts after a lost connection when a session saved before 7-2 has none.
+pub const RDP_DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
+
+fn rdp_default_reconnect_attempts() -> u32 {
+    RDP_DEFAULT_RECONNECT_ATTEMPTS
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RdpSessionConfig {
@@ -180,6 +204,13 @@ pub struct RdpSessionConfig {
     pub display: RdpDisplaySettings,
     pub credential: Option<CredentialRef>,
     pub proxy: Option<ProxyRef>,
+    /// Sessions saved before 7-2 have none and get NLA.
+    #[serde(default)]
+    pub security: RdpSecurity,
+    /// How many times a lost connection is retried with backoff before giving up; 0 turns
+    /// auto-reconnect off.
+    #[serde(default = "rdp_default_reconnect_attempts")]
+    pub reconnect_attempts: u32,
 }
 
 /// VNC session settings (7-9). Every field defaults, so sessions saved before a field existed
@@ -373,6 +404,29 @@ mod tests {
         assert!(config.display.clipboard.from_remote() && !config.display.clipboard.to_remote());
     }
 
+    #[test]
+    fn an_rdp_session_saved_before_7_2_loads_with_nla_and_default_reconnects() {
+        let text = r#"
+            id = "6f1f0c4e-2b6a-4a57-9a0e-8d8f0f6f1a11"
+            name = "win"
+            folder = "0b8c1c52-5a0e-4a8e-9e55-4d0ad4c0e0a1"
+            tags = []
+            schema_version = 1
+            [protocol]
+            protocol = "Rdp"
+            host = "win.example"
+            port = 3389
+            [protocol.display]
+        "#;
+        let session: Session = toml::from_str(text).expect("an older RDP session loads");
+        let ProtocolConfig::Rdp(config) = session.protocol else {
+            panic!("rdp session");
+        };
+        assert_eq!(config.security, RdpSecurity::Nla);
+        assert_eq!(config.reconnect_attempts, RDP_DEFAULT_RECONNECT_ATTEMPTS);
+        assert_eq!(config.display.scale_percent, None);
+    }
+
     /// Constructs one of every [`ProtocolConfig`] variant and checks that
     /// `credential` (all variants) and `proxy` (all but serial) round-trip
     /// through the accessor methods, proving every variant actually carries
@@ -418,6 +472,8 @@ mod tests {
                 display: RdpDisplaySettings::default(),
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
+                security: RdpSecurity::default(),
+                reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "host".into(),

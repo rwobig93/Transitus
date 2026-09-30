@@ -1,0 +1,244 @@
+//! What to connect to and how: [`RdpConfig`], with the [`Credentials`] it logs on with.
+
+use std::fmt;
+
+use ironrdp_connector::{BitmapConfig, DesktopSize};
+use ironrdp_pdu::gcc::KeyboardType;
+use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, client_codecs_capabilities};
+use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use transitus_core::logging::Secret;
+use transitus_core::model::RdpSecurity;
+
+use crate::display::DesktopLayout;
+
+/// US English, the keyboard layout sent when the platform's is unknown. Keys go out as
+/// scancodes, which the server maps with this layout.
+pub const DEFAULT_KEYBOARD_LAYOUT: u32 = 0x0409;
+
+/// Longest client name the server keeps (the GCC field holds 15 characters plus NUL).
+const MAX_CLIENT_NAME: usize = 15;
+/// The client build number announced to the server (see `connector_config`).
+const CLIENT_BUILD: u32 = 18363;
+
+/// The account an RDP session logs on with. The password never appears in `Debug` output.
+pub struct Credentials {
+    username: String,
+    domain: Option<String>,
+    password: Secret<String>,
+}
+
+impl Credentials {
+    /// `account` as typed: `user`, `DOMAIN\user` or `user@domain` (the UPN form is passed on
+    /// whole; CredSSP resolves it).
+    pub fn new(account: &str, password: Secret<String>) -> Self {
+        let account = account.trim();
+        let (domain, username) = match account.split_once('\\') {
+            Some((domain, user)) if !domain.is_empty() => (Some(domain.to_owned()), user),
+            _ => (None, account),
+        };
+        Self {
+            username: username.to_owned(),
+            domain,
+            password,
+        }
+    }
+
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    pub fn domain(&self) -> Option<&str> {
+        self.domain.as_deref()
+    }
+
+    pub(crate) fn password(&self) -> &str {
+        self.password.expose_secret()
+    }
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("domain", &self.domain)
+            .field("password", &self.password)
+            .finish()
+    }
+}
+
+/// One RDP connection's settings. Build per connection; nothing here is persisted.
+#[derive(Debug)]
+pub struct RdpConfig {
+    /// The server, as the certificate and CredSSP know it (never the proxy or tunnel).
+    pub host: String,
+    pub port: u16,
+    pub security: RdpSecurity,
+    pub credentials: Credentials,
+    /// The desktop to ask for at connect time; later changes go through display control.
+    pub desktop: DesktopLayout,
+    /// Windows keyboard layout identifier (KLID) announced to the server.
+    pub keyboard_layout: u32,
+    /// This computer's name as the server shows it; cut to 15 characters.
+    pub client_name: String,
+}
+
+impl RdpConfig {
+    pub fn new(host: impl Into<String>, port: u16, credentials: Credentials) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            security: RdpSecurity::default(),
+            credentials,
+            desktop: DesktopLayout::default(),
+            keyboard_layout: DEFAULT_KEYBOARD_LAYOUT,
+            client_name: default_client_name(),
+        }
+    }
+
+    /// `host:port` for messages and the certificate pin.
+    pub fn endpoint(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    /// The IronRDP connector settings. NLA offers only CredSSP (HYBRID/HYBRID_EX), so a
+    /// server that picks plain TLS fails the negotiation instead of silently downgrading;
+    /// the TLS-only opt-out offers only TLS and logs on through the server's own screen
+    /// (with auto-logon when a password is known).
+    pub(crate) fn connector_config(&self, desktop: DesktopLayout) -> ironrdp_connector::Config {
+        let nla = self.security == RdpSecurity::Nla;
+        let credentials = ironrdp_connector::Credentials::UsernamePassword {
+            username: self.credentials.username.clone(),
+            password: self.credentials.password().to_owned(),
+        };
+        let codecs = client_codecs_capabilities(&[]).unwrap_or_default();
+        ironrdp_connector::Config {
+            desktop_size: DesktopSize {
+                width: desktop.width,
+                height: desktop.height,
+            },
+            desktop_scale_factor: desktop.scale_percent,
+            enable_tls: !nla,
+            enable_credssp: nla,
+            credentials,
+            domain: self.credentials.domain.clone(),
+            // A modern build number, as FreeRDP 3 sends: servers treat builds up to 419 as
+            // clients that cannot be resized (xrdp then changes the size without the
+            // Deactivate-Reactivate sequence). IronRDP's default is 0.
+            client_build: CLIENT_BUILD,
+            client_name: self.client_name.chars().take(MAX_CLIENT_NAME).collect(),
+            keyboard_type: KeyboardType::IbmEnhanced,
+            keyboard_subtype: 0,
+            keyboard_functional_keys_count: 12,
+            keyboard_layout: self.keyboard_layout,
+            ime_file_name: String::new(),
+            bitmap: Some(BitmapConfig {
+                lossy_compression: true,
+                color_depth: 32,
+                codecs,
+            }),
+            dig_product_id: String::new(),
+            client_dir: String::new(),
+            alternate_shell: String::new(),
+            work_dir: String::new(),
+            platform: platform(),
+            hardware_id: None,
+            request_data: None,
+            autologon: !nla && !self.credentials.password().is_empty(),
+            enable_audio_playback: false,
+            performance_flags: PerformanceFlags::default(),
+            license_cache: None,
+            timezone_info: TimezoneInfo::default(),
+            // Bulk compression stays off: IronRDP only wires it for fast-path updates.
+            compression_type: None,
+            enable_server_pointer: true,
+            pointer_software_rendering: false,
+            multitransport_flags: None,
+        }
+    }
+}
+
+fn platform() -> MajorPlatformType {
+    if cfg!(windows) {
+        MajorPlatformType::WINDOWS
+    } else if cfg!(target_os = "macos") {
+        MajorPlatformType::MACINTOSH
+    } else {
+        MajorPlatformType::UNIX
+    }
+}
+
+/// The local computer name from the environment, `transitus` when there is none.
+fn default_client_name() -> String {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "transitus".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secret(text: &str) -> Secret<String> {
+        Secret::new(text.to_owned())
+    }
+
+    #[test]
+    fn the_account_is_split_into_domain_and_user() {
+        let c = Credentials::new(r"CORP\alice", secret("pw"));
+        assert_eq!((c.domain(), c.username()), (Some("CORP"), "alice"));
+        let c = Credentials::new("alice@corp.example", secret("pw"));
+        assert_eq!((c.domain(), c.username()), (None, "alice@corp.example"));
+        let c = Credentials::new(r" \bob ", secret("pw"));
+        assert_eq!((c.domain(), c.username()), (None, r"\bob"));
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_password() {
+        let config = RdpConfig::new("h", 3389, Credentials::new("u", secret("hunter2")));
+        assert!(!format!("{config:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn nla_offers_credssp_only_and_the_opt_out_tls_only() {
+        let mut config = RdpConfig::new("h", 3389, Credentials::new("u", secret("pw")));
+        let nla = config.connector_config(DesktopLayout::default());
+        assert!(nla.enable_credssp && !nla.enable_tls && !nla.autologon);
+
+        config.security = RdpSecurity::TlsOnly;
+        let tls = config.connector_config(DesktopLayout::default());
+        assert!(!tls.enable_credssp && tls.enable_tls && tls.autologon);
+    }
+
+    #[test]
+    fn the_connector_asks_for_the_requested_desktop_and_remotefx() {
+        let config = RdpConfig::new("h", 3389, Credentials::new("u", secret("pw")));
+        let desktop = DesktopLayout {
+            width: 1920,
+            height: 1080,
+            scale_percent: 150,
+        };
+        let connector = config.connector_config(desktop);
+        assert_eq!(
+            (
+                connector.desktop_size.width,
+                connector.desktop_size.height,
+                connector.desktop_scale_factor
+            ),
+            (1920, 1080, 150)
+        );
+        let codecs = connector.bitmap.expect("bitmap settings").codecs;
+        assert!(!codecs.0.is_empty(), "RemoteFX is offered");
+    }
+
+    #[test]
+    fn endpoints_bracket_ipv6_hosts() {
+        let c = || Credentials::new("u", secret("pw"));
+        assert_eq!(RdpConfig::new("::1", 3389, c()).endpoint(), "[::1]:3389");
+        assert_eq!(RdpConfig::new("h", 3390, c()).endpoint(), "h:3390");
+    }
+}

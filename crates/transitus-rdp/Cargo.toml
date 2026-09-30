@@ -9,3 +9,37 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# IronRDP (Devolutions, MIT OR Apache-2.0), 2026-07 release train (umbrella crate 0.17.0). Only
+# the sans-IO connector/session crates and the tokio framing are used: `ironrdp-tls` accepts
+# every server certificate (and honours SSLKEYLOGFILE), `ironrdp-mstsgu` 0.0.1 does the same for
+# the gateway and `ironrdp-client` builds on both, so TLS is our own (`tls` module).
+ironrdp-connector = "0.10.0"
+ironrdp-core = "0.2.1"
+ironrdp-displaycontrol = "0.8.0"
+ironrdp-dvc = "0.8.0"
+ironrdp-graphics = "0.9.0"
+ironrdp-pdu = "0.9.0"
+ironrdp-session = "0.11.0"
+ironrdp-tokio = "0.10.0"
+# Server certificate validation: the OS trust store, then the pinned fingerprints. `ring` as the
+# crypto provider (aws-lc-sys carries the OpenSSL license, which deny.toml does not allow).
+rustls-platform-verifier = "0.7.1"
+sha2 = "0.11.0"
+thiserror = "2.0.21"
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-util = "0.7.19"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-display = { version = "0.1.0", path = "../transitus-display" }
+transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
+# The certificate's public key for CredSSP and its names for the trust prompt; the version the
+# IronRDP crates already pull in.
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+zeroize = "1.9.0"
+
+[dev-dependencies]
+# Throwaway self-signed certificates for the TLS trust tests.
+rcgen = "0.14.10"
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }

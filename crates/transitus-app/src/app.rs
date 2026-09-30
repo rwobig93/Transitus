@@ -56,6 +56,7 @@ use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
+use crate::rdp_session::{self, RdpSessions};
 use crate::session::sftp::SessionSftp;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
@@ -104,6 +105,8 @@ pub enum Message {
     RemoteDisplay(crate::widgets::remote_display::Message),
     /// VNC sessions (7-9): connection events, routed to their tabs.
     Vnc(crate::vnc::Message),
+    /// RDP sessions (7-2): session events, connect dialogs and status bar actions.
+    Rdp(rdp_session::Message),
 }
 
 /// The application state.
@@ -132,6 +135,8 @@ pub struct App {
     session_sftp: SessionSftp,
     /// VNC session tabs (7-9).
     vnc: crate::vnc::VncSessions,
+    /// The RDP session behind every remote display tab, and its connect dialogs (7-2).
+    rdp: RdpSessions,
 }
 
 impl App {
@@ -165,6 +170,9 @@ impl App {
             app.session_lock.vault(),
         );
         let prompts = app.sessions.prompt_task().map(Message::Session);
+        app.rdp
+            .open_system(paths.data_dir(), app.session_lock.vault());
+        let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
         #[cfg(debug_assertions)]
@@ -183,6 +191,7 @@ impl App {
                 session_tree_ready,
                 demo,
                 prompts,
+                rdp_prompts,
             ]),
         )
     }
@@ -208,6 +217,8 @@ impl App {
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
+        let mut rdp = RdpSessions::default();
+        rdp.set_tracker(windows.live_tracker().clone());
         // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
         crate::widgets::remote_display::demo::register(&mut panels);
         let app = Self {
@@ -225,6 +236,7 @@ impl App {
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
             vnc: crate::vnc::VncSessions::default(),
+            rdp,
         };
         (app, open.map(Message::Windows))
     }
@@ -307,8 +319,29 @@ impl App {
                     .update(message, &mut self.windows)
                     .map(Message::Vnc);
             }
+            Message::Rdp(message) => {
+                // Only the dialogs open tabs; session events (up to a frame rate of them) leave
+                // the windows alone.
+                let opens_tabs = matches!(message, rdp_session::Message::Prompt(_));
+                let effects = self.rdp.update(message, &mut self.windows);
+                return self.rdp_effects(effects, opens_tabs);
+            }
         }
         Task::none()
+    }
+
+    /// Runs what an RDP call asks for, then, when it may have opened a tab, hands on what it
+    /// did to the windows (7-2).
+    fn rdp_effects(&mut self, effects: rdp_session::Effects, opened: bool) -> Task<Message> {
+        let task = Task::batch([
+            effects.task.map(Message::Rdp),
+            effects.windows.map(Message::Windows),
+        ]);
+        if opened {
+            Task::batch([task, self.after_windows_changed()])
+        } else {
+            task
+        }
     }
 
     /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
@@ -396,6 +429,17 @@ impl App {
                         .close(*tab, &mut self.sftp, &mut self.panels),
                 );
             }
+            // 7-2: remote display requests, closed and restored RDP tabs.
+            let rdp = self.rdp.on_workspace_event(
+                window,
+                event.clone(),
+                self.settings.effective(),
+                &mut self.windows,
+            );
+            tasks.push(Task::batch([
+                rdp.task.map(Message::Rdp),
+                rdp.windows.map(Message::Windows),
+            ]));
             let effects = self.sessions.on_workspace_event(
                 window,
                 event,
@@ -462,6 +506,7 @@ impl App {
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
+                let main = self.rdp.overlay(main, Message::Rdp);
                 self.sessions.overlay(main, Message::Session)
             }
             Some(WindowRole::Workspace) => {
@@ -472,7 +517,8 @@ impl App {
                     self.session_bar(window),
                 ]
                 .height(Length::Fill);
-                self.sessions.overlay(content.into(), Message::Session)
+                let content = self.rdp.overlay(content.into(), Message::Rdp);
+                self.sessions.overlay(content, Message::Session)
             }
             // A window that is still opening or already closed.
             None => space().into(),
@@ -483,7 +529,13 @@ impl App {
     fn session_bar(&self, window: window::Id) -> Element<'_, Message> {
         self.sessions
             .bar(&self.windows, window, |tab| self.session_sftp.is_open(tab))
-            .map_or_else(Sessions::no_bar, |bar| bar.map(Message::Session))
+            .map(|bar| bar.map(Message::Session))
+            .or_else(|| {
+                self.rdp
+                    .bar(&self.windows, window)
+                    .map(|bar| bar.map(Message::Rdp))
+            })
+            .unwrap_or_else(Sessions::no_bar)
     }
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
@@ -640,7 +692,11 @@ impl App {
         match action {
             // 5-11 (terminal session integration) opens a terminal tab for the session; the
             // quick connect has no saved session and connects to the host directly.
+            // 7-2: an RDP session opens a remote display tab instead.
             session_tree::Action::Connect(id) => {
+                if let Some(effects) = self.rdp.connect_saved(id, self.settings.effective()) {
+                    return self.rdp_effects(effects, true);
+                }
                 let before = self.sessions.tabs().count();
                 let effects = self.sessions.connect_saved(
                     id,
@@ -652,6 +708,9 @@ impl App {
                 Task::batch([focus, self.session_effects(effects)])
             }
             session_tree::Action::QuickConnect(request) => {
+                if let Some(effects) = self.rdp.connect_quick(&request, self.settings.effective()) {
+                    return self.rdp_effects(effects, true);
+                }
                 let before = self.sessions.tabs().count();
                 let effects = self.sessions.connect_quick(
                     &request,

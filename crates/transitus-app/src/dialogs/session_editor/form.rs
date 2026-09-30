@@ -50,6 +50,10 @@ pub enum FieldId {
     VncViewOnly,
     VncScale,
     VncClipboard,
+    // RDP tab (7-2)
+    RdpNla,
+    RdpScale,
+    RdpReconnects,
 }
 
 impl FieldId {
@@ -115,6 +119,8 @@ pub enum ErrorKind {
     TerminalTypeInvalid,
     DeviceInvalid,
     BaudRateInvalid,
+    RdpScaleInvalid,
+    RdpReconnectsInvalid,
 }
 
 /// A validation problem and the field it belongs to.

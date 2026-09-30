@@ -7,6 +7,7 @@ mod app;
 mod dialogs;
 mod layout;
 mod panels;
+mod rdp_session;
 mod session;
 mod session_lock;
 mod settings_screen;

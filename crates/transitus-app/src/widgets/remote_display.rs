@@ -41,8 +41,8 @@ use iced::keyboard::key::Code;
 use iced::widget::shader::{self, Shader};
 use iced::{Element, Length, Rectangle, Size, keyboard, mouse, window};
 use transitus_display::{
-    CursorImage, DisplayRequest, InputMapper, LocalInput, Modifiers, Placement, RemoteInputEvent,
-    ScaleMode, SharedFramebuffer,
+    CursorImage, DisplayRequest, Framebuffer, InputMapper, LocalInput, Modifiers, Placement,
+    RemoteInputEvent, ScaleMode, SharedFramebuffer,
 };
 
 use pipeline::{Area, CursorLayer, DisplayPrimitive, ObservedScale};
@@ -81,6 +81,12 @@ pub struct Message {
 impl Message {
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Whether this message gives the display the keyboard (a click into it), so the host can
+    /// take it from everything else (7-2).
+    pub fn claims_keyboard(&self) -> bool {
+        matches!(self.kind, Kind::Focus { focused: true, .. })
     }
 }
 
@@ -132,6 +138,24 @@ impl RemoteDisplay {
         self.id
     }
 
+    /// The message a click into the display produces (tests of the hosts' focus handling).
+    #[cfg(test)]
+    pub fn click_message(&self) -> Message {
+        self.message(Kind::Focus {
+            focused: true,
+            window_active: true,
+            modifiers: Modifiers::default(),
+            then: None,
+        })
+    }
+
+    /// A black display to connect a session into later (a restored tab, 7-2).
+    pub fn blank() -> Self {
+        let framebuffer =
+            Framebuffer::new(1024, 768).expect("1024x768 is within the framebuffer limits");
+        Self::new(SharedFramebuffer::new(framebuffer))
+    }
+
     pub fn framebuffer(&self) -> &SharedFramebuffer {
         &self.framebuffer
     }
@@ -139,6 +163,26 @@ impl RemoteDisplay {
     pub fn set_cursor(&mut self, cursor: CursorImage) {
         self.cursor = Some(Arc::new(cursor));
         self.cursor_generation += 1;
+    }
+
+    /// Back to the OS pointer (the remote side asked for its default pointer, 7-2).
+    pub fn clear_cursor(&mut self) {
+        self.cursor = None;
+        self.cursor_generation += 1;
+    }
+
+    /// Takes the keyboard away (another tile or a panel got it, 7-2): releases whatever the
+    /// remote side holds, as losing focus by a click elsewhere does.
+    pub fn release_keyboard(&mut self) -> Option<Event> {
+        if !self.focused {
+            return None;
+        }
+        self.update(self.message(Kind::Focus {
+            focused: false,
+            window_active: self.window_active,
+            modifiers: Modifiers::default(),
+            then: None,
+        }))
     }
 
     #[allow(dead_code, reason = "a per-session setting for 7-2/7-9")]
@@ -525,6 +569,27 @@ mod tests {
         assert_eq!(display.update(focus(&display, true, true, none)), None);
         assert_eq!(display.input().remote_modifiers(), none);
         assert!(display.has_keyboard());
+    }
+
+    #[test]
+    fn releasing_the_keyboard_lets_go_of_held_keys_and_claims_are_recognised() {
+        let mut display = display(8, 8);
+        let none = Modifiers::default();
+        let claim = focus(&display, true, true, none);
+        assert!(claim.claims_keyboard());
+        assert!(!focus(&display, false, true, none).claims_keyboard());
+        assert!(!key(&display, Scancode::ALT_LEFT, true).claims_keyboard());
+        display.update(claim);
+        display.update(key(&display, Scancode::CONTROL_LEFT, true));
+
+        let released_all = display.release_keyboard();
+
+        assert_eq!(
+            released_all,
+            Some(Event::Input(vec![released(Scancode::CONTROL_LEFT)]))
+        );
+        assert!(!display.has_keyboard());
+        assert_eq!(display.release_keyboard(), None, "only once");
     }
 
     #[test]

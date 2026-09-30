@@ -27,11 +27,11 @@
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{column, text, text_input};
+use iced::widget::{checkbox, column, text, text_input};
 use transitus_core::model::{
-    DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSessionConfig,
-    SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig, StopBits,
-    TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+    DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
+    RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
+    StopBits, TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_core::model::{VncClipboard, VncScaleMode, VncSecurityPreference};
 
@@ -95,6 +95,7 @@ pub enum ProtocolEdit {
     Telnet(TelnetEdit),
     Serial(SerialEdit),
     Vnc(VncEdit),
+    Rdp(RdpEdit),
 }
 
 impl ProtocolEdit {
@@ -104,6 +105,7 @@ impl ProtocolEdit {
             Self::Telnet(edit) => edit.field(),
             Self::Serial(edit) => edit.field(),
             Self::Vnc(edit) => edit.field(),
+            Self::Rdp(edit) => edit.field(),
         }
     }
 }
@@ -356,10 +358,122 @@ impl SerialForm {
 
 // ---- RDP and VNC ----
 
-/// RDP has no editable fields yet: `RdpDisplaySettings` is a placeholder until 7-2. The tab
-/// exists so the registry is complete and 7-2 only adds fields.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RdpForm {}
+#[derive(Clone, Debug, PartialEq)]
+pub enum RdpEdit {
+    Nla(bool),
+    Scale(String),
+    Reconnects(String),
+}
+
+impl RdpEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::Nla(_) => FieldId::RdpNla,
+            Self::Scale(_) => FieldId::RdpScale,
+            Self::Reconnects(_) => FieldId::RdpReconnects,
+        }
+    }
+}
+
+/// The most auto-reconnect attempts a session may ask for.
+const MAX_RDP_RECONNECTS: u32 = 20;
+
+/// The RDP tab (7-2): NLA (on by default; off is the legacy opt-out with a standing warning),
+/// the desktop scale override and the auto-reconnect attempts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RdpForm {
+    pub nla: bool,
+    /// Percent; empty follows the screen's scale.
+    pub scale: String,
+    pub reconnects: String,
+}
+
+impl Default for RdpForm {
+    fn default() -> Self {
+        Self {
+            nla: true,
+            scale: String::new(),
+            reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
+        }
+    }
+}
+
+impl RdpForm {
+    fn from_config(config: &RdpSessionConfig) -> Self {
+        Self {
+            nla: config.security == RdpSecurity::Nla,
+            scale: config
+                .display
+                .scale_percent
+                .map(|scale| scale.to_string())
+                .unwrap_or_default(),
+            reconnects: config.reconnect_attempts.to_string(),
+        }
+    }
+
+    fn edit(&mut self, edit: RdpEdit) {
+        match edit {
+            RdpEdit::Nla(on) => self.nla = on,
+            RdpEdit::Scale(value) => self.scale = value,
+            RdpEdit::Reconnects(value) => self.reconnects = value,
+        }
+    }
+
+    /// The scale override: `Ok(None)` when empty, `Err` when not a percentage RDP accepts.
+    fn scale(&self) -> Result<Option<u32>, ()> {
+        let text = self.scale.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        match text.trim_end_matches('%').trim().parse::<u32>() {
+            Ok(scale) if (100..=500).contains(&scale) => Ok(Some(scale)),
+            _ => Err(()),
+        }
+    }
+
+    fn reconnects(&self) -> Option<u32> {
+        self.reconnects
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n <= MAX_RDP_RECONNECTS)
+    }
+
+    fn apply(&self, config: &mut RdpSessionConfig, policy: &FieldPolicy) {
+        if policy.allows(FieldId::RdpNla) {
+            config.security = if self.nla {
+                RdpSecurity::Nla
+            } else {
+                RdpSecurity::TlsOnly
+            };
+        }
+        if policy.allows(FieldId::RdpScale)
+            && let Ok(scale) = self.scale()
+        {
+            config.display.scale_percent = scale;
+        }
+        if policy.allows(FieldId::RdpReconnects)
+            && let Some(attempts) = self.reconnects()
+        {
+            config.reconnect_attempts = attempts;
+        }
+    }
+
+    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        if policy.allows(FieldId::RdpScale) && self.scale().is_err() {
+            errors.push(FormError::new(
+                FieldId::RdpScale,
+                ErrorKind::RdpScaleInvalid,
+            ));
+        }
+        if policy.allows(FieldId::RdpReconnects) && self.reconnects().is_none() {
+            errors.push(FormError::new(
+                FieldId::RdpReconnects,
+                ErrorKind::RdpReconnectsInvalid,
+            ));
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum VncEdit {
@@ -473,7 +587,7 @@ impl ProtocolForms {
             ProtocolConfig::Telnet(c) => forms.telnet = TelnetForm::from_config(c),
             ProtocolConfig::Serial(c) => forms.serial = SerialForm::from_config(c),
             ProtocolConfig::Vnc(c) => forms.vnc = VncForm::from_config(c),
-            ProtocolConfig::Rdp(_) => {}
+            ProtocolConfig::Rdp(c) => forms.rdp = RdpForm::from_config(c),
         }
         forms
     }
@@ -484,6 +598,7 @@ impl ProtocolForms {
             ProtocolEdit::Telnet(edit) => self.telnet.edit(edit),
             ProtocolEdit::Serial(edit) => self.serial.edit(edit),
             ProtocolEdit::Vnc(edit) => self.vnc.edit(edit),
+            ProtocolEdit::Rdp(edit) => self.rdp.edit(edit),
         }
     }
 
@@ -495,7 +610,7 @@ impl ProtocolForms {
             ProtocolConfig::Telnet(c) => self.telnet.apply(c, policy),
             ProtocolConfig::Serial(c) => self.serial.apply(c, policy),
             ProtocolConfig::Vnc(c) => self.vnc.apply(c, policy),
-            ProtocolConfig::Rdp(_) => {}
+            ProtocolConfig::Rdp(c) => self.rdp.apply(c, policy),
         }
     }
 
@@ -505,7 +620,8 @@ impl ProtocolForms {
         match kind {
             ProtocolKind::Telnet => self.telnet.validate(policy, &mut errors),
             ProtocolKind::Serial => self.serial.validate(policy, &mut errors),
-            ProtocolKind::Ssh | ProtocolKind::Rdp | ProtocolKind::Vnc => {}
+            ProtocolKind::Rdp => self.rdp.validate(policy, &mut errors),
+            ProtocolKind::Ssh | ProtocolKind::Vnc => {}
         }
         errors
     }
@@ -548,6 +664,8 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             host: String::new(),
             port: default_port,
             display: RdpDisplaySettings::default(),
+            security: RdpSecurity::default(),
+            reconnect_attempts: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS,
             credential: None,
             proxy: None,
         }),
@@ -571,9 +689,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
-        ProtocolKind::Rdp => text(strings::EDITOR_NO_EXTRA_SETTINGS)
-            .style(text::secondary)
-            .into(),
+        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp),
     }
 }
 
@@ -729,6 +845,54 @@ fn ssh_view<'a>(
     ]
     .spacing(10)
     .into()
+}
+
+fn rdp_view<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let nla = form.nla;
+    let scale = form.scale.clone();
+    let reconnects = form.reconnects.clone();
+    let mut content = column![
+        fields.row(
+            FieldId::RdpNla,
+            strings::EDITOR_RDP_NLA,
+            strings::rdp_security_label(if nla {
+                RdpSecurity::Nla
+            } else {
+                RdpSecurity::TlsOnly
+            })
+            .to_owned(),
+            move || checkbox(nla)
+                .on_toggle(move |on| rdp(RdpEdit::Nla(on)))
+                .into(),
+        )
+    ]
+    .spacing(10);
+    if !nla {
+        content = content.push(text(strings::EDITOR_RDP_NLA_OFF).style(text::danger));
+    }
+    content
+        .push(fields.row(
+            FieldId::RdpScale,
+            strings::EDITOR_RDP_SCALE,
+            scale.clone(),
+            move || {
+                text_input(strings::EDITOR_RDP_SCALE_PLACEHOLDER, &scale)
+                    .on_input(move |v| rdp(RdpEdit::Scale(v)))
+                    .into()
+            },
+        ))
+        .push(fields.row(
+            FieldId::RdpReconnects,
+            strings::EDITOR_RDP_RECONNECTS,
+            reconnects.clone(),
+            move || {
+                text_input(strings::EDITOR_RDP_RECONNECTS_PLACEHOLDER, &reconnects)
+                    .on_input(move |v| rdp(RdpEdit::Reconnects(v)))
+                    .into()
+            },
+        ))
+        .into()
 }
 
 fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
@@ -925,6 +1089,67 @@ mod tests {
             panic!("ssh config");
         };
         assert_eq!(saved.auth_method, SshAuthMethod::Agent);
+    }
+
+    fn stored_rdp() -> RdpSessionConfig {
+        let ProtocolConfig::Rdp(config) = blank_config(ProtocolKind::Rdp) else {
+            panic!("rdp config");
+        };
+        config
+    }
+
+    #[test]
+    fn a_new_rdp_session_requires_nla_and_the_opt_out_is_saved() {
+        let stored = stored_rdp();
+        assert_eq!(stored.security, RdpSecurity::Nla);
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        assert!(forms.rdp.nla);
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("150 %".into())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("0".into())));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+
+        let mut config = ProtocolConfig::Rdp(stored);
+        forms.apply(&mut config, &none());
+
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::TlsOnly);
+        assert_eq!(saved.display.scale_percent, Some(150));
+        assert_eq!(saved.reconnect_attempts, 0);
+        assert_eq!(
+            ProtocolForms::from_config(&ProtocolConfig::Rdp(saved))
+                .rdp
+                .scale,
+            "150"
+        );
+    }
+
+    #[test]
+    fn rdp_scale_and_reconnects_are_validated_and_a_locked_nla_stays() {
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("99".into())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("21".into())));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![
+                FormError::new(FieldId::RdpScale, ErrorKind::RdpScaleInvalid),
+                FormError::new(FieldId::RdpReconnects, ErrorKind::RdpReconnectsInvalid),
+            ]
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
+        let mut config = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut config, &FieldPolicy::locking([FieldId::RdpNla]));
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::Nla, "locked by policy");
+        assert_eq!(
+            saved.display.scale_percent, None,
+            "an invalid scale is not written"
+        );
     }
 
     #[test]

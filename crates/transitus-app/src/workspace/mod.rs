@@ -92,6 +92,7 @@ pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
 use crate::strings;
+use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
 use crate::windows::FromWindow;
 
@@ -99,7 +100,7 @@ use crate::windows::FromWindow;
 const RESIZE_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Something the host of the workspace must act on; drain with [`Workspace::take_events`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// A terminal's grid changed size; resize the remote PTY (5-11).
     TerminalResized {
@@ -114,6 +115,12 @@ pub enum Event {
     TabDraggedOut { tab: TabId, window: window::Id },
     /// The saved layout replaced the open tabs; reconnect the tabs that carry a session key.
     LayoutRestored,
+    /// A remote display asks its session for something: input to send, a desktop size, the
+    /// full-screen toggle (7-2).
+    RemoteDisplay {
+        tab: TabId,
+        event: remote_display::Event,
+    },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -178,6 +185,8 @@ pub enum Message {
     PersistTick,
     /// A VNC tab's display or bar message (7-9), routed to the tab with that display id.
     Vnc(crate::vnc::tab::TabMessage),
+    /// A remote display widget message, routed to the display with that id (7-2).
+    RemoteDisplay(remote_display::Message),
 }
 
 impl Message {
@@ -187,6 +196,7 @@ impl Message {
         match self {
             Self::Terminal(message) => message.is_focus_request(),
             Self::Focus(_) | Self::TabPressed(..) => true,
+            Self::RemoteDisplay(message) => message.claims_keyboard(),
             _ => false,
         }
     }
@@ -416,6 +426,11 @@ impl Workspace {
         self.tiling.tab_mut(id)?.content_mut().terminal_mut()
     }
 
+    /// The remote display of tab `id` (7-2).
+    pub fn display_mut(&mut self, id: TabId) -> Option<&mut RemoteDisplay> {
+        self.tiling.tab_mut(id)?.content_mut().display_mut()
+    }
+
     /// Every open tab.
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
         self.tiling.tabs()
@@ -459,6 +474,7 @@ impl Workspace {
         let layout_changed = !matches!(
             message,
             Message::Terminal(_)
+                | Message::RemoteDisplay(_)
                 | Message::PersistTick
                 | Message::DragMoved(_)
                 | Message::DragOver(_)
@@ -551,6 +567,7 @@ impl Workspace {
             Message::RestoreDismissed => self.persistence.offer = None,
             Message::PersistTick => self.persistence.resize_dirty = false,
             Message::Vnc(message) => task = self.route_vnc(message),
+            Message::RemoteDisplay(message) => self.route_display(message),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -584,13 +601,58 @@ impl Workspace {
         }
         let focus = self.tiling.focus();
         let keyboard = self.keyboard;
+        let mut released = Vec::new();
         for (pane, tile) in self.tiling.tiles_mut() {
             let active = tile.active_index();
             for (index, tab) in tile.tabs_mut().iter_mut().enumerate() {
-                if let Some(terminal) = tab.content_mut().terminal_mut() {
-                    terminal.set_focused(keyboard && pane == focus && index == active);
+                let focused = keyboard && pane == focus && index == active;
+                let id = tab.id();
+                match tab.content_mut() {
+                    Content::Terminal(terminal) => terminal.set_focused(focused),
+                    // A display only takes the keyboard by a click; it loses it with its tile
+                    // (so a terminal never types along with it).
+                    Content::RemoteDisplay(display) if !focused => {
+                        if let Some(event) = display.release_keyboard() {
+                            released.push(Event::RemoteDisplay { tab: id, event });
+                        }
+                    }
+                    Content::RemoteDisplay(_) | Content::Vnc(_) | Content::Placeholder { .. } => {}
                 }
             }
+        }
+        self.events.extend(released);
+    }
+
+    /// Hands a display widget message to its display. A click into a display focuses its
+    /// tile first (the widget captures the click, so the tile would not see it).
+    fn route_display(&mut self, message: remote_display::Message) {
+        let id = message.id();
+        let Some(tab) = self
+            .tiling
+            .tabs()
+            .find(|tab| tab.content().display().is_some_and(|d| d.id() == id))
+            .map(Tab::id)
+        else {
+            return;
+        };
+        if message.claims_keyboard()
+            && let Some((pane, _)) = self.tiling.find_tab(tab)
+        {
+            // The host takes the keyboard from a focused panel for this click
+            // (`Message::claims_keyboard`); taking it here keeps `settle` from undoing it.
+            self.keyboard = true;
+            self.tiling.set_focus(pane);
+            if let Some(tile) = self.tiling.tile_mut(pane) {
+                tile.activate(tab);
+            }
+        }
+        let event = self
+            .tiling
+            .tab_mut(tab)
+            .and_then(|tab| tab.content_mut().display_mut())
+            .and_then(|display| display.update(message));
+        if let Some(event) = event {
+            self.events.push(Event::RemoteDisplay { tab, event });
         }
     }
 
@@ -890,6 +952,9 @@ fn restored_tab(
     };
     let content = if saved.kind == content::KIND_TERMINAL {
         Content::Terminal(Box::new(Terminal::interim(policy.clone())))
+    } else if saved.kind == content::KIND_REMOTE_DISPLAY {
+        // A blank display the RDP integration reconnects on `Event::LayoutRestored`.
+        Content::RemoteDisplay(Box::new(RemoteDisplay::blank()))
     } else {
         Content::Placeholder {
             kind: saved.kind.clone(),
@@ -1338,6 +1403,53 @@ mod tests {
     }
 
     // ---- Tiles ----
+
+    /// 7-2: a display and a terminal never both have the keyboard.
+    #[test]
+    fn a_clicked_display_takes_the_keyboard_from_the_terminal_and_gives_it_back() {
+        let mut workspace = empty();
+        let display_tab = workspace.open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let display_pane = workspace.tiling.focus();
+        send(&mut workspace, Message::Split(display_pane, Axis::Vertical));
+        let terminal_pane = workspace.tiling.focus();
+        assert_ne!(terminal_pane, display_pane);
+        let terminal_focused = |workspace: &Workspace| {
+            workspace
+                .active_tab()
+                .and_then(|tab| tab.content().terminal())
+                .is_some_and(Terminal::is_focused)
+        };
+        let display_has_keyboard = |workspace: &mut Workspace| {
+            workspace
+                .display_mut(display_tab)
+                .is_some_and(|display| display.has_keyboard())
+        };
+        assert!(terminal_focused(&workspace));
+
+        let click = workspace
+            .display_mut(display_tab)
+            .map(|display| display.click_message())
+            .expect("display");
+        assert!(Message::RemoteDisplay(click.clone()).claims_keyboard());
+        send(&mut workspace, Message::RemoteDisplay(click));
+
+        assert_eq!(
+            workspace.tiling.focus(),
+            display_pane,
+            "the click focuses its tile"
+        );
+        assert!(display_has_keyboard(&mut workspace));
+        send(&mut workspace, Message::Focus(terminal_pane));
+        assert!(terminal_focused(&workspace));
+        assert!(
+            !display_has_keyboard(&mut workspace),
+            "moving to another tile takes the keyboard from the display"
+        );
+    }
 
     #[test]
     fn splitting_opens_a_terminal_in_the_new_tile() {

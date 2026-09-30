@@ -1,0 +1,118 @@
+# RDP interop tests (7-2): runs the `transitus-rdp` end-to-end tests
+# (crates/transitus-rdp/tests/rdp_e2e.rs) against real RDP servers started as a job service, and
+# builds that test-server image. `scripts/rdp-e2e.sh` runs the same tests locally with Docker.
+#
+# Server image (ci/rdp-xrdp.Dockerfile, CI-internal, test-only account tester/hunter2):
+#   3389  xrdp, TLS security only (xrdp has no NLA), throwaway self-signed certificate
+#   3390  FreeRDP shadow server, NLA (CredSSP/NTLM) against a SAM file
+#
+# --- Contract with the tests -------------------------------------------------------------------
+#   - marked `#[ignore]` and named with the substring `rdp_e2e` (RDP_TEST_FILTER); the job fails
+#     if no test matches, so a rename cannot silently turn it into a no-op
+#   - configured only through environment variables:
+#       TRANSITUS_RDP_E2E=1                gate; an ignored run without it fails
+#       TRANSITUS_RDP_HOST                 the service alias
+#       TRANSITUS_RDP_TLS_PORT/_NLA_PORT   3389 / 3390
+#       TRANSITUS_RDP_USERNAME/_PASSWORD   the image's test-only account
+#   - the tests run one at a time (they share the servers' sessions)
+#
+# --- Image and digest pin ------------------------------------------------------------------------
+# The service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never by
+# a floating tag. `rdp-image:xrdp` builds and pushes it when the Dockerfile changes and prints
+# the digest; copying it into CI_RDP_XRDP_IMAGE is a deliberate, reviewed commit. Until then the
+# pin is a placeholder and the interop job cannot pull its service.
+#
+# OPEN BLOCKER: CI is not enabled yet, so nothing has been pushed; see
+# temp/human-review/phase-7-pipeline-checks.md for the checks to run once it is.
+
+variables:
+  CI_RDP_XRDP_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp@sha256:0000000000000000000000000000000000000000000000000000000000000000" # replace with the digest printed by rdp-image:xrdp
+  # Image used to build the test-server image (Quay, not Docker Hub); same pin as
+  # ci/vnc-interop.yml's CI_VNC_BUILDAH_IMAGE (`v1.43.4-immutable`, checked 2026-09-29).
+  CI_RDP_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"
+
+rdp-interop:
+  extends: .linux_job
+  stage: test
+  timeout: 30m
+  rules:
+    # Merge requests only when the RDP crate, its patched connector or this setup changed; the
+    # default branch and scheduled pipelines always run it.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - crates/transitus-rdp/**/*
+        - vendor/ironrdp-connector/**/*
+        - ci/rdp-*
+        - Cargo.lock
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  services:
+    - name: $CI_RDP_XRDP_IMAGE
+      alias: rdp
+  variables:
+    RDP_TEST_FILTER: rdp_e2e
+    TRANSITUS_RDP_E2E: "1"
+    TRANSITUS_RDP_HOST: rdp
+    TRANSITUS_RDP_TLS_PORT: "3389"
+    TRANSITUS_RDP_NLA_PORT: "3390"
+    # Test-only account baked into the test-server image; it protects nothing.
+    TRANSITUS_RDP_USERNAME: tester
+    TRANSITUS_RDP_PASSWORD: hunter2
+  script:
+    - |
+      set -eu
+      cargo test -p transitus-rdp --test rdp_e2e --locked --no-run
+      # Guard: zero matching tests would pass silently.
+      count=$(cargo test -p transitus-rdp --test rdp_e2e --locked -- --ignored "$RDP_TEST_FILTER" --list 2>/dev/null | grep -c ': test$' || true)
+      if [ "$count" -eq 0 ]; then
+        echo "no ignored transitus-rdp test matches '$RDP_TEST_FILTER'; see the contract in ci/rdp-tests.yml" >&2
+        exit 1
+      fi
+      # Both servers are up once they accept TCP connections.
+      for port in "$TRANSITUS_RDP_TLS_PORT" "$TRANSITUS_RDP_NLA_PORT"; do
+        ready=0
+        for _ in $(seq 1 60); do
+          if timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$TRANSITUS_RDP_HOST" "$port" 2>/dev/null; then
+            ready=1; break
+          fi
+          sleep 2
+        done
+        [ "$ready" -eq 1 ] || { echo "$TRANSITUS_RDP_HOST:$port never opened" >&2; exit 1; }
+      done
+      cargo test -p transitus-rdp --test rdp_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1
+
+# Builds ci/rdp-xrdp.Dockerfile with buildah (unprivileged, vfs storage, chroot isolation, as
+# the VNC images in ci/vnc-interop.yml) and pushes it as `rdp-xrdp:<short sha>`; the tag is only
+# a label, consumers pin the printed digest (also kept as the `rdp-digests/` artifact).
+rdp-image:xrdp:
+  stage: build
+  image:
+    name: $CI_RDP_BUILDAH_IMAGE
+    entrypoint: [""]
+  tags:
+    - general
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - ci/rdp-xrdp.Dockerfile
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/rdp-xrdp.Dockerfile
+      when: manual
+      allow_failure: true
+  variables:
+    STORAGE_DRIVER: vfs
+    BUILDAH_ISOLATION: chroot
+  script:
+    - |
+      set -eu
+      image="$CI_REGISTRY_IMAGE/rdp-xrdp:$CI_COMMIT_SHORT_SHA"
+      buildah build --file ci/rdp-xrdp.Dockerfile --tag "$image" ci
+      printf '%s' "$CI_REGISTRY_PASSWORD" | buildah login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+      mkdir -p rdp-digests
+      buildah push --digestfile rdp-digests/xrdp.txt "$image"
+      echo "Pin in ci/rdp-tests.yml: $CI_REGISTRY_IMAGE/rdp-xrdp@$(cat rdp-digests/xrdp.txt)"
+  artifacts:
+    paths:
+      - rdp-digests/
+    expire_in: 30 days

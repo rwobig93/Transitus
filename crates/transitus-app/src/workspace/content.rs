@@ -17,6 +17,8 @@ use crate::widgets::terminal::{Terminal, TerminalTheme};
 
 /// The persisted name of [`Content::Terminal`].
 pub const KIND_TERMINAL: &str = "terminal";
+/// The persisted name of [`Content::Vnc`] (7-9); a restored one is a placeholder.
+pub const KIND_VNC: &str = "vnc";
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -44,6 +46,8 @@ pub enum Content {
     /// A tab whose content this build cannot create, for example one saved by a newer version.
     /// It keeps its kind so saving the layout again does not lose it.
     Placeholder { kind: String },
+    /// A VNC session (7-9): remote display and connection, dropped with the tab.
+    Vnc(Box<crate::vnc::tab::VncTab>),
 }
 
 impl Content {
@@ -52,20 +56,21 @@ impl Content {
         match self {
             Self::Terminal(_) => KIND_TERMINAL,
             Self::Placeholder { kind } => kind,
+            Self::Vnc(_) => KIND_VNC,
         }
     }
 
     pub fn terminal(&self) -> Option<&Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } => None,
+            Self::Placeholder { .. } | Self::Vnc(_) => None,
         }
     }
 
     pub fn terminal_mut(&mut self) -> Option<&mut Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } => None,
+            Self::Placeholder { .. } | Self::Vnc(_) => None,
         }
     }
 
@@ -76,6 +81,7 @@ impl Content {
             Self::Placeholder { kind } => container(text(strings::workspace_placeholder(kind)))
                 .center(Length::Fill)
                 .into(),
+            Self::Vnc(vnc) => vnc.view().map(Message::Vnc),
         }
     }
 }

@@ -30,6 +30,7 @@ pub use session::{
     RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
     StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
+pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
 
 /// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent

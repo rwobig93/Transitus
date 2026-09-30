@@ -73,6 +73,7 @@ transitus-core = { version = "0.1.0", path = "../transitus-core" }
 # 7-1: the remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
+transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
 transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
 # 5-7 SFTP panel: the transfer queue and `RemoteFs`; 5-11 connects sessions with the same crate.
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }

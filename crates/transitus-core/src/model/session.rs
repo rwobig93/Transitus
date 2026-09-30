@@ -182,10 +182,71 @@ pub struct RdpSessionConfig {
     pub proxy: Option<ProxyRef>,
 }
 
-/// Placeholder for VNC display negotiation (framebuffer scaling, color
-/// depth, multi-monitor); filled out by 7-5.
+/// VNC session settings (7-9). Every field defaults, so sessions saved before a field existed
+/// load unchanged. Multi-monitor layout is 7-6's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct VncDisplaySettings {}
+#[serde(default)]
+pub struct VncDisplaySettings {
+    /// Which RFB security type to negotiate.
+    pub security: VncSecurityPreference,
+    /// VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in.
+    pub allow_plaintext_credentials: bool,
+    /// Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump
+    /// hosts on the way; the password comes from the session's vault credential.
+    pub username: Option<String>,
+    /// Open the session in view-only mode (no keyboard, pointer or clipboard sent).
+    pub view_only: bool,
+    pub scale: VncScaleMode,
+    /// Which clipboard directions are enabled; none by default.
+    pub clipboard: VncClipboard,
+}
+
+/// How a VNC session picks its security type: the strongest both sides support, or one pinned
+/// type (the connection fails if the server does not offer it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VncSecurityPreference {
+    #[default]
+    Auto,
+    None,
+    VncAuth,
+    VeNCrypt,
+    Tight,
+    /// RealVNC RA2/RA2ne (128 and 256 bit).
+    Ra2,
+    /// Apple Remote Desktop.
+    Ard,
+}
+
+/// How the remote desktop is scaled into the tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VncScaleMode {
+    /// Blur-free whole factors, falling back to fit.
+    #[default]
+    Smart,
+    Fit,
+    /// One remote pixel per screen pixel.
+    Actual,
+}
+
+/// Clipboard directions a VNC session allows (deny by default, like OSC 52).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VncClipboard {
+    #[default]
+    Off,
+    ToRemote,
+    FromRemote,
+    Both,
+}
+
+impl VncClipboard {
+    pub fn to_remote(self) -> bool {
+        matches!(self, Self::ToRemote | Self::Both)
+    }
+
+    pub fn from_remote(self) -> bool {
+        matches!(self, Self::FromRemote | Self::Both)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VncSessionConfig {
@@ -283,6 +344,33 @@ mod tests {
 
             assert_eq!(back, session, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn vnc_settings_saved_before_they_existed_load_as_safe_defaults_and_round_trip() {
+        let old: VncSessionConfig =
+            toml::from_str("host = \"kvm\"\nport = 5900\n[display]\n").expect("old session");
+        assert_eq!(old.display, VncDisplaySettings::default());
+        assert_eq!(old.display.clipboard, VncClipboard::Off);
+        assert!(!old.display.allow_plaintext_credentials && !old.display.view_only);
+
+        let config = VncSessionConfig {
+            host: "kvm".into(),
+            port: 5901,
+            display: VncDisplaySettings {
+                security: VncSecurityPreference::VeNCrypt,
+                allow_plaintext_credentials: false,
+                username: Some("ops".into()),
+                view_only: true,
+                scale: VncScaleMode::Fit,
+                clipboard: VncClipboard::FromRemote,
+            },
+            credential: None,
+            proxy: None,
+        };
+        let text = toml::to_string(&config).expect("serialize");
+        assert_eq!(toml::from_str::<VncSessionConfig>(&text).unwrap(), config);
+        assert!(config.display.clipboard.from_remote() && !config.display.clipboard.to_remote());
     }
 
     /// Constructs one of every [`ProtocolConfig`] variant and checks that

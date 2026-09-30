@@ -363,6 +363,18 @@ impl Sessions {
         self.data_dir = Some(data_dir.to_owned());
     }
 
+    /// The data directory set by `open_system` (7-9 reads saved VNC sessions from it).
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
+    }
+
+    /// A 5-4 chain connector sharing this registry's host key verifier, prompt dialogs and
+    /// credentials, for display protocols tunnelled through jump hosts (7-9). `None` until
+    /// `open_system`.
+    pub fn chain_connector(&self, username: &str) -> Option<transitus_ssh::jump::ChainConnector> {
+        self.connector.as_ref()?.chain_connector(username)
+    }
+
     /// Shows `text` in a notice dialog (for things that go wrong beside a session, such as its
     /// SFTP panel; the session stays as it is).
     pub fn notify(&mut self, text: String) {

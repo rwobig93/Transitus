@@ -182,6 +182,26 @@ where
         self.handshake.state()
     }
 
+    /// The transport, for [`crate::session`]'s cancel-safe wait for input and its flushes.
+    pub(crate) fn stream_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
+
+    /// The same client over `wrap(stream)` ([`crate::session`] buffers the stream so it can
+    /// wait for input without losing bytes).
+    pub(crate) fn map_stream<T>(self, wrap: impl FnOnce(S) -> T) -> RfbClient<T> {
+        RfbClient {
+            stream: wrap(self.stream),
+            handshake: self.handshake,
+            security_registry: self.security_registry,
+            decoders: self.decoders,
+            features: self.features,
+            continuous_updates_enabled: self.continuous_updates_enabled,
+            extended_clipboard_advertised: self.extended_clipboard_advertised,
+            tight_server_init: self.tight_server_init,
+        }
+    }
+
     /// Sends `ClientInit` and reads `ServerInit` (RFC 6143 section 7.3).
     pub async fn init(&mut self, shared: bool) -> Result<ServerInit, RfbError> {
         if !self.handshake.is_authenticated() {

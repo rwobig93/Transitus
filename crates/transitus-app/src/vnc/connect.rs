@@ -1,0 +1,465 @@
+//! What a VNC tab connects to ([`VncTarget`]) and how ([`Recipe`]): the route (direct TCP or a
+//! 5-4 proxy chain), the credentials (vault reference, or a password typed into the tab), the
+//! security types the session's preference allows, the server identity trust (pins on disk,
+//! prompts in the tab) and the framebuffer the session decodes into.
+
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite};
+use transitus_core::model::{
+    CredentialRef, ProtocolConfig, Session, VncDisplaySettings, VncSecurityPreference,
+};
+use transitus_core::settings::ProxyMode;
+use transitus_display::{Rect, SharedFramebuffer};
+use transitus_rfb::security::{
+    ArdSecurity, Credentials, IdentityPrompter, NoneSecurity, PinStore, Ra2Security, Ra2Variant,
+    SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity, VencryptSecurity,
+    VncAuthSecurity,
+};
+use transitus_rfb::session::{
+    ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
+    SessionHandle, SessionOptions,
+};
+use transitus_ssh::jump::{
+    ChainConnector, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
+};
+use transitus_vault::{EntryKind, Vault, VaultError};
+use zeroize::Zeroizing;
+
+use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::session::spec::endpoint;
+
+/// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
+const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+
+/// A VNC connection target resolved from a saved session or a quick connect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VncTarget {
+    pub title: String,
+    pub host: String,
+    pub port: u16,
+    pub settings: VncDisplaySettings,
+    pub credential: Option<CredentialRef>,
+    /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
+    pub chain: Option<ProxyChain>,
+}
+
+impl VncTarget {
+    /// `None` when `session` is not a VNC session. `lookup` resolves jump-host sessions.
+    pub fn from_session<L: SessionLookup + ?Sized>(
+        session: &Session,
+        lookup: &L,
+        proxy: &ProxyMode,
+    ) -> Option<Result<Self, String>> {
+        let ProtocolConfig::Vnc(config) = &session.protocol else {
+            return None;
+        };
+        let default_proxy = matches!(proxy, ProxyMode::Custom(_));
+        let chain = if config.proxy.is_some() || default_proxy {
+            // 5-4's resolution: jump sessions, cycle checks and the app-wide proxy.
+            match ProxyChain::resolve_with(
+                session.id,
+                lookup,
+                &ResolveOptions::from_proxy_mode(proxy),
+            ) {
+                Ok(chain) => (!chain.hops().is_empty()).then_some(chain),
+                Err(err) => return Some(Err(err.to_string())),
+            }
+        } else {
+            None
+        };
+        Some(Ok(Self {
+            title: session.name.clone(),
+            host: config.host.clone(),
+            port: config.port,
+            settings: config.display.clone(),
+            credential: config.credential,
+            chain,
+        }))
+    }
+
+    /// `None` when the request is not VNC. No credential or jump host; the app-wide proxy
+    /// applies.
+    pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
+        if request.protocol != QuickProtocol::Vnc {
+            return None;
+        }
+        let chain = match proxy {
+            ProxyMode::System => None,
+            ProxyMode::Custom(config) => match ProxyChain::new(
+                vec![JumpHop::Proxy(ProxyHop::from_config(config))],
+                request.host.clone(),
+                request.port,
+            ) {
+                Ok(chain) => Some(chain),
+                Err(err) => return Some(Err(err.to_string())),
+            },
+        };
+        Some(Ok(Self {
+            title: endpoint(&request.host, request.port),
+            host: request.host.clone(),
+            port: request.port,
+            settings: VncDisplaySettings::default(),
+            credential: None,
+            chain,
+        }))
+    }
+
+    /// `host:port`, or the route through the jump hosts.
+    pub fn route(&self) -> String {
+        match &self.chain {
+            Some(chain) => chain.describe(),
+            None => endpoint(&self.host, self.port),
+        }
+    }
+
+    /// The security types the session allows: all, or the one it pins.
+    pub fn registry(&self) -> SecurityRegistry {
+        let mut registry = SecurityRegistry::new();
+        match self.settings.security {
+            VncSecurityPreference::Auto => return SecurityRegistry::with_extended(),
+            VncSecurityPreference::None => {
+                registry.register(Arc::new(NoneSecurity));
+            }
+            VncSecurityPreference::VncAuth => {
+                registry.register(Arc::new(VncAuthSecurity));
+            }
+            VncSecurityPreference::VeNCrypt => {
+                registry.register(Arc::new(VencryptSecurity));
+            }
+            VncSecurityPreference::Tight => {
+                registry.register(Arc::new(TightSecurity));
+            }
+            VncSecurityPreference::Ra2 => {
+                for variant in Ra2Variant::ALL {
+                    registry.register(Arc::new(Ra2Security(variant)));
+                }
+            }
+            VncSecurityPreference::Ard => {
+                registry.register(Arc::new(ArdSecurity));
+            }
+        }
+        registry
+    }
+
+    /// The username SSH jump hosts log in with: the session's, else the local user's.
+    pub fn hop_username(&self) -> String {
+        self.settings
+            .username
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| std::env::var("USERNAME").ok())
+            .or_else(|| std::env::var("USER").ok())
+            .unwrap_or_default()
+    }
+}
+
+/// Any byte stream the session can run over.
+pub trait VncIo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> VncIo for T {}
+
+/// How a tab's connections are made, kept for reconnects.
+pub struct Recipe {
+    pub target: VncTarget,
+    pub vault: Option<Arc<Mutex<Vault>>>,
+    pub pins: Arc<dyn PinStore>,
+    /// Needed when the target has a chain.
+    pub chains: Option<ChainConnector>,
+    pub policy: ReconnectPolicy,
+}
+
+impl std::fmt::Debug for Recipe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recipe")
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Recipe {
+    /// Whether a stored password is available (vault unlocked, credential set).
+    pub fn has_stored_password(&self) -> bool {
+        self.stored_password().is_some()
+    }
+
+    fn stored_password(&self) -> Option<Zeroizing<Vec<u8>>> {
+        let credential = self.target.credential?;
+        let vault = self.vault.as_ref()?;
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        match vault.get_entry(credential) {
+            Ok(loaded) => match loaded.into_value().kind {
+                EntryKind::Password(secret) => {
+                    Some(Zeroizing::new(secret.expose_secret().as_bytes().to_vec()))
+                }
+                _ => None,
+            },
+            Err(VaultError::Locked | VaultError::EntryNotFound(_)) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, "the VNC credential could not be read from the vault");
+                None
+            }
+        }
+    }
+
+    /// The typed password when there is one, else the stored one.
+    fn credentials(&self, typed: Option<&[u8]>) -> Credentials {
+        let mut credentials = Credentials::new();
+        if let Some(username) = self
+            .target
+            .settings
+            .username
+            .as_ref()
+            .filter(|u| !u.is_empty())
+        {
+            credentials = credentials.with_username(username.clone());
+        }
+        match typed {
+            Some(password) => credentials.with_password(password),
+            None => match self.stored_password() {
+                Some(password) => credentials.with_password(password.to_vec()),
+                None => credentials,
+            },
+        }
+    }
+
+    pub fn negotiator(
+        &self,
+        typed: Option<&[u8]>,
+        prompter: Arc<dyn IdentityPrompter>,
+    ) -> SecurityNegotiator {
+        SecurityNegotiator::new(self.target.host.clone(), self.target.port)
+            .with_registry(self.target.registry())
+            .with_credentials(self.credentials(typed))
+            .with_trust(ServerTrust::new(self.pins.clone(), prompter))
+            .allow_plaintext_credentials(self.target.settings.allow_plaintext_credentials)
+    }
+
+    /// Starts a connection that decodes into `framebuffer` and reports through `deliver`.
+    pub fn spawn(
+        &self,
+        framebuffer: SharedFramebuffer,
+        typed: Option<&[u8]>,
+        prompter: Arc<dyn IdentityPrompter>,
+        deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
+    ) -> Result<(SessionHandle, ConnectionTask), String> {
+        let negotiator = self.negotiator(typed, prompter);
+        let options = SessionOptions {
+            view_only: self.target.settings.view_only,
+            ..SessionOptions::default()
+        };
+        let sink = Box::new(DisplaySink(framebuffer));
+        let spawned = match &self.target.chain {
+            None => {
+                let address = (self.target.host.clone(), self.target.port);
+                let connect = move || {
+                    let address = address.clone();
+                    async move {
+                        let tcp = tokio::net::TcpStream::connect(address).await?;
+                        let _ = tcp.set_nodelay(true);
+                        if let Err(err) =
+                            transitus_proto::keepalive::apply_tcp_keepalive(&tcp, TCP_KEEPALIVE)
+                        {
+                            tracing::debug!(error = %err, "TCP keepalive could not be enabled");
+                        }
+                        Ok(Box::new(tcp) as Box<dyn VncIo>)
+                    }
+                };
+                RfbConnection::spawn_with(connect, negotiator, options, self.policy, sink, deliver)
+            }
+            Some(chain) => {
+                let connector = self
+                    .chains
+                    .clone()
+                    .ok_or_else(|| "jump hosts are not available yet".to_owned())?;
+                let chain = chain.clone();
+                let connect = move || {
+                    let connector = connector.clone();
+                    let chain = chain.clone();
+                    async move {
+                        let tunnel = connector.open(&chain).await.map_err(io::Error::other)?;
+                        Ok(Box::new(tunnel) as Box<dyn VncIo>)
+                    }
+                };
+                RfbConnection::spawn_with(connect, negotiator, options, self.policy, sink, deliver)
+            }
+        };
+        Ok(spawned)
+    }
+}
+
+/// Writes decoded updates into the display's framebuffer, one lock per update.
+pub struct DisplaySink(pub SharedFramebuffer);
+
+impl FramebufferSink for DisplaySink {
+    fn apply(&mut self, ops: &[DrawOp]) -> Result<(), String> {
+        let mut framebuffer = self.0.lock();
+        for op in ops {
+            let result = match op {
+                DrawOp::Resize { width, height } => {
+                    let size = (u32::from(*width), u32::from(*height));
+                    if (framebuffer.width(), framebuffer.height()) == size {
+                        Ok(())
+                    } else {
+                        framebuffer.resize(size.0, size.1)
+                    }
+                }
+                DrawOp::Pixels {
+                    x,
+                    y,
+                    width,
+                    height,
+                    rgba,
+                    ..
+                } => framebuffer.apply_update(rect(*x, *y, *width, *height), rgba),
+                DrawOp::Copy {
+                    src_x,
+                    src_y,
+                    x,
+                    y,
+                    width,
+                    height,
+                } => framebuffer.copy_rect(
+                    rect(*src_x, *src_y, *width, *height),
+                    u32::from(*x),
+                    u32::from(*y),
+                ),
+            };
+            result.map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+fn rect(x: u16, y: u16, width: u16, height: u16) -> Rect {
+    Rect::new(
+        u32::from(x),
+        u32::from(y),
+        u32::from(width),
+        u32::from(height),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use transitus_core::model::{
+        FolderId, ProxyRef, SessionId, SshAuthMethod, SshSessionConfig, VncSessionConfig,
+    };
+    use transitus_display::Framebuffer;
+
+    use super::*;
+
+    fn vnc(proxy: Option<ProxyRef>, security: VncSecurityPreference) -> Session {
+        Session {
+            id: SessionId::random(),
+            name: "kvm".into(),
+            folder: FolderId::random(),
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Vnc(VncSessionConfig {
+                host: "10.0.0.5".into(),
+                port: 5901,
+                display: VncDisplaySettings {
+                    security,
+                    ..VncDisplaySettings::default()
+                },
+                credential: None,
+                proxy,
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+        }
+    }
+
+    #[test]
+    fn a_saved_session_resolves_its_jump_chain_and_security_preference() {
+        let jump = Session {
+            id: SessionId::random(),
+            name: "bastion".into(),
+            folder: FolderId::random(),
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                host: "bastion.lan".into(),
+                port: 22,
+                auth_method: SshAuthMethod::Password,
+                algorithm_profile: None,
+                credential: None,
+                proxy: None,
+                transfer_mode: Default::default(),
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+        };
+        let target = vnc(
+            Some(ProxyRef::Session(jump.id)),
+            VncSecurityPreference::VncAuth,
+        );
+        let store: HashMap<SessionId, Session> =
+            [(jump.id, jump.clone()), (target.id, target.clone())].into();
+
+        let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System)
+            .expect("a VNC session")
+            .expect("resolves");
+        assert_eq!(resolved.route(), "bastion -> kvm");
+        assert!(resolved.chain.is_some());
+        let registry = resolved.registry();
+        assert!(registry.contains(2) && !registry.contains(1) && !registry.contains(19));
+
+        let direct = VncTarget::from_session(
+            &vnc(None, VncSecurityPreference::Auto),
+            &store,
+            &ProxyMode::System,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(direct.chain.is_none());
+        assert!(direct.registry().contains(19));
+        assert!(VncTarget::from_session(&jump, &store, &ProxyMode::System).is_none());
+    }
+
+    #[test]
+    fn the_sink_resizes_draws_and_copies_and_refuses_out_of_bounds_updates() {
+        let shared = SharedFramebuffer::new(Framebuffer::new(1, 1).unwrap());
+        let mut sink = DisplaySink(shared.clone());
+        sink.apply(&[
+            DrawOp::Resize {
+                width: 4,
+                height: 2,
+            },
+            DrawOp::Pixels {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                encoding: 0,
+                rgba: vec![9, 8, 7, 255],
+            },
+            DrawOp::Copy {
+                src_x: 0,
+                src_y: 0,
+                x: 3,
+                y: 1,
+                width: 1,
+                height: 1,
+            },
+        ])
+        .unwrap();
+        {
+            let framebuffer = shared.lock();
+            assert_eq!((framebuffer.width(), framebuffer.height()), (4, 2));
+            let last = &framebuffer.pixels()[(4 + 3) * 4..];
+            assert_eq!(last, &[9, 8, 7, 255]);
+        }
+        assert!(
+            sink.apply(&[DrawOp::Pixels {
+                x: 4,
+                y: 0,
+                width: 1,
+                height: 1,
+                encoding: 0,
+                rgba: vec![0; 4],
+            }])
+            .is_err()
+        );
+    }
+}

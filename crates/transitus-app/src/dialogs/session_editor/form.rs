@@ -43,6 +43,13 @@ pub enum FieldId {
     SerialParity,
     SerialStopBits,
     SerialFlowControl,
+    // VNC tab (7-9)
+    VncSecurity,
+    VncUsername,
+    VncPlaintext,
+    VncViewOnly,
+    VncScale,
+    VncClipboard,
 }
 
 impl FieldId {

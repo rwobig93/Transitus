@@ -12,6 +12,7 @@ mod session_lock;
 mod settings_screen;
 mod strings;
 mod theme;
+mod vnc;
 mod widgets;
 mod window_modes;
 mod windows;

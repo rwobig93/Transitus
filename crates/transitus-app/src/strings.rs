@@ -1551,6 +1551,144 @@ pub fn button_bars_store_error(error: &dyn Display) -> String {
 pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
 pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
 
+// 7-9 VNC
+pub const VNC_VIEW_ONLY: &str = "View only";
+pub const VNC_INTERACTIVE: &str = "Interactive";
+pub const VNC_QEMU_KEYS: &str = "QEMU key events";
+pub const VNC_WARNING_UNENCRYPTED: &str = "Warning: this VNC connection is not encrypted. The \
+     screen, keystrokes and clipboard can be read on the network.";
+pub const VNC_WARNING_TUNNEL_HINT: &str =
+    "Use VeNCrypt with TLS or connect through an SSH jump host to protect it.";
+pub const VNC_WARNING_LEGACY_CRYPTO: &str = "Warning: the password exchange uses legacy \
+     cryptography (DES or MD5) that can be cracked offline from a capture.";
+pub const VNC_TRUST_STORE: &str = "Trust and remember";
+pub const VNC_TRUST_ONCE: &str = "Trust once";
+pub const VNC_TRUST_REJECT: &str = "Reject";
+pub const VNC_IDENTITY_CHECK: &str =
+    "Compare the fingerprint with the one the server shows before trusting it.";
+pub const VNC_PASSWORD_LABEL: &str = "Password";
+pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";
+pub const VNC_CONNECT: &str = "Connect";
+pub const VNC_NO_RUNTIME: &str = "VNC sessions need the async runtime, which is not running";
+pub const EDITOR_LABEL_VNC_SECURITY: &str = "Security type";
+pub const EDITOR_LABEL_VNC_USERNAME: &str = "Username";
+pub const EDITOR_PLACEHOLDER_VNC_USERNAME: &str = "For VeNCrypt Plain, ARD, RA2 and jump hosts";
+pub const EDITOR_LABEL_VNC_PLAINTEXT: &str = "VeNCrypt Plain (no TLS)";
+pub const EDITOR_LABEL_VNC_VIEW_ONLY: &str = "Open view only";
+pub const EDITOR_LABEL_VNC_SCALE: &str = "Scaling";
+pub const EDITOR_LABEL_VNC_CLIPBOARD: &str = "Clipboard";
+pub const EDITOR_VNC_WARNING: &str = "Classic VNC authentication and no-auth sessions are not \
+     encrypted; prefer VeNCrypt or an SSH jump host (General tab).";
+
+pub fn vnc_security_label(
+    preference: transitus_core::model::VncSecurityPreference,
+) -> &'static str {
+    use transitus_core::model::VncSecurityPreference as P;
+    match preference {
+        P::Auto => "Strongest available",
+        P::None => "None (no authentication)",
+        P::VncAuth => "VNC password (DES)",
+        P::VeNCrypt => "VeNCrypt (TLS)",
+        P::Tight => "Tight",
+        P::Ra2 => "RealVNC RA2",
+        P::Ard => "Apple Remote Desktop",
+    }
+}
+
+pub fn vnc_scale_label(mode: transitus_core::model::VncScaleMode) -> &'static str {
+    use transitus_core::model::VncScaleMode as S;
+    match mode {
+        S::Smart => "Sharp (whole factors)",
+        S::Fit => "Fit to tab",
+        S::Actual => "Actual size",
+    }
+}
+
+pub fn vnc_clipboard_label(clipboard: transitus_core::model::VncClipboard) -> &'static str {
+    use transitus_core::model::VncClipboard as C;
+    match clipboard {
+        C::Off => "Off",
+        C::ToRemote => "Send to the server only",
+        C::FromRemote => "Receive from the server only",
+        C::Both => "Both directions",
+    }
+}
+
+pub fn vnc_allow_label(allowed: bool) -> &'static str {
+    if allowed { "Allowed" } else { "Refused" }
+}
+
+pub fn vnc_yes_no(value: bool) -> &'static str {
+    if value { "Yes" } else { "No" }
+}
+
+/// The negotiated security, for the session bar.
+pub fn vnc_negotiated(security: transitus_rfb::security::NegotiatedSecurity) -> String {
+    use transitus_rfb::security::{NegotiatedSecurity as N, TightAuth, VencryptSubtype as V};
+    match security {
+        N::None => "no authentication".to_owned(),
+        N::VncAuth => "VNC password".to_owned(),
+        N::Tight(TightAuth::None) => "Tight, no authentication".to_owned(),
+        N::Tight(TightAuth::VncAuth) => "Tight, VNC password".to_owned(),
+        N::VeNCrypt(subtype) => {
+            let name = match subtype {
+                V::Plain => "Plain, no TLS",
+                V::TlsNone => "anonymous TLS",
+                V::TlsVnc => "anonymous TLS, VNC password",
+                V::TlsPlain => "anonymous TLS, username and password",
+                V::X509None => "TLS",
+                V::X509Vnc => "TLS, VNC password",
+                V::X509Plain => "TLS, username and password",
+            };
+            format!("VeNCrypt ({name})")
+        }
+        N::Ra2(variant) => format!("RealVNC {variant:?}"),
+        N::Ard => "Apple Remote Desktop".to_owned(),
+    }
+}
+
+/// The summary line of a VNC tab: state, name and route, negotiated security.
+pub fn vnc_summary(state: &str, route: &str, detail: Option<&str>) -> String {
+    match detail {
+        Some(detail) => format!("{state}  |  {route}  |  {detail}"),
+        None => format!("{state}  |  {route}"),
+    }
+}
+
+pub const VNC_STATE_CONNECTING: &str = "Connecting";
+pub const VNC_STATE_CONNECTED: &str = "Connected";
+pub const VNC_STATE_DISCONNECTED: &str = "Disconnected";
+
+pub fn vnc_state_reconnecting(attempt: u32, max: u32, reason: &str) -> String {
+    format!("Connection lost ({reason}); reconnect {attempt} of {max}")
+}
+
+pub fn vnc_state_failed(error: &str) -> String {
+    format!("Failed: {error}")
+}
+
+pub fn vnc_identity_title(kind: transitus_rfb::security::IdentityKind, endpoint: &str) -> String {
+    use transitus_rfb::security::IdentityKind;
+    match kind {
+        IdentityKind::TlsCertificate => {
+            format!("The TLS certificate of {endpoint} is not trusted by this computer")
+        }
+        IdentityKind::Ra2PublicKey => format!("{endpoint} presented an unknown RA2 server key"),
+    }
+}
+
+pub fn vnc_identity_fingerprint(fingerprint: &str) -> String {
+    format!("Fingerprint: {fingerprint}")
+}
+
+pub fn vnc_identity_chain_error(error: &str) -> String {
+    format!("Certificate check: {error}")
+}
+
+pub fn vnc_clipboard_failed(error: &dyn Display) -> String {
+    format!("Clipboard transfer failed: {error}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

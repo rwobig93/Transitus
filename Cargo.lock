@@ -5510,6 +5510,7 @@ dependencies = [
  "transitus-core",
  "transitus-display",
  "transitus-proto",
+ "transitus-rfb",
  "transitus-serial",
  "transitus-ssh",
  "transitus-telnet",

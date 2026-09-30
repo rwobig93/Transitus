@@ -239,6 +239,12 @@ pub trait Connector {
     /// Starts connecting `spec` with an initial terminal size of `cols` x `rows`. An `Err` is
     /// a configuration problem shown as the reason; network errors arrive through the lifecycle.
     fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String>;
+
+    /// A 5-4 chain connector whose SSH hops log in as `username`, with the same verifier,
+    /// prompts and credentials as terminal sessions, for display protocols that tunnel (7-9).
+    fn chain_connector(&self, _username: &str) -> Option<ChainConnector> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -969,6 +975,10 @@ fn serial_launch<B: PortBackend>(
 }
 
 impl Connector for SystemConnector {
+    fn chain_connector(&self, username: &str) -> Option<ChainConnector> {
+        Some(self.chain_connector(self.shared(username, self.profiles())))
+    }
+
     fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String> {
         match &spec.target {
             Target::Ssh(ssh) => self.launch_ssh(ssh, cols, rows),

@@ -1,0 +1,830 @@
+//! One VNC tab ([`VncTab`], a workspace `Content`): the remote display, the connection behind
+//! it, its bar (state, view-only, disconnect/reconnect, the standing security warnings) and
+//! the in-tab questions (unknown server identity, password).
+//!
+//! Widget and bar messages reach the tab through the workspace ([`TabMessage`], routed by
+//! display id); connection events come through the app's VNC hub (`super::Message`, routed by
+//! tab id). Closing the tab drops the tab, which aborts its connection task.
+
+use std::sync::Arc;
+
+use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::{Alignment, Element, Length, Task, window};
+use tokio::sync::oneshot;
+use transitus_core::model::VncScaleMode;
+use transitus_display::{
+    ClipboardBridge, ClipboardContent, ClipboardError, CursorImage, Framebuffer, ScaleMode,
+    SharedFramebuffer,
+};
+use transitus_rfb::pseudo::ServerFeatures;
+use transitus_rfb::security::{BoxFuture, IdentityPrompter, PresentedIdentity, TrustDecision};
+use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
+use zeroize::Zeroizing;
+
+use super::connect::Recipe;
+use super::input::{Outbound, VncInput};
+use super::{Hub, Message, Reply};
+use crate::session::status_bar::clean_remote_text;
+use crate::strings;
+use crate::widgets::remote_display::{self, Event, RemoteDisplay};
+use crate::workspace::TabId;
+
+/// Longest desktop name shown.
+const MAX_NAME: usize = 80;
+
+/// A message for the VNC tab whose display has [`id`](TabMessage::id).
+#[derive(Clone, Debug)]
+pub struct TabMessage {
+    id: u64,
+    action: Action,
+}
+
+impl TabMessage {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Action {
+    Display(remote_display::Message),
+    Reconnect,
+    Disconnect,
+    ViewOnly(bool),
+    Trust(TrustDecision),
+    PasswordInput(String),
+    LocalClipboard(Option<String>),
+    ClipboardSent(Result<(), ClipboardError>),
+}
+
+/// Where the connection stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabState {
+    /// Not started (no tab id yet, or no runtime).
+    Idle,
+    Connecting,
+    Connected,
+    Reconnecting {
+        attempt: u32,
+        max_attempts: u32,
+        reason: String,
+    },
+    Closed {
+        error: Option<String>,
+    },
+}
+
+/// An unknown server identity waiting for the user.
+struct IdentityPrompt {
+    identity: PresentedIdentity,
+    reply: Reply<TrustDecision>,
+}
+
+struct Live {
+    handle: SessionHandle,
+    _task: ConnectionTask,
+}
+
+/// One VNC tab. See the module docs.
+pub struct VncTab {
+    tab: Option<TabId>,
+    display: RemoteDisplay,
+    recipe: Arc<Recipe>,
+    hub: Hub,
+    generation: u64,
+    live: Option<Live>,
+    state: TabState,
+    info: Option<SessionInfo>,
+    features: ServerFeatures,
+    view_only: bool,
+    input: VncInput,
+    clipboard: ClipboardBridge,
+    /// The local text last offered to the server, so a refocus does not resend it.
+    offered: Option<String>,
+    prompt: Option<IdentityPrompt>,
+    /// Password typed into the tab (used instead of the stored one), and its draft.
+    typed: Option<Zeroizing<Vec<u8>>>,
+    draft: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for VncTab {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VncTab")
+            .field("tab", &self.tab)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VncTab {
+    pub fn new(recipe: Arc<Recipe>, hub: Hub) -> Self {
+        // Replaced by the server's size at connect.
+        let framebuffer = Framebuffer::new(1, 1).unwrap_or_else(|_| unreachable!("1x1 is valid"));
+        let mut display = RemoteDisplay::new(SharedFramebuffer::new(framebuffer));
+        let settings = &recipe.target.settings;
+        display.set_scale_mode(match settings.scale {
+            VncScaleMode::Smart => ScaleMode::Smart,
+            VncScaleMode::Fit => ScaleMode::Fit,
+            VncScaleMode::Actual => ScaleMode::Actual,
+        });
+        // VNC has no desktop scale factor: the server's pixels are drawn as they are.
+        display.set_negotiated_scale(1.0);
+        Self {
+            tab: None,
+            view_only: settings.view_only,
+            display,
+            recipe,
+            hub,
+            generation: 0,
+            live: None,
+            state: TabState::Idle,
+            info: None,
+            features: ServerFeatures::default(),
+            input: VncInput::default(),
+            clipboard: ClipboardBridge::default(),
+            offered: None,
+            prompt: None,
+            typed: None,
+            draft: Zeroizing::new(String::new()),
+        }
+    }
+
+    /// The display id [`TabMessage`]s are routed by.
+    pub fn id(&self) -> u64 {
+        self.display.id()
+    }
+
+    #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
+    pub fn state(&self) -> &TabState {
+        &self.state
+    }
+
+    #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
+    pub fn info(&self) -> Option<&SessionInfo> {
+        self.info.as_ref()
+    }
+
+    #[allow(
+        dead_code,
+        reason = "7-6 opens per-monitor displays and reads the framebuffer"
+    )]
+    pub fn display(&self) -> &RemoteDisplay {
+        &self.display
+    }
+
+    /// The standing security warnings of the session: shown for its whole life, with no way to
+    /// dismiss them (`security.md` section 4).
+    pub fn warnings(&self) -> Vec<&'static str> {
+        let Some(info) = &self.info else {
+            return Vec::new();
+        };
+        let classification = info.classification();
+        let mut warnings = Vec::new();
+        if classification.is_unencrypted() {
+            warnings.push(strings::VNC_WARNING_UNENCRYPTED);
+            // A recommendation, not a requirement (7-5): only when not tunnelled already.
+            if self.recipe.target.chain.is_none() {
+                warnings.push(strings::VNC_WARNING_TUNNEL_HINT);
+            }
+        }
+        if classification.legacy_crypto {
+            warnings.push(strings::VNC_WARNING_LEGACY_CRYPTO);
+        }
+        warnings
+    }
+
+    /// Starts the first connection once the tab has its id.
+    pub fn start(&mut self, tab: TabId) {
+        self.tab = Some(tab);
+        self.connect();
+    }
+
+    fn connect(&mut self) {
+        let Some(tab) = self.tab else {
+            return;
+        };
+        self.live = None;
+        self.prompt = None;
+        self.generation += 1;
+        if tokio::runtime::Handle::try_current().is_err() {
+            self.state = TabState::Closed {
+                error: Some(strings::VNC_NO_RUNTIME.to_owned()),
+            };
+            return;
+        }
+        let generation = self.generation;
+        let prompter = Arc::new(TabPrompter {
+            hub: self.hub.clone(),
+            tab,
+            generation,
+        });
+        let hub = self.hub.clone();
+        let deliver = move |event| {
+            hub.send(Message::Session {
+                tab,
+                generation,
+                event,
+            })
+        };
+        let typed = self.typed.as_ref().map(|password| password.as_slice());
+        match self
+            .recipe
+            .spawn(self.display.framebuffer().clone(), typed, prompter, deliver)
+        {
+            Ok((handle, task)) => {
+                if self.view_only {
+                    handle.set_view_only(true);
+                }
+                self.live = Some(Live {
+                    handle,
+                    _task: task,
+                });
+                self.state = TabState::Connecting;
+            }
+            Err(error) => self.state = TabState::Closed { error: Some(error) },
+        }
+    }
+
+    fn handle(&self) -> Option<&SessionHandle> {
+        self.live.as_ref().map(|live| &live.handle)
+    }
+
+    // ---- connection events (from the hub) ----
+
+    /// Applies an event of connection `generation`; events of older connections are dropped.
+    pub fn on_session_event(&mut self, generation: u64, event: SessionEvent) -> Task<Message> {
+        if generation != self.generation {
+            return Task::none();
+        }
+        match event {
+            SessionEvent::Link(LinkState::Connecting) => self.state = TabState::Connecting,
+            SessionEvent::Link(LinkState::Reconnecting {
+                attempt,
+                max_attempts,
+                reason,
+                ..
+            }) => {
+                self.state = TabState::Reconnecting {
+                    attempt,
+                    max_attempts,
+                    reason,
+                }
+            }
+            SessionEvent::Link(LinkState::Closed { error }) => {
+                self.state = TabState::Closed { error };
+                self.prompt = None;
+                self.live = None;
+            }
+            SessionEvent::Connected(info) => {
+                self.info = Some(info);
+                self.state = TabState::Connected;
+                // A connection starts with no confirmed extensions.
+                self.features = ServerFeatures::default();
+                self.input = VncInput::default();
+            }
+            SessionEvent::Redraw => {
+                if let Some(handle) = self.handle() {
+                    handle.redraw_taken();
+                }
+            }
+            SessionEvent::Cursor(cursor) => {
+                let image = if cursor.is_hidden() {
+                    Ok(CursorImage::hidden())
+                } else {
+                    CursorImage::new(
+                        u32::from(cursor.width),
+                        u32::from(cursor.height),
+                        (u32::from(cursor.hotspot_x), u32::from(cursor.hotspot_y)),
+                        cursor.rgba,
+                    )
+                };
+                match image {
+                    Ok(image) => self.display.set_cursor(image),
+                    Err(err) => tracing::debug!(error = %err, "VNC cursor shape refused"),
+                }
+            }
+            SessionEvent::Features(features) => self.features = features,
+            SessionEvent::Bell => {}
+            SessionEvent::ClipboardText(text) => {
+                return self.receive_clipboard(async move { Ok::<_, String>(text) });
+            }
+            SessionEvent::ClipboardOffered => {
+                if let Some(handle) = self.handle() {
+                    let request = handle.request_clipboard();
+                    return self.receive_clipboard(request);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Brings remote clipboard text home through the bridge (timeout, size cap), when the
+    /// session allows that direction.
+    fn receive_clipboard(
+        &mut self,
+        transfer: impl Future<Output = Result<String, String>> + Send + 'static,
+    ) -> Task<Message> {
+        let (Some(tab), true) = (
+            self.tab,
+            self.recipe.target.settings.clipboard.from_remote(),
+        ) else {
+            return Task::none();
+        };
+        let generation = self.generation;
+        let received = self
+            .clipboard
+            .receive(async move { transfer.await.map(ClipboardContent::Text) });
+        Task::perform(received, move |result| Message::ClipboardReceived {
+            tab,
+            generation,
+            result: result.map(|ClipboardContent::Text(text)| text),
+        })
+    }
+
+    /// The server's clipboard text arrived (or failed): put it on the local clipboard.
+    pub fn on_clipboard_received(
+        &mut self,
+        generation: u64,
+        result: Result<String, ClipboardError>,
+    ) -> Task<Message> {
+        match result {
+            Ok(text) if generation == self.generation => {
+                // Remember it so focusing the tab does not send it straight back.
+                self.offered = Some(text.clone());
+                iced::clipboard::write(text)
+            }
+            Ok(_) => Task::none(),
+            Err(err) => {
+                tracing::debug!(error = %strings::vnc_clipboard_failed(&err), "VNC clipboard");
+                Task::none()
+            }
+        }
+    }
+
+    /// The server's identity needs the user (TLS certificate or RA2 key not trusted yet).
+    pub fn on_identity(
+        &mut self,
+        generation: u64,
+        identity: PresentedIdentity,
+        reply: Reply<TrustDecision>,
+    ) {
+        if generation == self.generation {
+            self.prompt = Some(IdentityPrompt { identity, reply });
+        }
+    }
+
+    // ---- UI (through the workspace) ----
+
+    fn message(&self, action: Action) -> TabMessage {
+        TabMessage {
+            id: self.id(),
+            action,
+        }
+    }
+
+    pub fn update(&mut self, message: TabMessage) -> Task<TabMessage> {
+        if message.id != self.id() {
+            return Task::none();
+        }
+        match message.action {
+            Action::Display(message) => return self.on_display(message),
+            Action::Reconnect => {
+                if !self.draft.is_empty() {
+                    self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
+                    self.draft = Zeroizing::new(String::new());
+                }
+                self.connect();
+            }
+            Action::Disconnect => {
+                if let Some(handle) = self.handle() {
+                    handle.close();
+                }
+            }
+            Action::ViewOnly(view_only) => {
+                self.view_only = view_only;
+                if let Some(handle) = self.handle() {
+                    handle.set_view_only(view_only);
+                }
+            }
+            Action::Trust(decision) => {
+                if let Some(prompt) = self.prompt.take() {
+                    prompt.reply.send(decision);
+                }
+            }
+            Action::PasswordInput(value) => self.draft = Zeroizing::new(value),
+            Action::LocalClipboard(Some(text)) => return self.offer_clipboard(text),
+            Action::LocalClipboard(None) => {}
+            Action::ClipboardSent(result) => {
+                if let Err(err) = result {
+                    tracing::debug!(error = %strings::vnc_clipboard_failed(&err), "VNC clipboard");
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn on_display(&mut self, message: remote_display::Message) -> Task<TabMessage> {
+        let had_keyboard = self.display.has_keyboard();
+        let event = self.display.update(message);
+        let mut tasks = Vec::new();
+        match event {
+            Some(Event::Input(events)) => self.send_input(events),
+            // VNC servers keep their own size (SetDesktopSize is not implemented); the scale
+            // mode fits the image and the negotiated scale stays 1.0.
+            Some(Event::Resize(_)) | None => {}
+            Some(Event::ToggleFullscreen) => tasks.push(toggle_fullscreen()),
+        }
+        // Focus came back: offer what was copied elsewhere meanwhile, if allowed.
+        if !had_keyboard
+            && self.display.has_keyboard()
+            && self.recipe.target.settings.clipboard.to_remote()
+            && !self.view_only
+            && self.state == TabState::Connected
+        {
+            let id = self.id();
+            tasks.push(iced::clipboard::read().map(move |text| TabMessage {
+                id,
+                action: Action::LocalClipboard(text),
+            }));
+        }
+        Task::batch(tasks)
+    }
+
+    fn send_input(&mut self, events: Vec<transitus_display::RemoteInputEvent>) {
+        let Some(handle) = self.live.as_ref().map(|live| live.handle.clone()) else {
+            return;
+        };
+        if self.view_only {
+            return;
+        }
+        for event in events {
+            for outbound in self.input.translate(event) {
+                let queued = match outbound {
+                    Outbound::Key {
+                        down,
+                        keysym,
+                        keycode,
+                    } => handle.key(down, keysym, keycode),
+                    Outbound::Pointer { buttons, x, y } => handle.pointer(buttons, x, y),
+                };
+                if !queued {
+                    tracing::debug!("VNC input dropped: the connection is not keeping up");
+                }
+            }
+        }
+    }
+
+    fn offer_clipboard(&mut self, text: String) -> Task<TabMessage> {
+        if self.offered.as_deref() == Some(text.as_str()) || text.is_empty() {
+            return Task::none();
+        }
+        let Some(handle) = self.handle().cloned() else {
+            return Task::none();
+        };
+        self.offered = Some(text.clone());
+        let sent = self
+            .clipboard
+            .send(ClipboardContent::Text(text), move |content| {
+                let ClipboardContent::Text(text) = content;
+                handle.send_clipboard(text)
+            });
+        let id = self.id();
+        Task::perform(sent, move |result| TabMessage {
+            id,
+            action: Action::ClipboardSent(result),
+        })
+    }
+
+    // ---- view ----
+
+    pub fn view(&self) -> Element<'_, TabMessage> {
+        let body: Element<'_, TabMessage> = if let Some(prompt) = &self.prompt {
+            self.identity_view(prompt)
+        } else if self.info.is_some()
+            && matches!(
+                self.state,
+                TabState::Connected | TabState::Reconnecting { .. }
+            )
+        {
+            let id = self.id();
+            self.display.view().map(move |message| TabMessage {
+                id,
+                action: Action::Display(message),
+            })
+        } else if matches!(self.state, TabState::Closed { .. }) && self.recipe_needs_password() {
+            self.password_view()
+        } else {
+            container(text(self.summary()).style(text::secondary))
+                .center(Length::Fill)
+                .into()
+        };
+        column![self.bar(), body].height(Length::Fill).into()
+    }
+
+    /// Whether a password field is offered after a failure: no stored password to use.
+    fn recipe_needs_password(&self) -> bool {
+        !self.recipe.has_stored_password()
+    }
+
+    fn summary(&self) -> String {
+        let state = match &self.state {
+            TabState::Idle | TabState::Connecting => strings::VNC_STATE_CONNECTING.to_owned(),
+            TabState::Connected => strings::VNC_STATE_CONNECTED.to_owned(),
+            TabState::Reconnecting {
+                attempt,
+                max_attempts,
+                reason,
+            } => strings::vnc_state_reconnecting(*attempt, *max_attempts, reason),
+            TabState::Closed { error: None } => strings::VNC_STATE_DISCONNECTED.to_owned(),
+            TabState::Closed { error: Some(error) } => strings::vnc_state_failed(error),
+        };
+        let route = match &self.info {
+            Some(info) => format!(
+                "{} ({})",
+                clean_remote_text(&info.name, MAX_NAME),
+                self.recipe.target.route()
+            ),
+            None => self.recipe.target.route(),
+        };
+        let mut detail = self
+            .info
+            .as_ref()
+            .map(|info| strings::vnc_negotiated(info.security));
+        if self.features.qemu_key_event()
+            && let Some(detail) = &mut detail
+        {
+            detail.push_str(", ");
+            detail.push_str(strings::VNC_QEMU_KEYS);
+        }
+        strings::vnc_summary(&state, &route, detail.as_deref())
+    }
+
+    fn bar(&self) -> Element<'_, TabMessage> {
+        let closed = matches!(self.state, TabState::Closed { .. } | TabState::Idle);
+        let action = if closed {
+            button(text(strings::SESSION_RECONNECT).size(12))
+                .padding([1, 8])
+                .on_press(self.message(Action::Reconnect))
+        } else {
+            button(text(strings::SESSION_DISCONNECT).size(12))
+                .padding([1, 8])
+                .style(button::secondary)
+                .on_press(self.message(Action::Disconnect))
+        };
+        let mode = if self.view_only {
+            strings::VNC_INTERACTIVE
+        } else {
+            strings::VNC_VIEW_ONLY
+        };
+        let toggle = button(text(mode).size(12))
+            .padding([1, 8])
+            .style(button::secondary)
+            .on_press(self.message(Action::ViewOnly(!self.view_only)));
+        let summary = row![
+            text(self.summary()).size(13),
+            space::horizontal(),
+            toggle,
+            action
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut lines = column![summary].spacing(2);
+        for warning in self.warnings() {
+            lines = lines.push(text(warning).size(13).style(text::danger));
+        }
+        container(lines)
+            .padding([2, 8])
+            .width(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    fn identity_view<'a>(&'a self, prompt: &'a IdentityPrompt) -> Element<'a, TabMessage> {
+        let identity = &prompt.identity;
+        let endpoint = crate::session::spec::endpoint(&identity.host, identity.port);
+        let mut lines = column![
+            text(strings::vnc_identity_title(identity.kind, &endpoint)).size(16),
+            text(strings::vnc_identity_fingerprint(
+                &identity.display_fingerprint
+            ))
+            .font(iced::Font::MONOSPACE),
+        ]
+        .spacing(8)
+        .max_width(640);
+        if let Some(error) = &identity.chain_error {
+            lines = lines.push(text(strings::vnc_identity_chain_error(error)).size(13));
+        }
+        lines = lines.push(text(strings::VNC_IDENTITY_CHECK).size(13));
+        let buttons = row![
+            button(text(strings::VNC_TRUST_STORE))
+                .on_press(self.message(Action::Trust(TrustDecision::AcceptAndStore))),
+            button(text(strings::VNC_TRUST_ONCE))
+                .style(button::secondary)
+                .on_press(self.message(Action::Trust(TrustDecision::AcceptOnce))),
+            button(text(strings::VNC_TRUST_REJECT))
+                .style(button::danger)
+                .on_press(self.message(Action::Trust(TrustDecision::Reject))),
+        ]
+        .spacing(8);
+        container(lines.push(buttons)).center(Length::Fill).into()
+    }
+
+    fn password_view(&self) -> Element<'_, TabMessage> {
+        let id = self.id();
+        let input = text_input(strings::VNC_PASSWORD_PLACEHOLDER, &self.draft)
+            .secure(true)
+            .on_input(move |value| TabMessage {
+                id,
+                action: Action::PasswordInput(value),
+            })
+            .on_submit(self.message(Action::Reconnect))
+            .width(280);
+        let form = column![
+            text(self.summary()).style(text::secondary),
+            row![text(strings::VNC_PASSWORD_LABEL), input]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            button(text(strings::VNC_CONNECT)).on_press(self.message(Action::Reconnect)),
+        ]
+        .spacing(10)
+        .max_width(640);
+        container(form).center(Length::Fill).into()
+    }
+}
+
+/// Toggles full screen for the window that has focus (Ctrl+Alt+Enter in the display).
+fn toggle_fullscreen() -> Task<TabMessage> {
+    window::latest().and_then(|id| {
+        window::mode(id).then(move |mode| {
+            let next = if mode == window::Mode::Fullscreen {
+                window::Mode::Windowed
+            } else {
+                window::Mode::Fullscreen
+            };
+            window::set_mode(id, next)
+        })
+    })
+}
+
+/// Hands identity questions of connection `generation` to the tab and waits for the answer
+/// (7-8 bounds the wait and fails closed).
+struct TabPrompter {
+    hub: Hub,
+    tab: TabId,
+    generation: u64,
+}
+
+impl IdentityPrompter for TabPrompter {
+    fn confirm_identity<'a>(
+        &'a self,
+        identity: &'a PresentedIdentity,
+    ) -> BoxFuture<'a, TrustDecision> {
+        let (tx, rx) = oneshot::channel();
+        let asked = self.hub.send(Message::Identity {
+            tab: self.tab,
+            generation: self.generation,
+            identity: Box::new(identity.clone()),
+            reply: Reply::new(tx),
+        });
+        Box::pin(async move {
+            if !asked {
+                return TrustDecision::Unavailable;
+            }
+            rx.await.unwrap_or(TrustDecision::Unavailable)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::model::VncDisplaySettings;
+    use transitus_rfb::security::{
+        Fingerprint, IdentityKind, MemoryPinStore, NegotiatedSecurity, TightAuth, VencryptSubtype,
+    };
+    use transitus_rfb::session::{ReconnectPolicy, SessionState};
+    use transitus_rfb::version::ProtocolVersion;
+
+    use super::*;
+    use crate::vnc::connect::VncTarget;
+
+    fn tab() -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let recipe = Recipe {
+            target: VncTarget {
+                title: "kvm".into(),
+                host: "kvm.lan".into(),
+                port: 5900,
+                settings: VncDisplaySettings::default(),
+                credential: None,
+                chain: None,
+            },
+            vault: None,
+            pins: Arc::new(MemoryPinStore::new()),
+            chains: None,
+            policy: ReconnectPolicy::default(),
+        };
+        (VncTab::new(Arc::new(recipe), Hub(tx)), rx)
+    }
+
+    fn connected(tab: &mut VncTab, security: NegotiatedSecurity) {
+        let info = SessionInfo {
+            name: "desk".into(),
+            width: 8,
+            height: 8,
+            state: SessionState {
+                version: ProtocolVersion::Rfb38,
+                security_type: security.security_type(),
+                weak_auth: security.classification().is_weak(),
+            },
+            security,
+        };
+        let _ = tab.on_session_event(0, SessionEvent::Connected(info));
+    }
+
+    #[test]
+    fn the_warnings_follow_the_negotiated_security_and_stay_for_the_session() {
+        let (mut tab, _hub) = tab();
+        assert!(tab.warnings().is_empty(), "nothing before connecting");
+
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        assert_eq!(
+            tab.warnings(),
+            vec![
+                strings::VNC_WARNING_UNENCRYPTED,
+                strings::VNC_WARNING_TUNNEL_HINT,
+                strings::VNC_WARNING_LEGACY_CRYPTO
+            ]
+        );
+        // Other traffic and even the end of the connection do not clear them.
+        let _ = tab.on_session_event(0, SessionEvent::Bell);
+        let closed = LinkState::Closed {
+            error: Some("reset".into()),
+        };
+        let _ = tab.on_session_event(0, SessionEvent::Link(closed));
+        assert_eq!(tab.warnings().len(), 3);
+
+        connected(
+            &mut tab,
+            NegotiatedSecurity::VeNCrypt(VencryptSubtype::X509Vnc),
+        );
+        assert!(tab.warnings().is_empty(), "no warning for a TLS session");
+        connected(&mut tab, NegotiatedSecurity::Tight(TightAuth::None));
+        assert_eq!(tab.warnings().len(), 2);
+        // Events of another connection number are ignored.
+        let stale = SessionEvent::Link(LinkState::Connecting);
+        let _ = tab.on_session_event(7, stale);
+        assert_eq!(tab.state, TabState::Connected);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_identity_is_asked_in_the_tab_and_the_answer_reaches_the_connection() {
+        let (mut tab, mut hub) = tab();
+        let prompter = TabPrompter {
+            hub: tab.hub.clone(),
+            tab: TabId::test(1),
+            generation: 0,
+        };
+        let identity = PresentedIdentity {
+            host: "kvm.lan".into(),
+            port: 5900,
+            kind: IdentityKind::TlsCertificate,
+            fingerprint: Fingerprint::of(b"cert"),
+            display_fingerprint: Fingerprint::of(b"cert").to_string(),
+            chain_error: Some("UnknownIssuer".into()),
+        };
+        let asked = identity.clone();
+        let answer = tokio::spawn(async move { prompter.confirm_identity(&asked).await });
+
+        let Some(Message::Identity {
+            identity: shown,
+            reply,
+            generation,
+            ..
+        }) = hub.recv().await
+        else {
+            panic!("an identity question");
+        };
+        assert_eq!(*shown, identity);
+        tab.on_identity(generation, *shown, reply);
+        assert!(tab.prompt.is_some());
+        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptAndStore)));
+        assert!(tab.prompt.is_none());
+        assert_eq!(answer.await.unwrap(), TrustDecision::AcceptAndStore);
+    }
+
+    #[test]
+    fn view_only_follows_the_toggle_and_a_tab_without_a_connection_sends_nothing() {
+        let (mut tab, _hub) = tab();
+        assert!(
+            !tab.view_only,
+            "interactive unless the session says otherwise"
+        );
+        let _ = tab.update(tab.message(Action::ViewOnly(true)));
+        assert!(tab.view_only);
+        tab.send_input(vec![transitus_display::RemoteInputEvent::PointerMove {
+            x: 1,
+            y: 1,
+        }]);
+        assert_eq!(tab.state, TabState::Idle);
+    }
+}

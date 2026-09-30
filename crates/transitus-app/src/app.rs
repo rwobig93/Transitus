@@ -102,6 +102,8 @@ pub enum Message {
     ButtonBar(button_bar_panel::Message),
     /// The remote display widget (7-1); only its debug demo panel until 7-2/7-9 own displays.
     RemoteDisplay(crate::widgets::remote_display::Message),
+    /// VNC sessions (7-9): connection events, routed to their tabs.
+    Vnc(crate::vnc::Message),
 }
 
 /// The application state.
@@ -128,6 +130,8 @@ pub struct App {
     sessions: Sessions,
     /// Which session tabs have an SFTP panel open (opened on demand from the session bar).
     session_sftp: SessionSftp,
+    /// VNC session tabs (7-9).
+    vnc: crate::vnc::VncSessions,
 }
 
 impl App {
@@ -220,6 +224,7 @@ impl App {
             profile_editors: ProfileEditors::default(),
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
+            vnc: crate::vnc::VncSessions::default(),
         };
         (app, open.map(Message::Windows))
     }
@@ -295,6 +300,12 @@ impl App {
             }
             Message::RemoteDisplay(message) => {
                 crate::widgets::remote_display::demo::route(&mut self.panels, message);
+            }
+            Message::Vnc(message) => {
+                return self
+                    .vnc
+                    .update(message, &mut self.windows)
+                    .map(Message::Vnc);
             }
         }
         Task::none()
@@ -622,6 +633,10 @@ impl App {
     /// The single place where the session tree's requests leave the panel. Each arm belongs to
     /// the item named in it and is filled in there; until then the request has no effect.
     fn session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
+        // 7-9: VNC sessions open their own tab kind; everything else is 5-11's.
+        if let Some(task) = self.vnc_action(&action) {
+            return task;
+        }
         match action {
             // 5-11 (terminal session integration) opens a terminal tab for the session; the
             // quick connect has no saved session and connects to the host directly.
@@ -674,6 +689,41 @@ impl App {
     fn active_theme(&self) -> &theme::AppTheme {
         self.themes
             .resolve(self.settings.effective().theme, self.system_mode)
+    }
+
+    /// Opens a VNC tab when `action` connects a VNC session (7-9); `None` for anything else.
+    fn vnc_action(&mut self, action: &session_tree::Action) -> Option<Task<Message>> {
+        let sessions = &self.sessions;
+        let chains = |username: &str| sessions.chain_connector(username);
+        let env = crate::vnc::ConnectEnv {
+            data_dir: sessions.data_dir(),
+            vault: self.session_lock.vault(),
+            proxy: &self.settings.effective().proxy,
+            chains: &chains,
+        };
+        let opened = match action {
+            session_tree::Action::Connect(id) => {
+                self.vnc.connect_saved(*id, &env, &mut self.windows)?
+            }
+            session_tree::Action::QuickConnect(request) => {
+                self.vnc.connect_quick(request, &env, &mut self.windows)?
+            }
+            _ => return None,
+        };
+        // Like a new terminal tab: the keyboard leaves the session tree for the new tab.
+        let focus = match opened.error {
+            Some(error) => {
+                self.sessions.notify(error);
+                Task::none()
+            }
+            None if self.windows.mode() == WindowMode::Central => self.panels.focus_workspace(),
+            None => Task::none(),
+        };
+        let tabs = Task::batch([
+            opened.task.map(Message::Vnc),
+            opened.windows.map(Message::Windows),
+        ]);
+        Some(Task::batch([tabs, focus, self.after_windows_changed()]))
     }
 }
 

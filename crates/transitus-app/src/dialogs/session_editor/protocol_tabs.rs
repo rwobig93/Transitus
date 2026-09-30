@@ -33,6 +33,7 @@ use transitus_core::model::{
     SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig, StopBits,
     TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
 };
+use transitus_core::model::{VncClipboard, VncScaleMode, VncSecurityPreference};
 
 use super::Message;
 use super::fields::{Choice, FieldView, choice_list};
@@ -93,6 +94,7 @@ pub enum ProtocolEdit {
     Ssh(SshEdit),
     Telnet(TelnetEdit),
     Serial(SerialEdit),
+    Vnc(VncEdit),
 }
 
 impl ProtocolEdit {
@@ -101,6 +103,7 @@ impl ProtocolEdit {
             Self::Ssh(edit) => edit.field(),
             Self::Telnet(edit) => edit.field(),
             Self::Serial(edit) => edit.field(),
+            Self::Vnc(edit) => edit.field(),
         }
     }
 }
@@ -358,9 +361,94 @@ impl SerialForm {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RdpForm {}
 
-/// VNC has no editable fields yet: `VncDisplaySettings` is a placeholder until 7-5.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VncEdit {
+    Security(VncSecurityPreference),
+    Username(String),
+    Plaintext(bool),
+    ViewOnly(bool),
+    Scale(VncScaleMode),
+    Clipboard(VncClipboard),
+}
+
+impl VncEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::Security(_) => FieldId::VncSecurity,
+            Self::Username(_) => FieldId::VncUsername,
+            Self::Plaintext(_) => FieldId::VncPlaintext,
+            Self::ViewOnly(_) => FieldId::VncViewOnly,
+            Self::Scale(_) => FieldId::VncScale,
+            Self::Clipboard(_) => FieldId::VncClipboard,
+        }
+    }
+}
+
+/// The VNC tab (7-9). Host, port, credential and jump host (the SSH tunnel) are on the General
+/// tab; the password comes from the vault credential.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct VncForm {}
+pub struct VncForm {
+    pub security: VncSecurityPreference,
+    pub username: String,
+    pub allow_plaintext_credentials: bool,
+    pub view_only: bool,
+    pub scale: VncScaleMode,
+    pub clipboard: VncClipboard,
+}
+
+impl VncForm {
+    fn from_config(config: &VncSessionConfig) -> Self {
+        let display = &config.display;
+        Self {
+            security: display.security,
+            username: display.username.clone().unwrap_or_default(),
+            allow_plaintext_credentials: display.allow_plaintext_credentials,
+            view_only: display.view_only,
+            scale: display.scale,
+            clipboard: display.clipboard,
+        }
+    }
+
+    fn edit(&mut self, edit: VncEdit) {
+        match edit {
+            VncEdit::Security(value) => self.security = value,
+            VncEdit::Username(value) => self.username = value,
+            VncEdit::Plaintext(value) => self.allow_plaintext_credentials = value,
+            VncEdit::ViewOnly(value) => self.view_only = value,
+            VncEdit::Scale(value) => self.scale = value,
+            VncEdit::Clipboard(value) => self.clipboard = value,
+        }
+    }
+
+    fn apply(&self, config: &mut VncSessionConfig, policy: &FieldPolicy) {
+        let display = &mut config.display;
+        if policy.allows(FieldId::VncSecurity) {
+            display.security = self.security;
+        }
+        if policy.allows(FieldId::VncUsername) {
+            // Control characters never reach the server; an empty name stores none.
+            let name: String = self
+                .username
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            display.username = (!name.is_empty()).then_some(name);
+        }
+        if policy.allows(FieldId::VncPlaintext) {
+            display.allow_plaintext_credentials = self.allow_plaintext_credentials;
+        }
+        if policy.allows(FieldId::VncViewOnly) {
+            display.view_only = self.view_only;
+        }
+        if policy.allows(FieldId::VncScale) {
+            display.scale = self.scale;
+        }
+        if policy.allows(FieldId::VncClipboard) {
+            display.clipboard = self.clipboard;
+        }
+    }
+}
 
 // ---- the registry ----
 
@@ -384,7 +472,8 @@ impl ProtocolForms {
             ProtocolConfig::Ssh(c) => forms.ssh = SshForm::from_config(c),
             ProtocolConfig::Telnet(c) => forms.telnet = TelnetForm::from_config(c),
             ProtocolConfig::Serial(c) => forms.serial = SerialForm::from_config(c),
-            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {}
+            ProtocolConfig::Vnc(c) => forms.vnc = VncForm::from_config(c),
+            ProtocolConfig::Rdp(_) => {}
         }
         forms
     }
@@ -394,6 +483,7 @@ impl ProtocolForms {
             ProtocolEdit::Ssh(edit) => self.ssh.edit(edit),
             ProtocolEdit::Telnet(edit) => self.telnet.edit(edit),
             ProtocolEdit::Serial(edit) => self.serial.edit(edit),
+            ProtocolEdit::Vnc(edit) => self.vnc.edit(edit),
         }
     }
 
@@ -404,7 +494,8 @@ impl ProtocolForms {
             ProtocolConfig::Ssh(c) => self.ssh.apply(c, policy),
             ProtocolConfig::Telnet(c) => self.telnet.apply(c, policy),
             ProtocolConfig::Serial(c) => self.serial.apply(c, policy),
-            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {}
+            ProtocolConfig::Vnc(c) => self.vnc.apply(c, policy),
+            ProtocolConfig::Rdp(_) => {}
         }
     }
 
@@ -479,10 +570,117 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh),
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
-        ProtocolKind::Rdp | ProtocolKind::Vnc => text(strings::EDITOR_NO_EXTRA_SETTINGS)
+        ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
+        ProtocolKind::Rdp => text(strings::EDITOR_NO_EXTRA_SETTINGS)
             .style(text::secondary)
             .into(),
     }
+}
+
+fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> {
+    let vnc = |edit: VncEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Vnc(edit)));
+    let securities = [
+        VncSecurityPreference::Auto,
+        VncSecurityPreference::VeNCrypt,
+        VncSecurityPreference::Ra2,
+        VncSecurityPreference::Ard,
+        VncSecurityPreference::VncAuth,
+        VncSecurityPreference::Tight,
+        VncSecurityPreference::None,
+    ]
+    .map(|value| Choice {
+        label: strings::vnc_security_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let scales = [VncScaleMode::Smart, VncScaleMode::Fit, VncScaleMode::Actual]
+        .map(|value| Choice {
+            label: strings::vnc_scale_label(value).to_owned(),
+            value,
+        })
+        .to_vec();
+    let clipboards = [
+        VncClipboard::Off,
+        VncClipboard::ToRemote,
+        VncClipboard::FromRemote,
+        VncClipboard::Both,
+    ]
+    .map(|value| Choice {
+        label: strings::vnc_clipboard_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let flags = |label: fn(bool) -> &'static str| {
+        [false, true]
+            .map(|value| Choice {
+                label: label(value).to_owned(),
+                value,
+            })
+            .to_vec()
+    };
+    let (plaintext, view_only) = (flags(strings::vnc_allow_label), flags(strings::vnc_yes_no));
+    let (security, allow_plaintext, open_view_only, scale, clipboard) = (
+        form.security,
+        form.allow_plaintext_credentials,
+        form.view_only,
+        form.scale,
+        form.clipboard,
+    );
+    let username = form.username.clone();
+
+    column![
+        text(strings::EDITOR_VNC_WARNING).style(text::warning),
+        fields.row(
+            FieldId::VncSecurity,
+            strings::EDITOR_LABEL_VNC_SECURITY,
+            strings::vnc_security_label(security).to_owned(),
+            move || choice_list(securities, Some(&security), move |v| vnc(
+                VncEdit::Security(v)
+            )),
+        ),
+        fields.row(
+            FieldId::VncUsername,
+            strings::EDITOR_LABEL_VNC_USERNAME,
+            username.clone(),
+            move || {
+                text_input(strings::EDITOR_PLACEHOLDER_VNC_USERNAME, &username)
+                    .on_input(move |v| vnc(VncEdit::Username(v)))
+                    .into()
+            },
+        ),
+        fields.row(
+            FieldId::VncPlaintext,
+            strings::EDITOR_LABEL_VNC_PLAINTEXT,
+            strings::vnc_allow_label(allow_plaintext).to_owned(),
+            move || choice_list(plaintext, Some(&allow_plaintext), move |v| vnc(
+                VncEdit::Plaintext(v)
+            )),
+        ),
+        fields.row(
+            FieldId::VncViewOnly,
+            strings::EDITOR_LABEL_VNC_VIEW_ONLY,
+            strings::vnc_yes_no(open_view_only).to_owned(),
+            move || choice_list(view_only, Some(&open_view_only), move |v| vnc(
+                VncEdit::ViewOnly(v)
+            )),
+        ),
+        fields.row(
+            FieldId::VncScale,
+            strings::EDITOR_LABEL_VNC_SCALE,
+            strings::vnc_scale_label(scale).to_owned(),
+            move || choice_list(scales, Some(&scale), move |v| vnc(VncEdit::Scale(v))),
+        ),
+        fields.row(
+            FieldId::VncClipboard,
+            strings::EDITOR_LABEL_VNC_CLIPBOARD,
+            strings::vnc_clipboard_label(clipboard).to_owned(),
+            move || choice_list(clipboards, Some(&clipboard), move |v| vnc(
+                VncEdit::Clipboard(v)
+            )),
+        ),
+    ]
+    .spacing(10)
+    .into()
 }
 
 fn ssh_view<'a>(
@@ -782,6 +980,54 @@ mod tests {
         let policy = FieldPolicy::locking([FieldId::TelnetTerminalType]);
 
         assert!(forms.validate(ProtocolKind::Telnet, &policy).is_empty());
+    }
+
+    #[test]
+    fn the_vnc_tab_writes_its_settings_and_leaves_locked_and_general_fields_alone() {
+        let ProtocolConfig::Vnc(mut stored) = blank_config(ProtocolKind::Vnc) else {
+            panic!("vnc config");
+        };
+        stored.host = "kvm".to_owned();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Vnc(stored.clone()));
+        assert_eq!(
+            forms.vnc,
+            VncForm::default(),
+            "a new session is deny-by-default"
+        );
+        for edit in [
+            VncEdit::Security(VncSecurityPreference::VeNCrypt),
+            VncEdit::Username("  ops\u{7}  ".to_owned()),
+            VncEdit::ViewOnly(true),
+            VncEdit::Scale(VncScaleMode::Fit),
+            VncEdit::Clipboard(VncClipboard::Both),
+            VncEdit::Plaintext(true),
+        ] {
+            forms.edit(ProtocolEdit::Vnc(edit));
+        }
+        let policy = FieldPolicy::locking([FieldId::VncPlaintext]);
+
+        let mut config = ProtocolConfig::Vnc(stored.clone());
+        forms.apply(&mut config, &policy);
+
+        let ProtocolConfig::Vnc(saved) = config else {
+            panic!("vnc config");
+        };
+        assert_eq!(saved.host, "kvm");
+        assert_eq!(saved.display.security, VncSecurityPreference::VeNCrypt);
+        assert_eq!(saved.display.username.as_deref(), Some("ops"));
+        assert!(saved.display.view_only);
+        assert_eq!(saved.display.scale, VncScaleMode::Fit);
+        assert_eq!(saved.display.clipboard, VncClipboard::Both);
+        assert!(
+            !saved.display.allow_plaintext_credentials,
+            "the locked opt-in stays as stored"
+        );
+        assert_eq!(
+            ProtocolForms::from_config(&ProtocolConfig::Vnc(saved))
+                .vnc
+                .username,
+            "ops"
+        );
     }
 
     #[test]

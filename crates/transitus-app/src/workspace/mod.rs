@@ -176,6 +176,8 @@ pub enum Message {
     RestoreAccepted,
     RestoreDismissed,
     PersistTick,
+    /// A VNC tab's display or bar message (7-9), routed to the tab with that display id.
+    Vnc(crate::vnc::tab::TabMessage),
 }
 
 impl Message {
@@ -465,6 +467,7 @@ impl Workspace {
                 | Message::DragCursorLeft(_)
                 | Message::Resized(_)
                 | Message::RenameInput(_)
+                | Message::Vnc(_)
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
@@ -547,6 +550,7 @@ impl Workspace {
             Message::RestoreAccepted => self.restore(),
             Message::RestoreDismissed => self.persistence.offer = None,
             Message::PersistTick => self.persistence.resize_dirty = false,
+            Message::Vnc(message) => task = self.route_vnc(message),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -632,6 +636,27 @@ impl Workspace {
         if let Some(new) = self.tiling.split(pane, axis) {
             self.open_new_terminal(new);
         }
+    }
+
+    /// Hands a VNC tab's message to the tab showing that display (7-9).
+    fn route_vnc(&mut self, message: crate::vnc::tab::TabMessage) -> Task<Message> {
+        let id = message.id();
+        let vnc = self
+            .tiling
+            .tabs_mut()
+            .find_map(|tab| match tab.content_mut() {
+                Content::Vnc(vnc) if vnc.id() == id => Some(vnc),
+                _ => None,
+            });
+        match vnc {
+            Some(vnc) => vnc.update(message).map(Message::Vnc),
+            None => Task::none(),
+        }
+    }
+
+    /// The content of tab `id` (7-9 reaches its VNC tabs through this).
+    pub fn content_mut(&mut self, id: TabId) -> Option<&mut Content> {
+        Some(self.tiling.tab_mut(id)?.content_mut())
     }
 
     fn route_terminal(&mut self, message: terminal::Message) {

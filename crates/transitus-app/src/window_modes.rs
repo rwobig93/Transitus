@@ -237,6 +237,12 @@ impl WindowModes {
         self.workspace_mut(window)?.terminal_mut(tab)
     }
 
+    /// The content of tab `tab`, in whichever window it is (7-9's VNC tabs).
+    pub fn content_mut(&mut self, tab: TabId) -> Option<&mut Content> {
+        let window = self.find_tab(tab)?;
+        self.workspace_mut(window)?.content_mut(tab)
+    }
+
     /// Counts the live tabs of every window.
     pub fn live_tracker(&self) -> &LiveTracker {
         &self.tracker

@@ -44,6 +44,9 @@ const ACTION_NOTIFY: u32 = 1 << 27;
 const ACTION_PROVIDE: u32 = 1 << 28;
 const ACTION_MASK: u32 =
     ACTION_CAPS | ACTION_REQUEST | ACTION_PEEK | ACTION_NOTIFY | ACTION_PROVIDE;
+/// The flags a `Caps` message sends: every action, so whoever sends `Caps` must answer
+/// `Request` and `Peek` and handle `Notify`/`Provide` (7-9's session does).
+const CAPS_ACCEPTED_ACTIONS: u32 = ACTION_MASK;
 
 /// Advertises Extended Clipboard support in `SetEncodings`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -199,7 +202,14 @@ impl ExtendedClipboardMessage {
                 .map_err(|_| malformed("extended clipboard flags"))?,
         );
         let formats = ClipboardFormats::from_bits(flags);
-        match flags & ACTION_MASK {
+        // A `Caps` message lists the actions its sender accepts beside the `caps` bit, so it
+        // is recognised by that bit alone; every other message carries exactly one action.
+        let action = if flags & ACTION_CAPS != 0 {
+            ACTION_CAPS
+        } else {
+            flags & ACTION_MASK
+        };
+        match action {
             ACTION_CAPS => {
                 let max_sizes = formats
                     .iter()
@@ -248,7 +258,10 @@ impl ExtendedClipboardMessage {
                     .iter()
                     .flat_map(|size| size.to_be_bytes())
                     .collect();
-                (formats.bits() | ACTION_CAPS, body)
+                // rfbproto: with `caps` set, the other bits are the formats *and actions* the
+                // sender accepts. Without the action bits a conforming server believes we take
+                // no notify/provide and falls back to Latin-1 cut text (7-9 interop finding).
+                (formats.bits() | CAPS_ACCEPTED_ACTIONS, body)
             }
             Self::Request(formats) => (formats.bits() | ACTION_REQUEST, Vec::new()),
             Self::Peek => (ACTION_PEEK, Vec::new()),
@@ -353,8 +366,23 @@ mod tests {
             max_sizes: vec![1024, 2048],
         };
         let payload = message.to_payload().unwrap();
-        assert_eq!(&payload[..4], &(0b101 | ACTION_CAPS).to_be_bytes());
+        // rfbproto: `caps` plus the formats and every action the sender accepts.
+        let flags =
+            0b101 | ACTION_CAPS | ACTION_REQUEST | ACTION_PEEK | ACTION_NOTIFY | ACTION_PROVIDE;
+        assert_eq!(&payload[..4], &flags.to_be_bytes());
         assert_eq!(ExtendedClipboardMessage::parse(&payload).unwrap(), message);
+        // A server's Caps (TigerVNC sends caps + request/peek/notify/provide) parses too.
+        let mut server = (ACTION_CAPS | ACTION_REQUEST | ACTION_NOTIFY | ACTION_PROVIDE | 1)
+            .to_be_bytes()
+            .to_vec();
+        server.extend_from_slice(&0x0140_0000u32.to_be_bytes());
+        assert_eq!(
+            ExtendedClipboardMessage::parse(&server).unwrap(),
+            ExtendedClipboardMessage::Caps {
+                formats: ClipboardFormats::text(),
+                max_sizes: vec![0x0140_0000],
+            }
+        );
         assert!(
             ExtendedClipboardMessage::Caps {
                 formats: ClipboardFormats::text(),

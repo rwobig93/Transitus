@@ -1,0 +1,403 @@
+//! Broadcast send (6-1): which sessions receive a line, what bytes they get, and the command
+//! history and preferences kept between runs.
+//!
+//! Everything here is plain data and pure functions with no UI types, so the command panel
+//! (6-1) and the automation API (8-1) call the same code. A caller describes what is open with
+//! a [`TargetContext`], picks a [`SendTarget`] and gets the tabs to write to from
+//! [`SendTarget::resolve`]; [`SendMode::encode`] turns the typed text into the bytes to write.
+//! The tab type `T` is the caller's (the GUI's tab id); this crate only needs it to be `Copy`.
+//!
+//! Named groups are [`BroadcastGroup`]s of saved session ids (2-1, stored by 2-2), not tab ids:
+//! tab ids do not outlive a run, session ids do, so a group finds its members again by the
+//! session each open tab was connected from.
+
+use std::collections::HashSet;
+use std::hash::Hash;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{BroadcastGroup, BroadcastGroupId, SessionId};
+use crate::storage::Versioned;
+
+/// Most lines the command history keeps; the oldest is dropped first.
+pub const HISTORY_CAP: usize = 100;
+
+/// More targets than this need a confirmation before a send, unless the user changed it.
+pub const DEFAULT_CONFIRM_THRESHOLD: usize = 5;
+
+/// Which sessions a send goes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendTarget<T> {
+    /// The active tab of the focused tile.
+    CurrentTab,
+    /// Every session tab of the window.
+    AllTabsInWindow,
+    /// The tab showing in each tile.
+    AllTilesInView,
+    /// A transient, hand-picked set of tabs.
+    Selected(Vec<T>),
+    /// A saved [`BroadcastGroup`].
+    Group(BroadcastGroupId),
+}
+
+/// What is open right now, as the caller sees it. Every list is in display order.
+#[derive(Clone, Debug)]
+pub struct TargetContext<T> {
+    /// The active tab of the focused tile.
+    pub current: Option<T>,
+    /// Every session tab of the window.
+    pub window_tabs: Vec<T>,
+    /// The tab showing in each tile.
+    pub view_tabs: Vec<T>,
+    /// The saved session each tab was connected from; tabs of quick connects are absent.
+    pub saved_sessions: Vec<(T, SessionId)>,
+}
+
+impl<T> Default for TargetContext<T> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            window_tabs: Vec::new(),
+            view_tabs: Vec::new(),
+            saved_sessions: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy + Eq + Hash> SendTarget<T> {
+    /// The tabs a send goes to, in display order without repeats: the tabs the target names that
+    /// are open, minus `excluded`. An unknown group resolves to nothing.
+    pub fn resolve(
+        &self,
+        context: &TargetContext<T>,
+        groups: &[BroadcastGroup],
+        excluded: &HashSet<T>,
+    ) -> Vec<T> {
+        let named: Vec<T> = match self {
+            Self::CurrentTab => context.current.into_iter().collect(),
+            Self::AllTabsInWindow => context.window_tabs.clone(),
+            Self::AllTilesInView => context.view_tabs.clone(),
+            Self::Selected(tabs) => context
+                .window_tabs
+                .iter()
+                .copied()
+                .filter(|tab| tabs.contains(tab))
+                .collect(),
+            Self::Group(id) => groups
+                .iter()
+                .find(|group| group.id == *id)
+                .map(|group| {
+                    context
+                        .saved_sessions
+                        .iter()
+                        .filter(|(_, session)| group.session_ids.contains(session))
+                        .map(|(tab, _)| *tab)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let mut seen = HashSet::new();
+        named
+            .into_iter()
+            .filter(|tab| !excluded.contains(tab) && seen.insert(*tab))
+            .collect()
+    }
+}
+
+/// The line terminator of a line-mode send: what the remote shell expects for Enter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineEnding {
+    /// What the Enter key sends on a terminal.
+    #[default]
+    Cr,
+    Lf,
+    CrLf,
+}
+
+impl LineEnding {
+    pub const ALL: [LineEnding; 3] = [Self::Cr, Self::Lf, Self::CrLf];
+
+    pub const fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Cr => b"\r",
+            Self::Lf => b"\n",
+            Self::CrLf => b"\r\n",
+        }
+    }
+}
+
+/// How typed text becomes bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendMode {
+    /// The text followed by the line ending, as if typed and Enter pressed.
+    Line(LineEnding),
+    /// The text exactly as typed with no terminator, so it reaches the remote side as key
+    /// input without a line being completed.
+    Raw,
+}
+
+impl SendMode {
+    pub fn encode(self, text: &str) -> Vec<u8> {
+        let mut bytes = text.as_bytes().to_vec();
+        if let Self::Line(ending) = self {
+            bytes.extend_from_slice(ending.bytes());
+        }
+        bytes
+    }
+}
+
+/// Previously sent lines, newest first, never more than [`HISTORY_CAP`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CommandHistory(Vec<String>);
+
+impl CommandHistory {
+    /// Records `line` as the newest entry; a blank line is ignored and an earlier copy moves up.
+    pub fn push(&mut self, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        self.0.retain(|entry| entry != line);
+        self.0.insert(0, line.to_owned());
+        self.0.truncate(HISTORY_CAP);
+    }
+
+    pub fn entries(&self) -> &[String] {
+        &self.0
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// What the command panel keeps between runs (one file in the config directory).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BroadcastPrefs {
+    pub schema_version: u32,
+    pub line_ending: LineEnding,
+    /// A send to more targets than this waits for a confirmation.
+    pub confirm_threshold: usize,
+    pub history: CommandHistory,
+}
+
+impl BroadcastPrefs {
+    pub const PREFS_SCHEMA_VERSION: u32 = 1;
+
+    /// Whether a send to `targets` sessions needs a confirmation first.
+    pub fn needs_confirmation(&self, targets: usize) -> bool {
+        targets > self.confirm_threshold
+    }
+
+    /// Cuts a hand-edited history to [`HISTORY_CAP`].
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        self.history.0.truncate(HISTORY_CAP);
+        self
+    }
+}
+
+impl Default for BroadcastPrefs {
+    fn default() -> Self {
+        Self {
+            schema_version: Self::PREFS_SCHEMA_VERSION,
+            line_ending: LineEnding::default(),
+            confirm_threshold: DEFAULT_CONFIRM_THRESHOLD,
+            history: CommandHistory::default(),
+        }
+    }
+}
+
+impl Versioned for BroadcastPrefs {
+    const SCHEMA_VERSION: u32 = BroadcastPrefs::PREFS_SCHEMA_VERSION;
+
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::storage::{SingletonStore, TypedStore};
+
+    use super::*;
+
+    fn group(name: &str, sessions: &[SessionId]) -> BroadcastGroup {
+        BroadcastGroup {
+            id: BroadcastGroupId::random(),
+            name: name.to_owned(),
+            session_ids: sessions.to_vec(),
+            schema_version: BroadcastGroup::SCHEMA_VERSION,
+        }
+    }
+
+    fn context(tabs: &[u32]) -> TargetContext<u32> {
+        TargetContext {
+            current: tabs.first().copied(),
+            window_tabs: tabs.to_vec(),
+            view_tabs: tabs.iter().copied().take(2).collect(),
+            saved_sessions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_target_names_the_matching_open_tabs() {
+        let ctx = context(&[1, 2, 3]);
+        let none = HashSet::new();
+
+        let of = |target: SendTarget<u32>| target.resolve(&ctx, &[], &none);
+
+        assert_eq!(of(SendTarget::CurrentTab), [1]);
+        assert_eq!(of(SendTarget::AllTabsInWindow), [1, 2, 3]);
+        assert_eq!(of(SendTarget::AllTilesInView), [1, 2]);
+        // Tab 9 is not open, and the result follows the window's order, not the pick order.
+        assert_eq!(of(SendTarget::Selected(vec![3, 9, 2, 3])), [2, 3]);
+    }
+
+    #[test]
+    fn an_excluded_tab_is_left_out_of_every_kind_of_target() {
+        let ctx = context(&[1, 2, 3]);
+        let excluded = HashSet::from([1]);
+
+        assert_eq!(
+            SendTarget::AllTabsInWindow.resolve(&ctx, &[], &excluded),
+            [2, 3]
+        );
+        assert!(
+            SendTarget::CurrentTab
+                .resolve(&ctx, &[], &excluded)
+                .is_empty()
+        );
+        assert_eq!(
+            SendTarget::Selected(vec![1, 2]).resolve(&ctx, &[], &excluded),
+            [2]
+        );
+    }
+
+    #[test]
+    fn a_group_resolves_to_the_open_tabs_of_its_saved_sessions() {
+        let (core, edge, other) = (
+            SessionId::random(),
+            SessionId::random(),
+            SessionId::random(),
+        );
+        let groups = [group("core", &[core, edge])];
+        let mut ctx = context(&[1, 2, 3, 4]);
+        // Tab 4 is a quick connect; tab 3 belongs to a session outside the group.
+        ctx.saved_sessions = vec![(1, core), (2, edge), (3, other)];
+
+        let target = SendTarget::Group(groups[0].id);
+
+        assert_eq!(target.resolve(&ctx, &groups, &HashSet::new()), [1, 2]);
+        assert_eq!(target.resolve(&ctx, &groups, &HashSet::from([2])), [1]);
+        assert!(
+            SendTarget::Group(BroadcastGroupId::random())
+                .resolve(&ctx, &groups, &HashSet::new())
+                .is_empty(),
+            "an unknown group has no members"
+        );
+    }
+
+    #[test]
+    fn a_group_survives_a_restart_and_finds_its_tabs_under_new_tab_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (core, edge) = (SessionId::random(), SessionId::random());
+        let saved = group("core", &[core, edge]);
+        TypedStore::<BroadcastGroup>::open(dir.path(), 3)
+            .expect("open")
+            .save(&saved)
+            .expect("save");
+
+        // A new run: a new store handle, and tab ids numbered afresh.
+        let store = TypedStore::<BroadcastGroup>::open(dir.path(), 3).expect("reopen");
+        let loaded = store.load(saved.id).expect("load").into_value();
+        let mut ctx = context(&[7, 8, 9]);
+        ctx.saved_sessions = vec![(8, edge), (9, core)];
+
+        assert_eq!(loaded, saved);
+        assert_eq!(
+            SendTarget::Group(loaded.id).resolve(&ctx, &[loaded], &HashSet::new()),
+            [8, 9]
+        );
+    }
+
+    #[test]
+    fn a_line_gets_its_ending_and_raw_keys_do_not() {
+        let text = "show version";
+
+        assert_eq!(
+            SendMode::Line(LineEnding::Cr).encode(text),
+            b"show version\r"
+        );
+        assert_eq!(
+            SendMode::Line(LineEnding::Lf).encode(text),
+            b"show version\n"
+        );
+        assert_eq!(
+            SendMode::Line(LineEnding::CrLf).encode(text),
+            b"show version\r\n"
+        );
+        assert_eq!(SendMode::Raw.encode(text), b"show version");
+        assert_ne!(
+            SendMode::Raw.encode(text),
+            SendMode::Line(LineEnding::default()).encode(text)
+        );
+    }
+
+    #[test]
+    fn history_is_newest_first_without_repeats_and_capped() {
+        let mut history = CommandHistory::default();
+        history.push("first");
+        history.push("   ");
+        history.push("second");
+        history.push("first");
+
+        assert_eq!(history.entries(), ["first", "second"]);
+
+        for n in 0..HISTORY_CAP + 20 {
+            history.push(&format!("line {n}"));
+        }
+        assert_eq!(history.entries().len(), HISTORY_CAP);
+        assert_eq!(
+            history.entries()[0],
+            format!("line {}", HISTORY_CAP + 19),
+            "the newest survives"
+        );
+        assert!(!history.entries().iter().any(|line| line == "first"));
+    }
+
+    #[test]
+    fn prefs_and_history_round_trip_through_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut prefs = BroadcastPrefs {
+            line_ending: LineEnding::CrLf,
+            confirm_threshold: 2,
+            ..BroadcastPrefs::default()
+        };
+        prefs.history.push("uptime");
+        SingletonStore::<BroadcastPrefs>::open(dir.path(), "command-panel.toml", 3)
+            .expect("open")
+            .save(&prefs)
+            .expect("save");
+
+        let loaded = SingletonStore::<BroadcastPrefs>::open(dir.path(), "command-panel.toml", 3)
+            .expect("reopen")
+            .load()
+            .expect("load")
+            .into_value();
+
+        assert_eq!(loaded, prefs);
+    }
+
+    #[test]
+    fn the_confirmation_starts_above_the_threshold() {
+        let prefs = BroadcastPrefs {
+            confirm_threshold: 3,
+            ..BroadcastPrefs::default()
+        };
+
+        assert!(!prefs.needs_confirmation(3));
+        assert!(prefs.needs_confirmation(4));
+    }
+}

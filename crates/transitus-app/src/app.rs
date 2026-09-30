@@ -51,6 +51,7 @@ use transitus_vault::Vault;
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::layout::{self, Screen};
+use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
@@ -94,6 +95,8 @@ pub enum Message {
     Session(session::Message),
     /// An SFTP panel of an SSH session tab finished opening (5-11 with 5-7).
     SessionSftp(session::sftp::Message),
+    /// The multi-session send panel (6-1).
+    CommandPanel(command_panel::Message),
 }
 
 /// The application state.
@@ -135,6 +138,12 @@ impl App {
         let session_tree_ready = app.open_session_tree(paths.data_dir());
         app.session_editor.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
+        if let Some(panel) = app
+            .panels
+            .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+        {
+            panel.open(paths.config_dir(), paths.data_dir());
+        }
         app.sessions.open_system(
             paths.data_dir(),
             app.settings.effective(),
@@ -175,6 +184,9 @@ impl App {
         let mut panels = Panels::default();
         if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
             tracing::error!(error = %err, "the session tree panel could not be registered");
+        }
+        if let Err(err) = panels.register(CommandPanel::new(), Slot::Bottom) {
+            tracing::error!(error = %err, "the send panel could not be registered");
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
@@ -255,8 +267,36 @@ impl App {
                 );
                 return self.session_effects(effects);
             }
+            Message::CommandPanel(message) => self.route_command_panel(message),
         }
         Task::none()
+    }
+
+    /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
+    /// target sessions. The snapshot of open tabs is refreshed first so the send resolves
+    /// against what is open now.
+    fn route_command_panel(&mut self, message: command_panel::Message) {
+        self.refresh_command_panel();
+        let Some(panel) = self
+            .panels
+            .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+        else {
+            return;
+        };
+        if let Some(dispatch) = panel.update(message) {
+            panel.delivered(dispatch.deliver(&self.sessions));
+        }
+    }
+
+    /// Gives the send panel the session tabs that are open.
+    fn refresh_command_panel(&mut self) {
+        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions);
+        if let Some(panel) = self
+            .panels
+            .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+        {
+            panel.set_open(open);
+        }
     }
 
     /// Opens the SFTP panel of a connected session. `session::sftp` does the same through
@@ -308,6 +348,7 @@ impl App {
     fn after_windows_changed(&mut self) -> Task<Message> {
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some());
+        self.refresh_command_panel();
         let mut tasks = Vec::new();
         for (window, event) in self.windows.take_events() {
             if let workspace::Event::TabClosed { tab, .. } = &event {
@@ -1015,5 +1056,42 @@ mod tests {
         assert!(!app.session_sftp.is_open(tab));
         assert!(app.panels.host::<sftp_panel::SftpPanel>(&id).is_none());
         assert_eq!(app.panels.dock().slot_of(&id), None);
+    }
+
+    // ---- Multi-session send (6-1) ----
+
+    #[test]
+    fn the_send_panel_is_docked_at_the_bottom_and_its_sends_reach_the_session_registry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = CommandPanel::panel_id();
+        assert_eq!(app.panels.dock().slot_of(&id), Some(Slot::Bottom));
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                host: "switch".into(),
+                port: 23,
+            },
+        ));
+        let tab = app.sessions.tabs().next().expect("a session tab");
+
+        let route = |app: &mut App, message| {
+            let _ = app.update(Message::CommandPanel(message));
+        };
+        route(
+            &mut app,
+            command_panel::Message::TargetChosen(command_panel::TargetChoice::Window),
+        );
+        route(
+            &mut app,
+            command_panel::Message::InputChanged(command_panel::Typed("show".to_owned())),
+        );
+        route(&mut app, command_panel::Message::Send);
+
+        // Without a connector the tab is disconnected, so the registry refused the write.
+        assert!(!app.sessions.is_connected(tab));
+        let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
+        assert_eq!(panel.notice(), Some(strings::command_sent(0, 1).as_str()));
+        drop(app.view(app.windows.main_window()));
     }
 }

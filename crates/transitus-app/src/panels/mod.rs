@@ -53,6 +53,8 @@ pub mod session_tree;
 // 5-7: the per-session SFTP browser and transfer queue.
 pub mod sftp_panel;
 pub mod state;
+// 6-1: the multi-session send panel.
+pub mod command_panel;
 mod view;
 
 use std::any::Any;

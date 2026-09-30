@@ -1417,6 +1417,65 @@ pub fn hostkey_override_done(still_trusted_elsewhere: &[String]) -> String {
     }
 }
 
+// 6-1 multi-session send
+pub const COMMAND_PANEL_TITLE: &str = "Send to sessions";
+pub const COMMAND_PANEL_ICON: &str = "B";
+pub const COMMAND_INPUT_PLACEHOLDER: &str = "Text to send";
+pub const COMMAND_SEND: &str = "Send";
+pub const COMMAND_RAW_KEYS: &str = "Raw keys";
+pub const COMMAND_HISTORY_PLACEHOLDER: &str = "History";
+pub const COMMAND_CLEAR_HISTORY: &str = "Clear history";
+pub const COMMAND_GROUP_NAME_PLACEHOLDER: &str = "Group name";
+pub const COMMAND_SAVE_GROUP: &str = "Save target as group";
+pub const COMMAND_DELETE_GROUP: &str = "Delete group";
+pub const COMMAND_TAB_SELECT: &str = "Select";
+pub const COMMAND_TAB_EXCLUDE: &str = "Exclude";
+pub const COMMAND_MEMBER_MARK: &str = "\u{bb}";
+pub const COMMAND_NOT_MEMBER_MARK: &str = " ";
+pub const COMMAND_NO_TABS: &str = "No session tabs are open";
+pub const COMMAND_NO_TARGETS: &str = "No session to send to";
+pub const COMMAND_CONFIRM: &str = "Send";
+pub const COMMAND_CANCEL: &str = "Cancel";
+pub const COMMAND_GROUP_NEEDS_NAME: &str = "Give the group a name first";
+pub const COMMAND_GROUP_NEEDS_SAVED: &str =
+    "Only tabs of saved sessions can be saved in a group; none of the targets is one";
+
+pub fn command_target_label(choice: &crate::panels::command_panel::TargetChoice) -> String {
+    use crate::panels::command_panel::TargetChoice;
+    match choice {
+        TargetChoice::Current => "Current tab".to_owned(),
+        TargetChoice::Window => "All tabs in window".to_owned(),
+        TargetChoice::Tiles => "All tiles in view".to_owned(),
+        TargetChoice::Selected => "Selected tabs".to_owned(),
+        TargetChoice::Group(_, name) => format!("Group: {name}"),
+    }
+}
+
+pub fn line_ending_label(ending: transitus_core::broadcast::LineEnding) -> &'static str {
+    use transitus_core::broadcast::LineEnding;
+    match ending {
+        LineEnding::Cr => "CR",
+        LineEnding::Lf => "LF",
+        LineEnding::CrLf => "CR+LF",
+    }
+}
+
+pub fn command_confirm(targets: usize) -> String {
+    format!("Send to {targets} sessions?")
+}
+
+pub fn command_sent(sent: usize, failed: usize) -> String {
+    if failed == 0 {
+        format!("Sent to {sent} sessions")
+    } else {
+        format!("Sent to {sent} sessions; {failed} not connected or busy")
+    }
+}
+
+pub fn command_store_failed(reason: &str) -> String {
+    format!("The send panel's settings could not be read or saved: {reason}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

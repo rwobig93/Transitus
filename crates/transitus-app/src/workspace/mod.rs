@@ -424,6 +424,13 @@ impl Workspace {
         self.tiling.focused_tile()?.active_tab()
     }
 
+    /// The tab showing in each tile (the active tab of every tile).
+    pub fn visible_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tiling
+            .tiles()
+            .filter_map(|(_, tile)| tile.active_tab())
+    }
+
     pub fn tile_count(&self) -> usize {
         self.tiling.len()
     }

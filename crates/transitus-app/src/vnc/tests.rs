@@ -617,7 +617,9 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
     let painted = |windows: &mut WindowModes| {
         windows
             .display_tab_mut::<VncTab>(tab)
-            .is_some_and(|(_, vnc)| vnc.framebuffer().lock().pixels()[(31 + 32) * 4] == 31)
+            .is_some_and(|(_, vnc)| {
+                vnc.framebuffer().lock().pixels().get((31 + 32) * 4) == Some(&31)
+            })
     };
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
         state(windows, tab) == TabState::Connected && painted(windows)

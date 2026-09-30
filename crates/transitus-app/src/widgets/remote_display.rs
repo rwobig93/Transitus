@@ -1,0 +1,805 @@
+//! The remote display widget (RDP 7-2, VNC 7-9): [`RemoteDisplay`] (one session's display
+//! state) and the iced `shader::Program` that draws it and turns input into
+//! `transitus_display` events.
+//!
+//! # Using it
+//!
+//! - Own one [`RemoteDisplay`] per remote session (per monitor with 7-3/7-6) and give the
+//!   protocol task a clone of its [`SharedFramebuffer`] to decode into. After writing, deliver
+//!   any message to the app: iced redraws after every update, and the renderer then uploads
+//!   only the dirty rectangles (see `pipeline`).
+//! - Render with [`RemoteDisplay::view`] and route every [`Message`] whose [`Message::id`]
+//!   matches back through [`RemoteDisplay::update`]. The [`Event`]s it returns are the
+//!   protocol's work: [`Event::Input`] to send, [`Event::Resize`] to request (debounced; report
+//!   the resulting desktop scale with [`RemoteDisplay::set_negotiated_scale`]),
+//!   [`Event::ToggleFullscreen`] for the window (Ctrl+Alt+Enter, never sent to the remote).
+//! - Pointer shapes go to [`RemoteDisplay::set_cursor`]; the widget hides the OS pointer over
+//!   the image and draws the shape at the display's scale (never the OS scale, FreeRDP #9687).
+//!   Until a shape arrives the OS pointer stays.
+//! - Keyboard layout and per-monitor desktop origin are [`RemoteDisplay::input_mut`] hooks.
+//!
+//! # Focus
+//!
+//! The display takes the keyboard when clicked and loses it on a click elsewhere or when its
+//! window loses focus; either way the mapper releases what the remote side holds and re-syncs
+//! modifiers on return (see `transitus_display::input`).
+//!
+//! # Scale factor
+//!
+//! iced reports the scale factor only to the renderer, so `prepare` records it and the next
+//! redraw event compares it and the widget size with what the display last saw; on a change the
+//! widget publishes a sync message and the display asks for a matching remote size.
+
+pub mod demo;
+mod keys;
+mod pipeline;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use iced::keyboard::key::Code;
+use iced::widget::shader::{self, Shader};
+use iced::{Element, Length, Rectangle, Size, keyboard, mouse, window};
+use transitus_display::{
+    CursorImage, DisplayRequest, InputMapper, LocalInput, Modifiers, Placement, RemoteInputEvent,
+    ScaleMode, SharedFramebuffer,
+};
+
+use pipeline::{Area, CursorLayer, DisplayPrimitive, ObservedScale};
+
+/// Redraws requested while waiting for the renderer to report its scale factor.
+const SCALE_PROBES: u8 = 3;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// One remote session's display: framebuffer, pointer shape, scaling and input state.
+pub struct RemoteDisplay {
+    id: u64,
+    /// Its GPU resources live while this does (see `pipeline`).
+    token: Arc<()>,
+    framebuffer: SharedFramebuffer,
+    observed_scale: ObservedScale,
+    cursor: Option<Arc<CursorImage>>,
+    cursor_generation: u64,
+    mode: ScaleMode,
+    negotiated_scale: f32,
+    /// Scale and logical size last synced from the widget.
+    window_scale: Option<f32>,
+    size: Size,
+    input: InputMapper,
+    focused: bool,
+    window_active: bool,
+}
+
+/// A widget message for the display with [`id`](Message::id).
+#[derive(Clone, Debug)]
+pub struct Message {
+    id: u64,
+    kind: Kind,
+}
+
+impl Message {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Input(LocalInput),
+    /// Widget or window focus changed; `then` is the click that focused it.
+    Focus {
+        focused: bool,
+        window_active: bool,
+        modifiers: Modifiers,
+        then: Option<LocalInput>,
+    },
+    Sync {
+        scale: f32,
+        size: Size,
+    },
+    ToggleFullscreen,
+}
+
+/// What the display asks of its protocol and window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Input(Vec<RemoteInputEvent>),
+    Resize(DisplayRequest),
+    ToggleFullscreen,
+}
+
+impl RemoteDisplay {
+    pub fn new(framebuffer: SharedFramebuffer) -> Self {
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            token: Arc::new(()),
+            framebuffer,
+            observed_scale: ObservedScale::default(),
+            cursor: None,
+            cursor_generation: 0,
+            mode: ScaleMode::default(),
+            negotiated_scale: 1.0,
+            window_scale: None,
+            size: Size::ZERO,
+            input: InputMapper::default(),
+            focused: false,
+            window_active: true,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn framebuffer(&self) -> &SharedFramebuffer {
+        &self.framebuffer
+    }
+
+    pub fn set_cursor(&mut self, cursor: CursorImage) {
+        self.cursor = Some(Arc::new(cursor));
+        self.cursor_generation += 1;
+    }
+
+    #[allow(dead_code, reason = "a per-session setting for 7-2/7-9")]
+    pub fn set_scale_mode(&mut self, mode: ScaleMode) {
+        self.mode = mode;
+    }
+
+    /// The desktop scale the remote side reports (1.0 = 100 %, also when it has none).
+    pub fn set_negotiated_scale(&mut self, scale: f32) {
+        self.negotiated_scale = scale;
+    }
+
+    pub fn input(&self) -> &InputMapper {
+        &self.input
+    }
+
+    #[allow(
+        dead_code,
+        reason = "keyboard layout and desktop origin hooks for 7-2/7-3/7-6/7-9"
+    )]
+    pub fn input_mut(&mut self) -> &mut InputMapper {
+        &mut self.input
+    }
+
+    /// Whether key presses go to the remote side.
+    pub fn has_keyboard(&self) -> bool {
+        self.focused && self.window_active
+    }
+
+    pub fn update(&mut self, message: Message) -> Option<Event> {
+        if message.id != self.id {
+            return None;
+        }
+        let events = match message.kind {
+            Kind::Input(input) => self.input.map(input),
+            Kind::Focus {
+                focused,
+                window_active,
+                modifiers,
+                then,
+            } => {
+                let before = self.has_keyboard();
+                self.focused = focused;
+                self.window_active = window_active;
+                let mut events = match (before, self.has_keyboard()) {
+                    (false, true) => self.input.map(LocalInput::FocusGained(modifiers)),
+                    (true, false) => self.input.map(LocalInput::FocusLost),
+                    _ => Vec::new(),
+                };
+                if let Some(input) = then {
+                    events.extend(self.input.map(input));
+                }
+                events
+            }
+            Kind::Sync { scale, size } => {
+                if self.window_scale == Some(scale) && self.size == size {
+                    return None;
+                }
+                self.window_scale = Some(scale);
+                self.size = size;
+                return Some(Event::Resize(DisplayRequest::for_area(
+                    (size.width, size.height),
+                    scale,
+                )));
+            }
+            Kind::ToggleFullscreen => return Some(Event::ToggleFullscreen),
+        };
+        (!events.is_empty()).then_some(Event::Input(events))
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        Shader::new(RemoteDisplayWidget { display: self })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn message(&self, kind: Kind) -> Message {
+        Message { id: self.id, kind }
+    }
+
+    fn primitive(&self, pointer: Option<iced::Point>) -> DisplayPrimitive {
+        DisplayPrimitive {
+            id: self.id,
+            token: Arc::downgrade(&self.token),
+            framebuffer: self.framebuffer.clone(),
+            observed_scale: self.observed_scale.clone(),
+            mode: self.mode,
+            negotiated_scale: self.negotiated_scale,
+            cursor: self
+                .cursor
+                .clone()
+                .zip(pointer)
+                .map(|(image, pointer)| CursorLayer {
+                    image,
+                    generation: self.cursor_generation,
+                    pointer,
+                }),
+        }
+    }
+}
+
+/// Widget-tree state: what the display does not need to keep across rebuilds.
+#[derive(Debug, Default)]
+pub struct WidgetState {
+    /// The local modifiers last reported, focused or not (for the focus re-sync).
+    modifiers: Modifiers,
+    scale_probes: u8,
+}
+
+/// The iced shader program drawing one [`RemoteDisplay`].
+struct RemoteDisplayWidget<'a> {
+    display: &'a RemoteDisplay,
+}
+
+impl RemoteDisplayWidget<'_> {
+    fn publish(&self, kind: Kind) -> Option<shader::Action<Message>> {
+        Some(shader::Action::publish(self.display.message(kind)))
+    }
+
+    fn capture(&self, kind: Kind) -> Option<shader::Action<Message>> {
+        self.publish(kind).map(shader::Action::and_capture)
+    }
+
+    /// The remote framebuffer pixel under the pointer.
+    fn remote(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<(u32, u32)> {
+        let display = self.display;
+        let scale = display.observed_scale.get().unwrap_or(1.0);
+        let area = Area::new(bounds, scale);
+        let size = {
+            let framebuffer = display.framebuffer.lock();
+            (framebuffer.width(), framebuffer.height())
+        };
+        let placement = Placement::new(
+            display.mode,
+            area.size,
+            size,
+            scale,
+            display.negotiated_scale,
+        );
+        let (x, y) = area.point(cursor.position_in(bounds)?, scale);
+        placement.to_remote(x, y)
+    }
+
+    fn focus(
+        &self,
+        state: &WidgetState,
+        focused: bool,
+        window_active: bool,
+        then: Option<LocalInput>,
+    ) -> Option<shader::Action<Message>> {
+        self.publish(Kind::Focus {
+            focused,
+            window_active,
+            modifiers: state.modifiers,
+            then,
+        })
+    }
+
+    fn on_redraw(
+        &self,
+        state: &mut WidgetState,
+        bounds: Rectangle,
+    ) -> Option<shader::Action<Message>> {
+        let display = self.display;
+        match display.observed_scale.get() {
+            Some(scale) if display.window_scale != Some(scale) || display.size != bounds.size() => {
+                self.publish(Kind::Sync {
+                    scale,
+                    size: bounds.size(),
+                })
+            }
+            Some(_) => None,
+            None if state.scale_probes < SCALE_PROBES => {
+                state.scale_probes += 1;
+                Some(shader::Action::request_redraw())
+            }
+            None => None,
+        }
+    }
+
+    fn on_key(&self, event: &keyboard::Event) -> Option<shader::Action<Message>> {
+        match event {
+            keyboard::Event::KeyPressed {
+                modified_key,
+                physical_key,
+                modifiers,
+                text,
+                repeat,
+                ..
+            } => {
+                if modifiers.control() && modifiers.alt() && *physical_key == Code::Enter {
+                    return self.capture(Kind::ToggleFullscreen);
+                }
+                self.capture(Kind::Input(LocalInput::KeyPressed {
+                    scancode: keys::scancode(physical_key),
+                    text: keys::text(modified_key, text.as_deref()),
+                    repeat: *repeat,
+                }))
+            }
+            keyboard::Event::KeyReleased { physical_key, .. } => {
+                self.capture(Kind::Input(LocalInput::KeyReleased {
+                    scancode: keys::scancode(physical_key),
+                }))
+            }
+            keyboard::Event::ModifiersChanged(modifiers) => self.publish(Kind::Input(
+                LocalInput::Modifiers(keys::modifiers(*modifiers)),
+            )),
+        }
+    }
+
+    fn on_mouse(
+        &self,
+        state: &WidgetState,
+        event: &mouse::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<shader::Action<Message>> {
+        let display = self.display;
+        let remote = self.remote(bounds, cursor);
+        match event {
+            mouse::Event::CursorMoved { .. } => match remote {
+                Some((x, y)) => self.publish(Kind::Input(LocalInput::PointerMoved { x, y })),
+                // Off the image: redraw so the drawn pointer shape goes away.
+                None => Some(shader::Action::request_redraw()),
+            },
+            mouse::Event::CursorLeft => Some(shader::Action::request_redraw()),
+            mouse::Event::ButtonPressed(button) if cursor.is_over(bounds) => {
+                let click = remote
+                    .and(keys::button(*button))
+                    .map(|button| LocalInput::Button {
+                        button,
+                        pressed: true,
+                    });
+                if display.focused {
+                    click.and_then(|click| self.capture(Kind::Input(click)))
+                } else {
+                    self.focus(state, true, display.window_active, click)
+                        .map(shader::Action::and_capture)
+                }
+            }
+            mouse::Event::ButtonPressed(_) if display.focused => {
+                self.focus(state, false, display.window_active, None)
+            }
+            mouse::Event::ButtonReleased(button) if display.focused || remote.is_some() => {
+                let button = keys::button(*button)?;
+                self.publish(Kind::Input(LocalInput::Button {
+                    button,
+                    pressed: false,
+                }))
+            }
+            mouse::Event::WheelScrolled { delta } if remote.is_some() => {
+                self.capture(Kind::Input(LocalInput::Wheel(keys::wheel(*delta))))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl shader::Program<Message> for RemoteDisplayWidget<'_> {
+    type State = WidgetState;
+    type Primitive = DisplayPrimitive;
+
+    fn update(
+        &self,
+        state: &mut WidgetState,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<shader::Action<Message>> {
+        let display = self.display;
+        match event {
+            iced::Event::Window(window::Event::RedrawRequested(_)) => self.on_redraw(state, bounds),
+            iced::Event::Window(window::Event::Rescaled(scale)) => self.publish(Kind::Sync {
+                scale: *scale,
+                size: bounds.size(),
+            }),
+            iced::Event::Window(window::Event::Focused) if !display.window_active => {
+                self.focus(state, display.focused, true, None)
+            }
+            iced::Event::Window(window::Event::Unfocused) if display.window_active => {
+                self.focus(state, display.focused, false, None)
+            }
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = keys::modifiers(*modifiers);
+                display
+                    .has_keyboard()
+                    .then(|| self.on_key(&keyboard::Event::ModifiersChanged(*modifiers)))
+                    .flatten()
+            }
+            iced::Event::Keyboard(key) if display.has_keyboard() => self.on_key(key),
+            iced::Event::Mouse(mouse) => self.on_mouse(state, mouse, bounds, cursor),
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &WidgetState,
+        cursor: mouse::Cursor,
+        bounds: Rectangle,
+    ) -> DisplayPrimitive {
+        self.display.primitive(cursor.position_in(bounds))
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &WidgetState,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        // The remote pointer shape is drawn instead of the OS pointer.
+        if self.display.cursor.is_some() && self.remote(bounds, cursor).is_some() {
+            mouse::Interaction::Hidden
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Point;
+    use transitus_display::{Framebuffer, KeyEvent, Scancode};
+
+    use super::*;
+
+    fn display(width: u32, height: u32) -> RemoteDisplay {
+        RemoteDisplay::new(SharedFramebuffer::new(
+            Framebuffer::new(width, height).expect("size"),
+        ))
+    }
+
+    fn focus(
+        display: &RemoteDisplay,
+        focused: bool,
+        window: bool,
+        modifiers: Modifiers,
+    ) -> Message {
+        display.message(Kind::Focus {
+            focused,
+            window_active: window,
+            modifiers,
+            then: None,
+        })
+    }
+
+    fn key(display: &RemoteDisplay, scancode: Scancode, pressed: bool) -> Message {
+        display.message(Kind::Input(if pressed {
+            LocalInput::KeyPressed {
+                scancode: Some(scancode),
+                text: None,
+                repeat: false,
+            }
+        } else {
+            LocalInput::KeyReleased {
+                scancode: Some(scancode),
+            }
+        }))
+    }
+
+    fn released(scancode: Scancode) -> RemoteInputEvent {
+        RemoteInputEvent::Key(KeyEvent {
+            scancode: Some(scancode),
+            text: None,
+            pressed: false,
+        })
+    }
+
+    /// The "Alt+Tab away and back" sequence through the display: the window loses focus with
+    /// Alt held remotely, Alt is released elsewhere, and on return nothing is held.
+    #[test]
+    fn window_focus_loss_releases_and_return_starts_clean() {
+        let mut display = display(8, 8);
+        let none = Modifiers::default();
+        assert_eq!(display.update(focus(&display, true, true, none)), None);
+        display.update(key(&display, Scancode::ALT_LEFT, true));
+        assert!(display.input().remote_modifiers().alt);
+
+        let lost = display.update(focus(&display, true, false, none));
+        assert_eq!(lost, Some(Event::Input(vec![released(Scancode::ALT_LEFT)])));
+        assert!(!display.has_keyboard());
+        // Keys while the window is inactive never reach the mapper's remote state.
+        assert_eq!(display.update(focus(&display, true, true, none)), None);
+        assert_eq!(display.input().remote_modifiers(), none);
+        assert!(display.has_keyboard());
+    }
+
+    #[test]
+    fn a_click_that_focuses_also_clicks() {
+        let mut display = display(8, 8);
+        display.update(display.message(Kind::Input(LocalInput::PointerMoved { x: 3, y: 4 })));
+        let click = display.message(Kind::Focus {
+            focused: true,
+            window_active: true,
+            modifiers: Modifiers::default(),
+            then: Some(LocalInput::Button {
+                button: transitus_display::PointerButton::Left,
+                pressed: true,
+            }),
+        });
+        assert_eq!(
+            display.update(click),
+            Some(Event::Input(vec![RemoteInputEvent::PointerButton {
+                button: transitus_display::PointerButton::Left,
+                pressed: true,
+                x: 3,
+                y: 4
+            }]))
+        );
+    }
+
+    #[test]
+    fn sync_asks_for_the_physical_size_once_per_change() {
+        let mut display = display(8, 8);
+        let sync = |display: &RemoteDisplay, scale| {
+            display.message(Kind::Sync {
+                scale,
+                size: Size::new(400.0, 300.0),
+            })
+        };
+        let request = display.update(sync(&display, 1.5));
+        assert_eq!(
+            request,
+            Some(Event::Resize(DisplayRequest {
+                width: 600,
+                height: 450,
+                scale: 1.5
+            }))
+        );
+        assert_eq!(display.update(sync(&display, 1.5)), None);
+        assert!(display.update(sync(&display, 2.0)).is_some());
+    }
+
+    #[test]
+    fn messages_for_other_displays_are_ignored() {
+        let mut a = display(8, 8);
+        let b = display(8, 8);
+        assert_eq!(a.update(b.message(Kind::ToggleFullscreen)), None);
+        assert_eq!(
+            a.update(a.message(Kind::ToggleFullscreen)),
+            Some(Event::ToggleFullscreen)
+        );
+    }
+
+    /// Widget-level check of the FreeRDP #9687 pattern: on a 1.5x window with the remote
+    /// drawn 1:1, the primitive's pointer layer is sized by the display scale (1.0).
+    #[test]
+    fn pointer_layer_uses_the_display_scale_not_the_window_scale() {
+        let mut display = display(400, 300);
+        display.set_scale_mode(ScaleMode::Actual);
+        display.set_cursor(CursorImage::new(32, 32, (0, 0), vec![255; 32 * 32 * 4]).expect("ok"));
+        let primitive = display.primitive(Some(Point::new(10.0, 10.0)));
+        let layer = primitive.cursor.expect("pointer over the widget");
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(400.0, 300.0));
+        let scale = 1.5;
+        let area = Area::new(bounds, scale);
+        let placement = Placement::new(primitive.mode, area.size, (400, 300), scale, 1.0);
+        let quad = layer
+            .image
+            .quad(area.point(layer.pointer, scale), &placement)
+            .expect("visible");
+        assert_eq!((quad.scale, quad.width, quad.height), (1.0, 32.0, 32.0));
+    }
+
+    /// Renders through the real wgpu pipeline into an offscreen texture the way iced does
+    /// (viewport = bounds times scale at a fractional position) and checks that the image is
+    /// pixel-exact at 1:1, that a later dirty rectangle reaches the texture, and that the
+    /// pointer shape covers exactly its bitmap size in physical pixels on a 1.5x window.
+    ///
+    /// Needs a wgpu adapter (WARP or llvmpipe is fine); run with
+    /// `cargo test -p transitus-app -- --ignored gpu_render`.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn gpu_render_remote_display_is_pixel_exact_with_display_scaled_cursor() {
+        use iced::wgpu;
+        use iced::widget::shader::{Pipeline as _, Primitive as _, Viewport};
+        use transitus_display::Rect;
+
+        const W: u32 = 256;
+        const H: u32 = 192;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(adapter) =
+            block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            eprintln!("no wgpu adapter available; skipped");
+            return;
+        };
+        eprintln!("adapter: {:?}", adapter.get_info());
+        let (device, queue) =
+            block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut pipeline = pipeline::Pipeline::new(&device, &queue, format);
+
+        // A 60x40 remote with a distinct color per pixel.
+        let (fw, fh) = (60_u32, 40_u32);
+        let color = |x: u32, y: u32| [(x * 4) as u8, (y * 6) as u8, 200, 255];
+        let mut display = display(fw, fh);
+        display.set_scale_mode(ScaleMode::Actual);
+        {
+            let mut fb = display.framebuffer().lock();
+            let pixels: Vec<u8> = (0..fh)
+                .flat_map(|y| (0..fw).flat_map(move |x| color(x, y)))
+                .collect();
+            let all = fb.bounds();
+            fb.apply_update(all, &pixels).expect("fill");
+        }
+        let scale = 1.5_f32;
+        let bounds = Rectangle::new(Point::new(3.3, 2.7), Size::new(100.0, 60.0));
+        let viewport = Viewport::with_physical_size(Size::new(W, H), scale);
+        let physical = bounds * scale;
+        let clip = physical.snap().expect("visible");
+        let area = Area::new(bounds, scale);
+        let placement = Placement::new(ScaleMode::Actual, area.size, (fw, fh), scale, 1.0);
+        let origin = (
+            (physical.x + area.shift.0 + placement.x).round() as u32,
+            (physical.y + area.shift.1 + placement.y).round() as u32,
+        );
+
+        let render = |primitive: &DisplayPrimitive, pipeline: &mut pipeline::Pipeline| {
+            primitive.prepare(pipeline, &device, &queue, &bounds, &viewport);
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 1.0,
+                                g: 0.0,
+                                b: 1.0,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                // What iced does before `Primitive::draw`.
+                pass.set_viewport(
+                    physical.x,
+                    physical.y,
+                    physical.width,
+                    physical.height,
+                    0.0,
+                    1.0,
+                );
+                pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
+                assert!(primitive.draw(pipeline, &mut pass));
+            }
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(W * H * 4),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(W * 4),
+                        rows_per_image: Some(H),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |result| result.expect("map"));
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll");
+            let pixels = readback.slice(..).get_mapped_range().to_vec();
+            move |x: u32, y: u32| {
+                let i = ((y * W + x) * 4) as usize;
+                [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+            }
+        };
+
+        // 1:1 on a 1.5x window: every remote pixel lands on exactly one target pixel.
+        let at = render(&display.primitive(None), &mut pipeline);
+        assert_eq!(at(0, 0), [255, 0, 255, 255], "outside the widget untouched");
+        for y in 0..fh {
+            for x in 0..fw {
+                assert_eq!(
+                    at(origin.0 + x, origin.1 + y),
+                    color(x, y),
+                    "pixel ({x},{y})"
+                );
+            }
+        }
+
+        // A dirty rectangle reaches the texture; the rest is unchanged.
+        let dirty = Rect::new(10, 5, 3, 2);
+        display
+            .framebuffer()
+            .lock()
+            .apply_update(dirty, &[9; 3 * 2 * 4])
+            .expect("update");
+        let at = render(&display.primitive(None), &mut pipeline);
+        assert_eq!(at(origin.0 + 11, origin.1 + 6), [9, 9, 9, 255]);
+        assert_eq!(at(origin.0 + 13, origin.1 + 6), color(13, 6));
+        assert!(!display.framebuffer().lock().is_dirty(), "uploaded once");
+
+        // An opaque green 8x6 pointer shape: exactly 48 green pixels (8x6 at the display's
+        // 1.0), not 12x9 = 108 (the window's 1.5).
+        let green = [0, 255, 0, 255];
+        display.set_cursor(CursorImage::new(8, 6, (0, 0), green.repeat(48)).expect("shape"));
+        // Over the image (it starts at logical ~(29, 17) inside the widget).
+        let pointer = Point::new(40.0, 25.0);
+        let at = render(&display.primitive(Some(pointer)), &mut pipeline);
+        let mut count = 0;
+        for y in 0..H {
+            for x in 0..W {
+                count += usize::from(at(x, y) == green);
+            }
+        }
+        assert_eq!(count, 48);
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::yield_now();
+        }
+    }
+}

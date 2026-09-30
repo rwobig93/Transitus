@@ -1547,6 +1547,10 @@ pub fn button_bars_store_error(error: &dyn Display) -> String {
     format!("The button bars could not be saved: {error}")
 }
 
+// 7-1 remote display
+pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
+pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

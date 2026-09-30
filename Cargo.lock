@@ -5367,6 +5367,7 @@ dependencies = [
  "toml 1.1.6+spec-1.1.0",
  "tracing",
  "transitus-core",
+ "transitus-display",
  "transitus-proto",
  "transitus-serial",
  "transitus-ssh",
@@ -5402,6 +5403,11 @@ dependencies = [
 [[package]]
 name = "transitus-display"
 version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "transitus-import"

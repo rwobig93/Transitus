@@ -100,6 +100,8 @@ pub enum Message {
     CommandPanel(command_panel::Message),
     /// The button bar panel (6-2): clicks, bar switching, prompts, import/export.
     ButtonBar(button_bar_panel::Message),
+    /// The remote display widget (7-1); only its debug demo panel until 7-2/7-9 own displays.
+    RemoteDisplay(crate::widgets::remote_display::Message),
 }
 
 /// The application state.
@@ -202,6 +204,8 @@ impl App {
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
+        // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
+        crate::widgets::remote_display::demo::register(&mut panels);
         let app = Self {
             sessions,
             screen: Screen::default(),
@@ -288,6 +292,9 @@ impl App {
                     return Task::none();
                 };
                 return bars.update(message, &self.sessions).map(Message::ButtonBar);
+            }
+            Message::RemoteDisplay(message) => {
+                crate::widgets::remote_display::demo::route(&mut self.panels, message);
             }
         }
         Task::none()

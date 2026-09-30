@@ -582,15 +582,11 @@ impl RdpSessions {
         let Some(framebuffer) = display(windows, tab).map(|d| d.framebuffer().clone()) else {
             return Effects::none();
         };
-        let Some((key, security)) = self
-            .entries
-            .get(&tab)
-            .map(|entry| (entry.target.key.clone(), entry.target.security))
-        else {
+        let Some(key) = self.entries.get(&tab).map(|entry| entry.target.key.clone()) else {
             return Effects::none();
         };
         let (channel_config, channels, channel_notice) =
-            TabChannels::plan(&self.channel_settings(&key), self.gate, security);
+            TabChannels::plan(&self.channel_settings(&key), self.gate);
         if let Some(notice) = channel_notice {
             self.prompts.notice(notice);
         }

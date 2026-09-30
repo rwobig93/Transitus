@@ -44,7 +44,7 @@ When forbidden:
 
 - The session editor locks the sign-in option off
 - A session saved with the option on keeps NLA and redirects its reader after an NLA sign-in only
-- A session that turned NLA off by itself (the "Require Network Level Authentication" option) gets no smart card reader, since that is the same sign-in by another route; a notice says why
+- A session that turned NLA off by itself (the "Require Network Level Authentication" option) keeps its smart card reader; the policy only blocks the sign-in option above
 
 Smart card redirection as a whole is controlled separately by `RdpSmartCardRedirection` / `rdp_smartcard_redirection`
 

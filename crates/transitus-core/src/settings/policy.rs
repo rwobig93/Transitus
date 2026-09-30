@@ -105,8 +105,9 @@ pub struct AdminPolicy {
     /// RDP smart card redirection (7-11), with the same meaning as `rdp_clipboard`.
     pub rdp_smartcard_redirection: Option<bool>,
     /// RDP smart card sign-in without NLA (7-12 fallback): `Some(false)` forbids it in every
-    /// session (a session asking for it keeps NLA, and a TLS-only session gets no reader) and
-    /// locks the per-session choice; `Some(true)` or absent leaves it to each session.
+    /// session (a session asking for it keeps NLA and its reader; a TLS-only session keeps its
+    /// reader too) and locks the per-session choice; `Some(true)` or absent leaves it to each
+    /// session.
     pub rdp_smartcard_nla_fallback: Option<bool>,
 
     /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the

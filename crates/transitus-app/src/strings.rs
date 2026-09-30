@@ -1926,9 +1926,6 @@ pub const RDP_SMARTCARD_SIGN_IN_WARNING: &str = "NLA is off so the redirected sm
      sign in at the server's sign-in screen; no password is sent.";
 pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
     "Sign in with the smart card at the server's sign-in screen; no password is needed.";
-pub const RDP_SMARTCARD_SIGN_IN_FORBIDDEN: &str = "Your administrator does not allow smart \
-     card sign-in without Network Level Authentication, so the smart card reader was not \
-     redirected to this session (it connects without NLA).";
 
 #[cfg(test)]
 mod tests {

@@ -260,7 +260,9 @@ pub struct RdpChannelGate {
     pub drive_redirection: bool,
     /// Smart card redirection (7-11).
     pub smartcard_redirection: bool,
-    /// 7-12: a session may turn NLA off to sign in with its redirected smart card.
+    /// 7-12: a session may turn NLA off to sign in with its redirected smart card. Forbidding it
+    /// only blocks that per-session sign-in; a session whose own security is TLS-only keeps its
+    /// reader (redirection itself is `smartcard_redirection`).
     pub smartcard_nla_fallback: bool,
 }
 
@@ -294,22 +296,6 @@ impl RdpChannelGate {
                     ..share
                 }),
         }
-    }
-
-    /// What a session connecting with `security` may share (7-12): [`Self::apply`], and when
-    /// the policy forbids the smart card fallback, no reader for a session without NLA - a
-    /// reader redirected before logon lets the card sign in at the server's screen, which is
-    /// the fallback reached through the TLS-only opt-out instead of the smart card switch.
-    pub fn apply_for(
-        &self,
-        settings: &RdpChannelSettings,
-        security: RdpSecurity,
-    ) -> RdpChannelSettings {
-        let mut allowed = self.apply(settings);
-        if !self.smartcard_nla_fallback && security == RdpSecurity::TlsOnly {
-            allowed.smartcard = None;
-        }
-        allowed
     }
 
     /// Whether a session with `settings` signs in with its smart card, NLA off (7-12).
@@ -583,7 +569,7 @@ mod tests {
     }
 
     /// 7-12: smart card sign-in without NLA is per session, off for sessions saved before it,
-    /// and the admin policy turns it off - including the TLS-only route to the same thing.
+    /// and the admin policy turns it off without taking the reader from a TLS-only session.
     #[test]
     fn the_smart_card_nla_fallback_is_per_session_and_the_policy_forbids_it() {
         let text = "[smartcard]\nreader = \"Reader 0\"\n";
@@ -608,12 +594,8 @@ mod tests {
             signing_in
         );
         assert!(allowed.signs_in_with_card(&signing_in));
-        assert_eq!(allowed.apply_for(&signing_in, RdpSecurity::Nla), signing_in);
-        assert_eq!(
-            allowed.apply_for(&older, RdpSecurity::TlsOnly),
-            older,
-            "allowed: a TLS-only session keeps its reader"
-        );
+        assert_eq!(allowed.apply(&signing_in), signing_in);
+        assert_eq!(allowed.apply(&older), older);
 
         let forbidden = RdpChannelGate {
             smartcard_nla_fallback: false,
@@ -621,20 +603,16 @@ mod tests {
         };
         assert!(!forbidden.signs_in_with_card(&signing_in));
         assert_eq!(
-            forbidden.apply_for(&signing_in, RdpSecurity::Nla),
+            forbidden.apply(&signing_in),
             older,
-            "the reader stays, redirected into an NLA session"
+            "the reader stays, without the sign-in: the session keeps NLA"
         );
+        // The gate does not see the session's security, so a TLS-only session (NLA off by its
+        // own setting) keeps its reader exactly like any other.
         assert_eq!(
-            forbidden.apply_for(&older, RdpSecurity::TlsOnly).smartcard,
-            None,
-            "no reader before a logon screen the policy forbids"
-        );
-        assert_eq!(
-            forbidden
-                .apply_for(&signing_in, RdpSecurity::TlsOnly)
-                .smartcard,
-            None
+            forbidden.apply(&older),
+            older,
+            "the policy does not take the reader from a session without sign-in"
         );
     }
 

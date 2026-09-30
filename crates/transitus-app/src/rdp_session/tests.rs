@@ -556,3 +556,33 @@ fn smart_card_sign_in_turns_nla_off_for_that_session_only_unless_the_policy_forb
     );
     assert_eq!(warnings, [strings::RDP_SMARTCARD_SHARED_WARNING]);
 }
+
+/// Decision N24: the policy forbidding the fallback blocks only the per-session sign-in; a
+/// session whose own security is TLS-only keeps its redirected reader.
+#[test]
+fn a_tls_only_session_keeps_its_reader_when_the_policy_forbids_the_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    rdp.gate = RdpChannelGate {
+        smartcard_nla_fallback: false,
+        ..RdpChannelGate::default()
+    };
+    let mut windows = windows();
+    let mut tls_only = smartcard_session(dir.path(), false);
+    tls_only.security = RdpSecurity::TlsOnly;
+
+    let tab = start_saved(&mut rdp, &mut windows, tls_only, Some("pw"));
+    let (summary, warnings) = rdp.status(tab).expect("status");
+    assert!(
+        summary.contains(strings::rdp_security_label(RdpSecurity::TlsOnly)),
+        "{summary}"
+    );
+    assert_eq!(
+        warnings,
+        [
+            strings::RDP_NLA_OFF_WARNING,
+            strings::RDP_SMARTCARD_SHARED_WARNING
+        ]
+    );
+}

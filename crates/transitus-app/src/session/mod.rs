@@ -267,8 +267,12 @@ impl Sessions {
         )));
         // No host key settings exist in 2-3 yet: defaults (TOFU on, strict KEX warned).
         let none = HostKeyPolicyOverlay::default();
+        // 7-16: the admin policy that forbids accepting a changed host key.
+        let forbid_changed = effective.forbid_changed_identity_update;
         let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
-            .with_policy(HostKeyPolicy::resolve(&none, &none));
+            .with_policy(HostKeyPolicy::resolve(&none, &none))
+            .with_forbid_changed_key_override(forbid_changed);
+        self.prompts.set_forbid_changed_update(forbid_changed);
         if let Some(openssh) = ReadOnlyKnownHosts::openssh_user() {
             verifier = verifier.with_read_only(Arc::new(openssh));
         }

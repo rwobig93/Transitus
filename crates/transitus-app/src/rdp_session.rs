@@ -343,10 +343,21 @@ impl Default for RdpSessions {
 
 impl RdpSessions {
     /// Connects for real: saved sessions and certificate pins in `data_dir`, passwords from
-    /// `vault` when unlocked.
-    pub fn open_system(&mut self, data_dir: &Path, vault: Option<Arc<Mutex<Vault>>>) {
+    /// `vault` when unlocked. `forbid_changed_identity_update` is the admin policy of 7-16: the
+    /// trust layer refuses a changed certificate and the prompt offers no update.
+    pub fn open_system(
+        &mut self,
+        data_dir: &Path,
+        vault: Option<Arc<Mutex<Vault>>>,
+        forbid_changed_identity_update: bool,
+    ) {
         let pins = FilePinStore::new(FilePinStore::default_path(data_dir));
-        self.trust = Some(Arc::new(CertificateTrust::new(Arc::new(pins))));
+        self.trust = Some(Arc::new(
+            CertificateTrust::new(Arc::new(pins))
+                .with_forbid_changed_update(forbid_changed_identity_update),
+        ));
+        self.prompts
+            .set_forbid_changed_update(forbid_changed_identity_update);
         self.data_dir = Some(data_dir.to_owned());
         self.vault = vault;
     }

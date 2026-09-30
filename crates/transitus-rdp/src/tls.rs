@@ -104,12 +104,15 @@ pub struct CertificateTrust {
     os: Option<Arc<rustls_platform_verifier::Verifier>>,
     pins: Arc<dyn PinStore>,
     accepted: Mutex<HashSet<(String, Fingerprint)>>,
+    /// Admin policy (7-16): a changed certificate is never accepted, whatever the user answers.
+    forbid_changed_update: bool,
 }
 
 impl fmt::Debug for CertificateTrust {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CertificateTrust")
             .field("os_store", &self.os.is_some())
+            .field("forbid_changed_update", &self.forbid_changed_update)
             .finish_non_exhaustive()
     }
 }
@@ -131,6 +134,7 @@ impl CertificateTrust {
             os,
             pins,
             accepted: Mutex::default(),
+            forbid_changed_update: false,
         }
     }
 
@@ -141,7 +145,17 @@ impl CertificateTrust {
             os: None,
             pins,
             accepted: Mutex::default(),
+            forbid_changed_update: false,
         }
+    }
+
+    /// Applies the admin policy that forbids accepting a changed certificate (7-16): every
+    /// decision except the rejection it already is fails closed for a
+    /// [`TrustProblem::Changed`] certificate, and the old pin is kept. Unknown certificates
+    /// are unaffected.
+    pub fn with_forbid_changed_update(mut self, forbid: bool) -> Self {
+        self.forbid_changed_update = forbid;
+        self
     }
 
     /// Applies the user's decision about `certificate`.
@@ -161,6 +175,10 @@ impl CertificateTrust {
         match decision {
             TrustDecision::Reject => Err(RdpError::CertificateRejected),
             TrustDecision::AcceptOnce if changed => Err(RdpError::CertificateRejected),
+            // 7-16: the policy overrides an update; the old pin stays.
+            TrustDecision::AcceptAndRemember if changed && self.forbid_changed_update => {
+                Err(RdpError::CertificateRejected)
+            }
             TrustDecision::AcceptOnce => {
                 self.accept_for_session(info);
                 Ok(())
@@ -532,6 +550,58 @@ mod tests {
             handshake(&next_session, acceptor).await.is_ok(),
             "the next session is not asked again"
         );
+    }
+
+    #[tokio::test]
+    async fn the_admin_policy_refuses_to_update_a_changed_certificate_and_keeps_the_old_pin() {
+        let (acceptor, _) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        let old = Fingerprint::of(b"the certificate seen before");
+        pins.pin(ENDPOINT, old).expect("pin");
+        let trust = CertificateTrust::pins_only(pins.clone()).with_forbid_changed_update(true);
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
+            panic!("refused first");
+        };
+
+        for decision in [
+            TrustDecision::AcceptAndRemember,
+            TrustDecision::AcceptOnce,
+            TrustDecision::Reject,
+        ] {
+            assert!(
+                matches!(
+                    trust.decide(&untrusted, decision),
+                    Err(RdpError::CertificateRejected)
+                ),
+                "{decision:?}"
+            );
+        }
+        assert_eq!(pins.pinned(ENDPOINT).expect("pins"), Some(old));
+        assert!(
+            handshake(&trust, acceptor).await.is_err(),
+            "a reconnect is refused too"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_admin_policy_does_not_affect_an_unknown_certificate() {
+        let (acceptor, der) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        let trust = CertificateTrust::pins_only(pins.clone()).with_forbid_changed_update(true);
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
+            panic!("refused first");
+        };
+        assert!(matches!(untrusted.problem, TrustProblem::Unknown { .. }));
+
+        trust
+            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .expect("remember");
+
+        assert_eq!(
+            pins.pinned(ENDPOINT).expect("pins"),
+            Some(Fingerprint::of(&der))
+        );
+        assert!(handshake(&trust, acceptor).await.is_ok());
     }
 
     #[tokio::test]

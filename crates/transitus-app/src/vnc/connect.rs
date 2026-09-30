@@ -166,6 +166,8 @@ pub struct Recipe {
     pub target: VncTarget,
     pub vault: Option<Arc<Mutex<Vault>>>,
     pub pins: Arc<dyn PinStore>,
+    /// Admin policy (7-16): a changed server identity is never accepted.
+    pub forbid_changed_identity_update: bool,
     /// Needed when the target has a chain.
     pub chains: Option<ChainConnector>,
     pub policy: ReconnectPolicy,
@@ -233,7 +235,10 @@ impl Recipe {
         SecurityNegotiator::new(self.target.host.clone(), self.target.port)
             .with_registry(self.target.registry())
             .with_credentials(self.credentials(typed))
-            .with_trust(ServerTrust::new(self.pins.clone(), prompter))
+            .with_trust(
+                ServerTrust::new(self.pins.clone(), prompter)
+                    .with_forbid_changed_update(self.forbid_changed_identity_update),
+            )
             .allow_plaintext_credentials(self.target.settings.allow_plaintext_credentials)
     }
 

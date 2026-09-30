@@ -9,7 +9,9 @@
 //!    [`TrustDecision::AcceptAndStore`] continues, and it replaces the pin; there is no
 //!    accept-once for a changed identity, so the store and the user's decision never diverge.
 //!    Anything else (reject, no prompter, timeout) fails closed with
-//!    [`UntrustedReason::Changed`] and keeps the old pin.
+//!    [`UntrustedReason::Changed`] and keeps the old pin. With the admin policy of 7-16
+//!    ([`ServerTrust::with_forbid_changed_update`]) not even that continues: the prompter is
+//!    asked so the user is told, but every answer fails closed.
 //! 4. Unknown: ask the [`IdentityPrompter`] the same way, with no previous fingerprint;
 //!    persist the pin on [`TrustDecision::AcceptAndStore`], or trust for this connection on
 //!    [`TrustDecision::AcceptOnce`]. No prompter, a timeout or a rejection fails closed - a
@@ -243,6 +245,8 @@ pub struct ServerTrust {
     store: Arc<dyn PinStore>,
     prompter: Arc<dyn IdentityPrompter>,
     prompt_timeout: Duration,
+    /// Admin policy (7-16): a changed identity is never accepted, whatever the prompter answers.
+    forbid_changed_update: bool,
 }
 
 impl Default for ServerTrust {
@@ -258,6 +262,7 @@ impl fmt::Debug for ServerTrust {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerTrust")
             .field("prompt_timeout", &self.prompt_timeout)
+            .field("forbid_changed_update", &self.forbid_changed_update)
             .finish_non_exhaustive()
     }
 }
@@ -268,7 +273,16 @@ impl ServerTrust {
             store,
             prompter,
             prompt_timeout: DEFAULT_PROMPT_TIMEOUT,
+            forbid_changed_update: false,
         }
+    }
+
+    /// Applies the admin policy that forbids accepting a changed identity (7-16): the prompter
+    /// is still asked (so the user is told), but even [`TrustDecision::AcceptAndStore`] fails
+    /// closed and the old pin is kept. Unknown identities are unaffected.
+    pub fn with_forbid_changed_update(mut self, forbid: bool) -> Self {
+        self.forbid_changed_update = forbid;
+        self
     }
 
     pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
@@ -302,6 +316,10 @@ impl ServerTrust {
         )
         .await;
         let reason = match (decision, pinned) {
+            // 7-16: the policy overrides an accept for a changed identity; the old pin stays.
+            (Ok(TrustDecision::AcceptAndStore), Some(pinned)) if self.forbid_changed_update => {
+                UntrustedReason::Changed { pinned }
+            }
             (Ok(TrustDecision::AcceptAndStore), _) => {
                 // As in SSH: a failed store keeps the decision for this connection; the next
                 // connection prompts again.
@@ -503,6 +521,32 @@ mod tests {
             assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
             assert_eq!(pinned(&store), Some(Fingerprint::of(b"old")), "{answer:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_admin_policy_fails_a_changed_identity_closed_even_when_the_prompter_accepts() {
+        let (trust, prompter, store) = scripted(TrustDecision::AcceptAndStore);
+        let trust = trust.with_forbid_changed_update(true);
+        pin_old(&store);
+        let result = trust.verify(identity(b"new"), false).await;
+        assert_eq!(
+            reason(result),
+            UntrustedReason::Changed {
+                pinned: Fingerprint::of(b"old")
+            }
+        );
+        // The user is still told (the prompt shows the policy message); the old pin is kept.
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(pinned(&store), Some(Fingerprint::of(b"old")));
+    }
+
+    #[tokio::test]
+    async fn the_admin_policy_leaves_unknown_and_matching_identities_alone() {
+        let (trust, _, store) = scripted(TrustDecision::AcceptAndStore);
+        let trust = trust.with_forbid_changed_update(true);
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(pinned(&store), Some(Fingerprint::of(b"cert")));
+        trust.verify(identity(b"cert"), false).await.unwrap();
     }
 
     #[tokio::test]

@@ -149,6 +149,9 @@ pub struct ConnectEnv<'a> {
     pub data_dir: Option<&'a Path>,
     pub vault: Option<Arc<Mutex<Vault>>>,
     pub proxy: &'a ProxyMode,
+    /// Admin policy (7-16): the trust layer refuses a changed server identity and the prompt
+    /// offers no update.
+    pub forbid_changed_identity_update: bool,
     /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
     /// the SSH hops log in with.
     pub chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
@@ -269,6 +272,7 @@ impl VncSessions {
         let recipe = Recipe {
             vault: env.vault.clone(),
             pins: self.pins(env.data_dir),
+            forbid_changed_identity_update: env.forbid_changed_identity_update,
             chains,
             policy: self.policy,
             target,

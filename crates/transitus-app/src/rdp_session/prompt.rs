@@ -133,6 +133,8 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct PromptQueue {
     items: VecDeque<Pending>,
+    /// Admin policy (7-16): a changed certificate cannot be updated.
+    forbid_changed_update: bool,
 }
 
 impl fmt::Debug for PromptQueue {
@@ -147,6 +149,12 @@ impl PromptQueue {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// Applies the admin policy that forbids accepting a changed certificate (7-16): the
+    /// changed-certificate prompt then offers Close only.
+    pub fn set_forbid_changed_update(&mut self, forbid: bool) {
+        self.forbid_changed_update = forbid;
     }
 
     pub fn ask_account(
@@ -222,8 +230,14 @@ impl PromptQueue {
             (Pending::Trust { ask }, Message::Trust(decision)) => {
                 // Accept-once is not allowed for a changed certificate (the TLS layer refuses
                 // it too); answer what it counts as.
+                // 7-16: under the admin policy neither is offered for a changed certificate.
                 let decision = match (decision, &ask.certificate.problem) {
                     (TrustDecision::AcceptOnce, TrustProblem::Changed { .. }) => {
+                        TrustDecision::Reject
+                    }
+                    (TrustDecision::AcceptAndRemember, TrustProblem::Changed { .. })
+                        if self.forbid_changed_update =>
+                    {
                         TrustDecision::Reject
                     }
                     (decision, _) => decision,
@@ -251,7 +265,7 @@ impl PromptQueue {
                 password,
                 monitors,
             } => account_view(request, username, password, monitors),
-            Pending::Trust { ask } => trust_view(&ask.certificate),
+            Pending::Trust { ask } => trust_view(&ask.certificate, self.forbid_changed_update),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
                 row![
@@ -337,6 +351,19 @@ const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
     ),
 ];
 
+/// The only button left when the admin policy forbids accepting a changed identity (7-16).
+const CHANGED_CHOICES_FORBIDDEN: [(&str, TrustDecision); 1] =
+    [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)];
+
+/// The buttons of the changed-certificate prompt: Close only when the policy forbids updating.
+fn changed_choices(forbidden: bool) -> &'static [(&'static str, TrustDecision)] {
+    if forbidden {
+        &CHANGED_CHOICES_FORBIDDEN
+    } else {
+        &CHANGED_CHOICES
+    }
+}
+
 /// What the changed-certificate prompt shows, control characters removed.
 #[derive(Debug, PartialEq, Eq)]
 struct ChangedText {
@@ -367,9 +394,9 @@ impl ChangedText {
     }
 }
 
-fn trust_view(certificate: &UntrustedCertificate) -> Element<'_, Message> {
+fn trust_view(certificate: &UntrustedCertificate, forbidden: bool) -> Element<'_, Message> {
     if let Some(changed) = ChangedText::of(certificate) {
-        return changed_view(changed);
+        return changed_view(changed, forbidden);
     }
     let info = &certificate.info;
     let endpoint = clean_remote_text(&info.endpoint, MAX_NAME);
@@ -414,8 +441,9 @@ fn trust_view(certificate: &UntrustedCertificate) -> Element<'_, Message> {
 }
 
 /// The changed-certificate prompt: the warning, both fingerprints side by side, the current
-/// certificate's details, then Close and Update.
-fn changed_view<'a>(shown: ChangedText) -> Element<'a, Message> {
+/// certificate's details, then Close and Update (Close only, with the policy message, when the
+/// admin policy forbids accepting a changed identity, 7-16).
+fn changed_view<'a>(shown: ChangedText, forbidden: bool) -> Element<'a, Message> {
     let fingerprint = |label: &'static str, value: String| {
         column![
             text(label).size(13),
@@ -425,7 +453,7 @@ fn changed_view<'a>(shown: ChangedText) -> Element<'a, Message> {
         .width(Length::FillPortion(1))
     };
     let mut buttons = row![space::horizontal()].spacing(8);
-    for (index, (label, decision)) in CHANGED_CHOICES.into_iter().enumerate() {
+    for (index, (label, decision)) in changed_choices(forbidden).iter().copied().enumerate() {
         let style = if index == 0 {
             button::primary
         } else {
@@ -437,7 +465,7 @@ fn changed_view<'a>(shown: ChangedText) -> Element<'a, Message> {
                 .on_press(Message::Trust(decision)),
         );
     }
-    column![
+    let mut content = column![
         text(shown.title).size(18).style(text::danger),
         text(strings::VNC_CHANGED_WARNING)
             .size(13)
@@ -450,10 +478,12 @@ fn changed_view<'a>(shown: ChangedText) -> Element<'a, Message> {
         text(shown.subject).size(13),
         text(shown.issuer).size(13),
         text(shown.expires).size(13),
-        buttons,
     ]
-    .spacing(8)
-    .into()
+    .spacing(8);
+    if forbidden {
+        content = content.push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13));
+    }
+    content.push(buttons).into()
 }
 
 #[cfg(test)]
@@ -605,7 +635,7 @@ mod tests {
         assert!(shown.title.contains("win:3389") && shown.title.contains("changed"));
         assert!(!shown.subject.contains('\x1b'), "server text is cleaned");
         // Builds without panicking.
-        let _ = trust_view(&changed);
+        let _ = trust_view(&changed, false);
 
         // Close first (the primary) answers Reject; only Update answers AcceptAndRemember;
         // there is no trust-once.
@@ -625,7 +655,44 @@ mod tests {
         // An unknown certificate has no previous fingerprint and keeps its own prompt.
         let unknown = certificate(TrustProblem::Unknown { reason: "x".into() });
         assert!(ChangedText::of(&unknown).is_none());
-        let _ = trust_view(&unknown);
+        let _ = trust_view(&unknown, false);
+    }
+
+    #[test]
+    fn the_policy_leaves_the_changed_certificate_prompt_with_close_and_the_policy_message() {
+        assert_eq!(
+            changed_choices(true),
+            [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)],
+            "no update option"
+        );
+        assert_eq!(changed_choices(false), CHANGED_CHOICES);
+        let changed = certificate(TrustProblem::Changed {
+            pinned: Fingerprint::of(b"old"),
+        });
+        // Builds without panicking, for a changed and (unaffected) an unknown certificate.
+        let _ = trust_view(&changed, true);
+        let _ = trust_view(
+            &certificate(TrustProblem::Unknown { reason: "x".into() }),
+            true,
+        );
+    }
+
+    #[test]
+    fn under_the_policy_a_stray_update_answer_for_a_changed_certificate_is_a_rejection() {
+        let mut queue = PromptQueue::default();
+        queue.set_forbid_changed_update(true);
+        let (changed, mut rx) = ask(TrustProblem::Changed {
+            pinned: Fingerprint::of(b"old"),
+        });
+        queue.ask_trust(changed);
+        queue.update(Message::Trust(TrustDecision::AcceptAndRemember));
+        assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
+
+        // An unknown certificate can still be remembered.
+        let (unknown, mut rx) = ask(TrustProblem::Unknown { reason: "x".into() });
+        queue.ask_trust(unknown);
+        queue.update(Message::Trust(TrustDecision::AcceptAndRemember));
+        assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptAndRemember));
     }
 
     #[test]

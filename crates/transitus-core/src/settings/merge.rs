@@ -43,6 +43,10 @@ pub struct EffectiveSettings {
     pub pkcs11_module_path: Option<PathBuf>,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
+
+    /// The admin policy forbids accepting a changed server identity (7-16); `false` when
+    /// unmanaged, so users may update as before.
+    pub forbid_changed_identity_update: bool,
 }
 
 /// Per-field `true` when an admin policy locked that field (i.e. the
@@ -63,6 +67,9 @@ pub struct LockedFields {
     pub rdp_clipboard: bool,
     /// The admin policy turned RDP drive redirection off (7-4), likewise.
     pub rdp_drive_redirection: bool,
+
+    /// The admin policy manages `forbid_changed_identity_update` (7-16).
+    pub forbid_changed_identity_update: bool,
 }
 
 /// Resolves `policy > user > default` precedence for every settings field.
@@ -129,6 +136,9 @@ pub fn resolve_settings(
         drive_redirection: !rdp_drive_off,
     };
 
+    // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
+    let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
+
     (
         EffectiveSettings {
             theme,
@@ -141,6 +151,8 @@ pub fn resolve_settings(
             log_level,
             pkcs11_module_path,
             rdp_channels,
+
+            forbid_changed_identity_update,
         },
         LockedFields {
             theme: theme_locked,
@@ -154,6 +166,8 @@ pub fn resolve_settings(
             pkcs11_module_path: pkcs11_module_path_locked,
             rdp_clipboard: rdp_clipboard_off,
             rdp_drive_redirection: rdp_drive_off,
+
+            forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
         },
     )
 }
@@ -276,6 +290,25 @@ mod tests {
         assert!(!effective.rdp_channels.drive_redirection);
         assert!(!locked.rdp_clipboard);
         assert!(locked.rdp_drive_redirection);
+    }
+
+    /// 7-16: off unless the policy says `true`; `false` is managed but restricts nothing.
+    #[test]
+    fn the_changed_identity_switch_is_off_unless_the_policy_forbids() {
+        let default = UserSettings::default();
+        for (value, forbidden, managed) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let policy = AdminPolicy {
+                forbid_changed_identity_update: value,
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.forbid_changed_identity_update, forbidden);
+            assert_eq!(locked.forbid_changed_identity_update, managed);
+        }
     }
 
     /// Acceptance criterion: an admin policy `Osc52Policy::Deny` overrides

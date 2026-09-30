@@ -102,6 +102,11 @@ pub struct AdminPolicy {
     pub rdp_clipboard: Option<bool>,
     /// RDP drive redirection (7-4), with the same meaning as `rdp_clipboard`.
     pub rdp_drive_redirection: Option<bool>,
+
+    /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
+    /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
+    /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
+    pub forbid_changed_identity_update: Option<bool>,
 }
 
 impl AdminPolicy {
@@ -153,6 +158,11 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.rdp_drive_redirection,
             overlay.rdp_drive_redirection,
         ),
+
+        forbid_changed_identity_update: merge_field(
+            base.forbid_changed_identity_update,
+            overlay.forbid_changed_identity_update,
+        ),
     }
 }
 
@@ -172,6 +182,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "pkcs11_module_path",
     "rdp_clipboard",
     "rdp_drive_redirection",
+    "forbid_changed_identity_update",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -310,6 +321,13 @@ fn build_admin_policy_from_toml(
     let rdp_drive_redirection =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_drive_redirection");
 
+    let forbid_changed_identity_update = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "forbid_changed_identity_update",
+    );
+
     (
         AdminPolicy {
             theme,
@@ -323,6 +341,8 @@ fn build_admin_policy_from_toml(
             pkcs11_module_path,
             rdp_clipboard,
             rdp_drive_redirection,
+
+            forbid_changed_identity_update,
         },
         issues,
     )
@@ -462,6 +482,30 @@ fn registry_enum<T>(
                 name,
                 raw,
                 "unrecognized value (accepted values are case-sensitive exact names)",
+            );
+            None
+        }
+    }
+}
+
+/// Reads a strict boolean DWORD: 0 or 1. Any other value is rejected with a [`PolicyIssue`]
+/// and the field stays unmanaged.
+#[cfg(any(windows, test))]
+fn registry_flag(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+) -> Option<bool> {
+    match source.dword(name)? {
+        0 => Some(false),
+        1 => Some(true),
+        other => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                name,
+                other.to_string(),
+                "expected a DWORD of 0 or 1",
             );
             None
         }
@@ -614,7 +658,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `LocalApiEnabled` (DWORD), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
 /// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
-/// (DWORDs, 0 turns the channel off).
+/// (DWORDs, 0 turns the channel off), `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting
+/// a changed server identity, 0 allows it; other values are rejected).
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -670,6 +715,11 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_clipboard = source.dword("RdpClipboard").map(|value| value != 0);
     let rdp_drive_redirection = source.dword("RdpDriveRedirection").map(|value| value != 0);
 
+    // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
+    // and the field stays unmanaged (a mistyped value must not silently pick a side).
+    let forbid_changed_identity_update =
+        registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
+
     (
         AdminPolicy {
             theme,
@@ -683,6 +733,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             pkcs11_module_path,
             rdp_clipboard,
             rdp_drive_redirection,
+
+            forbid_changed_identity_update,
         },
         issues,
     )
@@ -841,6 +893,47 @@ mod tests {
         );
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "rdp_clipboard");
+    }
+
+    #[test]
+    fn forbid_changed_identity_update_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("ForbidChangedIdentityUpdate", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(
+            registry(Some(1)).0.forbid_changed_identity_update,
+            Some(true)
+        );
+        assert_eq!(
+            registry(Some(0)).0.forbid_changed_identity_update,
+            Some(false)
+        );
+        let (absent, issues) = registry(None);
+        assert_eq!(absent.forbid_changed_identity_update, None);
+        assert!(issues.is_empty());
+        let (policy, issues) = registry(Some(2));
+        assert_eq!(
+            policy.forbid_changed_identity_update, None,
+            "an invalid value stays unmanaged"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ForbidChangedIdentityUpdate");
+
+        let (policy, issues) =
+            parse_policy_toml("forbid_changed_identity_update = true\n", "test.toml")
+                .expect("toml");
+        assert_eq!(policy.forbid_changed_identity_update, Some(true));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("forbid_changed_identity_update = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.forbid_changed_identity_update, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "forbid_changed_identity_update");
     }
 
     #[test]

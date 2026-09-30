@@ -321,7 +321,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
     // Real trust store so the session starts (it dials a closed local port and fails).
-    rdp.open_system(dir.path(), None);
+    rdp.open_system(dir.path(), None, false);
     rdp.monitor_source = two_monitors;
     let mut windows = windows();
     let target = RdpTarget::quick(

@@ -170,8 +170,11 @@ impl App {
             app.session_lock.vault(),
         );
         let prompts = app.sessions.prompt_task().map(Message::Session);
-        app.rdp
-            .open_system(paths.data_dir(), app.session_lock.vault());
+        app.rdp.open_system(
+            paths.data_dir(),
+            app.session_lock.vault(),
+            app.settings.effective().forbid_changed_identity_update,
+        );
         let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
@@ -772,6 +775,10 @@ impl App {
             data_dir: sessions.data_dir(),
             vault: self.session_lock.vault(),
             proxy: &self.settings.effective().proxy,
+            forbid_changed_identity_update: self
+                .settings
+                .effective()
+                .forbid_changed_identity_update,
             chains: &chains,
         };
         let opened = match action {

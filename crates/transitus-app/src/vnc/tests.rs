@@ -227,6 +227,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         data_dir: Some(dir.path()),
         vault: Some(Arc::new(Mutex::new(vault))),
         proxy: &ProxyMode::System,
+        forbid_changed_identity_update: false,
         chains: &chains,
     };
     let mut windows = windows();
@@ -309,6 +310,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        forbid_changed_identity_update: false,
         chains: &no_chains,
     };
     let mut windows = windows();
@@ -360,6 +362,7 @@ async fn open_focus_tab(
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        forbid_changed_identity_update: false,
         chains: &no_chains,
     };
     let mut vnc = VncSessions::default();
@@ -588,6 +591,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        forbid_changed_identity_update: false,
         chains: &no_chains,
     };
     let mut windows = windows();

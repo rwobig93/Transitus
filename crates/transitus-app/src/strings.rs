@@ -1894,6 +1894,12 @@ pub fn vnc_layout_not_sent(error: &dyn Display) -> String {
     format!("Screen layout not requested: {error}")
 }
 
+// 7-16 changed identity policy
+/// Shown instead of the accept/update option of every changed-identity prompt (VNC, RDP, SSH)
+/// when the admin policy forbids accepting a changed server identity.
+pub const CHANGED_IDENTITY_FORBIDDEN: &str =
+    "Your administrator does not allow accepting a changed server identity";
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

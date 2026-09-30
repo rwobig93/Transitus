@@ -99,6 +99,19 @@ const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
     (strings::VNC_CHANGED_UPDATE, TrustDecision::AcceptAndStore),
 ];
 
+/// The only button left when the admin policy forbids accepting a changed identity (7-16).
+const CHANGED_CHOICES_FORBIDDEN: [(&str, TrustDecision); 1] =
+    [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)];
+
+/// The buttons of the changed-identity prompt: Close only when the policy forbids accepting.
+fn changed_choices(forbidden: bool) -> &'static [(&'static str, TrustDecision)] {
+    if forbidden {
+        &CHANGED_CHOICES_FORBIDDEN
+    } else {
+        &CHANGED_CHOICES
+    }
+}
+
 /// What the changed-identity prompt shows.
 #[derive(Debug, PartialEq, Eq)]
 struct ChangedIdentityText {
@@ -539,6 +552,17 @@ impl VncTab {
             }
             Action::Trust(decision) => {
                 if let Some(prompt) = self.prompt.take() {
+                    // 7-16: the prompt offers no accept for a changed identity under the policy;
+                    // a stray one is answered as a rejection (the trust layer refuses it too).
+                    let decision = match decision {
+                        TrustDecision::AcceptAndStore
+                            if prompt.previous.is_some()
+                                && self.recipe.forbid_changed_identity_update =>
+                        {
+                            TrustDecision::Reject
+                        }
+                        decision => decision,
+                    };
                     prompt.reply.send(decision);
                 }
             }
@@ -786,8 +810,9 @@ impl VncTab {
             fingerprint(strings::VNC_CHANGED_CURRENT, shown.current),
         ]
         .spacing(16);
+        let forbidden = self.recipe.forbid_changed_identity_update;
         let mut buttons = row![].spacing(8);
-        for (index, (label, decision)) in CHANGED_CHOICES.into_iter().enumerate() {
+        for (index, (label, decision)) in changed_choices(forbidden).iter().copied().enumerate() {
             let style = if index == 0 {
                 button::primary
             } else {
@@ -799,17 +824,20 @@ impl VncTab {
                     .on_press(self.message(Action::Trust(decision))),
             );
         }
-        let lines = column![
+        let mut lines = column![
             text(shown.title).size(16),
             text(strings::VNC_CHANGED_WARNING)
                 .size(13)
                 .style(text::danger),
             fingerprints,
             text(shown.display).size(13),
-            buttons,
         ]
         .spacing(10)
         .max_width(760);
+        if forbidden {
+            lines = lines.push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13));
+        }
+        let lines = lines.push(buttons);
         container(lines).center(Length::Fill).into()
     }
 
@@ -981,6 +1009,12 @@ mod tests {
     use crate::vnc::connect::VncTarget;
 
     fn tab() -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+        tab_with_policy(false)
+    }
+
+    fn tab_with_policy(
+        forbid_changed_identity_update: bool,
+    ) -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let recipe = Recipe {
             target: VncTarget {
@@ -993,6 +1027,7 @@ mod tests {
             },
             vault: None,
             pins: Arc::new(MemoryPinStore::new()),
+            forbid_changed_identity_update,
             chains: None,
             policy: ReconnectPolicy::default(),
         };
@@ -1161,6 +1196,45 @@ mod tests {
             assert!(tab.prompt.is_none());
             assert_eq!(answer.await.unwrap(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn the_policy_leaves_a_changed_identity_prompt_with_close_and_the_policy_message() {
+        assert_eq!(
+            changed_choices(true),
+            [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)],
+            "no update option"
+        );
+        assert_eq!(changed_choices(false), CHANGED_CHOICES);
+        assert_eq!(
+            strings::CHANGED_IDENTITY_FORBIDDEN,
+            "Your administrator does not allow accepting a changed server identity"
+        );
+
+        let (mut tab, mut hub) = tab_with_policy(true);
+        let identity = presented(b"new");
+        let answer = ask(&mut tab, &mut hub, &identity, Some(Fingerprint::of(b"old"))).await;
+        let shown = tab
+            .prompt
+            .as_ref()
+            .unwrap()
+            .changed_text()
+            .expect("changed");
+        // Builds without panicking.
+        let _ = tab.changed_view(shown);
+
+        // Even a stray accept is answered as a rejection.
+        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptAndStore)));
+        assert_eq!(answer.await.unwrap(), TrustDecision::Reject);
+    }
+
+    #[tokio::test]
+    async fn the_policy_does_not_touch_the_unknown_identity_prompt() {
+        let (mut tab, mut hub) = tab_with_policy(true);
+        let identity = presented(b"cert");
+        let answer = ask(&mut tab, &mut hub, &identity, None).await;
+        let _ = tab.update(tab.message(Action::Trust(TrustDecision::AcceptAndStore)));
+        assert_eq!(answer.await.unwrap(), TrustDecision::AcceptAndStore);
     }
 
     #[test]

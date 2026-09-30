@@ -51,6 +51,7 @@ use transitus_vault::Vault;
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::layout::{self, Screen};
+use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
@@ -97,6 +98,8 @@ pub enum Message {
     SessionSftp(session::sftp::Message),
     /// The multi-session send panel (6-1).
     CommandPanel(command_panel::Message),
+    /// The button bar panel (6-2): clicks, bar switching, prompts, import/export.
+    ButtonBar(button_bar_panel::Message),
 }
 
 /// The application state.
@@ -136,6 +139,12 @@ impl App {
         app.windows.load_persisted(paths.config_dir());
         let panels_ready = app.panels.sync();
         let session_tree_ready = app.open_session_tree(paths.data_dir());
+        if let Some(bars) = app
+            .panels
+            .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        {
+            bars.open(paths.data_dir(), app.session_lock.vault());
+        }
         app.session_editor.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
         if let Some(panel) = app
@@ -187,6 +196,9 @@ impl App {
         }
         if let Err(err) = panels.register(CommandPanel::new(), Slot::Bottom) {
             tracing::error!(error = %err, "the send panel could not be registered");
+        }
+        if let Err(err) = panels.register(ButtonBarPanel::default(), Slot::Bottom) {
+            tracing::error!(error = %err, "the button bar panel could not be registered");
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
@@ -268,6 +280,15 @@ impl App {
                 return self.session_effects(effects);
             }
             Message::CommandPanel(message) => self.route_command_panel(message),
+            Message::ButtonBar(message) => {
+                let Some(bars) = self
+                    .panels
+                    .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                else {
+                    return Task::none();
+                };
+                return bars.update(message, &self.sessions).map(Message::ButtonBar);
+            }
         }
         Task::none()
     }
@@ -371,7 +392,24 @@ impl App {
             self.session_sftp
                 .reconcile(&self.sessions, &mut self.sftp, &mut self.panels),
         );
+        self.sync_button_bar();
         Task::batch(tasks)
+    }
+
+    /// Tells the button bar panel which session its buttons send to: the active tab of the
+    /// main window, when it is a session tab.
+    fn sync_button_bar(&mut self) {
+        let active = self
+            .windows
+            .main_workspace()
+            .and_then(|workspace| workspace.active_tab())
+            .and_then(|tab| ActiveSession::from_sessions(tab.id(), &self.sessions));
+        if let Some(bars) = self
+            .panels
+            .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        {
+            bars.set_active(active);
+        }
     }
 
     /// Runs what a session call asks for, then hands on what it did to the windows.

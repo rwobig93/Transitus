@@ -1476,6 +1476,77 @@ pub fn command_store_failed(reason: &str) -> String {
     format!("The send panel's settings could not be read or saved: {reason}")
 }
 
+// 6-2 button bars
+pub const BUTTON_BARS_TITLE: &str = "Button bars";
+pub const BUTTON_BARS_ICON: &str = "Bb";
+pub const BUTTON_BARS_EMPTY: &str = "No button bars yet. Copy an exported bar and use Import.";
+pub const BUTTON_BARS_EMPTY_BAR: &str = "This bar has no buttons";
+pub const BUTTON_BARS_CHOOSE: &str = "Choose a bar";
+pub const BUTTON_BARS_USE_DEFAULT: &str = "Use default";
+pub const BUTTON_BARS_MAKE_DEFAULT: &str = "Make default";
+pub const BUTTON_BARS_EXPORT: &str = "Export";
+pub const BUTTON_BARS_IMPORT: &str = "Import";
+pub const BUTTON_BARS_DISMISS: &str = "Dismiss";
+pub const BUTTON_BARS_SEND: &str = "Send";
+pub const BUTTON_BARS_CANCEL: &str = "Cancel";
+pub const BUTTON_BARS_EXPORTED: &str = "The bar was copied to the clipboard";
+pub const BUTTON_BARS_NO_SESSION: &str = "The active tab is not a connected session";
+pub const BUTTON_BARS_SEND_FAILED: &str = "The session did not accept the input";
+pub const BUTTON_BARS_NOTHING_TO_IMPORT: &str = "The clipboard has no text to import";
+
+pub fn button_bars_imported(count: usize) -> String {
+    match count {
+        1 => "Imported 1 button bar".to_owned(),
+        count => format!("Imported {count} button bars"),
+    }
+}
+
+pub fn button_bars_prompt_title(button: &str) -> String {
+    format!("Values for {button}")
+}
+
+pub fn button_bars_hook_error(error: &transitus_core::button_bar::HookError) -> String {
+    use transitus_core::button_bar::HookError;
+    match error {
+        HookError::EngineUnavailable => "The script engine is not available".to_owned(),
+        HookError::NotRegistered(hook) => format!("No script hook named {hook} is registered"),
+        HookError::Failed(reason) => format!("The script hook failed: {reason}"),
+    }
+}
+
+pub fn button_bars_resolve_error(error: &transitus_core::variables::ResolveError) -> String {
+    use transitus_core::variables::{ResolveError, SecretError};
+    match error {
+        ResolveError::Unavailable(builtin) => {
+            format!("{} is not available for this session", builtin.name())
+        }
+        ResolveError::Unanswered(label) => format!("No value was given for {label}"),
+        ResolveError::Secret { source, .. } => match source {
+            SecretError::Unavailable => "The vault is locked or not available".to_owned(),
+            SecretError::NotFound => "A credential the button uses is not in the vault".to_owned(),
+            SecretError::NoPassword => "A credential the button uses has no password".to_owned(),
+        },
+    }
+}
+
+pub fn button_bars_import_error(error: &transitus_core::button_bar::ImportError) -> String {
+    use transitus_core::button_bar::ImportError;
+    match error {
+        ImportError::Format(reason) => format!("Not a button bar file: {reason}"),
+        ImportError::UnsupportedFormat(version) => {
+            format!("Button bar file format {version} is not supported")
+        }
+        ImportError::UnknownHook { bar, button, hook } => format!(
+            "Not imported: button {button} of bar {bar} runs the script hook {hook}, which is \
+             not available"
+        ),
+    }
+}
+
+pub fn button_bars_store_error(error: &dyn Display) -> String {
+    format!("The button bars could not be saved: {error}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

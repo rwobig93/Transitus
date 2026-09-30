@@ -1,0 +1,1038 @@
+//! The button bar panel (6-2): the active bar's buttons, a bar switcher, and import/export.
+//!
+//! A button either sends a string to the active session or runs a script hook. Strings are
+//! parsed when a bar is saved or loaded (`transitus_core::button_bar`), so a click only fills in
+//! variables and writes.
+//!
+//! # Which bar shows
+//!
+//! [`BarAssignments`] holds a default bar and per-session overrides, in its own file, so
+//! assigning a bar never rewrites a session. The switcher sets the override of the active saved
+//! session (or the default when the active tab has no saved session, e.g. a quick connect);
+//! "Use default" clears the override, "Make default" makes the shown bar the default.
+//!
+//! # Sending
+//!
+//! The target is the active tab of the main window when it is a connected session; the panel
+//! never sends anywhere else (targeting several sessions is 6-1's surface). A click resolves
+//! variables and writes through [`SendSink`] (`Sessions::send`, the same path as typing). A
+//! string with `{delay:...}` is sent chunk by chunk: each chunk is resolved when it is written,
+//! and a [`Message::Resume`] task carries the rest across the pause. Strings with prompts first
+//! ask for the values in the panel, once per click.
+//!
+//! # Security
+//!
+//! Vault references resolve only inside the write to the session (see
+//! `transitus_core::variables`); the panel logs `ResolvedString::log_text` and nothing else, and
+//! keeps no resolved text. A script hook needs the script engine (8-2): until it exists every
+//! hook click shows "script engine not available" and imports of bars with hooks are refused.
+//!
+//! # Creating bars
+//!
+//! There is no bar editor yet: bars arrive through Import (an exported bar copied to the
+//! clipboard) and leave through Export.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use iced::{Alignment, Element, Length, Task};
+use transitus_core::button_bar::{
+    BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, NoScriptEngine, ScriptHooks,
+    Segment,
+};
+use transitus_core::logging::Secret;
+use transitus_core::model::{ButtonBar, ButtonBarId, CredentialRef, SessionId};
+use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
+use transitus_core::variables::{
+    DateTime, PromptAnswers, PromptSpec, SecretError, SecretSource, SessionContext,
+    VariableResolver,
+};
+use transitus_vault::{EntryKind, Vault, VaultError};
+
+use super::{PanelHost, PanelId, Slot};
+use crate::session::Sessions;
+use crate::session::spec::SessionKey;
+use crate::strings;
+use crate::workspace::TabId;
+
+const PANEL_ID: &str = "button-bars";
+/// Rotating backups kept per bar, the same as the other 2-2 stores.
+const MAX_BACKUPS: usize = 5;
+const TEXT_SIZE: f32 = 12.0;
+const GAP: f32 = 4.0;
+
+/// Where resolved text is written: `Sessions::send` in the app, a recorder in tests.
+pub trait SendSink {
+    /// False when the tab is gone, not connected, or its input queue is full.
+    fn send(&self, tab: TabId, bytes: &[u8]) -> bool;
+}
+
+impl SendSink for Sessions {
+    fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
+        Sessions::send(self, tab, bytes)
+    }
+}
+
+/// Reads passwords from the app's vault, one credential at a time, at the moment of writing.
+pub struct VaultSecrets(Option<Arc<Mutex<Vault>>>);
+
+impl SecretSource for VaultSecrets {
+    fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+        let vault = self.0.as_ref().ok_or(SecretError::Unavailable)?;
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = match vault.get_entry(credential) {
+            Ok(loaded) => loaded.into_value(),
+            Err(VaultError::EntryNotFound(_)) => return Err(SecretError::NotFound),
+            Err(_) => return Err(SecretError::Unavailable),
+        };
+        match &entry.kind {
+            EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
+            EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => Err(SecretError::NoPassword),
+        }
+    }
+}
+
+/// The session a click would send to, pushed by the app whenever tabs or connections change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveSession {
+    pub tab: TabId,
+    /// The saved session, `None` for a quick connect.
+    pub session: Option<SessionId>,
+    pub connected: bool,
+    /// What built-in variables resolve against (its clock is set at click time).
+    pub context: SessionContext,
+}
+
+impl ActiveSession {
+    /// The session behind `tab`, or `None` when the tab is not a session tab.
+    pub fn from_sessions(tab: TabId, sessions: &Sessions) -> Option<Self> {
+        let spec = sessions.spec(tab)?;
+        let (host, port) = match spec.host_port() {
+            Some((host, port)) => (Some(host.to_owned()), Some(port)),
+            None => (None, None),
+        };
+        Some(Self {
+            tab,
+            session: match spec.key {
+                SessionKey::Saved(id) => Some(id),
+                SessionKey::Quick(_) => None,
+            },
+            connected: sessions.is_connected(tab),
+            context: SessionContext {
+                session: spec.title.clone(),
+                host,
+                port,
+                user: spec.username().map(str::to_owned),
+                now: DateTime::now(),
+            },
+        })
+    }
+}
+
+/// A string being sent: what is left to write after any pauses. Its `Debug` leaves out the
+/// prompt answers, which may be sensitive.
+#[derive(Clone)]
+pub struct SendPlan {
+    tab: TabId,
+    context: SessionContext,
+    answers: PromptAnswers,
+    text: EscapedString,
+    /// Index of the next chunk (see [`EscapedString::chunks`]).
+    next: usize,
+}
+
+impl std::fmt::Debug for SendPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendPlan")
+            .field("tab", &self.tab)
+            .field("text", &self.text)
+            .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The prompt form shown before a send.
+struct Pending {
+    button: String,
+    prompts: Vec<PromptSpec>,
+    values: Vec<String>,
+    plan: SendPlan,
+}
+
+/// An entry of the bar switcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarChoice {
+    id: ButtonBarId,
+    name: String,
+}
+
+impl std::fmt::Display for BarChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// A button of the shown bar, by position.
+    Pressed(usize),
+    BarPicked(BarChoice),
+    UseDefault,
+    MakeDefault,
+    PromptEdited(usize, String),
+    PromptSubmitted,
+    PromptCancelled,
+    /// A delay in a string elapsed; write the rest.
+    Resume(SendPlan),
+    Export,
+    Import,
+    ClipboardRead(Option<String>),
+    DismissNotice,
+}
+
+/// The stores the panel persists through.
+struct Repo {
+    bars: TypedStore<ButtonBar>,
+    assignments: SingletonStore<BarAssignments>,
+}
+
+pub struct ButtonBarPanel {
+    repo: Option<Repo>,
+    bars: Vec<ButtonBar>,
+    assignments: BarAssignments,
+    active: Option<ActiveSession>,
+    secrets: Box<dyn SecretSource>,
+    hooks: Box<dyn ScriptHooks>,
+    pending: Option<Pending>,
+    notice: Option<String>,
+}
+
+impl Default for ButtonBarPanel {
+    fn default() -> Self {
+        Self {
+            repo: None,
+            bars: Vec::new(),
+            assignments: BarAssignments::new(),
+            active: None,
+            secrets: Box::new(VaultSecrets(None)),
+            hooks: Box::new(NoScriptEngine),
+            pending: None,
+            notice: None,
+        }
+    }
+}
+
+impl ButtonBarPanel {
+    pub fn panel_id() -> PanelId {
+        PanelId::new(PANEL_ID)
+    }
+
+    /// Opens the bar stores under `data_dir` and reads every bar; `vault` is where vault
+    /// references resolve.
+    pub fn open(&mut self, data_dir: &Path, vault: Option<Arc<Mutex<Vault>>>) {
+        self.secrets = Box::new(VaultSecrets(vault));
+        let repo = TypedStore::open(data_dir, MAX_BACKUPS).and_then(|bars| {
+            SingletonStore::open(data_dir, BarAssignments::FILE_NAME, MAX_BACKUPS)
+                .map(|assignments| Repo { bars, assignments })
+        });
+        let repo = match repo {
+            Ok(repo) => repo,
+            Err(err) => {
+                tracing::warn!(error = %err, "the button bar stores could not be opened");
+                self.notice = Some(strings::button_bars_store_error(&err));
+                return;
+            }
+        };
+        let mut skipped = 0;
+        for id in repo.bars.list().unwrap_or_default() {
+            match repo.bars.load(id) {
+                Ok(loaded) => self.bars.push(loaded.into_value()),
+                Err(err) => {
+                    skipped += 1;
+                    tracing::warn!(error = %err, "a button bar file could not be read");
+                }
+            }
+        }
+        match repo.assignments.load() {
+            Ok(loaded) => self.assignments = loaded.into_value(),
+            Err(LoadError::NotFound(_)) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "the button bar assignments could not be read");
+                skipped += 1;
+            }
+        }
+        if skipped > 0 {
+            self.notice = Some(strings::button_bars_store_error(&format_args!(
+                "{skipped} file(s) could not be read"
+            )));
+        }
+        self.sort_bars();
+        self.repo = Some(repo);
+    }
+
+    /// Replaces the script engine; 8-2 calls this once hooks exist.
+    #[allow(dead_code, reason = "the seam for 8-2's script engine")]
+    pub fn set_hooks(&mut self, hooks: Box<dyn ScriptHooks>) {
+        self.hooks = hooks;
+    }
+
+    /// The session clicks send to; `None` when the active tab is not a session.
+    pub fn set_active(&mut self, active: Option<ActiveSession>) {
+        self.active = active;
+    }
+
+    /// The bar the active session shows: its override, else the default, else the first bar.
+    pub fn shown(&self) -> Option<&ButtonBar> {
+        let session = self.active.as_ref().and_then(|active| active.session);
+        self.assignments
+            .bar_for(session)
+            .and_then(|id| self.bars.iter().find(|bar| bar.id == id))
+            .or_else(|| self.bars.first())
+    }
+
+    fn sort_bars(&mut self) {
+        self.bars
+            .sort_by_cached_key(|bar| (bar.name.to_lowercase(), bar.id.0));
+    }
+
+    pub fn update(&mut self, message: Message, sink: &dyn SendSink) -> Task<Message> {
+        match message {
+            Message::Pressed(index) => return self.press(index, sink),
+            Message::BarPicked(choice) => {
+                match self.active.as_ref().and_then(|active| active.session) {
+                    Some(session) => self.assignments.set_override(session, choice.id),
+                    None => self.assignments.default_bar = Some(choice.id),
+                }
+                self.save_assignments();
+            }
+            Message::UseDefault => {
+                if let Some(session) = self.active.as_ref().and_then(|active| active.session) {
+                    self.assignments.clear_override(session);
+                    self.save_assignments();
+                }
+            }
+            Message::MakeDefault => {
+                if let Some(id) = self.shown().map(|bar| bar.id) {
+                    self.assignments.default_bar = Some(id);
+                    self.save_assignments();
+                }
+            }
+            Message::PromptEdited(index, value) => {
+                if let Some(slot) = self
+                    .pending
+                    .as_mut()
+                    .and_then(|pending| pending.values.get_mut(index))
+                {
+                    *slot = value;
+                }
+            }
+            Message::PromptSubmitted => {
+                if let Some(pending) = self.pending.take() {
+                    let mut plan = pending.plan;
+                    for (prompt, value) in pending.prompts.iter().zip(&pending.values) {
+                        plan.answers.set(&prompt.label, value);
+                    }
+                    return self.run(plan, sink);
+                }
+            }
+            Message::PromptCancelled => self.pending = None,
+            Message::Resume(plan) => return self.run(plan, sink),
+            Message::Export => return self.export(),
+            Message::Import => return iced::clipboard::read().map(Message::ClipboardRead),
+            Message::ClipboardRead(text) => self.import(text),
+            Message::DismissNotice => self.notice = None,
+        }
+        Task::none()
+    }
+
+    fn press(&mut self, index: usize, sink: &dyn SendSink) -> Task<Message> {
+        let Some(button) = self.shown().and_then(|bar| bar.buttons.get(index)).cloned() else {
+            return Task::none();
+        };
+        self.notice = None;
+        match button.action {
+            ButtonAction::RunScriptHook(hook) => {
+                if let Err(err) = self.hooks.run(&hook) {
+                    self.notice = Some(strings::button_bars_hook_error(&err));
+                }
+                Task::none()
+            }
+            ButtonAction::SendString(text) => {
+                let Some(active) = self.active.as_ref().filter(|active| active.connected) else {
+                    self.notice = Some(strings::BUTTON_BARS_NO_SESSION.to_owned());
+                    return Task::none();
+                };
+                let mut context = active.context.clone();
+                context.now = DateTime::now();
+                let prompts = text.prompts();
+                let plan = SendPlan {
+                    tab: active.tab,
+                    context,
+                    answers: PromptAnswers::defaults(&prompts),
+                    text,
+                    next: 0,
+                };
+                if prompts.is_empty() {
+                    self.run(plan, sink)
+                } else {
+                    self.pending = Some(Pending {
+                        button: button.label,
+                        values: prompts
+                            .iter()
+                            .map(|prompt| prompt.default.clone())
+                            .collect(),
+                        prompts,
+                        plan,
+                    });
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    /// Writes the plan's chunks from `plan.next`; a delay ends the call with the task that
+    /// resumes after it.
+    fn run(&mut self, plan: SendPlan, sink: &dyn SendSink) -> Task<Message> {
+        let chunks = plan.text.chunks();
+        for (index, chunk) in chunks.iter().enumerate().skip(plan.next) {
+            match chunk {
+                Chunk::Delay(delay) => {
+                    let mut resume = plan.clone();
+                    resume.next = index + 1;
+                    return sleep(*delay, resume);
+                }
+                Chunk::Write(segments) => {
+                    if let Err(notice) = self.write(&plan, segments, sink) {
+                        self.notice = Some(notice);
+                        return Task::none();
+                    }
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Resolves `segments` and hands them to the session; the only place a secret is read.
+    fn write(
+        &self,
+        plan: &SendPlan,
+        segments: &[Segment],
+        sink: &dyn SendSink,
+    ) -> Result<(), String> {
+        let resolved = VariableResolver {
+            context: &plan.context,
+            secrets: &*self.secrets,
+            answers: &plan.answers,
+        }
+        .resolve(segments)
+        .map_err(|err| strings::button_bars_resolve_error(&err))?;
+        tracing::debug!(tab = ?plan.tab, sent = resolved.log_text(), "button bar text sent");
+        if resolved.write_with(|bytes| sink.send(plan.tab, bytes)) {
+            Ok(())
+        } else {
+            Err(strings::BUTTON_BARS_SEND_FAILED.to_owned())
+        }
+    }
+
+    fn export(&mut self) -> Task<Message> {
+        let Some(bar) = self.shown() else {
+            return Task::none();
+        };
+        match BarExport::from_bars([bar]).to_toml() {
+            Ok(text) => {
+                self.notice = Some(strings::BUTTON_BARS_EXPORTED.to_owned());
+                iced::clipboard::write(text)
+            }
+            Err(err) => {
+                self.notice = Some(strings::button_bars_store_error(&err));
+                Task::none()
+            }
+        }
+    }
+
+    fn import(&mut self, text: Option<String>) {
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+            self.notice = Some(strings::BUTTON_BARS_NOTHING_TO_IMPORT.to_owned());
+            return;
+        };
+        let imported = match BarExport::import(&text, &*self.hooks) {
+            Ok(bars) => bars,
+            Err(err) => {
+                self.notice = Some(strings::button_bars_import_error(&err));
+                return;
+            }
+        };
+        let count = imported.len();
+        for bar in imported {
+            if let Err(err) = self.save_bar(&bar) {
+                self.notice = Some(err);
+                return;
+            }
+            if self.assignments.default_bar.is_none() {
+                self.assignments.default_bar = Some(bar.id);
+                self.save_assignments();
+            }
+            self.bars.push(bar);
+        }
+        self.sort_bars();
+        self.notice = Some(strings::button_bars_imported(count));
+    }
+
+    fn save_bar(&self, bar: &ButtonBar) -> Result<(), String> {
+        let repo = self
+            .repo
+            .as_ref()
+            .ok_or_else(|| strings::button_bars_store_error(&"the bar store is not open"))?;
+        repo.bars
+            .save(bar)
+            .map_err(|err| strings::button_bars_store_error(&err))
+    }
+
+    fn save_assignments(&mut self) {
+        let result = match &self.repo {
+            Some(repo) => repo
+                .assignments
+                .save(&self.assignments)
+                .map_err(|err| strings::button_bars_store_error(&err)),
+            None => Err(strings::button_bars_store_error(
+                &"the bar store is not open",
+            )),
+        };
+        if let Err(notice) = result {
+            self.notice = Some(notice);
+        }
+    }
+
+    fn content(&self) -> Element<'_, Message> {
+        let mut body = column![self.switcher()].spacing(GAP);
+        if let Some(notice) = &self.notice {
+            body = body.push(
+                container(
+                    row![
+                        text(notice.as_str()).size(TEXT_SIZE).width(Length::Fill),
+                        small_button(strings::BUTTON_BARS_DISMISS, Some(Message::DismissNotice)),
+                    ]
+                    .spacing(GAP)
+                    .align_y(Alignment::Center),
+                )
+                .padding(GAP)
+                .width(Length::Fill)
+                .style(container::bordered_box),
+            );
+        }
+        body = match (&self.pending, self.shown()) {
+            (Some(pending), _) => body.push(Self::prompt_form(pending)),
+            (None, Some(bar)) => body.push(self.buttons(bar)),
+            (None, None) => body.push(text(strings::BUTTON_BARS_EMPTY).size(TEXT_SIZE)),
+        };
+        body.width(Length::Fill).height(Length::Fill).into()
+    }
+
+    fn switcher(&self) -> Element<'_, Message> {
+        let choices: Vec<BarChoice> = self
+            .bars
+            .iter()
+            .map(|bar| BarChoice {
+                id: bar.id,
+                name: bar.name.clone(),
+            })
+            .collect();
+        let selected = self
+            .shown()
+            .and_then(|shown| choices.iter().find(|choice| choice.id == shown.id).cloned());
+        let has_override = self
+            .active
+            .as_ref()
+            .and_then(|active| active.session)
+            .is_some_and(|session| self.assignments.has_override(session));
+        let shown = self.shown().is_some();
+        row![
+            pick_list(choices, selected, Message::BarPicked)
+                .placeholder(strings::BUTTON_BARS_CHOOSE)
+                .text_size(TEXT_SIZE)
+                .width(Length::Fill),
+            small_button(
+                strings::BUTTON_BARS_USE_DEFAULT,
+                has_override.then_some(Message::UseDefault)
+            ),
+            small_button(
+                strings::BUTTON_BARS_MAKE_DEFAULT,
+                shown.then_some(Message::MakeDefault)
+            ),
+            small_button(
+                strings::BUTTON_BARS_EXPORT,
+                shown.then_some(Message::Export)
+            ),
+            small_button(strings::BUTTON_BARS_IMPORT, Some(Message::Import)),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .wrap()
+        .into()
+    }
+
+    fn buttons<'a>(&'a self, bar: &'a ButtonBar) -> Element<'a, Message> {
+        if bar.buttons.is_empty() {
+            return text(strings::BUTTON_BARS_EMPTY_BAR).size(TEXT_SIZE).into();
+        }
+        let connected = self.active.as_ref().is_some_and(|active| active.connected);
+        let buttons = bar.buttons.iter().enumerate().map(|(index, entry)| {
+            // A script hook needs no session; a string needs a connected one.
+            let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
+            small_button(&entry.label, enabled.then_some(Message::Pressed(index)))
+        });
+        scrollable(row(buttons).spacing(GAP).width(Length::Fill).wrap())
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn prompt_form(pending: &Pending) -> Element<'_, Message> {
+        let mut form =
+            column![text(strings::button_bars_prompt_title(&pending.button)).size(TEXT_SIZE)]
+                .spacing(GAP);
+        for (index, (prompt, value)) in pending.prompts.iter().zip(&pending.values).enumerate() {
+            form = form.push(text(prompt.label.as_str()).size(TEXT_SIZE)).push(
+                text_input(strings::PROMPT_ANSWER_PLACEHOLDER, value)
+                    .on_input(move |value| Message::PromptEdited(index, value))
+                    .on_submit(Message::PromptSubmitted)
+                    .size(TEXT_SIZE)
+                    .padding(3.0),
+            );
+        }
+        form.push(
+            row![
+                small_button(strings::BUTTON_BARS_SEND, Some(Message::PromptSubmitted)),
+                small_button(strings::BUTTON_BARS_CANCEL, Some(Message::PromptCancelled)),
+            ]
+            .spacing(GAP),
+        )
+        .into()
+    }
+}
+
+/// A task that yields `plan` as [`Message::Resume`] after `delay`.
+fn sleep(delay: Duration, plan: SendPlan) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::time::sleep(delay).await;
+            plan
+        },
+        Message::Resume,
+    )
+}
+
+fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
+    button(text(label.to_owned()).size(TEXT_SIZE))
+        .padding([2.0, 6.0])
+        .style(button::secondary)
+        .on_press_maybe(on_press)
+        .into()
+}
+
+impl PanelHost<crate::app::Message> for ButtonBarPanel {
+    fn id(&self) -> PanelId {
+        Self::panel_id()
+    }
+
+    fn title(&self) -> &str {
+        strings::BUTTON_BARS_TITLE
+    }
+
+    fn icon(&self) -> &str {
+        strings::BUTTON_BARS_ICON
+    }
+
+    fn slots(&self) -> &[Slot] {
+        &[Slot::Bottom, Slot::Left, Slot::Right]
+    }
+
+    fn view(&self) -> Element<'_, crate::app::Message> {
+        self.content().map(crate::app::Message::ButtonBar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use transitus_core::button_bar::ScriptHookId;
+    use transitus_core::model::Button;
+
+    use super::*;
+
+    const PASSWORD: &str = "s3cret-pass";
+
+    #[derive(Default)]
+    struct Recorder {
+        writes: RefCell<Vec<Vec<u8>>>,
+    }
+
+    impl Recorder {
+        fn written(&self) -> Vec<u8> {
+            self.writes.borrow().concat()
+        }
+    }
+
+    impl SendSink for Recorder {
+        fn send(&self, _tab: TabId, bytes: &[u8]) -> bool {
+            self.writes.borrow_mut().push(bytes.to_vec());
+            true
+        }
+    }
+
+    struct OneCredential(CredentialRef);
+
+    impl SecretSource for OneCredential {
+        fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+            if credential == self.0 {
+                Ok(Secret::new(PASSWORD.to_owned()))
+            } else {
+                Err(SecretError::NotFound)
+            }
+        }
+    }
+
+    fn send(text: &str) -> ButtonAction {
+        ButtonAction::SendString(EscapedString::parse(text).expect("parses"))
+    }
+
+    fn bar(name: &str, buttons: &[(&str, ButtonAction)]) -> ButtonBar {
+        ButtonBar {
+            id: ButtonBarId::random(),
+            name: name.into(),
+            buttons: buttons
+                .iter()
+                .map(|(label, action)| Button {
+                    label: (*label).into(),
+                    action: action.clone(),
+                })
+                .collect(),
+            schema_version: ButtonBar::SCHEMA_VERSION,
+        }
+    }
+
+    fn active(session: Option<SessionId>) -> ActiveSession {
+        ActiveSession {
+            tab: TabId::test(1),
+            session,
+            connected: true,
+            context: SessionContext {
+                session: "sw1".into(),
+                host: Some("10.0.0.1".into()),
+                port: Some(22),
+                user: Some("admin".into()),
+                now: DateTime::from_unix(0),
+            },
+        }
+    }
+
+    fn panel_with(dir: &tempfile::TempDir, bars: Vec<ButtonBar>) -> ButtonBarPanel {
+        let mut panel = ButtonBarPanel::default();
+        panel.open(dir.path(), None);
+        for bar in bars {
+            panel.save_bar(&bar).expect("save bar");
+            panel.bars.push(bar);
+        }
+        panel.sort_bars();
+        panel
+    }
+
+    #[test]
+    fn the_vault_source_reads_one_password_and_fails_closed_when_locked() {
+        use transitus_vault::{MasterPasswordKek, VaultEntry};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kek = MasterPasswordKek::new(Secret::new("correct horse".to_owned())).expect("kek");
+        let mut vault = Vault::create(dir.path(), &kek).expect("create vault");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new(PASSWORD.to_owned())));
+        let key = VaultEntry::new(EntryKind::KeyFileRef("id_rsa".into()));
+        let (entry_id, key_id) = (entry.id, key.id);
+        vault.put_entry(&entry).expect("put");
+        vault.put_entry(&key).expect("put");
+        let vault = Arc::new(Mutex::new(vault));
+        let secrets = VaultSecrets(Some(vault.clone()));
+
+        let password = secrets.password(entry_id).expect("password");
+        assert_eq!(password.expose_secret(), PASSWORD);
+        assert_eq!(
+            secrets.password(CredentialRef::random()).err(),
+            Some(SecretError::NotFound)
+        );
+        assert_eq!(
+            secrets.password(key_id).err(),
+            Some(SecretError::NoPassword)
+        );
+
+        vault.lock().expect("lock").lock();
+        assert_eq!(
+            secrets.password(entry_id).err(),
+            Some(SecretError::Unavailable)
+        );
+        assert_eq!(
+            VaultSecrets(None).password(entry_id).err(),
+            Some(SecretError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn a_click_writes_the_resolved_string_to_the_active_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ping = bar("Diag", &[("Ping", send("ping {host}\\r{key:ctrl-c}"))]);
+        let mut panel = panel_with(&dir, vec![ping]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(sink.written(), b"ping 10.0.0.1\r\x03");
+        assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn a_vault_reference_is_written_to_the_transport_but_not_shown_anywhere_else() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let credential = CredentialRef::random();
+        let login = bar(
+            "Login",
+            &[("Password", send(&format!("{{vault:{}}}\\r", credential.0)))],
+        );
+        let mut panel = panel_with(&dir, vec![login]);
+        panel.secrets = Box::new(OneCredential(credential));
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(sink.written(), format!("{PASSWORD}\r").into_bytes());
+        // The strings the panel keeps or would log carry no secret.
+        assert_eq!(panel.notice, None);
+        let stored = std::fs::read_dir(dir.path().join("button-bars"))
+            .expect("bar dir")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+            .map(|path| std::fs::read_to_string(path).expect("read"))
+            .collect::<String>();
+        assert!(
+            stored.contains(&credential.0.to_string()),
+            "the reference is stored"
+        );
+        assert!(!stored.contains(PASSWORD));
+    }
+
+    #[test]
+    fn a_click_without_a_connected_session_sends_nothing_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Diag", &[("Ping", send("ping"))])]);
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::BUTTON_BARS_NO_SESSION)
+        );
+    }
+
+    #[test]
+    fn a_delay_splits_the_send_and_the_rest_is_resolved_only_when_resumed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let credential = CredentialRef::random();
+        let seq = bar(
+            "Seq",
+            &[(
+                "Seq",
+                send(&format!("a{{delay:1s}}{{vault:{}}}", credential.0)),
+            )],
+        );
+        let mut panel = panel_with(&dir, vec![seq]);
+        panel.secrets = Box::new(OneCredential(credential));
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+        let mut context = active(None).context;
+        context.now = DateTime::from_unix(0);
+        let plan = SendPlan {
+            tab: active(None).tab,
+            context,
+            answers: PromptAnswers::default(),
+            text: EscapedString::parse(&format!("a{{delay:1s}}{{vault:{}}}", credential.0))
+                .expect("parses"),
+            next: 0,
+        };
+
+        let _pause = panel.run(plan.clone(), &sink);
+        assert_eq!(
+            sink.written(),
+            b"a",
+            "only the part before the delay is written"
+        );
+
+        let mut resume = plan;
+        resume.next = 2;
+        let _ = panel.run(resume, &sink);
+        assert_eq!(sink.written(), format!("a{PASSWORD}").into_bytes());
+    }
+
+    #[test]
+    fn prompts_are_asked_once_and_the_answer_is_sent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vlan = bar(
+            "Net",
+            &[("VLAN", send("vlan {prompt:Id|10} {prompt:Id|20}\\r"))],
+        );
+        let mut panel = panel_with(&dir, vec![vlan]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(
+            sink.written().is_empty(),
+            "nothing is sent before the answer"
+        );
+        let pending = panel.pending.as_ref().expect("asks");
+        assert_eq!(pending.prompts.len(), 1, "one prompt per label");
+        assert_eq!(pending.values, ["10"]);
+
+        let _ = panel.update(Message::PromptEdited(0, "42".into()), &sink);
+        let _ = panel.update(Message::PromptSubmitted, &sink);
+
+        assert_eq!(sink.written(), b"vlan 42 42\r");
+        assert!(panel.pending.is_none());
+    }
+
+    #[test]
+    fn cancelling_a_prompt_sends_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("V", send("{prompt:Id}"))])]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel.update(Message::PromptCancelled, &sink);
+
+        assert!(sink.written().is_empty());
+        assert!(panel.pending.is_none());
+    }
+
+    #[test]
+    fn a_script_hook_click_reports_the_engine_unavailable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hook = ButtonAction::RunScriptHook(ScriptHookId("backup".into()));
+        let mut panel = panel_with(&dir, vec![bar("Ops", &[("Backup", hook)])]);
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some("The script engine is not available")
+        );
+        assert!(sink.written().is_empty());
+    }
+
+    #[test]
+    fn a_session_override_changes_only_that_sessions_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (lab, prod) = (bar("Lab", &[]), bar("Prod", &[]));
+        let (lab_id, prod_id) = (lab.id, prod.id);
+        let mut panel = panel_with(&dir, vec![lab, prod]);
+        let (one, two) = (SessionId::random(), SessionId::random());
+        let sink = Recorder::default();
+        panel.assignments.default_bar = Some(lab_id);
+
+        panel.set_active(Some(active(Some(one))));
+        let _ = panel.update(
+            Message::BarPicked(BarChoice {
+                id: prod_id,
+                name: "Prod".into(),
+            }),
+            &sink,
+        );
+
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(prod_id));
+        panel.set_active(Some(active(Some(two))));
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab_id));
+
+        panel.set_active(Some(active(Some(one))));
+        let _ = panel.update(Message::UseDefault, &sink);
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab_id));
+    }
+
+    #[test]
+    fn assignments_and_bars_are_read_back_when_the_panel_reopens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let lab_id = lab.id;
+        let mut panel = panel_with(&dir, vec![lab]);
+        let session = SessionId::random();
+        panel.assignments.set_override(session, lab_id);
+        panel.save_assignments();
+
+        let mut reopened = ButtonBarPanel::default();
+        reopened.open(dir.path(), None);
+        reopened.set_active(Some(active(Some(session))));
+
+        assert_eq!(reopened.shown().map(|bar| bar.id), Some(lab_id));
+        assert_eq!(reopened.notice, None);
+    }
+
+    #[test]
+    fn an_exported_bar_imports_into_a_fresh_install_and_resolves_against_its_vault() {
+        let credential = CredentialRef::random();
+        let source_dir = tempfile::tempdir().expect("tempdir");
+        let login = bar(
+            "Login",
+            &[("Password", send(&format!("{{vault:{}}}\\r", credential.0)))],
+        );
+        let panel = panel_with(&source_dir, vec![login]);
+        let exported = BarExport::from_bars(panel.bars.iter())
+            .to_toml()
+            .expect("export");
+        assert!(!exported.contains(PASSWORD), "an export holds no secret");
+
+        // A fresh install with an empty vault: the reference is kept but cannot resolve.
+        let fresh_dir = tempfile::tempdir().expect("tempdir");
+        let mut fresh = panel_with(&fresh_dir, Vec::new());
+        fresh.set_active(Some(active(None)));
+        let _ = fresh.update(Message::ClipboardRead(Some(exported)), &Recorder::default());
+        assert_eq!(fresh.notice.as_deref(), Some("Imported 1 button bar"));
+        let sink = Recorder::default();
+        let _ = fresh.update(Message::Pressed(0), &sink);
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            fresh.notice.as_deref(),
+            Some("The vault is locked or not available")
+        );
+
+        // Once the vault holds the credential, the same button writes the password.
+        fresh.secrets = Box::new(OneCredential(credential));
+        let _ = fresh.update(Message::Pressed(0), &sink);
+        assert_eq!(sink.written(), format!("{PASSWORD}\r").into_bytes());
+        assert_eq!(
+            fresh.assignments.default_bar,
+            fresh.bars.first().map(|bar| bar.id),
+            "the first imported bar becomes the default"
+        );
+    }
+
+    #[test]
+    fn importing_a_bar_with_an_unknown_hook_adds_nothing_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hook = ButtonAction::RunScriptHook(ScriptHookId("backup".into()));
+        let text = BarExport::from_bars([&bar("Ops", &[("Backup", hook)])])
+            .to_toml()
+            .expect("export");
+        let mut panel = panel_with(&dir, Vec::new());
+
+        let _ = panel.update(Message::ClipboardRead(Some(text)), &Recorder::default());
+
+        assert!(panel.bars.is_empty());
+        assert!(
+            panel
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("backup") && notice.contains("Not imported"))
+        );
+    }
+}

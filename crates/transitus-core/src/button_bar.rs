@@ -1,0 +1,778 @@
+//! Button bar strings, actions, assignments and import/export (6-2). The stored entities
+//! themselves ([`ButtonBar`], [`Button`]) live in [`crate::model`].
+//!
+//! # Escaped strings
+//!
+//! A button's text is parsed once, when it is saved or loaded, into a list of [`Segment`]s;
+//! sending is then only resolving and writing that list (see [`crate::variables`]).
+//!
+//! | Syntax | Meaning |
+//! |--------|---------|
+//! | `\r` `\n` `\t` `\e` `\0` | carriage return, line feed, tab, escape, NUL |
+//! | `\\` `\{` `\}` | a literal backslash, `{` or `}` |
+//! | `{key:ctrl-c}` `{key:f5}` `{key:up}` | a key sequence, see [`KeyToken`] |
+//! | `{delay:500ms}` `{delay:2s}` | wait between the segments before and after (at most 60s) |
+//! | `{host}` `{port}` `{user}` `{session}` `{date}` `{time}` | built-in variables |
+//! | `{prompt:Label}` `{prompt:Label\|default}` | asked once per send |
+//! | `{vault:<credential id>}` | the credential's password, never logged |
+//!
+//! Anything else in braces, an unknown escape, or a lone brace is an error at save time, so a
+//! typo cannot silently send literal text to a device.
+
+use std::fmt;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{ButtonBar, ButtonBarId, SessionId};
+use crate::storage::Versioned;
+use crate::variables::{PromptSpec, Variable, VariableError};
+
+/// The longest `{delay:...}`.
+pub const MAX_DELAY: Duration = Duration::from_secs(60);
+
+/// A key sent as its terminal byte sequence (normal cursor-key mode).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyToken {
+    /// Control plus a letter, e.g. Ctrl-C is `0x03`.
+    Ctrl(char),
+    Enter,
+    Tab,
+    Esc,
+    Backspace,
+    Delete,
+    Insert,
+    Space,
+    Nul,
+    Up,
+    Down,
+    Right,
+    Left,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// `F1` to `F12`.
+    Function(u8),
+}
+
+impl KeyToken {
+    const NAMED: [(&'static str, KeyToken); 16] = [
+        ("enter", KeyToken::Enter),
+        ("tab", KeyToken::Tab),
+        ("esc", KeyToken::Esc),
+        ("backspace", KeyToken::Backspace),
+        ("delete", KeyToken::Delete),
+        ("insert", KeyToken::Insert),
+        ("space", KeyToken::Space),
+        ("nul", KeyToken::Nul),
+        ("up", KeyToken::Up),
+        ("down", KeyToken::Down),
+        ("right", KeyToken::Right),
+        ("left", KeyToken::Left),
+        ("home", KeyToken::Home),
+        ("end", KeyToken::End),
+        ("pageup", KeyToken::PageUp),
+        ("pagedown", KeyToken::PageDown),
+    ];
+
+    /// Parses the name after `key:`, case-insensitively: `ctrl-c` (or `ctrl+c`), `f5`, `up`.
+    pub fn parse(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        if let Some(letter) = lower
+            .strip_prefix("ctrl-")
+            .or_else(|| lower.strip_prefix("ctrl+"))
+        {
+            let mut chars = letter.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(letter), None) if letter.is_ascii_lowercase() => Some(Self::Ctrl(letter)),
+                _ => None,
+            };
+        }
+        if let Some(number) = lower.strip_prefix('f')
+            && let Ok(number) = number.parse::<u8>()
+        {
+            return (1..=12).contains(&number).then_some(Self::Function(number));
+        }
+        Self::NAMED
+            .iter()
+            .find(|(candidate, _)| *candidate == lower)
+            .map(|(_, key)| *key)
+    }
+
+    /// The bytes a terminal sends for this key.
+    pub fn bytes(self) -> Vec<u8> {
+        let csi = |tail: &str| [b"\x1b[".as_slice(), tail.as_bytes()].concat();
+        match self {
+            // Letters are ASCII lowercase by construction, so the shift cannot lose bits.
+            Self::Ctrl(letter) => vec![(letter as u8) & 0x1f],
+            Self::Enter => b"\r".to_vec(),
+            Self::Tab => b"\t".to_vec(),
+            Self::Esc => vec![0x1b],
+            Self::Backspace => vec![0x7f],
+            Self::Space => b" ".to_vec(),
+            Self::Nul => vec![0],
+            Self::Up => csi("A"),
+            Self::Down => csi("B"),
+            Self::Right => csi("C"),
+            Self::Left => csi("D"),
+            Self::Home => csi("H"),
+            Self::End => csi("F"),
+            Self::Insert => csi("2~"),
+            Self::Delete => csi("3~"),
+            Self::PageUp => csi("5~"),
+            Self::PageDown => csi("6~"),
+            Self::Function(number) => match number {
+                1..=4 => vec![0x1b, b'O', b'P' + (number - 1)],
+                5 => csi("15~"),
+                6 => csi("17~"),
+                7 => csi("18~"),
+                8 => csi("19~"),
+                9 => csi("20~"),
+                10 => csi("21~"),
+                11 => csi("23~"),
+                _ => csi("24~"),
+            },
+        }
+    }
+}
+
+impl fmt::Display for KeyToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ctrl(letter) => write!(f, "ctrl-{letter}"),
+            Self::Function(number) => write!(f, "f{number}"),
+            other => Self::NAMED
+                .iter()
+                .find(|(_, key)| key == other)
+                .map_or(Ok(()), |(name, _)| f.write_str(name)),
+        }
+    }
+}
+
+/// One parsed piece of a button string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Segment {
+    /// Literal text; escapes such as `\r` are already the control character.
+    Text(String),
+    Key(KeyToken),
+    /// A pause before the next segment is sent.
+    Delay(Duration),
+    Variable(Variable),
+}
+
+/// Part of a string between two delays, or a delay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chunk<'a> {
+    Write(&'a [Segment]),
+    Delay(Duration),
+}
+
+/// Why a button string does not parse.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ParseError {
+    #[error("unknown escape `\\{0}`")]
+    UnknownEscape(char),
+    #[error("the string ends with a lone backslash")]
+    TrailingBackslash,
+    #[error("`{{` is never closed")]
+    UnclosedToken,
+    #[error("`}}` without `{{` (write `\\}}` for a literal brace)")]
+    UnexpectedBrace,
+    #[error("`{0}` is not a key name")]
+    UnknownKey(String),
+    #[error("`{0}` is not a delay (use e.g. 500ms or 2s, at most 60s)")]
+    BadDelay(String),
+    #[error(transparent)]
+    Variable(#[from] VariableError),
+}
+
+/// A button's string in its parsed form. Serialized as the source text, so files and exports
+/// stay readable; deserializing parses it again and rejects an invalid string.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct EscapedString {
+    source: String,
+    segments: Vec<Segment>,
+}
+
+impl EscapedString {
+    pub fn parse(source: &str) -> Result<Self, ParseError> {
+        Ok(Self {
+            source: source.to_owned(),
+            segments: Self::parse_segments(source)?,
+        })
+    }
+
+    fn parse_segments(source: &str) -> Result<Vec<Segment>, ParseError> {
+        let mut segments = Vec::new();
+        let mut text = String::new();
+        let mut chars = source.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => text.push(match chars.next().ok_or(ParseError::TrailingBackslash)? {
+                    'r' => '\r',
+                    'n' => '\n',
+                    't' => '\t',
+                    'e' => '\x1b',
+                    '0' => '\0',
+                    escaped @ ('\\' | '{' | '}') => escaped,
+                    other => return Err(ParseError::UnknownEscape(other)),
+                }),
+                '{' => {
+                    let mut token = String::new();
+                    loop {
+                        match chars.next().ok_or(ParseError::UnclosedToken)? {
+                            '}' => break,
+                            '\\' => token.push(chars.next().ok_or(ParseError::UnclosedToken)?),
+                            other => token.push(other),
+                        }
+                    }
+                    if !text.is_empty() {
+                        segments.push(Segment::Text(std::mem::take(&mut text)));
+                    }
+                    segments.push(Self::parse_token(&token)?);
+                }
+                '}' => return Err(ParseError::UnexpectedBrace),
+                other => text.push(other),
+            }
+        }
+        if !text.is_empty() {
+            segments.push(Segment::Text(text));
+        }
+        Ok(segments)
+    }
+
+    fn parse_token(token: &str) -> Result<Segment, ParseError> {
+        match token.split_once(':') {
+            Some(("key", name)) => KeyToken::parse(name)
+                .map(Segment::Key)
+                .ok_or_else(|| ParseError::UnknownKey(name.to_owned())),
+            Some(("delay", amount)) => Self::parse_delay(amount).map(Segment::Delay),
+            _ => Ok(Segment::Variable(Variable::parse(token)?)),
+        }
+    }
+
+    fn parse_delay(amount: &str) -> Result<Duration, ParseError> {
+        let bad = || ParseError::BadDelay(amount.to_owned());
+        let amount = amount.trim();
+        let (digits, unit) = amount
+            .strip_suffix("ms")
+            .map(|digits| (digits, Duration::from_millis as fn(u64) -> Duration))
+            .or_else(|| {
+                amount
+                    .strip_suffix('s')
+                    .map(|digits| (digits, Duration::from_secs as fn(u64) -> Duration))
+            })
+            .ok_or_else(bad)?;
+        let delay = unit(digits.parse::<u64>().map_err(|_| bad())?);
+        (!delay.is_zero() && delay <= MAX_DELAY)
+            .then_some(delay)
+            .ok_or_else(bad)
+    }
+
+    /// The text as the user wrote it.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// The segments split at every delay, in send order.
+    pub fn chunks(&self) -> Vec<Chunk<'_>> {
+        let mut chunks = Vec::new();
+        let mut start = 0;
+        for (index, segment) in self.segments.iter().enumerate() {
+            if let Segment::Delay(delay) = segment {
+                if start < index {
+                    chunks.push(Chunk::Write(&self.segments[start..index]));
+                }
+                chunks.push(Chunk::Delay(*delay));
+                start = index + 1;
+            }
+        }
+        if start < self.segments.len() {
+            chunks.push(Chunk::Write(&self.segments[start..]));
+        }
+        chunks
+    }
+
+    /// The prompts to ask before sending, one per label (the first default wins).
+    pub fn prompts(&self) -> Vec<PromptSpec> {
+        let mut prompts: Vec<PromptSpec> = Vec::new();
+        for segment in &self.segments {
+            if let Segment::Variable(Variable::Prompt(prompt)) = segment
+                && prompts.iter().all(|known| known.label != prompt.label)
+            {
+                prompts.push(prompt.clone());
+            }
+        }
+        prompts
+    }
+}
+
+impl TryFrom<String> for EscapedString {
+    type Error = ParseError;
+
+    fn try_from(source: String) -> Result<Self, ParseError> {
+        Self::parse(&source)
+    }
+}
+
+impl From<EscapedString> for String {
+    fn from(value: EscapedString) -> Self {
+        value.source
+    }
+}
+
+/// The name of a script a button runs (8-2 defines the scripts).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ScriptHookId(pub String);
+
+impl fmt::Display for ScriptHookId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What a button does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ButtonAction {
+    SendString(EscapedString),
+    RunScriptHook(ScriptHookId),
+}
+
+/// Why a script hook did not run.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HookError {
+    #[error("the script engine is not available")]
+    EngineUnavailable,
+    #[error("no script hook `{0}` is registered")]
+    NotRegistered(ScriptHookId),
+    #[error("the script hook failed: {0}")]
+    Failed(String),
+}
+
+/// The seam to the script engine (8-2): which hooks exist and running one.
+pub trait ScriptHooks {
+    fn is_registered(&self, hook: &ScriptHookId) -> bool;
+    fn run(&self, hook: &ScriptHookId) -> Result<(), HookError>;
+}
+
+/// The hooks until 8-2 lands: none exist, and running one fails visibly.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoScriptEngine;
+
+impl ScriptHooks for NoScriptEngine {
+    fn is_registered(&self, _hook: &ScriptHookId) -> bool {
+        false
+    }
+
+    fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+        Err(HookError::EngineUnavailable)
+    }
+}
+
+/// One session's bar override.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionBar {
+    pub session: SessionId,
+    pub bar: ButtonBarId,
+}
+
+/// Which bar each session shows: an optional per-session override, else the default bar. The
+/// session model itself is untouched, so a bar assignment never rewrites a session file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BarAssignments {
+    pub default_bar: Option<ButtonBarId>,
+    #[serde(default)]
+    pub overrides: Vec<SessionBar>,
+    pub schema_version: u32,
+}
+
+impl BarAssignments {
+    pub const SCHEMA_VERSION: u32 = 1;
+    /// File name under the data directory.
+    pub const FILE_NAME: &'static str = "button-bar-assignments.toml";
+
+    pub fn new() -> Self {
+        Self {
+            default_bar: None,
+            overrides: Vec::new(),
+            schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    /// The bar `session` shows: its override, else the default; `None` for neither. A session
+    /// without an id (a quick connect) always shows the default.
+    pub fn bar_for(&self, session: Option<SessionId>) -> Option<ButtonBarId> {
+        session
+            .and_then(|session| self.overrides.iter().find(|entry| entry.session == session))
+            .map(|entry| entry.bar)
+            .or(self.default_bar)
+    }
+
+    pub fn has_override(&self, session: SessionId) -> bool {
+        self.overrides.iter().any(|entry| entry.session == session)
+    }
+
+    pub fn set_override(&mut self, session: SessionId, bar: ButtonBarId) {
+        self.clear_override(session);
+        self.overrides.push(SessionBar { session, bar });
+    }
+
+    pub fn clear_override(&mut self, session: SessionId) {
+        self.overrides.retain(|entry| entry.session != session);
+    }
+
+    /// Drops every reference to a deleted bar.
+    pub fn forget_bar(&mut self, bar: ButtonBarId) {
+        self.overrides.retain(|entry| entry.bar != bar);
+        if self.default_bar == Some(bar) {
+            self.default_bar = None;
+        }
+    }
+}
+
+impl Versioned for BarAssignments {
+    const SCHEMA_VERSION: u32 = BarAssignments::SCHEMA_VERSION;
+
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+/// The portable form of bars, for moving them between installs. It holds exactly what a bar
+/// file holds minus ids: strings with vault references by credential id, never a resolved
+/// value (nothing in a bar is ever resolved).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BarExport {
+    pub format: u32,
+    pub bars: Vec<ExportedBar>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedBar {
+    pub name: String,
+    pub buttons: Vec<crate::model::Button>,
+}
+
+/// Why an import was refused; nothing is added when any part fails.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ImportError {
+    #[error("not a valid button bar file: {0}")]
+    Format(String),
+    #[error("unsupported button bar file format {0}")]
+    UnsupportedFormat(u32),
+    #[error("bar `{bar}`, button `{button}`: the script hook `{hook}` is not registered")]
+    UnknownHook {
+        bar: String,
+        button: String,
+        hook: ScriptHookId,
+    },
+}
+
+impl BarExport {
+    pub const FORMAT: u32 = 1;
+
+    pub fn from_bars<'a>(bars: impl IntoIterator<Item = &'a ButtonBar>) -> Self {
+        Self {
+            format: Self::FORMAT,
+            bars: bars
+                .into_iter()
+                .map(|bar| ExportedBar {
+                    name: bar.name.clone(),
+                    buttons: bar.buttons.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
+    }
+
+    /// Parses and validates `text`: every string must parse (checked while reading), and every
+    /// script hook must be registered with `hooks` - an unknown hook fails the whole import
+    /// rather than becoming a button that does nothing. The bars get fresh ids.
+    pub fn import(text: &str, hooks: &dyn ScriptHooks) -> Result<Vec<ButtonBar>, ImportError> {
+        let export: BarExport =
+            toml::from_str(text).map_err(|err| ImportError::Format(err.to_string()))?;
+        if export.format != Self::FORMAT {
+            return Err(ImportError::UnsupportedFormat(export.format));
+        }
+        for bar in &export.bars {
+            for button in &bar.buttons {
+                if let ButtonAction::RunScriptHook(hook) = &button.action
+                    && !hooks.is_registered(hook)
+                {
+                    return Err(ImportError::UnknownHook {
+                        bar: bar.name.clone(),
+                        button: button.label.clone(),
+                        hook: hook.clone(),
+                    });
+                }
+            }
+        }
+        Ok(export
+            .bars
+            .into_iter()
+            .map(|bar| ButtonBar {
+                id: ButtonBarId::random(),
+                name: bar.name,
+                buttons: bar.buttons,
+                schema_version: ButtonBar::SCHEMA_VERSION,
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::model::{Button, CredentialRef};
+    use crate::variables::Builtin;
+
+    fn parse(text: &str) -> Vec<Segment> {
+        EscapedString::parse(text).expect("parses").segments
+    }
+
+    #[test]
+    fn a_return_a_key_sequence_and_a_delay_parse_into_exact_segments() {
+        assert_eq!(
+            parse("show version\\r{key:ctrl-c}{delay:500ms}q{key:F5}"),
+            vec![
+                Segment::Text("show version\r".into()),
+                Segment::Key(KeyToken::Ctrl('c')),
+                Segment::Delay(Duration::from_millis(500)),
+                Segment::Text("q".into()),
+                Segment::Key(KeyToken::Function(5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn escapes_and_variables_parse() {
+        assert_eq!(
+            parse("a\\tb\\n\\e\\0\\\\\\{x\\} {host}:{port}"),
+            vec![
+                Segment::Text("a\tb\n\x1b\0\\{x} ".into()),
+                Segment::Variable(Variable::Builtin(Builtin::Host)),
+                Segment::Text(":".into()),
+                Segment::Variable(Variable::Builtin(Builtin::Port)),
+            ]
+        );
+        assert_eq!(
+            parse("{prompt:VLAN|10}"),
+            vec![Segment::Variable(Variable::Prompt(PromptSpec {
+                label: "VLAN".into(),
+                default: "10".into()
+            }))]
+        );
+    }
+
+    #[test]
+    fn invalid_strings_are_rejected_with_the_reason() {
+        let cases = [
+            ("bad \\q", ParseError::UnknownEscape('q')),
+            ("bad \\", ParseError::TrailingBackslash),
+            ("bad {host", ParseError::UnclosedToken),
+            ("bad }", ParseError::UnexpectedBrace),
+            ("{key:hyper}", ParseError::UnknownKey("hyper".into())),
+            ("{key:f13}", ParseError::UnknownKey("f13".into())),
+            ("{delay:soon}", ParseError::BadDelay("soon".into())),
+            ("{delay:61s}", ParseError::BadDelay("61s".into())),
+            ("{delay:0ms}", ParseError::BadDelay("0ms".into())),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                EscapedString::parse(text).expect_err(text),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn key_tokens_produce_terminal_bytes() {
+        let bytes = |name: &str| KeyToken::parse(name).expect(name).bytes();
+        assert_eq!(bytes("ctrl-c"), [0x03]);
+        assert_eq!(bytes("Ctrl+Z"), [0x1a]);
+        assert_eq!(bytes("enter"), b"\r");
+        assert_eq!(bytes("f1"), b"\x1bOP");
+        assert_eq!(bytes("f4"), b"\x1bOS");
+        assert_eq!(bytes("f12"), b"\x1b[24~");
+        assert_eq!(bytes("up"), b"\x1b[A");
+        assert_eq!(bytes("pagedown"), b"\x1b[6~");
+    }
+
+    #[test]
+    fn chunks_split_the_segments_at_delays() {
+        let text = EscapedString::parse("a{delay:1s}b{key:tab}{delay:2s}").expect("parses");
+        assert_eq!(
+            text.chunks(),
+            vec![
+                Chunk::Write(&text.segments()[0..1]),
+                Chunk::Delay(Duration::from_secs(1)),
+                Chunk::Write(&text.segments()[2..4]),
+                Chunk::Delay(Duration::from_secs(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn prompts_are_listed_once_per_label() {
+        let text = EscapedString::parse("{prompt:A|1}{prompt:B}{prompt:A|2}").expect("parses");
+        let labels: Vec<_> = text
+            .prompts()
+            .into_iter()
+            .map(|p| (p.label, p.default))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("A".to_owned(), "1".to_owned()),
+                ("B".to_owned(), String::new())
+            ]
+        );
+    }
+
+    fn sample_bar(credential: CredentialRef) -> ButtonBar {
+        ButtonBar {
+            id: ButtonBarId::random(),
+            name: "Lab".into(),
+            buttons: vec![
+                Button {
+                    label: "Login".into(),
+                    action: ButtonAction::SendString(
+                        EscapedString::parse(&format!("{{vault:{}}}\\r", credential.0))
+                            .expect("parses"),
+                    ),
+                },
+                Button {
+                    label: "Backup".into(),
+                    action: ButtonAction::RunScriptHook(ScriptHookId("backup".into())),
+                },
+            ],
+            schema_version: ButtonBar::SCHEMA_VERSION,
+        }
+    }
+
+    struct Hooks(Vec<&'static str>);
+
+    impl ScriptHooks for Hooks {
+        fn is_registered(&self, hook: &ScriptHookId) -> bool {
+            self.0.contains(&hook.0.as_str())
+        }
+
+        fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_export_keeps_the_vault_reference_and_round_trips_into_a_new_bar() {
+        let credential = CredentialRef::random();
+        let bar = sample_bar(credential);
+
+        let text = BarExport::from_bars([&bar]).to_toml().expect("serialize");
+        assert!(text.contains(&credential.0.to_string()), "{text}");
+
+        let imported = BarExport::import(&text, &Hooks(vec!["backup"])).expect("imports");
+        assert_eq!(imported.len(), 1);
+        assert_ne!(imported[0].id, bar.id, "an import gets a fresh id");
+        assert_eq!(imported[0].name, bar.name);
+        assert_eq!(imported[0].buttons, bar.buttons);
+    }
+
+    #[test]
+    fn an_unknown_script_hook_fails_the_whole_import() {
+        let text = BarExport::from_bars([&sample_bar(CredentialRef::random())])
+            .to_toml()
+            .expect("serialize");
+
+        let err = BarExport::import(&text, &NoScriptEngine).expect_err("unknown hook");
+
+        assert_eq!(
+            err,
+            ImportError::UnknownHook {
+                bar: "Lab".into(),
+                button: "Backup".into(),
+                hook: ScriptHookId("backup".into())
+            }
+        );
+    }
+
+    #[test]
+    fn an_import_with_an_invalid_string_or_format_is_refused() {
+        let bad_string = "format = 1\n[[bars]]\nname = \"x\"\n[[bars.buttons]]\nlabel = \"b\"\naction = { SendString = \"{nope}\" }\n";
+        assert!(matches!(
+            BarExport::import(bad_string, &NoScriptEngine),
+            Err(ImportError::Format(_))
+        ));
+        assert_eq!(
+            BarExport::import("format = 9\nbars = []\n", &NoScriptEngine),
+            Err(ImportError::UnsupportedFormat(9))
+        );
+        assert!(matches!(
+            BarExport::import("not toml [", &NoScriptEngine),
+            Err(ImportError::Format(_))
+        ));
+    }
+
+    #[test]
+    fn running_a_hook_without_an_engine_reports_it_unavailable() {
+        assert_eq!(
+            NoScriptEngine.run(&ScriptHookId("backup".into())),
+            Err(HookError::EngineUnavailable)
+        );
+    }
+
+    #[test]
+    fn a_session_override_wins_and_other_sessions_keep_the_default() {
+        let (default_bar, other_bar) = (ButtonBarId::random(), ButtonBarId::random());
+        let (one, two) = (SessionId::random(), SessionId::random());
+        let mut assignments = BarAssignments::new();
+        assignments.default_bar = Some(default_bar);
+
+        assignments.set_override(one, other_bar);
+
+        assert_eq!(assignments.bar_for(Some(one)), Some(other_bar));
+        assert_eq!(assignments.bar_for(Some(two)), Some(default_bar));
+        assert_eq!(assignments.bar_for(None), Some(default_bar));
+
+        assignments.forget_bar(other_bar);
+        assert_eq!(assignments.bar_for(Some(one)), Some(default_bar));
+    }
+
+    #[test]
+    fn assignments_survive_the_toml_store() {
+        use crate::storage::SingletonStore;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SingletonStore::open(dir.path(), BarAssignments::FILE_NAME, 3).expect("open");
+        let mut assignments = BarAssignments::new();
+        assignments.default_bar = Some(ButtonBarId::random());
+        assignments.set_override(SessionId::random(), ButtonBarId::random());
+
+        store.save(&assignments).expect("save");
+
+        assert_eq!(store.load().expect("load").into_value(), assignments);
+    }
+
+    #[test]
+    fn a_bar_survives_the_typed_toml_store() {
+        use crate::storage::TypedStore;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<ButtonBar> = TypedStore::open(dir.path(), 3).expect("open");
+        let bar = sample_bar(CredentialRef::random());
+
+        store.save(&bar).expect("save");
+
+        assert_eq!(store.load(bar.id).expect("load").into_value(), bar);
+    }
+}

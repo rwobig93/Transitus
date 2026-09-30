@@ -1,0 +1,297 @@
+//! `SecurityNegotiator` end to end against in-process mock servers: Tight (with its
+//! `ServerInit` extension), RA2 with key pinning, downgrade and abort paths.
+//!
+//! The RA2 mock server is built from the layout documented in `src/security/ra2.rs`, which
+//! comes from rfbproto's community description and TigerVNC - not from RealVNC. Its
+//! correctness therefore depends on unverified third-party sources.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::*;
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use transitus_rfb::security::{
+    BoxFuture, Capability, Confidentiality, Credentials, Fingerprint, IdentityKind,
+    IdentityPrompter, MemoryPinStore, NegotiatedSecurity, PinStore, PresentedIdentity, Ra2Stream,
+    Ra2Variant, SecureStream, SecurityNegotiator, SecurityRegistry, ServerTrust, TightAuth,
+    TrustDecision, UntrustedReason, WireKey, vnc_auth_response,
+};
+use transitus_rfb::{RfbClient, RfbError};
+
+fn cap(capability: Capability) -> Vec<u8> {
+    [
+        &capability.code.to_be_bytes()[..],
+        &capability.vendor,
+        &capability.signature,
+    ]
+    .concat()
+}
+
+#[tokio::test]
+async fn tight_negotiates_vnc_auth_and_the_client_skips_the_server_init_extension() {
+    let (client, mut server) = tokio::io::duplex(1 << 16);
+    let challenge = [0x44u8; 16];
+    let server = tokio::spawn(async move {
+        // Tight only: the negotiator must pick it and drive the capability exchange.
+        assert_eq!(serve_version_and_types(&mut server, &[16]).await, 16);
+        server.write_u32(1).await.unwrap();
+        server.write_all(&cap(Capability::NO_TUNNEL)).await.unwrap();
+        assert_eq!(server.read_i32().await.unwrap(), 0);
+        server.write_u32(1).await.unwrap();
+        server.write_all(&cap(Capability::VNC_AUTH)).await.unwrap();
+        assert_eq!(server.read_i32().await.unwrap(), 2);
+        server.write_all(&challenge).await.unwrap();
+        let mut response = [0u8; 16];
+        server.read_exact(&mut response).await.unwrap();
+        // ServerInit extension: 1 server message, 0 client messages, 2 encodings.
+        let mut extension = vec![0, 1, 0, 0, 0, 2, 0, 0];
+        extension.extend_from_slice(&[0x77; 3 * 16]);
+        serve_result_and_init(&mut server, b"tight-desk", &extension).await;
+        // A Bell after ServerInit proves the client consumed exactly the extension.
+        server.write_u8(2).await.unwrap();
+        response
+    });
+
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(Credentials::new().with_password("secret42"))
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert_eq!(
+        negotiated.security(),
+        NegotiatedSecurity::Tight(TightAuth::VncAuth)
+    );
+    assert!(negotiated.classification().is_unencrypted());
+    assert!(negotiated.session().weak_auth);
+
+    let mut rfb = negotiated.into_client();
+    let init = rfb.init(false).await.unwrap();
+    assert_eq!(init.name, "tight-desk");
+    let message = rfb.read_server_message(&init.pixel_format).await.unwrap();
+    assert_eq!(message, transitus_rfb::ServerMessage::Bell);
+    assert_eq!(
+        server.await.unwrap(),
+        vnc_auth_response(b"secret42", &challenge)
+    );
+}
+
+fn server_key() -> RsaPrivateKey {
+    RsaPrivateKey::from_pkcs8_der(RA2_SERVER_KEY_DER).unwrap()
+}
+
+/// Mock RA2 (type 5) server following the documented layout; returns the credentials
+/// message it decrypted, or `None` if the client hung up after seeing the server key.
+async fn ra2_server(mut io: DuplexStream) -> Option<Vec<u8>> {
+    assert_eq!(serve_version_and_types(&mut io, &[2, 5]).await, 5);
+    let key = server_key();
+    let server_wire = WireKey::from_public_key(&key.to_public_key());
+    io.write_all(&server_wire.to_bytes()).await.unwrap();
+    let client_wire = WireKey::read(&mut io).await.ok()?;
+
+    let len = usize::from(io.read_u16().await.unwrap());
+    let mut encrypted = vec![0u8; len];
+    io.read_exact(&mut encrypted).await.unwrap();
+    let client_random = key.decrypt(Pkcs1v15Encrypt, &encrypted).unwrap();
+    let server_random = [0x5Cu8; 16];
+    let encrypted = client_wire
+        .to_public_key()
+        .unwrap()
+        .encrypt(&mut rand::rng(), Pkcs1v15Encrypt, &server_random)
+        .unwrap();
+    io.write_u16(client_wire.byte_len() as u16).await.unwrap();
+    io.write_all(&encrypted).await.unwrap();
+
+    let c2s = Sha1::digest([&server_random[..], &client_random].concat());
+    let s2c = Sha1::digest([&client_random[..], &server_random].concat());
+    let mut secure = Ra2Stream::new(io, &s2c[..16], &c2s[..16]).unwrap();
+    let server_bytes = server_wire.to_bytes();
+    let client_bytes = client_wire.to_bytes();
+    let mut client_hash = [0u8; 20];
+    secure.read_exact(&mut client_hash).await.unwrap();
+    assert_eq!(
+        client_hash[..],
+        Sha1::digest([&client_bytes[..], &server_bytes].concat())[..]
+    );
+    secure
+        .write_all(&Sha1::digest([&server_bytes[..], &client_bytes].concat()))
+        .await
+        .unwrap();
+    secure.write_all(&[1]).await.unwrap(); // username + password
+    secure.flush().await.unwrap();
+    let user_len = usize::from(secure.read_u8().await.unwrap());
+    let mut credentials = vec![0u8; user_len];
+    secure.read_exact(&mut credentials).await.unwrap();
+    let pass_len = usize::from(secure.read_u8().await.unwrap());
+    let mut password = vec![0u8; pass_len];
+    secure.read_exact(&mut password).await.unwrap();
+    credentials.push(b':');
+    credentials.extend_from_slice(&password);
+    // SecurityResult and ServerInit travel inside the EAX layer.
+    serve_result_and_init(&mut secure, b"ra2-desk", &[]).await;
+    Some(credentials)
+}
+
+struct AcceptAndStore;
+
+impl IdentityPrompter for AcceptAndStore {
+    fn confirm_identity<'a>(
+        &'a self,
+        identity: &'a PresentedIdentity,
+    ) -> BoxFuture<'a, TrustDecision> {
+        assert_eq!(identity.kind, IdentityKind::Ra2PublicKey);
+        // RealVNC-style display fingerprint: 8 bytes, dash separated.
+        assert_eq!(identity.display_fingerprint.len(), 8 * 3 - 1);
+        Box::pin(async { TrustDecision::AcceptAndStore })
+    }
+}
+
+fn ra2_negotiator(trust: ServerTrust) -> SecurityNegotiator {
+    SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(
+            Credentials::new()
+                .with_username("alice")
+                .with_password("s3cret"),
+        )
+        .with_trust(trust)
+        .with_ra2_client_key(Arc::new(
+            RsaPrivateKey::from_pkcs8_der(RA2_CLIENT_KEY_DER).unwrap(),
+        ))
+}
+
+#[tokio::test]
+async fn ra2_prompts_for_the_server_key_pins_it_and_encrypts_the_session() {
+    let store = Arc::new(MemoryPinStore::new());
+    let trust = ServerTrust::new(store.clone(), Arc::new(AcceptAndStore));
+
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let (client, wire) = Tap::new(client);
+    let server = tokio::spawn(ra2_server(server));
+    let negotiated = ra2_negotiator(trust).negotiate(client).await.unwrap();
+    assert_eq!(
+        negotiated.security(),
+        NegotiatedSecurity::Ra2(Ra2Variant::Ra2)
+    );
+    assert!(matches!(negotiated.stream(), SecureStream::Ra2(_)));
+    assert_eq!(
+        negotiated.classification().confidentiality,
+        Confidentiality::Encrypted
+    );
+    assert!(!negotiated.session().weak_auth);
+    let init = negotiated.into_client().init(true).await.unwrap();
+    assert_eq!(init.name, "ra2-desk");
+    assert_eq!(server.await.unwrap().unwrap(), b"alice:s3cret");
+    assert!(!contains(&wire.lock().unwrap(), b"s3cret"));
+
+    let wire_key = WireKey::from_public_key(&server_key().to_public_key());
+    assert_eq!(
+        store.pinned(HOST, PORT, IdentityKind::Ra2PublicKey),
+        Some(Fingerprint::of(&wire_key.to_bytes()))
+    );
+
+    // Second connection: pinned, so the fail-closed default prompter is never needed.
+    let trust = ServerTrust::new(store, Arc::new(transitus_rfb::security::NoIdentityPrompter));
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(ra2_server(server));
+    let negotiated = ra2_negotiator(trust).negotiate(client).await.unwrap();
+    negotiated.into_client().init(true).await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_ra2_key_aborts_before_the_client_sends_its_key() {
+    let store = Arc::new(MemoryPinStore::new());
+    store
+        .pin(
+            HOST,
+            PORT,
+            IdentityKind::Ra2PublicKey,
+            Fingerprint::of(b"old key"),
+        )
+        .unwrap();
+    let trust = ServerTrust::new(store, Arc::new(AcceptAndStore));
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(ra2_server(server));
+    let err = ra2_negotiator(trust).negotiate(client).await.unwrap_err();
+    assert!(matches!(
+        &err,
+        RfbError::UntrustedServer(u) if matches!(u.reason, UntrustedReason::Changed { .. })
+    ));
+    assert_eq!(server.await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn types_whose_credentials_are_missing_are_never_selected() {
+    // No password: VNC auth, RA2 and ARD are dropped, so only None remains.
+    let (client, mut server) = tokio::io::duplex(1024);
+    let server = tokio::spawn(async move {
+        let chosen = serve_version_and_types(&mut server, &[30, 5, 2, 1]).await;
+        server.write_u32(0).await.unwrap();
+        chosen
+    });
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert_eq!(server.await.unwrap(), 1);
+    assert_eq!(negotiated.security(), NegotiatedSecurity::None);
+    assert!(negotiated.session().weak_auth);
+
+    // Only VNC auth offered and no password: nothing is chosen.
+    let (client, mut server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        server.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut greeting = [0u8; 12];
+        server.read_exact(&mut greeting).await.unwrap();
+        server.write_all(&[1, 2]).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = server.read_to_end(&mut rest).await;
+    });
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RfbError::NoCommonSecurityType { .. }));
+}
+
+#[tokio::test]
+async fn a_user_restricted_registry_refuses_a_downgrade_to_vnc_auth() {
+    // The user pinned VeNCrypt; a server (or attacker) offering only VNC auth is refused.
+    let mut registry = SecurityRegistry::new();
+    registry.register(Arc::new(transitus_rfb::security::VencryptSecurity));
+    let (client, mut server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        server.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut greeting = [0u8; 12];
+        server.read_exact(&mut greeting).await.unwrap();
+        server.write_all(&[2, 1, 2]).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = server.read_to_end(&mut rest).await;
+    });
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(Credentials::new().with_password("secret42"))
+        .with_registry(registry)
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RfbError::NoCommonSecurityType { offered } if offered == vec![1, 2]));
+}
+
+#[tokio::test]
+async fn the_baseline_handshake_refuses_types_it_cannot_drive() {
+    let (client, mut server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        server.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut greeting = [0u8; 12];
+        server.read_exact(&mut greeting).await.unwrap();
+        server.write_all(&[1, 19]).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = server.read_to_end(&mut rest).await;
+    });
+    let mut rfb = RfbClient::new(client).with_security_registry(SecurityRegistry::with_extended());
+    let err = rfb.handshake(b"pw").await.unwrap_err();
+    assert!(matches!(err, RfbError::InvalidTransition(_)));
+}

@@ -1,0 +1,434 @@
+//! VeNCrypt against an in-process rustls server with a self-signed certificate.
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio_rustls::TlsAcceptor;
+use transitus_rfb::RfbError;
+use transitus_rfb::security::{
+    BoxFuture, Confidentiality, Credentials, Fingerprint, IdentityKind, IdentityPrompter,
+    MemoryPinStore, NegotiatedSecurity, PinStore, PresentedIdentity, SecureStream,
+    SecurityNegotiator, ServerTrust, TrustDecision, UntrustedReason, VencryptSubtype,
+    vnc_auth_response,
+};
+
+const CHALLENGE: [u8; 16] = [0x5A; 16];
+
+fn acceptor() -> TlsAcceptor {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(CERT_DER.to_vec())],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(KEY_DER.to_vec())),
+        )
+        .unwrap();
+    TlsAcceptor::from(Arc::new(config))
+}
+
+/// What the mock server saw from inside the tunnel.
+#[derive(Debug, Default)]
+struct Seen {
+    subtype: u32,
+    inner: Vec<u8>,
+}
+
+/// Runs the inner auth the subtype implies, then SecurityResult + ServerInit.
+async fn serve_inner<S>(io: &mut S, subtype: VencryptSubtype, seen: &mut Seen)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    match subtype {
+        VencryptSubtype::TlsVnc | VencryptSubtype::X509Vnc => {
+            io.write_all(&CHALLENGE).await.unwrap();
+            io.flush().await.unwrap();
+            let mut response = [0u8; 16];
+            io.read_exact(&mut response).await.unwrap();
+            seen.inner = response.to_vec();
+        }
+        VencryptSubtype::Plain | VencryptSubtype::TlsPlain | VencryptSubtype::X509Plain => {
+            let user_len = io.read_u32().await.unwrap() as usize;
+            let pass_len = io.read_u32().await.unwrap() as usize;
+            let mut body = vec![0u8; user_len + pass_len];
+            io.read_exact(&mut body).await.unwrap();
+            seen.inner = body;
+        }
+        _ => {}
+    }
+    serve_result_and_init(io, b"vencrypt-desk", &[]).await;
+}
+
+/// Mock VeNCrypt 0.2 server offering `subtypes`. For TLS subtypes, if the client drops the
+/// connection after the TLS handshake, `inner` stays empty (nothing crossed the tunnel).
+async fn vencrypt_server(mut io: DuplexStream, subtypes: Vec<u32>) -> Seen {
+    let mut seen = Seen::default();
+    assert_eq!(serve_version_and_types(&mut io, &[1, 2, 19]).await, 19);
+    io.write_all(&[0, 2]).await.unwrap();
+    let mut version = [0u8; 2];
+    io.read_exact(&mut version).await.unwrap();
+    assert_eq!(version, [0, 2]);
+    io.write_u8(0).await.unwrap();
+    io.write_u8(subtypes.len() as u8).await.unwrap();
+    for code in &subtypes {
+        io.write_u32(*code).await.unwrap();
+    }
+    seen.subtype = match io.read_u32().await {
+        Ok(code) => code,
+        Err(_) => return seen, // client aborted before choosing
+    };
+    let subtype = VencryptSubtype::from_code(seen.subtype).unwrap();
+    if !subtype.uses_tls() {
+        serve_inner(&mut io, subtype, &mut seen).await;
+        return seen;
+    }
+    io.write_u8(1).await.unwrap();
+    // A client that refuses the certificate hangs up right after its Finished, which can
+    // break the server's post-handshake write (session tickets) - that is a hang-up, not a bug.
+    let Ok(mut tls) = acceptor().accept(io).await else {
+        return seen;
+    };
+    match subtype {
+        VencryptSubtype::TlsNone | VencryptSubtype::X509None => {
+            serve_result_and_init(&mut tls, b"vencrypt-desk", &[]).await;
+        }
+        VencryptSubtype::TlsVnc | VencryptSubtype::X509Vnc => {
+            // Send the challenge, then see whether the client answers at all.
+            if tls.write_all(&CHALLENGE).await.is_err() || tls.flush().await.is_err() {
+                return seen;
+            }
+            let mut response = [0u8; 16];
+            if tls.read_exact(&mut response).await.is_err() {
+                return seen;
+            }
+            seen.inner = response.to_vec();
+            serve_result_and_init(&mut tls, b"vencrypt-desk", &[]).await;
+        }
+        _ => {
+            let mut first = [0u8; 8];
+            if tls.read_exact(&mut first).await.is_err() {
+                return seen;
+            }
+            let user_len = u32::from_be_bytes(first[..4].try_into().unwrap()) as usize;
+            let pass_len = u32::from_be_bytes(first[4..].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; user_len + pass_len];
+            tls.read_exact(&mut body).await.unwrap();
+            seen.inner = body;
+            serve_result_and_init(&mut tls, b"vencrypt-desk", &[]).await;
+        }
+    }
+    seen
+}
+
+fn pinned_trust() -> ServerTrust {
+    let store = Arc::new(MemoryPinStore::new());
+    store
+        .pin(
+            HOST,
+            PORT,
+            IdentityKind::TlsCertificate,
+            Fingerprint::of(CERT_DER),
+        )
+        .unwrap();
+    ServerTrust::new(store, Arc::new(transitus_rfb::security::NoIdentityPrompter))
+}
+
+struct Recording {
+    answer: TrustDecision,
+    asked: Mutex<Vec<PresentedIdentity>>,
+}
+
+impl IdentityPrompter for Recording {
+    fn confirm_identity<'a>(
+        &'a self,
+        identity: &'a PresentedIdentity,
+    ) -> BoxFuture<'a, TrustDecision> {
+        self.asked.lock().unwrap().push(identity.clone());
+        let answer = self.answer;
+        Box::pin(async move { answer })
+    }
+}
+
+#[tokio::test]
+async fn x509_with_a_self_signed_certificate_and_no_pin_fails_closed() {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![261]));
+
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(Credentials::new().with_password("secret42"))
+        .negotiate(client)
+        .await
+        .unwrap_err();
+
+    let RfbError::UntrustedServer(untrusted) = err else {
+        panic!("expected UntrustedServer, got {err:?}");
+    };
+    assert_eq!(untrusted.reason, UntrustedReason::PromptUnavailable);
+    assert_eq!(untrusted.identity.fingerprint, Fingerprint::of(CERT_DER));
+    assert!(untrusted.identity.chain_error.is_some());
+    let seen = server.await.unwrap();
+    assert_eq!(seen.subtype, 261);
+    assert!(
+        seen.inner.is_empty(),
+        "no VNC response may cross an untrusted tunnel"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_certificate_prompts_and_accept_and_store_pins_it() {
+    let prompter = Arc::new(Recording {
+        answer: TrustDecision::AcceptAndStore,
+        asked: Mutex::new(Vec::new()),
+    });
+    let store = Arc::new(MemoryPinStore::new());
+    let trust = ServerTrust::new(store.clone(), prompter.clone());
+
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![260]));
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .with_trust(trust)
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert_eq!(
+        negotiated.security(),
+        NegotiatedSecurity::VeNCrypt(VencryptSubtype::X509None)
+    );
+    negotiated.into_client().init(true).await.unwrap();
+    server.await.unwrap();
+
+    let asked = prompter.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].kind, IdentityKind::TlsCertificate);
+    assert_eq!(asked[0].host, HOST);
+    assert_eq!(
+        store.pinned(HOST, PORT, IdentityKind::TlsCertificate),
+        Some(Fingerprint::of(CERT_DER))
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_prompt_and_a_changed_pin_both_fail_closed() {
+    let prompter = Arc::new(Recording {
+        answer: TrustDecision::Reject,
+        asked: Mutex::new(Vec::new()),
+    });
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![262]));
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(Credentials::new().with_username("u").with_password("p"))
+        .with_trust(ServerTrust::new(Arc::new(MemoryPinStore::new()), prompter))
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(&err, RfbError::UntrustedServer(u) if u.reason == UntrustedReason::Rejected));
+    assert!(
+        server.await.unwrap().inner.is_empty(),
+        "no credentials sent"
+    );
+
+    let prompts = Arc::new(AtomicUsize::new(0));
+    struct Counting(Arc<AtomicUsize>);
+    impl IdentityPrompter for Counting {
+        fn confirm_identity<'a>(
+            &'a self,
+            _identity: &'a PresentedIdentity,
+        ) -> BoxFuture<'a, TrustDecision> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { TrustDecision::AcceptAndStore })
+        }
+    }
+    let store = Arc::new(MemoryPinStore::new());
+    store
+        .pin(
+            HOST,
+            PORT,
+            IdentityKind::TlsCertificate,
+            Fingerprint::of(b"old certificate"),
+        )
+        .unwrap();
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![260]));
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .with_trust(ServerTrust::new(store, Arc::new(Counting(prompts.clone()))))
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        &err,
+        RfbError::UntrustedServer(u) if matches!(u.reason, UntrustedReason::Changed { .. })
+    ));
+    assert_eq!(
+        prompts.load(Ordering::SeqCst),
+        0,
+        "a changed identity is never prompted"
+    );
+    // The mock server's task fails once the client hangs up; only the client side matters.
+    let _ = server.await;
+}
+
+/// TLSNone / TLSVnc / TLSPlain: 7-5's None and VNC auth and the Plain credentials run inside
+/// the tunnel (the server reads them from the TLS stream and nothing leaks on the raw wire),
+/// then SecurityResult and ServerInit flow over TLS through `into_client`.
+#[tokio::test]
+async fn tls_subtypes_layer_the_inner_auth_inside_the_tunnel() {
+    for (code, subtype) in [
+        (257, VencryptSubtype::TlsNone),
+        (258, VencryptSubtype::TlsVnc),
+        (259, VencryptSubtype::TlsPlain),
+    ] {
+        let credentials = match subtype {
+            VencryptSubtype::TlsNone => Credentials::new(),
+            VencryptSubtype::TlsVnc => Credentials::new().with_password("secret42"),
+            _ => Credentials::new()
+                .with_username("alice")
+                .with_password("hunter2hunter2"),
+        };
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (client, wire) = Tap::new(client);
+        let server = tokio::spawn(vencrypt_server(server, vec![code]));
+
+        let negotiated = SecurityNegotiator::new(HOST, PORT)
+            .with_credentials(credentials)
+            .with_trust(pinned_trust())
+            .negotiate(client)
+            .await
+            .unwrap();
+        assert_eq!(negotiated.security(), NegotiatedSecurity::VeNCrypt(subtype));
+        assert!(matches!(negotiated.stream(), SecureStream::Tls(_)));
+        assert_eq!(
+            negotiated.classification().confidentiality,
+            Confidentiality::Encrypted
+        );
+        assert!(!negotiated.session().weak_auth);
+
+        let mut rfb = negotiated.into_client();
+        let init = rfb.init(true).await.unwrap();
+        assert_eq!(init.name, "vencrypt-desk");
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.subtype, code);
+        let wire = wire.lock().unwrap().clone();
+        match subtype {
+            VencryptSubtype::TlsNone => assert!(seen.inner.is_empty()),
+            VencryptSubtype::TlsVnc => {
+                let expected = vnc_auth_response(b"secret42", &CHALLENGE);
+                assert_eq!(seen.inner, expected);
+                assert!(
+                    !contains(&wire, &expected),
+                    "DES response leaked outside TLS"
+                );
+            }
+            _ => {
+                assert_eq!(seen.inner, b"alicehunter2hunter2");
+                assert!(
+                    !contains(&wire, b"hunter2hunter2"),
+                    "password leaked outside TLS"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cleartext_plain_is_refused_by_default_and_flagged_when_allowed() {
+    // Only Plain offered and no opt-in: the client aborts without sending anything.
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![256]));
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(
+            Credentials::new()
+                .with_username("u")
+                .with_password("pw123456"),
+        )
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RfbError::SecurityHandshakeFailed(_)));
+    assert_eq!(server.await.unwrap().subtype, 0, "no subtype was chosen");
+
+    // Plain and a TLS subtype offered, opt-in given: TLS still wins.
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![256, 259]));
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(
+            Credentials::new()
+                .with_username("u")
+                .with_password("pw123456"),
+        )
+        .with_trust(pinned_trust())
+        .allow_plaintext_credentials(true)
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert_eq!(
+        negotiated.security(),
+        NegotiatedSecurity::VeNCrypt(VencryptSubtype::TlsPlain)
+    );
+    let mut rfb = negotiated.into_client();
+    rfb.init(true).await.unwrap();
+    server.await.unwrap();
+
+    // Plain only, opted in: works, credentials visible on the wire, session flagged weak.
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let (client, wire) = Tap::new(client);
+    let server = tokio::spawn(vencrypt_server(server, vec![256]));
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(
+            Credentials::new()
+                .with_username("u")
+                .with_password("pw123456"),
+        )
+        .allow_plaintext_credentials(true)
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert!(negotiated.session().weak_auth);
+    assert!(negotiated.classification().is_unencrypted());
+    negotiated.into_client().init(true).await.unwrap();
+    server.await.unwrap();
+    assert!(contains(&wire.lock().unwrap(), b"pw123456"));
+}
+
+#[tokio::test]
+async fn a_server_refusing_version_0_2_or_the_tls_ack_aborts_cleanly() {
+    let (client, mut server) = tokio::io::duplex(1024);
+    let server = tokio::spawn(async move {
+        serve_version_and_types(&mut server, &[19]).await;
+        server.write_all(&[0, 1]).await.unwrap(); // VeNCrypt 0.1 only
+        let mut rest = Vec::new();
+        let _ = server.read_to_end(&mut rest).await;
+        rest
+    });
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RfbError::SecurityHandshakeFailed(m) if m.contains("0.2")));
+    assert!(server.await.unwrap().is_empty());
+
+    let (client, mut server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        serve_version_and_types(&mut server, &[19]).await;
+        server.write_all(&[0, 2]).await.unwrap();
+        let mut version = [0u8; 2];
+        server.read_exact(&mut version).await.unwrap();
+        server.write_all(&[0, 1]).await.unwrap();
+        server.write_u32(260).await.unwrap();
+        server.read_u32().await.unwrap();
+        server.write_u8(0).await.unwrap(); // refuse the TLS subtype
+        let mut rest = Vec::new();
+        let _ = server.read_to_end(&mut rest).await;
+    });
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RfbError::SecurityHandshakeFailed(m) if m.contains("refused")));
+}

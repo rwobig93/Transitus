@@ -19,4 +19,8 @@ impl SecurityType for NoneSecurity {
     fn is_weak(&self) -> bool {
         true
     }
+
+    fn preference(&self) -> u8 {
+        10
+    }
 }

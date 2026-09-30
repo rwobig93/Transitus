@@ -38,6 +38,10 @@ impl SecurityType for VncAuthSecurity {
     fn is_weak(&self) -> bool {
         true
     }
+
+    fn preference(&self) -> u8 {
+        20
+    }
 }
 
 /// Reverses the bit order of a single byte (RFB's DES key quirk).

@@ -1,0 +1,461 @@
+//! Server identity trust for VeNCrypt TLS certificates and RA2 RSA public keys.
+//!
+//! Mirrors 5-2's SSH host-key policy (`transitus-ssh` `hostkey.rs`) so every protocol behaves
+//! the same way. Decision order for a presented identity:
+//! 1. TLS certificate that validates against the OS trust store: accept.
+//! 2. Pinned fingerprint for (host, port, kind) matches: accept.
+//! 3. A different fingerprint is pinned: the identity CHANGED - reject without prompting.
+//! 4. Unknown: ask the [`IdentityPrompter`] (bounded by [`ServerTrust::with_prompt_timeout`]);
+//!    persist the pin on [`TrustDecision::AcceptAndStore`]. No prompter, a timeout or a
+//!    rejection fails closed - a self-signed certificate is never accepted silently.
+//!
+//! Every check runs before any credential or RFB byte is exchanged over the new channel.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use crate::error::RfbError;
+
+/// Boxed future used by the [`IdentityPrompter`] callback.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Default bound on how long an identity prompt may wait for the user.
+pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A SHA-256 fingerprint - the value that gets pinned.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fingerprint([u8; 32]);
+
+impl Fingerprint {
+    pub fn of(data: &[u8]) -> Self {
+        Self(Sha256::digest(data).into())
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Parses the [`fmt::Display`] form (colon-separated hex, case-insensitive; colons optional)
+    /// so 7-9 can round-trip persisted pins.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let digits: Vec<u8> = text.bytes().filter(|b| *b != b':').collect();
+        if digits.len() != 64 {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (byte, pair) in out.iter_mut().zip(digits.chunks(2)) {
+            let pair = std::str::from_utf8(pair).ok()?;
+            *byte = u8::from_str_radix(pair, 16).ok()?;
+        }
+        Some(Self(out))
+    }
+}
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, byte) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(":")?;
+            }
+            write!(f, "{byte:02X}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Fingerprint({self})")
+    }
+}
+
+/// What kind of server identity was presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdentityKind {
+    /// End-entity certificate of a VeNCrypt TLS/X509 subtype (fingerprint over the DER).
+    TlsCertificate,
+    /// RA2/RA2ne RSA public key (fingerprint over the wire encoding: length, modulus, exponent).
+    Ra2PublicKey,
+}
+
+/// An identity the server presented, for the prompt UI and the error path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedIdentity {
+    pub host: String,
+    pub port: u16,
+    pub kind: IdentityKind,
+    /// SHA-256 fingerprint; this is what gets pinned.
+    pub fingerprint: Fingerprint,
+    /// What the user compares against the server's own display: the SHA-256 fingerprint for
+    /// TLS, and for RA2 the RealVNC format (first 8 bytes of SHA-1 over the wire key, `xx-xx-..`,
+    /// the format TigerVNC's `CSecurityRSAAES::verifyServer` shows "so users can compare").
+    pub display_fingerprint: String,
+    /// Why OS trust-store validation failed (TLS only).
+    pub chain_error: Option<String>,
+}
+
+/// The user's answer to an identity prompt (same shape as SSH's `HostKeyPromptResponse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustDecision {
+    /// Trust and pin the fingerprint.
+    AcceptAndStore,
+    /// Trust for this connection only.
+    AcceptOnce,
+    Reject,
+    /// No interactive user (headless run): refuse.
+    Unavailable,
+}
+
+/// UI callback for unknown server identities (7-9 wires it to the prompt dialog). Only called
+/// for unknown identities, never for a changed one.
+pub trait IdentityPrompter: Send + Sync {
+    fn confirm_identity<'a>(
+        &'a self,
+        identity: &'a PresentedIdentity,
+    ) -> BoxFuture<'a, TrustDecision>;
+}
+
+/// Prompter for headless use: unknown identities are refused.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoIdentityPrompter;
+
+impl IdentityPrompter for NoIdentityPrompter {
+    fn confirm_identity<'a>(
+        &'a self,
+        _identity: &'a PresentedIdentity,
+    ) -> BoxFuture<'a, TrustDecision> {
+        Box::pin(async { TrustDecision::Unavailable })
+    }
+}
+
+/// Persistent pins keyed by (host, port, kind). 7-9 provides the on-disk implementation.
+pub trait PinStore: Send + Sync {
+    fn pinned(&self, host: &str, port: u16, kind: IdentityKind) -> Option<Fingerprint>;
+    fn pin(
+        &self,
+        host: &str,
+        port: u16,
+        kind: IdentityKind,
+        fingerprint: Fingerprint,
+    ) -> Result<(), String>;
+}
+
+/// In-memory [`PinStore`] (tests, and sessions that do not persist decisions).
+#[derive(Debug, Default)]
+pub struct MemoryPinStore {
+    pins: Mutex<HashMap<(String, u16, IdentityKind), Fingerprint>>,
+}
+
+impl MemoryPinStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl PinStore for MemoryPinStore {
+    fn pinned(&self, host: &str, port: u16, kind: IdentityKind) -> Option<Fingerprint> {
+        let pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
+        pins.get(&(host.to_owned(), port, kind)).copied()
+    }
+
+    fn pin(
+        &self,
+        host: &str,
+        port: u16,
+        kind: IdentityKind,
+        fingerprint: Fingerprint,
+    ) -> Result<(), String> {
+        let mut pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
+        pins.insert((host.to_owned(), port, kind), fingerprint);
+        Ok(())
+    }
+}
+
+/// Why a presented identity was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UntrustedReason {
+    /// A different fingerprint is pinned for this server - possible interception. No prompt is
+    /// offered; the user must remove the old pin out of band.
+    Changed {
+        pinned: Fingerprint,
+    },
+    Rejected,
+    PromptUnavailable,
+    PromptTimedOut,
+}
+
+/// A refused server identity, carried by [`RfbError::UntrustedServer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntrustedServer {
+    pub identity: PresentedIdentity,
+    pub reason: UntrustedReason,
+}
+
+impl fmt::Display for UntrustedServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self.identity.kind {
+            IdentityKind::TlsCertificate => "TLS certificate",
+            IdentityKind::Ra2PublicKey => "RA2 public key",
+        };
+        let why = match &self.reason {
+            UntrustedReason::Changed { .. } => "differs from the pinned fingerprint",
+            UntrustedReason::Rejected => "was rejected by the user",
+            UntrustedReason::PromptUnavailable => "is unknown and no one could confirm it",
+            UntrustedReason::PromptTimedOut => "is unknown and the confirmation timed out",
+        };
+        write!(
+            f,
+            "{what} of {}:{} ({}) {why}",
+            self.identity.host, self.identity.port, self.identity.display_fingerprint
+        )
+    }
+}
+
+/// Trust policy: pin store, prompter and prompt timeout. The default fails closed (in-memory
+/// store, no prompter).
+#[derive(Clone)]
+pub struct ServerTrust {
+    store: Arc<dyn PinStore>,
+    prompter: Arc<dyn IdentityPrompter>,
+    prompt_timeout: Duration,
+}
+
+impl Default for ServerTrust {
+    fn default() -> Self {
+        Self::new(
+            Arc::new(MemoryPinStore::new()),
+            Arc::new(NoIdentityPrompter),
+        )
+    }
+}
+
+impl fmt::Debug for ServerTrust {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerTrust")
+            .field("prompt_timeout", &self.prompt_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServerTrust {
+    pub fn new(store: Arc<dyn PinStore>, prompter: Arc<dyn IdentityPrompter>) -> Self {
+        Self {
+            store,
+            prompter,
+            prompt_timeout: DEFAULT_PROMPT_TIMEOUT,
+        }
+    }
+
+    pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
+        self.prompt_timeout = timeout;
+        self
+    }
+
+    pub fn store(&self) -> &Arc<dyn PinStore> {
+        &self.store
+    }
+
+    /// Applies the decision order in the module docs. `chain_trusted` is true only for a TLS
+    /// certificate the OS trust store validated for this host name.
+    pub(crate) async fn verify(
+        &self,
+        identity: PresentedIdentity,
+        chain_trusted: bool,
+    ) -> Result<(), RfbError> {
+        if chain_trusted {
+            return Ok(());
+        }
+        let pinned = self
+            .store
+            .pinned(&identity.host, identity.port, identity.kind);
+        let reason = match pinned {
+            Some(pin) if pin == identity.fingerprint => return Ok(()),
+            Some(pin) => UntrustedReason::Changed { pinned: pin },
+            None => {
+                let decision = tokio::time::timeout(
+                    self.prompt_timeout,
+                    self.prompter.confirm_identity(&identity),
+                )
+                .await;
+                match decision {
+                    Ok(TrustDecision::AcceptAndStore) => {
+                        // As in SSH: a failed store keeps the decision for this connection;
+                        // the next connection prompts again.
+                        let _ = self.store.pin(
+                            &identity.host,
+                            identity.port,
+                            identity.kind,
+                            identity.fingerprint,
+                        );
+                        return Ok(());
+                    }
+                    Ok(TrustDecision::AcceptOnce) => return Ok(()),
+                    Ok(TrustDecision::Reject) => UntrustedReason::Rejected,
+                    Ok(TrustDecision::Unavailable) => UntrustedReason::PromptUnavailable,
+                    Err(_) => UntrustedReason::PromptTimedOut,
+                }
+            }
+        };
+        Err(RfbError::UntrustedServer(Box::new(UntrustedServer {
+            identity,
+            reason,
+        })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Scripted {
+        answer: TrustDecision,
+        calls: AtomicUsize,
+    }
+
+    impl IdentityPrompter for Scripted {
+        fn confirm_identity<'a>(
+            &'a self,
+            _identity: &'a PresentedIdentity,
+        ) -> BoxFuture<'a, TrustDecision> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let answer = self.answer;
+            Box::pin(async move { answer })
+        }
+    }
+
+    struct Never;
+
+    impl IdentityPrompter for Never {
+        fn confirm_identity<'a>(
+            &'a self,
+            _identity: &'a PresentedIdentity,
+        ) -> BoxFuture<'a, TrustDecision> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn identity(data: &[u8]) -> PresentedIdentity {
+        PresentedIdentity {
+            host: "vnc.test".into(),
+            port: 5900,
+            kind: IdentityKind::TlsCertificate,
+            fingerprint: Fingerprint::of(data),
+            display_fingerprint: Fingerprint::of(data).to_string(),
+            chain_error: Some("UnknownIssuer".into()),
+        }
+    }
+
+    fn scripted(answer: TrustDecision) -> (ServerTrust, Arc<Scripted>, Arc<MemoryPinStore>) {
+        let prompter = Arc::new(Scripted {
+            answer,
+            calls: AtomicUsize::new(0),
+        });
+        let store = Arc::new(MemoryPinStore::new());
+        (
+            ServerTrust::new(store.clone(), prompter.clone()),
+            prompter,
+            store,
+        )
+    }
+
+    fn reason(result: Result<(), RfbError>) -> UntrustedReason {
+        match result {
+            Err(RfbError::UntrustedServer(untrusted)) => untrusted.reason,
+            other => panic!("expected UntrustedServer, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_policy_fails_closed_on_an_unknown_identity() {
+        let trust = ServerTrust::default();
+        let result = trust.verify(identity(b"cert"), false).await;
+        assert_eq!(reason(result), UntrustedReason::PromptUnavailable);
+    }
+
+    #[tokio::test]
+    async fn a_chain_trusted_certificate_needs_no_pin_or_prompt() {
+        let (trust, prompter, _) = scripted(TrustDecision::Reject);
+        trust.verify(identity(b"cert"), true).await.unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn accept_and_store_pins_and_later_connections_skip_the_prompt() {
+        let (trust, prompter, store) = scripted(TrustDecision::AcceptAndStore);
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(
+            store.pinned("vnc.test", 5900, IdentityKind::TlsCertificate),
+            Some(Fingerprint::of(b"cert"))
+        );
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn accept_once_does_not_pin() {
+        let (trust, _, store) = scripted(TrustDecision::AcceptOnce);
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(
+            store.pinned("vnc.test", 5900, IdentityKind::TlsCertificate),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_identity_is_refused_without_prompting() {
+        let (trust, prompter, store) = scripted(TrustDecision::AcceptAndStore);
+        store
+            .pin(
+                "vnc.test",
+                5900,
+                IdentityKind::TlsCertificate,
+                Fingerprint::of(b"old"),
+            )
+            .unwrap();
+        let result = trust.verify(identity(b"new"), false).await;
+        assert_eq!(
+            reason(result),
+            UntrustedReason::Changed {
+                pinned: Fingerprint::of(b"old")
+            }
+        );
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_or_unanswered_prompt_fails_closed() {
+        let (trust, _, _) = scripted(TrustDecision::Reject);
+        let result = trust.verify(identity(b"cert"), false).await;
+        assert_eq!(reason(result), UntrustedReason::Rejected);
+
+        let trust = ServerTrust::new(Arc::new(MemoryPinStore::new()), Arc::new(Never))
+            .with_prompt_timeout(Duration::from_millis(20));
+        let result = trust.verify(identity(b"cert"), false).await;
+        assert_eq!(reason(result), UntrustedReason::PromptTimedOut);
+    }
+
+    #[test]
+    fn fingerprints_round_trip_through_their_display_form() {
+        let fp = Fingerprint::of(b"abc");
+        // SHA-256("abc"), FIPS 180-2 appendix B.1.
+        assert!(fp.to_string().starts_with("BA:78:16:BF:8F:01:CF:EA"));
+        assert_eq!(Fingerprint::from_hex(&fp.to_string()), Some(fp));
+        assert_eq!(
+            Fingerprint::from_hex(&fp.to_string().to_lowercase().replace(':', "")),
+            Some(fp)
+        );
+        assert_eq!(Fingerprint::from_hex("BA:78"), None);
+        assert_eq!(Fingerprint::from_hex(&"zz".repeat(32)), None);
+    }
+}

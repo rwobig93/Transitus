@@ -18,11 +18,12 @@
 //!
 //! ## Scope
 //!
-//! This crate implements RFC 6143 core only. VeNCrypt/Tight/RA2/RA2ne/Apple
-//! ARD security types, Hextile/ZRLE/Tight/TightPNG decoders,
-//! ExtendedDesktopSize multi-monitor, and app/UI wiring are all out of
-//! scope here - see [`security::SecurityType`] and [`decoder::RfbDecoder`]
-//! for the extension points those items plug into.
+//! RFC 6143 core plus the rfbproto security types VeNCrypt (rustls),
+//! Tight, RealVNC RA2/RA2ne and Apple ARD, driven by
+//! [`security::SecurityNegotiator`] (7-8), and the decoders in
+//! [`decoders`] (7-7). ExtendedDesktopSize multi-monitor and app/UI wiring
+//! are out of scope here - see [`security::SecurityType`] and
+//! [`decoder::RfbDecoder`] for the extension points.
 //!
 //! ## Third-party attribution
 //!

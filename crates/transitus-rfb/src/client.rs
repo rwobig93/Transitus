@@ -67,6 +67,8 @@ pub struct RfbClient<S> {
     features: ServerFeatures,
     continuous_updates_enabled: bool,
     extended_clipboard_advertised: bool,
+    /// The Tight security type was negotiated, so `ServerInit` carries capability lists.
+    tight_server_init: bool,
 }
 
 impl<S> RfbClient<S>
@@ -86,6 +88,23 @@ where
             features: ServerFeatures::default(),
             continuous_updates_enabled: false,
             extended_clipboard_advertised: false,
+            tight_server_init: false,
+        }
+    }
+
+    /// A client over a stream whose handshake [`crate::security::SecurityNegotiator`] already
+    /// completed (7-8).
+    pub(crate) fn from_negotiated(
+        stream: S,
+        handshake: Handshake,
+        security_registry: SecurityRegistry,
+        tight_server_init: bool,
+    ) -> Self {
+        Self {
+            handshake,
+            security_registry,
+            tight_server_init,
+            ..Self::new(stream)
         }
     }
 
@@ -97,8 +116,9 @@ where
         self.features
     }
 
-    /// Replaces the security registry - 7-8 uses this to add VeNCrypt,
-    /// Tight, RA2/RA2ne and Apple ARD before calling [`Self::handshake`].
+    /// Replaces the security registry used by [`Self::handshake`], which only
+    /// drives `None` and VNC auth; the 7-8 types (VeNCrypt, Tight, RA2/RA2ne,
+    /// Apple ARD) go through [`crate::security::SecurityNegotiator`].
     pub fn with_security_registry(mut self, registry: SecurityRegistry) -> Self {
         self.security_registry = registry;
         self
@@ -121,6 +141,10 @@ where
     /// the resulting [`SessionState`] (including the persistent weak-auth
     /// flag). `password` is only consulted if the negotiated security type
     /// is VNC auth.
+    ///
+    /// Only `None` and VNC auth are driven here; every other type needs a
+    /// stream upgrade or more credentials, so use
+    /// [`crate::security::SecurityNegotiator`] for them.
     pub async fn handshake(&mut self, password: &[u8]) -> Result<SessionState, RfbError> {
         let mut greeting = [0u8; 12];
         self.stream.read_exact(&mut greeting).await?;
@@ -131,6 +155,11 @@ where
         let chosen = self
             .handshake
             .choose_security_type(offer, &self.security_registry)?;
+        if chosen != security::NONE_ID && chosen != security::VNC_AUTH_ID {
+            return Err(RfbError::InvalidTransition(
+                "RfbClient::handshake only drives None and VNC auth; use SecurityNegotiator",
+            ));
+        }
 
         if version.client_chooses_security_type() {
             self.stream.write_all(&[chosen]).await?;
@@ -161,7 +190,11 @@ where
             ));
         }
         crate::init::send_client_init(&mut self.stream, shared).await?;
-        ServerInit::read(&mut self.stream).await
+        let server_init = ServerInit::read(&mut self.stream).await?;
+        if self.tight_server_init {
+            security::skip_server_init_extension(&mut self.stream).await?;
+        }
+        Ok(server_init)
     }
 
     /// Sends `SetPixelFormat`.
@@ -341,7 +374,7 @@ where
     }
 }
 
-async fn read_security_offer<S: AsyncRead + Unpin>(
+pub(crate) async fn read_security_offer<S: AsyncRead + Unpin>(
     stream: &mut S,
     version: ProtocolVersion,
 ) -> Result<SecurityOffer, RfbError> {
@@ -369,7 +402,7 @@ async fn read_security_offer<S: AsyncRead + Unpin>(
     }
 }
 
-async fn read_security_result<S: AsyncRead + Unpin>(
+pub(crate) async fn read_security_result<S: AsyncRead + Unpin>(
     stream: &mut S,
     version: ProtocolVersion,
 ) -> Result<(), RfbError> {

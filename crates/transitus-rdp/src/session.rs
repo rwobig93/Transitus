@@ -39,7 +39,7 @@ use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, fast_path};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed, split_tokio_framed};
 use tokio::io::{ReadHalf, WriteHalf};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use transitus_core::model::RdpSecurity;
@@ -49,6 +49,7 @@ use transitus_display::{
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::TransportState;
 
+use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
 use crate::config::RdpConfig;
 use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
@@ -91,6 +92,9 @@ pub enum RdpEvent {
         max_attempts: u32,
         delay: Duration,
     },
+    /// The server's clipboard holds text the session may bring home
+    /// ([`RdpSession::request_clipboard`]); only sent when that direction is on.
+    ClipboardOffered,
 }
 
 /// What a connection negotiated.
@@ -114,6 +118,7 @@ pub struct SessionEnv {
 enum Command {
     Input(Vec<RemoteInputEvent>),
     Display(DisplayRequest),
+    Clipboard(ClipboardCommand),
 }
 
 /// A running RDP session. See the module docs.
@@ -203,6 +208,32 @@ impl RdpSession {
     /// Asks for a new desktop size and scale (debounced; see `display`).
     pub fn request_display(&self, request: DisplayRequest) -> bool {
         self.commands.try_send(Command::Display(request)).is_ok()
+    }
+
+    /// The server's clipboard text, after [`RdpEvent::ClipboardOffered`]. The server may never
+    /// answer: run it through a `transitus_display::ClipboardBridge` for the timeout.
+    pub fn request_clipboard(
+        &self,
+    ) -> impl Future<Output = Result<String, ClipboardFailure>> + Send + 'static {
+        let (reply, answer) = oneshot::channel();
+        // A full queue drops the command and with it the reply: the answer is `Abandoned`.
+        let _ = self
+            .commands
+            .try_send(Command::Clipboard(ClipboardCommand::Paste(reply)));
+        async move { answer.await.unwrap_or(Err(ClipboardFailure::Abandoned)) }
+    }
+
+    /// Offers local clipboard text to the server; resolves once the server took the offer.
+    /// The text is handed over only when the server asks for it.
+    pub fn send_clipboard(
+        &self,
+        text: String,
+    ) -> impl Future<Output = Result<(), ClipboardFailure>> + Send + 'static {
+        let (reply, answer) = oneshot::channel();
+        let _ = self
+            .commands
+            .try_send(Command::Clipboard(ClipboardCommand::Offer(text, reply)));
+        async move { answer.await.unwrap_or(Err(ClipboardFailure::Abandoned)) }
     }
 
     /// Ends the session on the user's behalf (never reconnected).
@@ -368,6 +399,8 @@ struct RdpDriver {
     /// `multimonitor`); (0, 0) otherwise.
     origin: (u32, u32),
     active: Option<Active>,
+    /// Clipboard and drive (7-4).
+    channels: Channels,
 }
 
 impl RdpDriver {
@@ -378,6 +411,7 @@ impl RdpDriver {
         surfaces: DesktopSurfaces,
     ) -> Self {
         Self {
+            channels: Channels::new(&config.channels),
             config,
             dialer,
             trust,
@@ -409,6 +443,8 @@ impl RdpDriver {
         let mut connector =
             ClientConnector::new(self.config.connector_config(layout), connection.local_addr)
                 .with_static_channel(drdynvc);
+        self.channels
+            .attach(&mut connector, &self.config.client_name);
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
 
         let mut framed = TokioFramed::new(connection.stream);
@@ -435,6 +471,7 @@ impl RdpDriver {
         )
         .await
         .map_err(connector_error)?;
+        self.channels.connected(&result);
 
         let size = result.desktop_size;
         let image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
@@ -620,9 +657,18 @@ impl RdpDriver {
                 }
                 frame = active.reader.read_pdu() => match frame {
                     Ok((action, payload)) => {
+                        let optional = match self.channels.inspect(action, &payload) {
+                            Ok(optional) => optional,
+                            Err(err) => return Ended::Lost(err),
+                        };
                         match active.stage.process(&mut active.image, action, &payload) {
                             Err(_) if is_short_deactivate_all(&payload) => {
                                 Ok(vec![ActiveStageOutput::DeactivateAll])
+                            }
+                            // A clipboard or drive fault costs that message, not the session.
+                            Err(err) if optional.is_some() => {
+                                tracing::warn!(channel = ?optional, error = %err, "RDP channel message dropped");
+                                Ok(Vec::new())
                             }
                             result => result,
                         }
@@ -638,6 +684,12 @@ impl RdpDriver {
                     Some(Command::Display(request)) => {
                         cx.negotiator.request(request, Instant::now());
                         Ok(Vec::new())
+                    }
+                    Some(Command::Clipboard(command)) => {
+                        match self.channels.clipboard(command, &mut active.stage) {
+                            Ok(frame) => Ok(frame.map(ActiveStageOutput::ResponseFrame).into_iter().collect()),
+                            Err(err) => return Ended::Lost(err),
+                        }
                     }
                     None => return Ended::Closed,
                 },
@@ -700,6 +752,19 @@ impl RdpDriver {
                     | ActiveStageOutput::MultitransportRequest(_)
                     | ActiveStageOutput::AutoDetect(_) => {}
                 }
+            }
+            match self.channels.pump(&mut active.stage) {
+                Ok((frame, events)) => {
+                    if let Some(frame) = frame
+                        && let Err(err) = active.writer.write_all(&frame).await
+                    {
+                        return Ended::Lost(RdpError::Io(err.to_string()));
+                    }
+                    for event in events {
+                        cx.emit(event).await;
+                    }
+                }
+                Err(err) => return Ended::Lost(err),
             }
             if !cx.negotiator.is_dynamic() && active.display_control.load(Ordering::Acquire) {
                 cx.negotiator.set_dynamic();

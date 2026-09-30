@@ -750,6 +750,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
             "The desktop scale is a whole percentage from 100 to 500, or empty"
         }
         ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
+        ErrorKind::RdpDrive(problem) => problem.message(),
     }
 }
 
@@ -1831,6 +1832,30 @@ pub fn remote_monitor_window_title(session: Option<&str>, index: usize) -> Strin
         Some(title) => format!("{title} - monitor {number} - {APP_NAME}"),
         None => format!("Monitor {number} - {APP_NAME}"),
     }
+}
+
+// 7-4 RDP channels
+pub const EDITOR_RDP_CLIPBOARD: &str = "Clipboard";
+pub const EDITOR_RDP_DRIVE: &str = "Shared folder";
+pub const EDITOR_RDP_DRIVE_PLACEHOLDER: &str = "Full path of one folder, empty shares none";
+pub const EDITOR_RDP_DRIVE_NONE: &str = "None";
+pub const EDITOR_RDP_DRIVE_WARNING: &str = "The server, and anyone signed in to it, can read, \
+     change and delete every file in this folder and its subfolders while the session is \
+     connected. Share only a folder made for this.";
+pub const EDITOR_RDP_DRIVE_ACCEPT: &str = "Share this folder with the server";
+pub const EDITOR_RDP_DRIVE_NOT_ABSOLUTE: &str = "Enter the full path of the folder";
+pub const EDITOR_RDP_DRIVE_WHOLE_DISK: &str = "A whole disk cannot be shared, only a folder on it";
+pub const EDITOR_RDP_DRIVE_NOT_ACCEPTED: &str =
+    "Confirm that the server may use this folder, or clear it";
+pub const RDP_DRIVE_SHARED_WARNING: &str = "A local folder is shared with the server as a \
+     drive: the server can read, change and delete the files in it.";
+
+pub fn rdp_drive_unavailable(error: &dyn Display) -> String {
+    format!("The shared folder was not shared: {error}")
+}
+
+pub fn rdp_clipboard_failed(error: &dyn Display) -> String {
+    format!("RDP clipboard transfer failed: {error}")
 }
 
 #[cfg(test)]

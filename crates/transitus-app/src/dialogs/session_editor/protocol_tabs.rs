@@ -28,6 +28,7 @@ use std::fmt;
 
 use iced::Element;
 use iced::widget::{checkbox, column, text, text_input};
+use transitus_core::model::{ClipboardSharing, RdpChannelSettings, RdpDriveShare};
 use transitus_core::model::{
     DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
@@ -40,6 +41,7 @@ use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::profiles::profile_options;
 use super::store::EditorContext;
+use crate::settings_screen::RowState;
 use crate::strings;
 
 /// The protocols a session can use, one tab each.
@@ -363,6 +365,11 @@ pub enum RdpEdit {
     Nla(bool),
     Scale(String),
     Reconnects(String),
+    // 7-4 channels
+    Clipboard(ClipboardSharing),
+    DriveFolder(String),
+    /// The user read the drive warning and accepts it.
+    DriveAccepted(bool),
 }
 
 impl RdpEdit {
@@ -371,6 +378,80 @@ impl RdpEdit {
             Self::Nla(_) => FieldId::RdpNla,
             Self::Scale(_) => FieldId::RdpScale,
             Self::Reconnects(_) => FieldId::RdpReconnects,
+            Self::Clipboard(_) => FieldId::RdpClipboard,
+            Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
+        }
+    }
+}
+
+/// What is wrong with the folder shared as a drive (7-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveProblem {
+    /// Not a full path (it would depend on the working directory).
+    NotAbsolute,
+    /// A whole disk: only a folder may be shared.
+    WholeDisk,
+    /// A new folder whose warning was not accepted.
+    NotAccepted,
+}
+
+impl DriveProblem {
+    /// The text shown under the field.
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotAbsolute => strings::EDITOR_RDP_DRIVE_NOT_ABSOLUTE,
+            Self::WholeDisk => strings::EDITOR_RDP_DRIVE_WHOLE_DISK,
+            Self::NotAccepted => strings::EDITOR_RDP_DRIVE_NOT_ACCEPTED,
+        }
+    }
+}
+
+/// The drive part of the RDP tab (7-4): one local folder, typed as a full path. Sharing a new
+/// folder needs the warning accepted, since the server can then read, change and delete what
+/// is in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DriveForm {
+    pub folder: String,
+    /// The folder the stored session shares (already accepted).
+    pub saved: String,
+    pub accepted: bool,
+}
+
+impl DriveForm {
+    fn from_config(channels: &RdpChannelSettings) -> Self {
+        let folder = channels
+            .drive
+            .as_ref()
+            .map(|drive| drive.path.display().to_string())
+            .unwrap_or_default();
+        Self {
+            saved: folder.clone(),
+            folder,
+            accepted: false,
+        }
+    }
+
+    /// Whether the warning has to be shown and accepted: a folder other than the stored one.
+    pub fn needs_acceptance(&self) -> bool {
+        let folder = self.folder.trim();
+        !folder.is_empty() && folder != self.saved
+    }
+
+    /// The share to store: `Ok(None)` shares nothing.
+    fn share(&self) -> Result<Option<RdpDriveShare>, DriveProblem> {
+        let folder = self.folder.trim();
+        if folder.is_empty() {
+            return Ok(None);
+        }
+        let path = std::path::PathBuf::from(folder);
+        if !path.is_absolute() {
+            Err(DriveProblem::NotAbsolute)
+        } else if path.parent().is_none() {
+            Err(DriveProblem::WholeDisk)
+        } else if self.needs_acceptance() && !self.accepted {
+            Err(DriveProblem::NotAccepted)
+        } else {
+            Ok(Some(RdpDriveShare { path }))
         }
     }
 }
@@ -386,6 +467,10 @@ pub struct RdpForm {
     /// Percent; empty follows the screen's scale.
     pub scale: String,
     pub reconnects: String,
+    /// Clipboard directions (7-4), off by default.
+    pub clipboard: ClipboardSharing,
+    /// The shared folder (7-4), none by default.
+    pub drive: DriveForm,
 }
 
 impl Default for RdpForm {
@@ -394,6 +479,8 @@ impl Default for RdpForm {
             nla: true,
             scale: String::new(),
             reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
+            clipboard: ClipboardSharing::default(),
+            drive: DriveForm::default(),
         }
     }
 }
@@ -408,6 +495,8 @@ impl RdpForm {
                 .map(|scale| scale.to_string())
                 .unwrap_or_default(),
             reconnects: config.reconnect_attempts.to_string(),
+            clipboard: config.channels.clipboard,
+            drive: DriveForm::from_config(&config.channels),
         }
     }
 
@@ -416,6 +505,13 @@ impl RdpForm {
             RdpEdit::Nla(on) => self.nla = on,
             RdpEdit::Scale(value) => self.scale = value,
             RdpEdit::Reconnects(value) => self.reconnects = value,
+            RdpEdit::Clipboard(value) => self.clipboard = value,
+            RdpEdit::DriveFolder(value) => {
+                // Every new folder needs the warning accepted again.
+                self.drive.accepted = false;
+                self.drive.folder = value;
+            }
+            RdpEdit::DriveAccepted(accepted) => self.drive.accepted = accepted,
         }
     }
 
@@ -457,6 +553,14 @@ impl RdpForm {
         {
             config.reconnect_attempts = attempts;
         }
+        if policy.allows(FieldId::RdpClipboard) {
+            config.channels.clipboard = self.clipboard;
+        }
+        if policy.allows(FieldId::RdpDrive)
+            && let Ok(drive) = self.drive.share()
+        {
+            config.channels.drive = drive;
+        }
     }
 
     fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
@@ -470,6 +574,14 @@ impl RdpForm {
             errors.push(FormError::new(
                 FieldId::RdpReconnects,
                 ErrorKind::RdpReconnectsInvalid,
+            ));
+        }
+        if policy.allows(FieldId::RdpDrive)
+            && let Err(problem) = self.drive.share()
+        {
+            errors.push(FormError::new(
+                FieldId::RdpDrive,
+                ErrorKind::RdpDrive(problem),
             ));
         }
     }
@@ -664,6 +776,7 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             host: String::new(),
             port: default_port,
             display: RdpDisplaySettings::default(),
+            channels: transitus_core::model::RdpChannelSettings::default(),
             security: RdpSecurity::default(),
             reconnect_attempts: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS,
             credential: None,
@@ -892,7 +1005,64 @@ fn rdp_view<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> 
                     .into()
             },
         ))
+        .push(rdp_channel_rows(fields, form))
         .into()
+}
+
+/// The clipboard and drive rows of the RDP tab (7-4). A folder that is not shared yet shows
+/// the warning and needs it accepted before the session can be saved.
+fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let clipboards = [
+        ClipboardSharing::Off,
+        ClipboardSharing::ToRemote,
+        ClipboardSharing::FromRemote,
+        ClipboardSharing::Both,
+    ]
+    .map(|value| Choice {
+        label: strings::vnc_clipboard_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let clipboard = form.clipboard;
+    let folder = form.drive.folder.clone();
+    let shown_folder = if folder.trim().is_empty() {
+        strings::EDITOR_RDP_DRIVE_NONE.to_owned()
+    } else {
+        folder.clone()
+    };
+    let mut rows = column![
+        fields.row(
+            FieldId::RdpClipboard,
+            strings::EDITOR_RDP_CLIPBOARD,
+            strings::vnc_clipboard_label(clipboard).to_owned(),
+            move || choice_list(clipboards, Some(&clipboard), move |v| rdp(
+                RdpEdit::Clipboard(v)
+            )),
+        ),
+        fields.row(
+            FieldId::RdpDrive,
+            strings::EDITOR_RDP_DRIVE,
+            shown_folder,
+            move || {
+                text_input(strings::EDITOR_RDP_DRIVE_PLACEHOLDER, &folder)
+                    .on_input(move |v| rdp(RdpEdit::DriveFolder(v)))
+                    .into()
+            },
+        ),
+    ]
+    .spacing(10);
+    let editable = fields.form.field_state(FieldId::RdpDrive) == RowState::Editable;
+    if editable && form.drive.needs_acceptance() {
+        rows = rows
+            .push(text(strings::EDITOR_RDP_DRIVE_WARNING).style(text::danger))
+            .push(
+                checkbox(form.drive.accepted)
+                    .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
+                    .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
+            );
+    }
+    rows.into()
 }
 
 fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
@@ -1149,6 +1319,112 @@ mod tests {
         assert_eq!(
             saved.display.scale_percent, None,
             "an invalid scale is not written"
+        );
+    }
+
+    fn saved_channels(forms: &ProtocolForms, policy: &FieldPolicy) -> RdpChannelSettings {
+        let mut config = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut config, policy);
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        saved.channels
+    }
+
+    /// 7-4: a new folder is only saved once its warning was accepted; editing the folder again
+    /// needs a new acceptance; a stored folder does not ask again.
+    #[test]
+    fn a_shared_folder_needs_a_full_path_and_the_warning_accepted() {
+        let folder = std::env::temp_dir().join("transitus-share");
+        let mut forms = ProtocolForms::default();
+        assert_eq!(
+            saved_channels(&forms, &none()),
+            RdpChannelSettings::default()
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
+            ClipboardSharing::Both,
+        )));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(
+            "relative/dir".into(),
+        )));
+        let drive_error = |problem| FormError::new(FieldId::RdpDrive, ErrorKind::RdpDrive(problem));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![drive_error(DriveProblem::NotAbsolute)]
+        );
+        let disk = folder
+            .ancestors()
+            .last()
+            .expect("root")
+            .display()
+            .to_string();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(disk)));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![drive_error(DriveProblem::WholeDisk)]
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(
+            folder.display().to_string(),
+        )));
+        assert!(forms.rdp.drive.needs_acceptance());
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![drive_error(DriveProblem::NotAccepted)]
+        );
+        assert_eq!(
+            saved_channels(&forms, &none()).drive,
+            None,
+            "not before accepting"
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(true)));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+        let saved = saved_channels(&forms, &none());
+        assert_eq!(saved.clipboard, ClipboardSharing::Both);
+        assert_eq!(
+            saved.drive,
+            Some(RdpDriveShare {
+                path: folder.clone()
+            })
+        );
+
+        // Reopened: the stored folder is accepted already; another one asks again.
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert!(!reopened.rdp.drive.needs_acceptance());
+        assert!(reopened.validate(ProtocolKind::Rdp, &none()).is_empty());
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(
+            folder.join("other").display().to_string(),
+        )));
+        assert!(!reopened.validate(ProtocolKind::Rdp, &none()).is_empty());
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(String::new())));
+        assert_eq!(saved_channels(&reopened, &none()).drive, None, "cleared");
+    }
+
+    /// 7-4: an admin policy that turns a channel off locks its field: nothing typed is saved
+    /// and it is not validated.
+    #[test]
+    fn the_admin_policy_locks_the_channel_fields() {
+        let locked = transitus_core::settings::LockedFields {
+            rdp_clipboard: true,
+            rdp_drive_redirection: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpClipboard) && !policy.allows(FieldId::RdpDrive));
+
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
+            ClipboardSharing::Both,
+        )));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder("relative".into())));
+        assert!(forms.validate(ProtocolKind::Rdp, &policy).is_empty());
+        assert_eq!(
+            saved_channels(&forms, &policy),
+            RdpChannelSettings::default()
         );
     }
 

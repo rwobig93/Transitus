@@ -25,6 +25,7 @@ pub use keepalive_profile::{
 };
 pub use proxy_ref::ProxyRef;
 pub use resolve::{ProfileResolver, resolve};
+pub use session::{ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare};
 pub use session::{
     DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,
     RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpDisplaySettings, RdpSecurity, RdpSessionConfig,

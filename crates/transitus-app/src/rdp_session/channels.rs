@@ -1,0 +1,208 @@
+//! RDP virtual channels of one tab (7-4): what the session shares and its clipboard.
+//!
+//! - **What is shared** ([`TabChannels::plan`]): the stored session's channel settings with
+//!   everything the admin policy turns off removed (`RdpChannelGate`), decided when the session
+//!   starts, so a policy applies to every connect whatever the session says. A folder that
+//!   cannot be shared (gone, not a folder, a whole disk) is left out and reported; the session
+//!   still connects.
+//! - **Clipboard from the server:** `RdpEvent::ClipboardOffered` asks for the text through the
+//!   `ClipboardBridge` (timeout, 16 MiB cap), and it lands on the local clipboard.
+//! - **Clipboard to the server:** a click into the display (how a display takes the keyboard)
+//!   reads the local clipboard and offers it when it changed; the server gets the text only
+//!   when it pastes.
+//!
+//! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
+//! logged.
+
+use iced::Task;
+use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings};
+use transitus_display::{ClipboardBridge, ClipboardContent, ClipboardError, RemoteInputEvent};
+use transitus_rdp::{ChannelConfig, DriveShare, RdpSession};
+
+use super::Message;
+use crate::strings;
+use crate::workspace::TabId;
+
+/// The channels of one RDP tab. Nothing is shared by default.
+#[derive(Debug, Default)]
+pub struct TabChannels {
+    clipboard: ClipboardSharing,
+    drive: bool,
+    bridge: ClipboardBridge,
+    /// The text exchanged last, either way: not offered back to where it came from.
+    last: Option<String>,
+}
+
+impl TabChannels {
+    /// What a session shares: `settings` less what `gate` forbids. The text says why a folder
+    /// was left out.
+    pub fn plan(
+        settings: &RdpChannelSettings,
+        gate: RdpChannelGate,
+    ) -> (ChannelConfig, Self, Option<String>) {
+        let allowed = gate.apply(settings);
+        let (drive, notice) = match &allowed.drive {
+            Some(share) => match DriveShare::new(&share.path) {
+                Ok(drive) => (Some(drive), None),
+                Err(err) => (None, Some(strings::rdp_drive_unavailable(&err))),
+            },
+            None => (None, None),
+        };
+        let channels = Self {
+            clipboard: allowed.clipboard,
+            drive: drive.is_some(),
+            ..Self::default()
+        };
+        let config = ChannelConfig {
+            clipboard: allowed.clipboard,
+            drive,
+        };
+        (config, channels, notice)
+    }
+
+    /// Whether a local folder is shared (a standing warning).
+    pub fn shares_drive(&self) -> bool {
+        self.drive
+    }
+
+    /// The server copied text: bring it home when that direction is on.
+    pub fn offered(&mut self, session: &RdpSession, tab: TabId, generation: u64) -> Task<Message> {
+        if !self.clipboard.from_remote() {
+            return Task::none();
+        }
+        let request = session.request_clipboard();
+        let received = self
+            .bridge
+            .receive(async move { request.await.map(ClipboardContent::Text) });
+        Task::perform(received, move |result| Message::ClipboardReceived {
+            tab,
+            generation,
+            result: result.map(|ClipboardContent::Text(text)| text),
+        })
+    }
+
+    /// The server's text arrived (or failed): put it on the local clipboard.
+    pub fn received(&mut self, result: Result<String, ClipboardError>) -> Task<Message> {
+        match result {
+            Ok(text) => {
+                self.last = Some(text.clone());
+                iced::clipboard::write(text)
+            }
+            Err(err) => {
+                tracing::debug!(error = %strings::rdp_clipboard_failed(&err), "RDP clipboard");
+                Task::none()
+            }
+        }
+    }
+
+    /// Whether `input` should offer the local clipboard: a button press into the display, when
+    /// text may go to the server.
+    pub fn wants_local(&self, input: &[RemoteInputEvent]) -> bool {
+        self.clipboard.to_remote()
+            && input
+                .iter()
+                .any(|event| matches!(event, RemoteInputEvent::PointerButton { pressed: true, .. }))
+    }
+
+    /// Offers the local clipboard's `text` unless it is empty or what was exchanged last.
+    pub fn local(&mut self, session: &RdpSession, text: Option<String>) -> Task<Message> {
+        let Some(text) = text.filter(|text| !text.is_empty()) else {
+            return Task::none();
+        };
+        if !self.clipboard.to_remote() || self.last.as_deref() == Some(text.as_str()) {
+            return Task::none();
+        }
+        self.last = Some(text.clone());
+        let offer = |content| {
+            let ClipboardContent::Text(text) = content;
+            session.send_clipboard(text)
+        };
+        let sent = self.bridge.send(ClipboardContent::Text(text), offer);
+        Task::perform(sent, Message::ClipboardSent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use transitus_core::model::RdpDriveShare;
+    use transitus_display::PointerButton;
+
+    use super::*;
+
+    fn settings(folder: Option<PathBuf>) -> RdpChannelSettings {
+        RdpChannelSettings {
+            clipboard: ClipboardSharing::Both,
+            drive: folder.map(|path| RdpDriveShare { path }),
+        }
+    }
+
+    #[test]
+    fn nothing_is_shared_unless_the_session_asks() {
+        let (config, channels, notice) =
+            TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
+        assert_eq!(config, ChannelConfig::default());
+        assert!(!channels.shares_drive() && notice.is_none());
+    }
+
+    /// Acceptance: a channel the admin policy turns off stays off whatever the session says.
+    #[test]
+    fn the_admin_policy_wins_over_the_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let wanted = settings(Some(dir.path().to_owned()));
+
+        let (config, channels, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
+        assert_eq!(config.clipboard, ClipboardSharing::Both);
+        assert!(config.drive.is_some() && channels.shares_drive());
+
+        let off = RdpChannelGate {
+            clipboard: false,
+            drive_redirection: false,
+        };
+        let (config, channels, notice) = TabChannels::plan(&wanted, off);
+        assert_eq!(config, ChannelConfig::default());
+        assert!(!channels.shares_drive() && notice.is_none());
+        assert!(!channels.wants_local(&[click()]));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_shared_is_left_out_with_the_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, channels, notice) = TabChannels::plan(
+            &settings(Some(dir.path().join("gone"))),
+            RdpChannelGate::default(),
+        );
+        assert!(config.drive.is_none() && !channels.shares_drive());
+        assert!(notice.is_some());
+        assert_eq!(
+            config.clipboard,
+            ClipboardSharing::Both,
+            "the rest still connects"
+        );
+    }
+
+    fn click() -> RemoteInputEvent {
+        RemoteInputEvent::PointerButton {
+            button: PointerButton::Left,
+            pressed: true,
+            x: 1,
+            y: 1,
+        }
+    }
+
+    #[test]
+    fn only_a_click_with_sending_on_reads_the_local_clipboard() {
+        let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+        assert!(channels.wants_local(&[click()]));
+        let release = RemoteInputEvent::PointerButton {
+            button: PointerButton::Left,
+            pressed: false,
+            x: 1,
+            y: 1,
+        };
+        assert!(!channels.wants_local(&[release]));
+        channels.clipboard = ClipboardSharing::FromRemote;
+        assert!(!channels.wants_local(&[click()]));
+    }
+}

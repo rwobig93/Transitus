@@ -9,6 +9,7 @@ use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use transitus_core::logging::Secret;
 use transitus_core::model::RdpSecurity;
 
+use crate::channels::ChannelConfig;
 use crate::display::DesktopLayout;
 use crate::multimonitor::MultiMonitor;
 
@@ -84,6 +85,8 @@ pub struct RdpConfig {
     /// 7-3: show the desktop on these monitors (`desktop` and display requests are then
     /// ignored); `None` for one display following its widget.
     pub monitors: Option<MultiMonitor>,
+    /// Clipboard and drive redirection (7-4); nothing is shared by default.
+    pub channels: ChannelConfig,
 }
 
 impl RdpConfig {
@@ -97,6 +100,7 @@ impl RdpConfig {
             keyboard_layout: DEFAULT_KEYBOARD_LAYOUT,
             client_name: default_client_name(),
             monitors: None,
+            channels: ChannelConfig::default(),
         }
     }
 

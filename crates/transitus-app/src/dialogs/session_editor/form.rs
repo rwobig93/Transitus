@@ -15,7 +15,7 @@ use transitus_core::model::{CredentialRef, FolderId, Session, SessionId};
 use transitus_core::settings::LockedFields;
 
 use super::general::{GeneralForm, JumpDraft};
-use super::protocol_tabs::{ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
+use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
 use super::store::References;
 use crate::panels::session_tree::NameError;
 use crate::settings_screen::RowState;
@@ -54,6 +54,9 @@ pub enum FieldId {
     RdpNla,
     RdpScale,
     RdpReconnects,
+    // RDP channels (7-4)
+    RdpClipboard,
+    RdpDrive,
 }
 
 impl FieldId {
@@ -81,11 +84,17 @@ pub struct FieldPolicy {
 impl FieldPolicy {
     /// The locks that follow from the admin-managed settings. The policy manages the app-wide
     /// proxy (`proxy`), so a per-session jump host, which would route around it, is locked with
-    /// it. No other settings field maps to a session field yet.
+    /// it. The RDP channel switches (7-4) lock the matching channel fields.
     pub fn from_settings(locked: &LockedFields) -> Self {
         let mut policy = Self::default();
         if locked.proxy {
             policy.locked.push(FieldId::Jump);
+        }
+        if locked.rdp_clipboard {
+            policy.locked.push(FieldId::RdpClipboard);
+        }
+        if locked.rdp_drive_redirection {
+            policy.locked.push(FieldId::RdpDrive);
         }
         policy
     }
@@ -121,6 +130,7 @@ pub enum ErrorKind {
     BaudRateInvalid,
     RdpScaleInvalid,
     RdpReconnectsInvalid,
+    RdpDrive(DriveProblem),
 }
 
 /// A validation problem and the field it belongs to.

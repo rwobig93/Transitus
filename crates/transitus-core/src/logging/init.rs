@@ -6,7 +6,7 @@ use std::path::Path;
 use tracing::Level;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::Registry;
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
@@ -15,6 +15,19 @@ use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
 /// this crate's log files in `log_dir` without needing to know `tracing-appender`'s internal
 /// date-formatting scheme.
 const LOG_FILE_PREFIX: &str = "transitus";
+
+/// Crates whose debug and trace events print whole protocol messages: the file data and paths
+/// of a redirected drive (`ironrdp_rdpdr`) and audio data (`ironrdp_rdpsnd`). They are capped at
+/// INFO whatever the level, so no channel content reaches the log (7-4, 2-5 redaction).
+const CONTENT_LOGGING_TARGETS: &[&str] = &["ironrdp_rdpdr", "ironrdp_rdpsnd"];
+
+/// The filter that applies [`CONTENT_LOGGING_TARGETS`]; every other target passes.
+fn content_guard() -> Targets {
+    CONTENT_LOGGING_TARGETS.iter().fold(
+        Targets::new().with_default(LevelFilter::TRACE),
+        |targets, target| targets.with_target(*target, LevelFilter::INFO),
+    )
+}
 
 /// Handle returned by [`init`] for runtime-adjustable log level control.
 ///
@@ -128,7 +141,10 @@ fn build_subscriber(
         .with_writer(non_blocking)
         .with_ansi(false);
 
-    let subscriber = Registry::default().with(filter).with(fmt_layer);
+    let subscriber = Registry::default()
+        .with(filter)
+        .with(content_guard())
+        .with(fmt_layer);
 
     Ok((
         subscriber,
@@ -240,6 +256,38 @@ mod tests {
             "event below the reloaded level is missing from the log: {contents}"
         );
 
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    /// 7-4: the RDP drive and audio channel crates print whole messages (file data, paths) at
+    /// debug and trace; even at TRACE only their INFO and above reach the log.
+    #[test]
+    fn channel_content_targets_stay_capped_at_info_at_any_level() {
+        let log_dir = unique_log_dir("content-guard");
+        let (subscriber, guard, _handle) =
+            build_subscriber(&log_dir, Level::TRACE).expect("build_subscriber should succeed");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "ironrdp_rdpdr", "drive-write-data-probe");
+            tracing::trace!(target: "ironrdp_rdpdr::pdu", "drive-read-data-probe");
+            tracing::debug!(target: "ironrdp_rdpsnd::client", "audio-data-probe");
+            tracing::info!(target: "ironrdp_rdpdr", "drive-info-probe");
+            tracing::debug!(target: "ironrdp_session", "other-debug-probe");
+        });
+        drop(guard);
+
+        let contents = read_log_contents(&log_dir);
+        for leaked in [
+            "drive-write-data-probe",
+            "drive-read-data-probe",
+            "audio-data-probe",
+        ] {
+            assert!(!contents.contains(leaked), "{leaked} reached the log");
+        }
+        assert!(contents.contains("drive-info-probe"));
+        assert!(
+            contents.contains("other-debug-probe"),
+            "other crates keep TRACE"
+        );
         let _ = fs::remove_dir_all(&log_dir);
     }
 

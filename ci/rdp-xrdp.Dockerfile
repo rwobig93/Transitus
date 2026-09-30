@@ -24,18 +24,43 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # xrdp + xorgxrdp: the server under test on 3389; xvfb + freerdp2-shadow-x11 + winpr-utils: the
 # NLA server on 3390 and the tool that writes its SAM file; x11-xserver-utils: xsetroot (paints
-# the root windows so the desktops are not uniformly black); openssl: the certificates.
+# the root windows so the desktops are not uniformly black); openssl: the certificates; xclip +
+# fuse3: the clipboard and shared-drive probes of the channel tests (7-4, .xsession below).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         xrdp xorgxrdp xserver-xorg-core dbus-x11 x11-xserver-utils \
-        xvfb freerdp2-shadow-x11 winpr-utils openssl \
+        xvfb freerdp2-shadow-x11 winpr-utils openssl xclip fuse3 \
     && rm -rf /var/lib/apt/lists/*
+
+# The xrdp session: paints the desktop, then probes the channels for
+# crates/transitus-rdp/tests/rdp_channels_e2e.rs (7-4). Clipboard: text the client offers as
+# `to-server:X` is read (a paste on the server) and copied back as `echo:X`. Drive (xrdp mounts
+# redirected drives with FUSE under ~/thinclient_drives, only when the container has /dev/fuse):
+# in a drive holding `probe-request`, it lists the drive, reads `inside.txt`, tries the
+# `escape` link and writes all that to `probe-result` through a temporary file and a rename.
+COPY <<'XSESSION' /usr/local/share/rdp-test/xsession
+#!/bin/sh
+xsetroot -solid "#336699"
+while sleep 1; do
+    clip=$(xclip -o -selection clipboard 2>/dev/null) || clip=
+    case "$clip" in
+        to-server:*) printf 'echo:%s' "${clip#to-server:}" | xclip -selection clipboard ;;
+    esac
+    for drive in "$HOME"/thinclient_drives/*/; do
+        [ -f "${drive}probe-request" ] && [ ! -f "${drive}probe-result" ] || continue
+        {
+            echo "listing:"; ls -A "$drive"
+            echo "inside:"; cat "${drive}inside.txt"; echo
+            echo "escape:"; cat "${drive}escape/secret.txt" 2>/dev/null || echo "refused"
+        } > "${drive}probe-result.tmp" && mv "${drive}probe-result.tmp" "${drive}probe-result"
+    done
+done
+XSESSION
 
 RUN useradd -m -s /bin/bash "$RDP_USER" \
     && echo "$RDP_USER:$RDP_PASSWORD" | chpasswd \
-    && printf '#!/bin/sh\nxsetroot -solid "#336699"\nexec sleep infinity\n' > "/home/$RDP_USER/.xsession" \
-    && chmod 0755 "/home/$RDP_USER/.xsession" \
-    && chown "$RDP_USER:$RDP_USER" "/home/$RDP_USER/.xsession" \
+    && install -m 0755 -o "$RDP_USER" -g "$RDP_USER" /usr/local/share/rdp-test/xsession \
+        "/home/$RDP_USER/.xsession" \
     && printf 'allowed_users=anybody\nneeds_root_rights=no\n' > /etc/X11/Xwrapper.config \
     && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=xrdp-test" \
         -keyout /etc/xrdp/key.pem -out /etc/xrdp/cert.pem \

@@ -13,12 +13,18 @@ workspace = true
 # the sans-IO connector/session crates and the tokio framing are used: `ironrdp-tls` accepts
 # every server certificate (and honours SSLKEYLOGFILE), `ironrdp-mstsgu` 0.0.1 does the same for
 # the gateway and `ironrdp-client` builds on both, so TLS is our own (`tls` module).
+# Virtual channels (7-4, `channels` module): cliprdr for clipboard text, rdpdr with our own drive
+# backend (`ironrdp-rdpdr-native` escapes the shared folder), rdpsnd only as the silent companion
+# Windows needs next to rdpdr (its client cannot play pre-v8 audio; no audio output yet).
+ironrdp-cliprdr = "0.7.0"
 ironrdp-connector = "0.10.0"
 ironrdp-core = "0.2.1"
 ironrdp-displaycontrol = "0.8.0"
 ironrdp-dvc = "0.8.0"
 ironrdp-graphics = "0.9.0"
 ironrdp-pdu = "0.9.0"
+ironrdp-rdpdr = "0.7.0"
+ironrdp-rdpsnd = "0.9.0"
 ironrdp-session = "0.11.0"
 # 7-3: `ChannelFlags` for the multi-monitor layout PDU (encode_dvc_messages); already in the tree.
 ironrdp-svc = "0.8.0"

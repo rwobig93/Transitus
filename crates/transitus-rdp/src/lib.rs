@@ -30,6 +30,8 @@
 //!   for fast-path only).
 //! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]);
 //!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`] (7-3).
+//! - Virtual channels (7-4, [`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared
+//!   folder (`ironrdp-rdpdr`, our own confined backend), both off by default; no audio output.
 //!
 //! # Tunnels
 //!
@@ -39,6 +41,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+pub mod channels;
 pub mod config;
 pub mod display;
 pub mod error;
@@ -51,6 +54,7 @@ pub mod session;
 pub mod stream;
 pub mod tls;
 
+pub use channels::{ChannelConfig, ClipboardFailure, DriveShare, DriveShareError};
 pub use config::{Credentials, DEFAULT_KEYBOARD_LAYOUT, RdpConfig};
 pub use display::{DesktopLayout, ResizeNegotiator};
 pub use error::RdpError;

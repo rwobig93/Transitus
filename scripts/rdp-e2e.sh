@@ -8,10 +8,16 @@
 # credentials, and a killed link that reconnects with backoff up to the limit. The container is
 # removed afterwards.
 #
+# Then the channel tests (7-4, crates/transitus-rdp/tests/rdp_channels_e2e.rs): a clipboard text
+# round trip with xrdp, and a shared folder xrdp sees without anything beside it. The container
+# gets /dev/fuse, CAP_SYS_ADMIN and no seccomp/AppArmor profile (Docker's default seccomp profile
+# blocks the mount) because xrdp mounts redirected drives with FUSE.
+#
 # Usage: scripts/rdp-e2e.sh
 #   RDP_E2E_IMAGE      image tag to build and run (default transitus-rdp-xrdp:local)
 #   RDP_E2E_TLS_PORT   host port for xrdp (default 33389)
 #   RDP_E2E_NLA_PORT   host port for the shadow server (default 33390)
+#   RDP_E2E_NO_FUSE    1 runs the server without FUSE and skips the shared-folder test
 set -euo pipefail
 
 image="${RDP_E2E_IMAGE:-transitus-rdp-xrdp:local}"
@@ -19,9 +25,17 @@ tls_port="${RDP_E2E_TLS_PORT:-33389}"
 nla_port="${RDP_E2E_NLA_PORT:-33390}"
 container="transitus-rdp-e2e-$$"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fuse=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+    --security-opt seccomp=unconfined)
+drive_filter=()
+if [ "${RDP_E2E_NO_FUSE:-0}" = 1 ]; then
+    fuse=()
+    drive_filter=(--skip only_the_shared_folder)
+fi
 
 docker build --file "${repo_root}/ci/rdp-xrdp.Dockerfile" --tag "${image}" "${repo_root}/ci"
-docker run --detach --rm --name "${container}" \
+# MSYS_NO_PATHCONV: Git Bash would turn /dev/fuse into a Windows path.
+MSYS_NO_PATHCONV=1 docker run --detach --rm --name "${container}" "${fuse[@]}" \
     --publish "127.0.0.1:${tls_port}:3389" --publish "127.0.0.1:${nla_port}:3390" \
     "${image}" >/dev/null
 trap 'docker rm --force "${container}" >/dev/null 2>&1 || true' EXIT
@@ -49,4 +63,9 @@ export TRANSITUS_RDP_E2E=1 \
 
 cd "${repo_root}"
 cargo test --locked -p transitus-rdp --test rdp_e2e -- --ignored --test-threads=1
+if [ "${#drive_filter[@]}" -eq 0 ]; then
+    export TRANSITUS_RDP_E2E_DRIVE=1
+fi
+cargo test --locked -p transitus-rdp --test rdp_channels_e2e -- --ignored --test-threads=1 \
+    "${drive_filter[@]}"
 echo "rdp e2e: ok"

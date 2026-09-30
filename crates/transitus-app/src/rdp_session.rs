@@ -20,7 +20,9 @@
 //! standing warning for the life of the tab. Passwords come from the vault or the dialog, live
 //! in `Secret`s and are never logged; manual reconnects ask again. Sessions with a proxy or
 //! jump host are refused (not connected directly) until tunnelling is wired (follow-up), and so
-//! is an app-wide custom proxy.
+//! is an app-wide custom proxy. Clipboard and the shared folder (7-4, [`channels`]) are off
+//! unless the session turns them on and the admin policy allows them; a shared folder is a
+//! standing warning.
 //!
 //! # Multi-monitor (7-3)
 //!
@@ -32,6 +34,7 @@
 //! closes the group and disconnects; a session that ends closes the group; closing the tab
 //! does both.
 
+pub mod channels;
 pub mod monitor_picker;
 pub mod prompt;
 
@@ -47,11 +50,12 @@ use iced::{Alignment, Element, Length, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpSecurity, Session, SessionId,
+    CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelGate,
+    RdpChannelSettings, RdpSecurity, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
-use transitus_display::{DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
+use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
     BoxFuture, CertificateTrust, Credentials, DEFAULT_KEYBOARD_LAYOUT, DesktopLayout, Dialer,
     FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv,
@@ -59,6 +63,7 @@ use transitus_rdp::{
 };
 use transitus_vault::{EntryKind, Vault};
 
+use self::channels::TabChannels;
 use self::monitor_picker::{MonitorChoice, MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use crate::dialogs;
@@ -206,6 +211,20 @@ pub enum Message {
     Prompt(prompt::Message),
     /// A button of the status bar.
     Bar(TabId, BarAction),
+    /// The server's clipboard text arrived (or its transfer failed or timed out, 7-4).
+    ClipboardReceived {
+        tab: TabId,
+        generation: u64,
+        result: Result<String, ClipboardError>,
+    },
+    /// The local clipboard, read to offer it to the server (7-4).
+    LocalClipboard {
+        tab: TabId,
+        generation: u64,
+        text: Option<String>,
+    },
+    /// An offer of local clipboard text ended (7-4).
+    ClipboardSent(Result<(), ClipboardError>),
 }
 
 /// What the app has to run after an RDP call: the integration's own task and a task of the
@@ -268,6 +287,8 @@ struct Entry {
     /// open.
     monitors: Option<MonitorSetup>,
     group: Option<MonitorGroup>,
+    /// Clipboard and shared folder (7-4), set when the session starts.
+    channels: TabChannels,
     _guard: Option<LiveGuard>,
 }
 
@@ -287,6 +308,8 @@ pub struct RdpSessions {
     /// Lists the local monitors (the platform's; tests replace it).
     monitor_source: fn() -> Vec<Monitor>,
     tracker: Option<LiveTracker>,
+    /// The channels the admin policy allows (7-4), as of the latest connect.
+    gate: RdpChannelGate,
 }
 
 impl fmt::Debug for RdpSessions {
@@ -313,6 +336,7 @@ impl Default for RdpSessions {
             monitor_choices: HashMap::new(),
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
+            gate: RdpChannelGate::default(),
         }
     }
 }
@@ -367,6 +391,7 @@ impl RdpSessions {
     ) -> Option<Effects> {
         let session = self.load(id)?;
         let target = RdpTarget::from_session(&session, &effective.proxy)?;
+        self.gate = effective.rdp_channels;
         Some(self.ask_account(target, None))
     }
 
@@ -377,6 +402,7 @@ impl RdpSessions {
         effective: &EffectiveSettings,
     ) -> Option<Effects> {
         let target = RdpTarget::quick(request, &effective.proxy)?;
+        self.gate = effective.rdp_channels;
         Some(self.ask_account(target, None))
     }
 
@@ -389,6 +415,18 @@ impl RdpSessions {
                 tracing::warn!(error = %err, "a saved session could not be read");
                 None
             }
+        }
+    }
+
+    /// The channel settings the session of `key` stores now (7-4); a quick connect shares
+    /// nothing.
+    fn channel_settings(&self, key: &RdpKey) -> RdpChannelSettings {
+        let RdpKey::Saved(id) = key else {
+            return RdpChannelSettings::default();
+        };
+        match self.load(*id).map(|session| session.protocol) {
+            Some(ProtocolConfig::Rdp(rdp)) => rdp.channels,
+            _ => RdpChannelSettings::default(),
         }
     }
 
@@ -489,6 +527,7 @@ impl RdpSessions {
             reason: None,
             monitors,
             group: None,
+            channels: TabChannels::default(),
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
         let generation = entry.generation;
@@ -516,6 +555,14 @@ impl RdpSessions {
         let Some(framebuffer) = display(windows, tab).map(|d| d.framebuffer().clone()) else {
             return Effects::none();
         };
+        let Some(key) = self.entries.get(&tab).map(|entry| entry.target.key.clone()) else {
+            return Effects::none();
+        };
+        let (channel_config, channels, channel_notice) =
+            TabChannels::plan(&self.channel_settings(&key), self.gate);
+        if let Some(notice) = channel_notice {
+            self.prompts.notice(notice);
+        }
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
@@ -548,6 +595,8 @@ impl RdpSessions {
             .monitors
             .as_ref()
             .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
+        config.channels = channel_config;
+        entry.channels = channels;
         let env = SessionEnv {
             dialer: Dialer::tcp(target.host.clone(), target.port),
             trust,
@@ -704,6 +753,32 @@ impl RdpSessions {
                 None => Effects::none(),
             },
             Message::Bar(_, BarAction::Sftp) => Effects::none(),
+            Message::ClipboardReceived {
+                tab,
+                generation,
+                result,
+            } => match self.current(tab, generation) {
+                Some(entry) => Effects::task(entry.channels.received(result)),
+                None => Effects::none(),
+            },
+            Message::LocalClipboard {
+                tab,
+                generation,
+                text,
+            } => match self.current(tab, generation) {
+                Some(Entry {
+                    session: Some(session),
+                    channels,
+                    ..
+                }) => Effects::task(channels.local(session, text)),
+                _ => Effects::none(),
+            },
+            Message::ClipboardSent(result) => {
+                if let Err(err) = result {
+                    tracing::debug!(error = %strings::rdp_clipboard_failed(&err), "RDP clipboard");
+                }
+                Effects::none()
+            }
         }
     }
 
@@ -767,6 +842,11 @@ impl RdpSessions {
             }
             // The message itself makes iced redraw the display.
             RdpEvent::Frame => {}
+            RdpEvent::ClipboardOffered => {
+                if let Some(session) = &entry.session {
+                    return Effects::task(entry.channels.offered(session, tab, generation));
+                }
+            }
         }
         Effects::none()
     }
@@ -779,6 +859,7 @@ impl RdpSessions {
         effective: &EffectiveSettings,
         windows: &mut WindowModes,
     ) -> Effects {
+        self.gate = effective.rdp_channels;
         match event {
             workspace::Event::RemoteDisplay { tab, event } => {
                 self.on_display(tab, window, event, windows)
@@ -810,10 +891,20 @@ impl RdpSessions {
         };
         match event {
             remote_display::Event::Input(input) => {
-                if let Some(session) = &entry.session {
-                    session.send_input(input);
-                }
-                Effects::none()
+                let Some(session) = &entry.session else {
+                    return Effects::none();
+                };
+                // A click into the display offers what was copied elsewhere meanwhile (7-4).
+                let read = entry.channels.wants_local(&input).then(|| {
+                    let generation = entry.generation;
+                    iced::clipboard::read().map(move |text| Message::LocalClipboard {
+                        tab,
+                        generation,
+                        text,
+                    })
+                });
+                session.send_input(input);
+                Effects::task(read.unwrap_or_else(Task::none))
             }
             remote_display::Event::Resize(request) => {
                 entry.request = Some(request);
@@ -952,6 +1043,9 @@ impl Entry {
         let mut warnings = Vec::new();
         if self.target.security == RdpSecurity::TlsOnly {
             warnings.push(strings::RDP_NLA_OFF_WARNING);
+        }
+        if self.channels.shares_drive() {
+            warnings.push(strings::RDP_DRIVE_SHARED_WARNING);
         }
         warnings
     }

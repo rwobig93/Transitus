@@ -40,6 +40,7 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
         proxy,
         security,
         reconnect_attempts: 3,
+        channels: Default::default(),
     })
 }
 

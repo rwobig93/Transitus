@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 
+use crate::model::RdpChannelGate;
+
 use super::policy::AdminPolicy;
 use super::user_settings::{
     LogLevel, Osc52Policy, ProxyMode, ThemeChoice, UpdateMode, UserSettings, WindowMode,
@@ -39,6 +41,8 @@ pub struct EffectiveSettings {
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
     pub pkcs11_module_path: Option<PathBuf>,
+    /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
+    pub rdp_channels: RdpChannelGate,
 }
 
 /// Per-field `true` when an admin policy locked that field (i.e. the
@@ -55,6 +59,10 @@ pub struct LockedFields {
     pub proxy: bool,
     pub log_level: bool,
     pub pkcs11_module_path: bool,
+    /// The admin policy turned RDP clipboard off (7-4): the per-session choice is locked off.
+    pub rdp_clipboard: bool,
+    /// The admin policy turned RDP drive redirection off (7-4), likewise.
+    pub rdp_drive_redirection: bool,
 }
 
 /// Resolves `policy > user > default` precedence for every settings field.
@@ -112,6 +120,14 @@ pub fn resolve_settings(
         user.map(|u| &u.pkcs11_module_path),
         &default.pkcs11_module_path,
     );
+    // 7-4: an allow switch, not a user setting - only a policy that turns a channel off
+    // changes anything, and that locks the channel's per-session choice.
+    let rdp_clipboard_off = policy.rdp_clipboard == Some(false);
+    let rdp_drive_off = policy.rdp_drive_redirection == Some(false);
+    let rdp_channels = RdpChannelGate {
+        clipboard: !rdp_clipboard_off,
+        drive_redirection: !rdp_drive_off,
+    };
 
     (
         EffectiveSettings {
@@ -124,6 +140,7 @@ pub fn resolve_settings(
             proxy,
             log_level,
             pkcs11_module_path,
+            rdp_channels,
         },
         LockedFields {
             theme: theme_locked,
@@ -135,6 +152,8 @@ pub fn resolve_settings(
             proxy: proxy_locked,
             log_level: log_level_locked,
             pkcs11_module_path: pkcs11_module_path_locked,
+            rdp_clipboard: rdp_clipboard_off,
+            rdp_drive_redirection: rdp_drive_off,
         },
     )
 }
@@ -236,6 +255,27 @@ mod tests {
         assert_eq!(effective.proxy, default.proxy);
         assert_eq!(effective.pkcs11_module_path, default.pkcs11_module_path);
         assert_eq!(locked, LockedFields::default());
+    }
+
+    /// 7-4: only a policy that turns an RDP channel off restricts it, and it locks that
+    /// channel's per-session choice; allowing it explicitly locks nothing.
+    #[test]
+    fn a_policy_turning_an_rdp_channel_off_gates_and_locks_only_that_channel() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(effective.rdp_channels, RdpChannelGate::default());
+        assert!(!locked.rdp_clipboard && !locked.rdp_drive_redirection);
+
+        let policy = AdminPolicy {
+            rdp_clipboard: Some(true),
+            rdp_drive_redirection: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.rdp_channels.clipboard);
+        assert!(!effective.rdp_channels.drive_redirection);
+        assert!(!locked.rdp_clipboard);
+        assert!(locked.rdp_drive_redirection);
     }
 
     /// Acceptance criterion: an admin policy `Osc52Policy::Deny` overrides

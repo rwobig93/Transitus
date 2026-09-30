@@ -97,6 +97,11 @@ pub struct AdminPolicy {
     pub proxy: Option<ProxyMode>,
     pub log_level: Option<LogLevel>,
     pub pkcs11_module_path: Option<Option<PathBuf>>,
+    /// RDP clipboard (7-4): `Some(false)` turns it off in every session and locks the
+    /// per-session choice; `Some(true)` or absent leaves it to each session.
+    pub rdp_clipboard: Option<bool>,
+    /// RDP drive redirection (7-4), with the same meaning as `rdp_clipboard`.
+    pub rdp_drive_redirection: Option<bool>,
 }
 
 impl AdminPolicy {
@@ -143,6 +148,11 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
         proxy: merge_field(base.proxy, overlay.proxy),
         log_level: merge_field(base.log_level, overlay.log_level),
         pkcs11_module_path: merge_field(base.pkcs11_module_path, overlay.pkcs11_module_path),
+        rdp_clipboard: merge_field(base.rdp_clipboard, overlay.rdp_clipboard),
+        rdp_drive_redirection: merge_field(
+            base.rdp_drive_redirection,
+            overlay.rdp_drive_redirection,
+        ),
     }
 }
 
@@ -160,6 +170,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "proxy",
     "log_level",
     "pkcs11_module_path",
+    "rdp_clipboard",
+    "rdp_drive_redirection",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -294,6 +306,9 @@ fn build_admin_policy_from_toml(
     let log_level = toml_field::<LogLevel>(&mut table, &mut issues, source, "log_level");
     let pkcs11_module_path =
         toml_field::<Option<PathBuf>>(&mut table, &mut issues, source, "pkcs11_module_path");
+    let rdp_clipboard = toml_field::<bool>(&mut table, &mut issues, source, "rdp_clipboard");
+    let rdp_drive_redirection =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_drive_redirection");
 
     (
         AdminPolicy {
@@ -306,6 +321,8 @@ fn build_admin_policy_from_toml(
             proxy,
             log_level,
             pkcs11_module_path,
+            rdp_clipboard,
+            rdp_drive_redirection,
         },
         issues,
     )
@@ -596,7 +613,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// when `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
 /// `LocalApiEnabled` (DWORD), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
-/// empty locks to auto-discovery).
+/// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
+/// (DWORDs, 0 turns the channel off).
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -648,6 +666,10 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         }
     });
 
+    // 7-4: DWORD 0 turns the RDP channel off everywhere, any other value leaves it allowed.
+    let rdp_clipboard = source.dword("RdpClipboard").map(|value| value != 0);
+    let rdp_drive_redirection = source.dword("RdpDriveRedirection").map(|value| value != 0);
+
     (
         AdminPolicy {
             theme,
@@ -659,6 +681,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             proxy,
             log_level,
             pkcs11_module_path,
+            rdp_clipboard,
+            rdp_drive_redirection,
         },
         issues,
     )
@@ -784,6 +808,39 @@ mod tests {
             Some(Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")))
         );
         assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn rdp_channel_switches_map_from_registry_dwords_and_toml_booleans() {
+        let source = MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpClipboard", 0), ("RdpDriveRedirection", 1)]),
+        };
+        let (policy, issues) = map_registry_policy(&source);
+        assert_eq!(policy.rdp_clipboard, Some(false));
+        assert_eq!(policy.rdp_drive_redirection, Some(true));
+        assert!(issues.is_empty());
+        let (absent, _) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(
+            (absent.rdp_clipboard, absent.rdp_drive_redirection),
+            (None, None)
+        );
+
+        let (policy, issues) = parse_policy_toml(
+            "rdp_drive_redirection = false\nrdp_clipboard = \"no\"\n",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(policy.rdp_drive_redirection, Some(false));
+        assert_eq!(
+            policy.rdp_clipboard, None,
+            "an invalid value stays unmanaged"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "rdp_clipboard");
     }
 
     #[test]

@@ -211,6 +211,62 @@ pub struct RdpSessionConfig {
     /// auto-reconnect off.
     #[serde(default = "rdp_default_reconnect_attempts")]
     pub reconnect_attempts: u32,
+    /// Virtual channels (7-4); sessions saved before 7-4 have none and share nothing.
+    #[serde(default)]
+    pub channels: RdpChannelSettings,
+}
+
+/// The clipboard directions a session shares. VNC (7-9) and RDP (7-4) offer the same choice.
+pub type ClipboardSharing = VncClipboard;
+
+/// What an RDP session shares with the server over virtual channels (7-4). Everything is off
+/// by default: the clipboard in both directions and every local folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RdpChannelSettings {
+    /// Clipboard text directions.
+    pub clipboard: ClipboardSharing,
+    /// The one local folder the server may use as a drive; `None` shares no files. Only this
+    /// folder and what is inside it is visible to the server, never the rest of the disk.
+    pub drive: Option<RdpDriveShare>,
+}
+
+/// A local folder shared with an RDP server as a drive (7-4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RdpDriveShare {
+    pub path: std::path::PathBuf,
+}
+
+/// The administrator's switches for RDP virtual channels (7-4, security.md section 10): a
+/// channel turned off here is off in every session, whatever the session asks for. Both are
+/// allowed unless an admin policy says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RdpChannelGate {
+    pub clipboard: bool,
+    pub drive_redirection: bool,
+}
+
+impl Default for RdpChannelGate {
+    fn default() -> Self {
+        Self {
+            clipboard: true,
+            drive_redirection: true,
+        }
+    }
+}
+
+impl RdpChannelGate {
+    /// `settings` with every channel this gate forbids turned off.
+    pub fn apply(&self, settings: &RdpChannelSettings) -> RdpChannelSettings {
+        RdpChannelSettings {
+            clipboard: if self.clipboard {
+                settings.clipboard
+            } else {
+                ClipboardSharing::Off
+            },
+            drive: settings.drive.clone().filter(|_| self.drive_redirection),
+        }
+    }
 }
 
 /// VNC session settings (7-9). Every field defaults, so sessions saved before a field existed
@@ -425,6 +481,40 @@ mod tests {
         assert_eq!(config.security, RdpSecurity::Nla);
         assert_eq!(config.reconnect_attempts, RDP_DEFAULT_RECONNECT_ATTEMPTS);
         assert_eq!(config.display.scale_percent, None);
+        assert_eq!(config.channels, RdpChannelSettings::default());
+        assert_eq!(config.channels.clipboard, ClipboardSharing::Off);
+        assert_eq!(config.channels.drive, None);
+    }
+
+    #[test]
+    fn rdp_channels_round_trip_and_the_gate_turns_off_what_policy_forbids() {
+        let channels = RdpChannelSettings {
+            clipboard: ClipboardSharing::Both,
+            drive: Some(RdpDriveShare {
+                path: std::path::PathBuf::from("/home/me/share"),
+            }),
+        };
+        let text = toml::to_string(&channels).expect("serialize");
+        assert_eq!(
+            toml::from_str::<RdpChannelSettings>(&text).expect("deserialize"),
+            channels
+        );
+
+        assert_eq!(RdpChannelGate::default().apply(&channels), channels);
+        let no_clipboard = RdpChannelGate {
+            clipboard: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&channels);
+        assert_eq!(no_clipboard.clipboard, ClipboardSharing::Off);
+        assert_eq!(no_clipboard.drive, channels.drive);
+        let no_drive = RdpChannelGate {
+            drive_redirection: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&channels);
+        assert_eq!(no_drive.drive, None);
+        assert_eq!(no_drive.clipboard, ClipboardSharing::Both);
     }
 
     /// Constructs one of every [`ProtocolConfig`] variant and checks that
@@ -474,6 +564,7 @@ mod tests {
                 proxy: Some(proxy.clone()),
                 security: RdpSecurity::default(),
                 reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+                channels: RdpChannelSettings::default(),
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "host".into(),

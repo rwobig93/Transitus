@@ -1858,6 +1858,42 @@ pub fn rdp_clipboard_failed(error: &dyn Display) -> String {
     format!("RDP clipboard transfer failed: {error}")
 }
 
+// 7-6 VNC multi-monitor
+pub const VNC_SPLIT: &str = "Split screens";
+pub const VNC_SPAN: &str = "Span";
+pub const VNC_FIT_MONITORS: &str = "Fit remote to monitors";
+pub const VNC_LAYOUT_CHANGED: &str =
+    "The remote screen layout changed, so the split ended; split again to follow it";
+pub const VNC_LAYOUT_UNSUPPORTED: &str =
+    "This server does not accept screen layout requests (or the session is view only)";
+
+/// What a split VNC tab shows instead of the desktop.
+pub fn vnc_split_summary(windows: usize, server_reported: bool) -> String {
+    let source = if server_reported {
+        "server-reported screens"
+    } else {
+        "inferred split"
+    };
+    format!(
+        "Shown in {windows} screen windows ({source}). Move each window to a monitor and press \
+         Ctrl+Alt+Enter there for full screen."
+    )
+}
+
+pub fn vnc_monitor_title(title: &str, index: usize, count: usize) -> String {
+    format!("{title} - screen {index} of {count}")
+}
+
+/// The server answered a screen layout request with a refusal.
+pub fn vnc_layout_refused(reason: &dyn Display) -> String {
+    format!("Screen layout not applied: {reason}")
+}
+
+/// A screen layout request refused before sending it.
+pub fn vnc_layout_not_sent(error: &dyn Display) -> String {
+    format!("Screen layout not requested: {error}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

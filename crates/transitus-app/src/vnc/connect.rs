@@ -12,7 +12,7 @@ use transitus_core::model::{
     CredentialRef, ProtocolConfig, Session, VncDisplaySettings, VncSecurityPreference,
 };
 use transitus_core::settings::ProxyMode;
-use transitus_display::{Rect, SharedFramebuffer};
+use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
 use transitus_rfb::security::{
     ArdSecurity, Credentials, IdentityPrompter, NoneSecurity, PinStore, Ra2Security, Ra2Variant,
     SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity, VencryptSecurity,
@@ -28,6 +28,7 @@ use transitus_ssh::jump::{
 use transitus_vault::{EntryKind, Vault, VaultError};
 use zeroize::Zeroizing;
 
+use super::multimonitor::{MonitorSplit, SplitSink};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::spec::endpoint;
 
@@ -236,10 +237,12 @@ impl Recipe {
             .allow_plaintext_credentials(self.target.settings.allow_plaintext_credentials)
     }
 
-    /// Starts a connection that decodes into `framebuffer` and reports through `deliver`.
+    /// Starts a connection that decodes into `framebuffer` (and the monitor windows of `split`,
+    /// 7-6) and reports through `deliver`.
     pub fn spawn(
         &self,
         framebuffer: SharedFramebuffer,
+        split: MonitorSplit,
         typed: Option<&[u8]>,
         prompter: Arc<dyn IdentityPrompter>,
         deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
@@ -249,7 +252,7 @@ impl Recipe {
             view_only: self.target.settings.view_only,
             ..SessionOptions::default()
         };
-        let sink = Box::new(DisplaySink(framebuffer));
+        let sink = Box::new(SplitSink::new(framebuffer, split));
         let spawned = match &self.target.chain {
             None => {
                 let address = (self.target.host.clone(), self.target.port);
@@ -294,7 +297,13 @@ pub struct DisplaySink(pub SharedFramebuffer);
 
 impl FramebufferSink for DisplaySink {
     fn apply(&mut self, ops: &[DrawOp]) -> Result<(), String> {
-        let mut framebuffer = self.0.lock();
+        Self::apply_to(&mut self.0.lock(), ops)
+    }
+}
+
+impl DisplaySink {
+    /// Applies one update's steps to a locked framebuffer (7-6's split sink shares it).
+    pub fn apply_to(framebuffer: &mut Framebuffer, ops: &[DrawOp]) -> Result<(), String> {
         for op in ops {
             let result = match op {
                 DrawOp::Resize { width, height } => {

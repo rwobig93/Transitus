@@ -24,6 +24,11 @@
 //!   server never answers is the caller's timeout; a late answer is discarded.
 //! - **Updates**: ContinuousUpdates once the server confirms it, incremental polling otherwise;
 //!   a full refresh after every resize.
+//! - **Screen layouts** (7-6): ExtendedDesktopSize layouts are reported as
+//!   [`SessionEvent::DesktopLayout`]; only one that changes the framebuffer size resizes it (a
+//!   same-size layout never triggers the full refresh, which would make the server answer with
+//!   another layout forever). [`SessionHandle::set_desktop_size`] is sent only once the server
+//!   has sent a layout, and never in view-only.
 //! - **Flushing**: [`RfbClient`] never flushes, so the loop flushes before every wait.
 
 use std::fmt;
@@ -46,6 +51,7 @@ use crate::decoders::{
 use crate::encodings::EncodingList;
 use crate::error::RfbError;
 use crate::handshake::HandshakeState;
+use crate::multimonitor::{ExtendedDesktopSize, SetDesktopSize};
 use crate::pixel_format::PixelFormat;
 use crate::pseudo::continuous_updates::{EnableContinuousUpdates, UpdateMode};
 use crate::pseudo::cursor::CursorImage;
@@ -261,6 +267,9 @@ pub enum SessionEvent {
     /// The server announced clipboard text (Extended Clipboard `Notify`); fetch it with
     /// [`SessionHandle::request_clipboard`] if policy allows.
     ClipboardOffered,
+    /// The server's screen layout, or its answer to [`SessionHandle::set_desktop_size`] (7-6).
+    /// A size change in it already reached the sink as a [`DrawOp::Resize`].
+    DesktopLayout(ExtendedDesktopSize),
 }
 
 type Reply<T> = oneshot::Sender<Result<T, String>>;
@@ -280,6 +289,7 @@ enum Command {
     SendClipboard(String, Reply<()>),
     RequestClipboard(Reply<String>),
     Refresh,
+    SetDesktopSize(SetDesktopSize),
     Close,
 }
 
@@ -327,6 +337,14 @@ impl SessionHandle {
     /// Asks for a full (non-incremental) update.
     pub fn refresh(&self) -> bool {
         self.push(Command::Refresh)
+    }
+
+    /// Asks the server for a desktop size and screen layout (checked against the client's
+    /// ceiling when `request` was built). The answer arrives as [`SessionEvent::DesktopLayout`].
+    /// Dropped in view-only and before the server has sent a layout
+    /// ([`ServerFeatures::extended_desktop_size`]), since the spec forbids sending it then.
+    pub fn set_desktop_size(&self, request: SetDesktopSize) -> bool {
+        self.push(Command::SetDesktopSize(request))
     }
 
     /// Ends the connection for good (no reconnect).
@@ -541,7 +559,17 @@ where
                 let y = y.min(self.height.saturating_sub(1));
                 self.client.send_pointer_event(buttons, x, y).await?;
             }
-            Command::Key { .. } | Command::Pointer { .. } => {}
+            Command::SetDesktopSize(request) if !self.view_only => {
+                if self.client.features().extended_desktop_size() {
+                    self.client
+                        .stream_mut()
+                        .write_all(&request.to_bytes())
+                        .await?;
+                } else {
+                    tracing::debug!("SetDesktopSize dropped: the server sent no screen layout");
+                }
+            }
+            Command::Key { .. } | Command::Pointer { .. } | Command::SetDesktopSize(_) => {}
             Command::ViewOnly(view_only) => self.view_only = view_only,
             Command::SendClipboard(_, reply) if self.view_only => {
                 let _ = reply.send(Err("view-only sessions send no clipboard".to_owned()));
@@ -599,13 +627,21 @@ where
         let mut alive = true;
         match message {
             ServerMessage::FramebufferUpdate(rectangles) => {
-                let (ops, cursor, resized) = self.draw_ops(&rectangles)?;
+                let Steps {
+                    ops,
+                    cursor,
+                    resized,
+                    layouts,
+                } = self.draw_ops(&rectangles)?;
                 if !ops.is_empty() {
                     sink.apply(&ops).map_err(RfbError::Protocol)?;
                     alive &= events.redraw();
                 }
                 if let Some(cursor) = cursor {
                     alive &= events.send(SessionEvent::Cursor(cursor));
+                }
+                for layout in layouts {
+                    alive &= events.send(SessionEvent::DesktopLayout(layout));
                 }
                 if resized {
                     self.after_resize().await?;
@@ -694,14 +730,13 @@ where
         Ok(true)
     }
 
-    /// The drawing steps of one update, the newest cursor shape, and whether it resized.
-    fn draw_ops(
-        &mut self,
-        rectangles: &[DecodedRectangle],
-    ) -> Result<(Vec<DrawOp>, Option<CursorImage>, bool), RfbError> {
+    /// The drawing steps of one update, the newest cursor shape, whether it resized and the
+    /// screen layouts it carried.
+    fn draw_ops(&mut self, rectangles: &[DecodedRectangle]) -> Result<Steps, RfbError> {
         let mut ops = Vec::with_capacity(rectangles.len());
         let mut cursor = None;
         let mut resized = false;
+        let mut layouts = Vec::new();
         for rectangle in rectangles {
             let header = rectangle.header;
             match header.encoding {
@@ -735,12 +770,30 @@ where
                             height: size.height,
                         });
                     }
+                    Some(PseudoRectangle::ExtendedDesktopSize(layout)) => {
+                        let size = (layout.layout.width(), layout.layout.height());
+                        // A refusal's fields are undefined; a same-size layout keeps the pixels.
+                        if !layout.is_refusal() && size != (self.width, self.height) {
+                            (self.width, self.height) = size;
+                            resized = true;
+                            ops.push(DrawOp::Resize {
+                                width: size.0,
+                                height: size.1,
+                            });
+                        }
+                        layouts.push(layout);
+                    }
                     // Extension markers (Fence, ContinuousUpdates, QEMU keys): features only.
                     None => {}
                 },
             }
         }
-        Ok((ops, cursor, resized))
+        Ok(Steps {
+            ops,
+            cursor,
+            resized,
+            layouts,
+        })
     }
 
     /// Converts decoded pixels in the negotiated format to opaque RGBA8.
@@ -781,6 +834,14 @@ where
             .request_framebuffer_update(false, 0, 0, width, height)
             .await
     }
+}
+
+/// What one `FramebufferUpdate` asks of the sink and the owner.
+struct Steps {
+    ops: Vec<DrawOp>,
+    cursor: Option<CursorImage>,
+    resized: bool,
+    layouts: Vec<ExtendedDesktopSize>,
 }
 
 fn is_pixel_encoding(encoding: i32) -> bool {
@@ -1050,6 +1111,7 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::multimonitor::{EXTENDED_DESKTOP_SIZE_ENCODING, LayoutReason, Screen};
     use crate::security::{Credentials, SecurityType, VNC_AUTH_ID, vnc_auth_response};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
@@ -1204,6 +1266,16 @@ mod tests {
                     self.io.read_exact(&mut head).await.unwrap();
                     let len = i32::from_be_bytes(head[3..7].try_into().unwrap());
                     let mut body = vec![0u8; len.unsigned_abs() as usize];
+                    self.io.read_exact(&mut body).await.unwrap();
+                    let mut all = vec![kind];
+                    all.extend_from_slice(&head);
+                    all.extend_from_slice(&body);
+                    return all;
+                }
+                crate::multimonitor::SET_DESKTOP_SIZE_MESSAGE => {
+                    let mut head = [0u8; 7];
+                    self.io.read_exact(&mut head).await.unwrap();
+                    let mut body = vec![0u8; usize::from(head[5]) * 16];
                     self.io.read_exact(&mut body).await.unwrap();
                     let mut all = vec![kind];
                     all.extend_from_slice(&head);
@@ -1645,6 +1717,127 @@ mod tests {
             io::ErrorKind::ConnectionReset.into()
         )));
         assert!(!is_transient(&RfbError::Authentication("no".into())));
+    }
+
+    /// An update holding one ExtendedDesktopSize rectangle.
+    fn layout_update(
+        reason: u16,
+        status: u16,
+        width: u16,
+        height: u16,
+        screens: &[Screen],
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8, 0, 0, 1];
+        for value in [reason, status, width, height] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes.extend_from_slice(&EXTENDED_DESKTOP_SIZE_ENCODING.to_be_bytes());
+        bytes.extend_from_slice(&[screens.len() as u8, 0, 0, 0]);
+        let request = SetDesktopSize::enclosing(screens.to_vec()).unwrap();
+        bytes.extend_from_slice(&request.to_bytes()[8..]);
+        bytes
+    }
+
+    fn head(id: u32, x: u16, width: u16, height: u16) -> Screen {
+        Screen {
+            id,
+            x,
+            y: 0,
+            width,
+            height,
+            flags: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn screen_layouts_are_reported_and_only_a_new_size_resizes_and_refreshes() {
+        let (mut connection, mut accepted, _, recorder) =
+            spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        let far = accepted.recv().await.unwrap();
+        let mut server = Server::accept(far, 1, 16, 8).await;
+        assert!(server.encodings.contains(&EXTENDED_DESKTOP_SIZE_ENCODING));
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+
+        // Before any layout the request is not allowed on the wire: the key queued after it is
+        // the first thing the server reads.
+        let request =
+            SetDesktopSize::enclosing(vec![head(1, 0, 10, 8), head(2, 10, 10, 8)]).unwrap();
+        assert!(connection.handle.set_desktop_size(request.clone()));
+        assert!(connection.handle.key(true, 0x61, None));
+        assert_eq!(server.client_message().await[0], 4);
+
+        // The answer to the first full request: two heads in the current 16x8 framebuffer.
+        let screens = [head(1, 0, 8, 8), head(2, 8, 8, 8)];
+        server
+            .io
+            .write_all(&layout_update(0, 0, 16, 8, &screens))
+            .await
+            .unwrap();
+        let SessionEvent::DesktopLayout(layout) = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::DesktopLayout(_))
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(layout.layout.screens(), &screens);
+        let features = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Features(_))
+        })
+        .await;
+        assert!(matches!(features, SessionEvent::Features(f) if f.extended_desktop_size()));
+        // Same size: no resize, and an incremental (not full) request, so no layout loop.
+        assert_eq!(server.client_message().await[..2], [3, 1]);
+        assert_eq!(recorder.0.lock().unwrap().len(), 1, "only the initial size");
+
+        // Now it goes out byte for byte, and the accepted answer resizes and refreshes.
+        assert!(connection.handle.set_desktop_size(request.clone()));
+        assert_eq!(server.client_message().await, request.to_bytes());
+        server
+            .io
+            .write_all(&layout_update(1, 0, 20, 8, request.layout().screens()))
+            .await
+            .unwrap();
+        until(
+            &mut connection.events,
+            |e| matches!(e, SessionEvent::DesktopLayout(l) if l.reason == LayoutReason::ThisClient),
+        )
+        .await;
+        assert_eq!(server.client_message().await[..2], [3, 0], "a full refresh");
+        assert_eq!(
+            recorder.0.lock().unwrap().last(),
+            Some(&DrawOp::Resize {
+                width: 20,
+                height: 8
+            })
+        );
+
+        // A refusal carries undefined fields: reported, nothing resized.
+        server
+            .io
+            .write_all(&layout_update(1, 3, 99, 99, &[head(0, 0, 99, 99)]))
+            .await
+            .unwrap();
+        let SessionEvent::DesktopLayout(refused) = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::DesktopLayout(_))
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert!(refused.is_refusal());
+        assert_eq!(server.client_message().await[..2], [3, 1]);
+        assert_eq!(recorder.0.lock().unwrap().len(), 2);
+
+        // View-only sends none; the next thing on the wire is the key sent after leaving it.
+        assert!(connection.handle.set_view_only(true));
+        assert!(connection.handle.set_desktop_size(request));
+        assert!(connection.handle.set_view_only(false));
+        assert!(connection.handle.key(true, 0x61, None));
+        assert_eq!(server.client_message().await[0], 4);
     }
 
     #[test]

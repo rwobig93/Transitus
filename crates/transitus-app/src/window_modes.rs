@@ -61,7 +61,7 @@
 // it, and the queries serve 7-3/7-6.
 #![allow(dead_code, reason = "host API for 5-11, 7-3 and 7-6")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use iced::widget::{button, container, row, space, text};
@@ -145,6 +145,8 @@ pub struct WindowModes {
     shutting_down: bool,
     /// Per-monitor remote display windows (7-3/7-6).
     monitors: MonitorWindows,
+    /// Workspace windows that show their one tab without a tab bar (7-6 monitor displays).
+    bare: BTreeSet<window::Id>,
 }
 
 impl WindowModes {
@@ -171,6 +173,7 @@ impl WindowModes {
             events: Vec::new(),
             shutting_down: false,
             monitors: MonitorWindows::default(),
+            bare: BTreeSet::new(),
         };
         (modes, open.discard())
     }
@@ -307,15 +310,44 @@ impl WindowModes {
         (SessionPlacement { window, tab }, task)
     }
 
+    /// Opens a window of `request` showing only `content`, without a tab bar: one monitor of a
+    /// split remote desktop (7-6). It is a workspace window, so its tab closes, routes and
+    /// tears down like any other; closing the tab or the window closes both.
+    pub fn open_display_window(
+        &mut self,
+        title: impl Into<String>,
+        request: &WindowRequest,
+        content: Content,
+    ) -> (SessionPlacement, Task<Message>) {
+        let (window, tab, task) = self.open_window(request, |workspace| {
+            workspace.open_content(title, None, content)
+        });
+        self.bare.insert(window);
+        (SessionPlacement { window, tab }, task)
+    }
+
+    /// Asks for window `id` to close (see [`WindowRegistry::close`]).
+    pub fn close_window<M: Send + 'static>(&mut self, id: window::Id) -> Task<M> {
+        self.registry.close(id)
+    }
+
     /// Opens a workspace window and lets `fill` put its first tab in.
     fn open_workspace_window(
         &mut self,
         fill: impl FnOnce(&mut Workspace) -> TabId,
     ) -> (window::Id, TabId, Task<Message>) {
-        let (id, open) = self.registry.open(
-            WindowRole::Workspace,
+        self.open_window(
             &WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE),
-        );
+            fill,
+        )
+    }
+
+    fn open_window(
+        &mut self,
+        request: &WindowRequest,
+        fill: impl FnOnce(&mut Workspace) -> TabId,
+    ) -> (window::Id, TabId, Task<Message>) {
+        let (id, open) = self.registry.open(WindowRole::Workspace, request);
         let workspace = self
             .windows
             .entry(id)
@@ -521,6 +553,7 @@ impl WindowModes {
                 iced::exit()
             }
             WindowRole::Workspace => {
+                self.bare.remove(&closed.id);
                 if let Some(workspace) = self.windows.remove(&closed.id) {
                     self.retire(closed.id, workspace);
                 }
@@ -556,6 +589,13 @@ impl WindowModes {
         theme: TerminalTheme,
     ) -> Element<'_, Message> {
         match self.windows.get(&id) {
+            // A monitor display window (7-6): its tab's body only.
+            Some(workspace) if self.bare.contains(&id) => match workspace.active_tab() {
+                Some(tab) => tab
+                    .view(theme)
+                    .map(move |message| Message::Workspace(id, message)),
+                None => space().into(),
+            },
             Some(workspace) => workspace
                 .view(theme)
                 .map(move |message| Message::Workspace(id, message)),

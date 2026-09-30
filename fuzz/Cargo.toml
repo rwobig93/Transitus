@@ -71,6 +71,15 @@ test = false
 doc = false
 bench = false
 
+# --- 7-6: ExtendedDesktopSize screen layouts (not scheduled; select with `--target rfb_desktop_layout`)
+
+[[bin]]
+name = "rfb_desktop_layout"
+path = "fuzz_targets/rfb_desktop_layout.rs"
+test = false
+doc = false
+bench = false
+
 # --- 5-12: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build; not
 # scheduled by ci/fuzz-scheduled.yml, select it with `cargo xtask fuzz --target scp_parser`)
 

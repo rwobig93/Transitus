@@ -4,7 +4,8 @@
 #
 # Builds ci/vnc-x11vnc.Dockerfile and ci/vnc-wayvnc.Dockerfile, pulls the pinned TigerVNC image
 # (digest read from ci/vnc-interop.yml), publishes every server port on 127.0.0.1 only, runs
-# each case the CI job runs (same environment contract) and prints a pass/fail line per case.
+# each case the CI job runs (same environment contract) and prints a pass/fail line per case,
+# then the two split-screen cases of transitus-app (7-6) against TigerVNC and x11vnc.
 # The containers are removed on exit. The test output (negotiated security, encodings) is in
 # the log directory.
 #
@@ -87,6 +88,31 @@ for case in "${cases[@]}"; do
         cargo test -p transitus-rfb --locked --test live_server -- --ignored vnc_e2e \
         --test-threads=1 --nocapture >"$log_dir/$name.log" 2>&1; then
         echo "PASS $name: $(grep -oE '[a-z0-9]+ [a-z]+:[0-9]+: .*' "$log_dir/$name.log" | tr '\n' ' ')"
+    else
+        echo "FAIL $name: see $log_dir/$name.log"
+        failed=1
+    fi
+done
+
+# 7-6: the app's split-screen sink (ignored `vnc_e2e_split` test in transitus-app, not part of
+# ci/vnc-interop.yml) against TigerVNC given two heads (server-reported screens) and the
+# single-framebuffer x11vnc (inferred split). The x11vnc root window gets a pattern first so its
+# crops cannot match trivially.
+docker exec -e DISPLAY=:0 vnc-e2e-x11vnc xsetroot -mod 7 5 -fg '#cc3311' -bg '#1133cc'
+split_cases=(
+    "tigervnc none $base"
+    "x11vnc vncauth $((base + 1))"
+)
+cargo test -p transitus-app --locked --no-run >/dev/null 2>&1
+for case in "${split_cases[@]}"; do
+    read -r server security port <<<"$case"
+    name="split-$server-$security"
+    if TRANSITUS_VNC_E2E=1 TRANSITUS_VNC_SERVER="$server" TRANSITUS_VNC_HOST=127.0.0.1 \
+        TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" \
+        TRANSITUS_VNC_PASSWORD=hunter2 \
+        cargo test -p transitus-app --locked -- --ignored vnc_e2e_split --nocapture \
+        >"$log_dir/$name.log" 2>&1; then
+        echo "PASS $name: $(grep -oE '[A-Za-z]+ split of .*|[0-9]+ screen crops match.*' "$log_dir/$name.log" | tr '\n' ' ')"
     else
         echo "FAIL $name: see $log_dir/$name.log"
         failed=1

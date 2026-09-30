@@ -27,6 +27,9 @@ use crate::decoder::{BoxFuture, DecodedRectangle, DecoderRegistry, RectangleHead
 use crate::decoders::{HEXTILE_ENCODING, TIGHT_ENCODING, ZRLE_ENCODING};
 use crate::encodings::{EncodingId, EncodingList};
 use crate::error::RfbError;
+use crate::multimonitor::{
+    EXTENDED_DESKTOP_SIZE_ENCODING, ExtendedDesktopSize, ExtendedDesktopSizeEncoding,
+};
 use crate::pixel_format::PixelFormat;
 
 use continuous_updates::{CONTINUOUS_UPDATES_ENCODING, ContinuousUpdatesEncoding};
@@ -73,6 +76,7 @@ pub fn register_decoders(registry: &mut DecoderRegistry) {
         .register(Box::new(CursorEncoding))
         .register(Box::new(XCursorEncoding))
         .register(Box::new(NoDataDecoder::new(DESKTOP_SIZE_ENCODING)))
+        .register(Box::new(ExtendedDesktopSizeEncoding))
         .register(Box::new(NoDataDecoder::new(CONTINUOUS_UPDATES_ENCODING)))
         .register(Box::new(NoDataDecoder::new(FENCE_ENCODING)))
         .register(Box::new(NoDataDecoder::new(QEMU_KEY_EVENT_ENCODING)));
@@ -86,6 +90,7 @@ pub struct ServerFeatures {
     fence: bool,
     qemu_key_event: bool,
     extended_clipboard: bool,
+    extended_desktop_size: bool,
 }
 
 impl ServerFeatures {
@@ -96,6 +101,8 @@ impl ServerFeatures {
                 CONTINUOUS_UPDATES_ENCODING => self.continuous_updates = true,
                 FENCE_ENCODING => self.fence = true,
                 QEMU_KEY_EVENT_ENCODING => self.qemu_key_event = true,
+                // Any layout (even a refusal) proves SetDesktopSize may be sent (7-6).
+                EXTENDED_DESKTOP_SIZE_ENCODING => self.extended_desktop_size = true,
                 _ => {}
             }
         }
@@ -115,6 +122,11 @@ impl ServerFeatures {
 
     pub fn extended_clipboard(&self) -> bool {
         self.extended_clipboard
+    }
+
+    /// The server sent an ExtendedDesktopSize layout, so it accepts SetDesktopSize (7-6).
+    pub fn extended_desktop_size(&self) -> bool {
+        self.extended_desktop_size
     }
 
     pub(crate) fn mark_continuous_updates(&mut self) {
@@ -137,6 +149,9 @@ pub enum PseudoRectangle {
     Cursor(CursorImage),
     /// The framebuffer was resized.
     DesktopSize(DesktopSize),
+    /// The screen layout (and possibly the framebuffer size) changed, or a SetDesktopSize
+    /// was answered (7-6).
+    ExtendedDesktopSize(ExtendedDesktopSize),
 }
 
 impl PseudoRectangle {
@@ -150,6 +165,9 @@ impl PseudoRectangle {
             DESKTOP_SIZE_ENCODING => Ok(Some(Self::DesktopSize(DesktopSize::from_rectangle(
                 rectangle,
             )?))),
+            EXTENDED_DESKTOP_SIZE_ENCODING => Ok(Some(Self::ExtendedDesktopSize(
+                ExtendedDesktopSize::from_rectangle(rectangle)?,
+            ))),
             _ => Ok(None),
         }
     }
@@ -175,6 +193,7 @@ impl EncodingList {
             .push_pseudo(&CursorEncoding)
             .push_pseudo(&XCursorEncoding)
             .push_pseudo(&DesktopSizeEncoding)
+            .push_pseudo(&ExtendedDesktopSizeEncoding)
             .push_pseudo(&LastRectEncoding)
             .push_pseudo(&ContinuousUpdatesEncoding)
             .push_pseudo(&FenceEncoding)
@@ -214,13 +233,16 @@ mod tests {
         features.observe_rectangles(&[marker(QEMU_KEY_EVENT_ENCODING)]);
         assert!(features.continuous_updates() && features.qemu_key_event());
         assert!(!features.extended_clipboard());
+        assert!(!features.extended_desktop_size());
+        features.observe_rectangles(&[marker(EXTENDED_DESKTOP_SIZE_ENCODING)]);
+        assert!(features.extended_desktop_size());
     }
 
     #[test]
     fn extended_encoding_list_advertises_decoders_then_pseudo_encodings() {
         let values = EncodingList::extended().values().to_vec();
         assert_eq!(&values[..5], &[7, 16, 5, 1, 0]);
-        for wire in [-239, -240, -223, -224, -313, -312, -258] {
+        for wire in [-239, -240, -223, -308, -224, -313, -312, -258] {
             assert!(values.contains(&wire), "missing {wire}");
         }
         assert!(!values.contains(&extended_clipboard::EXTENDED_CLIPBOARD_ENCODING));
@@ -229,7 +251,9 @@ mod tests {
     #[test]
     fn the_extended_registry_has_a_decoder_for_every_advertised_rectangle_encoding() {
         let registry = DecoderRegistry::with_extended();
-        for wire in [7, 16, 5, 1, 0, -260, -239, -240, -223, -313, -312, -258] {
+        for wire in [
+            7, 16, 5, 1, 0, -260, -239, -240, -223, -308, -313, -312, -258,
+        ] {
             assert!(registry.contains(wire), "no decoder for {wire}");
         }
     }

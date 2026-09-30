@@ -19,6 +19,9 @@ use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, CursorImage, Framebuffer, ScaleMode,
     SharedFramebuffer,
 };
+use transitus_rfb::multimonitor::{
+    LayoutError, LayoutReason, LayoutStatus, ScreenLayout, SetDesktopSize,
+};
 use transitus_rfb::pseudo::ServerFeatures;
 use transitus_rfb::security::{
     BoxFuture, Fingerprint, IdentityPrompter, PresentedIdentity, TrustDecision,
@@ -28,6 +31,7 @@ use zeroize::Zeroizing;
 
 use super::connect::Recipe;
 use super::input::{Outbound, VncInput};
+use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::{Hub, Message, Reply};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
@@ -57,6 +61,8 @@ enum Action {
     PasswordInput(String),
     LocalClipboard(Option<String>),
     ClipboardSent(Result<(), ClipboardError>),
+    /// Split, span or fit the monitor windows (7-6); handled by the app through the hub.
+    Monitors(Request),
 }
 
 /// Where the connection stands.
@@ -145,6 +151,12 @@ pub struct VncTab {
     /// Password typed into the tab (used instead of the stored one), and its draft.
     typed: Option<Zeroizing<Vec<u8>>>,
     draft: Zeroizing<String>,
+    /// 7-6: the monitor framebuffers the session also draws into, the server's last screen
+    /// layout, how the desktop is split (source, windows) and the last layout problem.
+    split: MonitorSplit,
+    layout: Option<ScreenLayout>,
+    split_shown: Option<(SplitSource, usize)>,
+    layout_note: Option<String>,
 }
 
 impl std::fmt::Debug for VncTab {
@@ -164,11 +176,7 @@ impl VncTab {
         let framebuffer = SharedFramebuffer::new(framebuffer);
         let mut display = RemoteDisplay::new(framebuffer.clone());
         let settings = &recipe.target.settings;
-        display.set_scale_mode(match settings.scale {
-            VncScaleMode::Smart => ScaleMode::Smart,
-            VncScaleMode::Fit => ScaleMode::Fit,
-            VncScaleMode::Actual => ScaleMode::Actual,
-        });
+        display.set_scale_mode(scale_mode(settings.scale));
         // VNC has no desktop scale factor: the server's pixels are drawn as they are.
         display.set_negotiated_scale(1.0);
         let tab = Self {
@@ -189,13 +197,84 @@ impl VncTab {
             prompt: None,
             typed: None,
             draft: Zeroizing::new(String::new()),
+            split: MonitorSplit::default(),
+            layout: None,
+            split_shown: None,
+            layout_note: None,
         };
         (tab, display)
+    }
+
+    // ---- 7-6 multi-monitor (driven by `VncSessions`) ----
+
+    /// The tab's framebuffer (the whole desktop).
+    #[cfg(test)]
+    pub fn framebuffer(&self) -> &SharedFramebuffer {
+        &self.framebuffer
+    }
+
+    /// The framebuffer's size.
+    pub fn desktop_size(&self) -> (u16, u16) {
+        let framebuffer = self.framebuffer.lock();
+        let side = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+        (side(framebuffer.width()), side(framebuffer.height()))
+    }
+
+    /// The server's last accepted screen layout.
+    pub fn layout(&self) -> Option<&ScreenLayout> {
+        self.layout.as_ref()
+    }
+
+    pub fn scale_mode(&self) -> ScaleMode {
+        scale_mode(self.recipe.target.settings.scale)
+    }
+
+    pub fn title(&self) -> &str {
+        &self.recipe.target.title
+    }
+
+    /// Draws into `targets` from now on (empty: spanning again), shown as a split from `source`.
+    pub fn set_split(&mut self, source: SplitSource, targets: Vec<MonitorTarget>) {
+        self.split_shown = (!targets.is_empty()).then_some((source, targets.len()));
+        if targets.is_empty() {
+            self.split.clear();
+        } else {
+            self.split.set(&self.framebuffer, targets);
+        }
+    }
+
+    pub fn split_source(&self) -> Option<SplitSource> {
+        self.split_shown.map(|(source, _)| source)
+    }
+
+    /// Shows `note` (a layout problem) in the bar until the next accepted layout.
+    pub fn set_layout_note(&mut self, note: Option<String>) {
+        self.layout_note = note;
+    }
+
+    /// Sends a SetDesktopSize built from `request`, or explains why not.
+    pub fn request_layout(&mut self, request: Result<SetDesktopSize, LayoutError>) {
+        let note = match request {
+            Err(error) => Some(strings::vnc_layout_not_sent(&error)),
+            Ok(_) if !self.features.extended_desktop_size() || self.view_only => {
+                Some(strings::VNC_LAYOUT_UNSUPPORTED.to_owned())
+            }
+            Ok(request) => match self.handle() {
+                Some(handle) if handle.set_desktop_size(request) => None,
+                _ => Some(strings::VNC_LAYOUT_UNSUPPORTED.to_owned()),
+            },
+        };
+        self.layout_note = note;
     }
 
     /// The display id [`TabMessage`]s are routed by.
     pub fn id(&self) -> u64 {
         self.display
+    }
+
+    /// Whether `generation` is the running connection's (older events are dropped).
+    pub fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
     }
 
     #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
@@ -263,10 +342,13 @@ impl VncTab {
             })
         };
         let typed = self.typed.as_ref().map(|password| password.as_slice());
-        match self
-            .recipe
-            .spawn(self.framebuffer.clone(), typed, prompter, deliver)
-        {
+        match self.recipe.spawn(
+            self.framebuffer.clone(),
+            self.split.clone(),
+            typed,
+            prompter,
+            deliver,
+        ) {
             Ok((handle, task)) => {
                 if self.view_only {
                     handle.set_view_only(true);
@@ -323,6 +405,7 @@ impl VncTab {
                 // A connection starts with no confirmed extensions.
                 self.features = ServerFeatures::default();
                 self.input = VncInput::default();
+                self.layout = None;
             }
             SessionEvent::Redraw => {
                 if let Some(handle) = self.handle() {
@@ -330,19 +413,20 @@ impl VncTab {
                 }
             }
             SessionEvent::Cursor(cursor) => {
-                let image = if cursor.is_hidden() {
-                    Ok(CursorImage::hidden())
+                if let Some(image) = cursor_image(cursor) {
+                    display.set_cursor(image);
+                }
+            }
+            SessionEvent::DesktopLayout(layout) => {
+                if layout.is_refusal() {
+                    self.layout_note = Some(strings::vnc_layout_refused(&layout.status));
+                } else if layout.status == LayoutStatus::Forwarded {
+                    // Passed on (a hypervisor to its guest): a later layout tells the outcome.
                 } else {
-                    CursorImage::new(
-                        u32::from(cursor.width),
-                        u32::from(cursor.height),
-                        (u32::from(cursor.hotspot_x), u32::from(cursor.hotspot_y)),
-                        cursor.rgba,
-                    )
-                };
-                match image {
-                    Ok(image) => display.set_cursor(image),
-                    Err(err) => tracing::debug!(error = %err, "VNC cursor shape refused"),
+                    if layout.reason == LayoutReason::ThisClient {
+                        self.layout_note = None;
+                    }
+                    self.layout = Some(layout.layout);
                 }
             }
             SessionEvent::Features(features) => self.features = features,
@@ -466,6 +550,11 @@ impl VncTab {
                     tracing::debug!(error = %strings::vnc_clipboard_failed(&err), "VNC clipboard");
                 }
             }
+            Action::Monitors(request) => {
+                if let Some(tab) = self.tab {
+                    self.hub.send(Message::Monitors { tab, request });
+                }
+            }
         }
         Task::none()
     }
@@ -475,9 +564,10 @@ impl VncTab {
     pub fn on_display_event(&mut self, event: remote_display::Event) {
         match event {
             remote_display::Event::Input(events) => self.send_input(events),
-            // VNC servers keep their own size (SetDesktopSize is not implemented); the scale
-            // mode fits the image and the negotiated scale stays 1.0. Full screen belongs to
-            // the window, which the host toggles.
+            // The window size is not requested from the server (SetDesktopSize is sent only
+            // for "Fit remote to monitors", 7-6); the scale mode fits the image and the
+            // negotiated scale stays 1.0. Full screen belongs to the window, which the host
+            // toggles.
             remote_display::Event::Resize(_) | remote_display::Event::ToggleFullscreen => {}
         }
     }
@@ -553,6 +643,13 @@ impl VncTab {
             move |message: TabMessage| workspace::Message::Chrome(ChromeMessage::new(id, message));
         let body: Element<'_, workspace::Message> = if let Some(prompt) = &self.prompt {
             self.identity_view(prompt).map(wrap)
+        } else if let Some((source, windows)) = self.split_shown {
+            // The screens are in their own windows (7-6); drawing the desktop here as well
+            // would only upload it twice.
+            let server = source == SplitSource::ServerReported;
+            container(text(strings::vnc_split_summary(windows, server)).style(text::secondary))
+                .center(Length::Fill)
+                .into()
         } else if self.info.is_some()
             && matches!(
                 self.state,
@@ -570,6 +667,22 @@ impl VncTab {
         column![self.bar().map(wrap), body]
             .height(Length::Fill)
             .into()
+    }
+
+    /// The multi-monitor buttons of the bar (7-6): split when connected, span and fit (when
+    /// the server takes layout requests and the session is interactive) when split.
+    fn monitor_buttons(&self) -> Vec<(&'static str, Request)> {
+        if self.split_shown.is_some() {
+            let mut buttons = vec![(strings::VNC_SPAN, Request::Span)];
+            if self.features.extended_desktop_size() && !self.view_only {
+                buttons.push((strings::VNC_FIT_MONITORS, Request::FitToMonitors));
+            }
+            buttons
+        } else if self.state == TabState::Connected && self.info.is_some() {
+            vec![(strings::VNC_SPLIT, Request::Split)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Whether a password field is offered after a failure: no stored password to use.
@@ -631,17 +744,24 @@ impl VncTab {
             .padding([1, 8])
             .style(button::secondary)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
-        let summary = row![
-            text(self.summary()).size(13),
-            space::horizontal(),
-            toggle,
-            action
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        let mut summary = row![text(self.summary()).size(13), space::horizontal()]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        for (label, request) in self.monitor_buttons() {
+            summary = summary.push(
+                button(text(label).size(12))
+                    .padding([1, 8])
+                    .style(button::secondary)
+                    .on_press(self.message(Action::Monitors(request))),
+            );
+        }
+        let summary = summary.push(toggle).push(action);
         let mut lines = column![summary].spacing(2);
         for warning in self.warnings() {
             lines = lines.push(text(warning).size(13).style(text::danger));
+        }
+        if let Some(note) = &self.layout_note {
+            lines = lines.push(text(note).size(13).style(text::danger));
         }
         container(lines)
             .padding([2, 8])
@@ -778,6 +898,31 @@ impl VncTab {
         let id = self.id();
         task.map(move |message| workspace::Message::Chrome(ChromeMessage::new(id, message)))
     }
+}
+
+fn scale_mode(mode: VncScaleMode) -> ScaleMode {
+    match mode {
+        VncScaleMode::Smart => ScaleMode::Smart,
+        VncScaleMode::Fit => ScaleMode::Fit,
+        VncScaleMode::Actual => ScaleMode::Actual,
+    }
+}
+
+/// The display's pointer shape for a server cursor (`None` when refused as malformed).
+pub fn cursor_image(cursor: transitus_rfb::pseudo::cursor::CursorImage) -> Option<CursorImage> {
+    let image = if cursor.is_hidden() {
+        Ok(CursorImage::hidden())
+    } else {
+        CursorImage::new(
+            u32::from(cursor.width),
+            u32::from(cursor.height),
+            (u32::from(cursor.hotspot_x), u32::from(cursor.hotspot_y)),
+            cursor.rgba,
+        )
+    };
+    image
+        .map_err(|err| tracing::debug!(error = %err, "VNC cursor shape refused"))
+        .ok()
 }
 
 /// Toggles full screen for `window` (Ctrl+Alt+Enter in the display).

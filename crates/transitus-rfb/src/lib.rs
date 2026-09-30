@@ -21,9 +21,10 @@
 //! RFC 6143 core plus the rfbproto security types VeNCrypt (rustls),
 //! Tight, RealVNC RA2/RA2ne and Apple ARD, driven by
 //! [`security::SecurityNegotiator`] (7-8), and the decoders in
-//! [`decoders`] (7-7). ExtendedDesktopSize multi-monitor and app/UI wiring
-//! are out of scope here - see [`security::SecurityType`] and
-//! [`decoder::RfbDecoder`] for the extension points.
+//! [`decoders`] (7-7), and multi-head screen layouts (ExtendedDesktopSize,
+//! SetDesktopSize) in [`multimonitor`] (7-6). App/UI wiring is out of scope
+//! here - see [`security::SecurityType`] and [`decoder::RfbDecoder`] for the
+//! extension points.
 //!
 //! ## Third-party attribution
 //!
@@ -42,6 +43,7 @@ pub mod error;
 pub mod handshake;
 pub mod init;
 pub mod messages;
+pub mod multimonitor;
 pub mod pixel_format;
 pub mod security;
 pub mod session;

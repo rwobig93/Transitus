@@ -489,3 +489,176 @@ async fn a_focused_vnc_display_claims_the_keyboard_from_a_terminal_in_another_ti
         "going back to the terminal takes the keyboard from the display"
     );
 }
+
+/// 7-6: an RFB server (security None) whose 32x16 desktop has pixels encoding their position,
+/// painted once; the pointer positions the client sends arrive on the receiver.
+async fn position_server() -> (SocketAddr, mpsc::UnboundedReceiver<(u16, u16)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (pointer, pointer_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let Ok((mut io, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = serve_positions(&mut io, &pointer).await;
+    });
+    (addr, pointer_rx)
+}
+
+async fn serve_positions(
+    io: &mut TcpStream,
+    pointer: &mpsc::UnboundedSender<(u16, u16)>,
+) -> std::io::Result<()> {
+    io.write_all(b"RFB 003.008\n").await?;
+    let mut greeting = [0u8; 12];
+    io.read_exact(&mut greeting).await?;
+    io.write_all(&[1, 1]).await?; // security type None
+    let _chosen = io.read_u8().await?;
+    io.write_u32(0).await?;
+    let _shared = io.read_u8().await?;
+    let mut init = Vec::new();
+    init.extend_from_slice(&32u16.to_be_bytes());
+    init.extend_from_slice(&16u16.to_be_bytes());
+    init.extend_from_slice(&PixelFormat::rgb_888().to_bytes());
+    init.extend_from_slice(&4u32.to_be_bytes());
+    init.extend_from_slice(b"wide");
+    io.write_all(&init).await?;
+    let mut set_pixel_format = [0u8; 20];
+    io.read_exact(&mut set_pixel_format).await?;
+    let mut header = [0u8; 4];
+    io.read_exact(&mut header).await?;
+    let count = u16::from_be_bytes([header[2], header[3]]);
+    let mut encodings = vec![0u8; usize::from(count) * 4];
+    io.read_exact(&mut encodings).await?;
+    let mut request = [0u8; 10];
+    io.read_exact(&mut request).await?;
+    let mut update = vec![0u8, 0, 0, 1, 0, 0, 0, 0, 0, 32, 0, 16, 0, 0, 0, 0];
+    for y in 0..16u8 {
+        for x in 0..32u8 {
+            update.extend_from_slice(&[x, y, 7, 0]);
+        }
+    }
+    io.write_all(&update).await?;
+    loop {
+        match io.read_u8().await? {
+            3 => {
+                let mut rest = [0u8; 9];
+                io.read_exact(&mut rest).await?;
+            }
+            4 => {
+                let mut rest = [0u8; 7];
+                io.read_exact(&mut rest).await?;
+            }
+            5 => {
+                let _buttons = io.read_u8().await?;
+                let x = io.read_u16().await?;
+                let y = io.read_u16().await?;
+                let _ = pointer.send((x, y));
+            }
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// 7-6 in process: a connected tab split into inferred screens gets one tab-bar-less window per
+/// screen showing exactly its part of the desktop, a pointer in the second window reaches the
+/// server in desktop coordinates, and Span closes the windows again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer() {
+    use super::multimonitor::{MonitorChrome, Request};
+    use crate::widgets::remote_display;
+    use crate::workspace::Event;
+    use transitus_display::LocalInput;
+
+    let (addr, mut pointer) = position_server().await;
+    let target = session(
+        "wide",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        chains: &no_chains,
+    };
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let _opened = vnc.open(resolved, &env, &mut windows);
+    let tab = only_tab(&windows);
+    let painted = |windows: &mut WindowModes| {
+        windows
+            .display_tab_mut::<VncTab>(tab)
+            .is_some_and(|(_, vnc)| vnc.framebuffer().lock().pixels()[(31 + 32) * 4] == 31)
+    };
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected && painted(windows)
+    })
+    .await;
+
+    let _ = vnc.update(
+        Message::Monitors {
+            tab,
+            request: Request::Split,
+        },
+        &mut windows,
+    );
+    let monitors = vnc.monitors.monitor_tabs(tab);
+    assert_eq!(monitors.len(), 2, "32x16 is split into two 16x16 columns");
+    assert_eq!(windows.registry().len(), 3);
+    for (index, monitor) in monitors.iter().enumerate() {
+        let (display, _) = windows
+            .display_tab_mut::<MonitorChrome>(*monitor)
+            .expect("a monitor tab");
+        let framebuffer = display.framebuffer().lock();
+        assert_eq!((framebuffer.width(), framebuffer.height()), (16, 16));
+        let first = &framebuffer.pixels()[..4];
+        assert_eq!(
+            first,
+            &[16 * index as u8, 0, 7, 255],
+            "screen {index} starts there"
+        );
+        let last = &framebuffer.pixels()[(16 * 16 - 1) * 4..];
+        assert_eq!(last, &[16 * index as u8 + 15, 15, 7, 255]);
+    }
+
+    // A pointer 3,4 into the second window is 19,4 on the server.
+    let window = windows.find_tab(monitors[1]).expect("its window");
+    let events = {
+        let (display, _) = windows
+            .display_tab_mut::<MonitorChrome>(monitors[1])
+            .unwrap();
+        display
+            .input_mut()
+            .map(LocalInput::PointerMoved { x: 3, y: 4 })
+    };
+    let event = Event::RemoteDisplay {
+        tab: monitors[1],
+        event: remote_display::Event::Input(events),
+    };
+    let _ = vnc.on_workspace_event(window, &event, &mut windows);
+    let sent = bounded(async { pointer.recv().await.expect("a pointer event") }).await;
+    assert_eq!(sent, (19, 4));
+
+    let _ = vnc.update(
+        Message::Monitors {
+            tab,
+            request: Request::Span,
+        },
+        &mut windows,
+    );
+    assert!(vnc.monitors.monitor_tabs(tab).is_empty());
+    assert!(
+        vnc.monitors.parent_of(monitors[0]).is_none(),
+        "the windows are closing and forgotten"
+    );
+}

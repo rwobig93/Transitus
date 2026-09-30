@@ -1,10 +1,13 @@
-//! One VNC tab ([`VncTab`], a workspace `Content`): the remote display, the connection behind
-//! it, its bar (state, view-only, disconnect/reconnect, the standing security warnings) and
-//! the in-tab questions (unknown server identity, password).
+//! One VNC tab ([`VncTab`], the [`Chrome`] of a workspace remote display tab, 7-14): the
+//! connection behind the display, its bar (state, view-only, disconnect/reconnect, the standing
+//! security warnings) and the in-tab questions (unknown server identity, password).
 //!
-//! Widget and bar messages reach the tab through the workspace ([`TabMessage`], routed by
-//! display id); connection events come through the app's VNC hub (`super::Message`, routed by
-//! tab id). Closing the tab drops the tab, which aborts its connection task.
+//! The display is the tab's `Content::RemoteDisplay`, routed by the workspace like an RDP one:
+//! its input, resize and full-screen requests reach the app as `workspace::Event::RemoteDisplay`
+//! and are handled by `VncSessions::on_workspace_event`. Bar and prompt messages reach the tab
+//! through the workspace ([`TabMessage`] inside a `ChromeMessage`, routed by display id);
+//! connection events come through the app's VNC hub (`super::Message`, routed by tab id).
+//! Closing the tab drops the tab and with it this chrome, which aborts its connection task.
 
 use std::sync::Arc;
 
@@ -28,8 +31,12 @@ use super::input::{Outbound, VncInput};
 use super::{Hub, Message, Reply};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
-use crate::widgets::remote_display::{self, Event, RemoteDisplay};
-use crate::workspace::TabId;
+use crate::widgets::remote_display::{self, RemoteDisplay};
+use crate::workspace::{self, Chrome, ChromeMessage, TabId};
+
+/// The name of a VNC tab in the saved layout; a restored one is a placeholder (no reconnect on
+/// restore).
+pub const KIND: &str = "vnc";
 
 /// Longest desktop name shown.
 const MAX_NAME: usize = 80;
@@ -41,15 +48,8 @@ pub struct TabMessage {
     action: Action,
 }
 
-impl TabMessage {
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-}
-
 #[derive(Clone, Debug)]
 enum Action {
-    Display(remote_display::Message),
     Reconnect,
     Disconnect,
     ViewOnly(bool),
@@ -125,7 +125,10 @@ struct Live {
 /// One VNC tab. See the module docs.
 pub struct VncTab {
     tab: Option<TabId>,
-    display: RemoteDisplay,
+    /// The id of the tab's display, which its messages are routed by.
+    display: u64,
+    /// The display's framebuffer, which the connection decodes into.
+    framebuffer: SharedFramebuffer,
     recipe: Arc<Recipe>,
     hub: Hub,
     generation: u64,
@@ -154,10 +157,12 @@ impl std::fmt::Debug for VncTab {
 }
 
 impl VncTab {
-    pub fn new(recipe: Arc<Recipe>, hub: Hub) -> Self {
+    /// The tab and the display it frames; the display goes into the workspace tab.
+    pub fn new(recipe: Arc<Recipe>, hub: Hub) -> (Self, RemoteDisplay) {
         // Replaced by the server's size at connect.
         let framebuffer = Framebuffer::new(1, 1).unwrap_or_else(|_| unreachable!("1x1 is valid"));
-        let mut display = RemoteDisplay::new(SharedFramebuffer::new(framebuffer));
+        let framebuffer = SharedFramebuffer::new(framebuffer);
+        let mut display = RemoteDisplay::new(framebuffer.clone());
         let settings = &recipe.target.settings;
         display.set_scale_mode(match settings.scale {
             VncScaleMode::Smart => ScaleMode::Smart,
@@ -166,10 +171,11 @@ impl VncTab {
         });
         // VNC has no desktop scale factor: the server's pixels are drawn as they are.
         display.set_negotiated_scale(1.0);
-        Self {
+        let tab = Self {
             tab: None,
             view_only: settings.view_only,
-            display,
+            display: display.id(),
+            framebuffer,
             recipe,
             hub,
             generation: 0,
@@ -183,12 +189,13 @@ impl VncTab {
             prompt: None,
             typed: None,
             draft: Zeroizing::new(String::new()),
-        }
+        };
+        (tab, display)
     }
 
     /// The display id [`TabMessage`]s are routed by.
     pub fn id(&self) -> u64 {
-        self.display.id()
+        self.display
     }
 
     #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
@@ -199,14 +206,6 @@ impl VncTab {
     #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
     pub fn info(&self) -> Option<&SessionInfo> {
         self.info.as_ref()
-    }
-
-    #[allow(
-        dead_code,
-        reason = "7-6 opens per-monitor displays and reads the framebuffer"
-    )]
-    pub fn display(&self) -> &RemoteDisplay {
-        &self.display
     }
 
     /// The standing security warnings of the session: shown for its whole life, with no way to
@@ -266,7 +265,7 @@ impl VncTab {
         let typed = self.typed.as_ref().map(|password| password.as_slice());
         match self
             .recipe
-            .spawn(self.display.framebuffer().clone(), typed, prompter, deliver)
+            .spawn(self.framebuffer.clone(), typed, prompter, deliver)
         {
             Ok((handle, task)) => {
                 if self.view_only {
@@ -288,8 +287,14 @@ impl VncTab {
 
     // ---- connection events (from the hub) ----
 
-    /// Applies an event of connection `generation`; events of older connections are dropped.
-    pub fn on_session_event(&mut self, generation: u64, event: SessionEvent) -> Task<Message> {
+    /// Applies an event of connection `generation`, which may set the pointer shape of the tab's
+    /// `display`; events of older connections are dropped.
+    pub fn on_session_event(
+        &mut self,
+        display: &mut RemoteDisplay,
+        generation: u64,
+        event: SessionEvent,
+    ) -> Task<Message> {
         if generation != self.generation {
             return Task::none();
         }
@@ -336,7 +341,7 @@ impl VncTab {
                     )
                 };
                 match image {
-                    Ok(image) => self.display.set_cursor(image),
+                    Ok(image) => display.set_cursor(image),
                     Err(err) => tracing::debug!(error = %err, "VNC cursor shape refused"),
                 }
             }
@@ -430,7 +435,6 @@ impl VncTab {
             return Task::none();
         }
         match message.action {
-            Action::Display(message) => return self.on_display(message),
             Action::Reconnect => {
                 if !self.draft.is_empty() {
                     self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
@@ -466,31 +470,32 @@ impl VncTab {
         Task::none()
     }
 
-    fn on_display(&mut self, message: remote_display::Message) -> Task<TabMessage> {
-        let had_keyboard = self.display.has_keyboard();
-        let event = self.display.update(message);
-        let mut tasks = Vec::new();
+    /// What the display asked for (the workspace routed it as `Event::RemoteDisplay`): input
+    /// goes to the server, unless view-only.
+    pub fn on_display_event(&mut self, event: remote_display::Event) {
         match event {
-            Some(Event::Input(events)) => self.send_input(events),
+            remote_display::Event::Input(events) => self.send_input(events),
             // VNC servers keep their own size (SetDesktopSize is not implemented); the scale
-            // mode fits the image and the negotiated scale stays 1.0.
-            Some(Event::Resize(_)) | None => {}
-            Some(Event::ToggleFullscreen) => tasks.push(toggle_fullscreen()),
+            // mode fits the image and the negotiated scale stays 1.0. Full screen belongs to
+            // the window, which the host toggles.
+            remote_display::Event::Resize(_) | remote_display::Event::ToggleFullscreen => {}
         }
-        // Focus came back: offer what was copied elsewhere meanwhile, if allowed.
-        if !had_keyboard
-            && self.display.has_keyboard()
-            && self.recipe.target.settings.clipboard.to_remote()
+    }
+
+    /// Focus came back: offer what was copied elsewhere meanwhile, if allowed.
+    fn on_keyboard_gained(&self) -> Task<TabMessage> {
+        if self.recipe.target.settings.clipboard.to_remote()
             && !self.view_only
             && self.state == TabState::Connected
         {
             let id = self.id();
-            tasks.push(iced::clipboard::read().map(move |text| TabMessage {
+            iced::clipboard::read().map(move |text| TabMessage {
                 id,
                 action: Action::LocalClipboard(text),
-            }));
+            })
+        } else {
+            Task::none()
         }
-        Task::batch(tasks)
     }
 
     fn send_input(&mut self, events: Vec<transitus_display::RemoteInputEvent>) {
@@ -540,28 +545,31 @@ impl VncTab {
 
     // ---- view ----
 
-    pub fn view(&self) -> Element<'_, TabMessage> {
-        let body: Element<'_, TabMessage> = if let Some(prompt) = &self.prompt {
-            self.identity_view(prompt)
+    /// The tab body around `display`: the bar, then the identity question, the display, the
+    /// password field or the state, whichever the connection calls for.
+    pub fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
+        let id = self.id();
+        let wrap =
+            move |message: TabMessage| workspace::Message::Chrome(ChromeMessage::new(id, message));
+        let body: Element<'_, workspace::Message> = if let Some(prompt) = &self.prompt {
+            self.identity_view(prompt).map(wrap)
         } else if self.info.is_some()
             && matches!(
                 self.state,
                 TabState::Connected | TabState::Reconnecting { .. }
             )
         {
-            let id = self.id();
-            self.display.view().map(move |message| TabMessage {
-                id,
-                action: Action::Display(message),
-            })
+            display.view().map(workspace::Message::RemoteDisplay)
         } else if matches!(self.state, TabState::Closed { .. }) && self.recipe_needs_password() {
-            self.password_view()
+            self.password_view().map(wrap)
         } else {
             container(text(self.summary()).style(text::secondary))
                 .center(Length::Fill)
                 .into()
         };
-        column![self.bar(), body].height(Length::Fill).into()
+        column![self.bar().map(wrap), body]
+            .height(Length::Fill)
+            .into()
     }
 
     /// Whether a password field is offered after a failure: no stored password to use.
@@ -741,17 +749,46 @@ impl VncTab {
     }
 }
 
-/// Toggles full screen for the window that has focus (Ctrl+Alt+Enter in the display).
-fn toggle_fullscreen() -> Task<TabMessage> {
-    window::latest().and_then(|id| {
-        window::mode(id).then(move |mode| {
-            let next = if mode == window::Mode::Fullscreen {
-                window::Mode::Windowed
-            } else {
-                window::Mode::Fullscreen
-            };
-            window::set_mode(id, next)
-        })
+impl Chrome for VncTab {
+    fn kind(&self) -> &str {
+        KIND
+    }
+
+    fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, workspace::Message> {
+        VncTab::view(self, display)
+    }
+
+    fn update(&mut self, message: &ChromeMessage) -> Task<workspace::Message> {
+        let Some(message) = message.payload::<TabMessage>() else {
+            return Task::none();
+        };
+        let task = VncTab::update(self, message.clone());
+        self.chrome_task(task)
+    }
+
+    fn keyboard_gained(&mut self) -> Task<workspace::Message> {
+        let task = self.on_keyboard_gained();
+        self.chrome_task(task)
+    }
+}
+
+impl VncTab {
+    /// `task`'s messages, addressed to this tab through the workspace.
+    fn chrome_task(&self, task: Task<TabMessage>) -> Task<workspace::Message> {
+        let id = self.id();
+        task.map(move |message| workspace::Message::Chrome(ChromeMessage::new(id, message)))
+    }
+}
+
+/// Toggles full screen for `window` (Ctrl+Alt+Enter in the display).
+pub fn toggle_fullscreen<T: Send + 'static>(window: window::Id) -> Task<T> {
+    window::mode(window).then(move |mode| {
+        let next = if mode == window::Mode::Fullscreen {
+            window::Mode::Windowed
+        } else {
+            window::Mode::Fullscreen
+        };
+        window::set_mode(window, next)
     })
 }
 
@@ -814,7 +851,7 @@ mod tests {
             chains: None,
             policy: ReconnectPolicy::default(),
         };
-        (VncTab::new(Arc::new(recipe), Hub(tx)), rx)
+        (VncTab::new(Arc::new(recipe), Hub(tx)).0, rx)
     }
 
     fn connected(tab: &mut VncTab, security: NegotiatedSecurity) {
@@ -829,7 +866,11 @@ mod tests {
             },
             security,
         };
-        let _ = tab.on_session_event(0, SessionEvent::Connected(info));
+        let _ = tab.on_session_event(
+            &mut RemoteDisplay::blank(),
+            0,
+            SessionEvent::Connected(info),
+        );
     }
 
     #[test]
@@ -847,11 +888,11 @@ mod tests {
             ]
         );
         // Other traffic and even the end of the connection do not clear them.
-        let _ = tab.on_session_event(0, SessionEvent::Bell);
+        let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 0, SessionEvent::Bell);
         let closed = LinkState::Closed {
             error: Some("reset".into()),
         };
-        let _ = tab.on_session_event(0, SessionEvent::Link(closed));
+        let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 0, SessionEvent::Link(closed));
         assert_eq!(tab.warnings().len(), 3);
 
         connected(
@@ -863,7 +904,7 @@ mod tests {
         assert_eq!(tab.warnings().len(), 2);
         // Events of another connection number are ignored.
         let stale = SessionEvent::Link(LinkState::Connecting);
-        let _ = tab.on_session_event(7, stale);
+        let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 7, stale);
         assert_eq!(tab.state, TabState::Connected);
     }
 

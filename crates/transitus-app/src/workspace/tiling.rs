@@ -389,7 +389,7 @@ fn body<'a>(
     hover: Option<DropZone>,
 ) -> Element<'a, Message> {
     let content = match tile.active_tab() {
-        Some(tab) => tab.content().view(ctx.theme),
+        Some(tab) => tab.view(ctx.theme),
         None => empty_tile(pane),
     };
     let layer = if ctx.drag.is_some() {

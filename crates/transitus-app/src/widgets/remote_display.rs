@@ -149,6 +149,12 @@ impl RemoteDisplay {
         })
     }
 
+    /// The message local input `input` produces (tests of the hosts' focus handling).
+    #[cfg(test)]
+    pub fn input_message(&self, input: LocalInput) -> Message {
+        self.message(Kind::Input(input))
+    }
+
     /// A black display to connect a session into later (a restored tab, 7-2).
     pub fn blank() -> Self {
         let framebuffer =

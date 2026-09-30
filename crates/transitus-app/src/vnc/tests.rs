@@ -26,7 +26,7 @@ use transitus_ssh::verifier::PinnedHostKeys;
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
 use super::connect::VncTarget;
-use super::tab::TabState;
+use super::tab::{TabState, VncTab};
 use super::{ConnectEnv, Message, VncSessions};
 use crate::session::test_support::{SSH_PASSWORD, SshServer, bounded, policy};
 use crate::session::transports::{
@@ -34,7 +34,7 @@ use crate::session::transports::{
 };
 use crate::strings;
 use crate::window_modes::WindowModes;
-use crate::workspace::{Content, TabId};
+use crate::workspace::TabId;
 
 const VNC_PASSWORD: &str = "hunter2";
 const CHALLENGE: [u8; 16] = [0x42; 16];
@@ -142,9 +142,9 @@ fn only_tab(windows: &WindowModes) -> TabId {
 }
 
 fn state(windows: &mut WindowModes, tab: TabId) -> TabState {
-    match windows.content_mut(tab) {
-        Some(Content::Vnc(vnc)) => vnc.state().clone(),
-        _ => panic!("tab {tab:?} is not a VNC tab"),
+    match windows.display_tab_mut::<VncTab>(tab) {
+        Some((_, vnc)) => vnc.state().clone(),
+        None => panic!("tab {tab:?} is not a VNC tab"),
     }
 }
 
@@ -237,11 +237,11 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
     assert!(opened.error.is_none());
     let tab = only_tab(&windows);
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
-        let Some(Content::Vnc(vnc)) = windows.content_mut(tab) else {
+        let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
             return false;
         };
-        let painted = vnc.display().framebuffer().lock().pixels().get(..4)
-            == Some(&[0x33, 0x66, 0x99, 255][..]);
+        let painted =
+            display.framebuffer().lock().pixels().get(..4) == Some(&[0x33, 0x66, 0x99, 255][..]);
         assert!(
             !matches!(vnc.state(), TabState::Closed { .. }),
             "{:?}",
@@ -258,7 +258,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         "the connection went through the jump host: {:?}",
         ssh.log()
     );
-    let Some(Content::Vnc(tab_content)) = windows.content_mut(tab) else {
+    let Some((display, tab_content)) = windows.display_tab_mut::<VncTab>(tab) else {
         unreachable!()
     };
     let info = tab_content.info().expect("connected").clone();
@@ -276,7 +276,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         ]
     );
     let size = {
-        let framebuffer = tab_content.display().framebuffer().lock();
+        let framebuffer = display.framebuffer().lock();
         (framebuffer.width(), framebuffer.height())
     };
     assert_eq!(size, (32, 16));
@@ -330,5 +330,162 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
     assert!(
         hub.try_recv().is_err(),
         "no reconnect after a failed first connect"
+    );
+}
+
+/// Opens a VNC tab in the main window against the fake server, and returns what keeps it alive.
+async fn open_focus_tab(
+    windows: &mut WindowModes,
+) -> (
+    VncSessions,
+    TabId,
+    mpsc::UnboundedReceiver<()>,
+    mpsc::UnboundedReceiver<Message>,
+) {
+    let (vnc_addr, closed) = fake_vnc_server().await;
+    let target = session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port: vnc_addr.port(),
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        chains: &no_chains,
+    };
+    let mut vnc = VncSessions::default();
+    let hub = vnc.take_hub();
+    let opened = vnc.open(resolved, &env, windows);
+    assert!(opened.error.is_none());
+    let tab = only_tab(windows);
+    (vnc, tab, closed, hub)
+}
+
+/// 7-14: a VNC tab is a generic remote display tab, so it gets the focus handling RDP tabs
+/// have. A tab that loses the keyboard mid-chord releases what the server holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vnc_tab_that_loses_focus_mid_chord_releases_the_held_keys() {
+    use iced::widget::pane_grid::Axis;
+    use transitus_display::{KeyEvent, LocalInput, RemoteInputEvent, Scancode};
+
+    use crate::widgets::remote_display;
+    use crate::workspace::{Action, Event, Message as WorkspaceMessage};
+
+    let mut windows = windows();
+    let (mut vnc, tab, _closed, _hub) = open_focus_tab(&mut windows).await;
+    let main = windows.main_window();
+    let (click, ctrl) = {
+        let (display, _) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        let ctrl = display.input_message(LocalInput::KeyPressed {
+            scancode: Some(Scancode::CONTROL_LEFT),
+            text: None,
+            repeat: false,
+        });
+        (display.click_message(), ctrl)
+    };
+    let workspace = windows.workspace_mut(main).expect("main workspace");
+    let _ = workspace.update(WorkspaceMessage::RemoteDisplay(click));
+    let _ = workspace.update(WorkspaceMessage::RemoteDisplay(ctrl));
+    assert!(
+        workspace
+            .display_mut(tab)
+            .is_some_and(|display| display.has_keyboard()),
+        "the click gave the VNC display the keyboard"
+    );
+    // Ctrl is held remotely; the events so far are its press.
+    let _ = workspace.take_events();
+
+    // Another tile takes the focus (a new terminal tile).
+    let _ = workspace.update(WorkspaceMessage::Action(Action::Split(Axis::Vertical)));
+
+    let released = RemoteInputEvent::Key(KeyEvent {
+        scancode: Some(Scancode::CONTROL_LEFT),
+        text: None,
+        pressed: false,
+    });
+    let events = workspace.take_events();
+    assert_eq!(
+        events,
+        [Event::RemoteDisplay {
+            tab,
+            event: remote_display::Event::Input(vec![released])
+        }],
+        "the workspace reports the release like it does for an RDP tab"
+    );
+    assert!(
+        !workspace
+            .display_mut(tab)
+            .is_some_and(|display| display.has_keyboard())
+    );
+    // The VNC host turns it into an RFB key-up.
+    assert!(matches!(
+        super::input::VncInput::default().translate(released)[..],
+        [super::input::Outbound::Key { down: false, .. }]
+    ));
+    for event in &events {
+        let _ = vnc.on_workspace_event(main, event, &mut windows);
+    }
+}
+
+/// 7-14: a clicked VNC display takes the keyboard, so a terminal in another tile no longer
+/// receives the keys; moving back to the terminal takes it from the display.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_focused_vnc_display_claims_the_keyboard_from_a_terminal_in_another_tile() {
+    use iced::widget::pane_grid::{Axis, Direction};
+
+    use crate::widgets::terminal::Terminal;
+    use crate::workspace::{Action, Message as WorkspaceMessage, Workspace};
+
+    let mut windows = windows();
+    let (_vnc, tab, _closed, _hub) = open_focus_tab(&mut windows).await;
+    let main = windows.main_window();
+    let click = {
+        let (display, _) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        display.click_message()
+    };
+    let workspace = windows.workspace_mut(main).expect("main workspace");
+    let terminal_focused = |workspace: &Workspace| {
+        workspace
+            .tabs()
+            .filter_map(|tab| tab.content().terminal())
+            .any(Terminal::is_focused)
+    };
+    let _ = workspace.update(WorkspaceMessage::Action(Action::Split(Axis::Vertical)));
+    assert!(
+        terminal_focused(workspace),
+        "the new terminal tile has focus"
+    );
+
+    let message = WorkspaceMessage::RemoteDisplay(click);
+    assert!(message.claims_keyboard());
+    let _ = workspace.update(message);
+
+    assert_eq!(workspace.active_tab().map(|tab| tab.id()), Some(tab));
+    assert!(
+        workspace
+            .display_mut(tab)
+            .is_some_and(|display| display.has_keyboard())
+    );
+    assert!(
+        !terminal_focused(workspace),
+        "the terminal in the other tile no longer has the keyboard"
+    );
+
+    let _ = workspace.update(WorkspaceMessage::Action(Action::Focus(Direction::Right)));
+    assert!(terminal_focused(workspace));
+    assert!(
+        !workspace
+            .display_mut(tab)
+            .is_some_and(|display| display.has_keyboard()),
+        "going back to the terminal takes the keyboard from the display"
     );
 }

@@ -429,6 +429,12 @@ impl App {
                         .close(*tab, &mut self.sftp, &mut self.panels),
                 );
             }
+            // 7-14: VNC tabs raise the same remote display events as RDP ones.
+            tasks.push(
+                self.vnc
+                    .on_workspace_event(window, &event, &mut self.windows)
+                    .map(Message::Vnc),
+            );
             // 7-2: remote display requests, closed and restored RDP tabs.
             let rdp = self.rdp.on_workspace_event(
                 window,

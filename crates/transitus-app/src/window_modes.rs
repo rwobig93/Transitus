@@ -68,9 +68,10 @@ use transitus_term::security_gate::SharedEscapePolicy;
 
 use crate::settings_screen::SettingsModel;
 use crate::strings;
+use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
-use crate::workspace::{self, Content, LiveTracker, Tab, TabId, Workspace};
+use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, Workspace};
 
 const MAIN_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
 const MAIN_WINDOW_MIN_SIZE: Size = Size::new(640.0, 400.0);
@@ -237,10 +238,23 @@ impl WindowModes {
         self.workspace_mut(window)?.terminal_mut(tab)
     }
 
-    /// The content of tab `tab`, in whichever window it is (7-9's VNC tabs).
-    pub fn content_mut(&mut self, tab: TabId) -> Option<&mut Content> {
+    /// The display and the chrome of remote display tab `tab`, in whichever window it is, when
+    /// its chrome is a `T` (7-14).
+    pub fn display_tab_mut<T: Chrome>(
+        &mut self,
+        tab: TabId,
+    ) -> Option<(&mut RemoteDisplay, &mut T)> {
         let window = self.find_tab(tab)?;
-        self.workspace_mut(window)?.content_mut(tab)
+        self.workspace_mut(window)?.display_tab_mut(tab)
+    }
+
+    /// Puts a protocol's chrome on remote display tab `tab`, in whichever window it is.
+    pub fn attach_chrome(&mut self, tab: TabId, chrome: Box<dyn Chrome>) -> bool {
+        let Some(window) = self.find_tab(tab) else {
+            return false;
+        };
+        self.workspace_mut(window)
+            .is_some_and(|workspace| workspace.attach_chrome(tab, chrome))
     }
 
     /// Counts the live tabs of every window.

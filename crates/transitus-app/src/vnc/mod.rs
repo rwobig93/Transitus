@@ -6,8 +6,9 @@
 //! - [`connect`] resolves what to connect ([`connect::VncTarget`]: saved session or quick
 //!   connect, 5-4 jump chain, security preference) and how ([`connect::Recipe`]: TCP or tunnel,
 //!   vault credential, pins, the framebuffer sink);
-//! - [`tab`] is the tab: display, connection, bar with the standing warnings, in-tab identity
-//!   and password questions, clipboard and view-only;
+//! - [`tab`] is the tab's chrome (7-14): connection, bar with the standing warnings, in-tab
+//!   identity and password questions, clipboard and view-only; the display itself is the
+//!   workspace tab's generic `Content::RemoteDisplay`, shared with RDP;
 //! - [`input`] maps display input to RFB keysyms, QEMU key codes and pointer masks;
 //! - [`pins`] is the on-disk store of trusted server certificates and RA2 keys;
 //! - this file is the registry, [`VncSessions`]: it opens tabs and routes connection events
@@ -48,7 +49,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use iced::Task;
+use iced::{Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::model::{Session, SessionId};
 use transitus_core::settings::ProxyMode;
@@ -63,8 +64,9 @@ use self::connect::{Recipe, VncTarget};
 use self::pins::FilePinStore;
 use self::tab::VncTab;
 use crate::panels::session_tree::QuickConnect;
+use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{Content, TabId};
+use crate::workspace::{self, Content, TabId};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
@@ -260,10 +262,14 @@ impl VncSessions {
             target,
         };
         let title = recipe.target.title.clone();
-        let content = Content::Vnc(Box::new(VncTab::new(Arc::new(recipe), self.hub.clone())));
+        // A remote display tab like RDP's; the tab is its chrome (7-14).
+        let (vnc, display) = VncTab::new(Arc::new(recipe), self.hub.clone());
+        let content = Content::RemoteDisplay(Box::new(display));
         let (placement, window_task) = windows.open_session(title, None, content);
-        if let Some(Content::Vnc(tab)) = windows.content_mut(placement.tab) {
-            tab.start(placement.tab);
+        if windows.attach_chrome(placement.tab, Box::new(vnc))
+            && let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(placement.tab)
+        {
+            vnc.start(placement.tab);
         }
         Opened {
             task: self.listen(),
@@ -286,6 +292,27 @@ impl VncSessions {
         }
     }
 
+    /// What the windows' workspaces report about VNC tabs: the display's input goes to the
+    /// server and its full-screen request to `window` (7-14, the same event RDP tabs raise).
+    pub fn on_workspace_event(
+        &mut self,
+        window: window::Id,
+        event: &workspace::Event,
+        windows: &mut WindowModes,
+    ) -> Task<Message> {
+        let workspace::Event::RemoteDisplay { tab, event } = event else {
+            return Task::none();
+        };
+        let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(*tab) else {
+            return Task::none();
+        };
+        if *event == remote_display::Event::ToggleFullscreen {
+            return tab::toggle_fullscreen(window);
+        }
+        vnc.on_display_event(event.clone());
+        Task::none()
+    }
+
     /// Hands a connection event to its tab, wherever the tab is now.
     pub fn update(&mut self, message: Message, windows: &mut WindowModes) -> Task<Message> {
         let tab = match &message {
@@ -294,13 +321,13 @@ impl VncSessions {
             | Message::ClipboardReceived { tab, .. } => *tab,
         };
         // A closed tab's events are dropped (its identity question fails closed).
-        let Some(Content::Vnc(vnc)) = windows.content_mut(tab) else {
+        let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
             return Task::none();
         };
         match message {
             Message::Session {
                 generation, event, ..
-            } => vnc.on_session_event(generation, event),
+            } => vnc.on_session_event(display, generation, event),
             Message::Identity {
                 generation,
                 identity,

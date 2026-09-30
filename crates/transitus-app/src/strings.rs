@@ -1700,17 +1700,11 @@ pub const RDP_PASSWORD_PLACEHOLDER: &str = "Password";
 pub const RDP_PASSWORD_FROM_VAULT: &str = "The password comes from the vault.";
 pub const RDP_CONNECT: &str = "Connect";
 pub const RDP_CERT_UNKNOWN_TITLE: &str = "Unknown server certificate";
-pub const RDP_CERT_CHANGED_TITLE: &str = "The server certificate has changed";
 pub const RDP_CERT_VERIFY_ADVICE: &str = "Compare the fingerprint with the one the server or its \
      administrator shows before trusting it. Rejecting it does not connect.";
-pub const RDP_CERT_CHANGED_ADVICE: &str = "This can mean the server was reinstalled, or that \
-     someone is intercepting the connection. Check the new fingerprint out of band and type it \
-     below to trust it; it replaces the remembered one.";
 pub const RDP_CERT_REJECT: &str = "Reject";
 pub const RDP_CERT_ACCEPT_ONCE: &str = "Trust for this session";
 pub const RDP_CERT_REMEMBER: &str = "Trust and remember";
-pub const RDP_CERT_REPLACE: &str = "Trust the new certificate";
-pub const RDP_CERT_TYPE_PLACEHOLDER: &str = "New fingerprint";
 pub const RDP_NLA_OFF_WARNING: &str = "Network Level Authentication is off for this session: \
      the server shows its logon screen before anyone authenticates, which exposes it to \
      everyone who can reach it.";
@@ -1735,10 +1729,6 @@ pub fn rdp_cert_unknown_intro(endpoint: &str, reason: &str) -> String {
     )
 }
 
-pub fn rdp_cert_changed_intro(endpoint: &str) -> String {
-    format!("{endpoint} presented a different certificate than the one you trusted before.")
-}
-
 pub fn rdp_cert_subject(subject: &str) -> String {
     format!("Issued to: {subject}")
 }
@@ -1753,10 +1743,6 @@ pub fn rdp_cert_expires(not_after: &str) -> String {
 
 pub fn rdp_cert_fingerprint(fingerprint: &str) -> String {
     format!("SHA-256: {fingerprint}")
-}
-
-pub fn rdp_cert_pinned(fingerprint: &str) -> String {
-    format!("Trusted before: {fingerprint}")
 }
 
 pub fn rdp_security_label(security: transitus_core::model::RdpSecurity) -> &'static str {
@@ -1804,6 +1790,11 @@ pub fn vnc_changed_title(kind: transitus_rfb::security::IdentityKind, endpoint: 
 
 pub fn vnc_changed_display_fingerprint(fingerprint: &str) -> String {
     format!("Fingerprint the server shows: {fingerprint}")
+}
+
+// 7-15 RDP changed certificate
+pub fn rdp_cert_changed_title(endpoint: &str) -> String {
+    format!("The TLS certificate of {endpoint} has changed")
 }
 
 #[cfg(test)]

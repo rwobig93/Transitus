@@ -4,8 +4,9 @@
 //! # Security
 //!
 //! Certificate decisions are the user's alone: nothing is answered on their behalf, a prompt
-//! whose session went away is withdrawn (its reply is closed), and a *changed* certificate is
-//! only trusted after its new fingerprint is typed in, as for SSH host keys (5-2). A typed
+//! whose session went away is withdrawn (its reply is closed), and a *changed* certificate
+//! (7-15) gets its own prompt with the previous and the presented fingerprint side by side,
+//! "Close" first and "Update and connect" never the default, and no trust-once. A typed
 //! password becomes a `Secret` on submit and the draft is zeroized whenever the dialog ends.
 //! Certificate names come from the server and are shown as plain text, control characters
 //! removed.
@@ -15,7 +16,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
-use iced::{Element, Font};
+use iced::{Element, Font, Length};
 use tokio::sync::oneshot;
 use transitus_core::logging::Secret;
 use transitus_rdp::{TrustDecision, TrustProblem, UntrustedCertificate};
@@ -88,7 +89,6 @@ enum Pending {
     },
     Trust {
         ask: TrustAsk,
-        typed: String,
     },
     Notice(String),
 }
@@ -108,8 +108,6 @@ pub enum Message {
     Submit,
     Cancel,
     Trust(TrustDecision),
-    /// The fingerprint typed to trust a changed certificate.
-    Typed(String),
     Dismiss,
 }
 
@@ -153,10 +151,7 @@ impl PromptQueue {
     }
 
     pub fn ask_trust(&mut self, ask: TrustAsk) {
-        self.items.push_back(Pending::Trust {
-            ask,
-            typed: String::new(),
-        });
+        self.items.push_back(Pending::Trust { ask });
     }
 
     pub fn notice(&mut self, text: String) {
@@ -204,20 +199,19 @@ impl PromptQueue {
                     password,
                 };
             }
-            (Pending::Trust { ask, .. }, Message::Trust(decision)) => {
+            (Pending::Trust { ask }, Message::Trust(decision)) => {
+                // Accept-once is not allowed for a changed certificate (the TLS layer refuses
+                // it too); answer what it counts as.
+                let decision = match (decision, &ask.certificate.problem) {
+                    (TrustDecision::AcceptOnce, TrustProblem::Changed { .. }) => {
+                        TrustDecision::Reject
+                    }
+                    (decision, _) => decision,
+                };
                 ask.reply.send(decision);
                 self.items.pop_front();
             }
-            (Pending::Trust { typed, .. }, Message::Typed(value)) => *typed = value,
-            (Pending::Trust { ask, typed }, Message::Submit) => {
-                if matches!(ask.certificate.problem, TrustProblem::Changed { .. })
-                    && fingerprint_matches(typed, &ask.certificate)
-                {
-                    ask.reply.send(TrustDecision::AcceptAndRemember);
-                    self.items.pop_front();
-                }
-            }
-            (Pending::Trust { ask, .. }, Message::Cancel) => {
+            (Pending::Trust { ask }, Message::Cancel) => {
                 ask.reply.send(TrustDecision::Reject);
                 self.items.pop_front();
             }
@@ -236,7 +230,7 @@ impl PromptQueue {
                 username,
                 password,
             } => account_view(request, username, password),
-            Pending::Trust { ask, typed } => trust_view(&ask.certificate, typed),
+            Pending::Trust { ask } => trust_view(&ask.certificate),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
                 row![
@@ -261,19 +255,6 @@ impl PromptQueue {
                 .into(),
         )
     }
-}
-
-/// Whether `typed` is the certificate's fingerprint (case, colons and spaces ignored).
-fn fingerprint_matches(typed: &str, certificate: &UntrustedCertificate) -> bool {
-    let normalize = |value: &str| {
-        value
-            .chars()
-            .filter(char::is_ascii_hexdigit)
-            .map(|c| c.to_ascii_uppercase())
-            .collect::<String>()
-    };
-    let expected = normalize(&certificate.info.fingerprint.colon_hex());
-    !expected.is_empty() && normalize(typed) == expected
 }
 
 fn account_view<'a>(
@@ -319,24 +300,61 @@ fn account_view<'a>(
         .into()
 }
 
-fn trust_view<'a>(certificate: &'a UntrustedCertificate, typed: &'a str) -> Element<'a, Message> {
+/// The buttons of the changed-certificate prompt, in display order and with what each answers.
+/// Close comes first and is the primary button (iced buttons take no keyboard focus, so the
+/// default is expressed as position and style); updating is never the default and there is no
+/// trust-once for a changed certificate.
+const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
+    (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
+    (
+        strings::VNC_CHANGED_UPDATE,
+        TrustDecision::AcceptAndRemember,
+    ),
+];
+
+/// What the changed-certificate prompt shows, control characters removed.
+#[derive(Debug, PartialEq, Eq)]
+struct ChangedText {
+    title: String,
+    previous: String,
+    current: String,
+    subject: String,
+    issuer: String,
+    expires: String,
+}
+
+impl ChangedText {
+    /// `None` for an unknown certificate.
+    fn of(certificate: &UntrustedCertificate) -> Option<Self> {
+        let TrustProblem::Changed { pinned } = &certificate.problem else {
+            return None;
+        };
+        let info = &certificate.info;
+        let clean = |value: &str| clean_remote_text(value, MAX_NAME);
+        Some(Self {
+            title: strings::rdp_cert_changed_title(&clean(&info.endpoint)),
+            previous: pinned.colon_hex(),
+            current: info.fingerprint.colon_hex(),
+            subject: strings::rdp_cert_subject(&clean(&info.subject)),
+            issuer: strings::rdp_cert_issuer(&clean(&info.issuer)),
+            expires: strings::rdp_cert_expires(&clean(&info.not_after)),
+        })
+    }
+}
+
+fn trust_view(certificate: &UntrustedCertificate) -> Element<'_, Message> {
+    if let Some(changed) = ChangedText::of(certificate) {
+        return changed_view(changed);
+    }
     let info = &certificate.info;
     let endpoint = clean_remote_text(&info.endpoint, MAX_NAME);
-    let (title, intro) = match &certificate.problem {
-        TrustProblem::Unknown { reason } => (
-            text(strings::RDP_CERT_UNKNOWN_TITLE).size(18),
-            strings::rdp_cert_unknown_intro(&endpoint, &clean_remote_text(reason, MAX_NAME)),
-        ),
-        TrustProblem::Changed { .. } => (
-            text(strings::RDP_CERT_CHANGED_TITLE)
-                .size(18)
-                .style(text::danger),
-            strings::rdp_cert_changed_intro(&endpoint),
-        ),
+    let reason = match &certificate.problem {
+        TrustProblem::Unknown { reason } => clean_remote_text(reason, MAX_NAME),
+        TrustProblem::Changed { .. } => String::new(),
     };
-    let mut content = column![
-        title,
-        text(intro),
+    column![
+        text(strings::RDP_CERT_UNKNOWN_TITLE).size(18),
+        text(strings::rdp_cert_unknown_intro(&endpoint, &reason)),
         text(strings::rdp_cert_subject(&clean_remote_text(
             &info.subject,
             MAX_NAME
@@ -352,52 +370,65 @@ fn trust_view<'a>(certificate: &'a UntrustedCertificate, typed: &'a str) -> Elem
         text(strings::rdp_cert_fingerprint(&info.fingerprint.colon_hex()))
             .font(Font::MONOSPACE)
             .size(12),
+        text(strings::RDP_CERT_VERIFY_ADVICE).size(13),
+        row![
+            space::horizontal(),
+            button(text(strings::RDP_CERT_REJECT))
+                .style(button::secondary)
+                .on_press(Message::Trust(TrustDecision::Reject)),
+            button(text(strings::RDP_CERT_ACCEPT_ONCE))
+                .style(button::secondary)
+                .on_press(Message::Trust(TrustDecision::AcceptOnce)),
+            button(text(strings::RDP_CERT_REMEMBER))
+                .on_press(Message::Trust(TrustDecision::AcceptAndRemember)),
+        ]
+        .spacing(8),
     ]
-    .spacing(8);
-    let reject = button(text(strings::RDP_CERT_REJECT))
-        .style(button::secondary)
-        .on_press(Message::Trust(TrustDecision::Reject));
-    let buttons = match &certificate.problem {
-        TrustProblem::Unknown { .. } => {
-            content = content.push(text(strings::RDP_CERT_VERIFY_ADVICE).size(13));
-            row![
-                space::horizontal(),
-                reject,
-                button(text(strings::RDP_CERT_ACCEPT_ONCE))
-                    .style(button::secondary)
-                    .on_press(Message::Trust(TrustDecision::AcceptOnce)),
-                button(text(strings::RDP_CERT_REMEMBER))
-                    .on_press(Message::Trust(TrustDecision::AcceptAndRemember)),
-            ]
-        }
-        TrustProblem::Changed { pinned } => {
-            content = content
-                .push(
-                    text(strings::rdp_cert_pinned(&pinned.colon_hex()))
-                        .font(Font::MONOSPACE)
-                        .size(12),
-                )
-                .push(text(strings::RDP_CERT_CHANGED_ADVICE).size(13))
-                .push(
-                    text_input(strings::RDP_CERT_TYPE_PLACEHOLDER, typed)
-                        .id(INPUT_ID)
-                        .font(Font::MONOSPACE)
-                        .on_input(Message::Typed)
-                        .on_submit(Message::Submit),
-                );
-            let replace = button(text(strings::RDP_CERT_REPLACE)).style(button::danger);
-            row![
-                space::horizontal(),
-                reject,
-                if fingerprint_matches(typed, certificate) {
-                    replace.on_press(Message::Submit)
-                } else {
-                    replace
-                },
-            ]
-        }
+    .spacing(8)
+    .into()
+}
+
+/// The changed-certificate prompt: the warning, both fingerprints side by side, the current
+/// certificate's details, then Close and Update.
+fn changed_view<'a>(shown: ChangedText) -> Element<'a, Message> {
+    let fingerprint = |label: &'static str, value: String| {
+        column![
+            text(label).size(13),
+            text(value).font(Font::MONOSPACE).size(12),
+        ]
+        .spacing(4)
+        .width(Length::FillPortion(1))
     };
-    content.push(buttons.spacing(8)).into()
+    let mut buttons = row![space::horizontal()].spacing(8);
+    for (index, (label, decision)) in CHANGED_CHOICES.into_iter().enumerate() {
+        let style = if index == 0 {
+            button::primary
+        } else {
+            button::danger
+        };
+        buttons = buttons.push(
+            button(text(label))
+                .style(style)
+                .on_press(Message::Trust(decision)),
+        );
+    }
+    column![
+        text(shown.title).size(18).style(text::danger),
+        text(strings::VNC_CHANGED_WARNING)
+            .size(13)
+            .style(text::danger),
+        row![
+            fingerprint(strings::VNC_CHANGED_PREVIOUS, shown.previous),
+            fingerprint(strings::VNC_CHANGED_CURRENT, shown.current),
+        ]
+        .spacing(16),
+        text(shown.subject).size(13),
+        text(shown.issuer).size(13),
+        text(shown.expires).size(13),
+        buttons,
+    ]
+    .spacing(8)
+    .into()
 }
 
 #[cfg(test)]
@@ -491,21 +522,62 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_certificate_needs_its_new_fingerprint_typed() {
-        let mut queue = PromptQueue::default();
-        let (ask, mut rx) = ask(TrustProblem::Changed {
-            pinned: Fingerprint::of(b"old"),
-        });
-        let new = ask.certificate.info.fingerprint.colon_hex();
-        queue.ask_trust(ask);
-        queue.update(Message::Typed("AB:CD".into()));
-        queue.update(Message::Submit);
-        assert!(rx.try_recv().is_err(), "a wrong fingerprint does nothing");
+    fn the_changed_certificate_prompt_shows_both_fingerprints_and_maps_its_buttons() {
+        let previous = Fingerprint::of(b"old");
+        let changed = certificate(TrustProblem::Changed { pinned: previous });
+        let shown = ChangedText::of(&changed).expect("a changed certificate");
+        assert_eq!(shown.previous, previous.colon_hex());
+        assert_eq!(shown.current, changed.info.fingerprint.colon_hex());
+        assert_ne!(shown.previous, shown.current);
+        assert!(shown.title.contains("win:3389") && shown.title.contains("changed"));
+        assert!(!shown.subject.contains('\x1b'), "server text is cleaned");
+        // Builds without panicking.
+        let _ = trust_view(&changed);
 
-        queue.update(Message::Typed(new.to_lowercase().replace(':', " ")));
-        queue.update(Message::Submit);
+        // Close first (the primary) answers Reject; only Update answers AcceptAndRemember;
+        // there is no trust-once.
+        assert_eq!(
+            CHANGED_CHOICES,
+            [
+                (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
+                (
+                    strings::VNC_CHANGED_UPDATE,
+                    TrustDecision::AcceptAndRemember
+                ),
+            ]
+        );
+        assert_eq!(strings::VNC_CHANGED_UPDATE, "Update and connect");
+        assert_eq!(strings::VNC_CHANGED_CLOSE, "Close");
 
-        assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptAndRemember));
+        // An unknown certificate has no previous fingerprint and keeps its own prompt.
+        let unknown = certificate(TrustProblem::Unknown { reason: "x".into() });
+        assert!(ChangedText::of(&unknown).is_none());
+        let _ = trust_view(&unknown);
+    }
+
+    #[test]
+    fn a_changed_certificate_is_answered_by_close_or_update_and_never_by_accept_once() {
+        for (decision, expected) in [
+            (TrustDecision::Reject, TrustDecision::Reject),
+            (
+                TrustDecision::AcceptAndRemember,
+                TrustDecision::AcceptAndRemember,
+            ),
+            (TrustDecision::AcceptOnce, TrustDecision::Reject),
+        ] {
+            let mut queue = PromptQueue::default();
+            let (ask, mut rx) = ask(TrustProblem::Changed {
+                pinned: Fingerprint::of(b"old"),
+            });
+            queue.ask_trust(ask);
+            queue.update(Message::Submit);
+            assert!(rx.try_recv().is_err(), "enter does not answer");
+
+            queue.update(Message::Trust(decision));
+
+            assert_eq!(rx.try_recv(), Ok(expected), "{decision:?}");
+            assert!(queue.is_empty());
+        }
     }
 
     #[test]

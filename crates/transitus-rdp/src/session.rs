@@ -1012,6 +1012,47 @@ mod tests {
         assert!(states(&events).contains(&TransportState::Connected));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_changed_certificate_is_never_accepted_once_and_a_refusal_does_not_reconnect() {
+        let changed = || {
+            let RdpError::Untrusted(mut certificate) = untrusted() else {
+                unreachable!("untrusted() builds an Untrusted error");
+            };
+            certificate.problem = TrustProblem::Changed {
+                pinned: Fingerprint::of(b"old"),
+            };
+            RdpError::Untrusted(certificate)
+        };
+        for decision in [TrustDecision::AcceptOnce, TrustDecision::Reject] {
+            let asked = Arc::new(Mutex::new(0));
+            let (events, attempts) = supervise(
+                vec![Err(changed()), Ok(())],
+                vec![Ended::Closed],
+                5,
+                Arc::new(Prompter(decision, asked.clone())),
+            )
+            .await;
+            assert_eq!(*asked.lock().expect("count"), 1, "{decision:?}");
+            assert_eq!(attempts.len(), 1, "{decision:?}: no reconnect");
+            assert_eq!(
+                states(&events).last(),
+                Some(&TransportState::Failed(ErrorKind::Connect)),
+                "{decision:?}"
+            );
+        }
+
+        let asked = Arc::new(Mutex::new(0));
+        let (events, attempts) = supervise(
+            vec![Err(changed()), Ok(())],
+            vec![Ended::Closed],
+            5,
+            Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked)),
+        )
+        .await;
+        assert_eq!(attempts.len(), 2, "the update connects at once");
+        assert!(states(&events).contains(&TransportState::Connected));
+    }
+
     fn indication(user_data: &[u8]) -> Vec<u8> {
         ironrdp_core::encode_vec(&ironrdp_pdu::x224::X224(
             ironrdp_pdu::mcs::SendDataIndication {

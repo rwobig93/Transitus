@@ -74,9 +74,10 @@ pub struct UntrustedCertificate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrustDecision {
     Reject,
-    /// Trust it for this session (reconnects included), not after.
+    /// Trust it for this session (reconnects included), not after. Not allowed for a
+    /// [`TrustProblem::Changed`] certificate: there it counts as [`TrustDecision::Reject`].
     AcceptOnce,
-    /// Pin it for this endpoint.
+    /// Pin it for this endpoint; for a changed certificate this replaces the old pin.
     AcceptAndRemember,
 }
 
@@ -144,26 +145,49 @@ impl CertificateTrust {
     }
 
     /// Applies the user's decision about `certificate`.
+    ///
+    /// A *changed* certificate (7-15) is only trusted by [`TrustDecision::AcceptAndRemember`],
+    /// which replaces the pin; there is no accept-once for it (the store and the user's
+    /// decision would diverge), so [`TrustDecision::AcceptOnce`] counts as a rejection. If
+    /// the replacement cannot be written, the decision still holds for this session
+    /// (reconnects included) and the next session prompts again.
     pub fn decide(
         &self,
         certificate: &UntrustedCertificate,
         decision: TrustDecision,
     ) -> Result<(), RdpError> {
         let info = &certificate.info;
+        let changed = matches!(certificate.problem, TrustProblem::Changed { .. });
         match decision {
             TrustDecision::Reject => Err(RdpError::CertificateRejected),
+            TrustDecision::AcceptOnce if changed => Err(RdpError::CertificateRejected),
             TrustDecision::AcceptOnce => {
-                self.accepted
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert((info.endpoint.to_ascii_lowercase(), info.fingerprint));
+                self.accept_for_session(info);
                 Ok(())
             }
-            TrustDecision::AcceptAndRemember => self
-                .pins
-                .pin(&info.endpoint, info.fingerprint)
-                .map_err(|err| RdpError::Pins(err.to_string())),
+            TrustDecision::AcceptAndRemember => {
+                match self.pins.pin(&info.endpoint, info.fingerprint) {
+                    Ok(()) => Ok(()),
+                    Err(error) if changed => {
+                        tracing::warn!(
+                            endpoint = %info.endpoint,
+                            %error,
+                            "the updated server certificate could not be pinned"
+                        );
+                        self.accept_for_session(info);
+                        Ok(())
+                    }
+                    Err(error) => Err(RdpError::Pins(error.to_string())),
+                }
+            }
         }
+    }
+
+    fn accept_for_session(&self, info: &CertificateInfo) {
+        self.accepted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((info.endpoint.to_ascii_lowercase(), info.fingerprint));
     }
 
     fn accepted_once(&self, endpoint: &str) -> Vec<Fingerprint> {
@@ -477,5 +501,129 @@ mod tests {
             panic!("a changed certificate must be refused");
         };
         assert_eq!(untrusted.problem, TrustProblem::Changed { pinned: old });
+    }
+
+    #[tokio::test]
+    async fn updating_a_changed_certificate_replaces_the_pin_and_later_sessions_do_not_ask() {
+        let (acceptor, der) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        pins.pin(ENDPOINT, Fingerprint::of(b"the certificate seen before"))
+            .expect("pin");
+        let trust = CertificateTrust::pins_only(pins.clone());
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
+            panic!("refused first");
+        };
+
+        trust
+            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .expect("update");
+
+        assert_eq!(
+            pins.pinned(ENDPOINT).expect("pins"),
+            Some(Fingerprint::of(&der)),
+            "the pin is replaced"
+        );
+        assert!(
+            handshake(&trust, acceptor.clone()).await.is_ok(),
+            "a reconnect in the same session"
+        );
+        let next_session = CertificateTrust::pins_only(pins);
+        assert!(
+            handshake(&next_session, acceptor).await.is_ok(),
+            "the next session is not asked again"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejecting_or_accepting_once_a_changed_certificate_keeps_the_old_pin() {
+        let (acceptor, _) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        let old = Fingerprint::of(b"the certificate seen before");
+        pins.pin(ENDPOINT, old).expect("pin");
+        let trust = CertificateTrust::pins_only(pins.clone());
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
+            panic!("refused first");
+        };
+
+        for decision in [TrustDecision::Reject, TrustDecision::AcceptOnce] {
+            assert!(
+                matches!(
+                    trust.decide(&untrusted, decision),
+                    Err(RdpError::CertificateRejected)
+                ),
+                "{decision:?}"
+            );
+            assert_eq!(
+                pins.pinned(ENDPOINT).expect("pins"),
+                Some(old),
+                "{decision:?}"
+            );
+            assert!(
+                matches!(
+                    handshake(&trust, acceptor.clone()).await,
+                    Err(RdpError::Untrusted(_))
+                ),
+                "{decision:?}: still refused"
+            );
+        }
+    }
+
+    /// Reads fine, cannot write.
+    struct ReadOnlyPins(Fingerprint);
+
+    impl PinStore for ReadOnlyPins {
+        fn pinned(&self, _: &str) -> Result<Option<Fingerprint>, crate::pins::PinError> {
+            Ok(Some(self.0))
+        }
+
+        fn pin(&self, _: &str, _: Fingerprint) -> Result<(), crate::pins::PinError> {
+            Err(crate::pins::PinError::Io {
+                path: "certificates".into(),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_pin_replace_keeps_the_update_for_this_session_only() {
+        let (acceptor, _) = server();
+        let old = Fingerprint::of(b"the certificate seen before");
+        let pins: Arc<dyn PinStore> = Arc::new(ReadOnlyPins(old));
+        let trust = CertificateTrust::pins_only(pins.clone());
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
+            panic!("refused first");
+        };
+
+        trust
+            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .expect("the decision holds even though the pin could not be written");
+
+        assert!(
+            handshake(&trust, acceptor.clone()).await.is_ok(),
+            "this session"
+        );
+        let next_session = CertificateTrust::pins_only(pins);
+        assert!(
+            matches!(
+                handshake(&next_session, acceptor).await,
+                Err(RdpError::Untrusted(_))
+            ),
+            "the next session asks again"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_certificate_whose_pin_cannot_be_written_still_errors() {
+        let unknown = UntrustedCertificate {
+            info: CertificateInfo::from_der(ENDPOINT, b"cert"),
+            problem: TrustProblem::Unknown {
+                reason: "self-signed".into(),
+            },
+        };
+        let trust = CertificateTrust::pins_only(Arc::new(ReadOnlyPins(Fingerprint::of(b"x"))));
+        assert!(matches!(
+            trust.decide(&unknown, TrustDecision::AcceptAndRemember),
+            Err(RdpError::Pins(_))
+        ));
     }
 }

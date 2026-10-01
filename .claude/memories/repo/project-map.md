@@ -21,13 +21,19 @@ No prose, no exhaustive file listings.
 - crates/transitus-rfb/src/decoders/, src/pseudo/ - Hextile/ZRLE/Tight(PNG) decoders with shared pixel/zlib helpers; Cursor, DesktopSize, LastRect, ContinuousUpdates, Fence, QEMU key, Extended Clipboard pseudo-encodings, ServerFeatures
 - crates/transitus-rfb/src/session.rs - RfbSession/RfbConnection connect-to-RGBA lifecycle (FramebufferSink), SessionHandle input/clipboard/view-only, reconnect backoff
 - crates/transitus-rfb/src/security/ - SecurityNegotiator (negotiate.rs) for None/VNC/Tight/VeNCrypt(rustls)/RA2/ARD, SecureStream, ServerTrust pins+prompt (trust.rs); tests/ mock servers + live_server.rs (vnc_e2e_session_against_a_live_server, TRANSITUS_VNC_* contract)
-- fuzz/ - cargo-fuzz project (own workspace, not a root member): targets vt_parser, grid_ops, rfb_*, scp_parser; src/ shared harnesses + seed generator, corpus/ seeds, regressions/ reproducers; see fuzz/README.md; rfb_desktop_layout target
+- fuzz/ - cargo-fuzz project (own workspace, not a root member): targets vt_parser, grid_ops, rfb_*, scp_parser; src/ shared harnesses + seed generator, corpus/ seeds, regressions/ reproducers; see fuzz/README.md; rfb_desktop_layout target; import_{native,securecrt,putty,remmina} targets (ci/fuzz-import.yml)
 - crates/transitus-smartcard - PC/SC and PKCS#11 (cryptoki) service, module discovery, PinPrompt trait
 - crates/transitus-smartcard/src/redirect.rs - PC/SC calls for redirection: CardHost/HostContext/HostCard traits, PcscHost, reader listing
 - crates/transitus-ssh - russh client: connect/handshake (client.rs, handler.rs), pluggable auth registry/negotiator (auth.rs, signer.rs), agents (agent.rs), key/PPK loading (keys.rs), PTY sessions (pty.rs), Transport impl + keepalive hooks (transport.rs), host key hook (verifier.rs); tests/ run an in-process russh server
 - crates/transitus-telnet - Telnet Transport: bounded IAC parser (iac.rs), RFC 1143 negotiation for ECHO/SGA/BINARY/NAWS/TTYPE (negotiate.rs), I/O-free session + fuzz_session entry (session.rs), TelnetTransport with NOP keepalive and non-dismissible unencrypted warning (transport.rs)
 - crates/transitus-serial - SerialTransport (Transport impl), port.rs (PortBackend/SerialLink, SystemBackend over tokio-serial, enumeration, SerialConfig, unplug/permission classification), transport.rs (SerialControl break/DTR/RTS, reconnect_policy), fake.rs (FakeBackend); PTY tests in tests/pty.rs
-- crates/transitus-script, transitus-import, transitus-update - lib crate skeletons (see architecture table in temp/todo/0-0-overview.md)
+- crates/transitus-script/src/api/ - automation API model (8-1): Request/METHODS, Api dispatch (service.rs), ApiStore, Host + SecretGrant seam, SessionPolicy admin locks, ScriptError/ApiError, CancelToken, Events; schema/ + typings/ generated, drift-tested by tests/generated_files.rs, regenerate with scripts/regenerate-api.sh
+- crates/transitus-script/src/host/ - script host (8-2): ScriptEngine/RunContext, EngineRegistry + ExternalRunner, Manifest/Capabilities, Limits/Budget, gated fs/process/net (system.rs), logs, ScriptLibrary, ScriptHost, ApiBackend seam (backend.rs, local or forwarded API)
+- crates/transitus-script/src/{lua,js}/ - Luau engine (mlua, sandbox) and JavaScript engine (rquickjs/QuickJS-NG, event loop over queued ops); tests/examples.rs runs examples/lua + examples/js
+- crates/transitus-script/src/python/ - out-of-process Python runner (8-7): PythonRunner (.py ExternalRunner), bundled python-runtime or system 3.11+, TokenIssuer scoped tokens from manifest api scopes, Job Object / rlimits + process group
+- crates/transitus-script/src/rpc/ - local JSON-RPC API (8-3): RpcServer/RpcHandle + LocalApiState gate, BearerToken/Authenticator/Scope, line protocol + error codes, RpcClient, owner-only pipe DACL / 0700 socket dir; tests/rpc.rs; examples/rpc_fixture.rs test server
+- crates/transitus-import - export/import (9-1..9-4): native encrypted envelope (format.rs, export.rs, native.rs), shared pipeline (importer.rs ImportPreview/Resolutions, apply.rs journaled ImportTarget, bundle.rs), securecrt.rs, putty/, remmina/; fixtures in tests/fixtures/
+- crates/transitus-update - lib crate skeleton (see architecture table in temp/todo/0-0-overview.md)
 - crates/transitus-display - protocol-neutral remote display model: Framebuffer/SharedFramebuffer + exact-once DirtyRegion (framebuffer.rs, rect.rs), ScaleMode/Placement/DisplayRequest (scale.rs), CursorImage (cursor.rs), Scancode/InputMapper (input.rs), ClipboardBridge (clipboard.rs)
 - crates/transitus-display/src/monitors.rs - MonitorLayout (order/primary/desktop rects) and DesktopSurfaces (per-monitor framebuffers) for 7-3/7-6
 - crates/transitus-rdp - RDP client on IronRDP: RdpSession (thread/session, supervisor, reconnect), tls.rs (OS store, pins, prompt), pins.rs (<data>/rdp/certificates), display.rs, input.rs, kdc.rs, stream.rs Dialer; tests/rdp_e2e.rs, scripts/rdp-e2e.sh, ci/rdp-xrdp.Dockerfile, ci/rdp-tests.yml
@@ -61,13 +67,16 @@ No prose, no exhaustive file listings.
 - crates/transitus-app/src/rdp_session/channels.rs - per-tab RDP channel plan (admin policy gate, shared folder) and clipboard glue
 - crates/transitus-app/src/monitors.rs (+ monitors/) - platform monitor enumeration (Win32, X11 RandR); monitor_windows.rs - per-monitor full-screen display windows grouped per tab (owned by WindowModes)
 - themes/ - built-in theme files (dark.toml, light.toml) embedded by transitus-app
-- crates/transitus-cli - bin crate skeleton (CLI binary)
-- xtask/ - `cargo xtask` source of truth for ci/fmt-check/lint/test/deny/package/version/changelog/commit-lint/release-notes/release-manifest/third-party-notices/fuzz; one `XtaskCommand` struct per file in `src/commands/`
+- crates/transitus-cli - transitus-cli run-script (lib + bin): live-GUI forwarding (remote.rs), headless API + run lock + temporary Python local API (headless.rs), exit codes (exit.rs), run.rs, --detach (detach.rs)
+- crates/transitus-app/src/automation/ - GuiHost (Host over Sessions/RDP/VNC), Automation run threads + button-bar hooks, ScriptsPanel, local_api.rs (GUI JSON-RPC server, Automation::authenticator), python.rs (GUI .py runner); run_script.rs = transitus --run-script shim
+- examples/ - Lua/JS example scripts and the transitus Python client package (python/transitus, api.pyi copy of the generated stubs, tests in python/tests)
+- xtask/ - `cargo xtask` source of truth for ci/fmt-check/lint/test/deny/package/version/changelog/commit-lint/release-notes/release-manifest/third-party-notices/fuzz; one `XtaskCommand` struct per file in `src/commands/`; package/python_client.rs stages examples/python/transitus as python-client/
 - scripts/ - thin wrappers (`xtask.ps1`, `xtask.sh`) and host setup scripts; no logic duplicated from xtask
 - scripts/linux-check.sh - clippy + tests of given packages on Linux in the CI Rust image with SoftHSM2 and TRANSITUS_REQUIRE_SOFTHSM=1 (Docker, named volumes)
 - scripts/{sftp,scp,kerberos}-e2e.sh - Docker interop tests against real OpenSSH (SFTP, SCP -O + transfer benchmark) and an MIT KDC (Kerberos); not part of cargo xtask ci; rdp-e2e.sh = RDP interop + channel tests (xrdp, FUSE for drive)
 - scripts/vnc-e2e.sh - local Docker run of the ci/vnc-interop.yml cases
 - scripts/rdp-smartcard-e2e.sh - smart card redirection test vs xrdp with vsmartcard in a Linux client container
+- scripts/{regenerate-api,python-client-tests,script-examples-smoke}.sh - regenerate API schema/typings; Python client tests vs rpc_fixture (--docker); Lua/JS examples through the CLI (ci/script-examples.yml)
 - .cargo/config.toml - `cargo xtask` alias (runs xtask from target/xtask)
 - scripts/release/ - release job shell steps (tag-release, sign-manifest, publish-release) run by `ci/release.yml`
 - packaging/ - per-format assets (wix, deb, appimage, tarball), pinned python-runtime manifest, minisign public keys `packaging/keys/`
@@ -76,8 +85,10 @@ No prose, no exhaustive file listings.
 - ci/, .gitlab-ci.yml - CI image Dockerfile (`ci/linux/`), per-concern job includes `ci/*.yml`; root file holds workflow, stages, `CI_LINUX_IMAGE`, include list; ci/fuzz-scheduled.yml is the scheduled-only terminal fuzz job (limits in its header)
 - ci/vnc-interop.yml, ci/vnc-{x11vnc,wayvnc}.Dockerfile - VNC interop jobs and test-server images (buildah build/push, digest pins)
 - ci/fuzz-rfb.yml - scheduled fuzz job for RFB decoder targets
+- ci/fuzz-import.yml, ci/script-examples.yml - scheduled import fuzzing; Python client tests and Lua/JS example smoke runs
 - docs/dev/ - developer docs (windows runner setup, CI/release process)
-- docs/admin/ - admin-facing docs (smart card pcscd/polkit on Linux), changed-identity-policy.md (ForbidChangedIdentityUpdate), rdp-smartcard-sign-in.md (RdpSmartCardNlaFallback)
+- docs/admin/ - admin-facing docs (smart card pcscd/polkit on Linux), changed-identity-policy.md (ForbidChangedIdentityUpdate), rdp-smartcard-sign-in.md (RdpSmartCardNlaFallback), local-api-policy.md (LocalApiEnabled)
+- docs/scripting-examples.md, docs/cli-scheduling.md - scripting examples and Python client; CLI usage, exit codes, cron and Task Scheduler
 - cliff.toml - git-cliff changelog config (bump logic authoritative in `xtask/src/commands/version.rs`)
 - .claude/memories/repo/ - repo specific memories; keep to a minimum, context must provide long term benefit
 - .claude/memories/repo/build-and-ci.md - verified xtask, packaging and local CI gotchas

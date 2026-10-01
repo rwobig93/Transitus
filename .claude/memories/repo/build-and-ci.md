@@ -1,4 +1,4 @@
-# Build and CI facts (verified 2026-09-30)
+# Build and CI facts (verified 2026-10-01)
 
 - `cargo xtask <cmd>` (alias in `.cargo/config.toml`) and `scripts/xtask.{sh,ps1}` run xtask from `target/xtask`; never run it from `target/debug` - nested nextest builds relink xtask and Windows refuses to overwrite the running exe.
 - `cargo xtask ci` = fmt-check, lint (clippy -D warnings), test (nextest), deny; must pass before any commit.
@@ -29,3 +29,5 @@
 - Commits are GPG-signed (commit.gpgsign=true); a pinentry timeout means the passphrase cache expired - ask the user to unlock (`echo test | gpg --clearsign > /dev/null`), never disable signing
 - GitLab MRs into main may squash: after a squash merge of a base branch, stacked branches merge `origin/main` with `-s ours` once the main tree equals the already-contained base tip (verify with `git diff origin/main <base-tip>` being empty)
 - Each agent worktree builds its own target/ (13-24 GB); twelve worktrees filled the 499 GB C: drive on 2026-09-29 (ENOSPC stalls agents). Delete a worktree's target/ right after its commit is merged and cap concurrent building agents at about 3
+- Python-backed tests (8-7 runner, 8-4 CLI) skip with a SKIPPED line when no Python 3.11+ is found; point `TRANSITUS_PYTHON` at an interpreter (this host has none - `python` is the Store alias; use a sha-checked python-build-standalone in the scratchpad) and set `TRANSITUS_REQUIRE_PYTHON=1` to make a skip fail; `scripts/python-client-tests.sh --docker` runs the client tests
+- transitus-script builds Luau (mlua, C++) and QuickJS-NG (rquickjs, C) from source - first builds are slow; the CI image's build-essential covers both

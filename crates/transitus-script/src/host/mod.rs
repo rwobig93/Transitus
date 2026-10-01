@@ -1,0 +1,45 @@
+//! The in-process script host (8-2): runs Lua (and 8-6's JavaScript) scripts against the
+//! automation API, and hands Python scripts to 8-7's out-of-process runner.
+//!
+//! - [`ScriptHost::run`] runs one script: [`EngineRegistry`] picks the engine by extension
+//!   (`.lua`/`.luau` here, `.js` from 8-6, `.py` to an [`ExternalRunner`]); the script's
+//!   [`Manifest`] becomes its [`Capabilities`]; a [`Budget`] applies the [`Limits`] and the
+//!   run's 8-1 cancel token; print output and the outcome go to a [`LogSink`].
+//! - [`ScriptEngine`] is the trait an in-process language implements; it reaches the API and
+//!   the gated [`System`] operations only through [`RunContext::call`].
+//! - [`ScriptLibrary`] is the folder of scripts the GUI offers.
+//!
+//! # Security
+//!
+//! This is the sandbox boundary for Lua and JavaScript (security.md section 1, "script sandbox
+//! escape"); Python is outside it by design (8-7). Engines start with no filesystem, process or
+//! network access. A manifest re-grants explicit allow-lists only - folders (canonicalized, so
+//! `..` and symlinks cannot leave them), programs, `host:port` endpoints and vault entries -
+//! and anything else fails with `PermissionDenied`. A vault secret reaches a script only
+//! through [`RunContext::resolve_secret`] for an entry its manifest lists, and engines hand it
+//! over as an opaque value that can be sent to a tab but not printed. Memory, steps and wall
+//! clock are limited per run; the host enforces the wall clock and cancellation around every
+//! blocking call itself, since an engine's interrupt only fires between script operations
+//! (a single long native call, such as one huge string operation, runs to its end first).
+
+mod backend;
+mod capabilities;
+mod engine_trait;
+mod library;
+mod limits;
+mod log;
+mod registry;
+mod run;
+mod system;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub use backend::{ApiBackend, BackendFuture};
+pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest};
+pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
+pub use library::{LibraryScript, ScriptLibrary};
+pub use limits::{Budget, Limits, Stop};
+pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};
+pub use registry::{Dispatch, EngineRegistry, ExternalRun, ExternalRunner};
+pub use run::{RunRequest, ScriptHost};
+pub use system::{MAX_TRANSFER_BYTES, System};

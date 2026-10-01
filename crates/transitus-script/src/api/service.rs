@@ -1,0 +1,181 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Serialize;
+use serde_json::Value;
+use transitus_core::broadcast::SendMode;
+use transitus_core::button_bar::KeyToken;
+use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
+use transitus_core::settings::LockedFields;
+
+use super::cancel::CancelToken;
+use super::error::{ApiError, ErrorKind};
+use super::events::Events;
+use super::host::{Host, HostFuture, SecretGrant};
+use super::model::{BroadcastResult, VaultRef, WaitMatch};
+use super::policy::SessionPolicy;
+use super::request::{MAX_SCROLLBACK_LINES, Request, WaitForRequest};
+use super::store::ApiStore;
+use super::version::ApiVersion;
+
+/// The automation API: one entry point, [`Api::call`], that the Lua and JavaScript engines
+/// (8-2, 8-6) and the JSON-RPC server (8-3) all dispatch through. Store operations go to
+/// [`ApiStore`]; live operations go to the [`Host`], bounded by the caller's [`CancelToken`]
+/// (and, for wait-for, its timeout).
+pub struct Api {
+    store: ApiStore,
+    host: Arc<dyn Host>,
+}
+
+impl Api {
+    /// The API over the stores under `data_root`, enforcing the admin policy's `locked` fields
+    /// on session writes.
+    pub fn open(
+        data_root: &Path,
+        locked: LockedFields,
+        host: Arc<dyn Host>,
+    ) -> Result<Self, ApiError> {
+        let store = ApiStore::open(data_root, SessionPolicy::new(locked), Events::new())?;
+        Ok(Self { store, host })
+    }
+
+    pub fn store(&self) -> &ApiStore {
+        &self.store
+    }
+
+    /// The event stream to subscribe to, and for the host to publish tab events on.
+    pub fn events(&self) -> &Events {
+        self.store.events()
+    }
+
+    /// Runs one request and returns its result as JSON (`null` for methods without one).
+    pub async fn call(&self, request: Request, cancel: &CancelToken) -> Result<Value, ApiError> {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let host = self.host.as_ref();
+        match request {
+            Request::Version(_) => to_json(ApiVersion::CURRENT),
+            Request::ListSessions(p) => to_json(self.store.sessions(p.folder)?),
+            Request::GetSession(p) => to_json(self.store.session(p.id)?),
+            Request::CreateSession(p) => to_json(self.store.create_session(p)?),
+            Request::UpdateSession(p) => to_json(self.store.update_session(p.session)?),
+            Request::MoveSession(p) => to_json(self.store.move_session(p.id, p.folder)?),
+            Request::DeleteSession(p) => to_json(self.store.delete_session(p.id)?),
+            Request::Connect(p) => {
+                self.store.session(p.id)?;
+                to_json(live(cancel, host.connect(p.id)).await?)
+            }
+            Request::ListFolders(_) => to_json(self.store.folders()?),
+            Request::CreateFolder(p) => to_json(self.store.create_folder(p.name, p.parent)?),
+            Request::RenameFolder(p) => to_json(self.store.rename_folder(p.id, p.name)?),
+            Request::MoveFolder(p) => to_json(self.store.move_folder(p.id, p.parent)?),
+            Request::DeleteFolder(p) => to_json(self.store.delete_folder(p.id)?),
+            Request::ListProfiles(p) => to_json(self.store.profiles(p.kind)?),
+            Request::ListTabs(_) => to_json(live(cancel, host.tabs()).await?),
+            Request::Disconnect(p) => to_json(live(cancel, host.disconnect(p.tab)).await?),
+            Request::SendText(p) => {
+                to_json(live(cancel, host.send(p.tab, p.text.into_bytes())).await?)
+            }
+            Request::SendKeys(p) => {
+                let bytes = encode_keys(&p.keys)?;
+                to_json(live(cancel, host.send(p.tab, bytes)).await?)
+            }
+            Request::ReadScreen(p) => to_json(live(cancel, host.read_screen(p.tab)).await?),
+            Request::ReadScrollback(p) => {
+                if !(1..=MAX_SCROLLBACK_LINES).contains(&p.lines) {
+                    return Err(ApiError::invalid(format!(
+                        "lines must be between 1 and {MAX_SCROLLBACK_LINES}"
+                    )));
+                }
+                to_json(live(cancel, host.read_scrollback(p.tab, p.lines)).await?)
+            }
+            Request::WaitFor(p) => to_json(self.wait_for(p, cancel).await?),
+            Request::Broadcast(p) => {
+                let mode = p
+                    .line_ending
+                    .map_or(SendMode::Raw, |e| SendMode::Line(e.into()));
+                let target = p.target.to_send_target();
+                let tabs = live(cancel, host.broadcast(target, mode.encode(&p.text))).await?;
+                to_json(BroadcastResult { tabs })
+            }
+            Request::ListButtonBars(_) => to_json(self.store.button_bars()?),
+            Request::InvokeButton(p) => {
+                to_json(live(cancel, host.invoke_button(p.tab, p.bar, p.button)).await?)
+            }
+            Request::ListVault(_) => {
+                let ids = live(cancel, host.vault_entries()).await?;
+                to_json(
+                    ids.into_iter()
+                        .map(|id| VaultRef { id })
+                        .collect::<Vec<_>>(),
+                )
+            }
+        }
+    }
+
+    /// A vault entry's password, for callers holding a capability for it. Not reachable through
+    /// [`Request`]: an engine or the RPC server calls this only for a script or token whose
+    /// grant it built, and `grant` is asked before the vault is touched.
+    pub async fn resolve_secret(
+        &self,
+        id: CredentialRef,
+        grant: &dyn SecretGrant,
+        cancel: &CancelToken,
+    ) -> Result<Secret<String>, ApiError> {
+        if !grant.allows(id) {
+            return Err(ApiError::denied("no capability to read this vault entry"));
+        }
+        live(cancel, self.host.resolve_password(id)).await
+    }
+
+    async fn wait_for(
+        &self,
+        request: WaitForRequest,
+        cancel: &CancelToken,
+    ) -> Result<WaitMatch, ApiError> {
+        let wait = self.host.wait_for(request.tab(), request.pattern().clone());
+        match tokio::time::timeout(request.timeout(), live(cancel, wait)).await {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::new(
+                ErrorKind::Timeout,
+                format!(
+                    "the pattern did not appear within {} ms",
+                    request.timeout().as_millis()
+                ),
+            )),
+        }
+    }
+}
+
+/// Runs a host operation until it finishes or `cancel` fires, whichever is first.
+async fn live<T>(cancel: &CancelToken, operation: HostFuture<'_, T>) -> Result<T, ApiError> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(cancelled()),
+        result = operation => result,
+    }
+}
+
+fn cancelled() -> ApiError {
+    ApiError::new(ErrorKind::Cancelled, "cancelled")
+}
+
+fn encode_keys(names: &[String]) -> Result<Vec<u8>, ApiError> {
+    let mut bytes = Vec::new();
+    for name in names {
+        let key = KeyToken::parse(name)
+            .ok_or_else(|| ApiError::invalid(format!("unknown key `{name}`")))?;
+        bytes.extend(key.bytes());
+    }
+    Ok(bytes)
+}
+
+fn to_json(value: impl Serialize) -> Result<Value, ApiError> {
+    serde_json::to_value(value)
+        .map_err(|err| ApiError::invalid(format!("the result could not be encoded: {err}")))
+}
+
+#[cfg(test)]
+mod tests;

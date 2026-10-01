@@ -1,0 +1,74 @@
+# Scheduled fuzzing of the import parsers (9-5): runs the `import_native`, `import_securecrt`,
+# `import_putty` and `import_remmina` cargo-fuzz targets (fuzz/fuzz_targets/) for a fixed, short
+# time on scheduled pipelines only, and fails the pipeline on any crash, per-input timeout or
+# memory-limit hit. Imported files are untrusted: they must fail closed, never panic.
+#
+# Same shape as ci/fuzz-scheduled.yml (3-5), which runs the terminal targets; read its header for
+# the reasoning behind the in-job tool install, the per-input timeout, the memory limit and the
+# schedule setup. The job logic lives in `cargo xtask fuzz` (seed/work corpus split,
+# `fuzz/regressions/<target>/` replay), so a developer runs exactly what CI runs:
+#   bash scripts/xtask.sh fuzz --target import_native --target import_securecrt \
+#     --target import_putty --target import_remmina
+#
+# `import_native` fuzzes `Envelope::parse` and `ImportBundle::from_payload` only, never the Argon2
+# key derivation (`NativeImporter::parse`), which would spend up to 256 MiB per input.
+#
+# --- Tuning knobs -------------------------------------------------------------------------------
+#   FUZZ_SECONDS  300   fuzzing time per target; four targets run one after the other, so about
+#                       20 minutes of fuzzing, plus about 5 for tool install and the sanitizer
+#                       build (about 3 on a cold cache).
+#   job timeout   55m   hard stop for the whole job. Keep it above 4 x FUZZ_SECONDS + 15 minutes
+#                       or the job is killed mid-run and reports a timeout instead of a result.
+# Every schedule pipeline runs this job (there is one nightly schedule today). To keep it off
+# that one, create a dedicated schedule and add a variable check to `rules:` below.
+#
+# Reproduce a crash from the uploaded artifact (fuzz/artifacts/<target>/crash-*, timeout-*,
+# oom-*): unpack it into the repository root, then
+#   cargo +$FUZZ_TOOLCHAIN fuzz run <target> fuzz/artifacts/<target>/<file>
+# Shrink it with `cargo fuzz tmin`, fix the parser in crates/transitus-import with a unit test
+# that fails without the fix, and save the shrunk input under fuzz/regressions/<target>/. Triage:
+# file the crash as a new item in temp/todo naming the target and artifact.
+# The seed corpora in fuzz/corpus/import_* are copies of crates/transitus-import/tests/fixtures
+# (SecureCRT, PuTTY, Remmina; PuTTY and Remmina seeds start with a mode byte, see the target
+# files) plus small native envelopes and payloads from a throwaway test-only generator.
+
+fuzz:import:
+  extends: .linux_job
+  stage: security
+  timeout: 55m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  variables:
+    # Keep in step with FUZZ_TOOLCHAIN / CARGO_FUZZ_VERSION in ci/fuzz-scheduled.yml.
+    FUZZ_TOOLCHAIN: nightly-2026-09-25
+    CARGO_FUZZ_VERSION: "0.13.2"
+    FUZZ_SECONDS: "300"
+  # Own cache key (prefix) so the fuzz jobs do not overwrite each other's fuzz/target and work
+  # corpus while sharing the fuzz lock file.
+  cache:
+    key:
+      prefix: fuzz-import
+      files:
+        - fuzz/Cargo.lock
+    paths:
+      - .cargo/registry
+      - .cargo/git
+      - .cargo/bin
+      - .cargo/.crates.toml
+      - .cargo/.crates2.json
+      - target
+      - fuzz/target
+    policy: pull-push
+  before_script:
+    - rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+    - |
+      if ! cargo fuzz --version 2>/dev/null | grep -qx "cargo-fuzz $CARGO_FUZZ_VERSION"; then
+        cargo install --locked cargo-fuzz --version "$CARGO_FUZZ_VERSION" --force
+      fi
+  script:
+    - bash scripts/xtask.sh fuzz --target import_native --target import_securecrt --target import_putty --target import_remmina --toolchain "$FUZZ_TOOLCHAIN" --seconds "$FUZZ_SECONDS"
+  artifacts:
+    when: on_failure
+    expire_in: 30 days
+    paths:
+      - fuzz/artifacts/

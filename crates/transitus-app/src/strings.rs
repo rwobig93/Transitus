@@ -1923,6 +1923,70 @@ pub const RDP_SMARTCARD_SIGN_IN_WARNING: &str = "NLA is off so the redirected sm
 pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
     "Sign in with the smart card at the server's sign-in screen; no password is needed.";
 
+// 8-2 scripting
+pub const SCRIPTS_TITLE: &str = "Scripts";
+pub const SCRIPTS_ICON: &str = "Sc";
+pub const SCRIPTS_REFRESH: &str = "Refresh";
+pub const SCRIPTS_RUN: &str = "Run";
+pub const SCRIPTS_CANCEL: &str = "Cancel";
+pub const SCRIPTS_DISMISS: &str = "Dismiss";
+pub const SCRIPTS_EMPTY_LIBRARY: &str =
+    "No scripts yet: put .lua, .js or .py files in the scripts folder and press Refresh";
+pub const SCRIPTS_NO_RUNS: &str = "No script has run yet";
+pub const SCRIPTS_UNAVAILABLE: &str =
+    "Scripting is not available: the automation API could not be opened";
+pub const SCRIPTS_LOG_TRUNCATED: &str = "Further output of this run is not shown";
+pub const SCRIPTS_PYTHON_NEEDS_LOCAL_API: &str = "Python scripts reach Transitus only through the local automation API, which is not running: turn it on under Settings - Automation (an administrator policy can keep it off)";
+
+pub fn scripts_folder(root: &Path) -> String {
+    format!("Folder: {}", root.display())
+}
+
+pub fn scripts_list_error(error: &std::io::Error) -> String {
+    format!("The scripts folder could not be read: {error}")
+}
+
+pub fn scripts_start_error(error: &std::io::Error) -> String {
+    format!("The script could not be started: {error}")
+}
+
+/// How far a script run got, for its row in the scripts panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptRunState {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+pub fn scripts_run_label(name: &str, state: ScriptRunState) -> String {
+    let state = match state {
+        ScriptRunState::Running => "running",
+        ScriptRunState::Succeeded => "finished",
+        ScriptRunState::Failed => "failed",
+    };
+    format!("{name} - {state}")
+}
+
+pub fn scripts_error_line(text: &str) -> String {
+    format!("Error: {text}")
+}
+
+// Local automation API (8-3)
+pub const SECTION_AUTOMATION: &str = "Automation";
+pub const LABEL_LOCAL_API: &str = "Local automation API";
+pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
+pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";
+pub const LOCAL_API_NO_API: &str =
+    "The local automation API is not available: the automation API could not be opened";
+
+pub const fn on_off_label(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+pub fn local_api_failed(reason: &str) -> String {
+    format!("The local automation API could not start: {reason}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

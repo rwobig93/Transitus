@@ -37,6 +37,11 @@ impl TabId {
         Self(NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// The number the automation API knows the tab by (8-1's `TabId`).
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
     /// An id for tests that need one without a tab.
     #[cfg(test)]
     pub fn test(n: u64) -> Self {

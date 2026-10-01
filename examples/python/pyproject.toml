@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "transitus"
+version = "0.1.0"
+description = "Client for the local Transitus automation API"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["transitus*"]
+
+[tool.setuptools.package-data]
+transitus = ["py.typed", "api.pyi"]
+
+[tool.ruff]
+line-length = 180
+target-version = "py311"
+# Generated from the API model; scripts/regenerate-api.sh rewrites it.
+extend-exclude = ["transitus/api.pyi"]
+
+[tool.ruff.format]
+indent-style = "tab"
+quote-style = "double"

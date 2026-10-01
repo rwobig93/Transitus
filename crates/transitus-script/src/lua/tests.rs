@@ -1,0 +1,274 @@
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::api::{CancelToken, ErrorKind, TabId};
+use crate::host::test_support::{Fixture, SECRET};
+use crate::host::{Limits, LogStream};
+
+fn run(fixture: &Fixture, source: &str) -> Result<(), crate::api::ScriptError> {
+    fixture
+        .run_lua(source, Limits::default(), CancelToken::new())
+        .0
+}
+
+fn small(max_steps: u64, memory_bytes: usize) -> Limits {
+    Limits {
+        max_steps,
+        memory_bytes,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn filesystem_process_and_network_are_denied_without_a_manifest() {
+    let fixture = Fixture::new();
+
+    for source in [
+        r#"transitus.fs.read{ path = "notes.txt" }"#,
+        r#"transitus.fs.write{ path = "notes.txt", text = "x" }"#,
+        r#"transitus.process.exec{ program = "ping", args = { "127.0.0.1" } }"#,
+        r#"transitus.net.tcp_exchange{ host = "127.0.0.1", port = 80, timeout_ms = 100 }"#,
+    ] {
+        let err = run(&fixture, source).expect_err(source);
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{source}: {err}");
+    }
+}
+
+#[test]
+fn the_sandbox_has_no_ambient_io_module_loading_or_environment_access() {
+    let fixture = Fixture::new();
+
+    let result = run(
+        &fixture,
+        r#"
+        for _, name in ipairs({ "require", "loadstring", "load", "dofile", "loadfile",
+                                "getfenv", "setfenv", "io", "package", "debug" }) do
+            assert(_G[name] == nil, name)
+        end
+        assert(os.execute == nil and os.getenv == nil and os.remove == nil and os.exit == nil)
+        assert(not pcall(function() string.len = nil end), "libraries are read-only")
+        "#,
+    );
+
+    result.expect("sandboxed");
+}
+
+#[test]
+fn the_instruction_limit_ends_an_endless_loop() {
+    let fixture = Fixture::new();
+
+    let (result, _) = fixture.run_lua(
+        "while true do end",
+        small(10_000, 16 << 20),
+        CancelToken::new(),
+    );
+
+    let err = result.expect_err("stopped");
+    assert_eq!(err.kind, ErrorKind::ResourceLimit);
+    assert!(err.message.contains("instruction"), "{}", err.message);
+}
+
+#[test]
+fn a_script_cannot_catch_its_way_past_a_limit() {
+    let fixture = Fixture::new();
+    let source = r#"
+        local caught = 0
+        while true do
+            pcall(function() while true do end end)
+            caught += 1
+        end
+    "#;
+
+    let (result, _) = fixture.run_lua(source, small(10_000, 16 << 20), CancelToken::new());
+
+    assert_eq!(result.expect_err("stopped").kind, ErrorKind::ResourceLimit);
+}
+
+#[test]
+fn a_memory_bomb_is_stopped_by_the_memory_limit() {
+    let fixture = Fixture::new();
+    let bomb = r#"
+        local hoard = {}
+        while true do hoard[#hoard + 1] = string.rep("x", 65536) .. #hoard end
+    "#;
+    let caught = r#"
+        local hoard = {}
+        while true do
+            pcall(function() hoard[#hoard + 1] = string.rep("x", 1000000) .. #hoard end)
+        end
+    "#;
+
+    let (bombed, _) = fixture.run_lua(bomb, small(1_000_000, 8 << 20), CancelToken::new());
+    let (looped, _) = fixture.run_lua(caught, small(1_000_000, 8 << 20), CancelToken::new());
+
+    let bombed = bombed.expect_err("stopped");
+    assert_eq!(bombed.kind, ErrorKind::ResourceLimit);
+    assert!(bombed.message.contains("memory"), "{}", bombed.message);
+    // Catching the memory error only leads to the instruction limit.
+    assert_eq!(looped.expect_err("stopped").kind, ErrorKind::ResourceLimit);
+}
+
+#[test]
+fn cancelling_stops_a_running_loop_within_a_bounded_time() {
+    let fixture = Fixture::new();
+    let cancel = CancelToken::new();
+    let canceller = {
+        let cancel = cancel.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            cancel.cancel();
+        })
+    };
+    let started = Instant::now();
+
+    let (result, _) = fixture.run_lua(
+        "local n = 0 while true do n += 1 end",
+        Limits::default(),
+        cancel,
+    );
+
+    canceller.join().expect("canceller");
+    assert_eq!(result.expect_err("cancelled").kind, ErrorKind::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_wall_clock_limit_ends_a_blocked_api_call() {
+    let fixture = Fixture::new();
+    let limits = Limits {
+        wall_clock: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let started = Instant::now();
+
+    let (result, _) = fixture.run_lua(
+        r#"transitus.tabs.wait_for{ tab = 1, pattern = "$ ", timeout_ms = 60000 }"#,
+        limits,
+        CancelToken::new(),
+    );
+
+    let err = result.expect_err("stopped");
+    assert_eq!(err.kind, ErrorKind::ResourceLimit, "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn the_api_is_callable_with_tables_and_returns_tables() {
+    let fixture = Fixture::new();
+    let source = r#"
+        local folder = transitus.folders.create{ name = "lab" }
+        local session = transitus.sessions.create{
+            name = "core-sw1", folder = folder.id,
+            protocol = { protocol = "Telnet", host = "10.0.0.1", port = 23, terminal_type = "xterm" },
+        }
+        session.name = "core-sw2"
+        transitus.sessions.update{ session = session }
+        local listed = transitus.sessions.list{ folder = folder.id }
+        print(#listed, listed[1].name, #listed[1].tags, transitus.api.version().major)
+        transitus.tabs.send_text{ tab = 7, text = "show run\r" }
+        print(transitus.args.target)
+    "#;
+
+    let (result, log) = fixture.run_lua(source, Limits::default(), CancelToken::new());
+
+    result.expect("ran");
+    assert_eq!(
+        log.lines(),
+        [
+            (LogStream::Output, "1\tcore-sw2\t0\t1".to_owned()),
+            (LogStream::Output, "core-sw1".to_owned()),
+        ]
+    );
+    assert_eq!(fixture.host.sent.lock().expect("lock")[0].0, TabId(7));
+}
+
+#[test]
+fn an_api_error_keeps_its_kind_and_a_lua_error_its_location() {
+    let fixture = Fixture::new();
+
+    let missing = run(
+        &fixture,
+        r#"transitus.sessions.get{ id = "6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10" }"#,
+    )
+    .expect_err("missing");
+    let failed = run(&fixture, "local x = 1\nerror(\"boom\")").expect_err("error");
+    let syntax = run(&fixture, "local = 1").expect_err("syntax");
+
+    assert_eq!(missing.kind, ErrorKind::NotFound);
+    assert_eq!(failed.kind, ErrorKind::Script);
+    assert!(failed.message.contains("boom"), "{}", failed.message);
+    assert_eq!(
+        failed.frames.first().and_then(|frame| frame.line),
+        Some(2),
+        "{failed:?}"
+    );
+    assert_eq!(syntax.kind, ErrorKind::Script);
+}
+
+#[test]
+fn a_vault_secret_needs_its_capability_and_never_reaches_the_log() {
+    let fixture = Fixture::new();
+    let id = fixture.host.credential.0;
+    let use_secret = format!(
+        r#"
+        local secret = transitus.vault.resolve{{ id = "{id}" }}
+        print(secret, tostring(secret))
+        assert(not pcall(function() return secret .. "" end), "no concatenation")
+        assert(not pcall(function() return secret.value end), "no fields")
+        local ok, err = pcall(transitus.sessions.list, {{ folder = secret }})
+        assert(not ok, "not as another param")
+        print(err)
+        transitus.tabs.send_text{{ tab = 1, text = secret }}
+        "#
+    );
+    let granted = format!("-- transitus:capabilities\n-- vault = [\"{id}\"]\n{use_secret}");
+
+    let denied = run(&fixture, &use_secret).expect_err("no capability");
+    let (result, log) = fixture.run_lua(&granted, Limits::default(), CancelToken::new());
+
+    assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+    result.expect("granted");
+    assert_eq!(fixture.sent_text(), [SECRET]);
+    let lines = log.lines();
+    assert_eq!(lines[0].1, "<secret>\t<secret>");
+    assert!(
+        lines.iter().all(|(_, text)| !text.contains(SECRET)),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_filesystem_grant_does_not_reach_outside_by_relative_paths() {
+    let fixture = Fixture::new();
+    let root = fixture.dir.path();
+    std::fs::create_dir(root.join("allowed")).expect("allowed");
+    std::fs::create_dir(root.join("secret")).expect("secret");
+    std::fs::write(root.join("secret/key.txt"), "key").expect("key");
+    let absolute = root
+        .join("secret/key.txt")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let manifest = "-- transitus:capabilities\n-- filesystem = [\"allowed\"]\n";
+
+    let written = run(
+        &fixture,
+        &format!(
+            "{manifest}transitus.fs.write{{ path = \"allowed/out.txt\", text = \"ok\" }}\n\
+             assert(transitus.fs.read{{ path = \"allowed/out.txt\" }} == \"ok\")"
+        ),
+    );
+    written.expect("inside");
+    for path in ["allowed/../secret/key.txt", "secret/key.txt", &absolute] {
+        let err = run(
+            &fixture,
+            &format!("{manifest}transitus.fs.read{{ path = \"{path}\" }}"),
+        )
+        .expect_err(path);
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{path}: {err}");
+    }
+}

@@ -1,0 +1,615 @@
+//! The local JSON-RPC API end to end over the real transport of the platform (named pipe on
+//! Windows, Unix socket elsewhere) with a fake GUI host. Each security control has a test that
+//! fails if the control regresses.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use transitus_core::broadcast::SendTarget;
+use transitus_core::logging::Secret;
+use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
+use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
+use transitus_script::api::{
+    Api, ApiError, ErrorKind, Host, HostFuture, ScreenText, TabId, TabInfo, WaitMatch, WaitPattern,
+};
+use transitus_script::rpc::{
+    Authenticator, BearerToken, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig, RpcError,
+    RpcErrorCode, RpcHandle, RpcServer, Scope,
+};
+
+/// Sets its flag when dropped, to see a host operation being abandoned.
+struct DropFlag(Arc<AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Counts sends; `wait_for` never matches and flags when it starts and when it is dropped.
+#[derive(Default)]
+struct FakeHost {
+    sends: AtomicUsize,
+    wait_started: AtomicBool,
+    wait_dropped: Arc<AtomicBool>,
+}
+
+impl Host for FakeHost {
+    fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn connect(&self, _session: SessionId) -> HostFuture<'_, TabInfo> {
+        Box::pin(async { Err(ApiError::new(ErrorKind::Unavailable, "no GUI")) })
+    }
+
+    fn disconnect(&self, _tab: TabId) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn send(&self, _tab: TabId, _bytes: Vec<u8>) -> HostFuture<'_, ()> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {
+        Box::pin(async { Err(ApiError::not_found("no tab")) })
+    }
+
+    fn read_scrollback(&self, _tab: TabId, _lines: u32) -> HostFuture<'_, Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn wait_for(&self, _tab: TabId, _pattern: WaitPattern) -> HostFuture<'_, WaitMatch> {
+        self.wait_started.store(true, Ordering::SeqCst);
+        let flag = DropFlag(self.wait_dropped.clone());
+        Box::pin(async move {
+            let _flag = flag;
+            std::future::pending().await
+        })
+    }
+
+    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn invoke_button(&self, _tab: TabId, _bar: ButtonBarId, _index: u32) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+        Box::pin(async { Err(ApiError::denied("never over RPC")) })
+    }
+}
+
+/// A started server with its data and runtime directories.
+struct Fixture {
+    _data: TempDir,
+    runtime: TempDir,
+    endpoint: Endpoint,
+    handle: Option<RpcHandle>,
+    owner: String,
+    auth: Arc<Authenticator>,
+    host: Arc<FakeHost>,
+    api: Arc<Api>,
+}
+
+impl Fixture {
+    fn start(config: RpcConfig) -> Self {
+        let data = tempfile::tempdir().expect("data dir");
+        let runtime = tempfile::tempdir().expect("runtime dir");
+        let host = Arc::new(FakeHost::default());
+        let api =
+            Arc::new(Api::open(data.path(), LockedFields::default(), host.clone()).expect("api"));
+        let owner = BearerToken::generate().expect("token");
+        let owner_text = owner.expose().to_owned();
+        let auth = Arc::new(Authenticator::new(owner));
+        let endpoint = endpoint_in(runtime.path());
+        let handle = RpcServer::new(api.clone(), auth.clone())
+            .with_config(config)
+            .start(LocalApiState::Enabled, &endpoint)
+            .expect("start");
+        Self {
+            _data: data,
+            runtime,
+            endpoint,
+            handle: Some(handle),
+            owner: owner_text,
+            auth,
+            host,
+            api,
+        }
+    }
+
+    async fn owner(&self) -> RpcClient {
+        RpcClient::connect(&self.endpoint, &self.owner)
+            .await
+            .expect("owner connects")
+    }
+
+    /// What the store holds, read with the owner token.
+    async fn folder_count(&self) -> usize {
+        let folders = self
+            .owner()
+            .await
+            .call("folders.list", Value::Null)
+            .await
+            .expect("list");
+        folders.as_array().expect("array").len()
+    }
+}
+
+#[cfg(windows)]
+fn endpoint_in(runtime: &Path) -> Endpoint {
+    let unique = runtime.file_name().expect("name").to_string_lossy();
+    Endpoint::pipe(format!(r"\\.\pipe\transitus-test-{unique}"))
+}
+
+#[cfg(unix)]
+fn endpoint_in(runtime: &Path) -> Endpoint {
+    Endpoint::in_runtime_dir(Some(runtime.as_os_str())).expect("endpoint")
+}
+
+fn code(result: Result<Value, RpcError>) -> RpcErrorCode {
+    match result {
+        Err(err) => err
+            .code()
+            .unwrap_or_else(|| panic!("not a server error: {err}")),
+        Ok(value) => panic!("expected an error, got {value}"),
+    }
+}
+
+/// After the server closed the connection the next call fails without an answer.
+async fn assert_closed(client: &mut RpcClient) {
+    match client.call("api.version", Value::Null).await {
+        Err(RpcError::Closed | RpcError::Io(_)) => {}
+        other => panic!("the connection should be closed, got {other:?}"),
+    }
+}
+
+fn ssh_session(folder: &Value, name: &str) -> Value {
+    json!({
+        "name": name,
+        "folder": folder,
+        "protocol": {
+            "protocol": "Ssh", "host": "10.0.0.1", "port": 22, "auth_method": "Password",
+            "algorithm_profile": null, "credential": null, "proxy": null
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_drives_the_api_over_the_real_transport() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut client = RpcClient::open(&f.endpoint).await.expect("open");
+
+    let scopes = client.authenticate(&f.owner).await.expect("authenticate");
+    let version = client
+        .call("api.version", Value::Null)
+        .await
+        .expect("version");
+    let folder = client
+        .call("folders.create", json!({ "name": "Lab" }))
+        .await
+        .expect("folder");
+    client
+        .call("sessions.create", ssh_session(&folder["id"], "core-sw1"))
+        .await
+        .expect("session");
+    let sessions = client
+        .call("sessions.list", Value::Null)
+        .await
+        .expect("list");
+
+    assert_eq!(scopes, Scope::ALL.to_vec());
+    assert_eq!(version, json!({ "major": 1, "minor": 0 }));
+    assert_eq!(sessions[0]["name"], "core-sw1");
+    assert_eq!(
+        f.api.store().sessions(None).expect("store").len(),
+        1,
+        "the change is in the GUI's store"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_without_a_valid_token_never_reach_the_api() {
+    let f = Fixture::start(RpcConfig::default());
+
+    let mut anonymous = RpcClient::open(&f.endpoint).await.expect("open");
+    let create = anonymous
+        .call("folders.create", json!({ "name": "x" }))
+        .await;
+    assert_eq!(code(create), RpcErrorCode::Unauthorized);
+    assert_closed(&mut anonymous).await;
+
+    let mut sender = RpcClient::open(&f.endpoint).await.expect("open");
+    let send = sender
+        .call("tabs.send_text", json!({ "tab": 1, "text": "rm -rf /\r" }))
+        .await;
+    assert_eq!(code(send), RpcErrorCode::Unauthorized);
+
+    let mut wrong = RpcClient::open(&f.endpoint).await.expect("open");
+    let mut guess = f.owner.clone().into_bytes();
+    guess[0] = if guess[0] == b'a' { b'b' } else { b'a' };
+    let guess = String::from_utf8(guess).expect("utf8");
+    let err = wrong.authenticate(&guess).await.expect_err("wrong token");
+    assert_eq!(err.code(), Some(RpcErrorCode::Unauthorized));
+    assert_closed(&mut wrong).await;
+
+    let mut empty = RpcClient::open(&f.endpoint).await.expect("open");
+    let missing = empty.call("rpc.authenticate", json!({})).await;
+    assert_eq!(code(missing), RpcErrorCode::Unauthorized);
+
+    assert_eq!(f.host.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(f.folder_count().await, 0, "nothing was executed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_request_is_refused_and_the_server_keeps_serving() {
+    let f = Fixture::start(RpcConfig {
+        max_request_bytes: 1024,
+        ..RpcConfig::default()
+    });
+    let mut client = f.owner().await;
+
+    let huge = client
+        .call("folders.create", json!({ "name": "x".repeat(4096) }))
+        .await;
+
+    assert_eq!(code(huge), RpcErrorCode::RequestTooLarge);
+    assert_closed(&mut client).await;
+    assert_eq!(f.folder_count().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flooding_connection_is_rate_limited_without_blocking_others() {
+    let f = Fixture::start(RpcConfig {
+        rate_limit: RateLimit {
+            per_second: 1,
+            burst: 3,
+        },
+        ..RpcConfig::default()
+    });
+    let mut flooder = f.owner().await;
+
+    flooder.call("api.version", Value::Null).await.expect("2nd");
+    flooder.call("api.version", Value::Null).await.expect("3rd");
+    let limited = flooder.call("api.version", Value::Null).await;
+    let mut other = f.owner().await;
+    let served = other.call("api.version", Value::Null).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let refilled = flooder.call("api.version", Value::Null).await;
+
+    let err = limited.expect_err("limited");
+    assert_eq!(err.code(), Some(RpcErrorCode::RateLimited));
+    let RpcError::Remote(fault) = err else {
+        unreachable!()
+    };
+    assert_eq!(fault.kind(), Some(ErrorKind::ResourceLimit));
+    assert!(served.is_ok(), "another client is not affected");
+    assert!(refilled.is_ok(), "the limited connection stays open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_policy_turning_the_api_off_keeps_the_server_from_starting() {
+    let data = tempfile::tempdir().expect("data");
+    let runtime = tempfile::tempdir().expect("runtime");
+    let policy = AdminPolicy {
+        local_api_enabled: Some(false),
+        ..AdminPolicy::default()
+    };
+    let user = UserSettings {
+        local_api_enabled: true,
+        ..UserSettings::default()
+    };
+    let (effective, locked) = resolve_settings(&policy, Some(&user), &UserSettings::default());
+    let state = LocalApiState::resolve(&effective, &locked);
+    let api = Api::open(data.path(), locked, Arc::new(FakeHost::default())).expect("api");
+    let auth = Authenticator::new(BearerToken::generate().expect("token"));
+    let endpoint = endpoint_in(runtime.path());
+
+    let started = RpcServer::new(Arc::new(api), Arc::new(auth)).start(state, &endpoint);
+
+    assert!(matches!(
+        started,
+        Err(RpcError::Disabled(LocalApiState::DisabledByPolicy))
+    ));
+    assert!(matches!(
+        RpcClient::open(&endpoint).await,
+        Err(RpcError::NotRunning(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scoped_token_is_held_to_its_scopes_by_the_server() {
+    let f = Fixture::start(RpcConfig::default());
+    let token = f
+        .auth
+        .issue_scoped(&[Scope::SessionsRead], Duration::from_secs(60))
+        .expect("issue");
+    let mut client = RpcClient::open(&f.endpoint).await.expect("open");
+
+    let scopes = client.authenticate(token.expose()).await.expect("auth");
+    let read = client.call("sessions.list", Value::Null).await;
+    let write = client.call("folders.create", json!({ "name": "x" })).await;
+    let send = client
+        .call("tabs.send_text", json!({ "tab": 1, "text": "x" }))
+        .await;
+    let escalate = client
+        .call(
+            "rpc.issue_token",
+            json!({ "scopes": ["sessions:write"], "ttl_secs": 60 }),
+        )
+        .await;
+
+    assert_eq!(scopes, vec![Scope::SessionsRead]);
+    assert!(read.is_ok());
+    let err = write.expect_err("write denied");
+    assert_eq!(err.code(), Some(RpcErrorCode::PermissionDenied));
+    assert!(err.to_string().contains("sessions:write"));
+    assert_eq!(code(send), RpcErrorCode::PermissionDenied);
+    assert_eq!(code(escalate), RpcErrorCode::PermissionDenied);
+    assert_eq!(f.host.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(f.folder_count().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_issues_and_revokes_scoped_tokens_over_rpc() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+
+    let issued = owner
+        .call(
+            "rpc.issue_token",
+            json!({ "scopes": ["sessions:read"], "ttl_secs": 60 }),
+        )
+        .await
+        .expect("issue");
+    let mut scoped = RpcClient::connect(&f.endpoint, issued["token"].as_str().expect("token"))
+        .await
+        .expect("scoped connects");
+    scoped
+        .call("sessions.list", Value::Null)
+        .await
+        .expect("allowed");
+    owner
+        .call("rpc.revoke_token", json!({ "id": issued["id"] }))
+        .await
+        .expect("revoke");
+    let after = scoped.call("sessions.list", Value::Null).await;
+
+    assert_eq!(issued["expires_in_secs"], 60);
+    assert_eq!(code(after), RpcErrorCode::Unauthorized);
+    assert_closed(&mut scoped).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_server_cannot_take_over_a_served_endpoint() {
+    let f = Fixture::start(RpcConfig::default());
+    let data = tempfile::tempdir().expect("data");
+    let api = Api::open(data.path(), LockedFields::default(), f.host.clone()).expect("api");
+    let auth = Authenticator::new(BearerToken::generate().expect("token"));
+
+    let second =
+        RpcServer::new(Arc::new(api), Arc::new(auth)).start(LocalApiState::Enabled, &f.endpoint);
+
+    assert!(matches!(second, Err(RpcError::AlreadyRunning(_))));
+    f.owner()
+        .await
+        .call("api.version", Value::Null)
+        .await
+        .expect("the first server still serves");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_beyond_the_limit_are_turned_away() {
+    let f = Fixture::start(RpcConfig {
+        max_connections: 1,
+        ..RpcConfig::default()
+    });
+    let mut first = f.owner().await;
+
+    let mut second = RpcClient::open(&f.endpoint).await.expect("open");
+    let busy = second.authenticate(&f.owner).await.expect_err("busy");
+
+    assert_eq!(busy.code(), Some(RpcErrorCode::ServerBusy));
+    first
+        .call("api.version", Value::Null)
+        .await
+        .expect("the first client is served");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_disconnects_cancels_its_pending_call() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut client = f.owner().await;
+
+    let wait = client.call(
+        "tabs.wait_for",
+        json!({ "tab": 1, "pattern": "$ ", "timeout_ms": 600_000 }),
+    );
+    let host_waits = async {
+        while !f.host.wait_started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result = wait => panic!("the wait finished on its own: {result:?}"),
+        () = host_waits => {}
+    }
+    drop(client);
+
+    for _ in 0..100 {
+        if f.host.wait_dropped.load(Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the host wait was not cancelled after the client left");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_releases_the_endpoint_for_a_new_server() {
+    let mut f = Fixture::start(RpcConfig::default());
+
+    f.handle.take().expect("handle").shutdown().await;
+
+    assert!(matches!(
+        RpcClient::open(&f.endpoint).await,
+        Err(RpcError::NotRunning(_))
+    ));
+    let restarted = RpcServer::new(f.api.clone(), f.auth.clone())
+        .start(LocalApiState::Enabled, &f.endpoint)
+        .expect("restart");
+    f.owner()
+        .await
+        .call("api.version", Value::Null)
+        .await
+        .expect("served again");
+    restarted.shutdown().await;
+    assert!(f.runtime.path().exists());
+}
+
+/// Windows: the anonymous logon is a second identity every thread can impersonate. A pipe with
+/// the default DACL lets it open the pipe for reading; ours must refuse it at the OS level,
+/// before any token is involved.
+#[cfg(windows)]
+mod windows_acl {
+    #![allow(unsafe_code)]
+
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, GENERIC_READ, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::{ImpersonateAnonymousToken, RevertToSelf};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
+    use windows_sys::Win32::System::Threading::GetCurrentThread;
+
+    use super::*;
+
+    /// Tries to open `path` for reading as the anonymous logon, on a thread of its own.
+    fn open_as_anonymous(path: &Path) -> io::Result<()> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        std::thread::spawn(move || {
+            // SAFETY: impersonation applies to this short-lived thread only and is reverted.
+            if unsafe { ImpersonateAnonymousToken(GetCurrentThread()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `wide` is NUL-terminated; a valid handle is closed right away.
+            let handle = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    GENERIC_READ,
+                    0,
+                    ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null_mut(),
+                )
+            };
+            let result = if handle == INVALID_HANDLE_VALUE {
+                Err(io::Error::last_os_error())
+            } else {
+                // SAFETY: `handle` was just opened.
+                unsafe { CloseHandle(handle) };
+                Ok(())
+            };
+            // SAFETY: ends this thread's impersonation.
+            unsafe { RevertToSelf() };
+            result
+        })
+        .join()
+        .expect("probe thread")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_identity_cannot_open_the_pipe_even_with_no_token_involved() {
+        let f = Fixture::start(RpcConfig::default());
+        let control = Endpoint::pipe(format!("{}-control", f.endpoint));
+        let _default_dacl = ServerOptions::new()
+            .create(control.path())
+            .expect("control pipe");
+
+        let ours = open_as_anonymous(f.endpoint.path());
+        let default = open_as_anonymous(control.path());
+
+        assert!(default.is_ok(), "the probe works: {default:?}");
+        let err = ours.expect_err("the owner-only DACL refuses another identity");
+        assert_eq!(err.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+        f.owner()
+            .await
+            .call("api.version", Value::Null)
+            .await
+            .expect("the owner still connects");
+    }
+}
+
+/// Unix: the directory is 0700 and the socket 0600. As root (CI), a thread switched to an
+/// unprivileged uid is a real second user: it must not reach the socket, while the same probe
+/// succeeds once the permissions are opened up.
+#[cfg(unix)]
+mod unix_permissions {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_socket_and_its_directory_are_private() {
+        let f = Fixture::start(RpcConfig::default());
+        let dir = f.endpoint.path().parent().expect("dir");
+
+        assert_eq!(fs::metadata(dir).expect("dir").mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::symlink_metadata(f.endpoint.path())
+                .expect("socket")
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn connect_as_nobody(path: &Path) -> std::io::Result<()> {
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            rustix::thread::set_thread_uid(rustix::process::Uid::from_raw(65534))?;
+            std::os::unix::net::UnixStream::connect(&path).map(drop)
+        })
+        .join()
+        .expect("probe thread")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_user_cannot_connect_even_with_no_token_involved() {
+        if !rustix::process::geteuid().is_root() {
+            eprintln!("skipped: switching to another uid needs root");
+            return;
+        }
+        let f = Fixture::start(RpcConfig::default());
+        let dir = f.endpoint.path().parent().expect("dir").to_owned();
+        fs::set_permissions(f.runtime.path(), Permissions::from_mode(0o755)).expect("chmod");
+
+        let denied = connect_as_nobody(f.endpoint.path());
+        fs::set_permissions(&dir, Permissions::from_mode(0o755)).expect("chmod");
+        fs::set_permissions(f.endpoint.path(), Permissions::from_mode(0o666)).expect("chmod");
+        let opened = connect_as_nobody(f.endpoint.path());
+
+        let err = denied.expect_err("another user is refused by the file system");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(opened.is_ok(), "the probe works: {opened:?}");
+    }
+}

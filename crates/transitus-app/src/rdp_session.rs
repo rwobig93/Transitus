@@ -387,7 +387,7 @@ impl RdpSessions {
         self.entries.contains_key(&tab)
     }
 
-    #[cfg(test)]
+    /// The tab's connection state (8-2's automation host reports it).
     pub fn state(&self, tab: TabId) -> Option<&ConnectionState> {
         self.entries.get(&tab).map(|entry| entry.connection.state())
     }

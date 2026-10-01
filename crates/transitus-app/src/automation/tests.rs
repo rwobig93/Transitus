@@ -1,0 +1,348 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use transitus_core::settings::{LockedFields, ProxyMode};
+use transitus_proto::lifecycle::ReconnectPolicy;
+use transitus_proto::transport::ConnectTarget;
+use transitus_script::api::{self, Api, ApiError, CancelToken, ErrorKind, TabKind, TabState};
+use transitus_script::host::{EngineRegistry, LogStream, MemoryLog, RunRequest, ScriptHost};
+
+use super::*;
+use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::session::spec::ConnectSpec;
+use crate::session::test_support::{Harness, RecordingTransport};
+use crate::session::transports::{Connector, Launch};
+use crate::widgets::remote_display::RemoteDisplay;
+use crate::workspace::{Content, TabId};
+
+/// Hands the one connection its recording transport.
+struct OneTransport(Mutex<VecDeque<RecordingTransport>>);
+
+impl Connector for OneTransport {
+    fn launch(&self, _spec: &ConnectSpec, _cols: u16, _rows: u16) -> Result<Launch, String> {
+        let transport = self
+            .0
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .expect("a transport");
+        Ok(Launch::spawn(
+            transport,
+            ConnectTarget::new("test"),
+            ReconnectPolicy::default(),
+            None,
+        ))
+    }
+}
+
+/// A harness with one connected Telnet tab.
+async fn connected() -> (Harness, TabId, RecordingTransport) {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(OneTransport(Mutex::new(VecDeque::from(
+        [transport.clone()],
+    ))));
+    let spec = ConnectSpec::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Telnet,
+            host: "core-sw1".into(),
+            port: 23,
+        },
+        &ProxyMode::System,
+    )
+    .expect("spec");
+    let _ = h
+        .sessions
+        .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
+    let tab = h.sessions.tabs().next().expect("tab");
+    h.pump_until(|h| h.sessions.is_connected(tab)).await;
+    (h, tab, transport)
+}
+
+fn ask<T>(
+    call: impl FnOnce(host::Answer<T>) -> HostCall,
+    live: &mut Live<'_>,
+) -> Result<T, ApiError> {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    call(crate::vnc::Reply::new(tx)).answer(live);
+    rx.try_recv().expect("answered")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_host_lists_tabs_and_refuses_text_on_remote_displays_and_unknown_tabs() {
+    let (mut h, tab, _transport) = connected().await;
+    let main = h.windows.main_window();
+    let display = h
+        .windows
+        .workspace_mut(main)
+        .expect("main workspace")
+        .open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+    let mut rdp = RdpSessions::default();
+    let mut live = Live {
+        sessions: &mut h.sessions,
+        rdp: &mut rdp,
+        windows: &mut h.windows,
+        data_dir: None,
+    };
+
+    let tabs = ask(HostCall::Tabs, &mut live).expect("tabs");
+    let remote = api::TabId(display.get());
+    let sent = ask(
+        |reply| HostCall::Send(remote, host::Bytes(b"x".to_vec()), reply),
+        &mut live,
+    );
+    let missing = ask(
+        |reply| HostCall::Screen(api::TabId(u64::MAX), reply),
+        &mut live,
+    );
+
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[0].id, api::TabId(tab.get()));
+    assert_eq!(tabs[0].kind, TabKind::Terminal);
+    assert_eq!(tabs[0].state, TabState::Connected);
+    assert_eq!(tabs[1].kind, TabKind::RemoteDisplay);
+    assert_eq!(sent.expect_err("remote").kind, ErrorKind::InvalidRequest);
+    assert_eq!(missing.expect_err("missing").kind, ErrorKind::NotFound);
+}
+
+/// End to end: a Lua script on its own thread sends to a terminal tab and waits for the reply
+/// through [`GuiHost`], while this test plays the UI thread answering its calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
+    let (mut h, _tab, transport) = connected().await;
+    let (events, mut rx) = mpsc::unbounded_channel();
+    let api = Api::open(
+        h.dir.path(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(events, None)),
+    )
+    .expect("api");
+    let scripts = ScriptHost::new(Arc::new(api), EngineRegistry::builtin());
+    let script = h.dir.path().join("show.lua");
+    std::fs::write(
+        &script,
+        r#"
+        local tab = transitus.tabs.list()[1]
+        assert(tab.kind == "terminal" and tab.state.state == "connected")
+        transitus.tabs.send_text{ tab = tab.id, text = "show version\r" }
+        local found = transitus.tabs.wait_for{
+            tab = tab.id, pattern = "Version \\d+", regex = true, timeout_ms = 10000,
+        }
+        print(found.text)
+        "#,
+    )
+    .expect("script");
+    let log = Arc::new(MemoryLog::default());
+    let request = RunRequest {
+        path: script,
+        args: BTreeMap::new(),
+        cancel: CancelToken::new(),
+        log: log.clone(),
+    };
+    let run = std::thread::spawn(move || scripts.run(request));
+    let mut rdp = RdpSessions::default();
+    let mut replied = false;
+
+    let served = tokio::time::timeout(Duration::from_secs(20), async {
+        while !run.is_finished() {
+            while let Ok(event) = rx.try_recv() {
+                if let Event::Host(call) = event {
+                    call.answer(&mut Live {
+                        sessions: &mut h.sessions,
+                        rdp: &mut rdp,
+                        windows: &mut h.windows,
+                        data_dir: None,
+                    });
+                }
+            }
+            h.pump();
+            if !replied && transport.written() == b"show version\r" {
+                transport.peer().send(b"IOS Version 15.2\r\nswitch# ").await;
+                replied = true;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    served.expect("the script finished");
+    run.join().expect("run thread").expect("script ran");
+    assert_eq!(log.lines(), [(LogStream::Output, "Version 15".to_owned())]);
+}
+
+/// End to end: an authenticated JSON-RPC client lists the open tab through the local server,
+/// the shared API and [`GuiHost`], while this test plays the UI thread answering host calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
+    use transitus_script::rpc::RpcClient;
+
+    use super::local_api::test_support::{TestEndpoint, client_token};
+
+    let (mut h, tab, _transport) = connected().await;
+    let mut automation = Automation::default();
+    let mut rx = automation.events_rx.take().expect("events");
+    let mut panels = Panels::default();
+    let _ = automation.open(h.dir.path(), LockedFields::default(), None, &mut panels);
+    let fixture = TestEndpoint::new();
+    automation.set_local_api(fixture.local_api());
+    let notice = automation.sync_local_api(&h.effective, &h.locked);
+    assert_eq!(notice, None);
+    assert!(automation.local_api_running());
+    let token = client_token(&automation.authenticator().expect("authenticator"));
+    let endpoint = fixture.endpoint.clone();
+    let client = tokio::spawn(async move {
+        let mut client = RpcClient::connect(&endpoint, &token).await.expect("client");
+        let sessions = client
+            .call("sessions.list", serde_json::json!({}))
+            .await
+            .expect("sessions");
+        let tabs = client
+            .call("tabs.list", serde_json::Value::Null)
+            .await
+            .expect("tabs");
+        (sessions, tabs)
+    });
+    let mut rdp = RdpSessions::default();
+
+    let answered = tokio::time::timeout(Duration::from_secs(20), async {
+        while !client.is_finished() {
+            while let Ok(event) = rx.try_recv() {
+                if let Event::Host(call) = event {
+                    call.answer(&mut Live {
+                        sessions: &mut h.sessions,
+                        rdp: &mut rdp,
+                        windows: &mut h.windows,
+                        data_dir: None,
+                    });
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    answered.expect("the client was answered");
+    let (sessions, tabs) = client.await.expect("client task");
+    assert_eq!(sessions, serde_json::json!([]));
+    assert_eq!(tabs.as_array().map(Vec::len), Some(1));
+    assert_eq!(tabs[0]["id"], serde_json::json!(tab.get()));
+}
+
+#[test]
+fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (events, mut rx) = mpsc::unbounded_channel();
+    let api = Api::open(
+        dir.path(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(events.clone(), None)),
+    )
+    .expect("api");
+    let library = ScriptLibrary::in_data_dir(dir.path());
+    library.ensure().expect("library");
+    std::fs::write(library.root().join("backup.lua"), "").expect("script");
+    std::fs::write(dir.path().join("outside.lua"), "").expect("outside");
+    let hooks = LibraryHooks {
+        library,
+        scripts: Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin())),
+        events,
+    };
+    let hook = |name: &str| ScriptHookId(name.to_owned());
+
+    assert!(hooks.is_registered(&hook("backup.lua")));
+    assert!(!hooks.is_registered(&hook("../outside.lua")));
+    assert_eq!(
+        hooks.run(&hook("missing.lua")),
+        Err(HookError::NotRegistered(hook("missing.lua")))
+    );
+    hooks.run(&hook("backup.lua")).expect("started");
+    assert!(matches!(rx.try_recv(), Ok(Event::Hook(name)) if name == "backup.lua"));
+}
+
+#[test]
+fn a_run_log_is_capped_for_the_panel() {
+    let (events, mut rx) = mpsc::unbounded_channel();
+    let log = PanelLog {
+        run: RunId(1),
+        events,
+        lines: AtomicUsize::new(0),
+    };
+
+    for _ in 0..MAX_RUN_LINES + 10 {
+        log.line(LogStream::Output, &"x".repeat(MAX_LINE_CHARS * 2));
+    }
+    log.line(LogStream::Error, "Lua: script.lua:9: boom");
+
+    let mut lines = Vec::new();
+    while let Ok(Event::Run(_, RunEvent::Line(stream, text))) = rx.try_recv() {
+        lines.push((stream, text));
+    }
+    assert_eq!(lines.len(), MAX_RUN_LINES + 2);
+    assert_eq!(lines[0].1.chars().count(), MAX_LINE_CHARS);
+    assert_eq!(lines[MAX_RUN_LINES].0, LogStream::Error);
+    assert_eq!(
+        lines.last(),
+        Some(&(LogStream::Error, "Lua: script.lua:9: boom".to_owned())),
+        "how the run ended is always shown"
+    );
+}
+
+/// Python runs (8-7) go through the local API: with it off they fail at once with the notice;
+/// with it serving they reach the runner (which here finds no bundled interpreter).
+#[test]
+fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
+    use super::local_api::test_support::{TestEndpoint, runtime, settings};
+
+    let rt = runtime();
+    let _guard = rt.enter();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut automation = Automation::default();
+    let mut panels = Panels::default();
+    let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
+    let fixture = TestEndpoint::new();
+    automation.set_local_api(fixture.local_api());
+    let script = dir.path().join("job.py");
+    std::fs::write(
+        &script,
+        "# transitus:capabilities\n# api = [\"sessions:read\"]\nprint('hi')\n",
+    )
+    .expect("script");
+    let run = |automation: &Automation| {
+        let started = std::time::Instant::now();
+        let result = automation
+            .scripts
+            .as_ref()
+            .expect("script host")
+            .run(RunRequest {
+                path: script.clone(),
+                args: BTreeMap::new(),
+                cancel: CancelToken::new(),
+                log: Arc::new(MemoryLog::default()),
+            });
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it did not hang"
+        );
+        result.expect_err("no interpreter or no local API")
+    };
+
+    let (off, locked) = settings(false, true);
+    let _ = automation.sync_local_api(&off, &locked);
+    let refused = run(&automation);
+    let (on, unlocked) = settings(true, false);
+    let _ = automation.sync_local_api(&on, &unlocked);
+    let served = automation.served.get().expect("served while running");
+    let reached = run(&automation);
+    automation.stop_local_api();
+
+    assert_eq!(refused.kind, ErrorKind::Unavailable);
+    assert_eq!(refused.message, strings::SCRIPTS_PYTHON_NEEDS_LOCAL_API);
+    assert_eq!(served.1, fixture.endpoint);
+    assert_ne!(reached.message, strings::SCRIPTS_PYTHON_NEEDS_LOCAL_API);
+    assert!(automation.served.get().is_none(), "cleared when stopped");
+}

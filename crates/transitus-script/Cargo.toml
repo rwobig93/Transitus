@@ -9,3 +9,58 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+regex = "1.13.1"
+schemars = { version = "1.2.2", features = ["uuid1"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = "0.7.19"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+uuid = { version = "1.26.1", features = ["serde"] }
+# 8-3 local JSON-RPC API: token generation, constant-time comparison and the OS keyring
+# (the versions transitus-vault uses).
+getrandom = "0.4.3"
+keyring = "4.2.0"
+subtle = "2.6.1"
+# 8-2: the Lua engine - Luau (built from source by luau0-src, needs a C++ compiler) for its
+# sandbox mode, memory limit and interrupt callback; `serde` converts API params and results.
+mlua = { version = "0.12.1", features = ["luau", "serde"] }
+# 8-2: script capability manifests are TOML; same version transitus-core uses.
+toml = "1.1.6"
+# 8-6: the JavaScript engine - QuickJS-NG (built from source with cc) for its memory limit and
+# interrupt handler; `classes` + `macro` give the opaque vault secret value a Rust-backed class.
+rquickjs = { version = "0.14.0", features = ["classes", "macro"] }
+
+# 8-3: the socket directory owner check (`geteuid`) without unsafe code.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["process"] }
+
+# 8-3: the named pipe's owner-only DACL and the client's server identity check.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    # 8-7: the Python runner's Job Object, its notification port, resuming the suspended child
+    # and the owner-only run directory.
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["macros", "rt", "rt-multi-thread", "test-util", "time"] }
+
+# 8-3: a second identity for the access-control tests (an unprivileged thread uid on Linux,
+# the anonymous token on Windows).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1.1.5", features = ["process", "thread"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

@@ -1,0 +1,132 @@
+# region Imports
+
+# Python native packages
+import json
+import os
+import stat
+import sys
+from typing import TYPE_CHECKING, Any, Self
+
+# Local packages
+from ._transport import Channel, default_endpoint, open_channel
+from .errors import RpcError, TransitusError
+
+# endregion
+
+# region Globals
+
+ENDPOINT_ENV = "TRANSITUS_API_ENDPOINT"
+TOKEN_FILE_ENV = "TRANSITUS_API_TOKEN_FILE"
+
+if TYPE_CHECKING:
+	# Gives `client.sessions.create(...)` and the rest their types from the generated stubs (api.pyi).
+	from .api import Transitus as _Namespaces
+else:
+	_Namespaces = object
+
+# endregion
+
+
+# region Classes
+
+
+class _Namespace:
+	"""One API namespace, such as `sessions`: attribute access names the function, calls take keyword parameters."""
+
+	def __init__(self, client: "TransitusClient", name: str) -> None:
+		self.__client = client
+		self.__name = name
+
+	def __getattr__(self, function: str) -> Any:
+		if function.startswith("_"):
+			raise AttributeError(function)
+		method = f"{self.__name}.{function}"
+
+		def invoke(**params: Any) -> Any:
+			return self.__client.call(method, params)
+
+		return invoke
+
+
+class TransitusClient(_Namespaces):
+	"""A connection to the local API of a running Transitus instance.
+
+	Use `TransitusClient.connect()`, then call API functions as `client.<namespace>.<function>(**params)`, for example
+	`client.sessions.create(folder=..., name=..., protocol=...)`; the stubs in `api.pyi` list them. A server error raises
+	`RpcError`. One request runs at a time, so a client is not for concurrent use from several threads.
+
+	The token is a secret: pass it in, or point `TRANSITUS_API_TOKEN_FILE` at a file only the current user can read.
+	"""
+
+	def __init__(self, channel: Channel, scopes: list[str]) -> None:
+		self.__channel = channel
+		self.__scopes = scopes
+		self.__next_id = 0
+
+	@property
+	def scopes(self) -> list[str]:
+		"""The scopes the token holds, as the server reported them."""
+		return list(self.__scopes)
+
+	@classmethod
+	def connect(cls, endpoint: str | None = None, token: str | None = None) -> Self:
+		"""Connects, checks the server is run by the current user, and authenticates.
+
+		:param endpoint: pipe path or socket path; defaults to `TRANSITUS_API_ENDPOINT`, then the current user's endpoint.
+		:param token: the bearer or scoped token; defaults to the contents of the file named by `TRANSITUS_API_TOKEN_FILE`.
+		"""
+		endpoint = endpoint or os.environ.get(ENDPOINT_ENV) or default_endpoint()
+		token = token or cls.__token_from_file()
+		channel = open_channel(endpoint)
+		try:
+			result = cls.__exchange(channel, 1, "rpc.authenticate", {"token": token})
+		except BaseException:
+			channel.close()
+			raise
+		client = cls(channel, list(result["scopes"]))
+		client.__next_id = 1
+		return client
+
+	def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
+		"""Calls `method` (such as `sessions.list`) and returns its result; raises `RpcError` on a server error."""
+		self.__next_id += 1
+		return self.__exchange(self.__channel, self.__next_id, method, params or {})
+
+	def close(self) -> None:
+		self.__channel.close()
+
+	def __enter__(self) -> Self:
+		return self
+
+	def __exit__(self, *_: object) -> None:
+		self.close()
+
+	def __getattr__(self, name: str) -> _Namespace:
+		if name.startswith("_"):
+			raise AttributeError(name)
+		return _Namespace(self, name)
+
+	@staticmethod
+	def __exchange(channel: Channel, request_id: int, method: str, params: dict[str, Any]) -> Any:
+		request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+		channel.send_line(json.dumps(request, separators=(",", ":")).encode())
+		response = json.loads(channel.read_line())
+		error = response.get("error")
+		if error is not None:
+			raise RpcError(error["code"], error["message"], (error.get("data") or {}).get("kind"))
+		if response.get("id") != request_id:
+			raise TransitusError("the server sent a response for another request")
+		return response.get("result")
+
+	@staticmethod
+	def __token_from_file() -> str:
+		path = os.environ.get(TOKEN_FILE_ENV)
+		if not path:
+			raise TransitusError(f"no token: pass token= or set {TOKEN_FILE_ENV} to a file holding it")
+		if sys.platform != "win32" and os.stat(path).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+			raise TransitusError(f"{path} is readable by other users; make it owner-only (mode 0600)")
+		with open(path, encoding="utf-8") as token_file:
+			return token_file.read().strip()
+
+
+# endregion

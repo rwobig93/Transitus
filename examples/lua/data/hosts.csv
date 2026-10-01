@@ -1,0 +1,4 @@
+name,host,port,profile
+core-sw1,10.0.0.1,22,
+core-sw2,10.0.0.2,22,
+edge-rtr1,10.0.1.1,2222,

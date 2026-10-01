@@ -1,0 +1,895 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use tempfile::TempDir;
+use transitus_core::button_bar::{ButtonAction, EscapedString, NoScriptEngine, ScriptHookId};
+use transitus_core::logging::Secret;
+use transitus_core::model::{
+    Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId,
+    HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProtocolConfig,
+    ProxyRef, Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
+    SshSessionConfig, TransferMode,
+};
+use transitus_vault::{EntryKind, KdfParams, KeyringKek, KeyringStore, Vault, VaultEntry};
+use uuid::Uuid;
+
+use crate::bundle::Entity;
+use crate::format::{HEADER_LEN, MAX_FILE_LEN};
+use crate::*;
+
+const FAST: KdfParams = KdfParams {
+    m_cost_kib: 8,
+    t_cost: 1,
+    p_cost: 1,
+};
+const SENTINEL: &str = "SECRET-SENTINEL-9f1c";
+const PASSPHRASE: &str = "correct horse battery staple";
+
+// Header field offsets, see `format`.
+const VERSION_AT: usize = 8;
+const T_COST_AT: usize = 16;
+const SALT_AT: usize = 24;
+const NONCE_AT: usize = 40;
+
+fn passphrase(text: &str) -> Passphrase {
+    Passphrase::new(Secret::new(text.to_owned())).expect("passphrase")
+}
+
+#[derive(Default)]
+struct MemoryKeyring(Mutex<HashMap<(String, String), Vec<u8>>>);
+
+impl KeyringStore for MemoryKeyring {
+    fn get(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> transitus_vault::Result<Option<Secret<Vec<u8>>>> {
+        let map = self.0.lock().expect("lock");
+        Ok(map
+            .get(&(service.to_owned(), account.to_owned()))
+            .map(|bytes| Secret::new(bytes.clone())))
+    }
+
+    fn set(&self, service: &str, account: &str, secret: &[u8]) -> transitus_vault::Result<()> {
+        let mut map = self.0.lock().expect("lock");
+        map.insert((service.to_owned(), account.to_owned()), secret.to_vec());
+        Ok(())
+    }
+
+    fn delete(&self, service: &str, account: &str) -> transitus_vault::Result<()> {
+        let mut map = self.0.lock().expect("lock");
+        map.remove(&(service.to_owned(), account.to_owned()));
+        Ok(())
+    }
+}
+
+/// One install: entity stores plus an unlocked vault.
+struct Install {
+    _dir: TempDir,
+    stores: Stores,
+    vault: Vault,
+}
+
+impl Install {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stores = Stores::open(&dir.path().join("data"), 3).expect("stores");
+        let kek = KeyringKek::with_store(Box::<MemoryKeyring>::default(), Uuid::new_v4());
+        kek.provision().expect("provision");
+        let vault = Vault::create(&dir.path().join("vault"), &kek).expect("vault");
+        Self {
+            _dir: dir,
+            stores,
+            vault,
+        }
+    }
+
+    fn save<T: Entity>(&self, item: &T) {
+        T::store(&self.stores).save(item).expect("save");
+    }
+
+    fn load<T: Entity>(&self, item: &T) -> Option<T> {
+        T::store(&self.stores)
+            .load(item.id())
+            .ok()
+            .map(|loaded| loaded.into_value())
+    }
+
+    fn count<T: Entity>(&self) -> usize {
+        T::store(&self.stores).list().expect("list").len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count::<Folder>() == 0
+            && self.count::<Session>() == 0
+            && self.count::<ColorProfile>() == 0
+            && self.count::<HighlightProfile>() == 0
+            && self.count::<KeepaliveProfile>() == 0
+            && self.count::<SshConfigProfile>() == 0
+            && self.count::<ButtonBar>() == 0
+            && self.vault.list_entries().expect("entries").is_empty()
+    }
+
+    fn export(&self, selection: &Selection) -> Vec<u8> {
+        Exporter::new(&self.stores)
+            .with_vault(&self.vault)
+            .with_kdf(FAST)
+            .export(selection, &passphrase(PASSPHRASE))
+            .expect("export")
+    }
+
+    fn preview(&mut self, bytes: &[u8]) -> Result<ImportPreview> {
+        let bundle = NativeImporter::new(passphrase(PASSPHRASE)).parse(bytes)?;
+        ImportPreview::new(bundle, &self.target())
+    }
+
+    fn import(&mut self, bytes: &[u8], resolutions: &Resolutions) -> Result<ImportReport> {
+        let preview = self.preview(bytes)?;
+        preview.apply(resolutions, &mut self.target())
+    }
+
+    fn target(&mut self) -> ImportTarget<'_> {
+        ImportTarget::new(&self.stores, &NoScriptEngine).with_vault(&mut self.vault)
+    }
+}
+
+fn folder(name: &str, parent: Option<FolderId>) -> Folder {
+    Folder {
+        id: FolderId::random(),
+        name: name.into(),
+        parent,
+        schema_version: Folder::SCHEMA_VERSION,
+    }
+}
+
+fn ssh_session(name: &str, folder: FolderId) -> Session {
+    Session {
+        id: SessionId::random(),
+        name: name.into(),
+        folder,
+        tags: vec!["core".into()],
+        protocol: ProtocolConfig::Ssh(SshSessionConfig {
+            host: format!("{name}.example"),
+            port: 22,
+            auth_method: SshAuthMethod::Password,
+            algorithm_profile: None,
+            credential: None,
+            proxy: None,
+            transfer_mode: TransferMode::default(),
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+    }
+}
+
+fn ssh_config(session: &mut Session) -> &mut SshSessionConfig {
+    match &mut session.protocol {
+        ProtocolConfig::Ssh(ssh) => ssh,
+        _ => unreachable!("fixture sessions are SSH"),
+    }
+}
+
+fn bar(name: &str, text: &str) -> ButtonBar {
+    ButtonBar {
+        id: ButtonBarId::random(),
+        name: name.into(),
+        buttons: vec![Button {
+            label: "Send".into(),
+            action: ButtonAction::SendString(EscapedString::parse(text).expect("button string")),
+        }],
+        schema_version: ButtonBar::SCHEMA_VERSION,
+    }
+}
+
+/// A source install with a nested tree, a jump host outside it, every profile kind, a bar
+/// and three credentials (session, proxy, button string).
+struct Sample {
+    root: Folder,
+    child: Folder,
+    other: Folder,
+    unrelated: Folder,
+    web: Session,
+    jump: Session,
+    stray: Session,
+    ssh_profile: SshConfigProfile,
+    color: ColorProfile,
+    highlight: HighlightProfile,
+    keepalive: KeepaliveProfile,
+    bar: ButtonBar,
+    session_credential: CredentialRef,
+    proxy_credential: CredentialRef,
+    bar_credential: CredentialRef,
+}
+
+impl Sample {
+    fn seed(install: &mut Install) -> Self {
+        let put = |vault: &mut Vault, kind: EntryKind| {
+            let entry = VaultEntry::new(kind);
+            vault.put_entry(&entry).expect("put entry");
+            entry.id
+        };
+        let session_credential = put(
+            &mut install.vault,
+            EntryKind::Password(Secret::new(SENTINEL.to_owned())),
+        );
+        let proxy_credential = put(
+            &mut install.vault,
+            EntryKind::SshKey {
+                private_key: Secret::new(vec![0, 1, 2, 255]),
+                passphrase: Some(Secret::new("key phrase".into())),
+            },
+        );
+        let bar_credential = put(
+            &mut install.vault,
+            EntryKind::Password(Secret::new("bar secret".into())),
+        );
+        put(
+            &mut install.vault,
+            EntryKind::Password(Secret::new("unreferenced".into())),
+        );
+
+        let root = folder("Datacenter", None);
+        let child = folder("Core", Some(root.id));
+        let other = folder("Bastions", None);
+        let unrelated = folder("Lab", None);
+        let ssh_profile = SshConfigProfile {
+            id: SshConfigProfileId::random(),
+            name: "Modern".into(),
+            kex: vec!["curve25519-sha256".into()],
+            host_key_algorithms: vec![],
+            ciphers: vec![],
+            macs: vec![],
+            compression: false,
+            allow_legacy: false,
+            schema_version: SshConfigProfile::SCHEMA_VERSION,
+        };
+        let mut jump = ssh_session("jump", other.id);
+        ssh_config(&mut jump).proxy = Some(ProxyRef::Http {
+            host: "proxy.example".into(),
+            port: 8080,
+            credential: Some(proxy_credential),
+        });
+        let mut web = ssh_session("web", child.id);
+        let ssh = ssh_config(&mut web);
+        ssh.credential = Some(session_credential);
+        ssh.algorithm_profile = Some(ssh_profile.id);
+        ssh.proxy = Some(ProxyRef::Session(jump.id));
+        let stray = ssh_session("stray", unrelated.id);
+        let color = ColorProfile {
+            id: ColorProfileId::random(),
+            name: "Solar".into(),
+            palette: [Rgb { r: 1, g: 2, b: 3 }; 16],
+            background: Rgb::default(),
+            foreground: Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            cursor: Rgb { r: 9, g: 9, b: 9 },
+            schema_version: ColorProfile::SCHEMA_VERSION,
+        };
+        let highlight = HighlightProfile {
+            id: HighlightProfileId::random(),
+            name: "Errors".into(),
+            rules: vec![],
+            schema_version: HighlightProfile::SCHEMA_VERSION,
+        };
+        let keepalive = KeepaliveProfile {
+            id: KeepaliveProfileId::random(),
+            name: "Firewall".into(),
+            protocol_keepalive: Some(std::time::Duration::from_secs(30)),
+            protocol_keepalive_count_max: Some(3),
+            tcp_keepalive: None,
+            custom: None,
+            schema_version: KeepaliveProfile::SCHEMA_VERSION,
+        };
+        let bar = bar("Ops", &format!("login {{vault:{}}}\\r", bar_credential.0));
+
+        for f in [&root, &child, &other, &unrelated] {
+            install.save(f);
+        }
+        for s in [&web, &jump, &stray] {
+            install.save(s);
+        }
+        install.save(&ssh_profile);
+        install.save(&color);
+        install.save(&highlight);
+        install.save(&keepalive);
+        install.save(&bar);
+        Self {
+            root,
+            child,
+            other,
+            unrelated,
+            web,
+            jump,
+            stray,
+            ssh_profile,
+            color,
+            highlight,
+            keepalive,
+            bar,
+            session_credential,
+            proxy_credential,
+            bar_credential,
+        }
+    }
+
+    /// The root folder subtree plus one of every profile kind and the bar.
+    fn selection(&self) -> Selection {
+        Selection {
+            folders: vec![self.root.id],
+            color_profiles: vec![self.color.id],
+            highlight_profiles: vec![self.highlight.id],
+            keepalive_profiles: vec![self.keepalive.id],
+            button_bars: vec![self.bar.id],
+            ..Selection::default()
+        }
+    }
+}
+
+fn password(vault: &Vault, id: CredentialRef) -> String {
+    match vault.get_entry(id).expect("entry").into_value().kind {
+        EntryKind::Password(password) => password.expose_secret().clone(),
+        other => panic!("not a password: {other:?}"),
+    }
+}
+
+#[test]
+fn round_trip_into_an_empty_store_recreates_the_selection_and_its_dependencies() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&sample.selection());
+
+    let mut target = Install::new();
+    let report = target.import(&file, &Resolutions::new()).expect("import");
+
+    assert_eq!(target.load(&sample.root), Some(sample.root.clone()));
+    assert_eq!(target.load(&sample.child), Some(sample.child.clone()));
+    assert_eq!(target.load(&sample.web), Some(sample.web.clone()));
+    // Pulled in as dependencies: the jump host, its folder and the session's SSH profile.
+    assert_eq!(target.load(&sample.jump), Some(sample.jump.clone()));
+    assert_eq!(target.load(&sample.other), Some(sample.other.clone()));
+    assert_eq!(
+        target.load(&sample.ssh_profile),
+        Some(sample.ssh_profile.clone())
+    );
+    assert_eq!(target.load(&sample.color), Some(sample.color.clone()));
+    assert_eq!(
+        target.load(&sample.highlight),
+        Some(sample.highlight.clone())
+    );
+    assert_eq!(
+        target.load(&sample.keepalive),
+        Some(sample.keepalive.clone())
+    );
+    assert_eq!(target.load(&sample.bar), Some(sample.bar.clone()));
+    // Not selected and not referenced.
+    assert_eq!(target.load(&sample.unrelated), None);
+    assert_eq!(target.load(&sample.stray), None);
+
+    assert_eq!(report.added.len(), 10);
+    assert!(report.overwritten.is_empty() && report.renamed.is_empty());
+    assert!(target.vault.list_entries().expect("entries").is_empty());
+}
+
+#[test]
+fn the_default_export_contains_no_credentials() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let selection = Selection::everything(&source.stores).expect("everything");
+    assert!(!selection.include_credentials);
+
+    let bundle = Exporter::new(&source.stores)
+        .with_vault(&source.vault)
+        .bundle(&selection)
+        .expect("bundle");
+    assert!(bundle.credentials.is_empty());
+
+    let file = source.export(&selection);
+    let parsed = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    assert!(parsed.credentials.is_empty());
+    assert_eq!(parsed.entities.sessions.len(), 3);
+    // Sessions keep their vault references; only the secrets stay home.
+    assert!(parsed.entities.sessions.contains(&sample.web));
+}
+
+#[test]
+fn credentials_round_trip_only_on_explicit_request() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let selection = Selection {
+        include_credentials: true,
+        ..sample.selection()
+    };
+    let file = source.export(&selection);
+    assert!(
+        !file
+            .windows(SENTINEL.len())
+            .any(|w| w == SENTINEL.as_bytes()),
+        "the export is encrypted"
+    );
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    let mut imported = target.vault.list_entries().expect("entries");
+    imported.sort_by_key(|id| id.0);
+    let mut expected = vec![
+        sample.session_credential,
+        sample.proxy_credential,
+        sample.bar_credential,
+    ];
+    expected.sort_by_key(|id| id.0);
+    assert_eq!(
+        imported, expected,
+        "only referenced credentials are exported"
+    );
+    assert_eq!(password(&target.vault, sample.session_credential), SENTINEL);
+    assert_eq!(password(&target.vault, sample.bar_credential), "bar secret");
+    match target
+        .vault
+        .get_entry(sample.proxy_credential)
+        .expect("entry")
+        .into_value()
+        .kind
+    {
+        EntryKind::SshKey {
+            private_key,
+            passphrase,
+        } => {
+            assert_eq!(private_key.expose_secret(), &[0, 1, 2, 255]);
+            assert_eq!(
+                passphrase.map(|p| p.expose_secret().clone()).as_deref(),
+                Some("key phrase")
+            );
+        }
+        other => panic!("wrong kind: {other:?}"),
+    }
+}
+
+#[test]
+fn credentials_need_an_unlocked_vault_on_both_ends() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let selection = Selection {
+        include_credentials: true,
+        ..sample.selection()
+    };
+    assert!(matches!(
+        Exporter::new(&source.stores).bundle(&selection),
+        Err(ImportError::VaultRequired)
+    ));
+
+    let file = source.export(&selection);
+    let mut target = Install::new();
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    assert!(matches!(
+        ImportPreview::new(bundle, &ImportTarget::new(&target.stores, &NoScriptEngine)),
+        Err(ImportError::VaultRequired)
+    ));
+    target.vault.lock();
+    assert!(matches!(
+        target.preview(&file),
+        Err(ImportError::VaultRequired)
+    ));
+}
+
+#[test]
+fn a_modified_ciphertext_or_header_fails_authentication_and_writes_nothing() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&Selection {
+        include_credentials: true,
+        ..sample.selection()
+    });
+    // Ciphertext start, middle and tag, then in-bounds header fields: salt, nonce and a
+    // KDF parameter. Only the AEAD (header as associated data) can catch the header edits.
+    let offsets = [
+        HEADER_LEN,
+        HEADER_LEN + (file.len() - HEADER_LEN) / 2,
+        file.len() - 1,
+        SALT_AT,
+        NONCE_AT + 23,
+        T_COST_AT + 3,
+    ];
+    let mut target = Install::new();
+    for offset in offsets {
+        let mut tampered = file.clone();
+        tampered[offset] ^= 0x02;
+        assert!(
+            matches!(
+                target.import(&tampered, &Resolutions::new()),
+                Err(ImportError::Decrypt)
+            ),
+            "byte {offset}"
+        );
+    }
+    assert!(target.is_empty());
+}
+
+#[test]
+fn a_wrong_passphrase_fails_like_tampering() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&sample.selection());
+
+    let result = NativeImporter::new(passphrase("not the passphrase")).parse(&file);
+
+    assert!(matches!(result, Err(ImportError::Decrypt)));
+}
+
+#[test]
+fn foreign_corrupt_and_future_files_are_rejected_before_any_key_derivation_or_write() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&sample.selection());
+    let mut target = Install::new();
+
+    let mut future = file.clone();
+    future[VERSION_AT..VERSION_AT + 2].copy_from_slice(&2u16.to_be_bytes());
+    let mut foreign = file.clone();
+    foreign[0] = b'X';
+    type Expected = fn(&ImportError) -> bool;
+    let cases: [(&str, Vec<u8>, Expected); 6] = [
+        ("future version", future, |e| {
+            matches!(e, ImportError::UnsupportedVersion(2))
+        }),
+        ("foreign magic", foreign, |e| {
+            matches!(e, ImportError::NotAnExport)
+        }),
+        ("empty", Vec::new(), |e| {
+            matches!(e, ImportError::NotAnExport)
+        }),
+        ("truncated header", file[..HEADER_LEN - 1].to_vec(), |e| {
+            matches!(e, ImportError::Malformed(_))
+        }),
+        ("no ciphertext", file[..HEADER_LEN + 15].to_vec(), |e| {
+            matches!(e, ImportError::Malformed(_))
+        }),
+        ("oversized", vec![0; MAX_FILE_LEN + 1], |e| {
+            matches!(e, ImportError::TooLarge { .. })
+        }),
+    ];
+    for (name, bytes, expected) in cases {
+        let err = target.import(&bytes, &Resolutions::new()).expect_err(name);
+        assert!(expected(&err), "{name}: {err:?}");
+    }
+    assert!(target.is_empty());
+}
+
+/// A header asking for 4 TiB of Argon2 memory, 11 passes or zero lanes is refused by the
+/// pure header parser; deriving with the first would abort the process.
+#[test]
+fn hostile_kdf_parameters_are_rejected_before_deriving() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&sample.selection());
+    let fields: [(usize, u32); 3] = [(12, u32::MAX), (16, 11), (20, 0)];
+
+    for (at, value) in fields {
+        let mut hostile = file.clone();
+        hostile[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        for result in [
+            Envelope::parse(&hostile).map(|_| ()),
+            NativeImporter::new(passphrase(PASSPHRASE))
+                .parse(&hostile)
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(ImportError::Malformed(reason)) if reason.contains("key derivation")),
+                "field at {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_payloads_fail_closed_without_panicking() {
+    let entities = |json: &str| {
+        let mut payload = (json.len() as u32).to_be_bytes().to_vec();
+        payload.extend_from_slice(json.as_bytes());
+        payload
+    };
+    let empty_json = serde_json::to_string(&Entities::default()).expect("json");
+    let with_count = |count: u32, tail: &[u8]| {
+        let mut payload = entities(&empty_json);
+        payload.extend_from_slice(&count.to_be_bytes());
+        payload.extend_from_slice(tail);
+        payload
+    };
+    let session = ssh_session("dup", FolderId::random());
+    let duplicate = serde_json::to_string(&Entities {
+        sessions: vec![session.clone(), session.clone()],
+        ..Entities::default()
+    })
+    .expect("json");
+    let mut old = folder("old", None);
+    old.schema_version = 0;
+    let old_schema = serde_json::to_string(&Entities {
+        folders: vec![old],
+        ..Entities::default()
+    })
+    .expect("json");
+    let mut credential = Uuid::new_v4().as_bytes().to_vec();
+    credential.push(9);
+
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("length past the end", vec![0, 0, 1, 0, b'{']),
+        ("not JSON", entities("{not json")),
+        ("unknown field", entities(r#"{"folders":[],"extra":1}"#)),
+        ("missing count", entities(&empty_json)),
+        ("count too large", with_count(u32::MAX, &[])),
+        ("count past the end", with_count(1, &[])),
+        ("unknown credential kind", with_count(1, &credential)),
+        ("trailing bytes", with_count(0, &[0])),
+        ("duplicate ids", with_count_json(&duplicate)),
+        ("old schema version", with_count_json(&old_schema)),
+    ];
+    for (name, payload) in cases {
+        assert!(ImportBundle::from_payload(&payload).is_err(), "{name}");
+    }
+    assert!(ImportBundle::from_payload(&with_count(0, &[])).is_ok());
+
+    fn with_count_json(json: &str) -> Vec<u8> {
+        let mut payload = (json.len() as u32).to_be_bytes().to_vec();
+        payload.extend_from_slice(json.as_bytes());
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        payload
+    }
+}
+
+/// Target already holds a changed copy of the root folder; returns the import file and that
+/// copy.
+fn conflicting_folder(source: &mut Install, target: &Install) -> (Sample, Vec<u8>, Folder) {
+    let sample = Sample::seed(source);
+    let file = source.export(&sample.selection());
+    let existing = Folder {
+        name: "Renamed locally".into(),
+        ..sample.root.clone()
+    };
+    target.save(&existing);
+    (sample, file, existing)
+}
+
+#[test]
+fn a_conflict_without_a_resolution_aborts_before_writing() {
+    let mut source = Install::new();
+    let mut target = Install::new();
+    let (sample, file, existing) = conflicting_folder(&mut source, &target);
+
+    let preview = target.preview(&file).expect("preview");
+    let conflicts: Vec<_> = preview.conflicts().map(|item| item.item).collect();
+    assert_eq!(conflicts, vec![sample.root.item()]);
+
+    let result = preview.apply(&Resolutions::new(), &mut target.target());
+
+    assert!(matches!(result, Err(ImportError::Unresolved(item)) if item == sample.root.item()));
+    assert_eq!(target.load(&sample.root), Some(existing));
+    assert_eq!(target.count::<Folder>(), 1);
+    assert_eq!(target.count::<Session>(), 0);
+}
+
+#[test]
+fn skip_keeps_the_existing_item_and_imported_references_point_at_it() {
+    let mut source = Install::new();
+    let mut target = Install::new();
+    let (sample, file, existing) = conflicting_folder(&mut source, &target);
+
+    let report = target
+        .import(&file, &Resolutions::all(ConflictResolution::Skip))
+        .expect("import");
+
+    assert_eq!(target.load(&sample.root), Some(existing));
+    assert_eq!(target.load(&sample.child), Some(sample.child.clone()));
+    assert_eq!(report.skipped, vec![sample.root.item()]);
+}
+
+#[test]
+fn overwrite_replaces_the_existing_item() {
+    let mut source = Install::new();
+    let mut target = Install::new();
+    let (sample, file, _) = conflicting_folder(&mut source, &target);
+    let mut resolutions = Resolutions::new();
+    resolutions.set(sample.root.item(), ConflictResolution::Overwrite);
+
+    let report = target.import(&file, &resolutions).expect("import");
+
+    assert_eq!(target.load(&sample.root), Some(sample.root.clone()));
+    assert_eq!(report.overwritten, vec![sample.root.item()]);
+}
+
+#[test]
+fn rename_imports_a_copy_and_repoints_the_imported_references() {
+    let mut source = Install::new();
+    let mut target = Install::new();
+    let (sample, file, existing) = conflicting_folder(&mut source, &target);
+    // A conflicting jump host too, so a session-to-session reference gets rewritten.
+    let local_jump = Session {
+        name: "local jump".into(),
+        ..sample.jump.clone()
+    };
+    target.save(&local_jump);
+
+    let report = target
+        .import(&file, &Resolutions::all(ConflictResolution::Rename))
+        .expect("import");
+
+    assert_eq!(target.load(&sample.root), Some(existing));
+    assert_eq!(target.load(&sample.jump), Some(local_jump));
+    let new_id = |item: ItemRef| {
+        report
+            .renamed
+            .iter()
+            .find(|renamed| renamed.from == item)
+            .map(|renamed| renamed.to.id)
+            .expect("renamed")
+    };
+    let root_copy = target
+        .stores
+        .folders
+        .load(FolderId(new_id(sample.root.item())))
+        .expect("copy")
+        .into_value();
+    assert_eq!(
+        root_copy.name,
+        format!("{}{RENAMED_SUFFIX}", sample.root.name)
+    );
+    let child = target.load(&sample.child).expect("child");
+    assert_eq!(child.parent, Some(root_copy.id));
+    let web = target.load(&sample.web).expect("web");
+    assert_eq!(
+        web.protocol.proxy(),
+        Some(&ProxyRef::Session(SessionId(new_id(sample.jump.item()))))
+    );
+}
+
+#[test]
+fn identical_items_are_skipped_without_a_resolution() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&sample.selection());
+    let mut target = Install::new();
+    target
+        .import(&file, &Resolutions::new())
+        .expect("first import");
+
+    let report = target
+        .import(&file, &Resolutions::new())
+        .expect("second import");
+
+    assert!(report.added.is_empty());
+    assert_eq!(report.skipped.len(), 10);
+}
+
+#[test]
+fn credentials_can_be_overwritten_but_not_renamed() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&Selection {
+        include_credentials: true,
+        ..sample.selection()
+    });
+    let mut target = Install::new();
+    target
+        .vault
+        .put_entry(&VaultEntry {
+            id: sample.session_credential,
+            kind: EntryKind::Password(Secret::new("old".into())),
+        })
+        .expect("put");
+    let credential = ItemRef {
+        kind: ItemKind::Credential,
+        id: sample.session_credential.0,
+    };
+
+    let renamed = target.import(&file, &Resolutions::all(ConflictResolution::Rename));
+    assert!(matches!(renamed, Err(ImportError::CannotRename(item)) if item == credential));
+    assert_eq!(password(&target.vault, sample.session_credential), "old");
+
+    let mut resolutions = Resolutions::new();
+    resolutions.set(credential, ConflictResolution::Overwrite);
+    target.import(&file, &resolutions).expect("overwrite");
+    assert_eq!(password(&target.vault, sample.session_credential), SENTINEL);
+}
+
+/// A directory squatting on one session's file name makes that write fail after every
+/// credential, profile, folder and bar was written; all of them must be rolled back.
+#[test]
+fn a_failed_write_rolls_back_every_earlier_write() {
+    let mut source = Install::new();
+    let mut target = Install::new();
+    let (sample, _, existing) = conflicting_folder(&mut source, &target);
+    let file = source.export(&Selection {
+        include_credentials: true,
+        ..sample.selection()
+    });
+    let blocker = target
+        .stores
+        .sessions
+        .dir()
+        .join(format!("{}.toml", sample.web.id.0));
+    std::fs::create_dir(&blocker).expect("blocker");
+
+    let result = target.import(&file, &Resolutions::all(ConflictResolution::Overwrite));
+
+    assert!(matches!(result, Err(ImportError::Aborted(_))), "{result:?}");
+    std::fs::remove_dir(&blocker).expect("remove blocker");
+    assert_eq!(target.load(&sample.root), Some(existing));
+    assert_eq!(target.count::<Folder>(), 1);
+    assert_eq!(target.count::<Session>(), 0);
+    assert_eq!(target.count::<ColorProfile>(), 0);
+    assert_eq!(target.count::<ButtonBar>(), 0);
+    assert_eq!(target.count::<SshConfigProfile>(), 0);
+    assert!(target.vault.list_entries().expect("entries").is_empty());
+}
+
+#[test]
+fn a_button_running_an_unregistered_script_hook_is_rejected() {
+    let mut install = Install::new();
+    let mut hooked = bar("Scripts", "x");
+    hooked.buttons[0].action = ButtonAction::RunScriptHook(ScriptHookId("deploy".into()));
+    let bundle = ImportBundle {
+        entities: Entities {
+            button_bars: vec![hooked],
+            ..Entities::default()
+        },
+        ..ImportBundle::default()
+    };
+
+    let result = ImportPreview::new(bundle, &install.target());
+
+    assert!(matches!(result, Err(ImportError::UnknownHook { .. })));
+}
+
+#[test]
+fn secrets_never_reach_debug_output_or_errors() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let bundle = Exporter::new(&source.stores)
+        .with_vault(&source.vault)
+        .bundle(&Selection {
+            include_credentials: true,
+            ..sample.selection()
+        })
+        .expect("bundle");
+    assert!(!format!("{bundle:?}").contains(SENTINEL));
+
+    let file = source.export(&sample.selection());
+    let err = NativeImporter::new(passphrase(SENTINEL))
+        .parse(&file)
+        .expect_err("wrong passphrase");
+    assert!(!format!("{err} {err:?}").contains(SENTINEL));
+}
+
+#[test]
+fn empty_passphrases_are_refused() {
+    assert!(matches!(
+        Passphrase::new(Secret::new(String::new())),
+        Err(ImportError::EmptyPassphrase)
+    ));
+}
+
+#[test]
+fn exports_use_the_vault_recommended_kdf_parameters() {
+    let install = Install::new();
+    assert_eq!(Exporter::new(&install.stores).kdf, KdfParams::RECOMMENDED);
+}
+
+#[test]
+fn a_missing_selected_item_fails_the_export() {
+    let install = Install::new();
+    let selection = Selection {
+        sessions: vec![SessionId::random()],
+        ..Selection::default()
+    };
+
+    assert!(matches!(
+        Exporter::new(&install.stores).bundle(&selection),
+        Err(ImportError::Load(_))
+    ));
+}

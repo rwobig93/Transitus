@@ -1,0 +1,347 @@
+// Transitus automation API 1.0 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+
+/** An error from one API operation, the same for every language and transport. */
+export interface ApiError {
+	kind: ErrorKind;
+	message: string;
+}
+
+/** The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`; removing or changing anything existing bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`). */
+export interface ApiVersion {
+	major: number;
+	minor: number;
+}
+
+/** Id of a saved broadcast group. */
+export type BroadcastGroupId = string;
+
+export interface BroadcastRequest {
+	/** Sent after `text` to complete a line; the text goes as typed when absent. */
+	line_ending?: LineEnding | null;
+	target: BroadcastTarget;
+	text: string;
+}
+
+/** The tabs a broadcast was written to. */
+export interface BroadcastResult {
+	tabs: TabId[];
+}
+
+/** Which tabs a broadcast goes to. */
+export type BroadcastTarget =
+	| { kind: "current_tab" }
+	| { kind: "all_tabs_in_window" }
+	| { kind: "all_tiles_in_view" }
+	| { kind: "tabs"; tabs: TabId[] }
+	| { group: BroadcastGroupId; kind: "group" };
+
+/** Id of a button bar. */
+export type ButtonBarId = string;
+
+/** A button bar and its button labels, in order; a button is invoked by its index. */
+export interface ButtonBarSummary {
+	buttons: string[];
+	id: ButtonBarId;
+	name: string;
+}
+
+export interface CreateFolderRequest {
+	name: string;
+	/** The parent folder; top level when absent. */
+	parent?: FolderId | null;
+}
+
+export interface CreateSessionRequest {
+	folder: FolderId;
+	name: string;
+	protocol: ProtocolConfig;
+	tags?: string[];
+}
+
+/** The language a script ran in. */
+export type EngineId = "lua" | "javascript" | "python";
+
+/** What went wrong, shared by API errors and script errors so callers branch on one set. */
+export type ErrorKind =
+	| "invalid_request"
+	| "unknown_method"
+	| "not_found"
+	| "permission_denied"
+	| "timeout"
+	| "cancelled"
+	| "resource_limit"
+	| "unavailable"
+	| "storage"
+	| "script";
+
+/** A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs. */
+export type Event =
+	| { event: "session_created"; session: SessionId }
+	| { event: "session_updated"; session: SessionId }
+	| { event: "session_deleted"; session: SessionId }
+	| { event: "folder_created"; folder: FolderId }
+	| { event: "folder_updated"; folder: FolderId }
+	| { event: "folder_deleted"; folder: FolderId }
+	| { event: "tab_opened"; tab: TabInfo }
+	| { event: "tab_state_changed"; state: TabState; tab: TabId }
+	| { event: "tab_closed"; tab: TabId };
+
+/** A folder of the session tree; `parent` is null at the top level. */
+export interface Folder {
+	id: FolderId;
+	name: string;
+	parent?: FolderId | null;
+}
+
+/** Id of a session folder. */
+export type FolderId = string;
+
+export interface FolderRequest {
+	id: FolderId;
+}
+
+/** One stack frame of a script error, as far as the engine reports it. */
+export interface Frame {
+	column?: number | null;
+	function?: string | null;
+	line?: number | null;
+	source?: string | null;
+}
+
+export interface InvokeButtonRequest {
+	bar: ButtonBarId;
+	/** Index of the button within the bar, from 0. */
+	button: number;
+	/** The tab the button acts on. */
+	tab: TabId;
+}
+
+/** The line terminator a broadcast line ends with. */
+export type LineEnding = "cr" | "lf" | "crlf";
+
+export interface ListProfilesRequest {
+	kind: ProfileKind;
+}
+
+export interface ListSessionsRequest {
+	/** Only the sessions directly in this folder; all sessions when absent. */
+	folder?: FolderId | null;
+}
+
+export interface MoveFolderRequest {
+	id: FolderId;
+	/** The new parent folder; top level when absent. */
+	parent?: FolderId | null;
+}
+
+export interface MoveSessionRequest {
+	folder: FolderId;
+	id: SessionId;
+}
+
+/** Parameters of a method that takes none. */
+export interface NoParams {
+}
+
+/** Id of a profile of any kind. */
+export type ProfileId = string;
+
+/** The profile types a session can refer to. */
+export type ProfileKind = "color" | "highlight" | "keepalive" | "ssh_config";
+
+/** A profile by id and name, enough to point a session at it. */
+export interface ProfileSummary {
+	id: ProfileId;
+	name: string;
+}
+
+/** Protocol settings exactly as stored for the session, tagged by `protocol`; the other fields depend on the protocol. */
+export interface ProtocolConfig {
+	protocol: "Ssh" | "Telnet" | "Serial" | "Rdp" | "Vnc";
+	[key: string]: unknown;
+}
+
+export interface ReadScrollbackRequest {
+	/** How many of the newest scrollback lines to return. */
+	lines: number;
+	tab: TabId;
+}
+
+export interface RenameFolderRequest {
+	id: FolderId;
+	name: string;
+}
+
+/** The visible screen of a terminal tab as text, one string per row. */
+export interface ScreenText {
+	cursor_column: number;
+	cursor_row: number;
+	lines: string[];
+}
+
+/** The one error shape every engine adapter and the out-of-process runner return, so the GUI log panel and the CLI handle a failure the same way whichever language raised it. */
+export interface ScriptError {
+	engine: EngineId;
+	/** Innermost frame first; empty when the engine has no stack to report. */
+	frames: Frame[];
+	kind: ErrorKind;
+	message: string;
+}
+
+export interface SendKeysRequest {
+	/** Key names as in a button bar's `{key:...}`: `enter`, `ctrl-c`, `f5`, `up`. */
+	keys: string[];
+	tab: TabId;
+}
+
+export interface SendTextRequest {
+	tab: TabId;
+	/** Sent exactly as given, as if typed; add `\r` to press Enter. */
+	text: string;
+}
+
+/** A saved session. */
+export interface Session {
+	folder: FolderId;
+	id: SessionId;
+	name: string;
+	protocol: ProtocolConfig;
+	tags: string[];
+}
+
+/** Id of a saved session. */
+export type SessionId = string;
+
+export interface SessionRequest {
+	id: SessionId;
+}
+
+/** Identifies an open tab for its lifetime; not stable across restarts (use the session id). */
+export type TabId = number;
+
+/** An open tab. */
+export interface TabInfo {
+	id: TabId;
+	kind: TabKind;
+	/** The saved session the tab was opened from; null for a quick connect. */
+	session?: SessionId | null;
+	state: TabState;
+	title: string;
+}
+
+/** What an open tab shows. */
+export type TabKind = "terminal" | "remote_display";
+
+export interface TabRequest {
+	tab: TabId;
+}
+
+/** The connection state of a tab, as the GUI shows it. */
+export type TabState =
+	| { state: "connecting" }
+	| { state: "connected" }
+	| { state: "reconnecting" }
+	| { reason: string; state: "disconnected" };
+
+export interface UpdateSessionRequest {
+	/** The full session as it should be stored; `id` names the session to replace. */
+	session: Session;
+}
+
+/** Id of a vault entry; never the secret itself. */
+export type VaultId = string;
+
+/** A vault entry by id only. It has no secret field: reading a secret is a separate, capability-gated call that no request reaches. */
+export interface VaultRef {
+	id: VaultId;
+}
+
+/** Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required. */
+export interface WaitForRequest {
+	/** Text to wait for. */
+	pattern: string;
+	/** Treat `pattern` as a regular expression instead of literal text. */
+	regex?: boolean;
+	tab: TabId;
+	/** Required: give up after this many milliseconds (at most one day). */
+	timeout_ms: number;
+}
+
+/** The text a wait-for matched. */
+export interface WaitMatch {
+	text: string;
+}
+
+/** The global `transitus` object scripts call; every method returns a Promise. */
+export interface Transitus {
+	api: {
+		/** The API version this build serves. */
+		version(): Promise<ApiVersion>;
+	};
+	sessions: {
+		/** Saved sessions, optionally only those directly in one folder. */
+		list(params?: ListSessionsRequest): Promise<Session[]>;
+		/** One saved session. */
+		get(params: SessionRequest): Promise<Session>;
+		/** Saves a new session in an existing folder. */
+		create(params: CreateSessionRequest): Promise<Session>;
+		/** Replaces a saved session; fields an admin policy locks must stay unchanged. */
+		update(params: UpdateSessionRequest): Promise<Session>;
+		/** Moves a session to another folder. */
+		move(params: MoveSessionRequest): Promise<Session>;
+		/** Deletes a saved session; its file keeps the usual backups. */
+		delete(params: SessionRequest): Promise<void>;
+		/** Opens a tab for a saved session and starts connecting, as a double click in the tree does. */
+		connect(params: SessionRequest): Promise<TabInfo>;
+	};
+	folders: {
+		/** Every folder. */
+		list(): Promise<Folder[]>;
+		/** Creates a folder. */
+		create(params: CreateFolderRequest): Promise<Folder>;
+		/** Renames a folder. */
+		rename(params: RenameFolderRequest): Promise<Folder>;
+		/** Moves a folder under another folder or to the top level; never into itself. */
+		move(params: MoveFolderRequest): Promise<Folder>;
+		/** Deletes an empty folder. */
+		delete(params: FolderRequest): Promise<void>;
+	};
+	profiles: {
+		/** Profiles of one kind by id and name. */
+		list(params: ListProfilesRequest): Promise<ProfileSummary[]>;
+	};
+	tabs: {
+		/** Every open tab. */
+		list(): Promise<TabInfo[]>;
+		/** Disconnects a tab and leaves it open. */
+		disconnect(params: TabRequest): Promise<void>;
+		/** Sends text to a terminal tab as if typed. */
+		send_text(params: SendTextRequest): Promise<void>;
+		/** Sends named keys to a terminal tab. */
+		send_keys(params: SendKeysRequest): Promise<void>;
+		/** The visible screen of a terminal tab. */
+		read_screen(params: TabRequest): Promise<ScreenText>;
+		/** The newest scrollback lines of a terminal tab, oldest first. */
+		read_scrollback(params: ReadScrollbackRequest): Promise<string[]>;
+		/** Waits until a terminal tab shows a pattern, failing after the mandatory timeout. */
+		wait_for(params: WaitForRequest): Promise<WaitMatch>;
+	};
+	broadcast: {
+		/** Sends text to several tabs at once (multi-session send). */
+		send(params: BroadcastRequest): Promise<BroadcastResult>;
+	};
+	button_bars: {
+		/** Every button bar with its button labels. */
+		list(): Promise<ButtonBarSummary[]>;
+		/** Runs one button of a bar against a tab, as a click does. */
+		invoke(params: InvokeButtonRequest): Promise<void>;
+	};
+	vault: {
+		/** Vault entries by id; secrets are never returned. */
+		list(): Promise<VaultRef[]>;
+	};
+}
+
+declare global {
+	const transitus: Transitus;
+}

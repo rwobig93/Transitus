@@ -1,0 +1,47 @@
+//! The versioned automation API (8-1): one object model over sessions, folders, profiles, tabs,
+//! broadcast, button bars, vault references and events. Lua (8-2) and JavaScript (8-6) bind it
+//! in-process, and the JSON-RPC server (8-3) exposes it to out-of-process clients such as the
+//! Python runner (8-7); none defines operations of its own.
+//!
+//! - [`Request`] is every method with its params; [`Request::from_json`] parses the JSON-RPC
+//!   form, [`Request::METHODS`] lists the names to register.
+//! - [`Api::call`] runs a request: store operations through [`ApiStore`] (the GUI's own 2-2
+//!   stores), live ones through the GUI's [`Host`], bounded by a [`CancelToken`].
+//! - Secrets never travel through a request: [`Api::resolve_secret`] needs a [`SecretGrant`].
+//! - [`ApiSchema`] and [`Typings`] generate the checked-in `schema/` and `typings/` files;
+//!   regenerate them with `scripts/regenerate-api.sh` after changing the model.
+
+mod cancel;
+mod error;
+mod events;
+mod host;
+mod model;
+mod policy;
+mod request;
+mod schema;
+mod service;
+mod store;
+mod typings;
+mod version;
+
+pub use cancel::CancelToken;
+pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
+pub use events::Events;
+pub use host::{Host, HostFuture, SecretGrant};
+pub use model::{
+    BroadcastResult, BroadcastTarget, ButtonBarSummary, Event, Folder, LineEnding, ProfileKind,
+    ProfileSummary, ScreenText, Session, TabId, TabInfo, TabKind, TabState, VaultRef, WaitMatch,
+};
+pub use policy::SessionPolicy;
+pub use request::{
+    BroadcastRequest, CreateFolderRequest, CreateSessionRequest, FolderRequest,
+    InvokeButtonRequest, ListProfilesRequest, ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT,
+    MethodInfo, MoveFolderRequest, MoveSessionRequest, NoParams, ReadScrollbackRequest,
+    RenameFolderRequest, Request, SendKeysRequest, SendTextRequest, SessionRequest, TabRequest,
+    UpdateSessionRequest, WaitForRequest, WaitPattern,
+};
+pub use schema::ApiSchema;
+pub use service::Api;
+pub use store::ApiStore;
+pub use typings::{Typings, TypingsError, TypingsTarget};
+pub use version::ApiVersion;

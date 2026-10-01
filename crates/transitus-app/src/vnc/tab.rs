@@ -372,6 +372,13 @@ impl VncTab {
         }
     }
 
+    /// Ends the connection and keeps the tab, as the bar's Disconnect does (8-2's automation).
+    pub fn disconnect(&self) {
+        if let Some(handle) = self.handle() {
+            handle.close();
+        }
+    }
+
     fn handle(&self) -> Option<&SessionHandle> {
         self.live.as_ref().map(|live| &live.handle)
     }

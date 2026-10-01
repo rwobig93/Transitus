@@ -1,0 +1,134 @@
+use std::collections::HashMap;
+
+use crate::apply::ImportTarget;
+use crate::bundle::{ImportBundle, ItemRef};
+use crate::error::Result;
+
+/// A source format Transitus can import. Every importer turns untrusted source bytes into an
+/// [`ImportBundle`]; previewing, conflict resolution and the all-or-nothing write are shared
+/// ([`ImportPreview`]), so no importer touches storage itself.
+pub trait Importer {
+    /// Parses one source file. Must be pure, bounded and panic-free on any input (each
+    /// implementation is a fuzz target), and must never execute or interpret a field as code.
+    fn parse(&self, bytes: &[u8]) -> Result<ImportBundle>;
+}
+
+/// A source field an importer had no mapping for. Holds the field's name, never its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmappedField {
+    /// The source item (session, folder) the field belongs to.
+    pub item: String,
+    pub field: String,
+}
+
+/// How a previewed item relates to the target store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemStatus {
+    /// No item with this id exists; it will be added.
+    New,
+    /// An equal item already exists; it is skipped without asking.
+    Identical,
+    /// A different item with this id exists; it needs a [`ConflictResolution`].
+    Conflict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewItem {
+    pub item: ItemRef,
+    /// Display name; for credentials only their kind, never their value.
+    pub name: String,
+    pub status: ItemStatus,
+}
+
+/// What to do with one conflicting item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictResolution {
+    /// Keep the existing item; references to it inside the import point at the existing one.
+    Skip,
+    /// Import under a new id with [`crate::RENAMED_SUFFIX`] appended to the name, and point
+    /// the import's own references at the copy. Not available for credentials, whose id is
+    /// their identity (button strings refer to it).
+    Rename,
+    /// Replace the existing item.
+    Overwrite,
+}
+
+/// The chosen resolution per conflicting item, with an optional fallback for the rest. A
+/// conflict with neither fails the import before anything is written.
+#[derive(Clone, Debug, Default)]
+pub struct Resolutions {
+    each: HashMap<ItemRef, ConflictResolution>,
+    otherwise: Option<ConflictResolution>,
+}
+
+impl Resolutions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `resolution` for every conflict.
+    pub fn all(resolution: ConflictResolution) -> Self {
+        Self {
+            each: HashMap::new(),
+            otherwise: Some(resolution),
+        }
+    }
+
+    pub fn set(&mut self, item: ItemRef, resolution: ConflictResolution) -> &mut Self {
+        self.each.insert(item, resolution);
+        self
+    }
+
+    pub fn get(&self, item: ItemRef) -> Option<ConflictResolution> {
+        self.each.get(&item).copied().or(self.otherwise)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Renamed {
+    pub from: ItemRef,
+    pub to: ItemRef,
+}
+
+/// What an applied import did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub added: Vec<ItemRef>,
+    pub overwritten: Vec<ItemRef>,
+    pub renamed: Vec<Renamed>,
+    /// Identical items and conflicts resolved with [`ConflictResolution::Skip`].
+    pub skipped: Vec<ItemRef>,
+    pub unmapped: Vec<UnmappedField>,
+}
+
+/// A dry run: the bundle checked against the target, listing what would be added, skipped
+/// or needs a decision, without writing anything. [`ImportPreview::apply`] performs it.
+#[derive(Debug)]
+pub struct ImportPreview {
+    pub(crate) bundle: ImportBundle,
+    items: Vec<PreviewItem>,
+}
+
+impl ImportPreview {
+    /// Validates the bundle (structure, script hooks, vault availability for credentials)
+    /// and classifies every item against `target`.
+    pub fn new(bundle: ImportBundle, target: &ImportTarget<'_>) -> Result<Self> {
+        let items = target.classify(&bundle)?;
+        Ok(Self { bundle, items })
+    }
+
+    /// Every item in write order.
+    pub fn items(&self) -> &[PreviewItem] {
+        &self.items
+    }
+
+    pub fn conflicts(&self) -> impl Iterator<Item = &PreviewItem> {
+        self.items
+            .iter()
+            .filter(|item| item.status == ItemStatus::Conflict)
+    }
+
+    pub fn unmapped(&self) -> &[UnmappedField] {
+        &self.bundle.unmapped
+    }
+}

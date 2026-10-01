@@ -1,0 +1,829 @@
+//! SecureCRT session import.
+//!
+//! SecureCRT keeps one `.ini` file per session under `Config/Sessions/`, nested in folders that
+//! mirror the session manager's tree. Each line is `T:"Name"=value` where `T` is `S` (string,
+//! rest of the line), `D` (DWORD, up to 8 hex digits), `Z` (multi-string: a hex count, then that
+//! many indented lines) or `B` (binary: a hex byte length, then indented lines of hex bytes).
+//!
+//! Verified from public samples and tools: the line grammar and the four types, UTF-8 with an
+//! optional BOM and CRLF lines, `Protocol Name`, `Hostname`, `Username`, `[SSH2] Port` (Telnet
+//! uses `Port`), `Password` / `Password V2` (encrypted), the serial keys `Com Port`, `Baud Rate`,
+//! `Parity`, `Stop Bits`, `Data Bits`, `DTR Flow Control`, `DSR Flow`, `RTS Flow Control`,
+//! `CTS Flow`, `XON Flow`, `Emulation`, and the special files `__FolderData__.ini` and
+//! `Default.ini`.
+//!
+//! Fail-closed strictness (assumptions from the samples): DWORDs are exactly eight hex digits and
+//! the file ends with a line break; anything else is treated as a cut-off file.
+//!
+//! Not verified against real files (documented assumptions): the `RDP` protocol name and its
+//! `[RDP] Port` key, `SSH2 Authentications V2`, the numeric parity values above 2 (Win32 DCB order),
+//! and whether folder or session names are percent-encoded on disk (they are used as found).
+//!
+//! Passwords are never decrypted: password and login-script fields are reported as unmapped by
+//! name, and their values are dropped while parsing. Transitus has no username or port-forward
+//! fields on a session, so `Username` and the port-forward tables are unmapped too.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use transitus_core::model::{
+    DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,
+    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDisplaySettings, RdpSecurity,
+    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
+    StopBits, TelnetSessionConfig, TransferMode,
+};
+use transitus_vault::{EntryKind, VaultEntry};
+
+use crate::bundle::ImportBundle;
+use crate::error::{ImportError, Result};
+use crate::importer::{Importer, UnmappedField};
+
+/// Largest single session file; real ones are a few KiB to a few tens of KiB.
+const MAX_FILE_LEN: usize = 1024 * 1024;
+/// Default cap on session files and folders read by [`SecureCrtImporter::import_dir`].
+const MAX_ENTRIES: usize = 10_000;
+const MAX_TOTAL_LEN: usize = 64 * 1024 * 1024;
+const MAX_DEPTH: usize = 16;
+const MAX_KEYS: usize = 10_000;
+const MAX_NAME_LEN: usize = 256;
+const MAX_MULTI_ENTRIES: usize = 10_000;
+const MAX_UNMAPPED: usize = 500_000;
+const MAX_TEXT_LEN: usize = 4096;
+const MAX_TERMINAL_TYPE_LEN: usize = 32;
+const DEFAULT_ROOT_NAME: &str = "SecureCRT";
+const FOLDER_DATA_FILE: &str = "__FolderData__.ini";
+const DEFAULT_SESSION_FILE: &str = "Default.ini";
+const DEFAULT_BAUD_RATE: u32 = 38_400;
+const DEFAULT_TERMINAL_TYPE: &str = "xterm";
+
+/// Imports SecureCRT sessions. [`Importer::parse`] reads one session file (the fuzz target);
+/// [`SecureCrtImporter::import_dir`] reads a whole `Sessions` tree. Everything lands under one
+/// root folder because a Transitus session always has a folder.
+///
+/// A file that is not a valid session fails the whole import. A valid session of a protocol
+/// Transitus has no equivalent for (SSH1, RLogin, Raw, TAPI) is skipped and reported as an
+/// unmapped `Protocol Name`.
+pub struct SecureCrtImporter {
+    root_name: String,
+    max_entries: usize,
+}
+
+impl Default for SecureCrtImporter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SecureCrtImporter {
+    pub fn new() -> Self {
+        Self {
+            root_name: DEFAULT_ROOT_NAME.to_owned(),
+            max_entries: MAX_ENTRIES,
+        }
+    }
+
+    /// Name of the folder that holds everything imported (default `SecureCRT`).
+    pub fn with_root_name(mut self, name: impl Into<String>) -> Self {
+        self.root_name = name.into();
+        self
+    }
+
+    /// Caps the session files plus folders [`Self::import_dir`] will visit.
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries;
+        self
+    }
+
+    /// Reads a SecureCRT `Config` folder (or its `Sessions` folder) and merges every session
+    /// into one bundle. Bounded in file size, file count, depth and total bytes; symlinks are
+    /// not followed; any bad file fails the import before anything is returned.
+    pub fn import_dir(&self, dir: &Path) -> Result<ImportBundle> {
+        let sessions = dir.join("Sessions");
+        let start = if sessions.is_dir() {
+            sessions
+        } else {
+            dir.to_path_buf()
+        };
+        let mut walk = Walk {
+            collector: Collector::new(&self.root_name),
+            max_entries: self.max_entries,
+            entries: 0,
+            total_len: 0,
+        };
+        walk.folder(&start, &mut Vec::new())?;
+        walk.collector.finish()
+    }
+}
+
+impl Importer for SecureCrtImporter {
+    fn parse(&self, bytes: &[u8]) -> Result<ImportBundle> {
+        let mut collector = Collector::new(&self.root_name);
+        collector.add(&[], None, bytes)?;
+        collector.finish()
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ImportError {
+    ImportError::Invalid(message.into())
+}
+
+/// Recursive reader of a `Sessions` tree.
+struct Walk {
+    collector: Collector,
+    max_entries: usize,
+    entries: usize,
+    total_len: usize,
+}
+
+impl Walk {
+    fn folder(&mut self, dir: &Path, path: &mut Vec<String>) -> Result<()> {
+        if path.len() > MAX_DEPTH {
+            return Err(invalid("folders are nested too deeply"));
+        }
+        let mut children = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        children.sort_by_key(|child| child.file_name());
+        for child in children {
+            let kind = child.file_type()?;
+            let name = child
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid("a file or folder name is not valid UTF-8"))?;
+            if kind.is_dir() {
+                self.count_entry()?;
+                path.push(name);
+                self.folder(&child.path(), path)?;
+                path.pop();
+            } else if kind.is_file() && Self::is_session_file(&name) {
+                self.count_entry()?;
+                self.file(&child.path(), path, &name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_session_file(name: &str) -> bool {
+        let is_ini = Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"));
+        is_ini && name != FOLDER_DATA_FILE && name != DEFAULT_SESSION_FILE
+    }
+
+    fn count_entry(&mut self) -> Result<()> {
+        self.entries += 1;
+        if self.entries > self.max_entries {
+            return Err(invalid(format!(
+                "more than {} session files and folders",
+                self.max_entries
+            )));
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, file: &Path, folders: &[String], name: &str) -> Result<()> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(file)?
+            .take(MAX_FILE_LEN as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        self.total_len += bytes.len();
+        if self.total_len > MAX_TOTAL_LEN {
+            return Err(ImportError::TooLarge {
+                limit: MAX_TOTAL_LEN,
+            });
+        }
+        let stem = Path::new(name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(name);
+        self.collector
+            .add(folders, Some(stem), &bytes)
+            .map_err(|error| match error {
+                ImportError::Invalid(message) => {
+                    invalid(format!("{}: {message}", Collector::label(folders, stem)))
+                }
+                other => other,
+            })
+    }
+}
+
+/// Accumulates sessions and the folder tree they hang from.
+struct Collector {
+    root_name: String,
+    folders: HashMap<Vec<String>, FolderId>,
+    bundle: ImportBundle,
+}
+
+impl Collector {
+    fn new(root_name: &str) -> Self {
+        Self {
+            root_name: root_name.to_owned(),
+            folders: HashMap::new(),
+            bundle: ImportBundle::default(),
+        }
+    }
+
+    fn label(folders: &[String], name: &str) -> String {
+        folders
+            .iter()
+            .map(String::as_str)
+            .chain([name])
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// Adds the session in `bytes`, living in the SecureCRT folder `folders`, named `name` (the
+    /// file stem; the host when absent).
+    fn add(&mut self, folders: &[String], name: Option<&str>, bytes: &[u8]) -> Result<()> {
+        let ini = IniFile::parse(bytes)?;
+        let Some(mapped) = MappedSession::from_ini(&ini)? else {
+            let label = Self::label(folders, name.unwrap_or("session"));
+            return self.report(&label, ["Protocol Name".to_owned()]);
+        };
+        let name = name.unwrap_or(&mapped.default_name).to_owned();
+        let label = Self::label(folders, &name);
+        let folder = self.folder_for(folders);
+        self.report(&label, mapped.unmapped)?;
+        let entities = &mut self.bundle.entities;
+        entities.sessions.push(Session {
+            id: SessionId::random(),
+            name,
+            folder,
+            tags: Vec::new(),
+            protocol: mapped.protocol,
+            schema_version: Session::SCHEMA_VERSION,
+        });
+        self.bundle.credentials.extend(mapped.key_file);
+        Ok(())
+    }
+
+    fn report(&mut self, item: &str, fields: impl IntoIterator<Item = String>) -> Result<()> {
+        for field in fields {
+            if self.bundle.unmapped.len() >= MAX_UNMAPPED {
+                return Err(invalid("too many fields without a Transitus equivalent"));
+            }
+            self.bundle.unmapped.push(UnmappedField {
+                item: item.to_owned(),
+                field,
+            });
+        }
+        Ok(())
+    }
+
+    /// The folder for a path below the root, creating it and its ancestors on first use.
+    fn folder_for(&mut self, path: &[String]) -> FolderId {
+        let mut parent = None;
+        let mut id = None;
+        for depth in 0..=path.len() {
+            let key = path[..depth].to_vec();
+            let name = match depth {
+                0 => self.root_name.clone(),
+                _ => path[depth - 1].clone(),
+            };
+            let folder = *self.folders.entry(key).or_insert_with(|| {
+                let folder = Folder {
+                    id: FolderId::random(),
+                    name,
+                    parent,
+                    schema_version: Folder::SCHEMA_VERSION,
+                };
+                let id = folder.id;
+                self.bundle.entities.folders.push(folder);
+                id
+            });
+            parent = Some(folder);
+            id = Some(folder);
+        }
+        id.expect("the root is always visited")
+    }
+
+    fn finish(self) -> Result<ImportBundle> {
+        self.bundle.validate()?;
+        Ok(self.bundle)
+    }
+}
+
+/// One typed value of a session file. Only what mapping needs is kept: multi-string and binary
+/// contents are validated and dropped, and secrets never leave the parser.
+enum Value {
+    Text(String),
+    Dword(u32),
+    Multi,
+    Binary,
+    Secret,
+}
+
+struct Entry {
+    name: String,
+    value: Value,
+}
+
+/// A parsed session file: every key in file order, no key twice.
+struct IniFile {
+    entries: Vec<Entry>,
+}
+
+enum Pending {
+    Multi { name: String, left: usize },
+    Binary { name: String, left: usize },
+}
+
+impl IniFile {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_FILE_LEN {
+            return Err(ImportError::TooLarge {
+                limit: MAX_FILE_LEN,
+            });
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| invalid("not valid UTF-8 text"))?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        // SecureCRT ends every line with a line break, so a file without one was cut off.
+        if !text.ends_with('\n') {
+            return Err(invalid(
+                "the file does not end with a line break (truncated)",
+            ));
+        }
+        let mut ini = Self {
+            entries: Vec::new(),
+        };
+        let mut pending = None;
+        for (index, line) in text.lines().enumerate() {
+            ini.line(line, &mut pending)
+                .map_err(|reason| invalid(format!("line {}: {reason}", index + 1)))?;
+        }
+        if pending.is_some() {
+            return Err(invalid(
+                "the file ends inside a multi-line value (truncated)",
+            ));
+        }
+        let mut seen = HashSet::with_capacity(ini.entries.len());
+        if let Some(entry) = ini.entries.iter().find(|e| !seen.insert(e.name.as_str())) {
+            return Err(invalid(format!("key `{}` appears twice", entry.name)));
+        }
+        Ok(ini)
+    }
+
+    fn line(&mut self, line: &str, pending: &mut Option<Pending>) -> Result<(), &'static str> {
+        let indented = line.starts_with([' ', '\t']);
+        match pending.take() {
+            Some(Pending::Multi { name, left }) if indented || line.is_empty() => {
+                self.continue_multi(pending, name, left)
+            }
+            Some(Pending::Binary { name, left }) if indented => {
+                let tokens = hex_byte_count(line)?;
+                let left = left
+                    .checked_sub(tokens)
+                    .ok_or("more binary data than declared")?;
+                self.continue_binary(pending, name, left)
+            }
+            Some(_) => Err("a multi-line value is cut short"),
+            None if line.trim().is_empty() => Ok(()),
+            None if indented => Err("indented line outside a multi-line value"),
+            None => self.header(line, pending),
+        }
+    }
+
+    fn continue_multi(
+        &mut self,
+        pending: &mut Option<Pending>,
+        name: String,
+        left: usize,
+    ) -> Result<(), &'static str> {
+        match left - 1 {
+            0 => self.push(name, Value::Multi),
+            left => *pending = Some(Pending::Multi { name, left }),
+        }
+        Ok(())
+    }
+
+    fn continue_binary(
+        &mut self,
+        pending: &mut Option<Pending>,
+        name: String,
+        left: usize,
+    ) -> Result<(), &'static str> {
+        match left {
+            0 => self.push(name, Value::Binary),
+            left => *pending = Some(Pending::Binary { name, left }),
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, name: String, value: Value) {
+        let value = if is_secret_name(&name) {
+            Value::Secret
+        } else {
+            value
+        };
+        self.entries.push(Entry { name, value });
+    }
+
+    /// `T:"Name"=value`
+    fn header(&mut self, line: &str, pending: &mut Option<Pending>) -> Result<(), &'static str> {
+        if self.entries.len() >= MAX_KEYS {
+            return Err("too many keys");
+        }
+        let (kind, rest) = line
+            .split_once(":\"")
+            .ok_or("not a `T:\"Name\"=value` line")?;
+        let (name, value) = rest
+            .split_once("\"=")
+            .ok_or("not a `T:\"Name\"=value` line")?;
+        if name.is_empty() || name.len() > MAX_NAME_LEN || name.chars().any(char::is_control) {
+            return Err("invalid key name");
+        }
+        let name = name.to_owned();
+        match kind {
+            "S" => self.push(name, Value::Text(value.to_owned())),
+            "D" => self.push(name, Value::Dword(parse_dword(value)?)),
+            "Z" => match parse_dword(value)? as usize {
+                0 => self.push(name, Value::Multi),
+                count if count <= MAX_MULTI_ENTRIES => {
+                    *pending = Some(Pending::Multi { name, left: count })
+                }
+                _ => return Err("multi-string count is too large"),
+            },
+            "B" => match parse_dword(value)? as usize {
+                0 => self.push(name, Value::Binary),
+                len if len <= MAX_FILE_LEN => *pending = Some(Pending::Binary { name, left: len }),
+                _ => return Err("binary length is too large"),
+            },
+            _ => return Err("unknown value type"),
+        }
+        Ok(())
+    }
+
+    fn get(&self, name: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.name == name)
+    }
+}
+
+fn parse_dword(text: &str) -> Result<u32, &'static str> {
+    // SecureCRT always writes eight digits, so a shorter value is a cut-off line.
+    if text.len() != 8 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("not an eight digit hexadecimal DWORD");
+    }
+    u32::from_str_radix(text, 16).map_err(|_| "not an eight digit hexadecimal DWORD")
+}
+
+/// Number of bytes on a line of whitespace-separated two-digit hex tokens.
+fn hex_byte_count(line: &str) -> Result<usize, &'static str> {
+    line.split_whitespace().try_fold(0usize, |count, token| {
+        if token.len() == 2 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(count + 1)
+        } else {
+            Err("not a hex byte")
+        }
+    })
+}
+
+/// Keys whose values must not be retained at all (encrypted passwords and login scripts).
+fn is_secret_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("password") || lower.contains("passphrase") || lower.starts_with("login script")
+}
+
+/// Typed reads of an [`IniFile`] that remember which keys were used; the rest are unmapped.
+struct Fields<'a> {
+    ini: &'a IniFile,
+    used: HashSet<&'a str>,
+}
+
+impl<'a> Fields<'a> {
+    fn new(ini: &'a IniFile) -> Self {
+        Self {
+            ini,
+            used: HashSet::new(),
+        }
+    }
+
+    fn mark(&mut self, name: &str) -> Option<&'a Entry> {
+        let entry = self.ini.get(name)?;
+        self.used.insert(entry.name.as_str());
+        Some(entry)
+    }
+
+    fn text(&mut self, name: &str) -> Result<Option<&'a str>> {
+        match self.mark(name).map(|entry| &entry.value) {
+            None => Ok(None),
+            Some(Value::Text(text)) => Ok(Some(text.trim())),
+            Some(_) => Err(invalid(format!("`{name}` is not a string"))),
+        }
+    }
+
+    fn dword(&mut self, name: &str) -> Result<Option<u32>> {
+        match self.mark(name).map(|entry| &entry.value) {
+            None => Ok(None),
+            Some(Value::Dword(value)) => Ok(Some(*value)),
+            Some(_) => Err(invalid(format!("`{name}` is not a DWORD"))),
+        }
+    }
+
+    /// A DWORD used as an on/off switch.
+    fn flag(&mut self, name: &str) -> Result<bool> {
+        Ok(self.dword(name)?.is_some_and(|value| value != 0))
+    }
+
+    /// Names of the keys nothing read, in file order.
+    fn unread(&self) -> Vec<String> {
+        self.ini
+            .entries
+            .iter()
+            .filter(|entry| !self.used.contains(entry.name.as_str()))
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Ssh2,
+    Telnet,
+    Serial,
+    Rdp,
+}
+
+impl Kind {
+    fn from_name(name: &str) -> Option<Self> {
+        [
+            ("SSH2", Self::Ssh2),
+            ("Telnet", Self::Telnet),
+            ("Serial", Self::Serial),
+            ("RDP", Self::Rdp),
+        ]
+        .into_iter()
+        .find(|(label, _)| label.eq_ignore_ascii_case(name))
+        .map(|(_, kind)| kind)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ssh2 => "SSH2",
+            Self::Telnet => "Telnet",
+            Self::Serial => "Serial",
+            Self::Rdp => "RDP",
+        }
+    }
+
+    fn default_port(self) -> u16 {
+        match self {
+            Self::Ssh2 => 22,
+            Self::Telnet => 23,
+            Self::Serial => 0,
+            Self::Rdp => 3389,
+        }
+    }
+}
+
+/// One session file mapped onto the domain model.
+struct MappedSession {
+    /// Name to use when the file gives none: the host or serial port.
+    default_name: String,
+    protocol: ProtocolConfig,
+    key_file: Option<VaultEntry>,
+    unmapped: Vec<String>,
+}
+
+impl MappedSession {
+    /// `None` for a valid session of a protocol Transitus has no equivalent for.
+    fn from_ini(ini: &IniFile) -> Result<Option<Self>> {
+        let mut fields = Fields::new(ini);
+        let protocol = fields
+            .text("Protocol Name")?
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| invalid("not a SecureCRT session: no `Protocol Name`"))?;
+        let Some(kind) = Kind::from_name(protocol) else {
+            return Ok(None);
+        };
+        fields.flag("Is Session")?;
+
+        let mut mapped = match kind {
+            Kind::Serial => Self::serial(&mut fields)?,
+            _ => Self::network(kind, &mut fields)?,
+        };
+        mapped.unmapped = fields.unread();
+        Ok(Some(mapped))
+    }
+
+    fn network(kind: Kind, fields: &mut Fields<'_>) -> Result<Self> {
+        let host = host(fields.text("Hostname")?)?;
+        let port = port(kind, fields)?;
+        let mut key_file = None;
+        let protocol = match kind {
+            Kind::Ssh2 => {
+                key_file = key_file_entry(fields.text("Identity Filename V2")?)?;
+                let auth_method =
+                    ssh_auth_method(fields.text("SSH2 Authentications V2")?, &key_file);
+                read_firewall(fields)?;
+                ProtocolConfig::Ssh(SshSessionConfig {
+                    host: host.clone(),
+                    port,
+                    auth_method,
+                    algorithm_profile: None,
+                    credential: key_file.as_ref().map(|entry| entry.id),
+                    proxy: None,
+                    transfer_mode: TransferMode::default(),
+                })
+            }
+            Kind::Telnet => {
+                read_firewall(fields)?;
+                ProtocolConfig::Telnet(TelnetSessionConfig {
+                    host: host.clone(),
+                    port,
+                    terminal_type: terminal_type(fields)?,
+                    credential: None,
+                    proxy: None,
+                })
+            }
+            Kind::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
+                host: host.clone(),
+                port,
+                display: RdpDisplaySettings::default(),
+                credential: None,
+                proxy: None,
+                security: RdpSecurity::default(),
+                reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+                channels: RdpChannelSettings::default(),
+            }),
+            Kind::Serial => unreachable!("serial sessions are mapped by `serial`"),
+        };
+        Ok(Self {
+            default_name: host,
+            protocol,
+            key_file,
+            unmapped: Vec::new(),
+        })
+    }
+
+    fn serial(fields: &mut Fields<'_>) -> Result<Self> {
+        let port = fields
+            .text("Com Port")?
+            .filter(|port| !port.is_empty())
+            .ok_or_else(|| invalid("serial session without `Com Port`"))?;
+        plain_text("Com Port", port, MAX_NAME_LEN)?;
+
+        let baud_rate = fields.dword("Baud Rate")?.unwrap_or(DEFAULT_BAUD_RATE);
+        if baud_rate == 0 {
+            return Err(invalid("`Baud Rate` is zero"));
+        }
+        let data_bits = match fields.dword("Data Bits")?.unwrap_or(8) {
+            5 => DataBits::Five,
+            6 => DataBits::Six,
+            7 => DataBits::Seven,
+            8 => DataBits::Eight,
+            _ => return Err(invalid("`Data Bits` is not 5, 6, 7 or 8")),
+        };
+        let mut unsupported = Vec::new();
+        let parity = match fields.dword("Parity")?.unwrap_or(0) {
+            0 => Parity::None,
+            1 => Parity::Odd,
+            2 => Parity::Even,
+            // Mark and space parity have no Transitus equivalent.
+            3 | 4 => {
+                unsupported.push("Parity");
+                Parity::None
+            }
+            _ => return Err(invalid("`Parity` is not a known setting")),
+        };
+        let stop_bits = match fields.dword("Stop Bits")?.unwrap_or(0) {
+            0 => StopBits::One,
+            2 => StopBits::Two,
+            // 1.5 stop bits has no Transitus equivalent.
+            1 => {
+                unsupported.push("Stop Bits");
+                StopBits::One
+            }
+            _ => return Err(invalid("`Stop Bits` is not a known setting")),
+        };
+        let flow_control = serial_flow_control(fields)?;
+
+        // Settings whose value could not be mapped stay in the report as if unread.
+        for name in unsupported {
+            fields.used.remove(name);
+        }
+        Ok(Self {
+            default_name: port.to_owned(),
+            protocol: ProtocolConfig::Serial(SerialSessionConfig {
+                port: port.to_owned(),
+                baud_rate,
+                data_bits,
+                parity,
+                stop_bits,
+                flow_control,
+                credential: None,
+            }),
+            key_file: None,
+            unmapped: Vec::new(),
+        })
+    }
+}
+
+fn plain_text(name: &str, value: &str, max: usize) -> Result<()> {
+    if value.len() > max || value.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "`{name}` is too long or has control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn host(value: Option<&str>) -> Result<String> {
+    let host = value
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| invalid("session without `Hostname`"))?;
+    plain_text("Hostname", host, 253)?;
+    if host.chars().any(char::is_whitespace) {
+        return Err(invalid("`Hostname` contains whitespace"));
+    }
+    Ok(host.to_owned())
+}
+
+/// `[SSH2] Port` style key first, then plain `Port`; the protocol default when neither is set.
+fn port(kind: Kind, fields: &mut Fields<'_>) -> Result<u16> {
+    let specific = format!("[{}] Port", kind.label());
+    let value = match fields.dword(&specific)? {
+        Some(value) => Some(value),
+        None => fields.dword("Port")?,
+    };
+    match value {
+        None => Ok(kind.default_port()),
+        Some(value) => u16::try_from(value)
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or_else(|| invalid("`Port` is not between 1 and 65535")),
+    }
+}
+
+/// A session key file becomes a vault reference to the path; the file is never read.
+fn key_file_entry(path: Option<&str>) -> Result<Option<VaultEntry>> {
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return Ok(None);
+    };
+    plain_text("Identity Filename V2", path, MAX_TEXT_LEN)?;
+    Ok(Some(VaultEntry::new(EntryKind::KeyFileRef(PathBuf::from(
+        path,
+    )))))
+}
+
+/// The first authentication method SecureCRT lists that Transitus supports; a key file
+/// implies public key, else password.
+fn ssh_auth_method(listed: Option<&str>, key_file: &Option<VaultEntry>) -> SshAuthMethod {
+    let first = listed.and_then(|list| {
+        list.split(',').find_map(|method| match method.trim() {
+            "publickey" => Some(SshAuthMethod::PublicKey),
+            "password" => Some(SshAuthMethod::Password),
+            "keyboard-interactive" => Some(SshAuthMethod::KeyboardInteractive),
+            _ => None,
+        })
+    });
+    first.unwrap_or(if key_file.is_some() {
+        SshAuthMethod::PublicKey
+    } else {
+        SshAuthMethod::Password
+    })
+}
+
+/// Reads `Firewall Name`; only `None` is a no-op, a named firewall (defined in SecureCRT's
+/// global config) stays unmapped because it cannot be resolved from the session file.
+fn read_firewall(fields: &mut Fields<'_>) -> Result<()> {
+    if let Some(name) = fields.text("Firewall Name")?
+        && !name.is_empty()
+        && !name.eq_ignore_ascii_case("none")
+    {
+        fields.used.remove("Firewall Name");
+    }
+    Ok(())
+}
+
+/// The emulation name as a TERM-style word; anything that is not one stays unmapped.
+fn terminal_type(fields: &mut Fields<'_>) -> Result<String> {
+    let Some(emulation) = fields.text("Emulation")? else {
+        return Ok(DEFAULT_TERMINAL_TYPE.to_owned());
+    };
+    let word = emulation.to_ascii_lowercase();
+    if word.is_empty()
+        || word.len() > MAX_TERMINAL_TYPE_LEN
+        || !word.chars().all(|c| c.is_ascii_graphic())
+    {
+        fields.used.remove("Emulation");
+        return Ok(DEFAULT_TERMINAL_TYPE.to_owned());
+    }
+    Ok(word)
+}
+
+/// RTS/CTS means hardware flow control, else XON/XOFF means software. DTR/DSR flow has no
+/// Transitus equivalent and stays unmapped when switched on.
+fn serial_flow_control(fields: &mut Fields<'_>) -> Result<FlowControl> {
+    let hardware = fields.flag("RTS Flow Control")? | fields.flag("CTS Flow")?;
+    let software = fields.flag("XON Flow")?;
+    for name in ["DTR Flow Control", "DSR Flow"] {
+        if !fields.flag(name)? {
+            continue;
+        }
+        fields.used.remove(name);
+    }
+    Ok(match (hardware, software) {
+        (true, _) => FlowControl::Hardware,
+        (false, true) => FlowControl::Software,
+        (false, false) => FlowControl::None,
+    })
+}

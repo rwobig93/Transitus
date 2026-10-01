@@ -8,4 +8,32 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# Crypto crates and features match transitus-vault, so export files use the vault's primitives.
 [dependencies]
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+base64ct = { version = "1.8.3", features = ["alloc"] }
+cbc = { version = "0.2.1", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+# Remmina's saved passwords are 3DES-CBC; this is read-only legacy decryption for import.
+des = { version = "0.9.0", features = ["zeroize"] }
+getrandom = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+# PuTTY import derives stable item ids from session names.
+sha2 = "0.11.0"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+uuid = { version = "1.26.1", features = ["v4", "serde"] }
+zeroize = "1.9.0"
+
+# PuTTY import reads the registry on Windows only, with the version transitus-core uses.
+[target."cfg(windows)".dependencies]
+winreg = "0.56.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+# Checks that converted PuTTY host keys parse as real known_hosts lines.
+transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
+transitus-vault = { version = "0.1.0", path = "../transitus-vault", features = ["test-util"] }

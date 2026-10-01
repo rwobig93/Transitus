@@ -1,0 +1,443 @@
+//! The GUI's side of 8-1's automation API: [`GuiHost`] implements [`Host`] for any caller
+//! thread (a script run, 8-3's JSON-RPC server) by sending each operation to the UI thread as
+//! a [`HostCall`], where [`HostCall::answer`] runs it against the same registries the user's
+//! clicks go through: 5-11's `Sessions` for terminal tabs, the RDP and VNC registries for
+//! remote display tabs. Vault reads need no UI state and run on the caller's thread.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot};
+use transitus_core::broadcast::SendTarget;
+use transitus_core::logging::Secret;
+use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionId};
+use transitus_core::storage::TypedStore;
+use transitus_script::api::{
+    self, ApiError, ErrorKind, Host, HostFuture, ScreenText, TabInfo, TabKind, TabState, WaitMatch,
+    WaitPattern,
+};
+use transitus_vault::{EntryKind, Vault, VaultError};
+
+use super::Event;
+use crate::panels::command_panel::OpenTabs;
+use crate::rdp_session::RdpSessions;
+use crate::session::Sessions;
+use crate::session::connect::ConnectionState;
+use crate::session::spec::SessionKey;
+use crate::vnc::Reply;
+use crate::vnc::tab::{self as vnc_tab, VncTab};
+use crate::window_modes::WindowModes;
+use crate::workspace::{Content, TabId};
+
+/// How often a wait-for looks at the tab's text again.
+const WAIT_POLL: Duration = Duration::from_millis(100);
+/// Scrollback lines a wait-for searches besides the screen, so output that scrolled past
+/// between two looks is still found.
+const WAIT_SCROLLBACK: usize = 200;
+/// Backups of the broadcast group store opened for reading.
+const STORE_BACKUPS: usize = 3;
+
+/// Where the answer to a [`HostCall`] goes.
+pub type Answer<T> = Reply<Result<T, ApiError>>;
+
+/// Bytes going to a tab; they may be a secret, so `Debug` shows only the length.
+#[derive(Clone)]
+pub struct Bytes(pub Vec<u8>);
+
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+/// One live operation for the UI thread, with where its answer goes.
+#[derive(Clone, Debug)]
+pub enum HostCall {
+    Tabs(Answer<Vec<TabInfo>>),
+    /// Answered by the app after it opened the session's tab, see `Automation::connected`.
+    Connect(SessionId, Answer<TabInfo>),
+    Disconnect(api::TabId, Answer<()>),
+    Send(api::TabId, Bytes, Answer<()>),
+    Screen(api::TabId, Answer<ScreenText>),
+    Scrollback(api::TabId, u32, Answer<Vec<String>>),
+    /// The recent scrollback and the screen as one text, for wait-for.
+    Text(api::TabId, Answer<String>),
+    Broadcast(SendTarget<api::TabId>, Bytes, Answer<Vec<api::TabId>>),
+}
+
+/// The UI state a [`HostCall`] is answered from, borrowed from the app for one call.
+pub struct Live<'a> {
+    pub sessions: &'a mut Sessions,
+    pub rdp: &'a mut RdpSessions,
+    pub windows: &'a mut WindowModes,
+    pub data_dir: Option<&'a Path>,
+}
+
+impl HostCall {
+    /// Runs the call and sends its answer. `Connect` is not answered here.
+    pub fn answer(self, live: &mut Live<'_>) {
+        match self {
+            Self::Tabs(reply) => {
+                reply.send(Ok(live.tabs()));
+            }
+            Self::Connect(_, reply) => {
+                reply.send(Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "connecting is handled by the app",
+                )));
+            }
+            Self::Disconnect(tab, reply) => {
+                reply.send(live.disconnect(tab));
+            }
+            Self::Send(tab, bytes, reply) => {
+                reply.send(live.send(tab, &bytes.0));
+            }
+            Self::Screen(tab, reply) => {
+                reply.send(live.screen(tab));
+            }
+            Self::Scrollback(tab, lines, reply) => {
+                reply.send(live.scrollback(tab, lines as usize));
+            }
+            Self::Text(tab, reply) => {
+                reply.send(live.text(tab));
+            }
+            Self::Broadcast(target, bytes, reply) => {
+                reply.send(Ok(live.broadcast(&target, &bytes.0)));
+            }
+        }
+    }
+}
+
+impl Live<'_> {
+    /// Every open tab of every window, in window and tab order.
+    pub fn tabs(&mut self) -> Vec<TabInfo> {
+        let open: Vec<(TabId, Option<SessionId>, String, TabKind)> = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .filter_map(|tab| {
+                let kind = match tab.content() {
+                    Content::Terminal(_) => TabKind::Terminal,
+                    Content::RemoteDisplay(_) => TabKind::RemoteDisplay,
+                    Content::Placeholder { .. } => return None,
+                };
+                let session = match tab.session().and_then(|key| key.parse().ok()) {
+                    Some(SessionKey::Saved(id)) => Some(id),
+                    _ => None,
+                };
+                Some((tab.id(), session, tab.title().to_owned(), kind))
+            })
+            .collect();
+        open.into_iter()
+            .map(|(tab, session, title, kind)| TabInfo {
+                id: api::TabId(tab.get()),
+                session,
+                title,
+                kind,
+                state: self.state(tab, kind),
+            })
+            .collect()
+    }
+
+    /// The tab with the API's id `tab`, and what it shows.
+    fn find(&self, tab: api::TabId) -> Result<(TabId, TabKind), ApiError> {
+        self.windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|open| open.id().get() == tab.0)
+            .and_then(|open| match open.content() {
+                Content::Terminal(_) => Some((open.id(), TabKind::Terminal)),
+                Content::RemoteDisplay(_) => Some((open.id(), TabKind::RemoteDisplay)),
+                Content::Placeholder { .. } => None,
+            })
+            .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)))
+    }
+
+    /// A terminal tab, or the error for a missing or remote display tab.
+    fn terminal(&self, tab: api::TabId) -> Result<TabId, ApiError> {
+        match self.find(tab)? {
+            (id, TabKind::Terminal) => Ok(id),
+            (_, TabKind::RemoteDisplay) => Err(ApiError::invalid(
+                "text operations do not apply to a remote display tab",
+            )),
+        }
+    }
+
+    fn state(&mut self, tab: TabId, kind: TabKind) -> TabState {
+        let terminal = match kind {
+            TabKind::Terminal => self.sessions.state(tab),
+            TabKind::RemoteDisplay => self.rdp.state(tab),
+        };
+        if let Some(state) = terminal {
+            return match state {
+                ConnectionState::Connecting => TabState::Connecting,
+                ConnectionState::Connected => TabState::Connected,
+                ConnectionState::Reconnecting => TabState::Reconnecting,
+                ConnectionState::Disconnected(reason) => TabState::Disconnected {
+                    reason: reason.text(),
+                },
+            };
+        }
+        match self
+            .windows
+            .display_tab_mut::<VncTab>(tab)
+            .map(|(_, vnc)| vnc.state())
+        {
+            Some(vnc_tab::TabState::Connected) => TabState::Connected,
+            Some(vnc_tab::TabState::Connecting) => TabState::Connecting,
+            Some(vnc_tab::TabState::Reconnecting { .. }) => TabState::Reconnecting,
+            Some(vnc_tab::TabState::Closed { error: Some(error) }) => TabState::Disconnected {
+                reason: error.clone(),
+            },
+            _ => TabState::Disconnected {
+                reason: String::new(),
+            },
+        }
+    }
+
+    fn disconnect(&mut self, tab: api::TabId) -> Result<(), ApiError> {
+        let (id, kind) = self.find(tab)?;
+        match kind {
+            TabKind::Terminal => self.sessions.disconnect(id),
+            TabKind::RemoteDisplay if self.rdp.state(id).is_some() => self.rdp.disconnect(id),
+            TabKind::RemoteDisplay => {
+                if let Some((_, vnc)) = self.windows.display_tab_mut::<VncTab>(id) {
+                    vnc.disconnect();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, tab: api::TabId, bytes: &[u8]) -> Result<(), ApiError> {
+        let id = self.terminal(tab)?;
+        if self.sessions.send(id, bytes) {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "the tab is not connected or its input is full",
+            ))
+        }
+    }
+
+    fn screen(&self, tab: api::TabId) -> Result<ScreenText, ApiError> {
+        let terminal = self.terminal_of(tab)?;
+        let grid = terminal.parser().grid();
+        let cursor = grid.cursor();
+        Ok(ScreenText {
+            lines: grid.visible_rows().map(|row| row.text()).collect(),
+            cursor_row: u32::try_from(cursor.row).unwrap_or(u32::MAX),
+            cursor_column: u32::try_from(cursor.col).unwrap_or(u32::MAX),
+        })
+    }
+
+    fn scrollback(&self, tab: api::TabId, lines: usize) -> Result<Vec<String>, ApiError> {
+        let terminal = self.terminal_of(tab)?;
+        let mut newest: Vec<String> = terminal
+            .parser()
+            .scrollback()
+            .iter()
+            .rev()
+            .take(lines)
+            .map(|row| row.text())
+            .collect();
+        newest.reverse();
+        Ok(newest)
+    }
+
+    fn text(&self, tab: api::TabId) -> Result<String, ApiError> {
+        let mut lines = self.scrollback(tab, WAIT_SCROLLBACK)?;
+        lines.extend(self.screen(tab)?.lines);
+        Ok(lines.join("\n"))
+    }
+
+    fn terminal_of(
+        &self,
+        tab: api::TabId,
+    ) -> Result<&crate::widgets::terminal::Terminal, ApiError> {
+        let id = self.terminal(tab)?;
+        self.windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|open| open.id() == id)
+            .and_then(|open| open.content().terminal())
+            .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)))
+    }
+
+    /// Resolves `target` as 6-1's send panel does and writes to each tab; returns the tabs
+    /// written to.
+    fn broadcast(&self, target: &SendTarget<api::TabId>, bytes: &[u8]) -> Vec<api::TabId> {
+        let open = OpenTabs::collect(self.windows, self.sessions);
+        let by_number: HashMap<u64, TabId> =
+            open.rows.iter().map(|row| (row.id.get(), row.id)).collect();
+        let target = match target {
+            SendTarget::CurrentTab => SendTarget::CurrentTab,
+            SendTarget::AllTabsInWindow => SendTarget::AllTabsInWindow,
+            SendTarget::AllTilesInView => SendTarget::AllTilesInView,
+            SendTarget::Selected(tabs) => SendTarget::Selected(
+                tabs.iter()
+                    .filter_map(|tab| by_number.get(&tab.0).copied())
+                    .collect(),
+            ),
+            SendTarget::Group(group) => SendTarget::Group(*group),
+        };
+        let groups = self.groups();
+        target
+            .resolve(&open.context, &groups, &HashSet::new())
+            .into_iter()
+            .filter(|tab| self.sessions.send(*tab, bytes))
+            .map(|tab| api::TabId(tab.get()))
+            .collect()
+    }
+
+    fn groups(&self) -> Vec<BroadcastGroup> {
+        let Some(store) = self
+            .data_dir
+            .and_then(|dir| TypedStore::<BroadcastGroup>::open(dir, STORE_BACKUPS).ok())
+        else {
+            return Vec::new();
+        };
+        store
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| store.load(id).ok())
+            .map(|loaded| loaded.into_value())
+            .collect()
+    }
+}
+
+/// [`Host`] for the GUI. Build it once (`Automation::open`) and share it as `Arc<dyn Host>`.
+pub struct GuiHost {
+    calls: mpsc::UnboundedSender<Event>,
+    vault: Option<Arc<Mutex<Vault>>>,
+}
+
+impl GuiHost {
+    pub fn new(calls: mpsc::UnboundedSender<Event>, vault: Option<Arc<Mutex<Vault>>>) -> Self {
+        Self { calls, vault }
+    }
+
+    /// Sends a call to the UI thread when polled and waits for its answer.
+    fn ask<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(Answer<T>) -> HostCall + Send + 'static,
+    ) -> HostFuture<'_, T> {
+        let calls = self.calls.clone();
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            if calls.send(Event::Host(call(Reply::new(tx)))).is_err() {
+                return Err(gui_gone());
+            }
+            rx.await.unwrap_or_else(|_| Err(gui_gone()))
+        })
+    }
+
+    fn vault(&self) -> Result<std::sync::MutexGuard<'_, Vault>, ApiError> {
+        let vault = self
+            .vault
+            .as_ref()
+            .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, "the vault is not open"))?;
+        Ok(vault.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn gui_gone() -> ApiError {
+    ApiError::new(ErrorKind::Unavailable, "the GUI is not answering")
+}
+
+impl Host for GuiHost {
+    fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
+        self.ask(HostCall::Tabs)
+    }
+
+    fn connect(&self, session: SessionId) -> HostFuture<'_, TabInfo> {
+        self.ask(move |reply| HostCall::Connect(session, reply))
+    }
+
+    fn disconnect(&self, tab: api::TabId) -> HostFuture<'_, ()> {
+        self.ask(move |reply| HostCall::Disconnect(tab, reply))
+    }
+
+    fn send(&self, tab: api::TabId, bytes: Vec<u8>) -> HostFuture<'_, ()> {
+        self.ask(move |reply| HostCall::Send(tab, Bytes(bytes), reply))
+    }
+
+    fn read_screen(&self, tab: api::TabId) -> HostFuture<'_, ScreenText> {
+        self.ask(move |reply| HostCall::Screen(tab, reply))
+    }
+
+    fn read_scrollback(&self, tab: api::TabId, lines: u32) -> HostFuture<'_, Vec<String>> {
+        self.ask(move |reply| HostCall::Scrollback(tab, lines, reply))
+    }
+
+    fn wait_for(&self, tab: api::TabId, pattern: WaitPattern) -> HostFuture<'_, WaitMatch> {
+        Box::pin(async move {
+            loop {
+                let text = self.ask(move |reply| HostCall::Text(tab, reply)).await?;
+                if let Some(found) = pattern.find(&text) {
+                    return Ok(WaitMatch {
+                        text: found.to_owned(),
+                    });
+                }
+                tokio::time::sleep(WAIT_POLL).await;
+            }
+        })
+    }
+
+    fn broadcast(
+        &self,
+        target: SendTarget<api::TabId>,
+        bytes: Vec<u8>,
+    ) -> HostFuture<'_, Vec<api::TabId>> {
+        self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), reply))
+    }
+
+    fn invoke_button(
+        &self,
+        _tab: api::TabId,
+        _bar: ButtonBarId,
+        _index: u32,
+    ) -> HostFuture<'_, ()> {
+        // 6-2's panel runs only the shown bar against the active tab; there is no entry point
+        // for another tab yet.
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "invoking a button from the API is not supported yet",
+            ))
+        })
+    }
+
+    fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
+        let entries = self.vault().and_then(|vault| {
+            vault
+                .list_entries()
+                .map_err(|err| ApiError::new(ErrorKind::Unavailable, err.to_string()))
+        });
+        Box::pin(async move { entries })
+    }
+
+    fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+        let password = self.vault().and_then(|vault| match vault.get_entry(id) {
+            Ok(loaded) => match &loaded.into_value().kind {
+                EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
+                EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
+                    Err(ApiError::invalid("the vault entry is not a password"))
+                }
+            },
+            Err(VaultError::EntryNotFound(_)) => {
+                Err(ApiError::not_found("the vault entry does not exist"))
+            }
+            Err(_) => Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "the vault is locked or cannot be read",
+            )),
+        });
+        Box::pin(async move { password })
+    }
+}

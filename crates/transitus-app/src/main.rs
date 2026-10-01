@@ -4,12 +4,14 @@
 //! item adds its line and the message/route wiring described in `app.rs`.
 
 mod app;
+mod automation;
 mod dialogs;
 mod layout;
 mod monitor_windows;
 mod monitors;
 mod panels;
 mod rdp_session;
+mod run_script;
 mod session;
 mod session_lock;
 mod settings_screen;
@@ -35,6 +37,9 @@ fn prepare_paths() -> Result<AppPaths, String> {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = run_script::requested() {
+        return code;
+    }
     let paths = match prepare_paths() {
         Ok(paths) => paths,
         Err(err) => {

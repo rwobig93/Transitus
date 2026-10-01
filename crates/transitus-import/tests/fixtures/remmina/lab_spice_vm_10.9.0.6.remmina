@@ -1,0 +1,5 @@
+[remmina]
+name=vm
+group=Lab
+protocol=SPICE
+server=10.9.0.6

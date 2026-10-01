@@ -326,6 +326,22 @@ mod tests {
         assert!(effective.rdp_channels.smartcard_redirection && !locked.rdp_smartcard_redirection);
     }
 
+    /// 8-3: a policy turning the local API off wins over a user who turned it on, and locks it.
+    #[test]
+    fn a_policy_turning_the_local_api_off_overrides_the_user_and_locks_it() {
+        let policy = AdminPolicy {
+            local_api_enabled: Some(false),
+            ..AdminPolicy::default()
+        };
+        let user = conflicting_user_settings();
+        assert!(user.local_api_enabled);
+
+        let (effective, locked) = resolve_settings(&policy, Some(&user), &UserSettings::default());
+
+        assert!(!effective.local_api_enabled);
+        assert!(locked.local_api_enabled);
+    }
+
     /// 7-16: off unless the policy says `true`; `false` is managed but restricts nothing.
     #[test]
     fn the_changed_identity_switch_is_off_unless_the_policy_forbids() {

@@ -2,7 +2,7 @@
 
 Audience: developers running, extending or triaging the cargo-fuzz targets
 
-The `fuzz/` directory is a cargo-fuzz project with seven targets: two for the terminal engine, three for the RFB decoders, one for RFB screen layouts and one for the SCP wire codec. It is its own Cargo workspace (not a member of the root one), so `cargo xtask ci` never builds or lints it; it needs a nightly toolchain and `cargo-fuzz`
+The `fuzz/` directory is a cargo-fuzz project with eleven targets: two for the terminal engine, three for the RFB decoders, one for RFB screen layouts, one for the SCP wire codec and four for the import parsers. It is its own Cargo workspace (not a member of the root one), so `cargo xtask ci` never builds or lints it; it needs a nightly toolchain and `cargo-fuzz`
 
 | Target | Input | Code under test | Source |
 |---|---|---|---|
@@ -11,6 +11,12 @@ The `fuzz/` directory is a cargo-fuzz project with seven targets: two for the te
 | `rfb_hextile`, `rfb_zrle`, `rfb_tight` | 3 header bytes (pixel format, width, height) + encoded payload | RFB decoders in `transitus-rfb` | [fuzz_targets/](fuzz_targets) |
 | `rfb_desktop_layout` | 8 header bytes (reason, status, width, height) + ExtendedDesktopSize payload | `ExtendedDesktopSize::parse` in `transitus-rfb` (`multimonitor.rs`); every screen must end up inside the framebuffer | [fuzz_targets/](fuzz_targets) |
 | `scp_parser` | 2 header bytes (feed chunk size, directories and limits flags, requested name) + the byte stream of an SCP peer | `C`/`D`/`E`/`T` record parser, acknowledgement decoder, download sink decoder and remote path quoting in `transitus-ssh` (`src/scp/wire/`) | [src/scp_parser.rs](src/scp_parser.rs) |
+| `import_native` | arbitrary bytes, read as an export file and as a decrypted payload | `Envelope::parse` and `ImportBundle::from_payload` in `transitus-import`; never the Argon2 derivation. A decoded payload must validate | [fuzz_targets/](fuzz_targets) |
+| `import_securecrt` | one SecureCRT session `.ini` file | `SecureCrtImporter::parse`; a bundle must validate | [fuzz_targets/](fuzz_targets) |
+| `import_putty` | 1 mode byte (modulo 5) + `.reg` export, session file, `PortForwardings` value, `sshhostkeys` file or session name | `PuttyImporter` (`read`), `PortForward::parse_list`, `PuttyHostKey::parse_file` / `known_hosts_line`, `SessionName::decode` | [fuzz_targets/](fuzz_targets) |
+| `import_remmina` | 1 mode byte (modulo 3) + `.remmina` profile, `remmina.pref`, or a pref and a profile split by a NUL byte | `RemminaImporter::parse` (with and without password decryption), `RemminaSecret::from_pref` | [fuzz_targets/](fuzz_targets) |
+
+The import targets are scheduled by [ci/fuzz-import.yml](../ci/fuzz-import.yml) and selected with `--target`; their seeds are copies of the `transitus-import` test fixtures (PuTTY and Remmina ones prefixed with the mode byte) plus small native envelopes and payloads. A bundle an importer returns must pass `validate()`
 
 The terminal harnesses assert structural invariants after every step (cursor and scroll region in bounds, history within its limits, every stored row re-wrapped to the current width), so a failed assertion counts as a crash. A panic is a defect in the code under test: fix it there and never catch it in a harness
 

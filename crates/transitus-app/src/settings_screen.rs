@@ -17,7 +17,9 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use iced::widget::{
+    button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
+};
 use iced::{Element, Length};
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
@@ -46,6 +48,7 @@ pub enum RowId {
     TerminalReplies,
     Hyperlinks,
     Pkcs11Module,
+    LocalApi,
 }
 
 /// Whether and why a row cannot be edited.
@@ -76,6 +79,7 @@ enum Edit {
     WindowMode(WindowMode),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
+    LocalApi(bool),
 }
 
 impl Edit {
@@ -85,6 +89,7 @@ impl Edit {
             Edit::WindowMode(_) => RowId::WindowMode,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
+            Edit::LocalApi(_) => RowId::LocalApi,
         }
     }
 
@@ -94,6 +99,7 @@ impl Edit {
             Edit::WindowMode(mode) => user.window_mode = *mode,
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
+            Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
         }
     }
 }
@@ -108,6 +114,8 @@ pub enum Message {
     Osc52Selected(Osc52Policy),
     Pkcs11Edited(String),
     Pkcs11Submitted,
+    /// The local automation API switch; the app starts or stops the server to match.
+    LocalApiToggled(bool),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -221,6 +229,7 @@ impl SettingsModel {
                 self.locked.osc52_policy || self.escape_policy().is_osc52_enforced_deny()
             }
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
+            RowId::LocalApi => self.locked.local_api_enabled,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
@@ -325,6 +334,12 @@ impl SettingsModel {
                     strings::LOCKED_BY_POLICY,
                 ),
             ),
+            row(
+                RowId::LocalApi,
+                strings::LABEL_LOCAL_API,
+                strings::on_off_label(self.effective.local_api_enabled).to_owned(),
+                note_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
+            ),
         ]
     }
 
@@ -348,6 +363,7 @@ impl SettingsModel {
                 let path = self.pkcs11_draft.trim();
                 Edit::Pkcs11((!path.is_empty()).then(|| PathBuf::from(path)))
             }
+            Message::LocalApiToggled(enabled) => Edit::LocalApi(enabled),
         };
         self.apply(edit);
     }
@@ -420,7 +436,8 @@ impl SettingsModel {
                     RowId::Hyperlinks,
                 ],
             ))
-            .push(section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]));
+            .push(section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]))
+            .push(section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]));
 
         content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
         if themes.errors.is_empty() {
@@ -489,6 +506,10 @@ impl SettingsModel {
             ]
             .spacing(8)
             .into(),
+            (RowId::LocalApi, true) => checkbox(self.effective.local_api_enabled)
+                .label(strings::LOCAL_API_ENABLE)
+                .on_toggle(Message::LocalApiToggled)
+                .into(),
             _ => text(row.value.clone()).into(),
         };
 
@@ -585,6 +606,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_local_api_row_is_a_toggle_that_the_policy_lock_freezes() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        assert_eq!(find(&model, RowId::LocalApi).state, RowState::Editable);
+        assert!(model.effective().local_api_enabled);
+
+        model.update(Message::LocalApiToggled(false));
+
+        assert!(!model.effective().local_api_enabled);
+        let (mut locked, _dir) = model_with(LockedFields {
+            local_api_enabled: true,
+            ..LockedFields::default()
+        });
+        let row = find(&locked, RowId::LocalApi);
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY));
+
+        locked.update(Message::LocalApiToggled(false));
+
+        assert!(locked.effective().local_api_enabled);
     }
 
     #[test]

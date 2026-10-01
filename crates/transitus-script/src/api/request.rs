@@ -1,0 +1,561 @@
+//! Every API method with its parameters and result type, declared once in [`methods!`] so the
+//! request enum, the method table the schema and typings are generated from, and the method
+//! names engines register cannot disagree.
+
+use std::borrow::Cow;
+use std::time::Duration;
+
+use regex::{Regex, RegexBuilder};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::{Deserialize, Serialize};
+use transitus_core::model::{ButtonBarId, FolderId, ProtocolConfig, SessionId};
+
+use super::error::{ApiError, ErrorKind};
+use super::model::{
+    BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, Folder, FolderIdSchema,
+    LineEnding, ProfileKind, ProfileSummary, ProtocolConfigSchema, ScreenText, Session,
+    SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
+};
+use super::version::ApiVersion;
+
+/// The longest wait-for timeout.
+pub const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The most scrollback lines one read returns.
+pub const MAX_SCROLLBACK_LINES: u32 = 10_000;
+
+/// Compiled-size cap for a wait-for regex, so a pattern cannot make matching expensive.
+const REGEX_SIZE_LIMIT: usize = 1 << 20;
+
+/// Parameters of a method that takes none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoParams {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListSessionsRequest {
+    /// Only the sessions directly in this folder; all sessions when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<FolderIdSchema>")]
+    pub folder: Option<FolderId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRequest {
+    #[schemars(with = "SessionIdSchema")]
+    pub id: SessionId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSessionRequest {
+    pub name: String,
+    #[schemars(with = "FolderIdSchema")]
+    pub folder: FolderId,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[schemars(with = "ProtocolConfigSchema")]
+    pub protocol: ProtocolConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateSessionRequest {
+    /// The full session as it should be stored; `id` names the session to replace.
+    pub session: Session,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveSessionRequest {
+    #[schemars(with = "SessionIdSchema")]
+    pub id: SessionId,
+    #[schemars(with = "FolderIdSchema")]
+    pub folder: FolderId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderRequest {
+    #[schemars(with = "FolderIdSchema")]
+    pub id: FolderId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateFolderRequest {
+    pub name: String,
+    /// The parent folder; top level when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<FolderIdSchema>")]
+    pub parent: Option<FolderId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameFolderRequest {
+    #[schemars(with = "FolderIdSchema")]
+    pub id: FolderId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveFolderRequest {
+    #[schemars(with = "FolderIdSchema")]
+    pub id: FolderId,
+    /// The new parent folder; top level when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<FolderIdSchema>")]
+    pub parent: Option<FolderId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListProfilesRequest {
+    pub kind: ProfileKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TabRequest {
+    pub tab: TabId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendTextRequest {
+    pub tab: TabId,
+    /// Sent exactly as given, as if typed; add `\r` to press Enter.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendKeysRequest {
+    pub tab: TabId,
+    /// Key names as in a button bar's `{key:...}`: `enter`, `ctrl-c`, `f5`, `up`.
+    pub keys: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadScrollbackRequest {
+    pub tab: TabId,
+    /// How many of the newest scrollback lines to return.
+    #[schemars(range(min = 1, max = MAX_SCROLLBACK_LINES))]
+    pub lines: u32,
+}
+
+/// What a wait-for looks for: a literal substring or a regular expression, compiled (and so
+/// validated) when the request is built.
+#[derive(Clone, Debug)]
+pub struct WaitPattern {
+    source: String,
+    regex: Option<Regex>,
+}
+
+impl WaitPattern {
+    pub fn literal(text: impl Into<String>) -> Result<Self, ApiError> {
+        let source = text.into();
+        if source.is_empty() {
+            return Err(ApiError::invalid("the wait-for pattern is empty"));
+        }
+        Ok(Self {
+            source,
+            regex: None,
+        })
+    }
+
+    pub fn regex(pattern: impl Into<String>) -> Result<Self, ApiError> {
+        let source = pattern.into();
+        if source.is_empty() {
+            return Err(ApiError::invalid("the wait-for pattern is empty"));
+        }
+        let regex = RegexBuilder::new(&source)
+            .size_limit(REGEX_SIZE_LIMIT)
+            .build()
+            .map_err(|err| ApiError::invalid(format!("invalid wait-for regex: {err}")))?;
+        Ok(Self {
+            source,
+            regex: Some(regex),
+        })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn is_regex(&self) -> bool {
+        self.regex.is_some()
+    }
+
+    /// The first match in `haystack`.
+    pub fn find<'h>(&self, haystack: &'h str) -> Option<&'h str> {
+        match &self.regex {
+            Some(regex) => regex.find(haystack).map(|found| found.as_str()),
+            None => haystack
+                .find(&self.source)
+                .map(|start| &haystack[start..start + self.source.len()]),
+        }
+    }
+}
+
+impl PartialEq for WaitPattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source && self.is_regex() == other.is_regex()
+    }
+}
+
+impl Eq for WaitPattern {}
+
+/// Waits until a terminal tab shows a pattern. The timeout is mandatory (CVE-2026-41253
+/// design-around): there is no constructor or wire form without one, and it is bounded by
+/// [`MAX_WAIT`]. A match only returns to the caller; it never triggers anything by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "WaitForParams", into = "WaitForParams")]
+pub struct WaitForRequest {
+    tab: TabId,
+    pattern: WaitPattern,
+    timeout: Duration,
+}
+
+impl WaitForRequest {
+    pub fn new(tab: TabId, pattern: WaitPattern, timeout: Duration) -> Result<Self, ApiError> {
+        if timeout.is_zero() || timeout > MAX_WAIT {
+            return Err(ApiError::invalid(format!(
+                "the wait-for timeout must be between 1 ms and {} s",
+                MAX_WAIT.as_secs()
+            )));
+        }
+        Ok(Self {
+            tab,
+            pattern,
+            timeout,
+        })
+    }
+
+    pub fn tab(&self) -> TabId {
+        self.tab
+    }
+
+    pub fn pattern(&self) -> &WaitPattern {
+        &self.pattern
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+}
+
+/// Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WaitForParams {
+    tab: TabId,
+    /// Text to wait for.
+    pattern: String,
+    /// Treat `pattern` as a regular expression instead of literal text.
+    #[serde(default)]
+    regex: bool,
+    /// Required: give up after this many milliseconds (at most one day).
+    #[schemars(range(min = 1, max = 86_400_000))]
+    timeout_ms: u64,
+}
+
+impl TryFrom<WaitForParams> for WaitForRequest {
+    type Error = ApiError;
+
+    fn try_from(params: WaitForParams) -> Result<Self, Self::Error> {
+        let pattern = if params.regex {
+            WaitPattern::regex(params.pattern)?
+        } else {
+            WaitPattern::literal(params.pattern)?
+        };
+        Self::new(
+            params.tab,
+            pattern,
+            Duration::from_millis(params.timeout_ms),
+        )
+    }
+}
+
+impl From<WaitForRequest> for WaitForParams {
+    fn from(request: WaitForRequest) -> Self {
+        Self {
+            tab: request.tab,
+            regex: request.pattern.is_regex(),
+            pattern: request.pattern.source,
+            timeout_ms: u64::try_from(request.timeout.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+impl JsonSchema for WaitForRequest {
+    fn schema_name() -> Cow<'static, str> {
+        "WaitForRequest".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        WaitForParams::json_schema(generator)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BroadcastRequest {
+    pub target: BroadcastTarget,
+    pub text: String,
+    /// Sent after `text` to complete a line; the text goes as typed when absent.
+    #[serde(default)]
+    pub line_ending: Option<LineEnding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeButtonRequest {
+    /// The tab the button acts on.
+    pub tab: TabId,
+    #[schemars(with = "ButtonBarIdSchema")]
+    pub bar: ButtonBarId,
+    /// Index of the button within the bar, from 0.
+    pub button: u32,
+}
+
+/// One entry of [`Request::METHODS`].
+#[derive(Clone, Copy, Debug)]
+pub struct MethodInfo {
+    /// Dotted name, `<namespace>.<function>`, e.g. `sessions.create`.
+    pub name: &'static str,
+    description: &'static str,
+    pub(crate) params: fn(&mut SchemaGenerator) -> Schema,
+    pub(crate) result: fn(&mut SchemaGenerator) -> Schema,
+}
+
+impl MethodInfo {
+    pub fn description(&self) -> &'static str {
+        self.description.trim()
+    }
+
+    /// The part before the dot, e.g. `sessions`.
+    pub fn namespace(&self) -> &'static str {
+        self.name.split_once('.').map_or(self.name, |(ns, _)| ns)
+    }
+
+    /// The part after the dot, e.g. `create`.
+    pub fn function(&self) -> &'static str {
+        self.name.split_once('.').map_or(self.name, |(_, f)| f)
+    }
+}
+
+macro_rules! methods {
+    ($( #[doc = $doc:literal] $variant:ident = $name:literal, $params:ty => $result:ty; )+) => {
+        /// One API call. Its JSON form, `{"method": "...", "params": {...}}`, is the method and
+        /// params of a JSON-RPC request.
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "method", content = "params")]
+        pub enum Request {
+            $( #[doc = $doc] #[serde(rename = $name)] $variant($params), )+
+        }
+
+        impl Request {
+            /// Every method, in declaration order.
+            pub const METHODS: &'static [MethodInfo] = &[
+                $( MethodInfo {
+                    name: $name,
+                    description: $doc,
+                    params: SchemaGenerator::subschema_for::<$params>,
+                    result: SchemaGenerator::subschema_for::<$result>,
+                }, )+
+            ];
+
+            pub fn method(&self) -> &'static str {
+                match self {
+                    $( Self::$variant(_) => $name, )+
+                }
+            }
+        }
+    };
+}
+
+methods! {
+    /// The API version this build serves.
+    Version = "api.version", NoParams => ApiVersion;
+    /// Saved sessions, optionally only those directly in one folder.
+    ListSessions = "sessions.list", ListSessionsRequest => Vec<Session>;
+    /// One saved session.
+    GetSession = "sessions.get", SessionRequest => Session;
+    /// Saves a new session in an existing folder.
+    CreateSession = "sessions.create", CreateSessionRequest => Session;
+    /// Replaces a saved session; fields an admin policy locks must stay unchanged.
+    UpdateSession = "sessions.update", UpdateSessionRequest => Session;
+    /// Moves a session to another folder.
+    MoveSession = "sessions.move", MoveSessionRequest => Session;
+    /// Deletes a saved session; its file keeps the usual backups.
+    DeleteSession = "sessions.delete", SessionRequest => ();
+    /// Opens a tab for a saved session and starts connecting, as a double click in the tree does.
+    Connect = "sessions.connect", SessionRequest => TabInfo;
+    /// Every folder.
+    ListFolders = "folders.list", NoParams => Vec<Folder>;
+    /// Creates a folder.
+    CreateFolder = "folders.create", CreateFolderRequest => Folder;
+    /// Renames a folder.
+    RenameFolder = "folders.rename", RenameFolderRequest => Folder;
+    /// Moves a folder under another folder or to the top level; never into itself.
+    MoveFolder = "folders.move", MoveFolderRequest => Folder;
+    /// Deletes an empty folder.
+    DeleteFolder = "folders.delete", FolderRequest => ();
+    /// Profiles of one kind by id and name.
+    ListProfiles = "profiles.list", ListProfilesRequest => Vec<ProfileSummary>;
+    /// Every open tab.
+    ListTabs = "tabs.list", NoParams => Vec<TabInfo>;
+    /// Disconnects a tab and leaves it open.
+    Disconnect = "tabs.disconnect", TabRequest => ();
+    /// Sends text to a terminal tab as if typed.
+    SendText = "tabs.send_text", SendTextRequest => ();
+    /// Sends named keys to a terminal tab.
+    SendKeys = "tabs.send_keys", SendKeysRequest => ();
+    /// The visible screen of a terminal tab.
+    ReadScreen = "tabs.read_screen", TabRequest => ScreenText;
+    /// The newest scrollback lines of a terminal tab, oldest first.
+    ReadScrollback = "tabs.read_scrollback", ReadScrollbackRequest => Vec<String>;
+    /// Waits until a terminal tab shows a pattern, failing after the mandatory timeout.
+    WaitFor = "tabs.wait_for", WaitForRequest => WaitMatch;
+    /// Sends text to several tabs at once (multi-session send).
+    Broadcast = "broadcast.send", BroadcastRequest => BroadcastResult;
+    /// Every button bar with its button labels.
+    ListButtonBars = "button_bars.list", NoParams => Vec<ButtonBarSummary>;
+    /// Runs one button of a bar against a tab, as a click does.
+    InvokeButton = "button_bars.invoke", InvokeButtonRequest => ();
+    /// Vault entries by id; secrets are never returned.
+    ListVault = "vault.list", NoParams => Vec<VaultRef>;
+}
+
+impl Request {
+    /// Builds a request from a method name and its JSON params (`null` meaning none), the form
+    /// JSON-RPC and the JavaScript bridge receive.
+    pub fn from_json(method: &str, params: serde_json::Value) -> Result<Self, ApiError> {
+        if !Self::METHODS.iter().any(|info| info.name == method) {
+            return Err(ApiError::new(
+                ErrorKind::UnknownMethod,
+                format!("no method `{method}`"),
+            ));
+        }
+        let params = if params.is_null() {
+            serde_json::Value::Object(serde_json::Map::new())
+        } else {
+            params
+        };
+        serde_json::from_value(serde_json::json!({ "method": method, "params": params }))
+            .map_err(|err| ApiError::invalid(format!("invalid params for `{method}`: {err}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_wait_for_without_a_timeout_is_rejected() {
+        let missing = Request::from_json("tabs.wait_for", json!({ "tab": 1, "pattern": "$ " }));
+        let zero = Request::from_json(
+            "tabs.wait_for",
+            json!({ "tab": 1, "pattern": "$ ", "timeout_ms": 0 }),
+        );
+
+        let missing = missing.expect_err("no timeout");
+        assert_eq!(missing.kind, ErrorKind::InvalidRequest);
+        assert!(
+            missing.message.contains("timeout_ms"),
+            "{}",
+            missing.message
+        );
+        assert_eq!(
+            zero.expect_err("zero timeout").kind,
+            ErrorKind::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn a_wait_for_cannot_be_built_with_a_zero_or_unbounded_timeout() {
+        let pattern = || WaitPattern::literal("login:").expect("pattern");
+
+        assert!(WaitForRequest::new(TabId(1), pattern(), Duration::ZERO).is_err());
+        assert!(
+            WaitForRequest::new(TabId(1), pattern(), MAX_WAIT + Duration::from_millis(1)).is_err()
+        );
+        assert!(WaitForRequest::new(TabId(1), pattern(), MAX_WAIT).is_ok());
+    }
+
+    #[test]
+    fn a_wait_for_round_trips_through_its_wire_form() {
+        let request = Request::from_json(
+            "tabs.wait_for",
+            json!({ "tab": 7, "pattern": "[#$] $", "regex": true, "timeout_ms": 1500 }),
+        )
+        .expect("valid");
+
+        let Request::WaitFor(wait) = &request else {
+            panic!("not a wait-for: {request:?}");
+        };
+        assert_eq!(wait.timeout(), Duration::from_millis(1500));
+        assert!(wait.pattern().is_regex());
+        let wire = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(
+            wire,
+            json!({ "method": "tabs.wait_for", "params": { "tab": 7, "pattern": "[#$] $", "regex": true, "timeout_ms": 1500 } })
+        );
+    }
+
+    #[test]
+    fn an_invalid_regex_is_rejected_when_the_request_is_built() {
+        let err = WaitPattern::regex("(unclosed").expect_err("invalid");
+
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn literal_and_regex_patterns_return_the_matched_text() {
+        let literal = WaitPattern::literal("a.b").expect("literal");
+        let regex = WaitPattern::regex(r"\d+ packets").expect("regex");
+
+        assert_eq!(literal.find("xa.by"), Some("a.b"));
+        assert_eq!(literal.find("xaZby"), None);
+        assert_eq!(regex.find("sent 42 packets"), Some("42 packets"));
+    }
+
+    #[test]
+    fn an_unknown_method_and_unknown_params_are_told_apart() {
+        let unknown = Request::from_json("vault.resolve", json!({})).expect_err("no method");
+        let typo = Request::from_json("tabs.send_text", json!({ "tab": 1, "txt": "x" }))
+            .expect_err("unknown field");
+
+        assert_eq!(unknown.kind, ErrorKind::UnknownMethod);
+        assert_eq!(typo.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn a_method_without_params_accepts_null() {
+        let request = Request::from_json("tabs.list", serde_json::Value::Null).expect("valid");
+
+        assert_eq!(request, Request::ListTabs(NoParams {}));
+        assert_eq!(request.method(), "tabs.list");
+    }
+
+    #[test]
+    fn method_names_are_unique_and_namespaced() {
+        let mut names: Vec<&str> = Request::METHODS.iter().map(|m| m.name).collect();
+        names.sort_unstable();
+        names.dedup();
+
+        assert_eq!(names.len(), Request::METHODS.len());
+        for info in Request::METHODS {
+            assert!(info.name.contains('.'), "{}", info.name);
+            assert!(!info.description().is_empty(), "{}", info.name);
+        }
+    }
+}

@@ -176,7 +176,8 @@ pub struct UserSettings {
     /// of session logging being opt-in.
     pub session_logging_default: bool,
     pub osc52_policy: Osc52Policy,
-    /// Whether the local automation JSON-RPC API (8-3) is enabled at all.
+    /// Whether the local automation JSON-RPC API (8-3) runs at all: on by default (decision D7,
+    /// it is local-only and token-protected), and an admin policy can force it off.
     pub local_api_enabled: bool,
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
@@ -200,7 +201,7 @@ impl Default for UserSettings {
             update_mode: UpdateMode::default(),
             session_logging_default: false,
             osc52_policy: Osc52Policy::default(),
-            local_api_enabled: false,
+            local_api_enabled: true,
             proxy: ProxyMode::default(),
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
@@ -231,6 +232,12 @@ mod tests {
     fn osc52_policy_default_is_allow() {
         assert_eq!(Osc52Policy::default(), Osc52Policy::Allow);
         assert_eq!(UserSettings::default().osc52_policy, Osc52Policy::Allow);
+    }
+
+    /// Decision D7: the local API is on unless the user or an admin policy turns it off.
+    #[test]
+    fn local_api_is_enabled_by_default() {
+        assert!(UserSettings::default().local_api_enabled);
     }
 
     #[test]

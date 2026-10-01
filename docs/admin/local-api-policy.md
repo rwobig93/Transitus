@@ -1,0 +1,23 @@
+# Turn off the local automation API (admin policy)
+
+Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
+
+## What it does
+
+Transitus serves a local automation API (JSON-RPC) that scripts and command-line tools use to drive a running instance. It is on by default and reachable only by the signed-in user on the same machine:
+
+- Windows: a named pipe `\\.\pipe\transitus-api-<user SID>` whose access list allows only that user, with remote clients refused
+- Linux: a socket at `$XDG_RUNTIME_DIR/transitus/api.sock`, the directory readable only by the user (mode 0700) and the socket mode 0600. Without `XDG_RUNTIME_DIR` the API does not start; it never uses `/tmp`
+
+Every connection must also present a per-install token kept in the OS keyring (Windows Credential Manager, the Secret Service on Linux), or a short-lived token with limited scopes that Transitus issues to a script it runs
+
+With `local_api_enabled` set to off, the API server does not start, whatever the user chose, and anything that uses the API cannot connect
+
+## Setting it
+
+| Platform | Location | Value |
+| --- | --- | --- |
+| Windows | `HKLM\Software\Policies\Transitus`, value `LocalApiEnabled` | DWORD `0` turns the API off, `1` keeps it on and stops users from turning it off |
+| Linux | any `*.toml` file in `/etc/transitus/policy.d/`, key `local_api_enabled` | `false` turns the API off, `true` keeps it on and stops users from turning it off |
+
+Any other value (a DWORD other than 0 or 1, a non-boolean TOML value) is ignored: the policy stays unmanaged and the problem is reported as a policy issue. Unmanaged leaves the choice to the user (on by default)

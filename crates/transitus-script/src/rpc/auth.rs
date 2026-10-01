@@ -1,0 +1,604 @@
+//! Who may call the local API: the per-install bearer token (the owner, every scope), short-lived
+//! scoped tokens issued for script runners such as the Python runner (8-7), and the
+//! per-connection rate limit.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+use transitus_core::logging::Secret;
+
+use crate::api::Request;
+
+/// Random bytes in the bearer token and in a scoped token's secret part.
+const SECRET_BYTES: usize = 32;
+
+/// Random bytes in a scoped token's public id.
+const ID_BYTES: usize = 16;
+
+/// The longest a scoped token may live.
+pub const MAX_SCOPED_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Scoped tokens alive at once; issuing beyond this fails instead of growing without bound.
+const MAX_SCOPED_TOKENS: usize = 64;
+
+/// Keyring entry the bearer token is stored under.
+const KEYRING_SERVICE: &str = "transitus-local-api";
+const KEYRING_ACCOUNT: &str = "bearer-token";
+
+#[derive(Debug, thiserror::Error)]
+pub enum AuthError {
+    #[error("the operating system's random number generator failed")]
+    Random,
+    #[error("the OS keyring failed: {0}")]
+    Keyring(String),
+    #[error("a scoped token needs at least one scope and a lifetime of up to 24 hours")]
+    InvalidGrant,
+    #[error("too many scoped tokens are active")]
+    TooManyTokens,
+}
+
+/// What a scoped token allows. Owners (the bearer token) hold every scope; `api.version` needs
+/// none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Scope {
+    /// Read saved sessions, folders, profiles and button bars.
+    #[serde(rename = "sessions:read")]
+    SessionsRead,
+    /// Create, change, move and delete saved sessions and folders.
+    #[serde(rename = "sessions:write")]
+    SessionsWrite,
+    /// List tabs and read or wait for their text.
+    #[serde(rename = "tabs:read")]
+    TabsRead,
+    /// Open, disconnect and type into tabs, broadcast and run buttons.
+    #[serde(rename = "tabs:write")]
+    TabsWrite,
+    /// List vault entry ids (never secrets).
+    #[serde(rename = "vault:list")]
+    VaultList,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 5] = [
+        Scope::SessionsRead,
+        Scope::SessionsWrite,
+        Scope::TabsRead,
+        Scope::TabsWrite,
+        Scope::VaultList,
+    ];
+
+    /// The scope a request needs. Exhaustive on purpose: a new API method does not compile until
+    /// it is given a scope here.
+    pub fn required_for(request: &Request) -> Option<Scope> {
+        use Request as R;
+        match request {
+            R::Version(_) => None,
+            R::ListSessions(_)
+            | R::GetSession(_)
+            | R::ListFolders(_)
+            | R::ListProfiles(_)
+            | R::ListButtonBars(_) => Some(Scope::SessionsRead),
+            R::CreateSession(_)
+            | R::UpdateSession(_)
+            | R::MoveSession(_)
+            | R::DeleteSession(_)
+            | R::CreateFolder(_)
+            | R::RenameFolder(_)
+            | R::MoveFolder(_)
+            | R::DeleteFolder(_) => Some(Scope::SessionsWrite),
+            R::ListTabs(_) | R::ReadScreen(_) | R::ReadScrollback(_) | R::WaitFor(_) => {
+                Some(Scope::TabsRead)
+            }
+            R::Connect(_)
+            | R::Disconnect(_)
+            | R::SendText(_)
+            | R::SendKeys(_)
+            | R::Broadcast(_)
+            | R::InvokeButton(_) => Some(Scope::TabsWrite),
+            R::ListVault(_) => Some(Scope::VaultList),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::SessionsRead => "sessions:read",
+            Scope::SessionsWrite => "sessions:write",
+            Scope::TabsRead => "tabs:read",
+            Scope::TabsWrite => "tabs:write",
+            Scope::VaultList => "vault:list",
+        }
+    }
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The long-lived per-install token: whoever presents it is the owner. It never appears in
+/// `Debug` output or logs.
+#[derive(Debug)]
+pub struct BearerToken(Secret<String>);
+
+impl BearerToken {
+    /// A fresh random token.
+    pub fn generate() -> Result<Self, AuthError> {
+        Ok(Self(Secret::new(random_hex(SECRET_BYTES)?)))
+    }
+
+    /// The stored token, or a new one saved to `store` on first run (or when the stored value
+    /// is not a token this build issued).
+    pub fn load_or_create(store: &dyn TokenStore) -> Result<Self, AuthError> {
+        if let Some(token) = Self::load(store)? {
+            return Ok(token);
+        }
+        let token = Self::generate()?;
+        store.save(token.expose())?;
+        Ok(token)
+    }
+
+    /// The stored token, if a valid one exists; how a client such as the CLI (8-4) finds it.
+    pub fn load(store: &dyn TokenStore) -> Result<Option<Self>, AuthError> {
+        let Some(stored) = store.load()? else {
+            return Ok(None);
+        };
+        if is_hex(stored.expose_secret(), SECRET_BYTES) {
+            Ok(Some(Self(stored)))
+        } else {
+            tracing::warn!("local API: the stored bearer token is malformed and is replaced");
+            Ok(None)
+        }
+    }
+
+    pub fn expose(&self) -> &str {
+        self.0.expose_secret()
+    }
+}
+
+/// Where the bearer token lives between runs.
+pub trait TokenStore {
+    fn load(&self) -> Result<Option<Secret<String>>, AuthError>;
+    fn save(&self, token: &str) -> Result<(), AuthError>;
+}
+
+/// The OS keyring (Windows Credential Manager, the Secret Service on Linux), so the token is
+/// never in a plaintext file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeyringTokenStore;
+
+impl KeyringTokenStore {
+    fn entry() -> Result<keyring::Entry, AuthError> {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(keyring_error)
+    }
+}
+
+impl TokenStore for KeyringTokenStore {
+    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
+        match Self::entry()?.get_password() {
+            Ok(token) => Ok(Some(Secret::new(token))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(keyring_error(err)),
+        }
+    }
+
+    fn save(&self, token: &str) -> Result<(), AuthError> {
+        Self::entry()?.set_password(token).map_err(keyring_error)
+    }
+}
+
+/// Keeps only the error text; some keyring errors carry the raw bytes that failed to decode.
+fn keyring_error(err: keyring::Error) -> AuthError {
+    AuthError::Keyring(err.to_string())
+}
+
+/// The public half of a scoped token, used to revoke it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TokenId(String);
+
+impl fmt::Display for TokenId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A short-lived token limited to some scopes, for a script runner to hand to its child
+/// process instead of the bearer token. The token text is `<id>.<secret>`.
+#[derive(Debug)]
+pub struct ScopedToken {
+    id: TokenId,
+    token: Secret<String>,
+    expires_in: Duration,
+}
+
+impl ScopedToken {
+    pub fn id(&self) -> &TokenId {
+        &self.id
+    }
+
+    /// The text a client authenticates with.
+    pub fn expose(&self) -> &str {
+        self.token.expose_secret()
+    }
+
+    pub fn expires_in(&self) -> Duration {
+        self.expires_in
+    }
+}
+
+/// An authenticated connection's identity, re-checked before every request so revoking or
+/// expiring a scoped token takes effect at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Principal {
+    Owner,
+    Scoped(TokenId),
+}
+
+/// Why an authenticated principal may not run a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Denial {
+    /// The scoped token expired or was revoked.
+    Expired,
+    MissingScope(Scope),
+}
+
+struct Grant {
+    secret: Secret<String>,
+    scopes: Vec<Scope>,
+    expires_at: Instant,
+}
+
+/// Checks presented tokens (in constant time) and issues and revokes scoped tokens. Shared by
+/// the server and whoever issues tokens in process (the 8-7 runner).
+pub struct Authenticator {
+    owner: BearerToken,
+    scoped: Mutex<HashMap<TokenId, Grant>>,
+}
+
+impl Authenticator {
+    pub fn new(owner: BearerToken) -> Self {
+        Self {
+            owner,
+            scoped: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Issues a token allowing only `scopes` for `ttl` (at most [`MAX_SCOPED_TTL`]).
+    pub fn issue_scoped(&self, scopes: &[Scope], ttl: Duration) -> Result<ScopedToken, AuthError> {
+        if scopes.is_empty() || ttl.is_zero() || ttl > MAX_SCOPED_TTL {
+            return Err(AuthError::InvalidGrant);
+        }
+        let now = Instant::now();
+        let mut grants = self.grants();
+        grants.retain(|_, grant| grant.expires_at > now);
+        if grants.len() >= MAX_SCOPED_TOKENS {
+            return Err(AuthError::TooManyTokens);
+        }
+        let id = TokenId(random_hex(ID_BYTES)?);
+        let secret = random_hex(SECRET_BYTES)?;
+        let token = Secret::new(format!("{id}.{secret}"));
+        grants.insert(
+            id.clone(),
+            Grant {
+                secret: Secret::new(secret),
+                scopes: scopes.to_vec(),
+                expires_at: now + ttl,
+            },
+        );
+        Ok(ScopedToken {
+            id,
+            token,
+            expires_in: ttl,
+        })
+    }
+
+    /// Ends a scoped token at once; unknown ids are ignored.
+    pub fn revoke(&self, id: &TokenId) {
+        self.grants().remove(id);
+    }
+
+    pub(crate) fn authenticate(&self, presented: &str) -> Option<Principal> {
+        let presented = presented.as_bytes();
+        if bool::from(presented.ct_eq(self.owner.expose().as_bytes())) {
+            return Some(Principal::Owner);
+        }
+        let dot = presented.iter().position(|&b| b == b'.')?;
+        let id = TokenId(String::from_utf8(presented[..dot].to_vec()).ok()?);
+        let grants = self.grants();
+        let grant = grants.get(&id)?;
+        let matches = presented[dot + 1..].ct_eq(grant.secret.expose_secret().as_bytes());
+        (bool::from(matches) && grant.expires_at > Instant::now()).then_some(Principal::Scoped(id))
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        principal: &Principal,
+        needed: Option<Scope>,
+    ) -> Result<(), Denial> {
+        let Principal::Scoped(id) = principal else {
+            return Ok(());
+        };
+        let grants = self.grants();
+        let grant = grants
+            .get(id)
+            .filter(|grant| grant.expires_at > Instant::now())
+            .ok_or(Denial::Expired)?;
+        match needed {
+            Some(scope) if !grant.scopes.contains(&scope) => Err(Denial::MissingScope(scope)),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn scopes(&self, principal: &Principal) -> Vec<Scope> {
+        match principal {
+            Principal::Owner => Scope::ALL.to_vec(),
+            Principal::Scoped(id) => self
+                .grants()
+                .get(id)
+                .map(|grant| grant.scopes.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn grants(&self) -> MutexGuard<'_, HashMap<TokenId, Grant>> {
+        self.scoped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Requests a connection may make: `per_second` sustained, up to `burst` at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RateLimit {
+    pub per_second: u32,
+    pub burst: u32,
+}
+
+impl Default for RateLimit {
+    fn default() -> Self {
+        Self {
+            per_second: 50,
+            burst: 100,
+        }
+    }
+}
+
+/// A token bucket over [`RateLimit`], starting full.
+#[derive(Debug)]
+pub(crate) struct TokenBucket {
+    limit: RateLimit,
+    tokens: f64,
+    last: Instant,
+}
+
+impl TokenBucket {
+    pub(crate) fn new(limit: RateLimit, now: Instant) -> Self {
+        Self {
+            limit,
+            tokens: f64::from(limit.burst),
+            last: now,
+        }
+    }
+
+    pub(crate) fn try_take(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * f64::from(self.limit.per_second))
+            .min(f64::from(self.limit.burst));
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn random_hex(bytes: usize) -> Result<String, AuthError> {
+    let mut raw = vec![0u8; bytes];
+    getrandom::fill(&mut raw).map_err(|_| AuthError::Random)?;
+    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn is_hex(text: &str, bytes: usize) -> bool {
+    text.len() == bytes * 2 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::api::{NoParams, SessionRequest};
+
+    #[derive(Default)]
+    struct MemoryStore(RefCell<Option<String>>);
+
+    impl TokenStore for MemoryStore {
+        fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
+            Ok(self.0.borrow().clone().map(Secret::new))
+        }
+
+        fn save(&self, token: &str) -> Result<(), AuthError> {
+            *self.0.borrow_mut() = Some(token.to_owned());
+            Ok(())
+        }
+    }
+
+    fn authenticator() -> Authenticator {
+        Authenticator::new(BearerToken::generate().expect("token"))
+    }
+
+    #[test]
+    fn the_bearer_token_is_created_once_and_then_reused() {
+        let store = MemoryStore::default();
+
+        let first = BearerToken::load_or_create(&store).expect("create");
+        let second = BearerToken::load_or_create(&store).expect("load");
+
+        assert_eq!(first.expose(), second.expose());
+        assert_eq!(first.expose().len(), SECRET_BYTES * 2);
+    }
+
+    #[test]
+    fn a_malformed_stored_token_is_replaced() {
+        let store = MemoryStore(RefCell::new(Some("not-a-token".into())));
+
+        let token = BearerToken::load_or_create(&store).expect("create");
+
+        assert_ne!(token.expose(), "not-a-token");
+        assert_eq!(store.0.borrow().as_deref(), Some(token.expose()));
+    }
+
+    #[test]
+    fn tokens_never_show_in_debug_output() {
+        let owner = BearerToken::generate().expect("token");
+        let auth = Authenticator::new(BearerToken::generate().expect("token"));
+        let scoped = auth
+            .issue_scoped(&[Scope::SessionsRead], Duration::from_secs(60))
+            .expect("issue");
+
+        assert!(!format!("{owner:?}").contains(owner.expose()));
+        assert!(!format!("{scoped:?}").contains(scoped.expose()));
+    }
+
+    #[test]
+    fn only_the_exact_bearer_token_authenticates_as_owner() {
+        let owner = BearerToken::generate().expect("token");
+        let text = owner.expose().to_owned();
+        let auth = Authenticator::new(owner);
+        let mut wrong = text.clone().into_bytes();
+        wrong[0] = if wrong[0] == b'0' { b'1' } else { b'0' };
+
+        assert_eq!(auth.authenticate(&text), Some(Principal::Owner));
+        assert_eq!(
+            auth.authenticate(&String::from_utf8(wrong).expect("utf8")),
+            None
+        );
+        assert_eq!(auth.authenticate(&text[..10]), None);
+        assert_eq!(auth.authenticate(""), None);
+    }
+
+    #[test]
+    fn a_scoped_token_allows_only_its_scopes() {
+        let auth = authenticator();
+        let token = auth
+            .issue_scoped(&[Scope::SessionsRead], Duration::from_secs(60))
+            .expect("issue");
+
+        let principal = auth.authenticate(token.expose()).expect("valid");
+
+        assert_eq!(
+            auth.authorize(&principal, Some(Scope::SessionsRead)),
+            Ok(())
+        );
+        assert_eq!(
+            auth.authorize(&principal, Some(Scope::SessionsWrite)),
+            Err(Denial::MissingScope(Scope::SessionsWrite))
+        );
+        assert_eq!(auth.authorize(&principal, None), Ok(()));
+        assert_eq!(auth.scopes(&principal), vec![Scope::SessionsRead]);
+    }
+
+    #[test]
+    fn a_scoped_token_with_a_wrong_secret_or_unknown_id_is_rejected() {
+        let auth = authenticator();
+        let token = auth
+            .issue_scoped(&[Scope::SessionsRead], Duration::from_secs(60))
+            .expect("issue");
+        let (id, _) = token.expose().split_once('.').expect("format");
+
+        assert_eq!(auth.authenticate(&format!("{id}.{}", "0".repeat(64))), None);
+        assert_eq!(auth.authenticate(&format!("{}.x", "f".repeat(32))), None);
+    }
+
+    #[test]
+    fn revoked_and_expired_scoped_tokens_stop_working_for_an_open_connection() {
+        let auth = authenticator();
+        let revoked = auth
+            .issue_scoped(&[Scope::SessionsRead], Duration::from_secs(60))
+            .expect("issue");
+        let short = auth
+            .issue_scoped(&[Scope::SessionsRead], Duration::from_millis(1))
+            .expect("issue");
+        let revoked_principal = auth.authenticate(revoked.expose()).expect("valid");
+
+        auth.revoke(revoked.id());
+        std::thread::sleep(Duration::from_millis(5));
+
+        assert_eq!(
+            auth.authorize(&revoked_principal, None),
+            Err(Denial::Expired)
+        );
+        assert_eq!(auth.authenticate(revoked.expose()), None);
+        assert_eq!(auth.authenticate(short.expose()), None);
+    }
+
+    #[test]
+    fn scoped_tokens_need_a_scope_a_bounded_lifetime_and_a_free_slot() {
+        let auth = authenticator();
+        let hour = Duration::from_secs(3600);
+
+        assert!(matches!(
+            auth.issue_scoped(&[], hour),
+            Err(AuthError::InvalidGrant)
+        ));
+        assert!(matches!(
+            auth.issue_scoped(&[Scope::TabsRead], Duration::ZERO),
+            Err(AuthError::InvalidGrant)
+        ));
+        assert!(matches!(
+            auth.issue_scoped(&[Scope::TabsRead], MAX_SCOPED_TTL + hour),
+            Err(AuthError::InvalidGrant)
+        ));
+        for _ in 0..MAX_SCOPED_TOKENS {
+            auth.issue_scoped(&[Scope::TabsRead], hour).expect("issue");
+        }
+        assert!(matches!(
+            auth.issue_scoped(&[Scope::TabsRead], hour),
+            Err(AuthError::TooManyTokens)
+        ));
+    }
+
+    #[test]
+    fn reads_and_writes_need_different_scopes() {
+        let id = transitus_core::model::SessionId::random();
+        let get = Request::GetSession(SessionRequest { id });
+        let delete = Request::DeleteSession(SessionRequest { id });
+
+        assert_eq!(Scope::required_for(&get), Some(Scope::SessionsRead));
+        assert_eq!(Scope::required_for(&delete), Some(Scope::SessionsWrite));
+        assert_eq!(Scope::required_for(&Request::Version(NoParams {})), None);
+        assert_eq!(
+            serde_json::to_value(Scope::ALL).expect("json"),
+            serde_json::json!([
+                "sessions:read",
+                "sessions:write",
+                "tabs:read",
+                "tabs:write",
+                "vault:list"
+            ])
+        );
+    }
+
+    #[test]
+    fn the_bucket_allows_a_burst_then_refills_at_the_sustained_rate() {
+        let start = Instant::now();
+        let mut bucket = TokenBucket::new(
+            RateLimit {
+                per_second: 2,
+                burst: 3,
+            },
+            start,
+        );
+
+        assert!((0..3).all(|_| bucket.try_take(start)));
+        assert!(!bucket.try_take(start));
+        assert!(bucket.try_take(start + Duration::from_millis(500)));
+        assert!(!bucket.try_take(start + Duration::from_millis(500)));
+        assert!(bucket.try_take(start + Duration::from_secs(60)));
+    }
+}

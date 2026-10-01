@@ -2,3 +2,4 @@
 //! JavaScript engines and the JSON-RPC server adapt.
 
 pub mod api;
+pub mod rpc;

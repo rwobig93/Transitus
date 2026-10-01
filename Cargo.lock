@@ -6661,10 +6661,14 @@ dependencies = [
 name = "transitus-script"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
+ "keyring",
  "regex",
+ "rustix 1.1.5",
  "schemars",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -6672,6 +6676,7 @@ dependencies = [
  "tracing",
  "transitus-core",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

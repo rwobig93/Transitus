@@ -1,0 +1,505 @@
+//! The transport-agnostic JSON-RPC server: per connection it authenticates, rate-limits,
+//! checks scopes and dispatches to [`Api::call`]; the platform listener only hands it streams.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, ReadHalf, WriteHalf,
+};
+use tokio::sync::Semaphore;
+use tokio::task::{JoinHandle, JoinSet};
+use transitus_core::settings::{EffectiveSettings, LockedFields};
+
+use super::auth::{Authenticator, Denial, Principal, RateLimit, Scope, TokenBucket, TokenId};
+use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
+use super::{Endpoint, Listener, RpcError};
+use crate::api::{Api, CancelToken, Request};
+
+/// Whether the local API may run, from the effective settings: the admin policy's
+/// `local_api_enabled` wins over the user's (decision D7: on by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalApiState {
+    Enabled,
+    DisabledByUser,
+    DisabledByPolicy,
+}
+
+impl LocalApiState {
+    pub fn resolve(settings: &EffectiveSettings, locked: &LockedFields) -> Self {
+        match (settings.local_api_enabled, locked.local_api_enabled) {
+            (true, _) => Self::Enabled,
+            (false, true) => Self::DisabledByPolicy,
+            (false, false) => Self::DisabledByUser,
+        }
+    }
+
+    pub fn is_enabled(self) -> bool {
+        self == Self::Enabled
+    }
+}
+
+impl fmt::Display for LocalApiState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Enabled => "the local API is enabled",
+            Self::DisabledByUser => "the local API is turned off in the settings",
+            Self::DisabledByPolicy => "the local API is turned off by the administrator policy",
+        })
+    }
+}
+
+/// Server limits. The defaults suit scripts driving a GUI: a bulk import of hundreds of
+/// sessions fits the burst, a flood from one connection is cut to the sustained rate.
+#[derive(Clone, Debug)]
+pub struct RpcConfig {
+    /// Longest request line accepted; a longer one closes the connection.
+    pub max_request_bytes: usize,
+    /// Connections served at once; more are told the server is busy.
+    pub max_connections: usize,
+    pub rate_limit: RateLimit,
+    /// How long a new connection may take to authenticate.
+    pub auth_timeout: Duration,
+}
+
+impl Default for RpcConfig {
+    fn default() -> Self {
+        Self {
+            max_request_bytes: 1024 * 1024,
+            max_connections: 16,
+            rate_limit: RateLimit::default(),
+            auth_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+struct Shared {
+    api: Arc<Api>,
+    auth: Arc<Authenticator>,
+    config: RpcConfig,
+    connections: Arc<Semaphore>,
+}
+
+/// The local JSON-RPC server over an [`Api`]. [`RpcServer::start`] binds the endpoint and serves
+/// it on the current Tokio runtime until the returned handle is shut down or dropped.
+pub struct RpcServer {
+    api: Arc<Api>,
+    auth: Arc<Authenticator>,
+    config: RpcConfig,
+}
+
+impl RpcServer {
+    pub fn new(api: Arc<Api>, auth: Arc<Authenticator>) -> Self {
+        Self {
+            api,
+            auth,
+            config: RpcConfig::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_config(mut self, config: RpcConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Binds `endpoint` and starts serving. Fails without binding anything unless `state` is
+    /// [`LocalApiState::Enabled`], and fails if another process already serves the endpoint.
+    /// Must be called from within a Tokio runtime.
+    pub fn start(self, state: LocalApiState, endpoint: &Endpoint) -> Result<RpcHandle, RpcError> {
+        if !state.is_enabled() {
+            return Err(RpcError::Disabled(state));
+        }
+        let listener = Listener::bind(endpoint)?;
+        tracing::info!(%endpoint, "local API listening");
+        let shared = Arc::new(Shared {
+            connections: Arc::new(Semaphore::new(self.config.max_connections)),
+            api: self.api,
+            auth: self.auth,
+            config: self.config,
+        });
+        let cancel = CancelToken::new();
+        let task = tokio::spawn(accept_loop(listener, shared, cancel.clone()));
+        Ok(RpcHandle {
+            cancel,
+            task: Some(task),
+            endpoint: endpoint.clone(),
+        })
+    }
+}
+
+/// A running server. Dropping it stops the server without waiting; [`RpcHandle::shutdown`]
+/// also waits until every connection has ended and the endpoint is released.
+pub struct RpcHandle {
+    cancel: CancelToken,
+    task: Option<JoinHandle<()>>,
+    endpoint: Endpoint,
+}
+
+impl RpcHandle {
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    pub async fn shutdown(mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for RpcHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+async fn accept_loop(mut listener: Listener, shared: Arc<Shared>, cancel: CancelToken) {
+    let mut connections = JoinSet::new();
+    loop {
+        let accepted = tokio::select! {
+            () = cancel.cancelled() => break,
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            accepted = listener.accept() => accepted,
+        };
+        match accepted {
+            Ok(stream) => {
+                connections.spawn(serve(stream, shared.clone(), cancel.child()));
+            }
+            Err(err) => {
+                tracing::warn!(%err, "local API: accepting a connection failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    // Aborting is safe (calls in flight were cancelled with the server) and a client that stopped
+    // reading cannot hold shutdown up.
+    connections.shutdown().await;
+    listener.close().await;
+    tracing::info!("local API stopped");
+}
+
+async fn serve<S>(stream: S, shared: Arc<Shared>, cancel: CancelToken)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (read, writer) = tokio::io::split(stream);
+    let mut connection = Connection {
+        bucket: TokenBucket::new(shared.config.rate_limit, Instant::now()),
+        reader: BufReader::new(read),
+        writer,
+        principal: None,
+        cancel,
+        shared,
+    };
+    let result = match connection.shared.connections.clone().try_acquire_owned() {
+        Ok(_permit) => connection.run().await,
+        Err(_) => connection.turn_away().await,
+    };
+    if let Err(err) = result {
+        tracing::debug!(%err, "local API connection ended with an I/O error");
+    }
+}
+
+/// Whether to keep reading from the connection after a request.
+enum Flow {
+    Continue,
+    Close,
+}
+
+struct Connection<S> {
+    shared: Arc<Shared>,
+    reader: BufReader<ReadHalf<S>>,
+    writer: WriteHalf<S>,
+    principal: Option<Principal>,
+    bucket: TokenBucket,
+    cancel: CancelToken,
+}
+
+impl<S> Connection<S>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    async fn run(&mut self) -> std::io::Result<()> {
+        loop {
+            let max = self.shared.config.max_request_bytes;
+            let read = protocol::read_frame(&mut self.reader, max);
+            let frame = tokio::select! {
+                () = self.cancel.cancelled() => return Ok(()),
+                frame = read => frame?,
+                () = tokio::time::sleep(self.shared.config.auth_timeout),
+                    if self.principal.is_none() => {
+                    tracing::debug!("local API: a connection did not authenticate in time");
+                    return Ok(());
+                }
+            };
+            let line = match frame {
+                Frame::Line(line) => line,
+                Frame::Closed => return Ok(()),
+                Frame::TooLarge => {
+                    let fault = RpcFault::new(
+                        RpcErrorCode::RequestTooLarge,
+                        format!("requests are limited to {max} bytes"),
+                    );
+                    return self.reply(Some(Value::Null), Err(fault)).await;
+                }
+            };
+            if let Flow::Close = self.handle(&line).await? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Answers the first request with [`RpcErrorCode::ServerBusy`] and closes. Waiting for the
+    /// request (instead of closing at once) lets the client finish writing and read the answer.
+    async fn turn_away(&mut self) -> std::io::Result<()> {
+        let max = self.shared.config.max_request_bytes;
+        let read = protocol::read_frame(&mut self.reader, max);
+        let id = match tokio::time::timeout(self.shared.config.auth_timeout, read).await {
+            Ok(Ok(Frame::Line(line))) => protocol::parse(&line)
+                .map_or(Value::Null, |incoming| incoming.id.unwrap_or(Value::Null)),
+            _ => Value::Null,
+        };
+        let busy = RpcFault::new(RpcErrorCode::ServerBusy, "too many connections");
+        self.reply(Some(id), Err(busy)).await
+    }
+
+    async fn handle(&mut self, line: &[u8]) -> std::io::Result<Flow> {
+        let incoming = match protocol::parse(line) {
+            Ok(incoming) => incoming,
+            Err((id, fault)) => {
+                self.reply(Some(id), Err(fault)).await?;
+                return Ok(self.close_unless_authenticated());
+            }
+        };
+        if !self.bucket.try_take(Instant::now()) {
+            let fault = RpcFault::new(RpcErrorCode::RateLimited, "too many requests, slow down");
+            self.reply(incoming.id, Err(fault)).await?;
+            return Ok(self.close_unless_authenticated());
+        }
+        let Some(principal) = self.principal.clone() else {
+            return self.authenticate(incoming).await;
+        };
+        if self.shared.auth.authorize(&principal, None) == Err(Denial::Expired) {
+            let fault = unauthorized("the token expired or was revoked");
+            self.reply(incoming.id, Err(fault)).await?;
+            return Ok(Flow::Close);
+        }
+        let Incoming { id, method, params } = incoming;
+        let outcome = match method.as_str() {
+            protocol::AUTHENTICATE => Err(RpcFault::new(
+                RpcErrorCode::InvalidRequest,
+                "the connection is already authenticated",
+            )),
+            protocol::ISSUE_TOKEN => self.issue_token(&principal, params),
+            protocol::REVOKE_TOKEN => self.revoke_token(&principal, params),
+            _ => match self.call_api(&principal, &method, params).await {
+                Some(outcome) => outcome,
+                None => return Ok(Flow::Close),
+            },
+        };
+        self.reply(id, outcome).await?;
+        Ok(Flow::Continue)
+    }
+
+    fn close_unless_authenticated(&self) -> Flow {
+        if self.principal.is_some() {
+            Flow::Continue
+        } else {
+            Flow::Close
+        }
+    }
+
+    async fn authenticate(&mut self, incoming: Incoming) -> std::io::Result<Flow> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Params {
+            token: String,
+        }
+
+        if incoming.method != protocol::AUTHENTICATE {
+            let fault = unauthorized("authenticate with rpc.authenticate first");
+            self.reply(incoming.id, Err(fault)).await?;
+            return Ok(Flow::Close);
+        }
+        let principal = serde_json::from_value::<Params>(incoming.params)
+            .ok()
+            .and_then(|params| self.shared.auth.authenticate(&params.token));
+        let Some(principal) = principal else {
+            tracing::warn!("local API: rejected a connection with a missing or invalid token");
+            self.reply(incoming.id, Err(unauthorized("invalid token")))
+                .await?;
+            return Ok(Flow::Close);
+        };
+        let scopes = self.shared.auth.scopes(&principal);
+        self.principal = Some(principal);
+        self.reply(incoming.id, Ok(json!({ "scopes": scopes })))
+            .await?;
+        Ok(Flow::Continue)
+    }
+
+    fn issue_token(&self, principal: &Principal, params: Value) -> Result<Value, RpcFault> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Params {
+            scopes: Vec<Scope>,
+            ttl_secs: u64,
+        }
+
+        owner_only(principal)?;
+        let params: Params = from_params(params)?;
+        let ttl = Duration::from_secs(params.ttl_secs);
+        let token = self
+            .shared
+            .auth
+            .issue_scoped(&params.scopes, ttl)
+            .map_err(|err| RpcFault::new(RpcErrorCode::InvalidParams, err.to_string()))?;
+        Ok(json!({
+            "id": token.id(),
+            "token": token.expose(),
+            "expires_in_secs": token.expires_in().as_secs(),
+        }))
+    }
+
+    fn revoke_token(&self, principal: &Principal, params: Value) -> Result<Value, RpcFault> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Params {
+            id: TokenId,
+        }
+
+        owner_only(principal)?;
+        let params: Params = from_params(params)?;
+        self.shared.auth.revoke(&params.id);
+        Ok(Value::Null)
+    }
+
+    /// Runs an API method off the async workers (store operations do blocking file I/O),
+    /// cancelling it if the client disconnects. `None` when the client went away.
+    async fn call_api(
+        &mut self,
+        principal: &Principal,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<Value, RpcFault>> {
+        if method.starts_with("rpc.") {
+            let fault = RpcFault::new(
+                RpcErrorCode::MethodNotFound,
+                format!("no method `{method}`"),
+            );
+            return Some(Err(fault));
+        }
+        let request = match Request::from_json(method, params) {
+            Ok(request) => request,
+            Err(err) => return Some(Err(err.into())),
+        };
+        let needed = Scope::required_for(&request);
+        if let Err(denial) = self.shared.auth.authorize(principal, needed) {
+            let message = match denial {
+                Denial::MissingScope(scope) => format!("the token lacks the `{scope}` scope"),
+                Denial::Expired => "the token expired or was revoked".to_owned(),
+            };
+            return Some(Err(RpcFault::new(RpcErrorCode::PermissionDenied, message)));
+        }
+        tracing::debug!(method = request.method(), "local API call");
+        let cancel = self.cancel.child();
+        let api = self.shared.api.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let token = cancel.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            runtime.block_on(async move { api.call(request, &token).await })
+        });
+        tokio::select! {
+            joined = task => Some(match joined {
+                Ok(result) => result.map_err(RpcFault::from),
+                Err(_) => Err(RpcFault::new(RpcErrorCode::InternalError, "the call failed")),
+            }),
+            () = peer_closed(&mut self.reader) => {
+                cancel.cancel();
+                None
+            }
+        }
+    }
+
+    async fn reply(
+        &mut self,
+        id: Option<Value>,
+        outcome: Result<Value, RpcFault>,
+    ) -> std::io::Result<()> {
+        let Some(id) = id else {
+            return Ok(());
+        };
+        protocol::write_frame(&mut self.writer, &protocol::response(id, outcome)).await
+    }
+}
+
+/// Completes when the peer closes its side; never when it sends more (left buffered).
+async fn peer_closed<R: AsyncBufRead + Unpin>(reader: &mut R) {
+    match reader.fill_buf().await {
+        Ok(buffer) if !buffer.is_empty() => std::future::pending().await,
+        _ => {}
+    }
+}
+
+fn owner_only(principal: &Principal) -> Result<(), RpcFault> {
+    match principal {
+        Principal::Owner => Ok(()),
+        Principal::Scoped(_) => Err(RpcFault::new(
+            RpcErrorCode::PermissionDenied,
+            "only the bearer token may manage scoped tokens",
+        )),
+    }
+}
+
+fn from_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcFault> {
+    serde_json::from_value(params).map_err(|err| {
+        RpcFault::new(
+            RpcErrorCode::InvalidParams,
+            format!("invalid params: {err}"),
+        )
+    })
+}
+
+fn unauthorized(message: &str) -> RpcFault {
+    RpcFault::new(RpcErrorCode::Unauthorized, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+
+    use super::*;
+
+    fn state(policy: Option<bool>, user: bool) -> LocalApiState {
+        let policy = AdminPolicy {
+            local_api_enabled: policy,
+            ..AdminPolicy::default()
+        };
+        let user = UserSettings {
+            local_api_enabled: user,
+            ..UserSettings::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, Some(&user), &UserSettings::default());
+        LocalApiState::resolve(&effective, &locked)
+    }
+
+    #[test]
+    fn the_admin_policy_decides_over_the_user_setting() {
+        assert_eq!(state(None, true), LocalApiState::Enabled);
+        assert_eq!(state(None, false), LocalApiState::DisabledByUser);
+        assert_eq!(state(Some(false), true), LocalApiState::DisabledByPolicy);
+        assert_eq!(state(Some(true), false), LocalApiState::Enabled);
+    }
+
+    #[test]
+    fn with_no_settings_at_all_the_api_is_enabled() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+
+        assert!(LocalApiState::resolve(&effective, &locked).is_enabled());
+    }
+}

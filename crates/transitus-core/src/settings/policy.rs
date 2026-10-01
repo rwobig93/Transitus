@@ -93,6 +93,8 @@ pub struct AdminPolicy {
     pub update_mode: Option<UpdateMode>,
     pub session_logging_default: Option<bool>,
     pub osc52_policy: Option<Osc52Policy>,
+    /// The local automation API (8-3): `Some(false)` keeps its server from starting whatever the
+    /// user chose and locks the toggle; `Some(true)` locks it on.
     pub local_api_enabled: Option<bool>,
     pub proxy: Option<ProxyMode>,
     pub log_level: Option<LogLevel>,
@@ -682,7 +684,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// Value names: `Theme`, `WindowMode`, `UpdateMode` (+
 /// `UpdateInstallWindowStart{Hour,Minute}` / `...End{Hour,Minute}` DWORDs
 /// when `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
-/// `LocalApiEnabled` (DWORD), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
+/// `LocalApiEnabled` (DWORD, 0 turns the local API off, 1 locks it on; other values are
+/// rejected), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
 /// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
 /// (DWORDs, 0 turns the channel off), `RdpSmartCardRedirection` (DWORD, likewise),
@@ -719,7 +722,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         _ => None,
     });
 
-    let local_api_enabled = source.dword("LocalApiEnabled").map(|value| value != 0);
+    // 8-3: a security switch, so only 0 or 1 is understood, as for ForbidChangedIdentityUpdate.
+    let local_api_enabled = registry_flag(source, &mut issues, "LocalApiEnabled");
 
     let proxy = registry_proxy(source, &mut issues);
 
@@ -1015,6 +1019,24 @@ mod tests {
         assert_eq!(policy.forbid_changed_identity_update, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
+    }
+
+    /// 8-3: DWORD 0 turns the local API off; a mistyped value is reported and stays unmanaged.
+    #[test]
+    fn local_api_enabled_maps_from_a_dword_of_0_or_1_only() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("LocalApiEnabled", value)]),
+            })
+        };
+
+        assert_eq!(registry(0).0.local_api_enabled, Some(false));
+        assert_eq!(registry(1).0.local_api_enabled, Some(true));
+        let (policy, issues) = registry(2);
+        assert_eq!(policy.local_api_enabled, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "LocalApiEnabled");
     }
 
     #[test]

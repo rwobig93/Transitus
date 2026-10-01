@@ -1,0 +1,12 @@
+[remmina]
+name=console
+group=Datacenter
+protocol=VNC
+server=10.0.0.20:1
+username=viewer
+password=Yh7CsT8c3ZJXMr4FKeiEUQ==
+viewonly=1
+colordepth=24
+quality=9
+proxy=
+ssh_tunnel_enabled=0

@@ -1,0 +1,415 @@
+use std::path::PathBuf;
+
+use transitus_core::model::{
+    CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings,
+    RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
+    TransferMode, VncDisplaySettings, VncSessionConfig,
+};
+use transitus_vault::{EntryKind, VaultEntry};
+
+use crate::error::{ImportError, Result};
+
+use super::ini::ProfileFile;
+use super::secret::RemminaSecret;
+use super::stable_id;
+
+pub(super) const MAX_NAME_LEN: usize = 256;
+pub(super) const MAX_DEPTH: usize = 16;
+const MAX_HOST_BYTES: usize = 255;
+const MAX_PATH_BYTES: usize = 4096;
+const VNC_BASE_PORT: u16 = 5900;
+/// What Remmina writes in place of a password kept in the system keyring.
+const KEYRING_PLACEHOLDER: &str = ".";
+
+fn invalid(message: impl Into<String>) -> ImportError {
+    ImportError::Invalid(message.into())
+}
+
+/// Why a profile could not be mapped.
+enum Stop {
+    /// The input is malformed: the whole import fails.
+    Invalid(ImportError),
+    /// The profile cannot be represented; it is left out and the field reported.
+    Skip(&'static str),
+}
+
+impl From<ImportError> for Stop {
+    fn from(error: ImportError) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+type Step<T> = std::result::Result<T, Stop>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Rdp,
+    Vnc,
+    Ssh,
+}
+
+impl Kind {
+    fn from_name(name: &str) -> Option<Self> {
+        [("RDP", Self::Rdp), ("VNC", Self::Vnc), ("SSH", Self::Ssh)]
+            .into_iter()
+            .find(|(label, _)| label.eq_ignore_ascii_case(name))
+            .map(|(_, kind)| kind)
+    }
+
+    fn default_port(self) -> u16 {
+        match self {
+            Self::Rdp => 3389,
+            Self::Vnc => VNC_BASE_PORT,
+            Self::Ssh => 22,
+        }
+    }
+}
+
+/// What a mapped profile becomes.
+pub(super) struct Config {
+    pub protocol: ProtocolConfig,
+    pub credentials: Vec<VaultEntry>,
+}
+
+/// One profile mapped onto the domain model.
+pub(super) struct Mapped {
+    /// Folder names below the root, from the `/`-separated `group`.
+    pub group: Vec<String>,
+    pub name: String,
+    /// Stable identity of the profile: its file name, else `group/name`.
+    pub key: String,
+    /// `None` for a profile Transitus cannot represent (then `unmapped` names the reason).
+    pub config: Option<Config>,
+    pub unmapped: Vec<String>,
+}
+
+impl Mapped {
+    /// `group/name`, how the profile is named in the unmapped report.
+    pub(super) fn label(&self) -> String {
+        self.group
+            .iter()
+            .map(String::as_str)
+            .chain([self.name.as_str()])
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+}
+
+/// Maps Remmina profiles. Without a secret no password is ever decrypted.
+pub(super) struct ProfileMapper<'a> {
+    secret: Option<&'a RemminaSecret>,
+}
+
+impl<'a> ProfileMapper<'a> {
+    pub(super) fn new(secret: Option<&'a RemminaSecret>) -> Self {
+        Self { secret }
+    }
+
+    /// `source` is the profile's file name when it has one.
+    pub(super) fn map(&self, mut file: ProfileFile, source: Option<&str>) -> Result<Mapped> {
+        let group = Self::group(file.take("group"))?;
+        let name = file.take("name");
+        let server = file.take("server");
+        let name = name
+            .or_else(|| server.clone())
+            .unwrap_or_else(|| "Remmina profile".to_owned());
+        if name.len() > MAX_NAME_LEN {
+            return Err(invalid("`name` is too long"));
+        }
+        let key = source
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}/{name}", group.join("/")));
+        let protocol = file
+            .take("protocol")
+            .ok_or_else(|| invalid("not a Remmina profile: no `protocol`"))?;
+
+        let mut extra = Vec::new();
+        let config = match self.config(&protocol, server, &mut file, &key, &mut extra) {
+            Ok(config) => {
+                extra.extend(file.leftover());
+                Some(config)
+            }
+            Err(Stop::Skip(field)) => {
+                extra = vec![field.to_owned()];
+                None
+            }
+            Err(Stop::Invalid(error)) => return Err(error),
+        };
+        Ok(Mapped {
+            group,
+            name,
+            key,
+            config,
+            unmapped: extra,
+        })
+    }
+
+    fn group(value: Option<String>) -> Result<Vec<String>> {
+        let Some(value) = value else {
+            return Ok(Vec::new());
+        };
+        let path: Vec<_> = value
+            .split('/')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if path.len() > MAX_DEPTH || path.iter().any(|part| part.len() > MAX_NAME_LEN) {
+            return Err(invalid(
+                "`group` is nested too deeply or has a name too long",
+            ));
+        }
+        Ok(path)
+    }
+
+    fn config(
+        &self,
+        protocol: &str,
+        server: Option<String>,
+        file: &mut ProfileFile,
+        key: &str,
+        extra: &mut Vec<String>,
+    ) -> Step<Config> {
+        let kind = Kind::from_name(protocol).ok_or(Stop::Skip("protocol"))?;
+        // A tunnel or gateway the profile goes through cannot be expressed; importing the
+        // profile without it would connect to the server directly instead.
+        let tunnelled = file.take_flag("ssh_tunnel_enabled")? | file.take_flag("ssh_enabled")?;
+        if tunnelled {
+            return Err(Stop::Skip("ssh_tunnel_enabled"));
+        }
+        let (host, port) = Endpoint::parse(server.ok_or(Stop::Skip("server"))?, kind)?;
+        let mut credentials = Vec::new();
+        let protocol = match kind {
+            Kind::Rdp => self.rdp(host, port, file, key, extra, &mut credentials)?,
+            Kind::Vnc => self.vnc(host, port, file, key, extra, &mut credentials)?,
+            Kind::Ssh => self.ssh(host, port, file, key, extra, &mut credentials)?,
+        };
+        Ok(Config {
+            protocol,
+            credentials,
+        })
+    }
+
+    fn rdp(
+        &self,
+        host: String,
+        port: u16,
+        file: &mut ProfileFile,
+        key: &str,
+        extra: &mut Vec<String>,
+        credentials: &mut Vec<VaultEntry>,
+    ) -> Step<ProtocolConfig> {
+        if file.take("gateway_server").is_some() {
+            return Err(Stop::Skip("gateway_server"));
+        }
+        // Transitus has no RDP user name; `domain` stays in the leftovers.
+        if file.take("username").is_some() {
+            extra.push("username".to_owned());
+        }
+        let security = match file.take("security").as_deref() {
+            None | Some("nla") => RdpSecurity::Nla,
+            Some("tls") => RdpSecurity::TlsOnly,
+            // Legacy RDP security and external security cannot be expressed: keep NLA.
+            Some(_) => {
+                extra.push("security".to_owned());
+                RdpSecurity::Nla
+            }
+        };
+        let credential = self.password(file, key, extra, credentials);
+        Ok(ProtocolConfig::Rdp(RdpSessionConfig {
+            host,
+            port,
+            display: RdpDisplaySettings::default(),
+            credential,
+            proxy: None,
+            security,
+            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            channels: RdpChannelSettings::default(),
+        }))
+    }
+
+    fn vnc(
+        &self,
+        host: String,
+        port: u16,
+        file: &mut ProfileFile,
+        key: &str,
+        extra: &mut Vec<String>,
+        credentials: &mut Vec<VaultEntry>,
+    ) -> Step<ProtocolConfig> {
+        // Remmina's `proxy` is a VNC repeater: without it the server cannot be reached.
+        if file.take("proxy").is_some() {
+            return Err(Stop::Skip("proxy"));
+        }
+        let username = file.take("username");
+        if username
+            .as_ref()
+            .is_some_and(|name| name.len() > MAX_NAME_LEN)
+        {
+            return Err(invalid("`username` is too long").into());
+        }
+        let view_only = file.take_flag("viewonly")?;
+        let credential = self.password(file, key, extra, credentials);
+        Ok(ProtocolConfig::Vnc(VncSessionConfig {
+            host,
+            port,
+            display: VncDisplaySettings {
+                username,
+                view_only,
+                ..VncDisplaySettings::default()
+            },
+            credential,
+            proxy: None,
+        }))
+    }
+
+    fn ssh(
+        &self,
+        host: String,
+        port: u16,
+        file: &mut ProfileFile,
+        key: &str,
+        extra: &mut Vec<String>,
+        credentials: &mut Vec<VaultEntry>,
+    ) -> Step<ProtocolConfig> {
+        // Transitus has no SSH user name.
+        if file.take("username").is_some() {
+            extra.push("username".to_owned());
+        }
+        // 0 password, 1 identity file, 2 agent, 3 automatic public key, 4 Kerberos.
+        let auth = match file.take("ssh_auth").as_deref() {
+            None | Some("0") => SshAuthMethod::Password,
+            Some("1" | "3") => SshAuthMethod::PublicKey,
+            Some("2") => SshAuthMethod::Agent,
+            Some("4") => {
+                extra.push("ssh_auth".to_owned());
+                SshAuthMethod::Password
+            }
+            Some(_) => return Err(invalid("`ssh_auth` is not 0 to 4").into()),
+        };
+        let identity = file.take("ssh_privatekey");
+        let key_file = match (&auth, identity) {
+            (SshAuthMethod::PublicKey, Some(path)) => Some(Self::key_file(key, path)?),
+            (_, Some(_)) => {
+                extra.push("ssh_privatekey".to_owned());
+                None
+            }
+            (_, None) => None,
+        };
+        let credential = match key_file {
+            Some(entry) => {
+                let id = entry.id;
+                credentials.push(entry);
+                Some(id)
+            }
+            None if auth == SshAuthMethod::Password => self.password(file, key, extra, credentials),
+            None => None,
+        };
+        Ok(ProtocolConfig::Ssh(SshSessionConfig {
+            host,
+            port,
+            auth_method: auth,
+            algorithm_profile: None,
+            credential,
+            proxy: None,
+            transfer_mode: TransferMode::default(),
+        }))
+    }
+
+    /// A key file becomes a vault reference to the path; the file is never opened.
+    fn key_file(key: &str, path: String) -> Result<VaultEntry> {
+        if path.len() > MAX_PATH_BYTES {
+            return Err(invalid("`ssh_privatekey` is too long"));
+        }
+        Ok(VaultEntry {
+            id: CredentialRef(stable_id("key-file", key)),
+            kind: EntryKind::KeyFileRef(PathBuf::from(path)),
+        })
+    }
+
+    /// The `password` field as a vault entry, only when a secret was supplied and the stored
+    /// value decrypts. Anything else leaves the field unmapped: it is never decrypted
+    /// without the opt-in, a keyring placeholder has nothing to decrypt, and a value that
+    /// does not decrypt is not imported as garbage.
+    fn password(
+        &self,
+        file: &mut ProfileFile,
+        key: &str,
+        extra: &mut Vec<String>,
+        credentials: &mut Vec<VaultEntry>,
+    ) -> Option<CredentialRef> {
+        let stored = file.take("password")?;
+        let password = self
+            .secret
+            .filter(|_| stored != KEYRING_PLACEHOLDER)
+            .and_then(|secret| secret.decrypt(&stored));
+        let Some(password) = password else {
+            extra.push("password".to_owned());
+            return None;
+        };
+        let id = CredentialRef(stable_id("password", key));
+        credentials.push(VaultEntry {
+            id,
+            kind: EntryKind::Password(password),
+        });
+        Some(id)
+    }
+}
+
+/// The host and port of a Remmina `server` value: `host`, `host:port`, `[v6]` or `[v6]:port`,
+/// and a bare IPv6 address (several colons, no port).
+struct Endpoint;
+
+impl Endpoint {
+    fn parse(text: String, kind: Kind) -> Step<(String, u16)> {
+        // `ID:n` is a VNC repeater id, not a host.
+        if text
+            .get(..3)
+            .is_some_and(|head| head.eq_ignore_ascii_case("ID:"))
+        {
+            return Err(Stop::Skip("server"));
+        }
+        let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+            let (host, tail) = rest.split_once(']').ok_or_else(Self::bad)?;
+            match tail {
+                "" => (host, None),
+                _ => (host, Some(tail.strip_prefix(':').ok_or_else(Self::bad)?)),
+            }
+        } else if text.matches(':').count() == 1 {
+            let (host, port) = text.split_once(':').ok_or_else(Self::bad)?;
+            (host, Some(port))
+        } else {
+            (text.as_str(), None)
+        };
+        if host.is_empty()
+            || host.len() > MAX_HOST_BYTES
+            || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(Self::bad().into());
+        }
+        let port = match port {
+            None => kind.default_port(),
+            Some(digits) => Self::port(digits, kind)?,
+        };
+        Ok((host.to_owned(), port))
+    }
+
+    fn port(digits: &str, kind: Kind) -> Result<u16, ImportError> {
+        let port = digits
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| digits.parse::<u16>().ok())
+            .flatten()
+            .ok_or_else(Self::bad)?;
+        match (kind, port) {
+            // VNC's short form is a display number.
+            (Kind::Vnc, 0..100) => Ok(VNC_BASE_PORT + port),
+            (_, 0) => Err(Self::bad()),
+            _ => Ok(port),
+        }
+    }
+
+    fn bad() -> ImportError {
+        invalid("`server` is not a valid host or port")
+    }
+}

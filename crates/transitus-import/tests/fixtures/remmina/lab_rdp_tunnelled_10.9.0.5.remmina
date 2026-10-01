@@ -1,0 +1,7 @@
+[remmina]
+name=tunnelled
+group=Lab
+protocol=RDP
+server=10.9.0.5
+ssh_tunnel_enabled=1
+ssh_server=jump.example.test

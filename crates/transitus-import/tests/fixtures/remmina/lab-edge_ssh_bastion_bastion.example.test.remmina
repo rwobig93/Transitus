@@ -1,0 +1,11 @@
+[remmina]
+name=bastion
+group=Lab/Edge
+protocol=SSH
+server=bastion.example.test
+username=netops
+ssh_auth=1
+ssh_privatekey=/home/netops/.ssh/id_ed25519
+password=.
+ssh_color_scheme=0
+ssh_compression=0

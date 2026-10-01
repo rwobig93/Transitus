@@ -22,6 +22,7 @@ pub mod format;
 mod importer;
 mod native;
 mod putty;
+mod remmina;
 mod securecrt;
 mod stores;
 
@@ -45,5 +46,6 @@ pub use putty::{
     MAX_SESSION_FILE_BYTES, MAX_SESSIONS, PortForward, PuttyDir, PuttyHostKey, PuttyImport,
     PuttyImporter, PuttyRecords, PuttySource, RawSession, SessionName,
 };
+pub use remmina::{RemminaImporter, RemminaSecret};
 pub use securecrt::SecureCrtImporter;
 pub use stores::Stores;

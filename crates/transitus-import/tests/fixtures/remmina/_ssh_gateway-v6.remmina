@@ -1,0 +1,6 @@
+[remmina]
+name=gateway-v6
+protocol=SSH
+server=[2001:db8::1]:2200
+ssh_auth=0
+password=.

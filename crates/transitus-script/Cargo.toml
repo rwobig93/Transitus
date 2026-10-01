@@ -24,6 +24,11 @@ uuid = { version = "1.26.1", features = ["serde"] }
 getrandom = "0.4.3"
 keyring = "4.2.0"
 subtle = "2.6.1"
+# 8-2: the Lua engine - Luau (built from source by luau0-src, needs a C++ compiler) for its
+# sandbox mode, memory limit and interrupt callback; `serde` converts API params and results.
+mlua = { version = "0.12.1", features = ["luau", "serde"] }
+# 8-2: script capability manifests are TOML; same version transitus-core uses.
+toml = "1.1.6"
 
 # 8-3: the socket directory owner check (`geteuid`) without unsafe code.
 [target.'cfg(unix)'.dependencies]

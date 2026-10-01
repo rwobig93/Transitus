@@ -1923,6 +1923,53 @@ pub const RDP_SMARTCARD_SIGN_IN_WARNING: &str = "NLA is off so the redirected sm
 pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
     "Sign in with the smart card at the server's sign-in screen; no password is needed.";
 
+// 8-2 scripting
+pub const SCRIPTS_TITLE: &str = "Scripts";
+pub const SCRIPTS_ICON: &str = "Sc";
+pub const SCRIPTS_REFRESH: &str = "Refresh";
+pub const SCRIPTS_RUN: &str = "Run";
+pub const SCRIPTS_CANCEL: &str = "Cancel";
+pub const SCRIPTS_DISMISS: &str = "Dismiss";
+pub const SCRIPTS_EMPTY_LIBRARY: &str =
+    "No scripts yet: put .lua files in the scripts folder and press Refresh";
+pub const SCRIPTS_NO_RUNS: &str = "No script has run yet";
+pub const SCRIPTS_UNAVAILABLE: &str =
+    "Scripting is not available: the automation API could not be opened";
+pub const SCRIPTS_LOG_TRUNCATED: &str = "Further output of this run is not shown";
+
+pub fn scripts_folder(root: &Path) -> String {
+    format!("Folder: {}", root.display())
+}
+
+pub fn scripts_list_error(error: &std::io::Error) -> String {
+    format!("The scripts folder could not be read: {error}")
+}
+
+pub fn scripts_start_error(error: &std::io::Error) -> String {
+    format!("The script could not be started: {error}")
+}
+
+/// How far a script run got, for its row in the scripts panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptRunState {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+pub fn scripts_run_label(name: &str, state: ScriptRunState) -> String {
+    let state = match state {
+        ScriptRunState::Running => "running",
+        ScriptRunState::Succeeded => "finished",
+        ScriptRunState::Failed => "failed",
+    };
+    format!("{name} - {state}")
+}
+
+pub fn scripts_error_line(text: &str) -> String {
+    format!("Error: {text}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

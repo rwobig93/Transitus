@@ -48,6 +48,8 @@ use transitus_core::settings::WindowMode;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_vault::Vault;
 
+use crate::automation::panel::ScriptsPanel;
+use crate::automation::{self, Automation};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::layout::{self, Screen};
@@ -107,6 +109,8 @@ pub enum Message {
     Vnc(crate::vnc::Message),
     /// RDP sessions (7-2): session events, connect dialogs and status bar actions.
     Rdp(rdp_session::Message),
+    /// Scripting (8-2): automation host calls, script runs and the scripts panel.
+    Automation(automation::Message),
 }
 
 /// The application state.
@@ -137,6 +141,8 @@ pub struct App {
     vnc: crate::vnc::VncSessions,
     /// The RDP session behind every remote display tab, and its connect dialogs (7-2).
     rdp: RdpSessions,
+    /// The automation host and script runs (8-2).
+    automation: Automation,
 }
 
 impl App {
@@ -176,6 +182,15 @@ impl App {
             app.settings.effective().forbid_changed_identity_update,
         );
         let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
+        let automation = app
+            .automation
+            .open(
+                paths.data_dir(),
+                *app.settings.locked(),
+                app.session_lock.vault(),
+                &mut app.panels,
+            )
+            .map(Message::Automation);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
         #[cfg(debug_assertions)]
@@ -195,6 +210,7 @@ impl App {
                 demo,
                 prompts,
                 rdp_prompts,
+                automation,
             ]),
         )
     }
@@ -218,6 +234,9 @@ impl App {
         if let Err(err) = panels.register(ButtonBarPanel::default(), Slot::Bottom) {
             tracing::error!(error = %err, "the button bar panel could not be registered");
         }
+        if let Err(err) = panels.register(ScriptsPanel::default(), Slot::Bottom) {
+            tracing::error!(error = %err, "the scripts panel could not be registered");
+        }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
         let mut rdp = RdpSessions::default();
@@ -240,6 +259,7 @@ impl App {
             session_sftp: SessionSftp::default(),
             vnc: crate::vnc::VncSessions::default(),
             rdp,
+            automation: Automation::default(),
         };
         (app, open.map(Message::Windows))
     }
@@ -328,6 +348,29 @@ impl App {
                 let opens_tabs = matches!(message, rdp_session::Message::Prompt(_));
                 let effects = self.rdp.update(message, &mut self.windows);
                 return self.rdp_effects(effects, opens_tabs);
+            }
+            Message::Automation(message) => {
+                let outcome = self.automation.update(
+                    message,
+                    &mut self.sessions,
+                    &mut self.rdp,
+                    &mut self.windows,
+                    &mut self.panels,
+                );
+                let task = outcome.task.map(Message::Automation);
+                let Some(connect) = outcome.connect else {
+                    return task;
+                };
+                // A script's `sessions.connect` opens the tab the way the session tree does.
+                let opened =
+                    self.session_tree_action(session_tree::Action::Connect(connect.session()));
+                self.automation.connected(
+                    connect,
+                    &mut self.sessions,
+                    &mut self.rdp,
+                    &mut self.windows,
+                );
+                return Task::batch([task, opened]);
             }
         }
         Task::none()

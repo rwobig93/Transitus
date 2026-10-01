@@ -24,8 +24,9 @@
 //!
 //! Vault references resolve only inside the write to the session (see
 //! `transitus_core::variables`); the panel logs `ResolvedString::log_text` and nothing else, and
-//! keeps no resolved text. A script hook needs the script engine (8-2): until it exists every
-//! hook click shows "script engine not available" and imports of bars with hooks are refused.
+//! keeps no resolved text. A script hook names a script of 8-2's library (`network/backup.lua`);
+//! a click starts it in the scripts panel, and importing a bar whose hook names no library
+//! script is refused.
 //!
 //! # Creating bars
 //!
@@ -272,8 +273,7 @@ impl ButtonBarPanel {
         self.repo = Some(repo);
     }
 
-    /// Replaces the script engine; 8-2 calls this once hooks exist.
-    #[allow(dead_code, reason = "the seam for 8-2's script engine")]
+    /// Replaces the script engine (8-2's library hooks, set by `Automation::open`).
     pub fn set_hooks(&mut self, hooks: Box<dyn ScriptHooks>) {
         self.hooks = hooks;
     }

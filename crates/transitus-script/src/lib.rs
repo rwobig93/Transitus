@@ -2,4 +2,6 @@
 //! JavaScript engines and the JSON-RPC server adapt.
 
 pub mod api;
+pub mod host;
+pub mod lua;
 pub mod rpc;

@@ -1,0 +1,393 @@
+//! Scripting in the GUI (8-2): the automation [`Host`](transitus_script::api::Host) the API
+//! runs against, script runs from the library panel and from button bars, and their logs.
+//!
+//! # Layout of the code
+//!
+//! - [`host`] is [`GuiHost`], the GUI's implementation of 8-1's `Host`. It is built once in
+//!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so 8-3's
+//!   JSON-RPC server can serve the same host as script runs;
+//! - [`panel`] is the scripts panel: the library folder's scripts, the runs and their logs;
+//! - this file owns the [`ScriptHost`], starts runs on threads of their own and routes what
+//!   comes back - host calls, log lines, finished runs - through one channel into
+//!   [`Message::Event`].
+//!
+//! # Lifecycle of a run
+//!
+//! Run button (panel) or a script button of a bar ([`LibraryHooks`]) -> [`Automation::start`]
+//! spawns a thread that calls `ScriptHost::run` -> each API call the script makes arrives here
+//! as a [`HostCall`] and is answered on the UI thread -> print lines and the outcome arrive as
+//! [`RunEvent`]s for the panel. Cancel fires the run's cancel token; the run stops at its next
+//! interrupt check or blocking call without touching the GUI.
+//!
+//! # Security
+//!
+//! Scripts get only what their manifest grants (`transitus_script::host`). Script output goes
+//! to the panel only, never to the application log, and secrets reach a script as opaque
+//! values that print as `<secret>`. A run's log is capped in lines and line length.
+
+pub mod host;
+pub mod panel;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use iced::Task;
+use tokio::sync::mpsc;
+use transitus_core::button_bar::{HookError, ScriptHookId, ScriptHooks};
+use transitus_core::model::SessionId;
+use transitus_core::settings::LockedFields;
+use transitus_script::api::{Api, ApiError, CancelToken, ErrorKind, Host};
+use transitus_script::host::{
+    EngineRegistry, LogSink, LogStream, RunRequest, ScriptHost, ScriptLibrary,
+};
+use transitus_vault::Vault;
+
+pub use self::host::{GuiHost, HostCall, Live};
+use self::panel::{RunId, ScriptsPanel};
+use crate::panels::Panels;
+use crate::panels::button_bar_panel::ButtonBarPanel;
+use crate::rdp_session::RdpSessions;
+use crate::session::Sessions;
+use crate::strings;
+use crate::window_modes::WindowModes;
+
+/// Lines of one run the panel receives; later ones are dropped with one note.
+const MAX_RUN_LINES: usize = 5_000;
+/// Characters of one log line the panel receives.
+const MAX_LINE_CHARS: usize = 2_000;
+
+/// What reaches the UI thread from host callers and run threads.
+#[derive(Clone, Debug)]
+pub enum Event {
+    Host(HostCall),
+    /// A button bar asked to run library script `name`.
+    Hook(String),
+    Run(RunId, RunEvent),
+}
+
+#[derive(Clone, Debug)]
+pub enum RunEvent {
+    Line(LogStream, String),
+    /// The run ended; a failure's error is the run's last log line.
+    Finished {
+        succeeded: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Event(Event),
+    Panel(panel::Message),
+}
+
+/// A `sessions.connect` waiting for the app to open the tab.
+pub struct PendingConnect {
+    session: SessionId,
+    before: BTreeSet<u64>,
+    reply: host::Answer<transitus_script::api::TabInfo>,
+}
+
+impl PendingConnect {
+    pub fn session(&self) -> SessionId {
+        self.session
+    }
+}
+
+/// What an update asks the app to do.
+#[must_use]
+pub struct Outcome {
+    pub task: Task<Message>,
+    /// Open this saved session as the session tree does, then call [`Automation::connected`].
+    pub connect: Option<PendingConnect>,
+}
+
+/// The scripting state of the app. See the module docs.
+pub struct Automation {
+    events: mpsc::UnboundedSender<Event>,
+    events_rx: Option<mpsc::UnboundedReceiver<Event>>,
+    host: Option<Arc<GuiHost>>,
+    scripts: Option<Arc<ScriptHost>>,
+    library: Option<ScriptLibrary>,
+    data_dir: Option<PathBuf>,
+    next_run: u64,
+}
+
+impl Default for Automation {
+    fn default() -> Self {
+        let (events, rx) = mpsc::unbounded_channel();
+        Self {
+            events,
+            events_rx: Some(rx),
+            host: None,
+            scripts: None,
+            library: None,
+            data_dir: None,
+            next_run: 1,
+        }
+    }
+}
+
+impl Automation {
+    /// Builds the host, the API over the stores in `data_dir` and the script host, gives the
+    /// button bars their script hooks and lists the library; returns the task that delivers
+    /// [`Event`]s, to start once.
+    pub fn open(
+        &mut self,
+        data_dir: &Path,
+        locked: LockedFields,
+        vault: Option<Arc<Mutex<Vault>>>,
+        panels: &mut Panels<crate::app::Message>,
+    ) -> Task<Message> {
+        let host = Arc::new(GuiHost::new(self.events.clone(), vault));
+        let library = ScriptLibrary::in_data_dir(data_dir);
+        if let Err(err) = library.ensure() {
+            tracing::warn!(error = %err, "the script library folder could not be created");
+        }
+        let shared: Arc<dyn Host> = host.clone();
+        match Api::open(data_dir, locked, shared) {
+            Ok(api) => {
+                let scripts = Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin()));
+                if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
+                    bars.set_hooks(Box::new(LibraryHooks {
+                        library: library.clone(),
+                        scripts: scripts.clone(),
+                        events: self.events.clone(),
+                    }));
+                }
+                self.scripts = Some(scripts);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "the automation API could not be opened");
+            }
+        }
+        self.host = Some(host);
+        self.library = Some(library);
+        self.data_dir = Some(data_dir.to_owned());
+        if let Some(panel) = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()) {
+            self.refresh(panel);
+        }
+        match self.events_rx.take() {
+            Some(rx) => Task::run(receiver_stream(rx), Message::Event),
+            None => Task::none(),
+        }
+    }
+
+    /// The GUI's automation host, for 8-3's JSON-RPC server; `None` before [`Automation::open`].
+    #[allow(dead_code, reason = "8-3 serves JSON-RPC through this host")]
+    pub fn host(&self) -> Option<Arc<dyn Host>> {
+        self.host.clone().map(|host| host as Arc<dyn Host>)
+    }
+
+    pub fn update(
+        &mut self,
+        message: Message,
+        sessions: &mut Sessions,
+        rdp: &mut RdpSessions,
+        windows: &mut WindowModes,
+        panels: &mut Panels<crate::app::Message>,
+    ) -> Outcome {
+        let panel = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id());
+        match message {
+            Message::Event(Event::Host(HostCall::Connect(session, reply))) => {
+                let mut live = self.live(sessions, rdp, windows);
+                let before = live.tabs().into_iter().map(|tab| tab.id.0).collect();
+                return Outcome {
+                    task: Task::none(),
+                    connect: Some(PendingConnect {
+                        session,
+                        before,
+                        reply,
+                    }),
+                };
+            }
+            Message::Event(Event::Host(call)) => {
+                call.answer(&mut self.live(sessions, rdp, windows))
+            }
+            Message::Event(Event::Hook(name)) => {
+                if let Some(panel) = panel {
+                    self.start(&name, panel);
+                }
+            }
+            Message::Event(Event::Run(id, event)) => {
+                if let Some(panel) = panel {
+                    panel.on_run_event(id, event);
+                }
+            }
+            Message::Panel(panel::Message::Run(name)) => {
+                if let Some(panel) = panel {
+                    self.start(&name, panel);
+                }
+            }
+            Message::Panel(panel::Message::Refresh) => {
+                if let Some(panel) = panel {
+                    self.refresh(panel);
+                }
+            }
+            Message::Panel(message) => {
+                if let Some(panel) = panel {
+                    panel.update(message);
+                }
+            }
+        }
+        Outcome {
+            task: Task::none(),
+            connect: None,
+        }
+    }
+
+    /// Answers a `sessions.connect` after the app opened (or tried to open) the session.
+    pub fn connected(
+        &self,
+        pending: PendingConnect,
+        sessions: &mut Sessions,
+        rdp: &mut RdpSessions,
+        windows: &mut WindowModes,
+    ) {
+        let opened = self
+            .live(sessions, rdp, windows)
+            .tabs()
+            .into_iter()
+            .find(|tab| {
+                !pending.before.contains(&tab.id.0) && tab.session == Some(pending.session)
+            });
+        pending.reply.send(opened.ok_or_else(|| {
+            ApiError::new(
+                ErrorKind::Unavailable,
+                "the session did not open a tab; it may be waiting for input",
+            )
+        }));
+    }
+
+    fn live<'a>(
+        &'a self,
+        sessions: &'a mut Sessions,
+        rdp: &'a mut RdpSessions,
+        windows: &'a mut WindowModes,
+    ) -> Live<'a> {
+        Live {
+            sessions,
+            rdp,
+            windows,
+            data_dir: self.data_dir.as_deref(),
+        }
+    }
+
+    fn refresh(&self, panel: &mut ScriptsPanel) {
+        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
+            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
+            return;
+        };
+        match library.list(scripts.registry()) {
+            Ok(list) => panel.set_library(library.root(), list),
+            Err(err) => panel.set_notice(strings::scripts_list_error(&err)),
+        }
+    }
+
+    /// Starts library script `name` on a thread of its own.
+    fn start(&mut self, name: &str, panel: &mut ScriptsPanel) {
+        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
+            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
+            return;
+        };
+        let path = match library.resolve(name) {
+            Ok(path) => path,
+            Err(err) => {
+                panel.set_notice(err.message);
+                return;
+            }
+        };
+        let id = RunId(self.next_run);
+        self.next_run += 1;
+        let cancel = CancelToken::new();
+        let request = RunRequest {
+            path,
+            args: BTreeMap::new(),
+            cancel: cancel.clone(),
+            log: Arc::new(PanelLog {
+                run: id,
+                events: self.events.clone(),
+                lines: AtomicUsize::new(0),
+            }),
+        };
+        let scripts = scripts.clone();
+        let events = self.events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("script-run".into())
+            .spawn(move || {
+                let succeeded = scripts.run(request).is_ok();
+                let _ = events.send(Event::Run(id, RunEvent::Finished { succeeded }));
+            });
+        match spawned {
+            Ok(_) => panel.started(id, name.to_owned(), cancel),
+            Err(err) => panel.set_notice(strings::scripts_start_error(&err)),
+        }
+    }
+}
+
+/// Sends a run's log lines to the panel: printed lines up to a cap, the host's error lines
+/// (how the run ended) always.
+struct PanelLog {
+    run: RunId,
+    events: mpsc::UnboundedSender<Event>,
+    lines: AtomicUsize,
+}
+
+impl LogSink for PanelLog {
+    fn line(&self, stream: LogStream, text: &str) {
+        let line = match stream {
+            LogStream::Error => (stream, text.chars().take(MAX_LINE_CHARS).collect()),
+            LogStream::Output => match self.lines.fetch_add(1, Ordering::Relaxed) {
+                count if count < MAX_RUN_LINES => {
+                    (stream, text.chars().take(MAX_LINE_CHARS).collect())
+                }
+                count if count == MAX_RUN_LINES => {
+                    (LogStream::Error, strings::SCRIPTS_LOG_TRUNCATED.to_owned())
+                }
+                _ => return,
+            },
+        };
+        let _ = self
+            .events
+            .send(Event::Run(self.run, RunEvent::Line(line.0, line.1)));
+    }
+}
+
+/// The button bars' script hooks (6-2): a hook names a library script by its path below the
+/// library folder, e.g. `network/backup.lua`.
+struct LibraryHooks {
+    library: ScriptLibrary,
+    scripts: Arc<ScriptHost>,
+    events: mpsc::UnboundedSender<Event>,
+}
+
+impl ScriptHooks for LibraryHooks {
+    fn is_registered(&self, hook: &ScriptHookId) -> bool {
+        self.library
+            .resolve(&hook.0)
+            .is_ok_and(|path| self.scripts.registry().resolve(&path).is_ok())
+    }
+
+    fn run(&self, hook: &ScriptHookId) -> Result<(), HookError> {
+        if !self.is_registered(hook) {
+            return Err(HookError::NotRegistered(hook.clone()));
+        }
+        self.events
+            .send(Event::Hook(hook.0.clone()))
+            .map_err(|_| HookError::EngineUnavailable)
+    }
+}
+
+/// A tokio receiver as a stream (iced tasks run streams).
+fn receiver_stream(
+    rx: mpsc::UnboundedReceiver<Event>,
+) -> impl iced::futures::Stream<Item = Event> + Send + 'static {
+    iced::futures::stream::unfold(rx, |mut rx| async move {
+        let event = rx.recv().await?;
+        Some((event, rx))
+    })
+}
+
+#[cfg(test)]
+mod tests;

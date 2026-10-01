@@ -1,0 +1,201 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
+
+use super::capabilities::Capabilities;
+use super::limits::{Budget, Stop};
+use super::log::RunLog;
+use super::system::{System, stopped};
+use crate::api::{Api, ApiError, EngineId, Request, ScriptError};
+
+/// The largest script file the host loads.
+pub const MAX_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A script file, read once before it runs.
+#[derive(Clone, Debug)]
+pub struct Script {
+    path: PathBuf,
+    source: String,
+}
+
+impl Script {
+    pub fn load(path: &Path) -> Result<Self, ApiError> {
+        let mut source = String::new();
+        let read = fs::File::open(path)
+            .and_then(|file| file.take(MAX_SCRIPT_BYTES + 1).read_to_string(&mut source));
+        match read {
+            Ok(len) if len as u64 > MAX_SCRIPT_BYTES => Err(ApiError::invalid(format!(
+                "the script is larger than {MAX_SCRIPT_BYTES} bytes"
+            ))),
+            Ok(_) => Ok(Self::new(path, source)),
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                Err(ApiError::invalid("the script is not UTF-8 text"))
+            }
+            Err(err) => Err(ApiError::not_found(format!(
+                "the script could not be read: {err}"
+            ))),
+        }
+    }
+
+    pub fn new(path: &Path, source: impl Into<String>) -> Self {
+        Self {
+            path: path.to_owned(),
+            source: source.into(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The file name, as error messages and logs name the script.
+    pub fn name(&self) -> String {
+        self.path.file_name().map_or_else(
+            || self.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    /// The folder relative paths of the script start from.
+    pub fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// The lowercase file extension, without the dot.
+    pub fn extension(&self) -> Option<String> {
+        self.path
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+    }
+}
+
+/// Everything an in-process engine needs for one run. Its calls are where the shared limits
+/// are enforced from outside the engine: each blocking operation stops at the run's
+/// wall-clock deadline or cancel, even when the engine's own interrupt cannot fire.
+pub struct RunContext<'a> {
+    pub script: &'a Script,
+    /// The `--arg k=v` pairs of a CLI run or a button's arguments.
+    pub args: &'a BTreeMap<String, String>,
+    pub capabilities: &'a Capabilities,
+    pub budget: &'a Budget,
+    pub log: &'a RunLog,
+    api: &'a Api,
+    runtime: &'a tokio::runtime::Runtime,
+}
+
+impl<'a> RunContext<'a> {
+    /// The name of the method that reads a vault secret. It is not in [`Request`]: engines
+    /// register it to call [`RunContext::resolve_secret`] and hand the script an opaque value
+    /// that can only be sent to a tab.
+    pub const RESOLVE_SECRET: &'static str = "vault.resolve";
+
+    pub(crate) fn new(
+        script: &'a Script,
+        args: &'a BTreeMap<String, String>,
+        capabilities: &'a Capabilities,
+        budget: &'a Budget,
+        log: &'a RunLog,
+        api: &'a Api,
+        runtime: &'a tokio::runtime::Runtime,
+    ) -> Self {
+        Self {
+            script,
+            args,
+            capabilities,
+            budget,
+            log,
+            api,
+            runtime,
+        }
+    }
+
+    /// Every method an engine registers, `<namespace>.<function>`: the API's
+    /// ([`Request::METHODS`]) and the capability-gated ones ([`System::METHODS`]), but not
+    /// [`RunContext::RESOLVE_SECRET`], which returns a secret rather than JSON.
+    pub fn methods() -> impl Iterator<Item = &'static str> {
+        Request::METHODS
+            .iter()
+            .map(|info| info.name)
+            .chain(System::METHODS.iter().copied())
+    }
+
+    /// Runs method `method` (one of [`RunContext::methods`]) with its JSON params.
+    pub fn call(&self, method: &str, params: Value) -> Result<Value, ApiError> {
+        self.budget.check().map_err(stopped)?;
+        if System::METHODS.contains(&method) {
+            return System::new(self.capabilities, self.budget).call(method, params);
+        }
+        let request = Request::from_json(method, params)?;
+        self.bounded(self.api.call(request, self.budget.cancel_token()))
+    }
+
+    /// A vault secret, if the run's capabilities list `id`.
+    pub fn resolve_secret(&self, id: CredentialRef) -> Result<Secret<String>, ApiError> {
+        self.budget.check().map_err(stopped)?;
+        self.bounded(
+            self.api
+                .resolve_secret(id, self.capabilities, self.budget.cancel_token()),
+        )
+    }
+
+    /// The run's async runtime, for engines with async bindings (8-6).
+    pub fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.runtime
+    }
+
+    /// Runs `operation` until it finishes or the run's deadline passes.
+    fn bounded<T>(
+        &self,
+        operation: impl Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, ApiError> {
+        let deadline = tokio::time::Instant::from_std(self.budget.deadline());
+        self.runtime
+            .block_on(async { tokio::time::timeout_at(deadline, operation).await })
+            .unwrap_or_else(|_| Err(stopped(self.budget.stop(Stop::WallClock))))
+    }
+}
+
+/// An in-process script language (Lua here, JavaScript in 8-6). The engine starts with no
+/// ambient filesystem, process or network access; everything a script reaches goes through
+/// [`RunContext::call`], so the capabilities and limits are the host's, not the engine's.
+///
+/// - load and run: [`ScriptEngine::run`] compiles the script and runs its top-level chunk on
+///   the calling thread, returning when it ends;
+/// - cancel: there is no method - the engine's interrupt hook ticks [`RunContext::budget`],
+///   which fails once the run's 8-1 cancel token fires or a limit is hit, and must turn that
+///   failure into an error that ends the script;
+/// - errors: every failure is a [`ScriptError`] with this engine's id; an API error raised in
+///   the script keeps its kind ([`ScriptError::from_api`]).
+pub trait ScriptEngine: Send + Sync {
+    fn id(&self) -> EngineId;
+
+    /// Lowercase file extensions without the dot, e.g. `["lua"]`.
+    fn extensions(&self) -> &'static [&'static str];
+
+    /// What starts a line comment, where the capability manifest is read from.
+    fn comment_prefix(&self) -> &'static str;
+
+    fn run(&self, context: &RunContext<'_>) -> Result<(), ScriptError>;
+}
+
+/// Gives `error` the kind of the run's stop when the run was stopped, whatever error the
+/// engine surfaced for it (a script may catch the first one and fail later on another).
+pub(crate) fn classify(error: ScriptError, budget: &Budget) -> ScriptError {
+    match budget.stopped() {
+        Some(stop) if error.kind != stop.kind() => ScriptError {
+            kind: stop.kind(),
+            message: stop.to_string(),
+            ..error
+        },
+        _ => error,
+    }
+}

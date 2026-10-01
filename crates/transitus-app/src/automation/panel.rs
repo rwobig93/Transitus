@@ -1,0 +1,254 @@
+//! The scripts panel: the library folder's scripts with a Run button each, the runs of this
+//! session with their state and a Cancel button, and the log of the selected run.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+use iced::widget::{button, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length};
+use transitus_script::api::CancelToken;
+use transitus_script::host::{LibraryScript, LogStream};
+
+use super::RunEvent;
+use crate::panels::{PanelHost, PanelId, Slot};
+use crate::strings::{self, ScriptRunState};
+
+const PANEL_ID: &str = "scripts";
+const TEXT_SIZE: f32 = 12.0;
+const GAP: f32 = 4.0;
+/// Runs kept in the list; the oldest finished ones go first.
+const MAX_RUNS: usize = 20;
+/// Log lines kept per run.
+const MAX_LOG_LINES: usize = 500;
+
+/// Identifies a run for the life of the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunId(pub u64);
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Refresh,
+    /// Run library script `name`.
+    Run(String),
+    Cancel(RunId),
+    Select(RunId),
+    DismissNotice,
+}
+
+struct Run {
+    id: RunId,
+    name: String,
+    state: ScriptRunState,
+    cancel: CancelToken,
+    log: VecDeque<(LogStream, String)>,
+}
+
+#[derive(Default)]
+pub struct ScriptsPanel {
+    root: Option<PathBuf>,
+    library: Vec<LibraryScript>,
+    runs: Vec<Run>,
+    selected: Option<RunId>,
+    notice: Option<String>,
+}
+
+impl ScriptsPanel {
+    pub fn panel_id() -> PanelId {
+        PanelId::new(PANEL_ID)
+    }
+
+    pub fn set_library(&mut self, root: &Path, scripts: Vec<LibraryScript>) {
+        self.root = Some(root.to_owned());
+        self.library = scripts;
+    }
+
+    pub fn set_notice(&mut self, notice: String) {
+        self.notice = Some(notice);
+    }
+
+    /// A run started; it is selected so its log shows.
+    pub fn started(&mut self, id: RunId, name: String, cancel: CancelToken) {
+        if self.runs.len() >= MAX_RUNS
+            && let Some(oldest) = self
+                .runs
+                .iter()
+                .position(|run| run.state != ScriptRunState::Running)
+        {
+            self.runs.remove(oldest);
+        }
+        self.runs.push(Run {
+            id,
+            name,
+            state: ScriptRunState::Running,
+            cancel,
+            log: VecDeque::new(),
+        });
+        self.selected = Some(id);
+    }
+
+    pub fn on_run_event(&mut self, id: RunId, event: RunEvent) {
+        let Some(run) = self.runs.iter_mut().find(|run| run.id == id) else {
+            return;
+        };
+        match event {
+            RunEvent::Line(stream, line) => {
+                if run.log.len() == MAX_LOG_LINES {
+                    run.log.pop_front();
+                }
+                run.log.push_back((stream, line));
+            }
+            RunEvent::Finished { succeeded: true } => run.state = ScriptRunState::Succeeded,
+            RunEvent::Finished { succeeded: false } => run.state = ScriptRunState::Failed,
+        }
+    }
+
+    pub fn update(&mut self, message: Message) {
+        match message {
+            Message::Cancel(id) => {
+                if let Some(run) = self.runs.iter().find(|run| run.id == id) {
+                    run.cancel.cancel();
+                }
+            }
+            Message::Select(id) => self.selected = Some(id),
+            Message::DismissNotice => self.notice = None,
+            // The app runs and refreshes; see `Automation::update`.
+            Message::Refresh | Message::Run(_) => {}
+        }
+    }
+
+    fn content(&self) -> Element<'_, Message> {
+        let folder = self
+            .root
+            .as_deref()
+            .map_or_else(String::new, strings::scripts_folder);
+        let mut body = column![
+            row![
+                text(folder).size(TEXT_SIZE).width(Length::Fill),
+                small_button(strings::SCRIPTS_REFRESH, Some(Message::Refresh)),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+        ]
+        .spacing(GAP);
+        if let Some(notice) = &self.notice {
+            body = body.push(
+                container(
+                    row![
+                        text(notice.as_str()).size(TEXT_SIZE).width(Length::Fill),
+                        small_button(strings::SCRIPTS_DISMISS, Some(Message::DismissNotice)),
+                    ]
+                    .spacing(GAP)
+                    .align_y(Alignment::Center),
+                )
+                .padding(GAP)
+                .width(Length::Fill)
+                .style(container::bordered_box),
+            );
+        }
+        body.push(row![self.library_view(), self.runs_view()].spacing(GAP * 2.0))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn library_view(&self) -> Element<'_, Message> {
+        if self.library.is_empty() {
+            return text(strings::SCRIPTS_EMPTY_LIBRARY)
+                .size(TEXT_SIZE)
+                .width(Length::FillPortion(1))
+                .into();
+        }
+        let rows = self.library.iter().map(|script| {
+            row![
+                text(script.name.as_str())
+                    .size(TEXT_SIZE)
+                    .width(Length::Fill),
+                small_button(
+                    strings::SCRIPTS_RUN,
+                    Some(Message::Run(script.name.clone()))
+                ),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+            .into()
+        });
+        scrollable(column(rows).spacing(GAP))
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn runs_view(&self) -> Element<'_, Message> {
+        let runs = self.runs.iter().rev().map(|run| {
+            let label = strings::scripts_run_label(&run.name, run.state);
+            let cancel = (run.state == ScriptRunState::Running).then_some(Message::Cancel(run.id));
+            row![
+                button(text(label).size(TEXT_SIZE))
+                    .style(if self.selected == Some(run.id) {
+                        button::primary
+                    } else {
+                        button::text
+                    })
+                    .padding([2.0, 6.0])
+                    .width(Length::Fill)
+                    .on_press(Message::Select(run.id)),
+                small_button(strings::SCRIPTS_CANCEL, cancel),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+            .into()
+        });
+        let log = self
+            .runs
+            .iter()
+            .find(|run| Some(run.id) == self.selected)
+            .map(|run| {
+                column(run.log.iter().map(|(stream, line)| {
+                    let line = match stream {
+                        LogStream::Output => line.clone(),
+                        LogStream::Error => strings::scripts_error_line(line),
+                    };
+                    text(line).size(TEXT_SIZE).into()
+                }))
+            })
+            .unwrap_or_else(|| column![text(strings::SCRIPTS_NO_RUNS).size(TEXT_SIZE)]);
+        column![
+            scrollable(column(runs).spacing(GAP)).height(Length::FillPortion(1)),
+            scrollable(log.spacing(1.0).width(Length::Fill)).height(Length::FillPortion(2)),
+        ]
+        .spacing(GAP)
+        .width(Length::FillPortion(2))
+        .into()
+    }
+}
+
+fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
+    button(text(label.to_owned()).size(TEXT_SIZE))
+        .padding([2.0, 6.0])
+        .style(button::secondary)
+        .on_press_maybe(on_press)
+        .into()
+}
+
+impl PanelHost<crate::app::Message> for ScriptsPanel {
+    fn id(&self) -> PanelId {
+        Self::panel_id()
+    }
+
+    fn title(&self) -> &str {
+        strings::SCRIPTS_TITLE
+    }
+
+    fn icon(&self) -> &str {
+        strings::SCRIPTS_ICON
+    }
+
+    fn slots(&self) -> &[Slot] {
+        &[Slot::Bottom, Slot::Left, Slot::Right]
+    }
+
+    fn view(&self) -> Element<'_, crate::app::Message> {
+        self.content()
+            .map(|message| crate::app::Message::Automation(super::Message::Panel(message)))
+    }
+}

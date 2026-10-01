@@ -4,6 +4,7 @@
 //! item adds its line and the message/route wiring described in `app.rs`.
 
 mod app;
+mod automation;
 mod dialogs;
 mod layout;
 mod monitor_windows;

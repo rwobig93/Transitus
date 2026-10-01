@@ -6565,16 +6565,20 @@ name = "transitus-import"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "base64ct",
  "chacha20poly1305",
  "getrandom 0.4.3",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "transitus-core",
+ "transitus-ssh",
  "transitus-vault",
  "uuid",
+ "winreg",
  "zeroize",
 ]
 

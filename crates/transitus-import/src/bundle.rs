@@ -1,0 +1,282 @@
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use transitus_core::model::{
+    ButtonBar, ColorProfile, Folder, HighlightProfile, KeepaliveProfile, ProtocolConfig, ProxyRef,
+    Session, SessionId, SshConfigProfile, SshConfigProfileId,
+};
+use transitus_core::storage::{StoredEntity, TypedStore};
+use transitus_vault::{EntryKind, VaultEntry};
+use uuid::Uuid;
+
+use crate::error::{ImportError, Result};
+use crate::importer::UnmappedField;
+use crate::stores::Stores;
+
+/// Upper bound on items of one kind in a bundle, checked before any storage access.
+pub const MAX_ITEMS_PER_KIND: usize = 100_000;
+
+/// Appended to the name of an item imported under [`crate::ConflictResolution::Rename`].
+pub const RENAMED_SUFFIX: &str = " (imported)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ItemKind {
+    Folder,
+    Session,
+    ColorProfile,
+    HighlightProfile,
+    KeepaliveProfile,
+    SshConfigProfile,
+    ButtonBar,
+    Credential,
+}
+
+impl fmt::Display for ItemKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Folder => "folder",
+            Self::Session => "session",
+            Self::ColorProfile => "color profile",
+            Self::HighlightProfile => "highlight profile",
+            Self::KeepaliveProfile => "keepalive profile",
+            Self::SshConfigProfile => "SSH config profile",
+            Self::ButtonBar => "button bar",
+            Self::Credential => "credential",
+        })
+    }
+}
+
+/// One item of a bundle or store, by kind and id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ItemRef {
+    pub kind: ItemKind,
+    pub id: Uuid,
+}
+
+impl fmt::Display for ItemRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.kind, self.id)
+    }
+}
+
+/// The non-secret domain objects of a bundle. This is the serialized part of the native
+/// payload, so it must never gain a field that can hold a credential value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entities {
+    pub folders: Vec<Folder>,
+    pub sessions: Vec<Session>,
+    pub color_profiles: Vec<ColorProfile>,
+    pub highlight_profiles: Vec<HighlightProfile>,
+    pub keepalive_profiles: Vec<KeepaliveProfile>,
+    pub ssh_config_profiles: Vec<SshConfigProfile>,
+    pub button_bars: Vec<ButtonBar>,
+}
+
+/// Everything one import brings in, produced by an [`crate::Importer`] or an export without
+/// touching storage. Credentials are plaintext vault entries held in zeroize-on-drop
+/// [`transitus_core::logging::Secret`]s until [`crate::ImportPreview::apply`] stores them in
+/// the vault; `unmapped` lists source fields the importer could not map.
+#[derive(Debug, Default)]
+pub struct ImportBundle {
+    pub entities: Entities,
+    pub credentials: Vec<VaultEntry>,
+    pub unmapped: Vec<UnmappedField>,
+}
+
+impl ImportBundle {
+    /// Structural checks on untrusted data: per-kind counts, unique ids and current schema
+    /// versions. References to items outside the bundle are allowed; the store tolerates them.
+    pub fn validate(&self) -> Result<()> {
+        Entities::visit_kinds(&mut Validator(&self.entities))?;
+        if self.credentials.len() > MAX_ITEMS_PER_KIND {
+            return Err(ImportError::TooMany(ItemKind::Credential));
+        }
+        let mut seen = HashSet::with_capacity(self.credentials.len());
+        for entry in &self.credentials {
+            if !seen.insert(entry.id) {
+                return Err(ImportError::DuplicateId(credential_ref(entry)));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn credential_ref(entry: &VaultEntry) -> ItemRef {
+    ItemRef {
+        kind: ItemKind::Credential,
+        id: entry.id.0,
+    }
+}
+
+/// A display name for a credential that reveals only its kind.
+pub(crate) fn credential_label(entry: &VaultEntry) -> &'static str {
+    match entry.kind {
+        EntryKind::Password(_) => "password",
+        EntryKind::SshKey { .. } => "SSH key",
+        EntryKind::KeyFileRef(_) => "key file reference",
+    }
+}
+
+/// A stored domain type an import handles generically.
+pub(crate) trait Entity: StoredEntity + PartialEq + 'static {
+    const KIND: ItemKind;
+
+    fn name(&self) -> &str;
+    /// Gives the item a new id and marks its name as imported.
+    fn rename(&mut self, id: Uuid);
+    fn all(entities: &Entities) -> &Vec<Self>;
+    fn store(stores: &Stores) -> &TypedStore<Self>;
+
+    fn item(&self) -> ItemRef {
+        ItemRef {
+            kind: Self::KIND,
+            id: Self::id_uuid(self.id()),
+        }
+    }
+}
+
+macro_rules! impl_entity {
+    ($ty:ty, $kind:ident, $field:ident) => {
+        impl Entity for $ty {
+            const KIND: ItemKind = ItemKind::$kind;
+
+            fn name(&self) -> &str {
+                &self.name
+            }
+
+            fn rename(&mut self, id: Uuid) {
+                self.id = <$ty as StoredEntity>::id_from_uuid(id);
+                self.name.push_str(RENAMED_SUFFIX);
+            }
+
+            fn all(entities: &Entities) -> &Vec<Self> {
+                &entities.$field
+            }
+
+            fn store(stores: &Stores) -> &TypedStore<Self> {
+                &stores.$field
+            }
+        }
+    };
+}
+
+impl_entity!(Folder, Folder, folders);
+impl_entity!(Session, Session, sessions);
+impl_entity!(ColorProfile, ColorProfile, color_profiles);
+impl_entity!(HighlightProfile, HighlightProfile, highlight_profiles);
+impl_entity!(KeepaliveProfile, KeepaliveProfile, keepalive_profiles);
+impl_entity!(SshConfigProfile, SshConfigProfile, ssh_config_profiles);
+impl_entity!(ButtonBar, ButtonBar, button_bars);
+
+/// Runs once per entity kind.
+pub(crate) trait EntityVisitor {
+    fn visit<T: Entity>(&mut self) -> Result<()>;
+}
+
+impl Entities {
+    /// Visits every kind in write order: anything a later kind can reference comes first, so
+    /// a partially applied import never holds a session pointing at an unwritten folder.
+    pub(crate) fn visit_kinds(visitor: &mut impl EntityVisitor) -> Result<()> {
+        visitor.visit::<SshConfigProfile>()?;
+        visitor.visit::<ColorProfile>()?;
+        visitor.visit::<HighlightProfile>()?;
+        visitor.visit::<KeepaliveProfile>()?;
+        visitor.visit::<Folder>()?;
+        visitor.visit::<ButtonBar>()?;
+        visitor.visit::<Session>()
+    }
+
+    /// Moves renamed items to their new ids and rewrites every reference to them inside the
+    /// bundle, so the imported set stays self-consistent.
+    pub(crate) fn apply_renames(&mut self, renames: &Renames) {
+        renames.rename_all(&mut self.folders);
+        renames.rename_all(&mut self.sessions);
+        renames.rename_all(&mut self.color_profiles);
+        renames.rename_all(&mut self.highlight_profiles);
+        renames.rename_all(&mut self.keepalive_profiles);
+        renames.rename_all(&mut self.ssh_config_profiles);
+        renames.rename_all(&mut self.button_bars);
+
+        for folder in &mut self.folders {
+            if let Some(parent) = &mut folder.parent {
+                renames.remap(ItemKind::Folder, &mut parent.0);
+            }
+        }
+        for session in &mut self.sessions {
+            renames.remap(ItemKind::Folder, &mut session.folder.0);
+            if let ProtocolConfig::Ssh(ssh) = &mut session.protocol
+                && let Some(SshConfigProfileId(profile)) = &mut ssh.algorithm_profile
+            {
+                renames.remap(ItemKind::SshConfigProfile, profile);
+            }
+            if let Some(ProxyRef::Session(SessionId(jump))) = proxy_mut(&mut session.protocol) {
+                renames.remap(ItemKind::Session, jump);
+            }
+        }
+    }
+}
+
+fn proxy_mut(protocol: &mut ProtocolConfig) -> Option<&mut ProxyRef> {
+    match protocol {
+        ProtocolConfig::Ssh(c) => c.proxy.as_mut(),
+        ProtocolConfig::Telnet(c) => c.proxy.as_mut(),
+        ProtocolConfig::Serial(_) => None,
+        ProtocolConfig::Rdp(c) => c.proxy.as_mut(),
+        ProtocolConfig::Vnc(c) => c.proxy.as_mut(),
+    }
+}
+
+/// New ids for items imported under [`crate::ConflictResolution::Rename`].
+#[derive(Debug, Default)]
+pub(crate) struct Renames(HashMap<ItemRef, Uuid>);
+
+impl Renames {
+    pub(crate) fn insert(&mut self, from: ItemRef, to: Uuid) {
+        self.0.insert(from, to);
+    }
+
+    pub(crate) fn get(&self, item: ItemRef) -> Option<Uuid> {
+        self.0.get(&item).copied()
+    }
+
+    fn remap(&self, kind: ItemKind, id: &mut Uuid) {
+        if let Some(new) = self.get(ItemRef { kind, id: *id }) {
+            *id = new;
+        }
+    }
+
+    fn rename_all<T: Entity>(&self, items: &mut [T]) {
+        for item in items {
+            if let Some(new) = self.get(item.item()) {
+                item.rename(new);
+            }
+        }
+    }
+}
+
+struct Validator<'a>(&'a Entities);
+
+impl EntityVisitor for Validator<'_> {
+    fn visit<T: Entity>(&mut self) -> Result<()> {
+        let items = T::all(self.0);
+        if items.len() > MAX_ITEMS_PER_KIND {
+            return Err(ImportError::TooMany(T::KIND));
+        }
+        let mut seen = HashSet::with_capacity(items.len());
+        for item in items {
+            if item.schema_version() != T::SCHEMA_VERSION {
+                return Err(ImportError::SchemaVersion {
+                    item: item.item(),
+                    found: item.schema_version(),
+                    expected: T::SCHEMA_VERSION,
+                });
+            }
+            if !seen.insert(item.item().id) {
+                return Err(ImportError::DuplicateId(item.item()));
+            }
+        }
+        Ok(())
+    }
+}

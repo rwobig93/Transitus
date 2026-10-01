@@ -1,0 +1,306 @@
+//! The shared write path of every import. Each file write is atomic (temp file + rename,
+//! rotating backup) via 2-2 storage, and the import as a whole is all-or-nothing: every
+//! write is journaled with its undo, and a failure rolls back the writes before it in
+//! reverse order. A process crash mid-import can leave some items written, but never a
+//! truncated or corrupt file.
+
+use std::collections::HashSet;
+
+use transitus_core::button_bar::{ButtonAction, ScriptHooks};
+use transitus_core::model::CredentialRef;
+use transitus_core::storage::LoadError;
+use transitus_vault::{Vault, VaultEntry, VaultError};
+use uuid::Uuid;
+
+use crate::bundle::{
+    Entities, Entity, EntityVisitor, ImportBundle, ItemKind, ItemRef, Renames, credential_label,
+    credential_ref,
+};
+use crate::error::{ImportError, Result};
+use crate::importer::{
+    ConflictResolution, ImportPreview, ImportReport, ItemStatus, PreviewItem, Renamed, Resolutions,
+};
+use crate::stores::Stores;
+
+/// Where an import goes: the entity stores, the vault for credentials (required only when
+/// the bundle has any, and then it must be unlocked) and the registered script hooks.
+pub struct ImportTarget<'a> {
+    stores: &'a Stores,
+    vault: Option<&'a mut Vault>,
+    hooks: &'a dyn ScriptHooks,
+}
+
+impl<'a> ImportTarget<'a> {
+    pub fn new(stores: &'a Stores, hooks: &'a dyn ScriptHooks) -> Self {
+        Self {
+            stores,
+            vault: None,
+            hooks,
+        }
+    }
+
+    #[must_use]
+    pub fn with_vault(mut self, vault: &'a mut Vault) -> Self {
+        self.vault = Some(vault);
+        self
+    }
+
+    /// Validates `bundle` and classifies each item, credentials first, then in write order.
+    pub(crate) fn classify(&self, bundle: &ImportBundle) -> Result<Vec<PreviewItem>> {
+        bundle.validate()?;
+        // Same rule as 6-2's bar import: a hook nobody registered fails the import rather
+        // than becoming a button that does nothing.
+        for bar in &bundle.entities.button_bars {
+            for button in &bar.buttons {
+                if let ButtonAction::RunScriptHook(hook) = &button.action
+                    && !self.hooks.is_registered(hook)
+                {
+                    return Err(ImportError::UnknownHook {
+                        bar: bar.name.clone(),
+                        hook: hook.clone(),
+                    });
+                }
+            }
+        }
+        let mut items = Vec::new();
+        if !bundle.credentials.is_empty() {
+            let vault = self
+                .vault
+                .as_deref()
+                .filter(|vault| vault.is_unlocked())
+                .ok_or(ImportError::VaultRequired)?;
+            let existing: HashSet<CredentialRef> = vault.list_entries()?.into_iter().collect();
+            items.extend(bundle.credentials.iter().map(|entry| PreviewItem {
+                item: credential_ref(entry),
+                name: credential_label(entry).to_owned(),
+                status: if existing.contains(&entry.id) {
+                    ItemStatus::Conflict
+                } else {
+                    ItemStatus::New
+                },
+            }));
+        }
+        let mut classifier = Classifier {
+            entities: &bundle.entities,
+            stores: self.stores,
+            items,
+        };
+        Entities::visit_kinds(&mut classifier)?;
+        Ok(classifier.items)
+    }
+}
+
+struct Classifier<'a> {
+    entities: &'a Entities,
+    stores: &'a Stores,
+    items: Vec<PreviewItem>,
+}
+
+impl EntityVisitor for Classifier<'_> {
+    fn visit<T: Entity>(&mut self) -> Result<()> {
+        let store = T::store(self.stores);
+        for item in T::all(self.entities) {
+            let status = match store.load(item.id()) {
+                Ok(existing) if existing.value() == item => ItemStatus::Identical,
+                Err(LoadError::NotFound(_)) => ItemStatus::New,
+                Ok(_) | Err(LoadError::CorruptNoBackup { .. }) => ItemStatus::Conflict,
+            };
+            self.items.push(PreviewItem {
+                item: item.item(),
+                name: item.name().to_owned(),
+                status,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl ImportPreview {
+    /// Writes the import. The target is classified again first, so a change since the
+    /// preview cannot slip past conflict resolution; every conflict needs a resolution and
+    /// nothing is written unless all of them have one.
+    pub fn apply(
+        self,
+        resolutions: &Resolutions,
+        target: &mut ImportTarget<'_>,
+    ) -> Result<ImportReport> {
+        let mut bundle = self.bundle;
+        let items = target.classify(&bundle)?;
+        let mut report = ImportReport {
+            unmapped: std::mem::take(&mut bundle.unmapped),
+            ..ImportReport::default()
+        };
+        let mut renames = Renames::default();
+        let mut writes = HashSet::new();
+        for preview in &items {
+            let item = preview.item;
+            match preview.status {
+                ItemStatus::New => {
+                    writes.insert(item);
+                    report.added.push(item);
+                }
+                ItemStatus::Identical => report.skipped.push(item),
+                ItemStatus::Conflict => {
+                    match resolutions.get(item).ok_or(ImportError::Unresolved(item))? {
+                        ConflictResolution::Skip => report.skipped.push(item),
+                        ConflictResolution::Overwrite => {
+                            writes.insert(item);
+                            report.overwritten.push(item);
+                        }
+                        ConflictResolution::Rename if item.kind == ItemKind::Credential => {
+                            return Err(ImportError::CannotRename(item));
+                        }
+                        ConflictResolution::Rename => {
+                            let to = ItemRef {
+                                kind: item.kind,
+                                id: Uuid::new_v4(),
+                            };
+                            renames.insert(item, to.id);
+                            writes.insert(to);
+                            report.renamed.push(Renamed { from: item, to });
+                        }
+                    }
+                }
+            }
+        }
+        bundle.entities.apply_renames(&renames);
+
+        let mut journal = Journal::default();
+        match journal.write(&bundle, &writes, target) {
+            Ok(()) => {
+                tracing::info!(
+                    added = report.added.len(),
+                    overwritten = report.overwritten.len(),
+                    renamed = report.renamed.len(),
+                    skipped = report.skipped.len(),
+                    "import applied"
+                );
+                Ok(report)
+            }
+            Err(cause) => Err(journal.roll_back(cause, target)),
+        }
+    }
+}
+
+type EntityUndo = Box<dyn FnOnce(&Stores) -> Result<()>>;
+
+/// How to reverse one completed write.
+enum Undo {
+    Entity(EntityUndo),
+    Credential {
+        id: CredentialRef,
+        previous: Option<VaultEntry>,
+    },
+}
+
+/// Completed writes in order, each with its undo.
+#[derive(Default)]
+struct Journal {
+    done: Vec<(ItemRef, Undo)>,
+}
+
+impl Journal {
+    /// Credentials first, then entities in [`Entities::visit_kinds`] order, so nothing
+    /// written ever refers to an item not yet written.
+    fn write(
+        &mut self,
+        bundle: &ImportBundle,
+        writes: &HashSet<ItemRef>,
+        target: &mut ImportTarget<'_>,
+    ) -> Result<()> {
+        for entry in &bundle.credentials {
+            let item = credential_ref(entry);
+            if !writes.contains(&item) {
+                continue;
+            }
+            let vault = target
+                .vault
+                .as_deref_mut()
+                .ok_or(ImportError::VaultRequired)?;
+            let previous = match vault.get_entry(entry.id) {
+                Ok(loaded) => Some(loaded.into_value()),
+                Err(VaultError::EntryNotFound(_)) => None,
+                Err(err) => return Err(err.into()),
+            };
+            vault.put_entry(entry)?;
+            self.done.push((
+                item,
+                Undo::Credential {
+                    id: entry.id,
+                    previous,
+                },
+            ));
+        }
+        Entities::visit_kinds(&mut EntityWriter {
+            journal: self,
+            stores: target.stores,
+            entities: &bundle.entities,
+            writes,
+        })
+    }
+
+    /// Reverses every completed write, newest first, and reports what could not be undone.
+    fn roll_back(self, cause: ImportError, target: &mut ImportTarget<'_>) -> ImportError {
+        let mut remaining = Vec::new();
+        for (item, undo) in self.done.into_iter().rev() {
+            let undone = match undo {
+                Undo::Entity(undo) => undo(target.stores),
+                Undo::Credential { id, previous } => match target.vault.as_deref_mut() {
+                    Some(vault) => match &previous {
+                        Some(entry) => vault.put_entry(entry),
+                        None => vault.delete_entry(id),
+                    }
+                    .map_err(ImportError::from),
+                    None => Err(ImportError::VaultRequired),
+                },
+            };
+            if undone.is_err() {
+                remaining.push(item);
+            }
+        }
+        if remaining.is_empty() {
+            tracing::warn!("import failed; every change was rolled back");
+            ImportError::Aborted(Box::new(cause))
+        } else {
+            tracing::error!(
+                remaining = remaining.len(),
+                "import failed and could not be fully rolled back"
+            );
+            ImportError::RollbackIncomplete {
+                cause: Box::new(cause),
+                remaining,
+            }
+        }
+    }
+}
+
+struct EntityWriter<'a> {
+    journal: &'a mut Journal,
+    stores: &'a Stores,
+    entities: &'a Entities,
+    writes: &'a HashSet<ItemRef>,
+}
+
+impl EntityVisitor for EntityWriter<'_> {
+    fn visit<T: Entity>(&mut self) -> Result<()> {
+        let store = T::store(self.stores);
+        for item in T::all(self.entities) {
+            if !self.writes.contains(&item.item()) {
+                continue;
+            }
+            let id = item.id();
+            let previous = match store.load(id) {
+                Ok(loaded) => Some(loaded.into_value()),
+                Err(LoadError::NotFound(_)) => None,
+                Err(err) => return Err(err.into()),
+            };
+            store.save(item)?;
+            let undo: EntityUndo = match previous {
+                Some(previous) => Box::new(move |stores| Ok(T::store(stores).save(&previous)?)),
+                None => Box::new(move |stores| Ok(T::store(stores).delete(id)?)),
+            };
+            self.journal.done.push((item.item(), Undo::Entity(undo)));
+        }
+        Ok(())
+    }
+}

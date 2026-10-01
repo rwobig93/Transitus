@@ -8,4 +8,20 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# Crypto crates and features match transitus-vault, so export files use the vault's primitives.
 [dependencies]
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+uuid = { version = "1.26.1", features = ["v4", "serde"] }
+zeroize = "1.9.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+transitus-vault = { version = "0.1.0", path = "../transitus-vault", features = ["test-util"] }

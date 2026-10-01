@@ -54,3 +54,4 @@ include:
   - local: ci/fuzz-rfb.yml
   - local: ci/rdp-tests.yml
   - local: ci/fuzz-import.yml
+  - local: ci/script-examples.yml

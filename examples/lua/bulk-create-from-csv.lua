@@ -1,0 +1,78 @@
+-- transitus:capabilities
+-- filesystem = ["data"]
+
+-- Creates one SSH session per row of a CSV file (name,host,port,profile) in a folder, and
+-- skips rows whose session already exists, so running it twice changes nothing.
+--
+-- Arguments (transitus.args, all optional):
+--   csv     path of the CSV file, relative to this script   (default data/hosts.csv)
+--   folder  name of the target folder, created when absent   (default Imported)
+--
+-- The `profile` column names an SSH algorithm profile; leave it empty for the default.
+
+local csv_path = transitus.args.csv or "data/hosts.csv"
+local folder_name = transitus.args.folder or "Imported"
+
+local function split(line)
+	local fields = {}
+	for field in string.gmatch(line .. ",", "([^,]*),") do
+		table.insert(fields, (string.gsub(field, "^%s*(.-)%s*$", "%1")))
+	end
+	return fields
+end
+
+local function find_by_name(items, name)
+	for _, item in ipairs(items) do
+		if item.name == name then
+			return item
+		end
+	end
+	return nil
+end
+
+local folder = find_by_name(transitus.folders.list(), folder_name) or transitus.folders.create{ name = folder_name }
+
+local profile_ids = {}
+for _, profile in ipairs(transitus.profiles.list{ kind = "ssh_config" }) do
+	profile_ids[profile.name] = profile.id
+end
+
+local existing = transitus.sessions.list{ folder = folder.id }
+local created = 0
+local first = true
+for line in string.gmatch(transitus.fs.read{ path = csv_path }, "[^\r\n]+") do
+	if first then
+		first = false -- the header row
+	else
+		local row = split(line)
+		local name, host, port, profile = row[1], row[2], tonumber(row[3]), row[4]
+		if name == "" or host == "" or port == nil then
+			error("bad CSV row: " .. line)
+		end
+		local profile_id = nil
+		if profile ~= "" then
+			profile_id = profile_ids[profile]
+			if profile_id == nil then
+				error("unknown SSH profile `" .. profile .. "` in row: " .. line)
+			end
+		end
+		if find_by_name(existing, name) then
+			print("skipped " .. name .. " (exists)")
+		else
+			local session = transitus.sessions.create{
+				folder = folder.id,
+				name = name,
+				protocol = {
+					protocol = "Ssh",
+					host = host,
+					port = port,
+					auth_method = "Password",
+					algorithm_profile = profile_id,
+				},
+			}
+			created += 1
+			print("created " .. session.name)
+		end
+	end
+end
+print(string.format("done: %d created in folder %s", created, folder.name))

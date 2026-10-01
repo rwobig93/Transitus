@@ -1,0 +1,61 @@
+# Script examples and the Python client (8-5): runs the tests of the `transitus` Python package
+# (examples/python/tests) against a real local API server, and installs the package from its
+# repo path the way 8-7 and developers do. `scripts/python-client-tests.sh` runs the same steps
+# locally (`--docker` on a host without Python).
+#
+# The server is the `rpc_fixture` example of transitus-script (a real RpcServer over a throwaway
+# store). It is built in the Rust image and handed to the Python job, because the CI Rust image
+# (Ubuntu 22.04) ships Python 3.10 and the package needs 3.11+ (the generated stubs use
+# typing.NotRequired).
+#
+# --- Not wired yet: the Lua and JavaScript example smoke runs ------------------------------------
+# examples/lua/bulk-create-from-csv.lua and examples/js/update-jump-host.js are meant to run
+# against a throwaway store, but no engine is merged yet. Add the jobs when they are:
+#   - 8-4 (headless CLI) and 8-2 (Lua engine): a job that runs bulk-create-from-csv.lua through
+#     the CLI against a throwaway data directory and checks that the folder `Imported` holds
+#     core-sw1, core-sw2 and edge-rtr1 (examples/lua/data/hosts.csv)
+#   - 8-6 (JavaScript engine): the same for update-jump-host.js (jump=core-sw1 match=edge, then
+#     apply=true), checking edge-rtr1's proxy is the session core-sw1
+# examples/lua/run-command-on-folder.lua needs live SSH targets and is manual-only.
+
+variables:
+  # Python 3.12 on Debian 12 from MCR (not Docker Hub), digest of the `3.12-bookworm` tag checked 2026-09-30.
+  CI_PYTHON_IMAGE: "mcr.microsoft.com/devcontainers/python@sha256:edf22d42b215ab03876d5523aff0e31a0e0c69afb9bd05bc4e2724b2af697a65"
+
+.script_examples_rules:
+  rules:
+    # Merge requests only when the client, its tests, the server it talks to or this setup
+    # changed; the default branch and scheduled pipelines always run them.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - examples/**/*
+        - crates/transitus-script/**/*
+        - scripts/python-client-tests.sh
+        - ci/script-examples.yml
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+script-examples:fixture:
+  extends:
+    - .linux_job
+    - .script_examples_rules
+  stage: test
+  script:
+    - cargo build --locked -p transitus-script --example rpc_fixture
+  artifacts:
+    paths:
+      - target/debug/examples/rpc_fixture
+    expire_in: 1 hour
+
+script-examples:python:
+  extends: .script_examples_rules
+  image: $CI_PYTHON_IMAGE
+  tags:
+    - general
+  stage: test
+  needs:
+    - script-examples:fixture
+  variables:
+    TRANSITUS_RPC_FIXTURE: $CI_PROJECT_DIR/target/debug/examples/rpc_fixture
+  script:
+    - bash scripts/python-client-tests.sh

@@ -1,0 +1,17 @@
+HostName=web.example.invalid
+Protocol=ssh
+PortNumber=2222
+UserName=deploy
+PublicKeyFile=C:\Users\synthetic\keys\web.ppk
+PingInterval=0
+PingIntervalSecs=30
+PortForwardings=L8080=localhost:80,R9000=intranet.example.invalid:9000,D1080
+ProxyMethod=3
+ProxyHost=proxy.example.invalid
+ProxyPort=3128
+ProxyUsername=proxyuser
+ProxyPassword=proxy-secret-sentinel
+Colour0=187,187,187
+Font=Courier New
+FontHeight=10
+AgentFwd=1

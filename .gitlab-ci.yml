@@ -53,3 +53,4 @@ include:
   - local: ci/vnc-interop.yml
   - local: ci/fuzz-rfb.yml
   - local: ci/rdp-tests.yml
+  - local: ci/fuzz-import.yml

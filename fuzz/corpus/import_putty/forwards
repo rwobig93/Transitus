@@ -1,0 +1,1 @@
+L8080=localhost:80,R9000=intranet.example.invalid:9000,D1080,L[::1]:2222=h\=x:22

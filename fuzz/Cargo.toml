@@ -29,6 +29,7 @@ transitus-rfb = { path = "../crates/transitus-rfb" }
 # target's sanitizer build. `thiserror` is that module's only dependency; keep its major version
 # in step with crates/transitus-ssh/Cargo.toml.
 thiserror = "2.0.21"
+transitus-import = { path = "../crates/transitus-import" }
 
 [workspace]
 
@@ -86,6 +87,36 @@ bench = false
 [[bin]]
 name = "scp_parser"
 path = "fuzz_targets/scp_parser.rs"
+test = false
+doc = false
+bench = false
+
+# --- 9-5: import parsers (native export, SecureCRT, PuTTY, Remmina; scheduled by ci/fuzz-import.yml)
+
+[[bin]]
+name = "import_native"
+path = "fuzz_targets/import_native.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_securecrt"
+path = "fuzz_targets/import_securecrt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_putty"
+path = "fuzz_targets/import_putty.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_remmina"
+path = "fuzz_targets/import_remmina.rs"
 test = false
 doc = false
 bench = false

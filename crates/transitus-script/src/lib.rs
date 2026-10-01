@@ -5,4 +5,5 @@ pub mod api;
 pub mod host;
 pub mod js;
 pub mod lua;
+pub mod python;
 pub mod rpc;

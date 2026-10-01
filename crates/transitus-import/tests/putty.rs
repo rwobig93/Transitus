@@ -13,7 +13,7 @@ use transitus_import::{
     ConflictResolution, ForwardKind, ImportBundle, ImportError, ImportPreview, ImportTarget,
     Importer, ItemKind, ItemStatus, MAX_FIELDS_PER_SESSION, MAX_REG_EXPORT_BYTES,
     MAX_SESSION_FILE_BYTES, PortForward, PuttyDir, PuttyHostKey, PuttyImport, PuttyImporter,
-    PuttyRecords, PuttySource, RawSession, Resolutions, SessionName, Stores,
+    PuttySource, Resolutions, SessionName, Stores,
 };
 use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
 use transitus_vault::{EntryKind, KeyringKek, KeyringStore, Vault};
@@ -777,6 +777,7 @@ fn an_oversized_session_file_in_a_directory_is_refused() {
 #[cfg(windows)]
 #[test]
 fn the_registry_source_reads_the_same_fields_as_a_reg_export() {
+    use transitus_import::{PuttyRecords, RawSession};
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 

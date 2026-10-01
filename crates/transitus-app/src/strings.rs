@@ -1931,11 +1931,12 @@ pub const SCRIPTS_RUN: &str = "Run";
 pub const SCRIPTS_CANCEL: &str = "Cancel";
 pub const SCRIPTS_DISMISS: &str = "Dismiss";
 pub const SCRIPTS_EMPTY_LIBRARY: &str =
-    "No scripts yet: put .lua files in the scripts folder and press Refresh";
+    "No scripts yet: put .lua, .js or .py files in the scripts folder and press Refresh";
 pub const SCRIPTS_NO_RUNS: &str = "No script has run yet";
 pub const SCRIPTS_UNAVAILABLE: &str =
     "Scripting is not available: the automation API could not be opened";
 pub const SCRIPTS_LOG_TRUNCATED: &str = "Further output of this run is not shown";
+pub const SCRIPTS_PYTHON_NEEDS_LOCAL_API: &str = "Python scripts reach Transitus only through the local automation API, which is not running: turn it on under Settings - Automation (an administrator policy can keep it off)";
 
 pub fn scripts_folder(root: &Path) -> String {
     format!("Folder: {}", root.display())

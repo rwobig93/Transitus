@@ -1,0 +1,178 @@
+# Run scripts from the command line and on a schedule
+
+Audience: users who run Transitus scripts from a terminal, cron or Windows Task Scheduler
+
+`transitus-cli run-script` runs a Lua (`.lua`, `.luau`), JavaScript (`.js`) or Python (`.py`) script without opening the Transitus window. When Transitus is running, the script drives it and its changes show up at once; otherwise the script runs headless against your saved sessions. Exit codes and a log file make it fit for cron and Task Scheduler, which start the runs: Transitus has no scheduler of its own
+
+The scripts themselves, their capability manifests and the API they call are described in [Script examples and the Python client](scripting-examples.md)
+
+## Quickstart: run a script once
+
+Prerequisites: Transitus installed. `transitus-cli` sits next to the `transitus` program: `/usr/bin` for the deb, the install folder on Windows (per-user installs: `%LOCALAPPDATA%\Programs\Transitus`, per-machine: `C:\Program Files\Transitus`), the archive root for the portable zip and tarball
+
+1. Save this script as `hello.lua`
+
+   ```lua
+   print("sessions: " .. #transitus.sessions.list())
+   ```
+
+2. Run it
+
+   ```bash
+   transitus-cli run-script hello.lua
+   ```
+
+   The output is what the script printed
+
+   ```text
+   sessions: 12
+   ```
+
+3. Check how it ended
+
+   ```bash
+   echo $?
+   ```
+
+   `0` means success; the other codes are listed in [Exit codes](#exit-codes). In PowerShell, read `$LASTEXITCODE` instead
+
+The GUI program accepts the same command line, for when only `transitus` is at hand: `transitus --run-script hello.lua` behaves exactly like `transitus-cli run-script hello.lua` and exits without opening a window
+
+## Where a script runs
+
+| Situation | Where it runs | What it can do |
+| --- | --- | --- |
+| Transitus is running for your user and its local API is on | Against the running Transitus: every API call goes to it over the local API, so new sessions appear in the session tree at once | Everything the API offers, including open tabs; vault entries can be listed but no secret is read |
+| Transitus is not running, its local API is off, `--headless`, or `--data-dir` | Headless, directly on the saved sessions | Sessions, folders, profiles and button bars; no tab is open, nothing can connect, and the vault is not available |
+
+Headless runs apply the same administrator policy as the window: fields the policy locks cannot be changed. One headless run uses a store at a time; a second one ends with exit code 4 unless `--lock-wait` lets it wait. A running Transitus window is never blocked: each saved file is written whole under a lock both share, and the window picks up the changes
+
+On Linux a run finds the running Transitus through `$XDG_RUNTIME_DIR`. Cron jobs usually have no `XDG_RUNTIME_DIR`, so they run headless
+
+Python scripts always run in a separate Python process that reaches Transitus through the local API. A headless Python run starts a private, temporary local API for itself, so it needs the local API to be allowed: when the settings or the administrator policy turn it off, the run is refused with exit code 6. Python scripts are not sandboxed: they can do anything your user can do, and only the API scopes in their manifest limit what they can do in Transitus
+
+## Options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--arg KEY=VALUE` | none | Passes an argument to the script (`transitus.args.KEY` in Lua and JavaScript, `sys.argv` in Python). Repeat it for more arguments |
+| `--headless` | off | Runs headless even when Transitus is running |
+| `--data-dir DIR` | your Transitus folders | Runs headless on `DIR` instead, with settings in `DIR/config` and logs in `DIR/logs`, laid out like a portable install. For tests and separate stores |
+| `--timeout SECONDS` | `3600` | Stops the run after this long, waits included; at most `86400` (one day) |
+| `--lock-wait SECONDS` | `0` | Waits up to this long for another headless run to finish with the store |
+| `--log FILE` | none | Also appends the output to `FILE`, with a timestamped line where each run starts and ends; the folder is created when missing |
+| `--detach` | off | Starts the run in the background and returns at once; see [Run in the background](#run-in-the-background) |
+
+Run `transitus-cli run-script --help` for the same list
+
+## Exit codes
+
+| Code | Meaning | Typical cause |
+| --- | --- | --- |
+| `0` | Success | |
+| `1` | The script failed | An uncaught error, an API error the script did not handle, a memory or instruction limit |
+| `2` | Usage error | An unknown option, a script file that cannot be read, an extension no engine runs, an `--arg` that looks like a credential |
+| `3` | Timed out | The run took longer than `--timeout` |
+| `4` | Store busy | Another headless run is using the store |
+| `5` | Connection failed | Transitus is running but the CLI could not authenticate to it, or the connection broke during the run |
+| `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy |
+| `7` | Internal error | The Transitus folders, the settings or a background run could not be set up |
+| `130` | Interrupted | Ctrl-C, or a termination signal on Linux. A second Ctrl-C ends the CLI at once |
+
+The codes are stable; wrapper scripts may branch on them
+
+## Logs
+
+Printed lines go to standard output and errors to standard error, prefixed with `error:`. Messages of the CLI itself start with `transitus-cli:`
+
+With `--log FILE` the same lines are appended to `FILE`, framed by one line per run
+
+```text
+[2026-10-01T02:00:00Z] run-script /home/me/scripts/nightly-import.lua (arguments: folder)
+[2026-10-01T02:00:00Z] headless on /home/me/.local/share/Transitus
+created core-sw1
+done: 1 created in folder Imported
+[2026-10-01T02:00:01Z] exit 0 (success) after 0.4 s
+```
+
+Timestamps are UTC. Argument names are logged, values are not. What a script prints is logged as it is, so keep secrets out of `print`
+
+## Schedule a run with cron (Linux)
+
+1. Open your crontab
+
+   ```bash
+   crontab -e
+   ```
+
+2. Add a line; this one runs the script every night at 02:00 and logs to the Transitus log folder
+
+   ```text
+   0 2 * * * /usr/bin/transitus-cli run-script "$HOME/scripts/nightly-import.lua" --timeout 900 --log "$HOME/.local/share/Transitus/logs/nightly-import.log"
+   ```
+
+3. After the first run, check the end of the log
+
+   ```bash
+   tail -n 3 ~/.local/share/Transitus/logs/nightly-import.log
+   ```
+
+   The last line contains `exit 0 (success)` when the run worked
+
+The job runs as your user, with your saved sessions. Use the full path of `transitus-cli`; cron's `PATH` is short
+
+## Schedule a run with Windows Task Scheduler
+
+1. Open PowerShell as the user whose sessions the script uses
+
+2. Create the task; this one runs the script every night at 02:00 whether you are signed in or not, without storing your Windows password
+
+   ```powershell
+   $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
+   $action = New-ScheduledTaskAction -Execute $cli -Argument 'run-script C:\Scripts\nightly-import.lua --headless --timeout 900 --log C:\Scripts\nightly-import.log'
+   $trigger = New-ScheduledTaskTrigger -Daily -At 2am
+   $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U
+   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+   Register-ScheduledTask -TaskName 'Transitus nightly import' -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+   ```
+
+   Use `C:\Program Files\Transitus\transitus-cli.exe` for a per-machine install
+
+3. Run it once now and read the result
+
+   ```powershell
+   Start-ScheduledTask -TaskName 'Transitus nightly import'
+   (Get-ScheduledTaskInfo -TaskName 'Transitus nightly import').LastTaskResult
+   ```
+
+   `0` is success; any other value is one of the [exit codes](#exit-codes). `267009` means the task is still running
+
+A task that runs while you are not signed in (`S4U`) only has access to local resources and cannot rely on the Windows Credential Manager, so it passes `--headless` rather than trying to reach a Transitus window it may not be able to authenticate to. Keep `--timeout` below the task's execution time limit: Task Scheduler ends a task that runs too long without letting the CLI clean up
+
+## Run in the background
+
+`--detach` starts the same run as a background process and returns at once with code `0`, printing the process id and the log file. The background run writes to `--log FILE`, or to `transitus-cli.log` in the Transitus log folder (`%LOCALAPPDATA%\Transitus\logs` on Windows, `~/.local/share/Transitus/logs` on Linux, `data/logs` for portable installs). Its exit code is not reported anywhere but the log, so schedulers that track the result should run without `--detach`
+
+On Windows the background process has no console and is not stopped by closing the window it was started from. On Linux it runs in its own process group, out of reach of the terminal's Ctrl-C
+
+## Credentials
+
+Never put a password, token or other secret on the command line, in a task definition or in an environment variable: other local users and processes can read them. The CLI accepts none of these:
+
+- `--arg` refuses argument names that look like credentials, such as `password`, `secret`, `token`, `api_key` or `pin`, with exit code 2
+- The local API token is read from the OS keyring of the user the run belongs to, and only after the running Transitus proved it runs as that same user
+- Python scripts get a short-lived token limited to their manifest's scopes, through a file only your user can read, revoked when the run ends
+
+Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. Headless runs have no vault access yet, because the unattended unlock (a vault key in the OS keyring of the scheduler account, revocable on its own) is not available yet
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Exit code 4, `another headless run is using the store` | Two scheduled runs overlap | Space the schedules apart, or add `--lock-wait 300` |
+| Exit code 5, `its API token is not in the OS keyring of this user` | Transitus runs for another user, or the keyring is locked or not reachable (cron, a task without your sign-in) | Run as the user who runs Transitus, or pass `--headless` |
+| Exit code 5, `rejected the API token` | The keyring entry `transitus-local-api` does not match the running Transitus | Restart Transitus, which keeps the token it finds in the keyring |
+| Exit code 6 | The local API is turned off, and the script is a Python script | Turn on Settings - Automation - Local automation API, or ask your administrator ([policy](admin/local-api-policy.md)) |
+| Exit code 3 although the script is quick | The script waits for something that never comes, such as `wait_for` on a tab | Give `wait_for` a shorter `timeout_ms`, or raise `--timeout` |
+| A Python run fails with `no Python interpreter` | A build without the bundled interpreter (`python-runtime` next to the program) | Use an installed package of Transitus |
+| A headless run fails with `needs a running Transitus` | The script uses tabs, connects or reads the vault | Start Transitus first, or remove those calls from scheduled scripts |

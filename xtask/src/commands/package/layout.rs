@@ -1,12 +1,13 @@
 //! [`PackageLayout`]: the staging directory shared by every packager.
 //!
 //! Builds `transitus`/`transitus-cli`, then stages both binaries, the
-//! license, `THIRD-PARTY-NOTICES` and the bundled Python runtime into a
-//! working directory before any format-specific assembly (zip/deb/msi/…)
-//! happens. Every packager consumes the same [`PackageLayout`] rather than
-//! re-implementing this staging step (1-7 step 1).
+//! license, `THIRD-PARTY-NOTICES`, the bundled Python runtime and the Python
+//! client package into a working directory before any format-specific
+//! assembly (zip/deb/msi/…) happens. Every packager consumes the same
+//! [`PackageLayout`] rather than re-implementing this staging step (1-7
+//! step 1).
 
-use super::{python_runtime, sha256sums::hash_file};
+use super::{python_client, python_runtime, sha256sums::hash_file};
 use crate::commands::ThirdPartyNoticesCommand;
 use crate::commands::run_streaming;
 use anyhow::{Context, Result, bail};
@@ -50,9 +51,9 @@ impl TargetOs {
 pub const PORTABLE_MARKER_FILE_NAME: &str = "portable";
 
 /// A staged, format-agnostic package directory: both binaries, the license,
-/// `THIRD-PARTY-NOTICES` and `python-runtime/` already in place. Kind-specific
-/// packagers (`MsiPackager`, `ZipPackager`, …) read from `dir` and assemble
-/// their own archive/installer format around it.
+/// `THIRD-PARTY-NOTICES`, `python-runtime/` and `python-client/` already in
+/// place. Kind-specific packagers (`MsiPackager`, `ZipPackager`, …) read from
+/// `dir` and assemble their own archive/installer format around it.
 pub struct PackageLayout {
     pub dir: PathBuf,
     pub workspace_root: PathBuf,
@@ -72,7 +73,8 @@ impl PackageLayout {
 
     /// Builds `transitus`/`transitus-cli` in release mode, then stages both
     /// binaries, `LICENSE`, a freshly generated `THIRD-PARTY-NOTICES`, and
-    /// the pinned python-build-standalone runtime into
+    /// the pinned python-build-standalone runtime and the `transitus` Python
+    /// client package (`python-client/transitus/`, next to the runtime) into
     /// `target/package/stage/<kind_name>/`, replacing any prior contents of
     /// that directory. `kind_name` is a short, stable label (e.g. `"zip"`,
     /// `"deb"`) used only to keep concurrently-tested package kinds' staging
@@ -129,6 +131,8 @@ impl PackageLayout {
             &dir,
         )
         .context("failed to stage the bundled python-runtime")?;
+        python_client::stage(&workspace_root, &dir)
+            .context("failed to stage the Python client package")?;
 
         Ok(Self {
             dir,
@@ -163,6 +167,12 @@ impl PackageLayout {
     /// variable, or the AppImage's manual copy step).
     pub fn python_runtime_dir(&self) -> PathBuf {
         self.dir.join("python-runtime")
+    }
+
+    /// The staged `python-client/` directory (holding the `transitus` package),
+    /// for packagers that place it next to `python-runtime/` themselves.
+    pub fn python_client_dir(&self) -> PathBuf {
+        self.dir.join(python_client::DIR)
     }
 
     /// Writes the zero-byte [`PORTABLE_MARKER_FILE_NAME`] file into `dir`,

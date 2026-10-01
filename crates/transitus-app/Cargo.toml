@@ -20,7 +20,7 @@ name = "transitus"
 path = "src/main.rs"
 
 # Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
-# `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime
+# `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime/python-client
 # (produced by PackageLayout into target/package/stage/deb/, a fixed path
 # regardless of invocation CWD - see xtask's `workspace_root()`) are listed
 # here too because cargo-deb's asset list is per-manifest, not per-workspace,
@@ -47,6 +47,9 @@ assets = [
     # per-subdirectory entries that would silently go stale as
     # python-build-standalone's own layout changes across releases.
     ["../../target/package/stage/deb/python-runtime/**/*", "usr/lib/transitus/python-runtime/", "755"],
+    # The `transitus` client package Python scripts import (8-5), next to the runtime where
+    # the runner (8-7) looks for it.
+    ["../../target/package/stage/deb/python-client/**/*", "usr/lib/transitus/python-client/", "644"],
 ]
 
 [dependencies]
@@ -69,6 +72,8 @@ tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7.19"
 toml = "1.1.6"
 tracing = "0.1.44"
+# 8-4: `transitus --run-script` (run_script.rs) runs the CLI's code.
+transitus-cli = { version = "0.1.0", path = "../transitus-cli" }
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 # 7-1: the remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
 transitus-display = { version = "0.1.0", path = "../transitus-display" }

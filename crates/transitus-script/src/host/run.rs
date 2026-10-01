@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::backend::ApiBackend;
 use super::capabilities::{Capabilities, Manifest};
 use super::engine_trait::{RunContext, Script, ScriptEngine, classify};
 use super::limits::{Budget, Limits};
@@ -20,17 +21,23 @@ pub struct RunRequest {
 
 /// Runs scripts against one [`Api`]: picks the engine by extension, grants what the script's
 /// manifest lists, applies the limits and cancellation, and writes the outcome to the log.
-/// The GUI builds one at startup; the headless CLI (8-4) builds its own.
+/// The GUI builds one at startup; the CLI (8-4) builds its own, over its own store or forwarding
+/// to a running GUI ([`ScriptHost::with_backend`]).
 pub struct ScriptHost {
-    api: Arc<Api>,
+    api: Arc<dyn ApiBackend>,
     registry: EngineRegistry,
     limits: Limits,
 }
 
 impl ScriptHost {
     pub fn new(api: Arc<Api>, registry: EngineRegistry) -> Self {
+        Self::with_backend(api, registry)
+    }
+
+    /// Runs in-process scripts against `backend` instead of an [`Api`] of this process.
+    pub fn with_backend(backend: Arc<dyn ApiBackend>, registry: EngineRegistry) -> Self {
         Self {
-            api,
+            api: backend,
             registry,
             limits: Limits::default(),
         }
@@ -102,7 +109,7 @@ impl ScriptHost {
             &capabilities,
             &budget,
             log,
-            &self.api,
+            self.api.as_ref(),
             &runtime,
         );
         let result = engine.run(&context);
@@ -211,5 +218,48 @@ mod tests {
                 .iter()
                 .all(|(stream, _)| *stream == LogStream::Error)
         );
+    }
+
+    /// Answers every call itself, as another process's API would, and records the methods.
+    #[derive(Default)]
+    struct ForwardingBackend(Mutex<Vec<&'static str>>);
+
+    impl ApiBackend for ForwardingBackend {
+        fn call<'a>(
+            &'a self,
+            request: crate::api::Request,
+            _cancel: &'a CancelToken,
+        ) -> crate::host::BackendFuture<'a, serde_json::Value> {
+            self.0.lock().expect("lock").push(request.method());
+            Box::pin(async { Ok(serde_json::json!({ "major": 9, "minor": 4 })) })
+        }
+
+        fn resolve_secret<'a>(
+            &'a self,
+            _id: transitus_core::model::CredentialRef,
+            _grant: &'a dyn crate::api::SecretGrant,
+            _cancel: &'a CancelToken,
+        ) -> crate::host::BackendFuture<'a, transitus_core::logging::Secret<String>> {
+            Box::pin(async { Err(crate::api::ApiError::new(ErrorKind::Unavailable, "remote")) })
+        }
+    }
+
+    #[test]
+    fn in_process_calls_go_to_the_backend_instead_of_a_local_api() {
+        let fixture = Fixture::new();
+        let backend = Arc::new(ForwardingBackend::default());
+        let host = ScriptHost::with_backend(backend.clone(), EngineRegistry::builtin());
+        let lua = write_script(
+            fixture.dir.path(),
+            "remote.lua",
+            "print(transitus.api.version().major)",
+        );
+        let log = Arc::new(MemoryLog::default());
+
+        host.run(fixture.request(&lua, log.clone()))
+            .expect("lua run");
+
+        assert_eq!(*backend.0.lock().expect("lock"), ["api.version"]);
+        assert_eq!(log.lines(), [(LogStream::Output, "9".to_owned())]);
     }
 }

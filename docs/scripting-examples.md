@@ -4,7 +4,7 @@ Audience: users who automate Transitus with Lua, JavaScript or Python scripts, a
 
 The `examples/` folder holds worked scripts that bulk-create sessions from a CSV file, run a command on every session of a folder, and move sessions behind a jump host. It also holds the `transitus` Python package, the client Python scripts use to drive a running Transitus over its local API
 
-Status: the Lua and JavaScript engines and the headless command line are not merged yet. The Lua and JavaScript examples are written against the generated typings and the capability manifest format of the engine work in progress, and have not been run. The Python client is tested against a real local API server
+Run an example from the Scripts panel by copying it into the scripts folder, or from a terminal or a scheduler with `transitus-cli run-script` ([command-line runs](cli-scheduling.md)). CI runs the Lua and JavaScript examples through `transitus-cli` and tests the Python client against a real local API server
 
 ## Quickstart: list your sessions from Python
 
@@ -56,7 +56,7 @@ Every API function is `transitus.<namespace>.<function>(**params)` with keyword 
 | Endpoint | `connect(endpoint=...)`, then `TRANSITUS_API_ENDPOINT`, then your own endpoint: the pipe `\\.\pipe\transitus-api-<your SID>` on Windows, `$XDG_RUNTIME_DIR/transitus/api.sock` on Linux |
 | Token | `connect(token=...)`, then the contents of the file named by `TRANSITUS_API_TOKEN_FILE` |
 
-The token is a secret. It is never read from an environment variable, because other local users can see a process environment, and it never belongs in a script. The Python runner (not merged yet) is to hand a script a short-lived token that allows only the scopes the run needs, through an owner-only file named by `TRANSITUS_API_TOKEN_FILE`; a script run that way needs no setup. On Linux the client refuses a token file that other users can read
+The token is a secret. It is never read from an environment variable, because other local users can see a process environment, and it never belongs in a script. A script run by Transitus (the Scripts panel or `transitus-cli`) needs no setup: the Python runner hands it a short-lived token that allows only the scopes its manifest lists, through an owner-only file named by `TRANSITUS_API_TOKEN_FILE`, and revokes the token when the run ends. On Linux the client refuses a token file that other users can read
 
 The client only sends the token to a server run by you:
 
@@ -68,23 +68,23 @@ The client only sends the token to a server run by you:
 ### Install, bundle and keep in sync
 
 - Standalone: `pip install ./examples/python` from a checkout. There is no PyPI package
-- Bundled: the Python runner (not merged yet) puts `examples/python` on the `PYTHONPATH` of the interpreter it starts, so `import transitus` works without an install
+- Bundled: every package that ships the Python interpreter (`python-runtime/`) ships this package next to it as `python-client/transitus/`, and the Python runner puts it first on `sys.path`, so `import transitus` works without an install
 - Stubs: `examples/python/transitus/api.pyi` is a copy of `crates/transitus-script/typings/api.pyi`. `scripts/regenerate-api.sh` refreshes both after an API change, and a client test fails when the copy is stale
 
-Python scripts are not sandboxed the way Lua and JavaScript scripts are. A Python script can do anything your user can do. The only limit on what it can do to Transitus is the scopes of its token, which the server checks
+Python scripts are not sandboxed the way Lua and JavaScript scripts are. A Python script can do anything your user can do: read and write files, run programs, open connections. The only limit on what it can do to Transitus is the scopes of its token, which the server checks. So its manifest may only list API scopes, for example `# api = ["sessions:read"]`; the `filesystem`, `exec`, `network` and `vault` grants of Lua and JavaScript are rejected, since nothing could enforce them
 
 ## Examples
 
 | File | Language | What it does | Capability manifest | Runs in CI |
 | --- | --- | --- | --- | --- |
-| `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `filesystem = ["data"]` | Not yet (needs the Lua engine) |
+| `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `filesystem = ["data"]` | Yes, through `transitus-cli` |
 | `examples/lua/run-command-on-folder.lua` | Lua | Runs a command on every session of a folder, waits for the prompt with a timeout, writes the output to `output/<folder>.txt` | `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
-| `examples/js/update-jump-host.js` | JavaScript | Sets a jump host on the SSH sessions whose name contains a text; lists the changes unless `apply=true` | none | Not yet (needs the JavaScript engine) |
-| `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | none (token scopes: `sessions:read`) | Yes |
+| `examples/js/update-jump-host.js` | JavaScript | Sets a jump host on the SSH sessions whose name contains a text; lists the changes unless `apply=true` | none | Yes, through `transitus-cli` |
+| `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
 
 Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network` or `vault`, and the filesystem grants are single folders next to the script
 
-Arguments are passed to a script as `transitus.args`, for example `folder=Lab`. Every `wait_for` call needs `timeout_ms`; a call without it is rejected
+Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). Every `wait_for` call needs `timeout_ms`; a call without it is rejected
 
 ### Bulk-create sessions from a CSV file
 
@@ -122,4 +122,12 @@ On a host without Python 3.11 or newer, run them in the CI Rust image with Docke
 bash scripts/python-client-tests.sh --docker
 ```
 
-The script builds the `rpc_fixture` example of `transitus-script` (a real local API server over a throwaway store, [rpc_fixture.rs](../crates/transitus-script/examples/rpc_fixture.rs)), runs the tests in `examples/python/tests` against it, then installs the package into a throwaway virtual environment and runs them again against the installed copy. The CI jobs are in [script-examples.yml](../ci/script-examples.yml), which also says what to add when the Lua and JavaScript engines land
+The script builds the `rpc_fixture` example of `transitus-script` (a real local API server over a throwaway store, [rpc_fixture.rs](../crates/transitus-script/examples/rpc_fixture.rs)), runs the tests in `examples/python/tests` against it, then installs the package into a throwaway virtual environment and runs them again against the installed copy. The CI jobs are in [script-examples.yml](../ci/script-examples.yml)
+
+Run the Lua and JavaScript examples through `transitus-cli` against a throwaway data directory and check what they saved, the same steps CI runs:
+
+```bash
+bash scripts/script-examples-smoke.sh
+```
+
+Each check prints an `ok:` line; the last one is `ok: store ok`

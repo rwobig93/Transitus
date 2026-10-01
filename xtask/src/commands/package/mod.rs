@@ -18,6 +18,7 @@ mod deb;
 mod layout;
 mod msi;
 pub(super) mod naming;
+mod python_client;
 mod python_runtime;
 pub(super) mod sha256sums;
 mod tarball;

@@ -7,11 +7,12 @@ use serde_json::Value;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 
+use super::backend::ApiBackend;
 use super::capabilities::Capabilities;
 use super::limits::{Budget, Stop};
 use super::log::RunLog;
 use super::system::{System, stopped};
-use crate::api::{Api, ApiError, EngineId, Request, ScriptError};
+use crate::api::{ApiError, EngineId, Request, ScriptError};
 
 /// The largest script file the host loads.
 pub const MAX_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
@@ -88,7 +89,7 @@ pub struct RunContext<'a> {
     pub capabilities: &'a Capabilities,
     pub budget: &'a Budget,
     pub log: &'a RunLog,
-    api: &'a Api,
+    api: &'a dyn ApiBackend,
     runtime: &'a tokio::runtime::Runtime,
 }
 
@@ -104,7 +105,7 @@ impl<'a> RunContext<'a> {
         capabilities: &'a Capabilities,
         budget: &'a Budget,
         log: &'a RunLog,
-        api: &'a Api,
+        api: &'a dyn ApiBackend,
         runtime: &'a tokio::runtime::Runtime,
     ) -> Self {
         Self {

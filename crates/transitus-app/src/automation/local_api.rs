@@ -62,6 +62,12 @@ impl LocalApi {
         self.handle.is_some()
     }
 
+    /// The authenticator and endpoint while the server runs, for the Python runner (8-7).
+    pub fn served(&self) -> Option<(Arc<Authenticator>, Endpoint)> {
+        let handle = self.handle.as_ref()?;
+        Some((self.auth.clone()?, handle.endpoint().clone()))
+    }
+
     /// Starts or stops the server to match the settings and the policy. Must run inside the
     /// Tokio runtime. Returns a notice for the user when the server could not start.
     pub fn sync(

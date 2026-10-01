@@ -1,0 +1,764 @@
+//! `run-script` end to end through the library: headless runs against a temporary store, runs
+//! forwarded to a real local API server standing in for the GUI, the store lock, the policy
+//! gate and every exit code. Python runs need a Python 3.11+ (`TRANSITUS_PYTHON`, else `py -3`
+//! on Windows, `python3` or `python`); without one they print a loud SKIPPED line and pass,
+//! unless `TRANSITUS_REQUIRE_PYTHON` is set.
+
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use serde_json::Value;
+use tempfile::TempDir;
+use transitus_cli::{
+    Command, CommandLine, Environment, Exit, HeadlessHost, Output, Paths, RunScriptArgs, ScriptRun,
+    StoreLock,
+};
+use transitus_core::broadcast::SendTarget;
+use transitus_core::logging::Secret;
+use transitus_core::model::{ButtonBarId, CredentialRef, Session as StoredSession, SessionId};
+use transitus_core::settings::{LockedFields, UserSettings, open_store};
+use transitus_core::storage::TypedStore;
+use transitus_script::api::{
+    Api, ApiError, CancelToken, ErrorKind, Event, Host, HostFuture, Request, ScreenText, TabId,
+    TabInfo, WaitMatch, WaitPattern,
+};
+use transitus_script::python::{Interpreter, InterpreterSource, PythonConfig};
+use transitus_script::rpc::{
+    AuthError, Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
+    TokenStore,
+};
+
+// ---- fixtures ----------------------------------------------------------------------------
+
+/// The live side of the stand-in GUI: records what scripts type into tabs.
+#[derive(Default)]
+struct GuiTabs {
+    sent: Mutex<Vec<(u64, String)>>,
+}
+
+impl Host for GuiTabs {
+    fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn connect(&self, _session: SessionId) -> HostFuture<'_, TabInfo> {
+        Box::pin(async { Err(ApiError::new(ErrorKind::Unavailable, "not in this test")) })
+    }
+
+    fn disconnect(&self, _tab: TabId) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, ()> {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        self.sent.lock().expect("lock").push((tab.0, text));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {
+        Box::pin(async { Err(ApiError::not_found("no tab")) })
+    }
+
+    fn read_scrollback(&self, _tab: TabId, _lines: u32) -> HostFuture<'_, Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn wait_for(&self, _tab: TabId, _pattern: WaitPattern) -> HostFuture<'_, WaitMatch> {
+        Box::pin(std::future::pending())
+    }
+
+    fn broadcast(&self, _target: SendTarget<TabId>, _bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn invoke_button(&self, _tab: TabId, _bar: ButtonBarId, _index: u32) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+        Box::pin(async { Err(ApiError::denied("never over RPC")) })
+    }
+}
+
+/// The OS keyring as the CLI sees it: read only.
+struct Keyring(Option<String>);
+
+impl TokenStore for Keyring {
+    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
+        Ok(self.0.clone().map(Secret::new))
+    }
+
+    fn save(&self, _token: &str) -> Result<(), AuthError> {
+        panic!("the CLI never writes the token")
+    }
+}
+
+/// A private endpoint for one test.
+fn test_endpoint(dir: &Path) -> Endpoint {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        Endpoint::pipe(format!(
+            r"\\.\pipe\transitus-cli-test-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst),
+            uuid::Uuid::new_v4().simple()
+        ))
+    }
+    #[cfg(unix)]
+    {
+        let unique = dir.join(format!("rt{}", NEXT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir(&unique).expect("runtime dir");
+        Endpoint::in_runtime_dir(Some(unique.as_os_str())).expect("endpoint")
+    }
+}
+
+/// A real local API server over its own store, standing in for a running GUI.
+struct Gui {
+    api: Arc<Api>,
+    tabs: Arc<GuiTabs>,
+    owner: String,
+    endpoint: Endpoint,
+    handle: Option<RpcHandle>,
+    runtime: tokio::runtime::Runtime,
+    _dir: TempDir,
+}
+
+impl Gui {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().expect("gui dir");
+        let tabs = Arc::new(GuiTabs::default());
+        let api = Arc::new(
+            Api::open(
+                &dir.path().join("data"),
+                LockedFields::default(),
+                tabs.clone(),
+            )
+            .expect("gui api"),
+        );
+        let owner = BearerToken::generate().expect("owner");
+        let owner_text = owner.expose().to_owned();
+        let endpoint = test_endpoint(dir.path());
+        let runtime = transitus_cli::runtime().expect("runtime");
+        let handle = {
+            let _entered = runtime.enter();
+            RpcServer::new(api.clone(), Arc::new(Authenticator::new(owner)))
+                .start(LocalApiState::Enabled, &endpoint)
+                .expect("server")
+        };
+        Self {
+            api,
+            tabs,
+            owner: owner_text,
+            endpoint,
+            handle: Some(handle),
+            runtime,
+            _dir: dir,
+        }
+    }
+
+    fn call(&self, method: &str, params: Value) -> Value {
+        let request = Request::from_json(method, params).expect("request");
+        self.runtime
+            .block_on(self.api.call(request, &CancelToken::new()))
+            .expect("call")
+    }
+}
+
+impl Drop for Gui {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.runtime.block_on(handle.shutdown());
+        }
+    }
+}
+
+/// A CLI run's machine: its own data directory, scripts folder and log.
+struct Lab {
+    dir: TempDir,
+    endpoint: Option<Endpoint>,
+    owner: Option<String>,
+    python: PythonConfig,
+}
+
+impl Lab {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().expect("lab"),
+            endpoint: None,
+            owner: None,
+            python: PythonConfig::installed(Path::new("no-such-install")),
+        }
+    }
+
+    /// A lab that would find `gui` as the running Transitus.
+    fn next_to(gui: &Gui) -> Self {
+        Self {
+            endpoint: Some(gui.endpoint.clone()),
+            owner: Some(gui.owner.clone()),
+            ..Self::new()
+        }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.path().join("run.log")
+    }
+
+    fn script(&self, name: &str, source: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, source).expect("script");
+        path
+    }
+
+    fn environment(&self) -> Environment {
+        Environment {
+            paths: Paths::portable(&self.data()),
+            endpoint: self.endpoint.clone(),
+            tokens: Box::new(Keyring(self.owner.clone())),
+            python: self.python.clone(),
+        }
+    }
+
+    /// Runs `run-script <line...>` and returns how it ended and what the log file holds.
+    fn run(&self, line: &[&str]) -> (Exit, String) {
+        let args = parse(line);
+        let env = self.environment();
+        let output = Arc::new(Output::new(Some(&self.log())).expect("log"));
+        let runtime = transitus_cli::runtime().expect("runtime");
+        let exit = ScriptRun::new(&args, &env, output, &runtime, CancelToken::new()).execute();
+        let log = std::fs::read_to_string(self.log()).unwrap_or_default();
+        std::fs::remove_file(self.log()).ok();
+        (exit, log)
+    }
+
+    /// The API over this lab's own store, to check what a headless run left.
+    fn store(&self) -> Api {
+        Api::open(
+            &self.data(),
+            LockedFields::default(),
+            Arc::new(HeadlessHost),
+        )
+        .expect("api")
+    }
+}
+
+fn parse(line: &[&str]) -> RunScriptArgs {
+    let full = ["transitus-cli", "run-script"].iter().chain(line);
+    match CommandLine::try_parse_from(full)
+        .expect("arguments")
+        .command
+    {
+        Command::RunScript(args) => args,
+    }
+}
+
+fn call(api: &Api, method: &str, params: Value) -> Value {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let request = Request::from_json(method, params).expect("request");
+    runtime
+        .block_on(api.call(request, &CancelToken::new()))
+        .expect("call")
+}
+
+fn names(list: &Value) -> Vec<String> {
+    let mut names: Vec<String> = list
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name").to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn example(path: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn output_lines(log: &str) -> Vec<&str> {
+    log.lines().filter(|line| !line.starts_with('[')).collect()
+}
+
+// ---- headless ----------------------------------------------------------------------------
+
+#[test]
+fn headless_lua_and_javascript_runs_change_the_store_in_the_gui_format() {
+    let lab = Lab::new();
+    let data = lab.data().to_string_lossy().into_owned();
+    let lua = example("lua/bulk-create-from-csv.lua");
+    let js = example("js/update-jump-host.js");
+
+    let (created, log) = lab.run(&[&lua, "--data-dir", &data]);
+    assert_eq!(created, Exit::Success, "{log}");
+    assert_eq!(
+        output_lines(&log),
+        [
+            "created core-sw1",
+            "created core-sw2",
+            "created edge-rtr1",
+            "done: 3 created in folder Imported"
+        ]
+    );
+    assert!(log.contains("headless on"), "{log}");
+    let (applied, log) = lab.run(&[
+        &js,
+        "--data-dir",
+        &data,
+        "--arg",
+        "jump=core-sw1",
+        "--arg",
+        "match=edge",
+        "--arg",
+        "apply=true",
+    ]);
+    assert_eq!(applied, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["updated edge-rtr1", "done: 1 updated"]);
+    assert!(log.contains("(arguments: jump, match, apply)"), "{log}");
+    assert!(
+        !log.contains("jump="),
+        "argument values stay out of the log: {log}"
+    );
+
+    // The session tree reads the same 2-2 files the run wrote.
+    let store = lab.store();
+    let sessions = call(&store, "sessions.list", Value::Null);
+    assert_eq!(names(&sessions), ["core-sw1", "core-sw2", "edge-rtr1"]);
+    let tree = TypedStore::<StoredSession>::open(&lab.data(), 5).expect("store");
+    let edge = sessions
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|s| s["name"] == "edge-rtr1")
+        .expect("edge");
+    let id: SessionId = serde_json::from_value(edge["id"].clone()).expect("id");
+    let stored = tree.load(id).expect("loads like the GUI").into_value();
+    assert_eq!(stored.name, "edge-rtr1");
+    assert!(stored.protocol.proxy().is_some(), "jump host saved");
+}
+
+#[test]
+fn a_headless_run_has_no_tabs_and_no_vault() {
+    let lab = Lab::new();
+    let script = lab.script(
+        "live.lua",
+        r#"
+        print(#transitus.tabs.list())
+        local ok, err = pcall(transitus.tabs.send_text, { tab = 1, text = "x" })
+        print(ok, string.find(tostring(err), "no tab 1 is open", 1, true) ~= nil)
+        ok, err = pcall(transitus.vault.list)
+        print(ok, string.find(tostring(err), "needs a running Transitus", 1, true) ~= nil)
+        "#,
+    );
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy(), "--data-dir", &data]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["0", "false\ttrue", "false\ttrue"]);
+}
+
+#[test]
+fn with_nothing_serving_the_endpoint_the_run_is_headless() {
+    let mut lab = Lab::new();
+    lab.endpoint = Some(test_endpoint(lab.dir.path()));
+    let script = lab.script(
+        "folder.lua",
+        "print(transitus.folders.create{ name = 'Scheduled' }.name)",
+    );
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy()]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(
+        names(&call(&lab.store(), "folders.list", Value::Null)),
+        ["Scheduled"]
+    );
+}
+
+// ---- against a running GUI ---------------------------------------------------------------
+
+#[test]
+fn against_a_running_gui_every_call_goes_to_its_api_and_shows_up_at_once() {
+    let gui = Gui::start();
+    let mut events = gui.api.events().subscribe();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script(
+        "live.lua",
+        r#"
+        local folder = transitus.folders.create{ name = "Live" }
+        local session = transitus.sessions.create{
+            folder = folder.id, name = "from-cli",
+            protocol = { protocol = "Ssh", host = "10.0.0.9", port = 22, auth_method = "Password" },
+        }
+        transitus.tabs.send_text{ tab = 7, text = "show version\r" }
+        local ok, err = pcall(transitus.vault.resolve, { id = "6f0b5a2e-0000-4000-8000-000000000001" })
+        print(session.name, ok)
+        "#,
+    );
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy()]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert!(log.contains("against the running Transitus"), "{log}");
+    assert_eq!(output_lines(&log), ["from-cli\tfalse"]);
+    assert_eq!(names(&gui.call("sessions.list", Value::Null)), ["from-cli"]);
+    assert_eq!(
+        *gui.tabs.sent.lock().expect("lock"),
+        [(7, "show version\r".to_owned())]
+    );
+    assert!(!lab.data().exists(), "the CLI never touched a store itself");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut created = false;
+    while Instant::now() < deadline && !created {
+        created = matches!(events.try_recv(), Ok(Event::SessionCreated { .. }));
+    }
+    assert!(created, "the GUI published the new session");
+}
+
+#[test]
+fn a_running_gui_that_rejects_or_lacks_the_token_is_a_connection_failure() {
+    let gui = Gui::start();
+    let mut wrong = Lab::next_to(&gui);
+    wrong.owner = Some(BearerToken::generate().expect("token").expose().to_owned());
+    let mut missing = Lab::next_to(&gui);
+    missing.owner = None;
+    let script = wrong.script("noop.lua", "print('never')");
+    let script = script.to_string_lossy();
+
+    let (rejected, rejected_log) = wrong.run(&[&script]);
+    let (absent, absent_log) = missing.run(&[&missing.script("noop.lua", "").to_string_lossy()]);
+    let (headless, _) = wrong.run(&[&script, "--headless"]);
+
+    assert_eq!(rejected, Exit::Connection);
+    assert!(
+        rejected_log.contains("rejected the API token"),
+        "{rejected_log}"
+    );
+    assert_eq!(absent, Exit::Connection);
+    assert!(absent_log.contains("not in the OS keyring"), "{absent_log}");
+    assert_eq!(headless, Exit::Success, "--headless never contacts the GUI");
+    assert!(!rejected_log.contains(&gui.owner));
+}
+
+#[test]
+fn the_run_timeout_abandons_a_call_the_gui_is_still_waiting_on() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script(
+        "wait.lua",
+        "transitus.tabs.wait_for{ tab = 1, pattern = 'never', timeout_ms = 600000 }",
+    );
+    let started = Instant::now();
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy(), "--timeout", "1"]);
+    let after = lab.script("after.lua", "print(#transitus.tabs.list())");
+    let (next, next_log) = lab.run(&[&after.to_string_lossy()]);
+
+    assert_eq!(exit, Exit::TimedOut, "{log}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(next, Exit::Success, "the GUI still serves: {next_log}");
+}
+
+// ---- store lock, policy, exit codes ------------------------------------------------------
+
+#[test]
+fn two_headless_runs_on_one_store_serialize_on_the_store_lock() {
+    let lab = Lab::new();
+    let signals = lab.dir.path().join("signals");
+    std::fs::create_dir(&signals).expect("signals");
+    let holder = lab.script(
+        "holder.lua",
+        r#"-- transitus:capabilities
+-- filesystem = ["signals"]
+transitus.folders.create{ name = "First" }
+transitus.fs.write{ path = "signals/started", text = "1" }
+local released = false
+while not released do
+    for _, name in ipairs(transitus.fs.list{ path = "signals" }) do
+        if name == "release" then released = true end
+    end
+end
+"#,
+    );
+    let second = lab.script("second.lua", "transitus.folders.create{ name = 'Second' }");
+    let data = lab.data().to_string_lossy().into_owned();
+    let first = std::thread::spawn({
+        let (holder, data) = (holder.to_string_lossy().into_owned(), data.clone());
+        let args = parse(&[&holder, "--data-dir", &data, "--timeout", "60"]);
+        let env = lab.environment();
+        move || {
+            let runtime = transitus_cli::runtime().expect("runtime");
+            let output = Arc::new(Output::console());
+            ScriptRun::new(&args, &env, output, &runtime, CancelToken::new()).execute()
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !signals.join("started").exists() {
+        assert!(Instant::now() < deadline, "the first run never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (busy, log) = lab.run(&[&second.to_string_lossy(), "--data-dir", &data]);
+    std::fs::write(signals.join("release"), "").expect("release");
+    let (waited, _) = lab.run(&[
+        &second.to_string_lossy(),
+        "--data-dir",
+        &data,
+        "--lock-wait",
+        "30",
+    ]);
+
+    assert_eq!(busy, Exit::StoreBusy);
+    assert!(log.contains("another headless run"), "{log}");
+    assert_eq!(first.join().expect("first run"), Exit::Success);
+    assert_eq!(waited, Exit::Success);
+    assert_eq!(
+        names(&call(&lab.store(), "folders.list", Value::Null)),
+        ["First", "Second"]
+    );
+}
+
+#[test]
+fn a_held_store_lock_is_waited_for_up_to_lock_wait() {
+    let lab = Lab::new();
+    let script = lab.script("one.lua", "transitus.folders.create{ name = 'One' }");
+    let data = lab.data().to_string_lossy().into_owned();
+    let lock = StoreLock::acquire(&lab.data(), Duration::ZERO).expect("lock");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(lock);
+    });
+
+    let (exit, log) = lab.run(&[
+        &script.to_string_lossy(),
+        "--data-dir",
+        &data,
+        "--lock-wait",
+        "20",
+    ]);
+    release.join().expect("release");
+
+    assert_eq!(exit, Exit::Success, "{log}");
+}
+
+#[test]
+fn a_python_run_is_refused_while_the_local_api_is_off() {
+    let lab = Lab::new();
+    let store = open_store(&lab.data().join("config")).expect("settings");
+    store
+        .save(&UserSettings {
+            local_api_enabled: false,
+            ..UserSettings::default()
+        })
+        .expect("save");
+    let script = lab.script("job.py", "print('never runs')\n");
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy(), "--data-dir", &data]);
+
+    assert_eq!(exit, Exit::Refused);
+    assert!(log.contains("turned off in the settings"), "{log}");
+    assert!(!log.contains("never runs"));
+}
+
+#[test]
+fn each_failure_has_its_exit_code() {
+    let lab = Lab::new();
+    let data = lab.data().to_string_lossy().into_owned();
+    let failing = lab.script("failing.lua", "error('boom')");
+    let spinning_lua = lab.script("spin.lua", "while true do end");
+    let spinning_js = lab.script("spin.js", "for (;;) {}");
+    let notes = lab.script("notes.txt", "");
+    let missing = lab.dir.path().join("missing.lua");
+    let run = |script: &Path, extra: &[&str]| {
+        let script = script.to_string_lossy().into_owned();
+        let mut line = vec![script.as_str(), "--data-dir", &data];
+        line.extend_from_slice(extra);
+        lab.run(&line)
+    };
+
+    let (failed, failed_log) = run(&failing, &[]);
+    let started = Instant::now();
+    let (lua_timeout, timeout_log) = run(&spinning_lua, &["--timeout", "1"]);
+    let (js_timeout, _) = run(&spinning_js, &["--timeout", "1"]);
+    let elapsed = started.elapsed();
+    let (unknown, unknown_log) = run(&notes, &[]);
+    let (absent, _) = run(&missing, &[]);
+    let not_a_folder = lab.script("not-a-folder", "");
+    let (broken, broken_log) = lab.run(&[
+        &failing.to_string_lossy(),
+        "--data-dir",
+        &not_a_folder.to_string_lossy(),
+    ]);
+
+    assert_eq!(failed, Exit::ScriptFailed);
+    assert!(
+        failed_log.contains("error: Lua:") && failed_log.contains("boom"),
+        "{failed_log}"
+    );
+    assert!(
+        failed_log.contains("exit 1 (script failed)"),
+        "{failed_log}"
+    );
+    assert_eq!(lua_timeout, Exit::TimedOut);
+    assert_eq!(js_timeout, Exit::TimedOut);
+    assert!(
+        timeout_log.contains("exceeded --timeout (1 s)"),
+        "{timeout_log}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "stopped in time: {elapsed:?}"
+    );
+    assert_eq!(unknown, Exit::Usage);
+    assert!(unknown_log.contains(".txt"), "{unknown_log}");
+    assert_eq!(absent, Exit::Usage);
+    assert_eq!(broken, Exit::Internal, "{broken_log}");
+}
+
+#[test]
+fn an_interrupt_ends_the_run_with_its_own_code() {
+    let lab = Lab::new();
+    let script = lab.script("spin.lua", "while true do end");
+    let data = lab.data().to_string_lossy().into_owned();
+    let args = parse(&[&script.to_string_lossy(), "--data-dir", &data]);
+    let env = lab.environment();
+    let runtime = transitus_cli::runtime().expect("runtime");
+    let cancel = CancelToken::new();
+    let interrupt = cancel.clone();
+    let ctrl_c = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        interrupt.cancel();
+    });
+
+    let exit = ScriptRun::new(&args, &env, Arc::new(Output::console()), &runtime, cancel).execute();
+    ctrl_c.join().expect("interrupt");
+
+    assert_eq!(exit, Exit::Interrupted);
+    assert_eq!(exit.code(), 130);
+}
+
+// ---- Python, out of process --------------------------------------------------------------
+
+fn test_python(test: &str) -> Option<PathBuf> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let found = FOUND.get_or_init(find_python).clone();
+    if found.is_none() {
+        assert!(
+            std::env::var_os("TRANSITUS_REQUIRE_PYTHON").is_none(),
+            "TRANSITUS_REQUIRE_PYTHON is set but no Python 3.11+ was found (set TRANSITUS_PYTHON)"
+        );
+        eprintln!(
+            "SKIPPED {test}: no Python 3.11+ interpreter found; set TRANSITUS_PYTHON to one \
+             (TRANSITUS_REQUIRE_PYTHON=1 makes this a failure)"
+        );
+    }
+    found
+}
+
+fn find_python() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TRANSITUS_PYTHON") {
+        let interpreter = Interpreter::probe(Path::new(&path))
+            .unwrap_or_else(|err| panic!("TRANSITUS_PYTHON is not usable: {err}"));
+        return Some(interpreter.executable().to_owned());
+    }
+    let mut candidates = Vec::new();
+    if cfg!(windows)
+        && let Ok(output) = Process::new("py")
+            .args(["-3", "-c", "import sys; print(sys.executable)"])
+            .output()
+        && output.status.success()
+    {
+        candidates.push(PathBuf::from(
+            String::from_utf8_lossy(&output.stdout).trim(),
+        ));
+    }
+    candidates.extend(["python3", "python"].map(PathBuf::from));
+    candidates
+        .iter()
+        .find_map(|candidate| Interpreter::probe(candidate).ok())
+        .map(|interpreter| interpreter.executable().to_owned())
+}
+
+fn with_python(lab: &mut Lab, interpreter: PathBuf) {
+    lab.python = PythonConfig {
+        interpreter: InterpreterSource::System(interpreter),
+        client_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/python"),
+    };
+}
+
+const PYTHON_SCRIPT: &str = "# transitus:capabilities\n\
+# api = [\"sessions:read\", \"sessions:write\"]\n\
+import sys\n\
+from transitus import TransitusClient\n\
+with TransitusClient.connect() as transitus:\n\
+\tfolder = transitus.folders.create(name=sys.argv[1].split('=', 1)[1])\n\
+\tprint('created', folder['name'], len(transitus.folders.list()))\n";
+
+#[test]
+fn a_headless_python_run_talks_to_a_temporary_private_local_api() {
+    let Some(python) = test_python("a_headless_python_run_talks_to_a_temporary_private_local_api")
+    else {
+        return;
+    };
+    let mut lab = Lab::new();
+    with_python(&mut lab, python);
+    let script = lab.script("job.py", PYTHON_SCRIPT);
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (exit, log) = lab.run(&[
+        &script.to_string_lossy(),
+        "--data-dir",
+        &data,
+        "--arg",
+        "name=FromPython",
+    ]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["created FromPython 1"]);
+    assert_eq!(
+        names(&call(&lab.store(), "folders.list", Value::Null)),
+        ["FromPython"]
+    );
+}
+
+#[test]
+fn a_python_run_against_a_running_gui_uses_a_token_the_gui_issued() {
+    let Some(python) =
+        test_python("a_python_run_against_a_running_gui_uses_a_token_the_gui_issued")
+    else {
+        return;
+    };
+    let gui = Gui::start();
+    let mut lab = Lab::next_to(&gui);
+    with_python(&mut lab, python);
+    let script = lab.script("job.py", PYTHON_SCRIPT);
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy(), "--arg", "name=Live"]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["created Live 1"]);
+    assert_eq!(names(&gui.call("folders.list", Value::Null)), ["Live"]);
+    assert!(!lab.data().exists());
+    assert!(!log.contains(&gui.owner));
+}

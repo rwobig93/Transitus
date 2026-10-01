@@ -1,0 +1,178 @@
+//! `transitus-cli run-script`: runs Lua, JavaScript and Python scripts from a terminal, cron or
+//! Windows Task Scheduler (8-4). User guide: `docs/cli-scheduling.md`.
+//!
+//! # Where a script runs
+//!
+//! - A running Transitus (found at the per-user local API endpoint, 8-3): in-process engines
+//!   (Lua, JavaScript) run here, but every API call is forwarded to the GUI's own API over the
+//!   authenticated local API with the owner token from the OS keyring ([`remote`]). The GUI's
+//!   store, admin policy, events and live tabs serve the run, so its changes show at once and
+//!   nothing about the API is re-implemented. Python runs get a scoped token from the GUI.
+//! - Headless (no Transitus running, `--headless` or `--data-dir`): the API over the store
+//!   with the admin policy's locked fields, no tabs and no vault ([`headless`]); a store lock
+//!   serializes headless runs. Python is never run in process: a temporary private local API
+//!   serves the run, and only when the settings and the policy allow the local API.
+//!
+//! [`ScriptRun`] does one run and maps its end to a stable [`Exit`] code; [`Cli`] is the entry
+//! of both the `transitus-cli` binary and the GUI binary's `transitus --run-script` shim.
+//!
+//! # Security
+//!
+//! No secret is accepted on the command line or from the environment: `--arg` refuses names
+//! that look like credentials, the owner token is read from the keyring only after the server
+//! proved it runs as the current user, and Python children get a short-lived scoped token
+//! through an owner-only file (8-7). The log file holds script output and argument names,
+//! never argument values or tokens. Vault secrets never travel to the CLI: forwarded runs
+//! cannot resolve them, and headless runs have no vault until the unattended unlock exists.
+
+mod args;
+mod detach;
+mod environment;
+mod exit;
+mod headless;
+mod output;
+mod remote;
+mod run;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::Parser;
+use transitus_core::storage::ensure_private_dir;
+use transitus_script::api::CancelToken;
+
+pub use args::{Command, CommandLine, RunScriptArgs, ScriptArg};
+pub use detach::Invocation;
+pub use environment::{Environment, Paths};
+pub use exit::{Exit, Failure};
+pub use headless::{HeadlessHost, StoreLock};
+pub use output::Output;
+pub use run::ScriptRun;
+
+/// The default log file of a detached run, in the log folder.
+pub const DETACHED_LOG: &str = "transitus-cli.log";
+
+/// The command-line entry points.
+pub struct Cli;
+
+impl Cli {
+    /// `transitus-cli <args>`.
+    pub fn main() -> ExitCode {
+        Self::run(Invocation::cli(), std::env::args_os().collect()).into()
+    }
+
+    /// `transitus --run-script <args>` in the GUI binary; `args` are what follows
+    /// `--run-script`.
+    pub fn run_script_shim(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+        let line = ["transitus".into(), "run-script".into()]
+            .into_iter()
+            .chain(args)
+            .collect();
+        Self::run(Invocation::gui_shim(), line).into()
+    }
+
+    fn run(invocation: Invocation, line: Vec<OsString>) -> Exit {
+        let command = match CommandLine::try_parse_from(line) {
+            Ok(command) => command,
+            Err(err) => {
+                let _ = err.print();
+                return if err.exit_code() == 0 {
+                    Exit::Success
+                } else {
+                    Exit::Usage
+                };
+            }
+        };
+        let Command::RunScript(args) = command.command;
+        let failed = |failure: Failure| {
+            Output::console().note(&failure.message);
+            failure.exit
+        };
+        let env = match Environment::system() {
+            Ok(env) => env,
+            Err(failure) => return failed(failure),
+        };
+        if args.detach {
+            return detach(&invocation, &args, &env).unwrap_or_else(failed);
+        }
+        let output = match Output::new(args.log.as_deref()) {
+            Ok(output) => Arc::new(output),
+            Err(failure) => return failed(failure),
+        };
+        let runtime = match runtime() {
+            Ok(runtime) => runtime,
+            Err(err) => return failed(Failure::internal(err.to_string())),
+        };
+        let cancel = CancelToken::new();
+        watch_signals(&runtime, cancel.clone());
+        ScriptRun::new(&args, &env, output, &runtime, cancel).execute()
+    }
+}
+
+/// The runtime a run's local API connections and timers use; the script itself runs on the
+/// calling thread, outside it.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("transitus-cli")
+        .enable_all()
+        .build()
+}
+
+fn detach(
+    invocation: &Invocation,
+    args: &RunScriptArgs,
+    env: &Environment,
+) -> Result<Exit, Failure> {
+    let log = match &args.log {
+        Some(log) => log.clone(),
+        None => {
+            let logs = env.paths_for(args.data_dir.as_deref()).logs;
+            ensure_private_dir(&logs).map_err(|err| {
+                Failure::internal(format!("{} cannot be created: {err}", logs.display()))
+            })?;
+            logs.join(DETACHED_LOG)
+        }
+    };
+    // Fails here, in the foreground, rather than unseen in the background.
+    Output::new(Some(&log))?;
+    let pid = invocation
+        .spawn_detached(args, &log)
+        .map_err(|err| Failure::internal(format!("the background run did not start: {err}")))?;
+    println!(
+        "started the run in the background (process {pid}); its output goes to {}",
+        log.display()
+    );
+    Ok(Exit::Success)
+}
+
+/// Ctrl-C (and SIGTERM on Unix) cancels the run, which then ends at its next interrupt check
+/// or blocking call and stops a Python child's process tree; a second one exits at once.
+fn watch_signals(runtime: &tokio::runtime::Runtime, cancel: CancelToken) {
+    runtime.spawn(async move {
+        if signal().await.is_err() {
+            return;
+        }
+        cancel.cancel();
+        if signal().await.is_ok() {
+            std::process::exit(i32::from(Exit::Interrupted.code()));
+        }
+    });
+}
+
+#[cfg(unix)]
+async fn signal() -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn signal() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
+}

@@ -1,0 +1,334 @@
+//! Runs against a running Transitus: in-process scripts forward every API call to the GUI's
+//! own API over the local JSON-RPC API (8-3), and Python runs get their scoped tokens from the
+//! GUI's authenticator through `rpc.issue_token`, so the GUI's store, policy, events and
+//! session tree are the only ones involved.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
+use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
+use transitus_script::api::{ApiError, CancelToken, ErrorKind, Request, SecretGrant};
+use transitus_script::host::{ApiBackend, BackendFuture};
+use transitus_script::python::{IssuedToken, TokenIssuer};
+use transitus_script::rpc::protocol::{ISSUE_TOKEN, REVOKE_TOKEN};
+use transitus_script::rpc::{
+    BearerToken, Endpoint, RpcClient, RpcError, RpcErrorCode, Scope, TokenId, TokenStore,
+};
+
+use crate::exit::Failure;
+
+/// The owner-token connection to a running Transitus, shared by the API forwarding and the
+/// token issuer of one run. Calls run on the CLI's runtime one at a time; a call abandoned
+/// half-way (cancel, timeout) drops its connection, which makes the server cancel it, and the
+/// next call connects again. The token never leaves this value except to the server, after
+/// the client checked the server runs as the current user.
+pub struct GuiConnection {
+    endpoint: Endpoint,
+    token: BearerToken,
+    runtime: Handle,
+    client: tokio::sync::Mutex<Option<RpcClient>>,
+    lost: AtomicBool,
+}
+
+impl GuiConnection {
+    /// The connection to the Transitus serving `endpoint`, or `None` when nothing serves it.
+    /// The owner token is read from `tokens` only once a server answered.
+    pub fn detect(
+        endpoint: &Endpoint,
+        tokens: &dyn TokenStore,
+        runtime: &tokio::runtime::Runtime,
+    ) -> Result<Option<Arc<Self>>, Failure> {
+        let mut client = match runtime.block_on(RpcClient::open(endpoint)) {
+            Ok(client) => client,
+            Err(RpcError::NotRunning(_)) => return Ok(None),
+            Err(err) => {
+                return Err(Failure::connection(format!(
+                    "Transitus seems to be running, but its local API cannot be used: {err}"
+                )));
+            }
+        };
+        let token = BearerToken::load(tokens)
+            .map_err(|err| {
+                Failure::connection(format!(
+                    "Transitus is running, but its API token cannot be read: {err}"
+                ))
+            })?
+            .ok_or_else(|| {
+                Failure::connection(
+                    "Transitus is running, but its API token is not in the OS keyring of this \
+                     user; run as the user who runs Transitus, or pass --headless",
+                )
+            })?;
+        runtime
+            .block_on(client.authenticate(token.expose()))
+            .map_err(|err| match err.code() {
+                Some(RpcErrorCode::Unauthorized) => Failure::connection(
+                    "the running Transitus rejected the API token from the OS keyring",
+                ),
+                _ => Failure::connection(format!(
+                    "the running Transitus did not accept the connection: {err}"
+                )),
+            })?;
+        Ok(Some(Arc::new(Self {
+            endpoint: endpoint.clone(),
+            token,
+            runtime: runtime.handle().clone(),
+            client: tokio::sync::Mutex::new(Some(client)),
+            lost: AtomicBool::new(false),
+        })))
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Whether the connection failed during the run (the GUI closed, the token was rejected).
+    pub fn was_lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    async fn call(self: Arc<Self>, method: &'static str, params: Value) -> Result<Value, ApiError> {
+        let mut slot = self.client.lock().await;
+        let mut client = match slot.take() {
+            Some(client) => client,
+            None => RpcClient::connect(&self.endpoint, self.token.expose())
+                .await
+                .map_err(|err| self.lose(&err))?,
+        };
+        match client.call(method, params).await {
+            Ok(result) => {
+                *slot = Some(client);
+                Ok(result)
+            }
+            // The server closes the connection after these.
+            Err(err @ RpcError::Remote(_)) if err.code() == Some(RpcErrorCode::Unauthorized) => {
+                Err(self.lose(&err))
+            }
+            Err(RpcError::Remote(fault)) => {
+                *slot = Some(client);
+                let kind = fault.kind().unwrap_or(ErrorKind::Unavailable);
+                Err(ApiError::new(kind, fault.message))
+            }
+            Err(err) => Err(self.lose(&err)),
+        }
+    }
+
+    fn lose(&self, err: &RpcError) -> ApiError {
+        self.lost.store(true, Ordering::SeqCst);
+        ApiError::new(
+            ErrorKind::Unavailable,
+            format!("the connection to the running Transitus failed: {err}"),
+        )
+    }
+
+    /// Runs `call` on the runtime and waits for it from a plain (non-async) thread.
+    fn call_blocking(
+        self: &Arc<Self>,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let call = self.clone().call(method, params);
+        self.runtime.spawn(async move {
+            let _ = tx.send(call.await);
+        });
+        rx.recv().unwrap_or_else(|_| {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "the call to the running Transitus was abandoned",
+            ))
+        })
+    }
+}
+
+/// The API of a running Transitus as the backend of in-process scripts.
+pub struct RemoteApi(pub Arc<GuiConnection>);
+
+impl ApiBackend for RemoteApi {
+    fn call<'a>(&'a self, request: Request, cancel: &'a CancelToken) -> BackendFuture<'a, Value> {
+        Box::pin(async move {
+            let method = request.method();
+            let params = params_of(request)?;
+            let call = Abandoning(self.0.runtime.spawn(self.0.clone().call(method, params)));
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(ApiError::new(ErrorKind::Cancelled, "cancelled")),
+                result = call => result,
+            }
+        })
+    }
+
+    fn resolve_secret<'a>(
+        &'a self,
+        _id: CredentialRef,
+        _grant: &'a dyn SecretGrant,
+        _cancel: &'a CancelToken,
+    ) -> BackendFuture<'a, Secret<String>> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "vault secrets never leave a running Transitus over its local API; run this \
+                 script from the Transitus scripts panel instead",
+            ))
+        })
+    }
+}
+
+/// The params of `request` as the JSON-RPC server reads them.
+fn params_of(request: Request) -> Result<Value, ApiError> {
+    match serde_json::to_value(request) {
+        Ok(Value::Object(mut call)) => Ok(call.remove("params").unwrap_or(Value::Null)),
+        Ok(_) => Ok(Value::Null),
+        Err(err) => Err(ApiError::invalid(format!(
+            "the request could not be encoded: {err}"
+        ))),
+    }
+}
+
+/// A call on the CLI's runtime that is aborted when the script stops waiting for it.
+struct Abandoning(JoinHandle<Result<Value, ApiError>>);
+
+impl Future for Abandoning {
+    type Output = Result<Value, ApiError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx).map(|joined| {
+            joined.unwrap_or_else(|_| {
+                Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "the call to the running Transitus was abandoned",
+                ))
+            })
+        })
+    }
+}
+
+impl Drop for Abandoning {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Issues the scoped tokens of Python runs from the running Transitus (`rpc.issue_token` with
+/// the owner token) and revokes them when the run ends.
+pub struct RemoteIssuer(pub Arc<GuiConnection>);
+
+impl TokenIssuer for RemoteIssuer {
+    fn issue(&self, scopes: &[Scope], ttl: Duration) -> Result<IssuedToken, ApiError> {
+        let params = json!({ "scopes": scopes, "ttl_secs": ttl.as_secs().max(1) });
+        let mut issued = self.0.call_blocking(ISSUE_TOKEN, params)?;
+        let malformed = || ApiError::new(ErrorKind::Unavailable, "the issued token is malformed");
+        let id: TokenId = serde_json::from_value(issued["id"].take()).map_err(|_| malformed())?;
+        let Value::String(token) = issued["token"].take() else {
+            return Err(malformed());
+        };
+        Ok(IssuedToken::new(id, Secret::new(token)))
+    }
+
+    fn revoke(&self, id: &TokenId) -> Result<(), ApiError> {
+        self.0
+            .call_blocking(REVOKE_TOKEN, json!({ "id": id }))
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_params_are_the_json_rpc_params() {
+        let wait = Request::from_json(
+            "tabs.wait_for",
+            json!({ "tab": 3, "pattern": "$ ", "timeout_ms": 500 }),
+        )
+        .expect("request");
+        let none = Request::from_json("tabs.list", Value::Null).expect("request");
+
+        assert_eq!(
+            params_of(wait).expect("params"),
+            json!({ "tab": 3, "pattern": "$ ", "regex": false, "timeout_ms": 500 })
+        );
+        assert_eq!(params_of(none).expect("params"), json!({}));
+    }
+
+    struct Owner(String);
+
+    impl TokenStore for Owner {
+        fn load(&self) -> Result<Option<Secret<String>>, transitus_script::rpc::AuthError> {
+            Ok(Some(Secret::new(self.0.clone())))
+        }
+
+        fn save(&self, _token: &str) -> Result<(), transitus_script::rpc::AuthError> {
+            unreachable!("never written")
+        }
+    }
+
+    #[test]
+    fn the_issuer_gets_scoped_tokens_from_the_gui_and_revokes_them() {
+        use transitus_script::api::Api;
+        use transitus_script::rpc::{Authenticator, LocalApiState, RpcServer};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let api = Api::open(
+            dir.path(),
+            transitus_core::settings::LockedFields::default(),
+            Arc::new(crate::HeadlessHost),
+        )
+        .expect("api");
+        let owner = BearerToken::generate().expect("owner");
+        let owner_text = owner.expose().to_owned();
+        #[cfg(windows)]
+        let endpoint = Endpoint::pipe(format!(
+            r"\\.\pipe\transitus-cli-unit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        #[cfg(unix)]
+        let endpoint = Endpoint::in_runtime_dir(Some(dir.path().as_os_str())).expect("endpoint");
+        let runtime = crate::runtime().expect("runtime");
+        let server = {
+            let _entered = runtime.enter();
+            RpcServer::new(Arc::new(api), Arc::new(Authenticator::new(owner)))
+                .start(LocalApiState::Enabled, &endpoint)
+                .expect("server")
+        };
+        let gui = GuiConnection::detect(&endpoint, &Owner(owner_text), &runtime)
+            .expect("connected")
+            .expect("found");
+        let issuer = RemoteIssuer(gui.clone());
+        let call = |token: &str, method: &str, params: Value| {
+            runtime.block_on(async {
+                RpcClient::connect(&endpoint, token)
+                    .await?
+                    .call(method, params)
+                    .await
+            })
+        };
+
+        let token = issuer
+            .issue(&[Scope::SessionsRead], Duration::from_secs(60))
+            .expect("issued");
+        let listed = call(token.expose(), "folders.list", Value::Null);
+        let denied = call(token.expose(), "folders.create", json!({ "name": "x" }));
+        issuer.revoke(token.id()).expect("revoked");
+        let after = call(token.expose(), "folders.list", Value::Null);
+
+        assert_eq!(listed.expect("allowed scope"), json!([]));
+        assert_eq!(
+            denied.expect_err("other scope").code(),
+            Some(RpcErrorCode::PermissionDenied)
+        );
+        assert!(after.is_err(), "a revoked token is refused");
+        assert!(!gui.was_lost());
+        runtime.block_on(server.shutdown());
+    }
+}

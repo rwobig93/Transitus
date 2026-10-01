@@ -8,15 +8,11 @@
 # (Ubuntu 22.04) ships Python 3.10 and the package needs 3.11+ (the generated stubs use
 # typing.NotRequired).
 #
-# --- Not wired yet: the Lua and JavaScript example smoke runs ------------------------------------
-# examples/lua/bulk-create-from-csv.lua and examples/js/update-jump-host.js are meant to run
-# against a throwaway store, but no engine is merged yet. Add the jobs when they are:
-#   - 8-4 (headless CLI) and 8-2 (Lua engine): a job that runs bulk-create-from-csv.lua through
-#     the CLI against a throwaway data directory and checks that the folder `Imported` holds
-#     core-sw1, core-sw2 and edge-rtr1 (examples/lua/data/hosts.csv)
-#   - 8-6 (JavaScript engine): the same for update-jump-host.js (jump=core-sw1 match=edge, then
-#     apply=true), checking edge-rtr1's proxy is the session core-sw1
-# examples/lua/run-command-on-folder.lua needs live SSH targets and is manual-only.
+# The Lua and JavaScript examples run through the headless CLI (8-4) against a throwaway data
+# directory: `scripts/script-examples-smoke.sh` runs bulk-create-from-csv.lua (twice, the second
+# run must change nothing) and update-jump-host.js (a dry run, then apply=true), then checks the
+# folder `Imported` holds core-sw1, core-sw2 and edge-rtr1 and edge-rtr1 uses core-sw1 as its jump
+# host. examples/lua/run-command-on-folder.lua needs live SSH targets and is manual-only.
 
 variables:
   # Python 3.12 on Debian 12 from MCR (not Docker Hub), digest of the `3.12-bookworm` tag checked 2026-09-30.
@@ -30,7 +26,9 @@ variables:
       changes:
         - examples/**/*
         - crates/transitus-script/**/*
+        - crates/transitus-cli/**/*
         - scripts/python-client-tests.sh
+        - scripts/script-examples-smoke.sh
         - ci/script-examples.yml
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -46,6 +44,14 @@ script-examples:fixture:
     paths:
       - target/debug/examples/rpc_fixture
     expire_in: 1 hour
+
+script-examples:lua-js:
+  extends:
+    - .linux_job
+    - .script_examples_rules
+  stage: test
+  script:
+    - bash scripts/script-examples-smoke.sh
 
 script-examples:python:
   extends: .script_examples_rules

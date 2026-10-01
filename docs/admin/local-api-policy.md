@@ -11,7 +11,7 @@ Transitus serves a local automation API (JSON-RPC) that scripts and command-line
 
 Every connection must also present a per-install token kept in the OS keyring (Windows Credential Manager, the Secret Service on Linux), or a short-lived token with limited scopes that Transitus issues to a script it runs
 
-With `local_api_enabled` set to off, the API server does not start, whatever the user chose, and anything that uses the API cannot connect
+With `local_api_enabled` set to off, the API server does not start, whatever the user chose, and anything that uses the API cannot connect. Python scripts need the API, so they do not run either: from the Scripts panel they fail with a notice, and `transitus-cli` refuses them with exit code 6 instead of starting its own temporary API. Lua and JavaScript scripts still run headless from `transitus-cli`, since they do not use the API ([command-line runs](../cli-scheduling.md))
 
 ## Setting it
 

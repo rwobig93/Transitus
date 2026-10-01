@@ -53,7 +53,7 @@ impl AppImagePackager {
         )
         .context("failed to copy the CLI binary into the AppDir")?;
 
-        // THIRD-PARTY-NOTICES, LICENSE and python-runtime/ are staged
+        // THIRD-PARTY-NOTICES, LICENSE, python-runtime/ and python-client/ are staged
         // directly into the AppDir rather than passed to `linuxdeploy`:
         // `linuxdeploy` only scans the paths given via `--executable`
         // (`ldd`-based shared-library bundling) and `--desktop-file`/
@@ -74,13 +74,7 @@ impl AppImagePackager {
         )
         .context("failed to copy THIRD-PARTY-NOTICES into the AppDir")?;
 
-        let python_runtime_dest = appdir
-            .join("usr")
-            .join("lib")
-            .join("transitus")
-            .join("python-runtime");
-        copy_dir_recursive(&layout.python_runtime_dir(), &python_runtime_dest)
-            .context("failed to copy python-runtime into the AppDir")?;
+        stage_python(&layout, &appdir)?;
 
         let desktop_src = layout
             .workspace_root
@@ -136,6 +130,17 @@ impl AppImagePackager {
     }
 }
 
+/// Copies `python-runtime/` and `python-client/` into the AppDir's
+/// `usr/lib/transitus/`, side by side, where the Python runner looks for
+/// them relative to `usr/bin/` (`PythonConfig::installed` in transitus-script).
+fn stage_python(layout: &PackageLayout, appdir: &Path) -> Result<()> {
+    let lib = appdir.join("usr").join("lib").join("transitus");
+    copy_dir_recursive(&layout.python_runtime_dir(), &lib.join("python-runtime"))
+        .context("failed to copy python-runtime into the AppDir")?;
+    copy_dir_recursive(&layout.python_client_dir(), &lib.join("python-client"))
+        .context("failed to copy python-client into the AppDir")
+}
+
 /// Recursively copies `src` into `dest`, preserving each file's own Unix
 /// permission bits (`std::fs::copy` copies the source's permissions), which
 /// matters for `python-runtime/bin/python3.12` and friends staying
@@ -161,4 +166,35 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::package::layout::TargetOs;
+
+    #[test]
+    fn the_runtime_and_the_client_package_land_side_by_side_under_usr_lib() {
+        let stage_dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(stage_dir.path().join("python-runtime/bin")).unwrap();
+        fs::write(stage_dir.path().join("python-runtime/bin/python3"), "").unwrap();
+        fs::create_dir_all(stage_dir.path().join("python-client/transitus")).unwrap();
+        fs::write(
+            stage_dir.path().join("python-client/transitus/__init__.py"),
+            "",
+        )
+        .unwrap();
+        let layout = PackageLayout {
+            dir: stage_dir.path().to_path_buf(),
+            workspace_root: PathBuf::new(),
+            os: TargetOs::Linux,
+        };
+        let appdir = tempfile::tempdir().unwrap();
+
+        stage_python(&layout, appdir.path()).unwrap();
+
+        let lib = appdir.path().join("usr/lib/transitus");
+        assert!(lib.join("python-runtime/bin/python3").is_file());
+        assert!(lib.join("python-client/transitus/__init__.py").is_file());
+    }
 }

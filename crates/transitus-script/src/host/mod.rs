@@ -22,6 +22,7 @@
 //! blocking call itself, since an engine's interrupt only fires between script operations
 //! (a single long native call, such as one huge string operation, runs to its end first).
 
+mod backend;
 mod capabilities;
 mod engine_trait;
 mod library;
@@ -33,6 +34,7 @@ mod system;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use backend::{ApiBackend, BackendFuture};
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest};
 pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
 pub use library::{LibraryScript, ScriptLibrary};

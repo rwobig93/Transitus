@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Runs the Lua and JavaScript example scripts through transitus-cli, headless against a
+# throwaway data directory, and checks what they left in the store: the folder `Imported`
+# holds core-sw1, core-sw2 and edge-rtr1 (examples/lua/data/hosts.csv), and edge-rtr1 uses the
+# session core-sw1 as its jump host. CI runs it in ci/script-examples.yml.
+#
+# Usage: scripts/script-examples-smoke.sh
+#   TRANSITUS_CLI   a prebuilt transitus-cli binary; without it the script builds one with cargo
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+cli="${TRANSITUS_CLI:-}"
+if [ -z "$cli" ]; then
+    cargo build --locked -p transitus-cli
+    cli="${CARGO_TARGET_DIR:-target}/debug/transitus-cli"
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+data="$work/data"
+
+# Runs a script headless on the throwaway store; prints its output.
+run() {
+    "$cli" run-script "$@" --data-dir "$data" --timeout 120
+}
+
+# Fails unless the last line of $1 is $2.
+expect_last() {
+    local last
+    last="$(printf '%s\n' "$1" | tail -n 1)"
+    if [ "$last" != "$2" ]; then
+        echo "expected the last line to be \"$2\", got:" >&2
+        printf '%s\n' "$1" >&2
+        exit 1
+    fi
+    echo "ok: $2"
+}
+
+output="$(run examples/lua/bulk-create-from-csv.lua)"
+expect_last "$output" "done: 3 created in folder Imported"
+output="$(run examples/lua/bulk-create-from-csv.lua)"
+expect_last "$output" "done: 0 created in folder Imported"
+
+jump=(--arg jump=core-sw1 --arg match=edge)
+output="$(run examples/js/update-jump-host.js "${jump[@]}")"
+expect_last "$output" "done: 1 to update (pass apply=true to save)"
+output="$(run examples/js/update-jump-host.js "${jump[@]}" --arg apply=true)"
+expect_last "$output" "done: 1 updated"
+
+cat >"$work/check-store.lua" <<'LUA'
+local function find(items, name)
+	for _, item in ipairs(items) do
+		if item.name == name then
+			return item
+		end
+	end
+	return nil
+end
+
+local folder = find(transitus.folders.list(), "Imported") or error("no folder Imported")
+local sessions = transitus.sessions.list{ folder = folder.id }
+local names = {}
+for _, session in ipairs(sessions) do
+	table.insert(names, session.name)
+end
+table.sort(names)
+local listed = table.concat(names, ",")
+assert(listed == "core-sw1,core-sw2,edge-rtr1", "sessions in Imported: " .. listed)
+local proxy = find(sessions, "edge-rtr1").protocol.proxy
+local jump = find(sessions, "core-sw1")
+assert(type(proxy) == "table" and proxy.kind == "Session" and proxy.value == jump.id,
+	"edge-rtr1 does not use core-sw1 as its jump host")
+print("store ok")
+LUA
+output="$(run "$work/check-store.lua")"
+expect_last "$output" "store ok"

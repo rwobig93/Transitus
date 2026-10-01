@@ -19,7 +19,7 @@
     Version  - the resolved package version (xtask's naming::resolve_version).
     StageDir - absolute path to this run's PackageLayout staging directory
                (transitus.exe, transitus-cli.exe, LICENSE,
-               THIRD-PARTY-NOTICES, python-runtime\).
+               THIRD-PARTY-NOTICES, python-runtime\, python-client\).
 
   No explicit <Feature> is authored: when a WiX v5 <Package> has zero
   authored Features, the compiler auto-creates one ("WixDefaultFeature")
@@ -93,6 +93,9 @@
                   `Subdirectory` and the enclosing <Directory> combine.
                 -->
                 <Files Include="$(var.StageDir)\python-runtime\**" Subdirectory="python-runtime" />
+                <!-- The `transitus` client package Python scripts import, next to the
+                     runtime where the Python runner looks for it. -->
+                <Files Include="$(var.StageDir)\python-client\**" Subdirectory="python-client" />
             </Directory>
         </StandardDirectory>
     </Package>

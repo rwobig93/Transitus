@@ -13,6 +13,8 @@ Contents:
   python-runtime/         bundled interpreter used only by the Python
                           script runner (8-7); not needed to run either
                           binary above on its own
+  python-client/          the `transitus` package Python scripts import to
+                          drive Transitus; used by the same runner
   LICENSE                 Transitus's own license (MIT)
   THIRD-PARTY-NOTICES      licenses of every bundled third-party component
 

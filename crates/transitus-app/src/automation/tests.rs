@@ -291,3 +291,58 @@ fn a_run_log_is_capped_for_the_panel() {
         "how the run ended is always shown"
     );
 }
+
+/// Python runs (8-7) go through the local API: with it off they fail at once with the notice;
+/// with it serving they reach the runner (which here finds no bundled interpreter).
+#[test]
+fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
+    use super::local_api::test_support::{TestEndpoint, runtime, settings};
+
+    let rt = runtime();
+    let _guard = rt.enter();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut automation = Automation::default();
+    let mut panels = Panels::default();
+    let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
+    let fixture = TestEndpoint::new();
+    automation.set_local_api(fixture.local_api());
+    let script = dir.path().join("job.py");
+    std::fs::write(
+        &script,
+        "# transitus:capabilities\n# api = [\"sessions:read\"]\nprint('hi')\n",
+    )
+    .expect("script");
+    let run = |automation: &Automation| {
+        let started = std::time::Instant::now();
+        let result = automation
+            .scripts
+            .as_ref()
+            .expect("script host")
+            .run(RunRequest {
+                path: script.clone(),
+                args: BTreeMap::new(),
+                cancel: CancelToken::new(),
+                log: Arc::new(MemoryLog::default()),
+            });
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it did not hang"
+        );
+        result.expect_err("no interpreter or no local API")
+    };
+
+    let (off, locked) = settings(false, true);
+    let _ = automation.sync_local_api(&off, &locked);
+    let refused = run(&automation);
+    let (on, unlocked) = settings(true, false);
+    let _ = automation.sync_local_api(&on, &unlocked);
+    let served = automation.served.get().expect("served while running");
+    let reached = run(&automation);
+    automation.stop_local_api();
+
+    assert_eq!(refused.kind, ErrorKind::Unavailable);
+    assert_eq!(refused.message, strings::SCRIPTS_PYTHON_NEEDS_LOCAL_API);
+    assert_eq!(served.1, fixture.endpoint);
+    assert_ne!(reached.message, strings::SCRIPTS_PYTHON_NEEDS_LOCAL_API);
+    assert!(automation.served.get().is_none(), "cleared when stopped");
+}

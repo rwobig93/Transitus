@@ -1,0 +1,268 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand};
+
+/// Run Transitus scripts from a terminal, cron or Windows Task Scheduler
+#[derive(Debug, Parser)]
+#[command(name = "transitus-cli", version)]
+pub struct CommandLine {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run a Lua (.lua, .luau), JavaScript (.js) or Python (.py) script
+    ///
+    /// The script runs against the running Transitus when there is one, so its changes show up
+    /// at once; otherwise it runs headless against the saved sessions. See
+    /// docs/cli-scheduling.md for the exit codes.
+    RunScript(RunScriptArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct RunScriptArgs {
+    /// The script file
+    pub script: PathBuf,
+
+    /// A script argument as KEY=VALUE (repeatable). Never pass passwords or tokens here: other
+    /// local users can read command lines; reference a vault entry instead
+    #[arg(long = "arg", value_name = "KEY=VALUE", value_parser = ScriptArg::parse)]
+    pub args: Vec<ScriptArg>,
+
+    /// Run headless against the store even when Transitus is running
+    #[arg(long)]
+    pub headless: bool,
+
+    /// Use DIR as the data directory, with settings in DIR/config and logs in DIR/logs, like
+    /// a portable install. Implies --headless
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Stop the run after this many seconds (at most one day)
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 3600,
+        value_parser = clap::value_parser!(u64).range(1..=86_400)
+    )]
+    pub timeout: u64,
+
+    /// Wait up to this many seconds for another headless run to release the store
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=3600)
+    )]
+    pub lock_wait: u64,
+
+    /// Also append the run's output to FILE (the default with --detach is
+    /// transitus-cli.log in the Transitus log folder)
+    #[arg(long, value_name = "FILE")]
+    pub log: Option<PathBuf>,
+
+    /// Start the run in the background and return at once
+    #[arg(long)]
+    pub detach: bool,
+}
+
+impl RunScriptArgs {
+    /// Whether the run must not use a running Transitus.
+    pub fn is_headless(&self) -> bool {
+        self.headless || self.data_dir.is_some()
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout)
+    }
+
+    pub fn lock_wait(&self) -> Duration {
+        Duration::from_secs(self.lock_wait)
+    }
+
+    /// The arguments of the same run without `--detach`, logging to `log`, with paths made
+    /// absolute so the background process does not depend on the working directory.
+    pub fn detached_child(&self, log: &Path) -> Vec<OsString> {
+        let mut out: Vec<OsString> = vec![absolute(&self.script).into()];
+        for arg in &self.args {
+            out.push("--arg".into());
+            out.push(format!("{}={}", arg.key, arg.value).into());
+        }
+        if self.headless {
+            out.push("--headless".into());
+        }
+        if let Some(dir) = &self.data_dir {
+            out.push("--data-dir".into());
+            out.push(absolute(dir).into());
+        }
+        out.push("--timeout".into());
+        out.push(self.timeout.to_string().into());
+        out.push("--lock-wait".into());
+        out.push(self.lock_wait.to_string().into());
+        out.push("--log".into());
+        out.push(absolute(log).into());
+        out
+    }
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// One `--arg KEY=VALUE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptArg {
+    pub key: String,
+    pub value: String,
+}
+
+impl ScriptArg {
+    /// Parts of argument names that mark a credential; such arguments are refused.
+    const CREDENTIAL_WORDS: [&'static str; 9] = [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "api-key",
+        "credential",
+    ];
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let (key, value) = text
+            .split_once('=')
+            .ok_or_else(|| "expected KEY=VALUE".to_owned())?;
+        let key = key.trim();
+        if key.is_empty() {
+            return Err("the argument name is empty".into());
+        }
+        if Self::looks_like_credential(key) {
+            return Err(format!(
+                "`{key}` looks like a credential; command lines are visible to other local \
+                 users, so secrets are never passed as arguments - store it in the vault and \
+                 reference the entry instead"
+            ));
+        }
+        Ok(Self {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+
+    fn looks_like_credential(key: &str) -> bool {
+        let key = key.to_ascii_lowercase();
+        Self::CREDENTIAL_WORDS.iter().any(|word| key.contains(word))
+            || ["pin", "pwd", "pass"].contains(&key.as_str())
+            || ["_pin", "-pin", "_pwd", "-pwd"]
+                .iter()
+                .any(|suffix| key.ends_with(suffix))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<RunScriptArgs, clap::Error> {
+        let line = ["transitus-cli", "run-script"].iter().chain(args);
+        CommandLine::try_parse_from(line).map(|cli| match cli.command {
+            Command::RunScript(args) => args,
+        })
+    }
+
+    #[test]
+    fn script_arguments_and_defaults_parse() {
+        let args = parse(&["job.lua", "--arg", "folder=Lab", "--arg", "note=a=b"]).expect("ok");
+
+        assert_eq!(args.script, PathBuf::from("job.lua"));
+        assert_eq!(
+            args.args,
+            [
+                ScriptArg {
+                    key: "folder".into(),
+                    value: "Lab".into()
+                },
+                ScriptArg {
+                    key: "note".into(),
+                    value: "a=b".into()
+                }
+            ]
+        );
+        assert_eq!(args.timeout(), Duration::from_secs(3600));
+        assert!(!args.is_headless());
+        assert!(
+            parse(&["job.lua", "--data-dir", "d"])
+                .expect("ok")
+                .is_headless()
+        );
+    }
+
+    #[test]
+    fn credential_looking_arguments_are_refused() {
+        for arg in [
+            "password=hunter2",
+            "DB_PASSWORD=x",
+            "api_token=x",
+            "client-secret=x",
+            "pin=1234",
+            "smartcard_pin=1",
+            "ApiKey=x",
+        ] {
+            let err = parse(&["job.lua", "--arg", arg]).expect_err(arg);
+            assert_eq!(err.exit_code(), 2, "{arg}");
+            assert!(err.to_string().contains("credential"), "{arg}: {err}");
+        }
+        for arg in ["ping=host", "spinner=on", "keyboard=us", "passes=3"] {
+            parse(&["job.lua", "--arg", arg]).expect(arg);
+        }
+    }
+
+    #[test]
+    fn malformed_arguments_and_out_of_range_timeouts_are_usage_errors() {
+        for args in [
+            &["job.lua", "--arg", "novalue"][..],
+            &["job.lua", "--arg", "=x"],
+            &["job.lua", "--timeout", "0"],
+            &["job.lua", "--timeout", "86401"],
+            &[],
+        ] {
+            assert_eq!(parse(args).expect_err("usage").exit_code(), 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_detached_child_repeats_the_run_with_absolute_paths_and_without_detach() {
+        let args = parse(&[
+            "job.lua",
+            "--arg",
+            "a=1",
+            "--data-dir",
+            "data",
+            "--timeout",
+            "60",
+            "--detach",
+        ])
+        .expect("ok");
+
+        let child = args.detached_child(Path::new("run.log"));
+        let reparsed = parse(
+            &child
+                .iter()
+                .map(|arg| arg.to_str().expect("utf-8"))
+                .collect::<Vec<_>>(),
+        )
+        .expect("child args parse");
+
+        assert!(!reparsed.detach);
+        assert!(reparsed.script.is_absolute());
+        assert!(reparsed.data_dir.as_deref().is_some_and(Path::is_absolute));
+        assert!(reparsed.log.as_deref().is_some_and(Path::is_absolute));
+        assert_eq!(reparsed.args, args.args);
+        assert_eq!(reparsed.timeout, 60);
+    }
+}

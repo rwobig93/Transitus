@@ -56,8 +56,9 @@ impl EngineRegistry {
         Self::default()
     }
 
-    /// The engines built into this crate: Lua (`.lua`, `.luau`). 8-6 registers JavaScript
-    /// here; 8-7's Python runner is added by its owner with [`EngineRegistry::register_external`].
+    /// The in-process engines: Lua (`.lua`, `.luau`) and JavaScript (`.js`). Python (`.py`)
+    /// is not built in: its runner needs the local API's token issuer and endpoint, so whoever
+    /// serves the API (the GUI, the CLI) adds it with [`EngineRegistry::register_external`].
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(LuaEngine));

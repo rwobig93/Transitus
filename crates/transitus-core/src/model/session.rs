@@ -168,10 +168,34 @@ pub struct SerialSessionConfig {
     pub credential: Option<CredentialRef>,
 }
 
-/// Placeholder for RDP display negotiation (resolution, color depth,
-/// scaling, multi-monitor); filled out by 7-2.
+/// RDP display negotiation (7-2). The resolution always follows the window; multi-monitor
+/// layout is 7-3's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct RdpDisplaySettings {}
+pub struct RdpDisplaySettings {
+    /// Desktop scale factor to ask the server for, in percent (100-500), overriding the OS
+    /// scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
+    #[serde(default)]
+    pub scale_percent: Option<u32>,
+}
+
+/// How an RDP session authenticates before the desktop is shown (security.md section 4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RdpSecurity {
+    /// Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must
+    /// support it or the connection fails. The default.
+    #[default]
+    Nla,
+    /// Legacy opt-out: TLS only, the server's own logon screen after connecting. A standing
+    /// warning is shown for the life of the session.
+    TlsOnly,
+}
+
+/// Auto-reconnect attempts after a lost connection when a session saved before 7-2 has none.
+pub const RDP_DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
+
+fn rdp_default_reconnect_attempts() -> u32 {
+    RDP_DEFAULT_RECONNECT_ATTEMPTS
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RdpSessionConfig {
@@ -180,12 +204,173 @@ pub struct RdpSessionConfig {
     pub display: RdpDisplaySettings,
     pub credential: Option<CredentialRef>,
     pub proxy: Option<ProxyRef>,
+    /// Sessions saved before 7-2 have none and get NLA.
+    #[serde(default)]
+    pub security: RdpSecurity,
+    /// How many times a lost connection is retried with backoff before giving up; 0 turns
+    /// auto-reconnect off.
+    #[serde(default = "rdp_default_reconnect_attempts")]
+    pub reconnect_attempts: u32,
+    /// Virtual channels (7-4); sessions saved before 7-4 have none and share nothing.
+    #[serde(default)]
+    pub channels: RdpChannelSettings,
 }
 
-/// Placeholder for VNC display negotiation (framebuffer scaling, color
-/// depth, multi-monitor); filled out by 7-5.
+/// The clipboard directions a session shares. VNC (7-9) and RDP (7-4) offer the same choice.
+pub type ClipboardSharing = VncClipboard;
+
+/// What an RDP session shares with the server over virtual channels (7-4). Everything is off
+/// by default: the clipboard in both directions and every local folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RdpChannelSettings {
+    /// Clipboard text directions.
+    pub clipboard: ClipboardSharing,
+    /// The one local folder the server may use as a drive; `None` shares no files. Only this
+    /// folder and what is inside it is visible to the server, never the rest of the disk.
+    pub drive: Option<RdpDriveShare>,
+    /// The one local smart card reader the server may use (7-11); `None` redirects none.
+    /// Other local readers stay hidden from the server.
+    pub smartcard: Option<RdpSmartCardShare>,
+}
+
+/// A local folder shared with an RDP server as a drive (7-4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RdpDriveShare {
+    pub path: std::path::PathBuf,
+}
+
+/// A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RdpSmartCardShare {
+    pub reader: String,
+    /// 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the
+    /// card signs in at the server's own sign-in screen. Off by default and for sessions saved
+    /// before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
+    #[serde(default)]
+    pub sign_in_without_nla: bool,
+}
+
+/// The administrator's switches for RDP virtual channels (7-4, security.md section 10): a
+/// channel turned off here is off in every session, whatever the session asks for. Both are
+/// allowed unless an admin policy says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RdpChannelGate {
+    pub clipboard: bool,
+    pub drive_redirection: bool,
+    /// Smart card redirection (7-11).
+    pub smartcard_redirection: bool,
+    /// 7-12: a session may turn NLA off to sign in with its redirected smart card. Forbidding it
+    /// only blocks that per-session sign-in; a session whose own security is TLS-only keeps its
+    /// reader (redirection itself is `smartcard_redirection`).
+    pub smartcard_nla_fallback: bool,
+}
+
+impl Default for RdpChannelGate {
+    fn default() -> Self {
+        Self {
+            clipboard: true,
+            drive_redirection: true,
+            smartcard_redirection: true,
+            smartcard_nla_fallback: true,
+        }
+    }
+}
+
+impl RdpChannelGate {
+    /// `settings` with every channel this gate forbids turned off.
+    pub fn apply(&self, settings: &RdpChannelSettings) -> RdpChannelSettings {
+        RdpChannelSettings {
+            clipboard: if self.clipboard {
+                settings.clipboard
+            } else {
+                ClipboardSharing::Off
+            },
+            drive: settings.drive.clone().filter(|_| self.drive_redirection),
+            smartcard: settings
+                .smartcard
+                .clone()
+                .filter(|_| self.smartcard_redirection)
+                .map(|share| RdpSmartCardShare {
+                    sign_in_without_nla: share.sign_in_without_nla && self.smartcard_nla_fallback,
+                    ..share
+                }),
+        }
+    }
+
+    /// Whether a session with `settings` signs in with its smart card, NLA off (7-12).
+    pub fn signs_in_with_card(&self, settings: &RdpChannelSettings) -> bool {
+        self.apply(settings)
+            .smartcard
+            .is_some_and(|share| share.sign_in_without_nla)
+    }
+}
+
+/// VNC session settings (7-9). Every field defaults, so sessions saved before a field existed
+/// load unchanged. Multi-monitor layout is 7-6's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct VncDisplaySettings {}
+#[serde(default)]
+pub struct VncDisplaySettings {
+    /// Which RFB security type to negotiate.
+    pub security: VncSecurityPreference,
+    /// VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in.
+    pub allow_plaintext_credentials: bool,
+    /// Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump
+    /// hosts on the way; the password comes from the session's vault credential.
+    pub username: Option<String>,
+    /// Open the session in view-only mode (no keyboard, pointer or clipboard sent).
+    pub view_only: bool,
+    pub scale: VncScaleMode,
+    /// Which clipboard directions are enabled; none by default.
+    pub clipboard: VncClipboard,
+}
+
+/// How a VNC session picks its security type: the strongest both sides support, or one pinned
+/// type (the connection fails if the server does not offer it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VncSecurityPreference {
+    #[default]
+    Auto,
+    None,
+    VncAuth,
+    VeNCrypt,
+    Tight,
+    /// RealVNC RA2/RA2ne (128 and 256 bit).
+    Ra2,
+    /// Apple Remote Desktop.
+    Ard,
+}
+
+/// How the remote desktop is scaled into the tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VncScaleMode {
+    /// Blur-free whole factors, falling back to fit.
+    #[default]
+    Smart,
+    Fit,
+    /// One remote pixel per screen pixel.
+    Actual,
+}
+
+/// Clipboard directions a VNC session allows (deny by default, like OSC 52).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VncClipboard {
+    #[default]
+    Off,
+    ToRemote,
+    FromRemote,
+    Both,
+}
+
+impl VncClipboard {
+    pub fn to_remote(self) -> bool {
+        matches!(self, Self::ToRemote | Self::Both)
+    }
+
+    pub fn from_remote(self) -> bool {
+        matches!(self, Self::FromRemote | Self::Both)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VncSessionConfig {
@@ -285,6 +470,152 @@ mod tests {
         }
     }
 
+    #[test]
+    fn vnc_settings_saved_before_they_existed_load_as_safe_defaults_and_round_trip() {
+        let old: VncSessionConfig =
+            toml::from_str("host = \"kvm\"\nport = 5900\n[display]\n").expect("old session");
+        assert_eq!(old.display, VncDisplaySettings::default());
+        assert_eq!(old.display.clipboard, VncClipboard::Off);
+        assert!(!old.display.allow_plaintext_credentials && !old.display.view_only);
+
+        let config = VncSessionConfig {
+            host: "kvm".into(),
+            port: 5901,
+            display: VncDisplaySettings {
+                security: VncSecurityPreference::VeNCrypt,
+                allow_plaintext_credentials: false,
+                username: Some("ops".into()),
+                view_only: true,
+                scale: VncScaleMode::Fit,
+                clipboard: VncClipboard::FromRemote,
+            },
+            credential: None,
+            proxy: None,
+        };
+        let text = toml::to_string(&config).expect("serialize");
+        assert_eq!(toml::from_str::<VncSessionConfig>(&text).unwrap(), config);
+        assert!(config.display.clipboard.from_remote() && !config.display.clipboard.to_remote());
+    }
+
+    #[test]
+    fn an_rdp_session_saved_before_7_2_loads_with_nla_and_default_reconnects() {
+        let text = r#"
+            id = "6f1f0c4e-2b6a-4a57-9a0e-8d8f0f6f1a11"
+            name = "win"
+            folder = "0b8c1c52-5a0e-4a8e-9e55-4d0ad4c0e0a1"
+            tags = []
+            schema_version = 1
+            [protocol]
+            protocol = "Rdp"
+            host = "win.example"
+            port = 3389
+            [protocol.display]
+        "#;
+        let session: Session = toml::from_str(text).expect("an older RDP session loads");
+        let ProtocolConfig::Rdp(config) = session.protocol else {
+            panic!("rdp session");
+        };
+        assert_eq!(config.security, RdpSecurity::Nla);
+        assert_eq!(config.reconnect_attempts, RDP_DEFAULT_RECONNECT_ATTEMPTS);
+        assert_eq!(config.display.scale_percent, None);
+        assert_eq!(config.channels, RdpChannelSettings::default());
+        assert_eq!(config.channels.clipboard, ClipboardSharing::Off);
+        assert_eq!(config.channels.drive, None);
+        assert_eq!(config.channels.smartcard, None);
+    }
+
+    #[test]
+    fn rdp_channels_round_trip_and_the_gate_turns_off_what_policy_forbids() {
+        let channels = RdpChannelSettings {
+            clipboard: ClipboardSharing::Both,
+            drive: Some(RdpDriveShare {
+                path: std::path::PathBuf::from("/home/me/share"),
+            }),
+            smartcard: Some(RdpSmartCardShare {
+                reader: "Yubico YubiKey OTP+FIDO+CCID 0".into(),
+                sign_in_without_nla: false,
+            }),
+        };
+        let text = toml::to_string(&channels).expect("serialize");
+        assert_eq!(
+            toml::from_str::<RdpChannelSettings>(&text).expect("deserialize"),
+            channels
+        );
+
+        assert_eq!(RdpChannelGate::default().apply(&channels), channels);
+        let no_clipboard = RdpChannelGate {
+            clipboard: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&channels);
+        assert_eq!(no_clipboard.clipboard, ClipboardSharing::Off);
+        assert_eq!(no_clipboard.drive, channels.drive);
+        let no_drive = RdpChannelGate {
+            drive_redirection: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&channels);
+        assert_eq!(no_drive.drive, None);
+        assert_eq!(no_drive.clipboard, ClipboardSharing::Both);
+        assert_eq!(no_drive.smartcard, channels.smartcard);
+        // 7-11: the smart card switch turns off the smart card and nothing else.
+        let no_smartcard = RdpChannelGate {
+            smartcard_redirection: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&channels);
+        assert_eq!(no_smartcard.smartcard, None);
+        assert_eq!(no_smartcard.drive, channels.drive);
+    }
+
+    /// 7-12: smart card sign-in without NLA is per session, off for sessions saved before it,
+    /// and the admin policy turns it off without taking the reader from a TLS-only session.
+    #[test]
+    fn the_smart_card_nla_fallback_is_per_session_and_the_policy_forbids_it() {
+        let text = "[smartcard]\nreader = \"Reader 0\"\n";
+        let older: RdpChannelSettings = toml::from_str(text).expect("a 7-11 share loads");
+        assert_eq!(
+            older.smartcard.as_ref().map(|s| s.sign_in_without_nla),
+            Some(false)
+        );
+        let allowed = RdpChannelGate::default();
+        assert!(!allowed.signs_in_with_card(&older));
+
+        let signing_in = RdpChannelSettings {
+            smartcard: Some(RdpSmartCardShare {
+                reader: "Reader 0".into(),
+                sign_in_without_nla: true,
+            }),
+            ..RdpChannelSettings::default()
+        };
+        let text = toml::to_string(&signing_in).expect("serialize");
+        assert_eq!(
+            toml::from_str::<RdpChannelSettings>(&text).expect("deserialize"),
+            signing_in
+        );
+        assert!(allowed.signs_in_with_card(&signing_in));
+        assert_eq!(allowed.apply(&signing_in), signing_in);
+        assert_eq!(allowed.apply(&older), older);
+
+        let forbidden = RdpChannelGate {
+            smartcard_nla_fallback: false,
+            ..RdpChannelGate::default()
+        };
+        assert!(!forbidden.signs_in_with_card(&signing_in));
+        assert_eq!(
+            forbidden.apply(&signing_in),
+            older,
+            "the reader stays, without the sign-in: the session keeps NLA"
+        );
+        // The gate does not see the session's security, so a TLS-only session (NLA off by its
+        // own setting) keeps its reader exactly like any other.
+        assert_eq!(
+            forbidden.apply(&older),
+            older,
+            "the policy does not take the reader from a session without sign-in"
+        );
+    }
+
     /// Constructs one of every [`ProtocolConfig`] variant and checks that
     /// `credential` (all variants) and `proxy` (all but serial) round-trip
     /// through the accessor methods, proving every variant actually carries
@@ -330,6 +661,9 @@ mod tests {
                 display: RdpDisplaySettings::default(),
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
+                security: RdpSecurity::default(),
+                reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+                channels: RdpChannelSettings::default(),
             }),
             ProtocolConfig::Vnc(VncSessionConfig {
                 host: "host".into(),

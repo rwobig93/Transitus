@@ -26,10 +26,15 @@ pub use keepalive_profile::{
 pub use proxy_ref::ProxyRef;
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
-    DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig, RdpDisplaySettings,
-    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
+    ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
 };
+pub use session::{
+    DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,
+    RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpDisplaySettings, RdpSecurity, RdpSessionConfig,
+    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits,
+    TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
+};
+pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
 
 /// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent

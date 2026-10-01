@@ -27,18 +27,23 @@
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{column, text, text_input};
+use iced::widget::{checkbox, column, text, text_input};
 use transitus_core::model::{
-    DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSessionConfig,
-    SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig, StopBits,
-    TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+    ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
 };
+use transitus_core::model::{
+    DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
+    RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
+    StopBits, TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+};
+use transitus_core::model::{VncClipboard, VncScaleMode, VncSecurityPreference};
 
 use super::Message;
 use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::profiles::profile_options;
 use super::store::EditorContext;
+use crate::settings_screen::RowState;
 use crate::strings;
 
 /// The protocols a session can use, one tab each.
@@ -93,6 +98,8 @@ pub enum ProtocolEdit {
     Ssh(SshEdit),
     Telnet(TelnetEdit),
     Serial(SerialEdit),
+    Vnc(VncEdit),
+    Rdp(RdpEdit),
 }
 
 impl ProtocolEdit {
@@ -101,6 +108,8 @@ impl ProtocolEdit {
             Self::Ssh(edit) => edit.field(),
             Self::Telnet(edit) => edit.field(),
             Self::Serial(edit) => edit.field(),
+            Self::Vnc(edit) => edit.field(),
+            Self::Rdp(edit) => edit.field(),
         }
     }
 }
@@ -353,14 +362,363 @@ impl SerialForm {
 
 // ---- RDP and VNC ----
 
-/// RDP has no editable fields yet: `RdpDisplaySettings` is a placeholder until 7-2. The tab
-/// exists so the registry is complete and 7-2 only adds fields.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RdpForm {}
+#[derive(Clone, Debug, PartialEq)]
+pub enum RdpEdit {
+    Nla(bool),
+    Scale(String),
+    Reconnects(String),
+    // 7-4 channels
+    Clipboard(ClipboardSharing),
+    DriveFolder(String),
+    /// The user read the drive warning and accepts it.
+    DriveAccepted(bool),
+    /// 7-11: the local reader to redirect, `None` for none.
+    SmartCardReader(Option<String>),
+    /// 7-12: sign in with the redirected card at the server's sign-in screen, NLA off.
+    SmartCardSignIn(bool),
+}
 
-/// VNC has no editable fields yet: `VncDisplaySettings` is a placeholder until 7-5.
+impl RdpEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::Nla(_) => FieldId::RdpNla,
+            Self::Scale(_) => FieldId::RdpScale,
+            Self::Reconnects(_) => FieldId::RdpReconnects,
+            Self::Clipboard(_) => FieldId::RdpClipboard,
+            Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
+            Self::SmartCardReader(_) => FieldId::RdpSmartCard,
+            Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
+        }
+    }
+}
+
+/// What is wrong with the folder shared as a drive (7-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveProblem {
+    /// Not a full path (it would depend on the working directory).
+    NotAbsolute,
+    /// A whole disk: only a folder may be shared.
+    WholeDisk,
+    /// A new folder whose warning was not accepted.
+    NotAccepted,
+}
+
+impl DriveProblem {
+    /// The text shown under the field.
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotAbsolute => strings::EDITOR_RDP_DRIVE_NOT_ABSOLUTE,
+            Self::WholeDisk => strings::EDITOR_RDP_DRIVE_WHOLE_DISK,
+            Self::NotAccepted => strings::EDITOR_RDP_DRIVE_NOT_ACCEPTED,
+        }
+    }
+}
+
+/// The drive part of the RDP tab (7-4): one local folder, typed as a full path. Sharing a new
+/// folder needs the warning accepted, since the server can then read, change and delete what
+/// is in it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct VncForm {}
+pub struct DriveForm {
+    pub folder: String,
+    /// The folder the stored session shares (already accepted).
+    pub saved: String,
+    pub accepted: bool,
+}
+
+impl DriveForm {
+    fn from_config(channels: &RdpChannelSettings) -> Self {
+        let folder = channels
+            .drive
+            .as_ref()
+            .map(|drive| drive.path.display().to_string())
+            .unwrap_or_default();
+        Self {
+            saved: folder.clone(),
+            folder,
+            accepted: false,
+        }
+    }
+
+    /// Whether the warning has to be shown and accepted: a folder other than the stored one.
+    pub fn needs_acceptance(&self) -> bool {
+        let folder = self.folder.trim();
+        !folder.is_empty() && folder != self.saved
+    }
+
+    /// The share to store: `Ok(None)` shares nothing.
+    fn share(&self) -> Result<Option<RdpDriveShare>, DriveProblem> {
+        let folder = self.folder.trim();
+        if folder.is_empty() {
+            return Ok(None);
+        }
+        let path = std::path::PathBuf::from(folder);
+        if !path.is_absolute() {
+            Err(DriveProblem::NotAbsolute)
+        } else if path.parent().is_none() {
+            Err(DriveProblem::WholeDisk)
+        } else if self.needs_acceptance() && !self.accepted {
+            Err(DriveProblem::NotAccepted)
+        } else {
+            Ok(Some(RdpDriveShare { path }))
+        }
+    }
+}
+
+/// The most auto-reconnect attempts a session may ask for.
+const MAX_RDP_RECONNECTS: u32 = 20;
+
+/// The RDP tab (7-2): NLA (on by default; off is the legacy opt-out with a standing warning),
+/// the desktop scale override and the auto-reconnect attempts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RdpForm {
+    pub nla: bool,
+    /// Percent; empty follows the screen's scale.
+    pub scale: String,
+    pub reconnects: String,
+    /// Clipboard directions (7-4), off by default.
+    pub clipboard: ClipboardSharing,
+    /// The shared folder (7-4), none by default.
+    pub drive: DriveForm,
+    /// The redirected smart card reader (7-11), none by default.
+    pub smartcard: Option<String>,
+    /// 7-12: sign in with that reader's card at the server's sign-in screen (NLA off for this
+    /// session); off by default and only offered with a reader.
+    pub smartcard_sign_in: bool,
+}
+
+impl Default for RdpForm {
+    fn default() -> Self {
+        Self {
+            nla: true,
+            scale: String::new(),
+            reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
+            clipboard: ClipboardSharing::default(),
+            drive: DriveForm::default(),
+            smartcard: None,
+            smartcard_sign_in: false,
+        }
+    }
+}
+
+impl RdpForm {
+    fn from_config(config: &RdpSessionConfig) -> Self {
+        Self {
+            nla: config.security == RdpSecurity::Nla,
+            scale: config
+                .display
+                .scale_percent
+                .map(|scale| scale.to_string())
+                .unwrap_or_default(),
+            reconnects: config.reconnect_attempts.to_string(),
+            clipboard: config.channels.clipboard,
+            drive: DriveForm::from_config(&config.channels),
+            smartcard: config
+                .channels
+                .smartcard
+                .as_ref()
+                .map(|share| share.reader.clone()),
+            smartcard_sign_in: config
+                .channels
+                .smartcard
+                .as_ref()
+                .is_some_and(|share| share.sign_in_without_nla),
+        }
+    }
+
+    fn edit(&mut self, edit: RdpEdit) {
+        match edit {
+            RdpEdit::Nla(on) => self.nla = on,
+            RdpEdit::Scale(value) => self.scale = value,
+            RdpEdit::Reconnects(value) => self.reconnects = value,
+            RdpEdit::Clipboard(value) => self.clipboard = value,
+            RdpEdit::DriveFolder(value) => {
+                // Every new folder needs the warning accepted again.
+                self.drive.accepted = false;
+                self.drive.folder = value;
+            }
+            RdpEdit::DriveAccepted(accepted) => self.drive.accepted = accepted,
+            RdpEdit::SmartCardReader(reader) => self.smartcard = reader,
+            RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
+        }
+    }
+
+    /// The scale override: `Ok(None)` when empty, `Err` when not a percentage RDP accepts.
+    fn scale(&self) -> Result<Option<u32>, ()> {
+        let text = self.scale.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        match text.trim_end_matches('%').trim().parse::<u32>() {
+            Ok(scale) if (100..=500).contains(&scale) => Ok(Some(scale)),
+            _ => Err(()),
+        }
+    }
+
+    fn reconnects(&self) -> Option<u32> {
+        self.reconnects
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n <= MAX_RDP_RECONNECTS)
+    }
+
+    fn apply(&self, config: &mut RdpSessionConfig, policy: &FieldPolicy) {
+        if policy.allows(FieldId::RdpNla) {
+            config.security = if self.nla {
+                RdpSecurity::Nla
+            } else {
+                RdpSecurity::TlsOnly
+            };
+        }
+        if policy.allows(FieldId::RdpScale)
+            && let Ok(scale) = self.scale()
+        {
+            config.display.scale_percent = scale;
+        }
+        if policy.allows(FieldId::RdpReconnects)
+            && let Some(attempts) = self.reconnects()
+        {
+            config.reconnect_attempts = attempts;
+        }
+        if policy.allows(FieldId::RdpClipboard) {
+            config.channels.clipboard = self.clipboard;
+        }
+        if policy.allows(FieldId::RdpDrive)
+            && let Ok(drive) = self.drive.share()
+        {
+            config.channels.drive = drive;
+        }
+        if policy.allows(FieldId::RdpSmartCard) {
+            // 7-12: a locked sign-in choice stays as stored.
+            let stored_sign_in = config
+                .channels
+                .smartcard
+                .as_ref()
+                .is_some_and(|share| share.sign_in_without_nla);
+            let sign_in = if policy.allows(FieldId::RdpSmartCardSignIn) {
+                self.smartcard_sign_in
+            } else {
+                stored_sign_in
+            };
+            config.channels.smartcard = self.smartcard.clone().map(|reader| RdpSmartCardShare {
+                reader,
+                sign_in_without_nla: sign_in,
+            });
+        }
+    }
+
+    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        if policy.allows(FieldId::RdpScale) && self.scale().is_err() {
+            errors.push(FormError::new(
+                FieldId::RdpScale,
+                ErrorKind::RdpScaleInvalid,
+            ));
+        }
+        if policy.allows(FieldId::RdpReconnects) && self.reconnects().is_none() {
+            errors.push(FormError::new(
+                FieldId::RdpReconnects,
+                ErrorKind::RdpReconnectsInvalid,
+            ));
+        }
+        if policy.allows(FieldId::RdpDrive)
+            && let Err(problem) = self.drive.share()
+        {
+            errors.push(FormError::new(
+                FieldId::RdpDrive,
+                ErrorKind::RdpDrive(problem),
+            ));
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum VncEdit {
+    Security(VncSecurityPreference),
+    Username(String),
+    Plaintext(bool),
+    ViewOnly(bool),
+    Scale(VncScaleMode),
+    Clipboard(VncClipboard),
+}
+
+impl VncEdit {
+    fn field(&self) -> FieldId {
+        match self {
+            Self::Security(_) => FieldId::VncSecurity,
+            Self::Username(_) => FieldId::VncUsername,
+            Self::Plaintext(_) => FieldId::VncPlaintext,
+            Self::ViewOnly(_) => FieldId::VncViewOnly,
+            Self::Scale(_) => FieldId::VncScale,
+            Self::Clipboard(_) => FieldId::VncClipboard,
+        }
+    }
+}
+
+/// The VNC tab (7-9). Host, port, credential and jump host (the SSH tunnel) are on the General
+/// tab; the password comes from the vault credential.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VncForm {
+    pub security: VncSecurityPreference,
+    pub username: String,
+    pub allow_plaintext_credentials: bool,
+    pub view_only: bool,
+    pub scale: VncScaleMode,
+    pub clipboard: VncClipboard,
+}
+
+impl VncForm {
+    fn from_config(config: &VncSessionConfig) -> Self {
+        let display = &config.display;
+        Self {
+            security: display.security,
+            username: display.username.clone().unwrap_or_default(),
+            allow_plaintext_credentials: display.allow_plaintext_credentials,
+            view_only: display.view_only,
+            scale: display.scale,
+            clipboard: display.clipboard,
+        }
+    }
+
+    fn edit(&mut self, edit: VncEdit) {
+        match edit {
+            VncEdit::Security(value) => self.security = value,
+            VncEdit::Username(value) => self.username = value,
+            VncEdit::Plaintext(value) => self.allow_plaintext_credentials = value,
+            VncEdit::ViewOnly(value) => self.view_only = value,
+            VncEdit::Scale(value) => self.scale = value,
+            VncEdit::Clipboard(value) => self.clipboard = value,
+        }
+    }
+
+    fn apply(&self, config: &mut VncSessionConfig, policy: &FieldPolicy) {
+        let display = &mut config.display;
+        if policy.allows(FieldId::VncSecurity) {
+            display.security = self.security;
+        }
+        if policy.allows(FieldId::VncUsername) {
+            // Control characters never reach the server; an empty name stores none.
+            let name: String = self
+                .username
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            display.username = (!name.is_empty()).then_some(name);
+        }
+        if policy.allows(FieldId::VncPlaintext) {
+            display.allow_plaintext_credentials = self.allow_plaintext_credentials;
+        }
+        if policy.allows(FieldId::VncViewOnly) {
+            display.view_only = self.view_only;
+        }
+        if policy.allows(FieldId::VncScale) {
+            display.scale = self.scale;
+        }
+        if policy.allows(FieldId::VncClipboard) {
+            display.clipboard = self.clipboard;
+        }
+    }
+}
 
 // ---- the registry ----
 
@@ -384,7 +742,8 @@ impl ProtocolForms {
             ProtocolConfig::Ssh(c) => forms.ssh = SshForm::from_config(c),
             ProtocolConfig::Telnet(c) => forms.telnet = TelnetForm::from_config(c),
             ProtocolConfig::Serial(c) => forms.serial = SerialForm::from_config(c),
-            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {}
+            ProtocolConfig::Vnc(c) => forms.vnc = VncForm::from_config(c),
+            ProtocolConfig::Rdp(c) => forms.rdp = RdpForm::from_config(c),
         }
         forms
     }
@@ -394,6 +753,8 @@ impl ProtocolForms {
             ProtocolEdit::Ssh(edit) => self.ssh.edit(edit),
             ProtocolEdit::Telnet(edit) => self.telnet.edit(edit),
             ProtocolEdit::Serial(edit) => self.serial.edit(edit),
+            ProtocolEdit::Vnc(edit) => self.vnc.edit(edit),
+            ProtocolEdit::Rdp(edit) => self.rdp.edit(edit),
         }
     }
 
@@ -404,7 +765,8 @@ impl ProtocolForms {
             ProtocolConfig::Ssh(c) => self.ssh.apply(c, policy),
             ProtocolConfig::Telnet(c) => self.telnet.apply(c, policy),
             ProtocolConfig::Serial(c) => self.serial.apply(c, policy),
-            ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {}
+            ProtocolConfig::Vnc(c) => self.vnc.apply(c, policy),
+            ProtocolConfig::Rdp(c) => self.rdp.apply(c, policy),
         }
     }
 
@@ -414,7 +776,8 @@ impl ProtocolForms {
         match kind {
             ProtocolKind::Telnet => self.telnet.validate(policy, &mut errors),
             ProtocolKind::Serial => self.serial.validate(policy, &mut errors),
-            ProtocolKind::Ssh | ProtocolKind::Rdp | ProtocolKind::Vnc => {}
+            ProtocolKind::Rdp => self.rdp.validate(policy, &mut errors),
+            ProtocolKind::Ssh | ProtocolKind::Vnc => {}
         }
         errors
     }
@@ -457,6 +820,9 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
             host: String::new(),
             port: default_port,
             display: RdpDisplaySettings::default(),
+            channels: transitus_core::model::RdpChannelSettings::default(),
+            security: RdpSecurity::default(),
+            reconnect_attempts: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS,
             credential: None,
             proxy: None,
         }),
@@ -479,10 +845,115 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh),
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
-        ProtocolKind::Rdp | ProtocolKind::Vnc => text(strings::EDITOR_NO_EXTRA_SETTINGS)
-            .style(text::secondary)
-            .into(),
+        ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
+        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, &context.smartcard_readers),
     }
+}
+
+fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> {
+    let vnc = |edit: VncEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Vnc(edit)));
+    let securities = [
+        VncSecurityPreference::Auto,
+        VncSecurityPreference::VeNCrypt,
+        VncSecurityPreference::Ra2,
+        VncSecurityPreference::Ard,
+        VncSecurityPreference::VncAuth,
+        VncSecurityPreference::Tight,
+        VncSecurityPreference::None,
+    ]
+    .map(|value| Choice {
+        label: strings::vnc_security_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let scales = [VncScaleMode::Smart, VncScaleMode::Fit, VncScaleMode::Actual]
+        .map(|value| Choice {
+            label: strings::vnc_scale_label(value).to_owned(),
+            value,
+        })
+        .to_vec();
+    let clipboards = [
+        VncClipboard::Off,
+        VncClipboard::ToRemote,
+        VncClipboard::FromRemote,
+        VncClipboard::Both,
+    ]
+    .map(|value| Choice {
+        label: strings::vnc_clipboard_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let flags = |label: fn(bool) -> &'static str| {
+        [false, true]
+            .map(|value| Choice {
+                label: label(value).to_owned(),
+                value,
+            })
+            .to_vec()
+    };
+    let (plaintext, view_only) = (flags(strings::vnc_allow_label), flags(strings::vnc_yes_no));
+    let (security, allow_plaintext, open_view_only, scale, clipboard) = (
+        form.security,
+        form.allow_plaintext_credentials,
+        form.view_only,
+        form.scale,
+        form.clipboard,
+    );
+    let username = form.username.clone();
+
+    column![
+        text(strings::EDITOR_VNC_WARNING).style(text::warning),
+        fields.row(
+            FieldId::VncSecurity,
+            strings::EDITOR_LABEL_VNC_SECURITY,
+            strings::vnc_security_label(security).to_owned(),
+            move || choice_list(securities, Some(&security), move |v| vnc(
+                VncEdit::Security(v)
+            )),
+        ),
+        fields.row(
+            FieldId::VncUsername,
+            strings::EDITOR_LABEL_VNC_USERNAME,
+            username.clone(),
+            move || {
+                text_input(strings::EDITOR_PLACEHOLDER_VNC_USERNAME, &username)
+                    .on_input(move |v| vnc(VncEdit::Username(v)))
+                    .into()
+            },
+        ),
+        fields.row(
+            FieldId::VncPlaintext,
+            strings::EDITOR_LABEL_VNC_PLAINTEXT,
+            strings::vnc_allow_label(allow_plaintext).to_owned(),
+            move || choice_list(plaintext, Some(&allow_plaintext), move |v| vnc(
+                VncEdit::Plaintext(v)
+            )),
+        ),
+        fields.row(
+            FieldId::VncViewOnly,
+            strings::EDITOR_LABEL_VNC_VIEW_ONLY,
+            strings::vnc_yes_no(open_view_only).to_owned(),
+            move || choice_list(view_only, Some(&open_view_only), move |v| vnc(
+                VncEdit::ViewOnly(v)
+            )),
+        ),
+        fields.row(
+            FieldId::VncScale,
+            strings::EDITOR_LABEL_VNC_SCALE,
+            strings::vnc_scale_label(scale).to_owned(),
+            move || choice_list(scales, Some(&scale), move |v| vnc(VncEdit::Scale(v))),
+        ),
+        fields.row(
+            FieldId::VncClipboard,
+            strings::EDITOR_LABEL_VNC_CLIPBOARD,
+            strings::vnc_clipboard_label(clipboard).to_owned(),
+            move || choice_list(clipboards, Some(&clipboard), move |v| vnc(
+                VncEdit::Clipboard(v)
+            )),
+        ),
+    ]
+    .spacing(10)
+    .into()
 }
 
 fn ssh_view<'a>(
@@ -531,6 +1002,192 @@ fn ssh_view<'a>(
     ]
     .spacing(10)
     .into()
+}
+
+fn rdp_view<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+    readers: &[String],
+) -> Element<'a, Message> {
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let nla = form.nla;
+    let scale = form.scale.clone();
+    let reconnects = form.reconnects.clone();
+    let mut content = column![
+        fields.row(
+            FieldId::RdpNla,
+            strings::EDITOR_RDP_NLA,
+            strings::rdp_security_label(if nla {
+                RdpSecurity::Nla
+            } else {
+                RdpSecurity::TlsOnly
+            })
+            .to_owned(),
+            move || checkbox(nla)
+                .on_toggle(move |on| rdp(RdpEdit::Nla(on)))
+                .into(),
+        )
+    ]
+    .spacing(10);
+    if !nla {
+        content = content.push(text(strings::EDITOR_RDP_NLA_OFF).style(text::danger));
+    }
+    content
+        .push(fields.row(
+            FieldId::RdpScale,
+            strings::EDITOR_RDP_SCALE,
+            scale.clone(),
+            move || {
+                text_input(strings::EDITOR_RDP_SCALE_PLACEHOLDER, &scale)
+                    .on_input(move |v| rdp(RdpEdit::Scale(v)))
+                    .into()
+            },
+        ))
+        .push(fields.row(
+            FieldId::RdpReconnects,
+            strings::EDITOR_RDP_RECONNECTS,
+            reconnects.clone(),
+            move || {
+                text_input(strings::EDITOR_RDP_RECONNECTS_PLACEHOLDER, &reconnects)
+                    .on_input(move |v| rdp(RdpEdit::Reconnects(v)))
+                    .into()
+            },
+        ))
+        .push(rdp_channel_rows(fields, form))
+        .push(rdp_smartcard_rows(fields, form, readers))
+        .push(rdp_smartcard_sign_in_rows(fields, form))
+        .into()
+}
+
+/// The clipboard and drive rows of the RDP tab (7-4). A folder that is not shared yet shows
+/// the warning and needs it accepted before the session can be saved.
+fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let clipboards = [
+        ClipboardSharing::Off,
+        ClipboardSharing::ToRemote,
+        ClipboardSharing::FromRemote,
+        ClipboardSharing::Both,
+    ]
+    .map(|value| Choice {
+        label: strings::vnc_clipboard_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let clipboard = form.clipboard;
+    let folder = form.drive.folder.clone();
+    let shown_folder = if folder.trim().is_empty() {
+        strings::EDITOR_RDP_DRIVE_NONE.to_owned()
+    } else {
+        folder.clone()
+    };
+    let mut rows = column![
+        fields.row(
+            FieldId::RdpClipboard,
+            strings::EDITOR_RDP_CLIPBOARD,
+            strings::vnc_clipboard_label(clipboard).to_owned(),
+            move || choice_list(clipboards, Some(&clipboard), move |v| rdp(
+                RdpEdit::Clipboard(v)
+            )),
+        ),
+        fields.row(
+            FieldId::RdpDrive,
+            strings::EDITOR_RDP_DRIVE,
+            shown_folder,
+            move || {
+                text_input(strings::EDITOR_RDP_DRIVE_PLACEHOLDER, &folder)
+                    .on_input(move |v| rdp(RdpEdit::DriveFolder(v)))
+                    .into()
+            },
+        ),
+    ]
+    .spacing(10);
+    let editable = fields.form.field_state(FieldId::RdpDrive) == RowState::Editable;
+    if editable && form.drive.needs_acceptance() {
+        rows = rows
+            .push(text(strings::EDITOR_RDP_DRIVE_WARNING).style(text::danger))
+            .push(
+                checkbox(form.drive.accepted)
+                    .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
+                    .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
+            );
+    }
+    rows.into()
+}
+
+/// The reader choices of the smart card row (7-11): none, the local readers, and the stored
+/// reader when it is not attached now.
+fn smartcard_choices(readers: &[String], current: Option<&str>) -> Vec<Choice<Option<String>>> {
+    let mut choices = vec![Choice {
+        label: strings::EDITOR_RDP_SMARTCARD_NONE.to_owned(),
+        value: None,
+    }];
+    choices.extend(readers.iter().map(|reader| Choice {
+        label: reader.clone(),
+        value: Some(reader.clone()),
+    }));
+    if let Some(current) = current.filter(|current| !readers.iter().any(|r| r == current)) {
+        choices.push(Choice {
+            label: strings::editor_rdp_smartcard_missing(current),
+            value: Some(current.to_owned()),
+        });
+    }
+    choices
+}
+
+/// The smart card row of the RDP tab (7-11): one local reader, picked from the attached ones.
+fn rdp_smartcard_rows<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+    readers: &[String],
+) -> Element<'a, Message> {
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let current = form.smartcard.clone();
+    let shown = current
+        .clone()
+        .unwrap_or_else(|| strings::EDITOR_RDP_SMARTCARD_NONE.to_owned());
+    let choices = smartcard_choices(readers, current.as_deref());
+    let mut rows = column![fields.row(
+        FieldId::RdpSmartCard,
+        strings::EDITOR_RDP_SMARTCARD,
+        shown,
+        move || choice_list(choices, Some(&current), move |v| rdp(
+            RdpEdit::SmartCardReader(v)
+        )),
+    )]
+    .spacing(10);
+    let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
+    if editable && form.smartcard.is_some() {
+        rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger));
+    }
+    rows.into()
+}
+
+/// The smart card sign-in row of the RDP tab (7-12), under the reader: only with a reader
+/// picked. Turning it on turns NLA off for this session and shows why that is a risk; an admin
+/// policy that forbids it locks the row off.
+fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    if form.smartcard.is_none() {
+        return column![].into();
+    }
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let editable = fields.form.field_state(FieldId::RdpSmartCardSignIn) == RowState::Editable;
+    let on = form.smartcard_sign_in && editable;
+    let mut rows = column![fields.row(
+        FieldId::RdpSmartCardSignIn,
+        strings::EDITOR_RDP_SMARTCARD_SIGN_IN,
+        strings::vnc_yes_no(on).to_owned(),
+        move || {
+            checkbox(on)
+                .on_toggle(move |on| rdp(RdpEdit::SmartCardSignIn(on)))
+                .into()
+        },
+    )]
+    .spacing(10);
+    if on {
+        rows = rows.push(text(strings::EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING).style(text::danger));
+    }
+    rows.into()
 }
 
 fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
@@ -729,6 +1386,283 @@ mod tests {
         assert_eq!(saved.auth_method, SshAuthMethod::Agent);
     }
 
+    fn stored_rdp() -> RdpSessionConfig {
+        let ProtocolConfig::Rdp(config) = blank_config(ProtocolKind::Rdp) else {
+            panic!("rdp config");
+        };
+        config
+    }
+
+    #[test]
+    fn a_new_rdp_session_requires_nla_and_the_opt_out_is_saved() {
+        let stored = stored_rdp();
+        assert_eq!(stored.security, RdpSecurity::Nla);
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        assert!(forms.rdp.nla);
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("150 %".into())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("0".into())));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+
+        let mut config = ProtocolConfig::Rdp(stored);
+        forms.apply(&mut config, &none());
+
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::TlsOnly);
+        assert_eq!(saved.display.scale_percent, Some(150));
+        assert_eq!(saved.reconnect_attempts, 0);
+        assert_eq!(
+            ProtocolForms::from_config(&ProtocolConfig::Rdp(saved))
+                .rdp
+                .scale,
+            "150"
+        );
+    }
+
+    #[test]
+    fn rdp_scale_and_reconnects_are_validated_and_a_locked_nla_stays() {
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Scale("99".into())));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Reconnects("21".into())));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![
+                FormError::new(FieldId::RdpScale, ErrorKind::RdpScaleInvalid),
+                FormError::new(FieldId::RdpReconnects, ErrorKind::RdpReconnectsInvalid),
+            ]
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
+        let mut config = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut config, &FieldPolicy::locking([FieldId::RdpNla]));
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::Nla, "locked by policy");
+        assert_eq!(
+            saved.display.scale_percent, None,
+            "an invalid scale is not written"
+        );
+    }
+
+    fn saved_channels(forms: &ProtocolForms, policy: &FieldPolicy) -> RdpChannelSettings {
+        let mut config = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut config, policy);
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        saved.channels
+    }
+
+    /// 7-4: a new folder is only saved once its warning was accepted; editing the folder again
+    /// needs a new acceptance; a stored folder does not ask again.
+    #[test]
+    fn a_shared_folder_needs_a_full_path_and_the_warning_accepted() {
+        let folder = std::env::temp_dir().join("transitus-share");
+        let mut forms = ProtocolForms::default();
+        assert_eq!(
+            saved_channels(&forms, &none()),
+            RdpChannelSettings::default()
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
+            ClipboardSharing::Both,
+        )));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(
+            "relative/dir".into(),
+        )));
+        let drive_error = |problem| FormError::new(FieldId::RdpDrive, ErrorKind::RdpDrive(problem));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![drive_error(DriveProblem::NotAbsolute)]
+        );
+        let disk = folder
+            .ancestors()
+            .last()
+            .expect("root")
+            .display()
+            .to_string();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(disk)));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![drive_error(DriveProblem::WholeDisk)]
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(
+            folder.display().to_string(),
+        )));
+        assert!(forms.rdp.drive.needs_acceptance());
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![drive_error(DriveProblem::NotAccepted)]
+        );
+        assert_eq!(
+            saved_channels(&forms, &none()).drive,
+            None,
+            "not before accepting"
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(true)));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+        let saved = saved_channels(&forms, &none());
+        assert_eq!(saved.clipboard, ClipboardSharing::Both);
+        assert_eq!(
+            saved.drive,
+            Some(RdpDriveShare {
+                path: folder.clone()
+            })
+        );
+
+        // Reopened: the stored folder is accepted already; another one asks again.
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert!(!reopened.rdp.drive.needs_acceptance());
+        assert!(reopened.validate(ProtocolKind::Rdp, &none()).is_empty());
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(
+            folder.join("other").display().to_string(),
+        )));
+        assert!(!reopened.validate(ProtocolKind::Rdp, &none()).is_empty());
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(String::new())));
+        assert_eq!(saved_channels(&reopened, &none()).drive, None, "cleared");
+    }
+
+    /// 7-4: an admin policy that turns a channel off locks its field: nothing typed is saved
+    /// and it is not validated.
+    #[test]
+    fn the_admin_policy_locks_the_channel_fields() {
+        let locked = transitus_core::settings::LockedFields {
+            rdp_clipboard: true,
+            rdp_drive_redirection: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpClipboard) && !policy.allows(FieldId::RdpDrive));
+
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Clipboard(
+            ClipboardSharing::Both,
+        )));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder("relative".into())));
+        assert!(forms.validate(ProtocolKind::Rdp, &policy).is_empty());
+        assert_eq!(
+            saved_channels(&forms, &policy),
+            RdpChannelSettings::default()
+        );
+    }
+
+    /// 7-11: the picked reader is saved and read back; an admin policy that turns smart card
+    /// redirection off locks the field so a picked reader is not saved.
+    #[test]
+    fn the_smartcard_reader_is_saved_unless_the_admin_policy_locks_it() {
+        let reader = "Yubico YubiKey CCID 0".to_owned();
+        let mut forms = ProtocolForms::default();
+        assert_eq!(saved_channels(&forms, &none()).smartcard, None);
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(Some(
+            reader.clone(),
+        ))));
+        let saved = saved_channels(&forms, &none());
+        assert_eq!(
+            saved.smartcard,
+            Some(RdpSmartCardShare {
+                reader: reader.clone(),
+                sign_in_without_nla: false,
+            })
+        );
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert_eq!(reopened.rdp.smartcard, Some(reader.clone()));
+
+        let locked = transitus_core::settings::LockedFields {
+            rdp_smartcard_redirection: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpSmartCard) && policy.allows(FieldId::RdpDrive));
+        assert_eq!(saved_channels(&forms, &policy).smartcard, None);
+    }
+
+    /// 7-12: smart card sign-in is saved with the reader, off by default, reopens as saved,
+    /// leaves the session's own NLA choice alone, and a policy that forbids it keeps what is
+    /// stored.
+    #[test]
+    fn smart_card_sign_in_is_saved_with_the_reader_unless_the_admin_policy_locks_it() {
+        let reader = "Yubico YubiKey CCID 0".to_owned();
+        let mut forms = ProtocolForms::default();
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(Some(
+            reader.clone(),
+        ))));
+        let share = |channels: RdpChannelSettings| channels.smartcard.expect("the reader");
+        assert!(!share(saved_channels(&forms, &none())).sign_in_without_nla);
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardSignIn(true)));
+        let saved = saved_channels(&forms, &none());
+        assert!(share(saved.clone()).sign_in_without_nla);
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let ProtocolConfig::Rdp(applied) = ({
+            let mut config = ProtocolConfig::Rdp(stored.clone());
+            forms.apply(&mut config, &none());
+            config
+        }) else {
+            panic!("rdp config");
+        };
+        assert_eq!(
+            applied.security,
+            RdpSecurity::Nla,
+            "the NLA choice is its own"
+        );
+        let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert!(reopened.rdp.smartcard_sign_in);
+
+        // No reader, no sign-in.
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(None)));
+        assert_eq!(saved_channels(&forms, &none()).smartcard, None);
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::SmartCardReader(Some(
+            reader.clone(),
+        ))));
+
+        let locked = transitus_core::settings::LockedFields {
+            rdp_smartcard_nla_fallback: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpSmartCardSignIn));
+        assert!(
+            policy.allows(FieldId::RdpSmartCard),
+            "the reader stays editable"
+        );
+        assert!(
+            !share(saved_channels(&forms, &policy)).sign_in_without_nla,
+            "the locked choice stays as stored (off)"
+        );
+    }
+
+    /// 7-11: the picker offers none, the attached readers, and a stored reader that is gone.
+    #[test]
+    fn the_reader_picker_offers_attached_readers_and_keeps_a_missing_stored_one() {
+        let readers = vec!["A 0".to_owned(), "B 1".to_owned()];
+        let values = |current: Option<&str>| {
+            smartcard_choices(&readers, current)
+                .into_iter()
+                .map(|choice| choice.value)
+                .collect::<Vec<_>>()
+        };
+        let attached = vec![None, Some("A 0".to_owned()), Some("B 1".to_owned())];
+        assert_eq!(values(None), attached);
+        assert_eq!(values(Some("B 1")), attached);
+        let choices = smartcard_choices(&readers, Some("Gone 2"));
+        assert_eq!(choices.len(), 4);
+        assert_eq!(choices[3].value.as_deref(), Some("Gone 2"));
+        assert_eq!(
+            choices[3].label,
+            strings::editor_rdp_smartcard_missing("Gone 2")
+        );
+    }
+
     #[test]
     fn serial_needs_a_device_and_a_positive_baud_rate() {
         let mut forms = ProtocolForms::default();
@@ -782,6 +1716,54 @@ mod tests {
         let policy = FieldPolicy::locking([FieldId::TelnetTerminalType]);
 
         assert!(forms.validate(ProtocolKind::Telnet, &policy).is_empty());
+    }
+
+    #[test]
+    fn the_vnc_tab_writes_its_settings_and_leaves_locked_and_general_fields_alone() {
+        let ProtocolConfig::Vnc(mut stored) = blank_config(ProtocolKind::Vnc) else {
+            panic!("vnc config");
+        };
+        stored.host = "kvm".to_owned();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Vnc(stored.clone()));
+        assert_eq!(
+            forms.vnc,
+            VncForm::default(),
+            "a new session is deny-by-default"
+        );
+        for edit in [
+            VncEdit::Security(VncSecurityPreference::VeNCrypt),
+            VncEdit::Username("  ops\u{7}  ".to_owned()),
+            VncEdit::ViewOnly(true),
+            VncEdit::Scale(VncScaleMode::Fit),
+            VncEdit::Clipboard(VncClipboard::Both),
+            VncEdit::Plaintext(true),
+        ] {
+            forms.edit(ProtocolEdit::Vnc(edit));
+        }
+        let policy = FieldPolicy::locking([FieldId::VncPlaintext]);
+
+        let mut config = ProtocolConfig::Vnc(stored.clone());
+        forms.apply(&mut config, &policy);
+
+        let ProtocolConfig::Vnc(saved) = config else {
+            panic!("vnc config");
+        };
+        assert_eq!(saved.host, "kvm");
+        assert_eq!(saved.display.security, VncSecurityPreference::VeNCrypt);
+        assert_eq!(saved.display.username.as_deref(), Some("ops"));
+        assert!(saved.display.view_only);
+        assert_eq!(saved.display.scale, VncScaleMode::Fit);
+        assert_eq!(saved.display.clipboard, VncClipboard::Both);
+        assert!(
+            !saved.display.allow_plaintext_credentials,
+            "the locked opt-in stays as stored"
+        );
+        assert_eq!(
+            ProtocolForms::from_config(&ProtocolConfig::Vnc(saved))
+                .vnc
+                .username,
+            "ops"
+        );
     }
 
     #[test]

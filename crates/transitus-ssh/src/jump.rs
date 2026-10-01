@@ -75,8 +75,9 @@ pub struct SshHop {
     pub port: u16,
     /// Credential for this hop only (the saved session's, or the ad hoc one).
     pub credential: Option<CredentialRef>,
-    /// The saved session this hop came from, if any.
-    pub session: Option<Session>,
+    /// The saved session this hop came from, if any; boxed so a hop stays small next to a
+    /// proxy hop however large session settings grow (clippy::large_enum_variant on JumpHop).
+    pub session: Option<Box<Session>>,
 }
 
 impl SshHop {
@@ -107,7 +108,7 @@ impl SshHop {
             host: ssh.host.clone(),
             port: ssh.port,
             credential: ssh.credential,
-            session: Some(session.clone()),
+            session: Some(Box::new(session.clone())),
         })
     }
 

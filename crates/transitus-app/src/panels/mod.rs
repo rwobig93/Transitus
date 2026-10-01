@@ -48,11 +48,15 @@
 //! | F6, Shift+F6 | Move focus to the next or previous panel, and out to the workspace |
 //! | Escape | Close the auto-hide overlay |
 
+// 6-2: the button bar panel.
+pub mod button_bar_panel;
 pub mod dock;
 pub mod session_tree;
 // 5-7: the per-session SFTP browser and transfer queue.
 pub mod sftp_panel;
 pub mod state;
+// 6-1: the multi-session send panel.
+pub mod command_panel;
 mod view;
 
 use std::any::Any;

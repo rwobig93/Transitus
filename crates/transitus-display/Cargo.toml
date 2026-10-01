@@ -9,3 +9,13 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# Same versions the protocol crates and transitus-app already use (no new crates in the tree).
+thiserror = "2.0.21"
+# The clipboard bridge's hard timeout; the GUI runs its tasks on iced's tokio runtime.
+tokio = { version = "1.53.1", features = ["time"] }
+# CancellationToken for aborting clipboard transfers.
+tokio-util = "0.7.19"
+
+[dev-dependencies]
+# Paused-clock tests: a never-completing transfer times out instantly and deterministically.
+tokio = { version = "1.53.1", features = ["macros", "rt", "test-util", "time"] }

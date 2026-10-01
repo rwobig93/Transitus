@@ -70,7 +70,12 @@ tokio-util = "0.7.19"
 toml = "1.1.6"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
+# 7-1: the remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
+transitus-display = { version = "0.1.0", path = "../transitus-display" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
+transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
+# 7-2: RDP sessions (rdp_session) on the IronRDP client core.
+transitus-rdp = { version = "0.1.0", path = "../transitus-rdp" }
 transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
 # 5-7 SFTP panel: the transfer queue and `RemoteFs`; 5-11 connects sessions with the same crate.
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
@@ -81,6 +86,20 @@ transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
 uuid = "1.26.1"
 # Typed prompt answers are wiped when a prompt ends; same version transitus-ssh uses.
 zeroize = "1.9.0"
+
+# 7-3: local monitor enumeration (`monitors`; iced 0.14 has none). The Win32 monitor APIs
+# through the `windows-sys` transitus-ssh already uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# 7-3: RandR monitors on X11/XWayland through the `x11rb` winit already uses (same features).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13.2", default-features = false, features = ["randr", "resource_manager"] }
 
 [dev-dependencies]
 # Test-time host key generation for the in-process SSH server (no key material committed).

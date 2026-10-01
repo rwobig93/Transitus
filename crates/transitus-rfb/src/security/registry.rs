@@ -1,15 +1,17 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{NoneSecurity, SecurityType, VncAuthSecurity};
+use super::{
+    ArdSecurity, NoneSecurity, Ra2Security, Ra2Variant, SecurityType, TightSecurity,
+    VencryptSecurity, VncAuthSecurity,
+};
 
 /// The set of security types a client is willing to negotiate.
 ///
-/// This is the extension point 7-8 uses to add VeNCrypt, Tight, RA2/RA2ne
-/// and Apple ARD: build a [`SecurityRegistry`], [`SecurityRegistry::register`]
-/// the new types, and hand the registry to [`crate::handshake::Handshake`]
-/// (via [`crate::client::RfbClient::with_security_registry`]) - none of that
-/// touches this crate's handshake state machine.
+/// Build a [`SecurityRegistry`], [`SecurityRegistry::register`] the types, and hand it to
+/// [`crate::security::SecurityNegotiator::with_registry`] (or, for the baseline types only,
+/// [`crate::client::RfbClient::with_security_registry`]) - none of that touches this crate's
+/// handshake state machine.
 #[derive(Clone, Default)]
 pub struct SecurityRegistry {
     types: BTreeMap<u8, Arc<dyn SecurityType>>,
@@ -21,7 +23,7 @@ impl SecurityRegistry {
         Self::default()
     }
 
-    /// A registry containing only the security types this item implements
+    /// A registry containing only the security types 7-5 implements
     /// directly: `None` (1) and VNC Authentication (2).
     pub fn with_baseline() -> Self {
         let mut registry = Self::new();
@@ -31,10 +33,30 @@ impl SecurityRegistry {
         registry
     }
 
+    /// Every implemented type: the baseline plus Tight, VeNCrypt, RA2/RA2ne (128 and 256)
+    /// and Apple ARD.
+    pub fn with_extended() -> Self {
+        let mut registry = Self::with_baseline();
+        registry
+            .register(Arc::new(TightSecurity))
+            .register(Arc::new(VencryptSecurity))
+            .register(Arc::new(ArdSecurity));
+        for variant in Ra2Variant::ALL {
+            registry.register(Arc::new(Ra2Security(variant)));
+        }
+        registry
+    }
+
     /// Registers a security type, overwriting any previous registration for
     /// the same id.
     pub fn register(&mut self, security_type: Arc<dyn SecurityType>) -> &mut Self {
         self.types.insert(security_type.id(), security_type);
+        self
+    }
+
+    /// Removes a security type, if registered.
+    pub fn remove(&mut self, id: u8) -> &mut Self {
+        self.types.remove(&id);
         self
     }
 
@@ -48,18 +70,16 @@ impl SecurityRegistry {
         self.types.contains_key(&id)
     }
 
-    /// Picks the highest-id (most preferred - this registry's policy is to
-    /// prefer the numerically highest, generally the strongest/most recent,
-    /// mutually supported type) security type present in both `offered` and
-    /// this registry. Returns `None` when there is no overlap; the caller
-    /// (the handshake state machine) turns that into
+    /// Picks the most preferred security type present in both `offered` and this registry:
+    /// highest [`SecurityType::preference`], ties broken by the higher id. Returns `None` when
+    /// there is no overlap; the handshake state machine turns that into
     /// [`crate::error::RfbError::NoCommonSecurityType`].
     pub fn choose(&self, offered: &[u8]) -> Option<u8> {
         offered
             .iter()
-            .copied()
-            .filter(|id| self.types.contains_key(id))
-            .max()
+            .filter_map(|id| self.types.get(id))
+            .max_by_key(|security_type| (security_type.preference(), security_type.id()))
+            .map(|security_type| security_type.id())
     }
 }
 
@@ -76,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn choose_prefers_the_highest_mutually_supported_id() {
+    fn choose_prefers_the_highest_ranked_mutually_supported_type() {
         let registry = SecurityRegistry::with_baseline();
         assert_eq!(registry.choose(&[1, 2]), Some(2));
         assert_eq!(registry.choose(&[1]), Some(1));
@@ -86,5 +106,26 @@ mod tests {
     fn choose_returns_none_when_there_is_no_overlap() {
         let registry = SecurityRegistry::with_baseline();
         assert_eq!(registry.choose(&[16, 19, 30]), None);
+    }
+
+    #[test]
+    fn extended_registry_prefers_encryption_and_never_prefers_legacy_types() {
+        let registry = SecurityRegistry::with_extended();
+        for id in [1, 2, 5, 6, 16, 19, 30, 129, 130] {
+            assert!(registry.contains(id), "{id}");
+        }
+        // VeNCrypt beats everything, even ids that are numerically higher.
+        assert_eq!(registry.choose(&[1, 2, 5, 16, 19, 30, 129]), Some(19));
+        // Session-encrypting RA2 beats credentials-only RA2ne and ARD.
+        assert_eq!(registry.choose(&[6, 5, 30]), Some(5));
+        assert_eq!(registry.choose(&[5, 129]), Some(129));
+        // ARD (type 30) ranks above plain VNC auth and Tight, below RA2ne.
+        assert_eq!(registry.choose(&[2, 16, 30]), Some(30));
+        assert_eq!(registry.choose(&[6, 30]), Some(6));
+        // Tight adds nothing over VNC auth, so plain VNC auth wins; Tight beats None.
+        assert_eq!(registry.choose(&[16, 2]), Some(2));
+        assert_eq!(registry.choose(&[1, 16]), Some(16));
+        // Unknown types (MSLogonII 113, RA2r 13) are never chosen.
+        assert_eq!(registry.choose(&[13, 113]), None);
     }
 }

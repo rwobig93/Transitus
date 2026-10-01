@@ -2,13 +2,14 @@
 
 Audience: developers running, extending or triaging the cargo-fuzz targets
 
-The `fuzz/` directory is a cargo-fuzz project with six targets: two for the terminal engine, three for the RFB decoders and one for the SCP wire codec. It is its own Cargo workspace (not a member of the root one), so `cargo xtask ci` never builds or lints it; it needs a nightly toolchain and `cargo-fuzz`
+The `fuzz/` directory is a cargo-fuzz project with seven targets: two for the terminal engine, three for the RFB decoders, one for RFB screen layouts and one for the SCP wire codec. It is its own Cargo workspace (not a member of the root one), so `cargo xtask ci` never builds or lints it; it needs a nightly toolchain and `cargo-fuzz`
 
 | Target | Input | Code under test | Source |
 |---|---|---|---|
 | `vt_parser` | 4 header bytes (gate policy and flags, rows, columns, feed chunk size) + host byte stream | `TermParser::feed`, with interleaved resize and chunked reflow | [src/vt_parser.rs](src/vt_parser.rs) |
 | `grid_ops` | 3 header bytes (scrollback limits, rows, columns) + byte-coded grid, scrollback, reflow and selection operations | `Grid` and `Scrollback` directly, without the parser's clamping | [src/grid_ops.rs](src/grid_ops.rs) |
 | `rfb_hextile`, `rfb_zrle`, `rfb_tight` | 3 header bytes (pixel format, width, height) + encoded payload | RFB decoders in `transitus-rfb` | [fuzz_targets/](fuzz_targets) |
+| `rfb_desktop_layout` | 8 header bytes (reason, status, width, height) + ExtendedDesktopSize payload | `ExtendedDesktopSize::parse` in `transitus-rfb` (`multimonitor.rs`); every screen must end up inside the framebuffer | [fuzz_targets/](fuzz_targets) |
 | `scp_parser` | 2 header bytes (feed chunk size, directories and limits flags, requested name) + the byte stream of an SCP peer | `C`/`D`/`E`/`T` record parser, acknowledgement decoder, download sink decoder and remote path quoting in `transitus-ssh` (`src/scp/wire/`) | [src/scp_parser.rs](src/scp_parser.rs) |
 
 The terminal harnesses assert structural invariants after every step (cursor and scroll region in bounds, history within its limits, every stored row re-wrapped to the current width), so a failed assertion counts as a crash. A panic is a defect in the code under test: fix it there and never catch it in a harness

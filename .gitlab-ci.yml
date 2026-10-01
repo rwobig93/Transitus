@@ -50,3 +50,6 @@ include:
   - local: ci/package.yml
   - local: ci/release.yml
   - local: ci/fuzz-scheduled.yml
+  - local: ci/vnc-interop.yml
+  - local: ci/fuzz-rfb.yml
+  - local: ci/rdp-tests.yml

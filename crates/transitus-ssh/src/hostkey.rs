@@ -14,7 +14,9 @@
 //!    No code path accepts it; the UI is notified ([`HostKeyPrompter::host_key_changed`]) and
 //!    only [`KnownHostsVerifier::override_changed_key`], which needs the user to re-enter the
 //!    new key's fingerprint after verifying it out of band, replaces the stored key (and logs
-//!    the override). The caller then reconnects.
+//!    the override). The caller then reconnects. With the admin policy of 7-16
+//!    ([`KnownHostsVerifier::with_forbid_changed_key_override`]) even that is refused
+//!    ([`OverrideError::Forbidden`]) and the stored key stays.
 //! 6. Unknown host: refuse TOFU when a source could not be read completely, when a malformed
 //!    line names the host, or when policy disables TOFU; otherwise ask the prompter (bounded by
 //!    [`KnownHostsVerifier::with_prompt_timeout`], since the connect timeout is paused while a
@@ -386,6 +388,9 @@ pub struct OverrideOutcome {
 /// Why an override was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum OverrideError {
+    /// The admin policy forbids accepting a changed host key (7-16); nothing changed.
+    #[error("the administrator does not allow accepting a changed host key; nothing changed")]
+    Forbidden,
     #[error("no pending host key change for {0}; reconnect to observe the current key")]
     NotPending(String),
     /// Deliberately does not echo the expected fingerprint, so the error text cannot be
@@ -544,6 +549,8 @@ pub struct KnownHostsVerifier {
     prompt_turn: tokio::sync::Mutex<()>,
     pending: Mutex<HashMap<HostName, ChangedHostKey>>,
     clock: fn() -> u64,
+    /// Admin policy (7-16): [`Self::override_changed_key`] always refuses.
+    forbid_changed_key_override: bool,
 }
 
 impl KnownHostsVerifier {
@@ -557,7 +564,21 @@ impl KnownHostsVerifier {
             prompt_turn: tokio::sync::Mutex::new(()),
             pending: Mutex::new(HashMap::new()),
             clock: unix_now,
+            forbid_changed_key_override: false,
         }
+    }
+
+    /// Applies the admin policy that forbids accepting a changed host key (7-16):
+    /// [`Self::override_changed_key`] then refuses with [`OverrideError::Forbidden`] whatever
+    /// the caller passes. Unknown hosts (TOFU) are unaffected.
+    pub fn with_forbid_changed_key_override(mut self, forbid: bool) -> Self {
+        self.forbid_changed_key_override = forbid;
+        self
+    }
+
+    /// Whether the admin policy forbids the changed-key override (7-16), for the UI.
+    pub fn forbids_changed_key_override(&self) -> bool {
+        self.forbid_changed_key_override
     }
 
     pub fn with_policy(mut self, policy: HostKeyPolicy) -> Self {
@@ -626,6 +647,9 @@ impl KnownHostsVerifier {
         change: &ChangedHostKey,
         confirmed_fingerprint: &str,
     ) -> Result<OverrideOutcome, OverrideError> {
+        if self.forbid_changed_key_override {
+            return Err(OverrideError::Forbidden);
+        }
         if self.pending_lock().get(&change.name) != Some(change) {
             return Err(OverrideError::NotPending(change.name.to_string()));
         }

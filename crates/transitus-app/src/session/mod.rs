@@ -267,8 +267,12 @@ impl Sessions {
         )));
         // No host key settings exist in 2-3 yet: defaults (TOFU on, strict KEX warned).
         let none = HostKeyPolicyOverlay::default();
+        // 7-16: the admin policy that forbids accepting a changed host key.
+        let forbid_changed = effective.forbid_changed_identity_update;
         let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
-            .with_policy(HostKeyPolicy::resolve(&none, &none));
+            .with_policy(HostKeyPolicy::resolve(&none, &none))
+            .with_forbid_changed_key_override(forbid_changed);
+        self.prompts.set_forbid_changed_update(forbid_changed);
         if let Some(openssh) = ReadOnlyKnownHosts::openssh_user() {
             verifier = verifier.with_read_only(Arc::new(openssh));
         }
@@ -361,6 +365,18 @@ impl Sessions {
     /// Where saved sessions are read from and session logs written (set by `open_system`).
     pub fn set_data_dir(&mut self, data_dir: &Path) {
         self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// The data directory set by `open_system` (7-9 reads saved VNC sessions from it).
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
+    }
+
+    /// A 5-4 chain connector sharing this registry's host key verifier, prompt dialogs and
+    /// credentials, for display protocols tunnelled through jump hosts (7-9). `None` until
+    /// `open_system`.
+    pub fn chain_connector(&self, username: &str) -> Option<transitus_ssh::jump::ChainConnector> {
+        self.connector.as_ref()?.chain_connector(username)
     }
 
     /// Shows `text` in a notice dialog (for things that go wrong beside a session, such as its
@@ -881,6 +897,8 @@ impl Sessions {
             }
             workspace::Event::LayoutRestored => self.restore(window, effective, locked, windows),
             workspace::Event::TabDraggedOut { .. } => Effects::none(),
+            // Remote displays belong to `rdp_session` (7-2).
+            workspace::Event::RemoteDisplay { .. } => Effects::none(),
         }
     }
 

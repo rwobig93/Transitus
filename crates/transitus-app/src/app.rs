@@ -51,9 +51,12 @@ use transitus_vault::Vault;
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::layout::{self, Screen};
+use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
+use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
+use crate::rdp_session::{self, RdpSessions};
 use crate::session::sftp::SessionSftp;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
@@ -94,6 +97,16 @@ pub enum Message {
     Session(session::Message),
     /// An SFTP panel of an SSH session tab finished opening (5-11 with 5-7).
     SessionSftp(session::sftp::Message),
+    /// The multi-session send panel (6-1).
+    CommandPanel(command_panel::Message),
+    /// The button bar panel (6-2): clicks, bar switching, prompts, import/export.
+    ButtonBar(button_bar_panel::Message),
+    /// The remote display widget (7-1); only its debug demo panel until 7-2/7-9 own displays.
+    RemoteDisplay(crate::widgets::remote_display::Message),
+    /// VNC sessions (7-9): connection events, routed to their tabs.
+    Vnc(crate::vnc::Message),
+    /// RDP sessions (7-2): session events, connect dialogs and status bar actions.
+    Rdp(rdp_session::Message),
 }
 
 /// The application state.
@@ -120,6 +133,10 @@ pub struct App {
     sessions: Sessions,
     /// Which session tabs have an SFTP panel open (opened on demand from the session bar).
     session_sftp: SessionSftp,
+    /// VNC session tabs (7-9).
+    vnc: crate::vnc::VncSessions,
+    /// The RDP session behind every remote display tab, and its connect dialogs (7-2).
+    rdp: RdpSessions,
 }
 
 impl App {
@@ -133,14 +150,32 @@ impl App {
         app.windows.load_persisted(paths.config_dir());
         let panels_ready = app.panels.sync();
         let session_tree_ready = app.open_session_tree(paths.data_dir());
+        if let Some(bars) = app
+            .panels
+            .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        {
+            bars.open(paths.data_dir(), app.session_lock.vault());
+        }
         app.session_editor.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
+        if let Some(panel) = app
+            .panels
+            .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+        {
+            panel.open(paths.config_dir(), paths.data_dir());
+        }
         app.sessions.open_system(
             paths.data_dir(),
             app.settings.effective(),
             app.session_lock.vault(),
         );
         let prompts = app.sessions.prompt_task().map(Message::Session);
+        app.rdp.open_system(
+            paths.data_dir(),
+            app.session_lock.vault(),
+            app.settings.effective().forbid_changed_identity_update,
+        );
+        let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
         #[cfg(debug_assertions)]
@@ -159,6 +194,7 @@ impl App {
                 session_tree_ready,
                 demo,
                 prompts,
+                rdp_prompts,
             ]),
         )
     }
@@ -176,8 +212,18 @@ impl App {
         if let Err(err) = panels.register(SessionTree::new(), Slot::Left) {
             tracing::error!(error = %err, "the session tree panel could not be registered");
         }
+        if let Err(err) = panels.register(CommandPanel::new(), Slot::Bottom) {
+            tracing::error!(error = %err, "the send panel could not be registered");
+        }
+        if let Err(err) = panels.register(ButtonBarPanel::default(), Slot::Bottom) {
+            tracing::error!(error = %err, "the button bar panel could not be registered");
+        }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
+        let mut rdp = RdpSessions::default();
+        rdp.set_tracker(windows.live_tracker().clone());
+        // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
+        crate::widgets::remote_display::demo::register(&mut panels);
         let app = Self {
             sessions,
             screen: Screen::default(),
@@ -192,6 +238,8 @@ impl App {
             profile_editors: ProfileEditors::default(),
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
+            vnc: crate::vnc::VncSessions::default(),
+            rdp,
         };
         (app, open.map(Message::Windows))
     }
@@ -255,8 +303,75 @@ impl App {
                 );
                 return self.session_effects(effects);
             }
+            Message::CommandPanel(message) => self.route_command_panel(message),
+            Message::ButtonBar(message) => {
+                let Some(bars) = self
+                    .panels
+                    .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                else {
+                    return Task::none();
+                };
+                return bars.update(message, &self.sessions).map(Message::ButtonBar);
+            }
+            Message::RemoteDisplay(message) => {
+                crate::widgets::remote_display::demo::route(&mut self.panels, message);
+            }
+            Message::Vnc(message) => {
+                return self
+                    .vnc
+                    .update(message, &mut self.windows)
+                    .map(Message::Vnc);
+            }
+            Message::Rdp(message) => {
+                // Only the dialogs open tabs; session events (up to a frame rate of them) leave
+                // the windows alone.
+                let opens_tabs = matches!(message, rdp_session::Message::Prompt(_));
+                let effects = self.rdp.update(message, &mut self.windows);
+                return self.rdp_effects(effects, opens_tabs);
+            }
         }
         Task::none()
+    }
+
+    /// Runs what an RDP call asks for, then, when it may have opened a tab, hands on what it
+    /// did to the windows (7-2).
+    fn rdp_effects(&mut self, effects: rdp_session::Effects, opened: bool) -> Task<Message> {
+        let task = Task::batch([
+            effects.task.map(Message::Rdp),
+            effects.windows.map(Message::Windows),
+        ]);
+        if opened {
+            Task::batch([task, self.after_windows_changed()])
+        } else {
+            task
+        }
+    }
+
+    /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
+    /// target sessions. The snapshot of open tabs is refreshed first so the send resolves
+    /// against what is open now.
+    fn route_command_panel(&mut self, message: command_panel::Message) {
+        self.refresh_command_panel();
+        let Some(panel) = self
+            .panels
+            .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+        else {
+            return;
+        };
+        if let Some(dispatch) = panel.update(message) {
+            panel.delivered(dispatch.deliver(&self.sessions));
+        }
+    }
+
+    /// Gives the send panel the session tabs that are open.
+    fn refresh_command_panel(&mut self) {
+        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions);
+        if let Some(panel) = self
+            .panels
+            .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+        {
+            panel.set_open(open);
+        }
     }
 
     /// Opens the SFTP panel of a connected session. `session::sftp` does the same through
@@ -308,6 +423,7 @@ impl App {
     fn after_windows_changed(&mut self) -> Task<Message> {
         self.windows
             .set_panel_focus(self.panels.dock().focus().is_some());
+        self.refresh_command_panel();
         let mut tasks = Vec::new();
         for (window, event) in self.windows.take_events() {
             if let workspace::Event::TabClosed { tab, .. } = &event {
@@ -316,6 +432,23 @@ impl App {
                         .close(*tab, &mut self.sftp, &mut self.panels),
                 );
             }
+            // 7-14: VNC tabs raise the same remote display events as RDP ones.
+            tasks.push(
+                self.vnc
+                    .on_workspace_event(window, &event, &mut self.windows)
+                    .map(Message::Vnc),
+            );
+            // 7-2: remote display requests, closed and restored RDP tabs.
+            let rdp = self.rdp.on_workspace_event(
+                window,
+                event.clone(),
+                self.settings.effective(),
+                &mut self.windows,
+            );
+            tasks.push(Task::batch([
+                rdp.task.map(Message::Rdp),
+                rdp.windows.map(Message::Windows),
+            ]));
             let effects = self.sessions.on_workspace_event(
                 window,
                 event,
@@ -325,12 +458,33 @@ impl App {
             );
             tasks.push(Self::effects_task(effects));
         }
+        // Closed monitor windows end their RDP session (7-3) and their VNC split (7-17).
+        let closed = self.windows.take_closed_monitor_groups();
+        self.rdp.monitor_groups_closed(&closed);
+        self.vnc.monitor_groups_closed(&closed, &mut self.windows);
         // Panels of connections that ended (disconnect, lost connection) or were replaced.
         tasks.push(
             self.session_sftp
                 .reconcile(&self.sessions, &mut self.sftp, &mut self.panels),
         );
+        self.sync_button_bar();
         Task::batch(tasks)
+    }
+
+    /// Tells the button bar panel which session its buttons send to: the active tab of the
+    /// main window, when it is a session tab.
+    fn sync_button_bar(&mut self) {
+        let active = self
+            .windows
+            .main_workspace()
+            .and_then(|workspace| workspace.active_tab())
+            .and_then(|tab| ActiveSession::from_sessions(tab.id(), &self.sessions));
+        if let Some(bars) = self
+            .panels
+            .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        {
+            bars.set_active(active);
+        }
     }
 
     /// Runs what a session call asks for, then hands on what it did to the windows.
@@ -365,6 +519,7 @@ impl App {
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
+                let main = self.rdp.overlay(main, Message::Rdp);
                 self.sessions.overlay(main, Message::Session)
             }
             Some(WindowRole::Workspace) => {
@@ -375,8 +530,14 @@ impl App {
                     self.session_bar(window),
                 ]
                 .height(Length::Fill);
-                self.sessions.overlay(content.into(), Message::Session)
+                let content = self.rdp.overlay(content.into(), Message::Rdp);
+                self.sessions.overlay(content, Message::Session)
             }
+            // 7-3: one monitor of a remote desktop, nothing else.
+            Some(WindowRole::RemoteMonitor) => self
+                .windows
+                .monitor_window_view(window)
+                .map(Message::Windows),
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -386,7 +547,13 @@ impl App {
     fn session_bar(&self, window: window::Id) -> Element<'_, Message> {
         self.sessions
             .bar(&self.windows, window, |tab| self.session_sftp.is_open(tab))
-            .map_or_else(Sessions::no_bar, |bar| bar.map(Message::Session))
+            .map(|bar| bar.map(Message::Session))
+            .or_else(|| {
+                self.rdp
+                    .bar(&self.windows, window)
+                    .map(|bar| bar.map(Message::Rdp))
+            })
+            .unwrap_or_else(Sessions::no_bar)
     }
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
@@ -536,10 +703,18 @@ impl App {
     /// The single place where the session tree's requests leave the panel. Each arm belongs to
     /// the item named in it and is filled in there; until then the request has no effect.
     fn session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
+        // 7-9: VNC sessions open their own tab kind; everything else is 5-11's.
+        if let Some(task) = self.vnc_action(&action) {
+            return task;
+        }
         match action {
             // 5-11 (terminal session integration) opens a terminal tab for the session; the
             // quick connect has no saved session and connects to the host directly.
+            // 7-2: an RDP session opens a remote display tab instead.
             session_tree::Action::Connect(id) => {
+                if let Some(effects) = self.rdp.connect_saved(id, self.settings.effective()) {
+                    return self.rdp_effects(effects, true);
+                }
                 let before = self.sessions.tabs().count();
                 let effects = self.sessions.connect_saved(
                     id,
@@ -551,6 +726,9 @@ impl App {
                 Task::batch([focus, self.session_effects(effects)])
             }
             session_tree::Action::QuickConnect(request) => {
+                if let Some(effects) = self.rdp.connect_quick(&request, self.settings.effective()) {
+                    return self.rdp_effects(effects, true);
+                }
                 let before = self.sessions.tabs().count();
                 let effects = self.sessions.connect_quick(
                     &request,
@@ -588,6 +766,45 @@ impl App {
     fn active_theme(&self) -> &theme::AppTheme {
         self.themes
             .resolve(self.settings.effective().theme, self.system_mode)
+    }
+
+    /// Opens a VNC tab when `action` connects a VNC session (7-9); `None` for anything else.
+    fn vnc_action(&mut self, action: &session_tree::Action) -> Option<Task<Message>> {
+        let sessions = &self.sessions;
+        let chains = |username: &str| sessions.chain_connector(username);
+        let env = crate::vnc::ConnectEnv {
+            data_dir: sessions.data_dir(),
+            vault: self.session_lock.vault(),
+            proxy: &self.settings.effective().proxy,
+            forbid_changed_identity_update: self
+                .settings
+                .effective()
+                .forbid_changed_identity_update,
+            chains: &chains,
+        };
+        let opened = match action {
+            session_tree::Action::Connect(id) => {
+                self.vnc.connect_saved(*id, &env, &mut self.windows)?
+            }
+            session_tree::Action::QuickConnect(request) => {
+                self.vnc.connect_quick(request, &env, &mut self.windows)?
+            }
+            _ => return None,
+        };
+        // Like a new terminal tab: the keyboard leaves the session tree for the new tab.
+        let focus = match opened.error {
+            Some(error) => {
+                self.sessions.notify(error);
+                Task::none()
+            }
+            None if self.windows.mode() == WindowMode::Central => self.panels.focus_workspace(),
+            None => Task::none(),
+        };
+        let tabs = Task::batch([
+            opened.task.map(Message::Vnc),
+            opened.windows.map(Message::Windows),
+        ]);
+        Some(Task::batch([tabs, focus, self.after_windows_changed()]))
     }
 }
 
@@ -1015,5 +1232,42 @@ mod tests {
         assert!(!app.session_sftp.is_open(tab));
         assert!(app.panels.host::<sftp_panel::SftpPanel>(&id).is_none());
         assert_eq!(app.panels.dock().slot_of(&id), None);
+    }
+
+    // ---- Multi-session send (6-1) ----
+
+    #[test]
+    fn the_send_panel_is_docked_at_the_bottom_and_its_sends_reach_the_session_registry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = CommandPanel::panel_id();
+        assert_eq!(app.panels.dock().slot_of(&id), Some(Slot::Bottom));
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                host: "switch".into(),
+                port: 23,
+            },
+        ));
+        let tab = app.sessions.tabs().next().expect("a session tab");
+
+        let route = |app: &mut App, message| {
+            let _ = app.update(Message::CommandPanel(message));
+        };
+        route(
+            &mut app,
+            command_panel::Message::TargetChosen(command_panel::TargetChoice::Window),
+        );
+        route(
+            &mut app,
+            command_panel::Message::InputChanged(command_panel::Typed("show".to_owned())),
+        );
+        route(&mut app, command_panel::Message::Send);
+
+        // Without a connector the tab is disconnected, so the registry refused the write.
+        assert!(!app.sessions.is_connected(tab));
+        let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
+        assert_eq!(panel.notice(), Some(strings::command_sent(0, 1).as_str()));
+        drop(app.view(app.windows.main_window()));
     }
 }

@@ -44,6 +44,11 @@ pub enum RfbError {
     #[error("VNC authentication error: {0}")]
     Authentication(String),
 
+    /// The server's TLS certificate or RA2 public key was not trusted: changed from the
+    /// pinned fingerprint, rejected by the user, or unknown with no one to confirm it (7-8).
+    #[error("untrusted server identity: {0}")]
+    UntrustedServer(Box<crate::security::UntrustedServer>),
+
     /// A `FramebufferUpdate` rectangle used an encoding with no registered
     /// decoder.
     #[error("no decoder registered for encoding {0}")]

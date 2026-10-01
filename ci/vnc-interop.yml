@@ -1,0 +1,189 @@
+# VNC interop tests (7-10): runs the `transitus-rfb` end-to-end tests against real VNC servers
+# started as job services, and builds the two test-server images of our own.
+#
+# Servers (all CI-internal, test-only credentials, never exposed outside the job network):
+#   tigervnc  ghcr.io/dtinth/xtigervnc-docker (Xtigervnc 1.x, Debian 11): security type None only
+#   x11vnc    ci/vnc-x11vnc.Dockerfile: 5900 classic VNC auth, 5901 VeNCrypt (TLS)
+#   wayvnc    ci/vnc-wayvnc.Dockerfile: 5900 None (head 1), 5901 VeNCrypt (TLS + Plain),
+#             5902 None (head 2, the second output of a two-head sway)
+#
+# --- Contract with the transitus-rfb tests (they live in crates/transitus-rfb/tests/) --------
+# The tests are owned by 7-5/7-8/7-9. This file only runs them, so they must honour:
+#   - marked `#[ignore]` (plain `cargo xtask test` never starts a server) and named with the
+#     substring `vnc_e2e` (VNC_TEST_FILTER below); the job fails if no test matches the filter,
+#     so a rename cannot silently turn the job into a no-op
+#   - configured only through environment variables, set per case by the job script:
+#       TRANSITUS_VNC_E2E=1          gate; a test run with `--ignored` but without it must fail
+#       TRANSITUS_VNC_SERVER         tigervnc | x11vnc | wayvnc
+#       TRANSITUS_VNC_HOST/_PORT     where to connect (the service alias and the case's port)
+#       TRANSITUS_VNC_SECURITY       none | vncauth | vencrypt (the security type under test)
+#       TRANSITUS_VNC_USERNAME/_PASSWORD  test-only credentials (`tester` / `hunter2`); the
+#                                    username is used by VeNCrypt Plain only, and the password
+#                                    is ignored for `none`
+#       TRANSITUS_VNC_EXPECT_SIZE    WxH the server's ServerInit must report for this case
+#     The TLS certificates are throwaway and self-signed, so the test client must accept an
+#     unverified certificate for `vencrypt` (test configuration only, never a product default).
+#   - the job runs once per case (`security:port:WxH`) and stops at the first failing case
+#
+# --- Images and digest pins ---------------------------------------------------------------------
+# Every service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never
+# by a floating tag. The two own images are built and pushed by `vnc-image:*` below; those jobs
+# only run when the matching Dockerfile changes (default branch, or manually on a merge request)
+# and print the pushed digest. Updating the pins is a deliberate, reviewed commit: copy the printed
+# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE. Until that is done the pins
+# are placeholders and the x11vnc/wayvnc interop jobs cannot pull their service.
+#
+# OPEN BLOCKER: CI is not enabled yet, so nothing has been pushed; see
+# temp/human-review/phase-7-pipeline-checks.md for the checks to run once it is.
+
+variables:
+  CI_VNC_TIGERVNC_IMAGE: "ghcr.io/dtinth/xtigervnc-docker@sha256:fc44019c8ea34916590ca76e8fd76c15e066fac27b6f013aefe4ce40cd34d94e" # tag `main`, checked 2026-09-29
+  CI_VNC_X11VNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-x11vnc@sha256:0000000000000000000000000000000000000000000000000000000000000000" # replace with the digest printed by vnc-image:x11vnc
+  CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:0000000000000000000000000000000000000000000000000000000000000000" # replace with the digest printed by vnc-image:wayvnc
+  # Image used to build the two test-server images (Quay, not Docker Hub), digest of the
+  # `v1.43.4-immutable` tag checked 2026-09-29.
+  CI_VNC_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"
+
+# --- interop jobs ------------------------------------------------------------------------------
+
+# Shared by the three servers. A job sets VNC_SERVER, VNC_ALIAS (service host name) and
+# VNC_CASES, and declares its own `services:` (a service name can be a variable, but the alias
+# has to sit beside it).
+.vnc_interop:
+  extends: .linux_job
+  stage: test
+  timeout: 30m
+  rules:
+    # Merge requests only when the RFB crate or this test setup changed; the default branch and
+    # scheduled pipelines always run them.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - crates/transitus-rfb/**/*
+        - ci/vnc-*
+        - Cargo.lock
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    VNC_TEST_FILTER: vnc_e2e
+    TRANSITUS_VNC_E2E: "1"
+    # Test-only credentials baked into the test-server images; they protect nothing.
+    TRANSITUS_VNC_USERNAME: tester
+    TRANSITUS_VNC_PASSWORD: hunter2
+  script:
+    - |
+      set -eu
+      cargo test -p transitus-rfb --locked --no-run
+      # Guard: zero matching tests would pass silently.
+      count=$(cargo test -p transitus-rfb --locked -- --ignored "$VNC_TEST_FILTER" --list 2>/dev/null | grep -c ': test$' || true)
+      if [ "$count" -eq 0 ]; then
+        echo "no ignored transitus-rfb test matches '$VNC_TEST_FILTER'; see the contract in ci/vnc-interop.yml" >&2
+        exit 1
+      fi
+      export TRANSITUS_VNC_SERVER="$VNC_SERVER" TRANSITUS_VNC_HOST="$VNC_ALIAS"
+      for spec in $VNC_CASES; do
+        security="${spec%%:*}"; rest="${spec#*:}"; port="${rest%%:*}"; size="${rest#*:}"
+        # The service is up once it answers with an RFB banner (`RFB 003.00x`).
+        ready=0
+        for _ in $(seq 1 60); do
+          if timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"; head -c 4 <&3' "$VNC_ALIAS" "$port" 2>/dev/null | grep -q RFB; then
+            ready=1; break
+          fi
+          sleep 2
+        done
+        [ "$ready" -eq 1 ] || { echo "$VNC_ALIAS:$port never answered with an RFB banner" >&2; exit 1; }
+        echo "==> $VNC_SERVER $security on port $port (expect $size)"
+        TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" TRANSITUS_VNC_EXPECT_SIZE="$size" \
+          cargo test -p transitus-rfb --locked -- --ignored "$VNC_TEST_FILTER" --test-threads=1
+      done
+
+vnc-interop:tigervnc:
+  extends: .vnc_interop
+  services:
+    - name: $CI_VNC_TIGERVNC_IMAGE
+      alias: tigervnc
+  variables:
+    VNC_SERVER: tigervnc
+    VNC_ALIAS: tigervnc
+    # The image runs Xtigervnc with `-SecurityTypes None` at its default 1280x800.
+    VNC_CASES: "none:5900:1280x800"
+
+vnc-interop:x11vnc:
+  extends: .vnc_interop
+  services:
+    - name: $CI_VNC_X11VNC_IMAGE
+      alias: x11vnc
+  variables:
+    VNC_SERVER: x11vnc
+    VNC_ALIAS: x11vnc
+    VNC_CASES: "vncauth:5900:1024x768 vencrypt:5901:1024x768"
+
+vnc-interop:wayvnc:
+  extends: .vnc_interop
+  services:
+    - name: $CI_VNC_WAYVNC_IMAGE
+      alias: wayvnc
+  variables:
+    VNC_SERVER: wayvnc
+    VNC_ALIAS: wayvnc
+    # Head 1 without auth and with VeNCrypt, then head 2 (a second, smaller output).
+    VNC_CASES: "none:5900:1024x768 vencrypt:5901:1024x768 none:5902:800x600"
+
+# --- test-server image builds --------------------------------------------------------------------
+
+# Builds ci/vnc-<server>.Dockerfile with buildah (no Docker daemon or privileged runner needed;
+# vfs storage and chroot isolation work in an unprivileged container) and pushes it to the
+# project registry as `vnc-<server>:<short sha>`. The tag is only a label: consumers pin the
+# printed digest. The digest is also kept as an artifact (`vnc-digests/<server>.txt`).
+.vnc_image:
+  stage: build
+  image:
+    name: $CI_VNC_BUILDAH_IMAGE
+    entrypoint: [""]
+  tags:
+    - general
+  variables:
+    STORAGE_DRIVER: vfs
+    BUILDAH_ISOLATION: chroot
+  script:
+    - |
+      set -eu
+      image="$CI_REGISTRY_IMAGE/vnc-$VNC_IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
+      buildah build --file "ci/vnc-$VNC_IMAGE_NAME.Dockerfile" --tag "$image" ci
+      printf '%s' "$CI_REGISTRY_PASSWORD" | buildah login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+      mkdir -p vnc-digests
+      buildah push --digestfile "vnc-digests/$VNC_IMAGE_NAME.txt" "$image"
+      echo "Pin in ci/vnc-interop.yml: $CI_REGISTRY_IMAGE/vnc-$VNC_IMAGE_NAME@$(cat "vnc-digests/$VNC_IMAGE_NAME.txt")"
+  artifacts:
+    paths:
+      - vnc-digests/
+    expire_in: 30 days
+
+# The two build jobs run only when their own Dockerfile changes: automatically on the default
+# branch, manually on a merge request (to try a change without merging it).
+vnc-image:x11vnc:
+  extends: .vnc_image
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - ci/vnc-x11vnc.Dockerfile
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/vnc-x11vnc.Dockerfile
+      when: manual
+      allow_failure: true
+  variables:
+    VNC_IMAGE_NAME: x11vnc
+
+vnc-image:wayvnc:
+  extends: .vnc_image
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - ci/vnc-wayvnc.Dockerfile
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/vnc-wayvnc.Dockerfile
+      when: manual
+      allow_failure: true
+  variables:
+    VNC_IMAGE_NAME: wayvnc

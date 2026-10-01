@@ -4,19 +4,27 @@
 //! [`Content`] is a closed enum with one placeholder variant, so a later protocol (7-1's remote
 //! display widget) adds one variant, one arm in [`Content::view`] and one in
 //! [`Content::kind`] without touching the tab bar, the tiling or the persistence.
+//!
+//! Every remote display tab (RDP, VNC) is a [`Content::RemoteDisplay`]. A protocol that frames
+//! its display with its own controls or questions (VNC's bar and in-tab prompts) also puts a
+//! [`Chrome`] on the [`Tab`] (7-14); the display itself is still routed by the workspace.
 
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use iced::widget::{container, text};
-use iced::{Element, Length};
+use iced::{Element, Length, Task};
 
 use super::Message;
 use crate::strings;
+use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 
 /// The persisted name of [`Content::Terminal`].
 pub const KIND_TERMINAL: &str = "terminal";
+/// The persisted name of [`Content::RemoteDisplay`] (7-2).
+pub const KIND_REMOTE_DISPLAY: &str = "remote-display";
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -44,6 +52,9 @@ pub enum Content {
     /// A tab whose content this build cannot create, for example one saved by a newer version.
     /// It keeps its kind so saving the layout again does not lose it.
     Placeholder { kind: String },
+    /// A remote desktop (RDP 7-2, VNC 7-9). The session behind it is owned by whoever opened
+    /// the tab, like a terminal's; a protocol's own controls are the tab's [`Chrome`].
+    RemoteDisplay(Box<RemoteDisplay>),
 }
 
 impl Content {
@@ -52,20 +63,35 @@ impl Content {
         match self {
             Self::Terminal(_) => KIND_TERMINAL,
             Self::Placeholder { kind } => kind,
+            Self::RemoteDisplay(_) => KIND_REMOTE_DISPLAY,
         }
     }
 
     pub fn terminal(&self) -> Option<&Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } => None,
+            Self::Placeholder { .. } | Self::RemoteDisplay(_) => None,
         }
     }
 
     pub fn terminal_mut(&mut self) -> Option<&mut Terminal> {
         match self {
             Self::Terminal(terminal) => Some(terminal),
-            Self::Placeholder { .. } => None,
+            Self::Placeholder { .. } | Self::RemoteDisplay(_) => None,
+        }
+    }
+
+    pub fn display(&self) -> Option<&RemoteDisplay> {
+        match self {
+            Self::RemoteDisplay(display) => Some(display),
+            Self::Terminal(_) | Self::Placeholder { .. } => None,
+        }
+    }
+
+    pub fn display_mut(&mut self) -> Option<&mut RemoteDisplay> {
+        match self {
+            Self::RemoteDisplay(display) => Some(display),
+            Self::Terminal(_) | Self::Placeholder { .. } => None,
         }
     }
 
@@ -73,10 +99,70 @@ impl Content {
     pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         match self {
             Self::Terminal(terminal) => terminal.view(theme).map(Message::Terminal),
+            Self::RemoteDisplay(display) => display.view().map(Message::RemoteDisplay),
             Self::Placeholder { kind } => container(text(strings::workspace_placeholder(kind)))
                 .center(Length::Fill)
                 .into(),
         }
+    }
+}
+
+/// What a protocol puts around its remote display tab: the controls, standing warnings and
+/// questions of the session (7-14). The display stays the tab's [`Content::RemoteDisplay`], so
+/// the workspace gives it the same focus handling and reports its input the same way
+/// ([`super::Event::RemoteDisplay`]); the chrome only decides what the tab body shows and
+/// answers its own [`ChromeMessage`]s. The host reaches its concrete type with
+/// [`Workspace::display_tab_mut`](super::Workspace::display_tab_mut).
+pub trait Chrome: Any {
+    /// The name stored in the saved layout instead of the content's, so a restored tab can be
+    /// told from other displays (a build without the protocol shows a placeholder).
+    fn kind(&self) -> &str;
+
+    /// The tab body. Draw `display` with `display.view().map(Message::RemoteDisplay)` and wrap
+    /// the chrome's own messages with [`ChromeMessage::new`].
+    fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, Message>;
+
+    /// Applies one of the chrome's own messages.
+    fn update(&mut self, message: &ChromeMessage) -> Task<Message>;
+
+    /// The display just took the keyboard (a click into it, or its window came back).
+    fn keyboard_gained(&mut self) -> Task<Message> {
+        Task::none()
+    }
+}
+
+/// A message from a tab's [`Chrome`]: the id of its display and a payload only the chrome
+/// understands.
+#[derive(Clone)]
+pub struct ChromeMessage {
+    display: u64,
+    payload: Arc<dyn Any + Send + Sync>,
+}
+
+impl ChromeMessage {
+    pub fn new(display: u64, payload: impl Any + Send + Sync) -> Self {
+        Self {
+            display,
+            payload: Arc::new(payload),
+        }
+    }
+
+    /// The id of the display of the tab this is for.
+    pub fn display(&self) -> u64 {
+        self.display
+    }
+
+    /// The payload, when it is a `T`.
+    pub fn payload<T: Any>(&self) -> Option<&T> {
+        self.payload.downcast_ref()
+    }
+}
+
+impl std::fmt::Debug for ChromeMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChromeMessage")
+            .field("display", &self.display)
+            .finish_non_exhaustive()
     }
 }
 
@@ -115,6 +201,8 @@ pub struct Tab {
     title: String,
     session: Option<String>,
     content: Content,
+    /// A remote display's protocol chrome (7-14); dropped with the tab.
+    chrome: Option<Box<dyn Chrome>>,
     _live: LiveGuard,
 }
 
@@ -131,6 +219,7 @@ impl Tab {
             title: sanitize_text(&title.into(), MAX_TITLE_CHARS),
             session,
             content,
+            chrome: None,
             _live: tracker.guard(),
         }
     }
@@ -155,6 +244,44 @@ impl Tab {
     pub fn content_mut(&mut self) -> &mut Content {
         &mut self.content
     }
+
+    /// The name stored in the saved layout: the chrome's, else the content's.
+    pub fn kind(&self) -> &str {
+        self.chrome
+            .as_ref()
+            .map_or_else(|| self.content.kind(), |chrome| chrome.kind())
+    }
+
+    /// Puts `chrome` on the tab; false (and dropped) unless the tab shows a remote display.
+    pub fn set_chrome(&mut self, chrome: Box<dyn Chrome>) -> bool {
+        let display = matches!(self.content, Content::RemoteDisplay(_));
+        if display {
+            self.chrome = Some(chrome);
+        }
+        display
+    }
+
+    pub fn chrome_mut(&mut self) -> Option<&mut dyn Chrome> {
+        Some(self.chrome.as_mut()?.as_mut())
+    }
+
+    /// The tab body: the chrome's when there is one, else the content's.
+    pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
+        match (&self.content, &self.chrome) {
+            (Content::RemoteDisplay(display), Some(chrome)) => chrome.view(display),
+            _ => self.content.view(theme),
+        }
+    }
+
+    /// The display and the chrome of a remote display tab whose chrome is a `T`.
+    pub fn display_tab_mut<T: Chrome>(&mut self) -> Option<(&mut RemoteDisplay, &mut T)> {
+        let (Content::RemoteDisplay(display), Some(chrome)) = (&mut self.content, &mut self.chrome)
+        else {
+            return None;
+        };
+        let chrome = (chrome.as_mut() as &mut dyn Any).downcast_mut::<T>()?;
+        Some((display, chrome))
+    }
 }
 
 impl std::fmt::Debug for Tab {
@@ -162,7 +289,7 @@ impl std::fmt::Debug for Tab {
         f.debug_struct("Tab")
             .field("id", &self.id)
             .field("title", &self.title)
-            .field("kind", &self.content.kind())
+            .field("kind", &self.kind())
             .finish_non_exhaustive()
     }
 }

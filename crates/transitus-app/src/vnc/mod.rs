@@ -1,0 +1,494 @@
+//! VNC sessions (7-9): `transitus-rfb` connections shown in 7-1's remote display, one
+//! workspace tab each.
+//!
+//! # Layout of the code
+//!
+//! - [`connect`] resolves what to connect ([`connect::VncTarget`]: saved session or quick
+//!   connect, 5-4 jump chain, security preference) and how ([`connect::Recipe`]: TCP or tunnel,
+//!   vault credential, pins, the framebuffer sink);
+//! - [`tab`] is the tab's chrome (7-14): connection, bar with the standing warnings, in-tab
+//!   identity and password questions, clipboard and view-only; the display itself is the
+//!   workspace tab's generic `Content::RemoteDisplay`, shared with RDP;
+//! - [`input`] maps display input to RFB keysyms, QEMU key codes and pointer masks;
+//! - [`pins`] is the on-disk store of trusted server certificates and RA2 keys;
+//! - [`multimonitor`] splits a tab's desktop into one window per remote screen (7-6), shown
+//!   through the shared monitor windows (7-17);
+//! - this file is the registry, [`VncSessions`]: it opens tabs and routes connection events
+//!   (which arrive on one hub, tagged with the tab) to them.
+//!
+//! # Lifecycle
+//!
+//! Connect (session tree, quick connect) -> [`VncSessions::connect_saved`] or
+//! [`VncSessions::connect_quick`] opens a tab through `WindowModes::open_session` -> the tab
+//! starts an `RfbConnection` (reconnects with backoff after a transient loss) -> its events come
+//! back as [`Message`]s -> the tab closes (any path) and is dropped, which aborts the
+//! connection task and closes the socket or tunnel.
+//!
+//! # Security
+//!
+//! Credentials come from the vault by reference (or are typed into the tab and kept only in
+//! memory, zeroized); nothing here logs them. An unencrypted or legacy-crypto session shows a
+//! warning in its bar for the session's life, with no dismiss. Unknown server identities are
+//! asked about in the tab and pinned in `<data>/vnc/known_servers`; a changed one is asked
+//! about too (both fingerprints side by side, Close first) and only "Update and connect"
+//! replaces the pin - Close, a timeout or a closed tab keeps it and never reconnects.
+//! Clipboard directions are off unless the session enables them, and view-only sends nothing.
+//!
+//! # Gaps (see the module docs of `tab` and `connect`)
+//!
+//! Restored layouts show a VNC tab as a placeholder (no reconnect on restore); VNC tabs are
+//! not in the terminal status bar, command panel or button bars; SetDesktopSize is sent only by
+//! "Fit remote to monitors" ([`multimonitor`], 7-6), never for a window resize.
+
+pub mod connect;
+pub mod input;
+pub mod multimonitor;
+pub mod pins;
+pub mod tab;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use iced::{Task, window};
+use tokio::sync::{mpsc, oneshot};
+use transitus_core::model::{Session, SessionId};
+use transitus_core::settings::ProxyMode;
+use transitus_core::storage::{LoadError, TypedStore};
+use transitus_display::{ClipboardError, Monitor};
+use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
+use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
+use transitus_ssh::jump::ChainConnector;
+use transitus_vault::Vault;
+
+use self::connect::{Recipe, VncTarget};
+use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
+use self::pins::FilePinStore;
+use self::tab::VncTab;
+use crate::monitor_windows::MonitorGroup;
+use crate::panels::session_tree::QuickConnect;
+use crate::strings;
+use crate::widgets::remote_display;
+use crate::window_modes::{self, WindowModes};
+use crate::workspace::{self, Content, TabId};
+
+/// Backups kept by the session store opened for connecting (reads only).
+const STORE_BACKUPS: usize = 5;
+
+/// A one-shot answer that can travel inside a (cloneable) message.
+pub struct Reply<T>(Arc<Mutex<Option<oneshot::Sender<T>>>>);
+
+impl<T> Clone for Reply<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> fmt::Debug for Reply<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Reply")
+    }
+}
+
+impl<T> Reply<T> {
+    pub fn new(sender: oneshot::Sender<T>) -> Self {
+        Self(Arc::new(Mutex::new(Some(sender))))
+    }
+
+    /// Answers; false when already answered or nobody waits any more.
+    pub fn send(&self, value: T) -> bool {
+        let sender = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        sender.is_some_and(|sender| sender.send(value).is_ok())
+    }
+}
+
+/// Where every VNC connection reports: one channel for all tabs, read by one iced task.
+#[derive(Clone, Debug)]
+pub struct Hub(mpsc::UnboundedSender<Message>);
+
+impl Hub {
+    /// False when the app stopped listening.
+    pub fn send(&self, message: Message) -> bool {
+        self.0.send(message).is_ok()
+    }
+}
+
+/// Connection events for the tabs. Routed by `App::update` to [`VncSessions::update`].
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// An event of `tab`'s connection number `generation`.
+    Session {
+        tab: TabId,
+        generation: u64,
+        event: SessionEvent,
+    },
+    /// The server's identity is unknown or changed; the tab asks the user. `previous` is the
+    /// pinned fingerprint of a changed identity.
+    Identity {
+        tab: TabId,
+        generation: u64,
+        identity: Box<PresentedIdentity>,
+        previous: Option<Fingerprint>,
+        reply: Reply<TrustDecision>,
+    },
+    /// The server's clipboard text arrived (or its transfer failed or timed out).
+    ClipboardReceived {
+        tab: TabId,
+        generation: u64,
+        result: Result<String, ClipboardError>,
+    },
+    /// The tab's bar asked to split, span or fit its monitor windows (7-6).
+    Monitors { tab: TabId, request: Request },
+}
+
+/// What connecting needs from the rest of the app, read at connect time.
+pub struct ConnectEnv<'a> {
+    pub data_dir: Option<&'a Path>,
+    pub vault: Option<Arc<Mutex<Vault>>>,
+    pub proxy: &'a ProxyMode,
+    /// Admin policy (7-16): the trust layer refuses a changed server identity and the prompt
+    /// offers no update.
+    pub forbid_changed_identity_update: bool,
+    /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
+    /// the SSH hops log in with.
+    pub chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
+}
+
+/// The VNC session registry. See the module docs.
+pub struct VncSessions {
+    hub: Hub,
+    /// Taken by the first connect, which starts the task that reads it.
+    hub_rx: Option<mpsc::UnboundedReceiver<Message>>,
+    pins: HashMap<PathBuf, Arc<FilePinStore>>,
+    policy: ReconnectPolicy,
+    /// The splits of tabs shown on monitor windows (7-6, 7-17).
+    monitors: VncSplits,
+    /// Lists the local monitors (the platform's; tests replace it).
+    monitor_source: fn() -> Vec<Monitor>,
+}
+
+impl Default for VncSessions {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Self {
+            hub: Hub(tx),
+            hub_rx: Some(rx),
+            pins: HashMap::new(),
+            policy: ReconnectPolicy::default(),
+            monitors: VncSplits::default(),
+            monitor_source: crate::monitors::local_monitors,
+        }
+    }
+}
+
+impl fmt::Debug for VncSessions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VncSessions").finish_non_exhaustive()
+    }
+}
+
+/// What opening a VNC tab asks the app to run.
+#[must_use]
+pub struct Opened {
+    pub task: Task<Message>,
+    pub windows: Task<window_modes::Message>,
+    /// Shown as a notice when the session could not be opened at all.
+    pub error: Option<String>,
+}
+
+impl VncSessions {
+    /// The hub's receiver, for tests that deliver connection events without iced.
+    #[cfg(test)]
+    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
+        self.hub_rx.take().expect("the hub is read once")
+    }
+
+    /// Opens saved session `id` in a new tab when it is a VNC session; `None` otherwise (the
+    /// terminal sessions handle it).
+    pub fn connect_saved(
+        &mut self,
+        id: SessionId,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Option<Opened> {
+        let dir = env.data_dir?;
+        let store = TypedStore::<Session>::open(dir, STORE_BACKUPS).ok()?;
+        let session = match store.load(id) {
+            Ok(loaded) => loaded.into_value(),
+            Err(LoadError::NotFound(_)) => return None,
+            Err(err) => {
+                tracing::warn!(error = %err, "a saved session could not be read");
+                return None;
+            }
+        };
+        let target = VncTarget::from_session(&session, &store, env.proxy)?;
+        Some(self.open(target, env, windows))
+    }
+
+    /// Opens a quick-connect request in a new tab when it is VNC; `None` otherwise.
+    pub fn connect_quick(
+        &mut self,
+        request: &QuickConnect,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Option<Opened> {
+        let target = VncTarget::quick(request, env.proxy)?;
+        Some(self.open(target, env, windows))
+    }
+
+    fn pins(&mut self, data_dir: Option<&Path>) -> Arc<dyn PinStore> {
+        match data_dir {
+            Some(dir) => self
+                .pins
+                .entry(dir.to_owned())
+                .or_insert_with(|| Arc::new(FilePinStore::new(FilePinStore::default_path(dir))))
+                .clone(),
+            // No data directory (tests, broken setups): trust decisions last one connection.
+            None => Arc::new(transitus_rfb::security::MemoryPinStore::new()),
+        }
+    }
+
+    /// Opens a tab for `target` and starts connecting it.
+    pub fn open(
+        &mut self,
+        target: Result<VncTarget, String>,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Opened {
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                return Opened {
+                    task: Task::none(),
+                    windows: Task::none(),
+                    error: Some(error),
+                };
+            }
+        };
+        let chains = target
+            .chain
+            .as_ref()
+            .and_then(|_| (env.chains)(&target.hop_username()));
+        let recipe = Recipe {
+            vault: env.vault.clone(),
+            pins: self.pins(env.data_dir),
+            forbid_changed_identity_update: env.forbid_changed_identity_update,
+            chains,
+            policy: self.policy,
+            target,
+        };
+        let title = recipe.target.title.clone();
+        // A remote display tab like RDP's; the tab is its chrome (7-14).
+        let (vnc, display) = VncTab::new(Arc::new(recipe), self.hub.clone());
+        let content = Content::RemoteDisplay(Box::new(display));
+        let (placement, window_task) = windows.open_session(title, None, content);
+        if windows.attach_chrome(placement.tab, Box::new(vnc))
+            && let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(placement.tab)
+        {
+            vnc.start(placement.tab);
+        }
+        Opened {
+            task: self.listen(),
+            windows: window_task,
+            error: None,
+        }
+    }
+
+    /// The task reading the hub, started once (by the first connect).
+    fn listen(&mut self) -> Task<Message> {
+        match self.hub_rx.take() {
+            Some(rx) => Task::run(
+                iced::futures::stream::unfold(rx, |mut rx| async move {
+                    let message = rx.recv().await?;
+                    Some((message, rx))
+                }),
+                std::convert::identity,
+            ),
+            None => Task::none(),
+        }
+    }
+
+    /// What the windows' workspaces report about VNC tabs: the display's input goes to the
+    /// server and its full-screen request to `window` (7-14, the same event RDP tabs raise).
+    /// A monitor window's display (7-17) is reported as its VNC tab's; a closed tab takes its
+    /// monitor windows with it.
+    pub fn on_workspace_event(
+        &mut self,
+        window: window::Id,
+        event: &workspace::Event,
+        windows: &mut WindowModes,
+    ) -> Task<Message> {
+        let (tab, event) = match event {
+            workspace::Event::RemoteDisplay { tab, event } => (*tab, event),
+            workspace::Event::TabClosed { tab, .. } => return self.tab_closed(*tab, windows),
+            _ => return Task::none(),
+        };
+        let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
+            return Task::none();
+        };
+        if *event == remote_display::Event::ToggleFullscreen {
+            return tab::toggle_fullscreen(window);
+        }
+        vnc.on_display_event(event.clone());
+        Task::none()
+    }
+
+    fn tab_closed(&mut self, tab: TabId, windows: &mut WindowModes) -> Task<Message> {
+        self.monitors.close(tab, windows)
+    }
+
+    /// The monitor windows of `groups` are gone (7-17): their tabs span again and stay.
+    pub fn monitor_groups_closed(&mut self, groups: &[MonitorGroup], windows: &mut WindowModes) {
+        for tab in self.monitors.groups_closed(groups) {
+            if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
+                vnc.set_split(SplitSource::Inferred, Vec::new());
+            }
+        }
+    }
+
+    /// Split, span or fit the monitor windows of VNC tab `tab` (7-6).
+    fn monitors_request(
+        &mut self,
+        tab: TabId,
+        request: Request,
+        windows: &mut WindowModes,
+    ) -> Task<Message> {
+        let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
+            return Task::none();
+        };
+        match request {
+            Request::Split => {
+                let size = vnc.desktop_size();
+                let Some(plan) = SplitPlan::new(vnc.layout(), size) else {
+                    return Task::none();
+                };
+                let scale = vnc.scale_mode();
+                let monitors = (self.monitor_source)();
+                let (targets, task) = self
+                    .monitors
+                    .open(tab, &plan, size, scale, &monitors, windows);
+                if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
+                    vnc.set_split(plan.source, targets);
+                }
+                task
+            }
+            Request::Span => {
+                vnc.set_split(SplitSource::Inferred, Vec::new());
+                self.monitors.close(tab, windows)
+            }
+            Request::FitToMonitors => {
+                let sizes = self.monitors.monitor_sizes(tab);
+                if let (false, Some((_, vnc))) =
+                    (sizes.is_empty(), windows.display_tab_mut::<VncTab>(tab))
+                {
+                    vnc.request_layout(fit_to_monitors(&sizes));
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Keeps a split tab's windows on its screens after a layout or size change (7-6).
+    fn follow_layout(
+        &mut self,
+        tab: TabId,
+        layout_changed: bool,
+        windows: &mut WindowModes,
+    ) -> Task<Message> {
+        let Some(planned) = self.monitors.planned_size(tab) else {
+            return Task::none();
+        };
+        let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
+            return Task::none();
+        };
+        let size = vnc.desktop_size();
+        let Some(source) = vnc.split_source() else {
+            return Task::none();
+        };
+        if !layout_changed && size == planned {
+            return Task::none();
+        }
+        // Server heads when there are several; an inferred split otherwise keeps its count.
+        let plan = match SplitPlan::new(vnc.layout(), size) {
+            Some(plan) if plan.source == SplitSource::ServerReported => Some(plan),
+            _ if source == SplitSource::Inferred => {
+                SplitPlan::inferred(size, self.monitors.screen_count(tab))
+            }
+            other => other,
+        };
+        let next = plan.as_ref().map_or(source, |plan| plan.source);
+        let (resync, task) = self.monitors.resync(tab, plan, size, windows);
+        if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
+            match resync {
+                Resync::Unchanged => {}
+                Resync::Updated(targets) => vnc.set_split(next, targets),
+                Resync::Ended => {
+                    vnc.set_split(source, Vec::new());
+                    vnc.set_layout_note(Some(strings::VNC_LAYOUT_CHANGED.to_owned()));
+                }
+            }
+        }
+        task
+    }
+
+    /// Hands a connection event to its tab, wherever the tab is now.
+    pub fn update(&mut self, message: Message, windows: &mut WindowModes) -> Task<Message> {
+        let tab = match &message {
+            Message::Session { tab, .. }
+            | Message::Identity { tab, .. }
+            | Message::ClipboardReceived { tab, .. }
+            | Message::Monitors { tab, .. } => *tab,
+        };
+        if let Message::Monitors { request, .. } = message {
+            return self.monitors_request(tab, request, windows);
+        }
+        // A closed tab's events are dropped (its identity question fails closed).
+        let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
+            return Task::none();
+        };
+        match message {
+            Message::Session {
+                generation, event, ..
+            } => {
+                let current = vnc.is_current(generation);
+                let layout_changed = matches!(event, SessionEvent::DesktopLayout(_));
+                let follow = layout_changed || event == SessionEvent::Redraw;
+                let cursor = match &event {
+                    SessionEvent::Cursor(cursor) if current => Some(cursor.clone()),
+                    _ => None,
+                };
+                let task = vnc.on_session_event(display, generation, event);
+                // The monitor windows show the same pointer shape (7-6).
+                if let (Some(image), Some(group)) = (
+                    cursor.and_then(tab::cursor_image),
+                    self.monitors.group_of(tab),
+                ) {
+                    for display in windows.monitor_displays_mut(group) {
+                        display.set_cursor(image.clone());
+                    }
+                }
+                if follow && current {
+                    return Task::batch([task, self.follow_layout(tab, layout_changed, windows)]);
+                }
+                task
+            }
+            Message::Identity {
+                generation,
+                identity,
+                previous,
+                reply,
+                ..
+            } => {
+                vnc.on_identity(generation, *identity, previous, reply);
+                Task::none()
+            }
+            Message::ClipboardReceived {
+                generation, result, ..
+            } => vnc.on_clipboard_received(generation, result),
+            Message::Monitors { .. } => Task::none(),
+        }
+    }
+}

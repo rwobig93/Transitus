@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Local run of the VNC interop cases of ci/vnc-interop.yml (7-10) against the same servers, for
+# the ignored `vnc_e2e` test in crates/transitus-rfb/tests/live_server.rs.
+#
+# Builds ci/vnc-x11vnc.Dockerfile and ci/vnc-wayvnc.Dockerfile, pulls the pinned TigerVNC image
+# (digest read from ci/vnc-interop.yml), publishes every server port on 127.0.0.1 only, runs
+# each case the CI job runs (same environment contract) and prints a pass/fail line per case,
+# then the two split-screen cases of transitus-app (7-6) against TigerVNC and x11vnc.
+# The containers are removed on exit. The test output (negotiated security, encodings) is in
+# the log directory.
+#
+# Usage:
+#   scripts/vnc-e2e.sh                 build, start, run every case
+#   VNC_E2E_SKIP_BUILD=1 scripts/vnc-e2e.sh   reuse already built local images
+#
+# Environment:
+#   VNC_E2E_LOG_DIR     where per-case test output goes, default target/vnc-e2e
+#   VNC_E2E_BASE_PORT   first host port used, default 15900 (six ports from it)
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
+    export MSYS_NO_PATHCONV=1
+fi
+cd "$repo_root"
+
+base="${VNC_E2E_BASE_PORT:-15900}"
+log_dir="${VNC_E2E_LOG_DIR:-target/vnc-e2e}"
+mkdir -p "$log_dir"
+tigervnc_image="$(sed -n 's/^ *CI_VNC_TIGERVNC_IMAGE: *"\([^"]*\)".*/\1/p' ci/vnc-interop.yml)"
+[ -n "$tigervnc_image" ] || { echo "CI_VNC_TIGERVNC_IMAGE not found in ci/vnc-interop.yml" >&2; exit 1; }
+
+containers=(vnc-e2e-tigervnc vnc-e2e-x11vnc vnc-e2e-wayvnc)
+cleanup() { docker rm -f "${containers[@]}" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+cleanup
+
+if [ -z "${VNC_E2E_SKIP_BUILD:-}" ]; then
+    docker build -q -f ci/vnc-x11vnc.Dockerfile -t transitus-vnc-x11vnc:local ci >/dev/null
+    docker build -q -f ci/vnc-wayvnc.Dockerfile -t transitus-vnc-wayvnc:local ci >/dev/null
+    docker pull -q "$tigervnc_image" >/dev/null
+fi
+
+docker run -d --name vnc-e2e-tigervnc -p "127.0.0.1:$base:5900" "$tigervnc_image" >/dev/null
+docker run -d --name vnc-e2e-x11vnc -p "127.0.0.1:$((base + 1)):5900" \
+    -p "127.0.0.1:$((base + 2)):5901" transitus-vnc-x11vnc:local >/dev/null
+docker run -d --name vnc-e2e-wayvnc -p "127.0.0.1:$((base + 3)):5900" \
+    -p "127.0.0.1:$((base + 4)):5901" -p "127.0.0.1:$((base + 5)):5902" \
+    transitus-vnc-wayvnc:local >/dev/null
+
+# server security container-port host-port size (the cases of ci/vnc-interop.yml)
+cases=(
+    "tigervnc none 5900 $base 1280x800"
+    "x11vnc vncauth 5900 $((base + 1)) 1024x768"
+    "x11vnc vencrypt 5901 $((base + 2)) 1024x768"
+    "wayvnc none 5900 $((base + 3)) 1024x768"
+    "wayvnc vencrypt 5901 $((base + 4)) 1024x768"
+    "wayvnc none 5902 $((base + 5)) 800x600"
+)
+
+cargo test -p transitus-rfb --locked --test live_server --no-run >/dev/null 2>&1
+
+# The service is up once it answers with an RFB banner.
+banner() {
+    local port="$1"
+    for _ in $(seq 1 60); do
+        if (exec 3<>"/dev/tcp/127.0.0.1/$port" && head -c 4 <&3 | grep -q RFB) 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+failed=0
+for case in "${cases[@]}"; do
+    read -r server security container_port port size <<<"$case"
+    name="$server-$security-$container_port"
+    if ! banner "$port"; then
+        echo "FAIL $name: no RFB banner on 127.0.0.1:$port"
+        failed=1
+        continue
+    fi
+    if TRANSITUS_VNC_E2E=1 TRANSITUS_VNC_SERVER="$server" TRANSITUS_VNC_HOST=127.0.0.1 \
+        TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" \
+        TRANSITUS_VNC_USERNAME=tester TRANSITUS_VNC_PASSWORD=hunter2 \
+        TRANSITUS_VNC_EXPECT_SIZE="$size" \
+        cargo test -p transitus-rfb --locked --test live_server -- --ignored vnc_e2e \
+        --test-threads=1 --nocapture >"$log_dir/$name.log" 2>&1; then
+        echo "PASS $name: $(grep -oE '[a-z0-9]+ [a-z]+:[0-9]+: .*' "$log_dir/$name.log" | tr '\n' ' ')"
+    else
+        echo "FAIL $name: see $log_dir/$name.log"
+        failed=1
+    fi
+done
+
+# 7-6: the app's split-screen sink (ignored `vnc_e2e_split` test in transitus-app, not part of
+# ci/vnc-interop.yml) against TigerVNC given two heads (server-reported screens) and the
+# single-framebuffer x11vnc (inferred split). The x11vnc root window gets a pattern first so its
+# crops cannot match trivially.
+docker exec -e DISPLAY=:0 vnc-e2e-x11vnc xsetroot -mod 7 5 -fg '#cc3311' -bg '#1133cc'
+split_cases=(
+    "tigervnc none $base"
+    "x11vnc vncauth $((base + 1))"
+)
+cargo test -p transitus-app --locked --no-run >/dev/null 2>&1
+for case in "${split_cases[@]}"; do
+    read -r server security port <<<"$case"
+    name="split-$server-$security"
+    if TRANSITUS_VNC_E2E=1 TRANSITUS_VNC_SERVER="$server" TRANSITUS_VNC_HOST=127.0.0.1 \
+        TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" \
+        TRANSITUS_VNC_PASSWORD=hunter2 \
+        cargo test -p transitus-app --locked -- --ignored vnc_e2e_split --nocapture \
+        >"$log_dir/$name.log" 2>&1; then
+        echo "PASS $name: $(grep -oE '[A-Za-z]+ split of .*|[0-9]+ screen crops match.*' "$log_dir/$name.log" | tr '\n' ' ')"
+    else
+        echo "FAIL $name: see $log_dir/$name.log"
+        failed=1
+    fi
+done
+exit "$failed"

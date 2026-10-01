@@ -657,7 +657,6 @@ pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
 pub const EDITOR_NO_FOLDERS: &str =
     "There are no folders yet. Create a folder in the session tree first.";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
-pub const EDITOR_NO_EXTRA_SETTINGS: &str = "This protocol has no additional settings yet";
 pub const EDITOR_TELNET_WARNING: &str =
     "Telnet is not encrypted: everything sent, including passwords, can be read on the network";
 
@@ -747,6 +746,11 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::TerminalTypeInvalid => "Use 1 to 40 letters, digits or symbols, without spaces",
         ErrorKind::DeviceInvalid => "Enter the serial device",
         ErrorKind::BaudRateInvalid => "The baud rate must be a positive number",
+        ErrorKind::RdpScaleInvalid => {
+            "The desktop scale is a whole percentage from 100 to 500, or empty"
+        }
+        ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
+        ErrorKind::RdpDrive(problem) => problem.message(),
     }
 }
 
@@ -1416,6 +1420,508 @@ pub fn hostkey_override_done(still_trusted_elsewhere: &[String]) -> String {
         )
     }
 }
+
+// 6-1 multi-session send
+pub const COMMAND_PANEL_TITLE: &str = "Send to sessions";
+pub const COMMAND_PANEL_ICON: &str = "B";
+pub const COMMAND_INPUT_PLACEHOLDER: &str = "Text to send";
+pub const COMMAND_SEND: &str = "Send";
+pub const COMMAND_RAW_KEYS: &str = "Raw keys";
+pub const COMMAND_HISTORY_PLACEHOLDER: &str = "History";
+pub const COMMAND_CLEAR_HISTORY: &str = "Clear history";
+pub const COMMAND_GROUP_NAME_PLACEHOLDER: &str = "Group name";
+pub const COMMAND_SAVE_GROUP: &str = "Save target as group";
+pub const COMMAND_DELETE_GROUP: &str = "Delete group";
+pub const COMMAND_TAB_SELECT: &str = "Select";
+pub const COMMAND_TAB_EXCLUDE: &str = "Exclude";
+pub const COMMAND_MEMBER_MARK: &str = "\u{bb}";
+pub const COMMAND_NOT_MEMBER_MARK: &str = " ";
+pub const COMMAND_NO_TABS: &str = "No session tabs are open";
+pub const COMMAND_NO_TARGETS: &str = "No session to send to";
+pub const COMMAND_CONFIRM: &str = "Send";
+pub const COMMAND_CANCEL: &str = "Cancel";
+pub const COMMAND_GROUP_NEEDS_NAME: &str = "Give the group a name first";
+pub const COMMAND_GROUP_NEEDS_SAVED: &str =
+    "Only tabs of saved sessions can be saved in a group; none of the targets is one";
+
+pub fn command_target_label(choice: &crate::panels::command_panel::TargetChoice) -> String {
+    use crate::panels::command_panel::TargetChoice;
+    match choice {
+        TargetChoice::Current => "Current tab".to_owned(),
+        TargetChoice::Window => "All tabs in window".to_owned(),
+        TargetChoice::Tiles => "All tiles in view".to_owned(),
+        TargetChoice::Selected => "Selected tabs".to_owned(),
+        TargetChoice::Group(_, name) => format!("Group: {name}"),
+    }
+}
+
+pub fn line_ending_label(ending: transitus_core::broadcast::LineEnding) -> &'static str {
+    use transitus_core::broadcast::LineEnding;
+    match ending {
+        LineEnding::Cr => "CR",
+        LineEnding::Lf => "LF",
+        LineEnding::CrLf => "CR+LF",
+    }
+}
+
+pub fn command_confirm(targets: usize) -> String {
+    format!("Send to {targets} sessions?")
+}
+
+pub fn command_sent(sent: usize, failed: usize) -> String {
+    if failed == 0 {
+        format!("Sent to {sent} sessions")
+    } else {
+        format!("Sent to {sent} sessions; {failed} not connected or busy")
+    }
+}
+
+pub fn command_store_failed(reason: &str) -> String {
+    format!("The send panel's settings could not be read or saved: {reason}")
+}
+
+// 6-2 button bars
+pub const BUTTON_BARS_TITLE: &str = "Button bars";
+pub const BUTTON_BARS_ICON: &str = "Bb";
+pub const BUTTON_BARS_EMPTY: &str = "No button bars yet. Copy an exported bar and use Import.";
+pub const BUTTON_BARS_EMPTY_BAR: &str = "This bar has no buttons";
+pub const BUTTON_BARS_CHOOSE: &str = "Choose a bar";
+pub const BUTTON_BARS_USE_DEFAULT: &str = "Use default";
+pub const BUTTON_BARS_MAKE_DEFAULT: &str = "Make default";
+pub const BUTTON_BARS_EXPORT: &str = "Export";
+pub const BUTTON_BARS_IMPORT: &str = "Import";
+pub const BUTTON_BARS_DISMISS: &str = "Dismiss";
+pub const BUTTON_BARS_SEND: &str = "Send";
+pub const BUTTON_BARS_CANCEL: &str = "Cancel";
+pub const BUTTON_BARS_EXPORTED: &str = "The bar was copied to the clipboard";
+pub const BUTTON_BARS_NO_SESSION: &str = "The active tab is not a connected session";
+pub const BUTTON_BARS_SEND_FAILED: &str = "The session did not accept the input";
+pub const BUTTON_BARS_NOTHING_TO_IMPORT: &str = "The clipboard has no text to import";
+
+pub fn button_bars_imported(count: usize) -> String {
+    match count {
+        1 => "Imported 1 button bar".to_owned(),
+        count => format!("Imported {count} button bars"),
+    }
+}
+
+pub fn button_bars_prompt_title(button: &str) -> String {
+    format!("Values for {button}")
+}
+
+pub fn button_bars_hook_error(error: &transitus_core::button_bar::HookError) -> String {
+    use transitus_core::button_bar::HookError;
+    match error {
+        HookError::EngineUnavailable => "The script engine is not available".to_owned(),
+        HookError::NotRegistered(hook) => format!("No script hook named {hook} is registered"),
+        HookError::Failed(reason) => format!("The script hook failed: {reason}"),
+    }
+}
+
+pub fn button_bars_resolve_error(error: &transitus_core::variables::ResolveError) -> String {
+    use transitus_core::variables::{ResolveError, SecretError};
+    match error {
+        ResolveError::Unavailable(builtin) => {
+            format!("{} is not available for this session", builtin.name())
+        }
+        ResolveError::Unanswered(label) => format!("No value was given for {label}"),
+        ResolveError::Secret { source, .. } => match source {
+            SecretError::Unavailable => "The vault is locked or not available".to_owned(),
+            SecretError::NotFound => "A credential the button uses is not in the vault".to_owned(),
+            SecretError::NoPassword => "A credential the button uses has no password".to_owned(),
+        },
+    }
+}
+
+pub fn button_bars_import_error(error: &transitus_core::button_bar::ImportError) -> String {
+    use transitus_core::button_bar::ImportError;
+    match error {
+        ImportError::Format(reason) => format!("Not a button bar file: {reason}"),
+        ImportError::UnsupportedFormat(version) => {
+            format!("Button bar file format {version} is not supported")
+        }
+        ImportError::UnknownHook { bar, button, hook } => format!(
+            "Not imported: button {button} of bar {bar} runs the script hook {hook}, which is \
+             not available"
+        ),
+    }
+}
+
+pub fn button_bars_store_error(error: &dyn Display) -> String {
+    format!("The button bars could not be saved: {error}")
+}
+
+// 7-1 remote display
+pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
+pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
+
+// 7-9 VNC
+pub const VNC_VIEW_ONLY: &str = "View only";
+pub const VNC_INTERACTIVE: &str = "Interactive";
+pub const VNC_QEMU_KEYS: &str = "QEMU key events";
+pub const VNC_WARNING_UNENCRYPTED: &str = "Warning: this VNC connection is not encrypted. The \
+     screen, keystrokes and clipboard can be read on the network.";
+pub const VNC_WARNING_TUNNEL_HINT: &str =
+    "Use VeNCrypt with TLS or connect through an SSH jump host to protect it.";
+pub const VNC_WARNING_LEGACY_CRYPTO: &str = "Warning: the password exchange uses legacy \
+     cryptography (DES or MD5) that can be cracked offline from a capture.";
+pub const VNC_TRUST_STORE: &str = "Trust and remember";
+pub const VNC_TRUST_ONCE: &str = "Trust once";
+pub const VNC_TRUST_REJECT: &str = "Reject";
+pub const VNC_IDENTITY_CHECK: &str =
+    "Compare the fingerprint with the one the server shows before trusting it.";
+pub const VNC_PASSWORD_LABEL: &str = "Password";
+pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";
+pub const VNC_CONNECT: &str = "Connect";
+pub const VNC_NO_RUNTIME: &str = "VNC sessions need the async runtime, which is not running";
+pub const EDITOR_LABEL_VNC_SECURITY: &str = "Security type";
+pub const EDITOR_LABEL_VNC_USERNAME: &str = "Username";
+pub const EDITOR_PLACEHOLDER_VNC_USERNAME: &str = "For VeNCrypt Plain, ARD, RA2 and jump hosts";
+pub const EDITOR_LABEL_VNC_PLAINTEXT: &str = "VeNCrypt Plain (no TLS)";
+pub const EDITOR_LABEL_VNC_VIEW_ONLY: &str = "Open view only";
+pub const EDITOR_LABEL_VNC_SCALE: &str = "Scaling";
+pub const EDITOR_LABEL_VNC_CLIPBOARD: &str = "Clipboard";
+pub const EDITOR_VNC_WARNING: &str = "Classic VNC authentication and no-auth sessions are not \
+     encrypted; prefer VeNCrypt or an SSH jump host (General tab).";
+
+pub fn vnc_security_label(
+    preference: transitus_core::model::VncSecurityPreference,
+) -> &'static str {
+    use transitus_core::model::VncSecurityPreference as P;
+    match preference {
+        P::Auto => "Strongest available",
+        P::None => "None (no authentication)",
+        P::VncAuth => "VNC password (DES)",
+        P::VeNCrypt => "VeNCrypt (TLS)",
+        P::Tight => "Tight",
+        P::Ra2 => "RealVNC RA2",
+        P::Ard => "Apple Remote Desktop",
+    }
+}
+
+pub fn vnc_scale_label(mode: transitus_core::model::VncScaleMode) -> &'static str {
+    use transitus_core::model::VncScaleMode as S;
+    match mode {
+        S::Smart => "Sharp (whole factors)",
+        S::Fit => "Fit to tab",
+        S::Actual => "Actual size",
+    }
+}
+
+pub fn vnc_clipboard_label(clipboard: transitus_core::model::VncClipboard) -> &'static str {
+    use transitus_core::model::VncClipboard as C;
+    match clipboard {
+        C::Off => "Off",
+        C::ToRemote => "Send to the server only",
+        C::FromRemote => "Receive from the server only",
+        C::Both => "Both directions",
+    }
+}
+
+pub fn vnc_allow_label(allowed: bool) -> &'static str {
+    if allowed { "Allowed" } else { "Refused" }
+}
+
+pub fn vnc_yes_no(value: bool) -> &'static str {
+    if value { "Yes" } else { "No" }
+}
+
+/// The negotiated security, for the session bar.
+pub fn vnc_negotiated(security: transitus_rfb::security::NegotiatedSecurity) -> String {
+    use transitus_rfb::security::{NegotiatedSecurity as N, TightAuth, VencryptSubtype as V};
+    match security {
+        N::None => "no authentication".to_owned(),
+        N::VncAuth => "VNC password".to_owned(),
+        N::Tight(TightAuth::None) => "Tight, no authentication".to_owned(),
+        N::Tight(TightAuth::VncAuth) => "Tight, VNC password".to_owned(),
+        N::VeNCrypt(subtype) => {
+            let name = match subtype {
+                V::Plain => "Plain, no TLS",
+                V::TlsNone => "anonymous TLS",
+                V::TlsVnc => "anonymous TLS, VNC password",
+                V::TlsPlain => "anonymous TLS, username and password",
+                V::X509None => "TLS",
+                V::X509Vnc => "TLS, VNC password",
+                V::X509Plain => "TLS, username and password",
+            };
+            format!("VeNCrypt ({name})")
+        }
+        N::Ra2(variant) => format!("RealVNC {variant:?}"),
+        N::Ard => "Apple Remote Desktop".to_owned(),
+    }
+}
+
+/// The summary line of a VNC tab: state, name and route, negotiated security.
+pub fn vnc_summary(state: &str, route: &str, detail: Option<&str>) -> String {
+    match detail {
+        Some(detail) => format!("{state}  |  {route}  |  {detail}"),
+        None => format!("{state}  |  {route}"),
+    }
+}
+
+pub const VNC_STATE_CONNECTING: &str = "Connecting";
+pub const VNC_STATE_CONNECTED: &str = "Connected";
+pub const VNC_STATE_DISCONNECTED: &str = "Disconnected";
+
+pub fn vnc_state_reconnecting(attempt: u32, max: u32, reason: &str) -> String {
+    format!("Connection lost ({reason}); reconnect {attempt} of {max}")
+}
+
+pub fn vnc_state_failed(error: &str) -> String {
+    format!("Failed: {error}")
+}
+
+pub fn vnc_identity_title(kind: transitus_rfb::security::IdentityKind, endpoint: &str) -> String {
+    use transitus_rfb::security::IdentityKind;
+    match kind {
+        IdentityKind::TlsCertificate => {
+            format!("The TLS certificate of {endpoint} is not trusted by this computer")
+        }
+        IdentityKind::Ra2PublicKey => format!("{endpoint} presented an unknown RA2 server key"),
+    }
+}
+
+pub fn vnc_identity_fingerprint(fingerprint: &str) -> String {
+    format!("Fingerprint: {fingerprint}")
+}
+
+pub fn vnc_identity_chain_error(error: &str) -> String {
+    format!("Certificate check: {error}")
+}
+
+pub fn vnc_clipboard_failed(error: &dyn Display) -> String {
+    format!("Clipboard transfer failed: {error}")
+}
+
+// 7-2 RDP
+pub const RDP_PROTOCOL_LABEL: &str = "RDP";
+pub const RDP_ACCOUNT_TITLE: &str = "Sign in to the remote desktop";
+pub const RDP_USERNAME_PLACEHOLDER: &str = "User name (user, DOMAIN\\user or user@domain)";
+pub const RDP_PASSWORD_PLACEHOLDER: &str = "Password";
+pub const RDP_PASSWORD_FROM_VAULT: &str = "The password comes from the vault.";
+pub const RDP_CONNECT: &str = "Connect";
+pub const RDP_CERT_UNKNOWN_TITLE: &str = "Unknown server certificate";
+pub const RDP_CERT_VERIFY_ADVICE: &str = "Compare the fingerprint with the one the server or its \
+     administrator shows before trusting it. Rejecting it does not connect.";
+pub const RDP_CERT_REJECT: &str = "Reject";
+pub const RDP_CERT_ACCEPT_ONCE: &str = "Trust for this session";
+pub const RDP_CERT_REMEMBER: &str = "Trust and remember";
+pub const RDP_NLA_OFF_WARNING: &str = "Network Level Authentication is off for this session: \
+     the server shows its logon screen before anyone authenticates, which exposes it to \
+     everyone who can reach it.";
+pub const RDP_PROXY_UNSUPPORTED: &str = "RDP through a proxy or jump host is not available yet. \
+     The session was not connected (it would have bypassed the proxy).";
+pub const EDITOR_RDP_NLA: &str = "Require Network Level Authentication (recommended)";
+pub const EDITOR_RDP_NLA_OFF: &str = "Without NLA the server's logon screen is exposed before \
+     authentication; the session shows a warning while connected.";
+pub const EDITOR_RDP_SCALE: &str = "Desktop scale (%)";
+pub const EDITOR_RDP_SCALE_PLACEHOLDER: &str = "Follow the screen";
+pub const EDITOR_RDP_RECONNECTS: &str = "Reconnect attempts";
+pub const EDITOR_RDP_RECONNECTS_PLACEHOLDER: &str = "0 turns auto-reconnect off";
+
+pub fn rdp_account_intro(endpoint: &str) -> String {
+    format!("Account for {endpoint}")
+}
+
+pub fn rdp_cert_unknown_intro(endpoint: &str, reason: &str) -> String {
+    format!(
+        "{endpoint} presented a certificate that is not trusted by this computer and was not \
+         accepted before ({reason})."
+    )
+}
+
+pub fn rdp_cert_subject(subject: &str) -> String {
+    format!("Issued to: {subject}")
+}
+
+pub fn rdp_cert_issuer(issuer: &str) -> String {
+    format!("Issued by: {issuer}")
+}
+
+pub fn rdp_cert_expires(not_after: &str) -> String {
+    format!("Valid until: {not_after}")
+}
+
+pub fn rdp_cert_fingerprint(fingerprint: &str) -> String {
+    format!("SHA-256: {fingerprint}")
+}
+
+pub fn rdp_security_label(security: transitus_core::model::RdpSecurity) -> &'static str {
+    match security {
+        transitus_core::model::RdpSecurity::Nla => "NLA",
+        transitus_core::model::RdpSecurity::TlsOnly => "TLS only (no NLA)",
+    }
+}
+
+pub fn rdp_desktop(width: u32, height: u32, scale: f32) -> String {
+    format!("{width}x{height} at {:.0} %", scale * 100.0)
+}
+
+pub fn rdp_reconnect_attempt(attempt: u32, max: u32) -> String {
+    format!("reconnect attempt {attempt} of {max}")
+}
+
+pub fn rdp_server_reason(reason: &str) -> String {
+    format!("Last reason: {reason}")
+}
+
+pub fn rdp_not_started(error: &dyn Display) -> String {
+    format!("the RDP session could not start ({error})")
+}
+
+// 7-13 changed identity
+pub const VNC_CHANGED_WARNING: &str = "Warning: this server presented a different identity \
+     than the one you trusted before. The server may have been reinstalled or its certificate \
+     renewed, but someone may also be intercepting the connection. Only update the trusted \
+     identity if you expected this change.";
+pub const VNC_CHANGED_PREVIOUS: &str = "Previously trusted (SHA-256)";
+pub const VNC_CHANGED_CURRENT: &str = "Presented now (SHA-256)";
+pub const VNC_CHANGED_UPDATE: &str = "Update and connect";
+pub const VNC_CHANGED_CLOSE: &str = "Close";
+
+pub fn vnc_changed_title(kind: transitus_rfb::security::IdentityKind, endpoint: &str) -> String {
+    use transitus_rfb::security::IdentityKind;
+    match kind {
+        IdentityKind::TlsCertificate => {
+            format!("The TLS certificate of {endpoint} has changed")
+        }
+        IdentityKind::Ra2PublicKey => format!("The RA2 server key of {endpoint} has changed"),
+    }
+}
+
+pub fn vnc_changed_display_fingerprint(fingerprint: &str) -> String {
+    format!("Fingerprint the server shows: {fingerprint}")
+}
+
+// 7-15 RDP changed certificate
+pub fn rdp_cert_changed_title(endpoint: &str) -> String {
+    format!("The TLS certificate of {endpoint} has changed")
+}
+
+// 7-3 RDP multi-monitor
+
+pub const RDP_DISPLAY_IN_TAB: &str = "Show the desktop in a tab";
+pub const RDP_DISPLAY_ON_MONITORS: &str = "Show the desktop full screen on monitors";
+pub const RDP_SPAN_MONITORS: &str = "Span the selected monitors as one remote monitor";
+pub const RDP_SELECT_A_MONITOR: &str = "Select at least one monitor.";
+
+/// A monitor in the account dialog's picker.
+pub fn rdp_monitor_label(number: usize, monitor: &transitus_display::Monitor) -> String {
+    let primary = if monitor.primary { ", primary" } else { "" };
+    format!(
+        "Monitor {number}: {}x{} at {} %{primary}",
+        monitor.width,
+        monitor.height,
+        monitor.scale_percent()
+    )
+}
+
+/// The status bar part of a multi-monitor session.
+pub fn rdp_on_monitors(count: usize, span: bool) -> String {
+    match (span, count) {
+        (true, _) => format!("spanning {count} monitor(s)"),
+        (false, 1) => "full screen on 1 monitor".to_owned(),
+        (false, _) => format!("full screen on {count} monitors"),
+    }
+}
+
+/// The title of a monitor window: its session tab's title and the monitor's number.
+pub fn remote_monitor_window_title(session: Option<&str>, index: usize) -> String {
+    let number = index + 1;
+    match session {
+        Some(title) => format!("{title} - monitor {number} - {APP_NAME}"),
+        None => format!("Monitor {number} - {APP_NAME}"),
+    }
+}
+
+// 7-4 RDP channels
+pub const EDITOR_RDP_CLIPBOARD: &str = "Clipboard";
+pub const EDITOR_RDP_DRIVE: &str = "Shared folder";
+pub const EDITOR_RDP_DRIVE_PLACEHOLDER: &str = "Full path of one folder, empty shares none";
+pub const EDITOR_RDP_DRIVE_NONE: &str = "None";
+pub const EDITOR_RDP_DRIVE_WARNING: &str = "The server, and anyone signed in to it, can read, \
+     change and delete every file in this folder and its subfolders while the session is \
+     connected. Share only a folder made for this.";
+pub const EDITOR_RDP_DRIVE_ACCEPT: &str = "Share this folder with the server";
+pub const EDITOR_RDP_DRIVE_NOT_ABSOLUTE: &str = "Enter the full path of the folder";
+pub const EDITOR_RDP_DRIVE_WHOLE_DISK: &str = "A whole disk cannot be shared, only a folder on it";
+pub const EDITOR_RDP_DRIVE_NOT_ACCEPTED: &str =
+    "Confirm that the server may use this folder, or clear it";
+pub const RDP_DRIVE_SHARED_WARNING: &str = "A local folder is shared with the server as a \
+     drive: the server can read, change and delete the files in it.";
+
+pub fn rdp_drive_unavailable(error: &dyn Display) -> String {
+    format!("The shared folder was not shared: {error}")
+}
+
+pub fn rdp_clipboard_failed(error: &dyn Display) -> String {
+    format!("RDP clipboard transfer failed: {error}")
+}
+
+// 7-6 VNC multi-monitor
+pub const VNC_SPLIT: &str = "Split screens";
+pub const VNC_SPAN: &str = "Span";
+pub const VNC_FIT_MONITORS: &str = "Fit remote to monitors";
+pub const VNC_LAYOUT_CHANGED: &str =
+    "The remote screen layout changed, so the split ended; split again to follow it";
+pub const VNC_LAYOUT_UNSUPPORTED: &str =
+    "This server does not accept screen layout requests (or the session is view only)";
+
+/// What a split VNC tab shows instead of the desktop.
+pub fn vnc_split_summary(windows: usize, server_reported: bool) -> String {
+    let source = if server_reported {
+        "server-reported screens"
+    } else {
+        "inferred split"
+    };
+    format!(
+        "Shown in {windows} screen windows ({source}). Close a window or press Ctrl+Alt+Enter \
+         in one to return to this tab."
+    )
+}
+
+/// The server answered a screen layout request with a refusal.
+pub fn vnc_layout_refused(reason: &dyn Display) -> String {
+    format!("Screen layout not applied: {reason}")
+}
+
+/// A screen layout request refused before sending it.
+pub fn vnc_layout_not_sent(error: &dyn Display) -> String {
+    format!("Screen layout not requested: {error}")
+}
+
+// 7-16 changed identity policy
+/// Shown instead of the accept/update option of every changed-identity prompt (VNC, RDP, SSH)
+/// when the admin policy forbids accepting a changed server identity.
+pub const CHANGED_IDENTITY_FORBIDDEN: &str =
+    "Your administrator does not allow accepting a changed server identity";
+
+// 7-11 RDP smart card
+pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
+pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";
+pub const EDITOR_RDP_SMARTCARD_WARNING: &str = "The server can use the card in this reader \
+     while the session is connected: it asks for the PIN itself, and a server that tries \
+     wrong PINs can block the card. Redirect a reader only to a server you trust.";
+pub const RDP_SMARTCARD_SHARED_WARNING: &str = "A local smart card reader is redirected: the \
+     server can use the card in it.";
+
+/// A stored reader that is not attached now.
+pub fn editor_rdp_smartcard_missing(reader: &str) -> String {
+    format!("{reader} (not attached)")
+}
+
+// 7-12 smart card NLA
+pub const EDITOR_RDP_SMARTCARD_SIGN_IN: &str =
+    "Sign in with this smart card at the server's sign-in screen (turns NLA off)";
+pub const EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING: &str = "Smart card sign-in through Network \
+     Level Authentication is not supported, so this session connects without NLA: the server \
+     shows its sign-in screen before anyone authenticates, which exposes it to everyone who \
+     can reach it. Sign in there with the card and its PIN; no password is sent. Other \
+     sessions keep NLA.";
+pub const RDP_SMARTCARD_SIGN_IN_WARNING: &str = "NLA is off so the redirected smart card can \
+     sign in at the server's sign-in screen; no password is sent.";
+pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
+    "Sign in with the smart card at the server's sign-in screen; no password is needed.";
 
 #[cfg(test)]
 mod tests {

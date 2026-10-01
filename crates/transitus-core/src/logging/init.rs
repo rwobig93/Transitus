@@ -6,7 +6,7 @@ use std::path::Path;
 use tracing::Level;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::Registry;
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
@@ -15,6 +15,35 @@ use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
 /// this crate's log files in `log_dir` without needing to know `tracing-appender`'s internal
 /// date-formatting scheme.
 const LOG_FILE_PREFIX: &str = "transitus";
+
+/// Targets whose debug and trace events print secrets or whole protocol messages. Each is capped
+/// at INFO whatever the level, so none of it reaches the log (7-4, 2-5 redaction). A target is a
+/// plain string prefix, so a crate root also covers its nested modules.
+///
+/// - `ironrdp_rdpdr`: the file data and paths of a redirected drive.
+/// - `ironrdp_rdpsnd`: audio data.
+/// - `sspi`: the CredSSP/NLA credential path (sspi 0.22.1). `#[instrument(ret)]` on
+///   `write_password_credentials` (`credssp/ts_request/mod.rs:320`, debug) and
+///   `write_smart_card_credentials` (`:256`, debug) logs the encoded TSCredentials, which hold
+///   the password or smart card PIN in the clear; `write_ts_credentials` (`:293`, trace) does the
+///   same; the smart card identity's `Debug` prints its private key PEM; and the Kerberos paths
+///   trace session and sub-session keys and the plain authenticator.
+/// - `ironrdp_session::x224`: logs the whole Save Session Info PDU, whose auto-reconnect cookie
+///   (`random_bits`) is a session secret (`x224/mod.rs:155`, debug).
+const CONTENT_LOGGING_TARGETS: &[&str] = &[
+    "ironrdp_rdpdr",
+    "ironrdp_rdpsnd",
+    "sspi",
+    "ironrdp_session::x224",
+];
+
+/// The filter that applies [`CONTENT_LOGGING_TARGETS`]; every other target passes.
+fn content_guard() -> Targets {
+    CONTENT_LOGGING_TARGETS.iter().fold(
+        Targets::new().with_default(LevelFilter::TRACE),
+        |targets, target| targets.with_target(*target, LevelFilter::INFO),
+    )
+}
 
 /// Handle returned by [`init`] for runtime-adjustable log level control.
 ///
@@ -128,7 +157,10 @@ fn build_subscriber(
         .with_writer(non_blocking)
         .with_ansi(false);
 
-    let subscriber = Registry::default().with(filter).with(fmt_layer);
+    let subscriber = Registry::default()
+        .with(filter)
+        .with(content_guard())
+        .with(fmt_layer);
 
     Ok((
         subscriber,
@@ -240,6 +272,78 @@ mod tests {
             "event below the reloaded level is missing from the log: {contents}"
         );
 
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    /// 7-4: the RDP drive and audio channel crates print whole messages (file data, paths) at
+    /// debug and trace; even at TRACE only their INFO and above reach the log.
+    #[test]
+    fn channel_content_targets_stay_capped_at_info_at_any_level() {
+        let log_dir = unique_log_dir("content-guard");
+        let (subscriber, guard, _handle) =
+            build_subscriber(&log_dir, Level::TRACE).expect("build_subscriber should succeed");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "ironrdp_rdpdr", "drive-write-data-probe");
+            tracing::trace!(target: "ironrdp_rdpdr::pdu", "drive-read-data-probe");
+            tracing::debug!(target: "ironrdp_rdpsnd::client", "audio-data-probe");
+            tracing::info!(target: "ironrdp_rdpdr", "drive-info-probe");
+            tracing::debug!(target: "ironrdp_session", "other-debug-probe");
+        });
+        drop(guard);
+
+        let contents = read_log_contents(&log_dir);
+        for leaked in [
+            "drive-write-data-probe",
+            "drive-read-data-probe",
+            "audio-data-probe",
+        ] {
+            assert!(!contents.contains(leaked), "{leaked} reached the log");
+        }
+        assert!(contents.contains("drive-info-probe"));
+        assert!(
+            contents.contains("other-debug-probe"),
+            "other crates keep TRACE"
+        );
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    /// The NLA credential path: sspi logs the encoded TSCredentials (password, smart card PIN) and
+    /// Kerberos keys at debug and trace, and the session crate logs the auto-reconnect cookie.
+    /// Each must stay at INFO and above at any level, nested modules included.
+    #[test]
+    fn credential_path_targets_stay_capped_at_info_at_any_level() {
+        let log_dir = unique_log_dir("credential-guard");
+        let (subscriber, guard, _handle) =
+            build_subscriber(&log_dir, Level::TRACE).expect("build_subscriber should succeed");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "sspi::credssp::ts_request", "nla-password-debug-probe");
+            tracing::trace!(target: "sspi::credssp::ts_request", "nla-credentials-trace-probe");
+            tracing::trace!(target: "sspi::kerberos::client::generators", "krb-key-trace-probe");
+            tracing::debug!(target: "sspi", "sspi-root-debug-probe");
+            tracing::debug!(target: "ironrdp_session::x224", "reconnect-cookie-debug-probe");
+            tracing::info!(target: "sspi::credssp", "sspi-info-probe");
+            tracing::info!(target: "ironrdp_session::x224", "session-info-probe");
+            tracing::debug!(target: "ironrdp_session::fast_path", "session-graphics-debug-probe");
+        });
+        drop(guard);
+
+        let contents = read_log_contents(&log_dir);
+        for leaked in [
+            "nla-password-debug-probe",
+            "nla-credentials-trace-probe",
+            "krb-key-trace-probe",
+            "sspi-root-debug-probe",
+            "reconnect-cookie-debug-probe",
+        ] {
+            assert!(!contents.contains(leaked), "{leaked} reached the log");
+        }
+        for kept in [
+            "sspi-info-probe",
+            "session-info-probe",
+            "session-graphics-debug-probe",
+        ] {
+            assert!(contents.contains(kept), "{kept} is missing from the log");
+        }
         let _ = fs::remove_dir_all(&log_dir);
     }
 

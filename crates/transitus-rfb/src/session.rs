@@ -1,9 +1,68 @@
-//! Session-level state that outlives the handshake, including the
-//! persistent weak-auth warning flag (`security.md` section 4).
+//! Session lifecycle (7-9): one call from a byte stream to framebuffer updates, and the
+//! reconnecting connection the app runs per VNC tab.
+//!
+//! - [`SessionState`] is what the handshake leaves for the life of the connection, including
+//!   the persistent weak-auth flag (`security.md` section 4).
+//! - [`RfbSession`] is one connection: [`RfbSession::establish`] runs the security
+//!   negotiation (7-8), `ClientInit`/`ServerInit`, asks for [`PREFERRED_PIXEL_FORMAT`] and
+//!   advertises every decoder (7-7) plus Extended Clipboard; the session loop then decodes
+//!   updates into a [`FramebufferSink`] as RGBA and turns the app's [`SessionHandle`] calls
+//!   into client messages.
+//! - [`RfbConnection`] is the display-oriented `Transport`-style lifecycle: connect, run,
+//!   reconnect with backoff after a transient loss ([`ReconnectPolicy`]), close. A
+//!   user-initiated close, an authentication failure or a refused server identity never
+//!   reconnects.
+//!
+//! # Rules the session enforces
+//!
+//! - **View-only** drops every outbound key, pointer and clipboard message while inbound
+//!   updates keep being applied.
+//! - **Clipboard** transfers are driven by the caller (7-1's `ClipboardBridge` bounds them):
+//!   the session announces local text with `Notify` and provides it on `Request`, and asks for
+//!   remote text only when [`SessionHandle::request_clipboard`] is called. Its `Caps` accept no
+//!   unsolicited data (every size 0), so nothing arrives unless the caller asked. A request the
+//!   server never answers is the caller's timeout; a late answer is discarded.
+//! - **Updates**: ContinuousUpdates once the server confirms it, incremental polling otherwise;
+//!   a full refresh after every resize.
+//! - **Screen layouts** (7-6): ExtendedDesktopSize layouts are reported as
+//!   [`SessionEvent::DesktopLayout`]; only one that changes the framebuffer size resizes it (a
+//!   same-size layout never triggers the full refresh, which would make the server answer with
+//!   another layout forever). [`SessionHandle::set_desktop_size`] is sent only once the server
+//!   has sent a layout, and never in view-only.
+//! - **Flushing**: [`RfbClient`] never flushes, so the loop flushes before every wait.
 
+use std::fmt;
+use std::future::Future;
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::client::{RfbClient, ServerMessage};
+use crate::decoder::{COPY_RECT_ENCODING, CopyRectSource, DecodedRectangle, DecoderRegistry};
+use crate::decoders::common::PixelCodec;
+use crate::decoders::{
+    HEXTILE_ENCODING, TIGHT_ENCODING, TIGHT_PNG_ENCODING, TightCompressionLevel, TightJpegQuality,
+    ZRLE_ENCODING,
+};
+use crate::encodings::EncodingList;
 use crate::error::RfbError;
 use crate::handshake::HandshakeState;
-use crate::security::SecurityRegistry;
+use crate::multimonitor::{ExtendedDesktopSize, SetDesktopSize};
+use crate::pixel_format::PixelFormat;
+use crate::pseudo::continuous_updates::{EnableContinuousUpdates, UpdateMode};
+use crate::pseudo::cursor::CursorImage;
+use crate::pseudo::extended_clipboard::{
+    ClipboardFormat, ClipboardFormats, ClipboardItem, ExtendedClipboardEncoding,
+    ExtendedClipboardMessage,
+};
+use crate::pseudo::{PseudoRectangle, ServerFeatures};
+use crate::security::{
+    Classification, NegotiatedSecurity, SecureStream, SecurityNegotiator, SecurityRegistry,
+};
 use crate::version::ProtocolVersion;
 
 /// State carried for the life of an RFB connection.
@@ -63,11 +122,1000 @@ impl SessionState {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Types shared with the display layer
+// ---------------------------------------------------------------------------------------------
+
+/// The pixel format the session asks for: 32 bits, little-endian, red in the lowest byte, so
+/// a pixel's bytes are already R, G, B (the display's RGBA8 minus alpha).
+pub const PREFERRED_PIXEL_FORMAT: PixelFormat = PixelFormat {
+    bits_per_pixel: 32,
+    depth: 24,
+    big_endian: false,
+    true_colour: true,
+    red_max: 255,
+    green_max: 255,
+    blue_max: 255,
+    red_shift: 0,
+    green_shift: 8,
+    blue_shift: 16,
+};
+
+/// One drawing step of a framebuffer update, in remote framebuffer pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrawOp {
+    /// The framebuffer is now `width` x `height` (at connect and on DesktopSize).
+    Resize { width: u16, height: u16 },
+    /// Opaque RGBA8 pixels, row-major, for the rectangle; `encoding` is the wire encoding it
+    /// arrived in (diagnostics only).
+    Pixels {
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        encoding: i32,
+        rgba: Vec<u8>,
+    },
+    /// Copy the `width` x `height` block at (`src_x`, `src_y`) to (`x`, `y`) (CopyRect).
+    Copy {
+        src_x: u16,
+        src_y: u16,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+    },
+}
+
+/// Where decoded updates go (7-9 implements it over 7-1's `SharedFramebuffer`). `apply` gets
+/// one server update's steps, in order, so an implementation locks once per update. An error
+/// (a rectangle outside the framebuffer, a size it refuses) ends the session as a protocol
+/// error.
+pub trait FramebufferSink: Send {
+    fn apply(&mut self, ops: &[DrawOp]) -> Result<(), String>;
+}
+
+/// Per-connection choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOptions {
+    /// `ClientInit` shared flag: leave other viewers connected.
+    pub shared: bool,
+    /// Start in view-only mode (see [`SessionHandle::set_view_only`]).
+    pub view_only: bool,
+    /// Tight JPEG quality 0-9; `None` keeps Tight lossless.
+    pub jpeg_quality: Option<u8>,
+    /// Tight zlib level 0-9; `None` leaves it to the server.
+    pub compression_level: Option<u8>,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            shared: true,
+            view_only: false,
+            jpeg_quality: None,
+            compression_level: Some(2),
+        }
+    }
+}
+
+impl SessionOptions {
+    /// The `SetEncodings` list: every decoder, the pseudo-encodings the session handles,
+    /// Extended Clipboard and the optional Tight hints.
+    pub fn encodings(&self) -> EncodingList {
+        let mut list = EncodingList::extended();
+        list.push_pseudo(&ExtendedClipboardEncoding);
+        if let Some(level) = self.compression_level {
+            list.push_pseudo(&TightCompressionLevel::new(level));
+        }
+        if let Some(quality) = self.jpeg_quality {
+            list.push_pseudo(&TightJpegQuality::new(quality));
+        }
+        list
+    }
+}
+
+/// What a connection negotiated, for the session's status and warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    /// The desktop name from `ServerInit` (untrusted server text).
+    pub name: String,
+    pub width: u16,
+    pub height: u16,
+    pub state: SessionState,
+    pub security: NegotiatedSecurity,
+}
+
+impl SessionInfo {
+    /// The classification the persistent unencrypted-connection indicator reads.
+    pub fn classification(&self) -> Classification {
+        self.security.classification()
+    }
+}
+
+/// Connection state reported by [`RfbConnection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkState {
+    Connecting,
+    /// The link was lost; attempt `attempt` of `max_attempts` starts after `delay`.
+    Reconnecting {
+        attempt: u32,
+        max_attempts: u32,
+        delay: Duration,
+        reason: String,
+    },
+    /// Ended for good: `None` when the user closed it, otherwise why.
+    Closed {
+        error: Option<String>,
+    },
+}
+
+/// What a connection reports to its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    Link(LinkState),
+    Connected(SessionInfo),
+    /// Updates reached the sink since the owner last called
+    /// [`SessionHandle::redraw_taken`]; at most one is outstanding at a time.
+    Redraw,
+    Cursor(CursorImage),
+    /// The server confirmed optional extensions (QEMU key events, ContinuousUpdates, ...).
+    Features(ServerFeatures),
+    Bell,
+    /// Clipboard text the server pushed (legacy cut text, or an unrequested `Provide`).
+    ClipboardText(String),
+    /// The server announced clipboard text (Extended Clipboard `Notify`); fetch it with
+    /// [`SessionHandle::request_clipboard`] if policy allows.
+    ClipboardOffered,
+    /// The server's screen layout, or its answer to [`SessionHandle::set_desktop_size`] (7-6).
+    /// A size change in it already reached the sink as a [`DrawOp::Resize`].
+    DesktopLayout(ExtendedDesktopSize),
+}
+
+type Reply<T> = oneshot::Sender<Result<T, String>>;
+
+enum Command {
+    Key {
+        down: bool,
+        keysym: u32,
+        keycode: Option<u32>,
+    },
+    Pointer {
+        buttons: u8,
+        x: u16,
+        y: u16,
+    },
+    ViewOnly(bool),
+    SendClipboard(String, Reply<()>),
+    RequestClipboard(Reply<String>),
+    Refresh,
+    SetDesktopSize(SetDesktopSize),
+    Close,
+}
+
+/// Commands queued while the network is slow before input is dropped.
+const COMMAND_QUEUE: usize = 4096;
+
+/// The owner's side of a connection: input, clipboard, view-only and close. Cheap to clone;
+/// calls never block (input is dropped, not queued without bound, when the link stalls).
+#[derive(Clone)]
+pub struct SessionHandle {
+    tx: mpsc::Sender<Command>,
+    redraw: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for SessionHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionHandle")
+    }
+}
+
+impl SessionHandle {
+    fn push(&self, command: Command) -> bool {
+        self.tx.try_send(command).is_ok()
+    }
+
+    /// A key transition: `keysym` is an X11 keysym; `keycode` the QEMU "QNum" hardware code,
+    /// sent in a QEMU extended key event when the server confirmed support.
+    pub fn key(&self, down: bool, keysym: u32, keycode: Option<u32>) -> bool {
+        self.push(Command::Key {
+            down,
+            keysym,
+            keycode,
+        })
+    }
+
+    /// The pointer position and button mask (bit N = button N+1 held).
+    pub fn pointer(&self, buttons: u8, x: u16, y: u16) -> bool {
+        self.push(Command::Pointer { buttons, x, y })
+    }
+
+    pub fn set_view_only(&self, view_only: bool) -> bool {
+        self.push(Command::ViewOnly(view_only))
+    }
+
+    /// Asks for a full (non-incremental) update.
+    pub fn refresh(&self) -> bool {
+        self.push(Command::Refresh)
+    }
+
+    /// Asks the server for a desktop size and screen layout (checked against the client's
+    /// ceiling when `request` was built). The answer arrives as [`SessionEvent::DesktopLayout`].
+    /// Dropped in view-only and before the server has sent a layout
+    /// ([`ServerFeatures::extended_desktop_size`]), since the spec forbids sending it then.
+    pub fn set_desktop_size(&self, request: SetDesktopSize) -> bool {
+        self.push(Command::SetDesktopSize(request))
+    }
+
+    /// Ends the connection for good (no reconnect).
+    pub fn close(&self) -> bool {
+        self.push(Command::Close)
+    }
+
+    /// Offers local clipboard text to the server. Resolves once announced (Extended Clipboard,
+    /// provided when the server asks) or sent (legacy cut text, Latin-1). Refused in view-only.
+    pub fn send_clipboard(
+        &self,
+        text: String,
+    ) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        let (reply, answer) = oneshot::channel();
+        let queued = self.push(Command::SendClipboard(text, reply));
+        async move { settle(queued, answer).await }
+    }
+
+    /// Fetches the server's clipboard text (after [`SessionEvent::ClipboardOffered`]). Never
+    /// resolves if the server never answers: bound it (7-1's `ClipboardBridge`).
+    pub fn request_clipboard(&self) -> impl Future<Output = Result<String, String>> + Send + use<> {
+        let (reply, answer) = oneshot::channel();
+        let queued = self.push(Command::RequestClipboard(reply));
+        async move { settle(queued, answer).await }
+    }
+
+    /// Acknowledges a [`SessionEvent::Redraw`], so the next update sends another.
+    pub fn redraw_taken(&self) {
+        self.redraw.store(false, Ordering::Release);
+    }
+}
+
+async fn settle<T>(
+    queued: bool,
+    answer: oneshot::Receiver<Result<T, String>>,
+) -> Result<T, String> {
+    if !queued {
+        return Err("the session is not accepting commands".to_owned());
+    }
+    answer.await.unwrap_or_else(|_| {
+        Err("the session ended or a newer transfer replaced this one".to_owned())
+    })
+}
+
+/// Sends events, collapsing redraw notifications until the owner takes the last one.
+struct Events {
+    deliver: Box<dyn Fn(SessionEvent) -> bool + Send + Sync>,
+    redraw: Arc<AtomicBool>,
+}
+
+impl Events {
+    /// False when the owner is gone.
+    fn send(&self, event: SessionEvent) -> bool {
+        (self.deliver)(event)
+    }
+
+    fn redraw(&self) -> bool {
+        if self.redraw.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        self.send(SessionEvent::Redraw)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One connection
+// ---------------------------------------------------------------------------------------------
+
+/// Why [`RfbSession::run`] returned without an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// [`SessionHandle::close`].
+    Closed,
+    /// Every handle or the event receiver was dropped.
+    OwnerGone,
+}
+
+/// One established RFB connection. See the module docs.
+pub struct RfbSession<S> {
+    client: RfbClient<BufReader<SecureStream<S>>>,
+    format: PixelFormat,
+    codec: PixelCodec,
+    width: u16,
+    height: u16,
+    info: SessionInfo,
+    view_only: bool,
+    mode: UpdateMode,
+    features: ServerFeatures,
+    /// Local text announced with `Notify`, provided on `Request`.
+    offered: Option<String>,
+    /// The caller waiting for the server's `Provide`.
+    waiting: Option<Reply<String>>,
+}
+
+impl<S> fmt::Debug for RfbSession<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RfbSession")
+            .field("info", &self.info)
+            .field("view_only", &self.view_only)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S> RfbSession<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    /// Negotiates security over `stream`, initialises the session and asks for the first full
+    /// update.
+    pub async fn establish(
+        stream: S,
+        negotiator: &SecurityNegotiator,
+        options: &SessionOptions,
+    ) -> Result<Self, RfbError> {
+        let negotiated = negotiator.negotiate(stream).await?;
+        let state = negotiated.session();
+        let security = negotiated.security();
+        let mut client = negotiated
+            .into_client()
+            .with_decoder_registry(DecoderRegistry::with_extended())
+            .map_stream(BufReader::new);
+        let init = client.init(options.shared).await?;
+        client.set_pixel_format(&PREFERRED_PIXEL_FORMAT).await?;
+        client.set_encodings(&options.encodings()).await?;
+        client
+            .request_framebuffer_update(
+                false,
+                0,
+                0,
+                init.framebuffer_width,
+                init.framebuffer_height,
+            )
+            .await?;
+        client.stream_mut().flush().await?;
+        let info = SessionInfo {
+            name: init.name,
+            width: init.framebuffer_width,
+            height: init.framebuffer_height,
+            state,
+            security,
+        };
+        Ok(Self {
+            client,
+            format: PREFERRED_PIXEL_FORMAT,
+            codec: PixelCodec::new(&PREFERRED_PIXEL_FORMAT)?,
+            width: info.width,
+            height: info.height,
+            info,
+            view_only: options.view_only,
+            mode: UpdateMode::Polling,
+            features: ServerFeatures::default(),
+            offered: None,
+            waiting: None,
+        })
+    }
+
+    pub fn info(&self) -> &SessionInfo {
+        &self.info
+    }
+
+    /// Runs until the owner closes the session or the connection fails.
+    async fn run(
+        mut self,
+        sink: &mut dyn FramebufferSink,
+        commands: &mut mpsc::Receiver<Command>,
+        events: &Events,
+    ) -> Result<Ended, RfbError> {
+        let initial = [DrawOp::Resize {
+            width: self.width,
+            height: self.height,
+        }];
+        sink.apply(&initial).map_err(RfbError::Protocol)?;
+        loop {
+            self.client.stream_mut().flush().await?;
+            tokio::select! {
+                command = commands.recv() => {
+                    let Some(command) = command else {
+                        return Ok(Ended::OwnerGone);
+                    };
+                    if self.command(command).await? {
+                        return Ok(Ended::Closed);
+                    }
+                }
+                ready = readable(self.client.stream_mut()) => {
+                    ready?;
+                    let message = self.client.read_server_message(&self.format).await?;
+                    if !self.message(message, sink, events).await? {
+                        return Ok(Ended::OwnerGone);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Handles one command; true when it closes the session.
+    async fn command(&mut self, command: Command) -> Result<bool, RfbError> {
+        match command {
+            Command::Key {
+                down,
+                keysym,
+                keycode,
+            } if !self.view_only => match keycode {
+                Some(keycode) => {
+                    self.client
+                        .send_key_event_with_keycode(down, keysym, keycode)
+                        .await?
+                }
+                None => self.client.send_key_event(down, keysym).await?,
+            },
+            Command::Pointer { buttons, x, y } if !self.view_only => {
+                let x = x.min(self.width.saturating_sub(1));
+                let y = y.min(self.height.saturating_sub(1));
+                self.client.send_pointer_event(buttons, x, y).await?;
+            }
+            Command::SetDesktopSize(request) if !self.view_only => {
+                if self.client.features().extended_desktop_size() {
+                    self.client
+                        .stream_mut()
+                        .write_all(&request.to_bytes())
+                        .await?;
+                } else {
+                    tracing::debug!("SetDesktopSize dropped: the server sent no screen layout");
+                }
+            }
+            Command::Key { .. } | Command::Pointer { .. } | Command::SetDesktopSize(_) => {}
+            Command::ViewOnly(view_only) => self.view_only = view_only,
+            Command::SendClipboard(_, reply) if self.view_only => {
+                let _ = reply.send(Err("view-only sessions send no clipboard".to_owned()));
+            }
+            Command::SendClipboard(text, reply) => {
+                if self.extended_clipboard() {
+                    self.offered = Some(text);
+                    self.client
+                        .send_extended_clipboard(&ExtendedClipboardMessage::Notify(
+                            ClipboardFormats::text(),
+                        ))
+                        .await?;
+                } else {
+                    self.client.send_cut_text(&latin1(&text)).await?;
+                }
+                let _ = reply.send(Ok(()));
+            }
+            Command::RequestClipboard(reply) => {
+                if self.extended_clipboard() {
+                    // A newer request replaces an unanswered one (its caller sees an error).
+                    self.waiting = Some(reply);
+                    self.client
+                        .send_extended_clipboard(&ExtendedClipboardMessage::Request(
+                            ClipboardFormats::text(),
+                        ))
+                        .await?;
+                } else {
+                    let _ = reply.send(Err(
+                        "the server pushes its clipboard as cut text; there is nothing to request"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Command::Refresh => {
+                self.client
+                    .request_framebuffer_update(false, 0, 0, self.width, self.height)
+                    .await?;
+            }
+            Command::Close => return Ok(true),
+        }
+        Ok(false)
+    }
+
+    fn extended_clipboard(&self) -> bool {
+        self.client.features().extended_clipboard()
+    }
+
+    /// Handles one server message; false when the owner is gone.
+    async fn message(
+        &mut self,
+        message: ServerMessage,
+        sink: &mut dyn FramebufferSink,
+        events: &Events,
+    ) -> Result<bool, RfbError> {
+        let mut alive = true;
+        match message {
+            ServerMessage::FramebufferUpdate(rectangles) => {
+                let Steps {
+                    ops,
+                    cursor,
+                    resized,
+                    layouts,
+                } = self.draw_ops(&rectangles)?;
+                if !ops.is_empty() {
+                    sink.apply(&ops).map_err(RfbError::Protocol)?;
+                    alive &= events.redraw();
+                }
+                if let Some(cursor) = cursor {
+                    alive &= events.send(SessionEvent::Cursor(cursor));
+                }
+                for layout in layouts {
+                    alive &= events.send(SessionEvent::DesktopLayout(layout));
+                }
+                if resized {
+                    self.after_resize().await?;
+                } else if self.mode == UpdateMode::Polling {
+                    self.mode = self
+                        .client
+                        .request_updates(0, 0, self.width, self.height)
+                        .await?;
+                }
+            }
+            ServerMessage::EndOfContinuousUpdates => {
+                self.mode = self
+                    .client
+                    .request_updates(0, 0, self.width, self.height)
+                    .await?;
+            }
+            ServerMessage::Bell => alive &= events.send(SessionEvent::Bell),
+            ServerMessage::ServerCutText(bytes) => {
+                let text = bytes.iter().map(|byte| char::from(*byte)).collect();
+                alive &= events.send(SessionEvent::ClipboardText(text));
+            }
+            ServerMessage::ExtendedClipboard(message) => {
+                alive &= self.clipboard(message, events).await?;
+            }
+            ServerMessage::Fence(_) => {}
+        }
+        let features = self.client.features();
+        if features != self.features {
+            self.features = features;
+            alive &= events.send(SessionEvent::Features(features));
+        }
+        Ok(alive)
+    }
+
+    async fn clipboard(
+        &mut self,
+        message: ExtendedClipboardMessage,
+        events: &Events,
+    ) -> Result<bool, RfbError> {
+        match message {
+            ExtendedClipboardMessage::Caps { .. } => {
+                // Every size 0: the server announces with Notify and sends only what we ask.
+                let caps = ExtendedClipboardMessage::Caps {
+                    formats: ClipboardFormats::text(),
+                    max_sizes: vec![0],
+                };
+                self.client.send_extended_clipboard(&caps).await?;
+            }
+            ExtendedClipboardMessage::Notify(formats) => {
+                if formats.contains(ClipboardFormat::Text) {
+                    return Ok(events.send(SessionEvent::ClipboardOffered));
+                }
+            }
+            ExtendedClipboardMessage::Request(formats) => {
+                if let (true, Some(text)) = (formats.contains(ClipboardFormat::Text), &self.offered)
+                    && !self.view_only
+                {
+                    let provide =
+                        ExtendedClipboardMessage::Provide(vec![ClipboardItem::from_text(text)]);
+                    self.client.send_extended_clipboard(&provide).await?;
+                }
+            }
+            ExtendedClipboardMessage::Peek => {
+                let formats = if self.offered.is_some() && !self.view_only {
+                    ClipboardFormats::text()
+                } else {
+                    ClipboardFormats::default()
+                };
+                self.client
+                    .send_extended_clipboard(&ExtendedClipboardMessage::Notify(formats))
+                    .await?;
+            }
+            ExtendedClipboardMessage::Provide(items) => {
+                let Some(text) = items.iter().find_map(ClipboardItem::text) else {
+                    return Ok(true);
+                };
+                match self.waiting.take() {
+                    // The answer to a request whose caller gave up (timeout, abort) is dropped.
+                    Some(reply) => {
+                        let _ = reply.send(Ok(text));
+                    }
+                    None => return Ok(events.send(SessionEvent::ClipboardText(text))),
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The drawing steps of one update, the newest cursor shape, whether it resized and the
+    /// screen layouts it carried.
+    fn draw_ops(&mut self, rectangles: &[DecodedRectangle]) -> Result<Steps, RfbError> {
+        let mut ops = Vec::with_capacity(rectangles.len());
+        let mut cursor = None;
+        let mut resized = false;
+        let mut layouts = Vec::new();
+        for rectangle in rectangles {
+            let header = rectangle.header;
+            match header.encoding {
+                COPY_RECT_ENCODING => {
+                    let source = CopyRectSource::from_payload(&rectangle.data)?;
+                    ops.push(DrawOp::Copy {
+                        src_x: source.src_x,
+                        src_y: source.src_y,
+                        x: header.x,
+                        y: header.y,
+                        width: header.width,
+                        height: header.height,
+                    });
+                }
+                encoding if is_pixel_encoding(encoding) => ops.push(DrawOp::Pixels {
+                    x: header.x,
+                    y: header.y,
+                    width: header.width,
+                    height: header.height,
+                    encoding,
+                    rgba: self.rgba(&rectangle.data)?,
+                }),
+                _ => match PseudoRectangle::from_rectangle(rectangle)? {
+                    Some(PseudoRectangle::Cursor(image)) => cursor = Some(image),
+                    Some(PseudoRectangle::DesktopSize(size)) => {
+                        self.width = size.width;
+                        self.height = size.height;
+                        resized = true;
+                        ops.push(DrawOp::Resize {
+                            width: size.width,
+                            height: size.height,
+                        });
+                    }
+                    Some(PseudoRectangle::ExtendedDesktopSize(layout)) => {
+                        let size = (layout.layout.width(), layout.layout.height());
+                        // A refusal's fields are undefined; a same-size layout keeps the pixels.
+                        if !layout.is_refusal() && size != (self.width, self.height) {
+                            (self.width, self.height) = size;
+                            resized = true;
+                            ops.push(DrawOp::Resize {
+                                width: size.0,
+                                height: size.1,
+                            });
+                        }
+                        layouts.push(layout);
+                    }
+                    // Extension markers (Fence, ContinuousUpdates, QEMU keys): features only.
+                    None => {}
+                },
+            }
+        }
+        Ok(Steps {
+            ops,
+            cursor,
+            resized,
+            layouts,
+        })
+    }
+
+    /// Converts decoded pixels in the negotiated format to opaque RGBA8.
+    fn rgba(&self, data: &[u8]) -> Result<Vec<u8>, RfbError> {
+        if self.format == PREFERRED_PIXEL_FORMAT {
+            let mut rgba = data.to_vec();
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+            return Ok(rgba);
+        }
+        let bytes = self.codec.bytes_per_pixel();
+        let mut rgba = Vec::with_capacity(data.len() / bytes * 4);
+        for pixel in data.chunks_exact(bytes) {
+            let (r, g, b) = self.codec.unpack_rgb(pixel)?;
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+        Ok(rgba)
+    }
+
+    /// After a resize: a full refresh of the new area, and ContinuousUpdates re-aimed at it.
+    async fn after_resize(&mut self) -> Result<(), RfbError> {
+        let (width, height) = (self.width, self.height);
+        if self.mode == UpdateMode::Continuous {
+            let enable = EnableContinuousUpdates {
+                enable: true,
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            self.client
+                .stream_mut()
+                .write_all(&enable.to_bytes())
+                .await?;
+        }
+        self.client
+            .request_framebuffer_update(false, 0, 0, width, height)
+            .await
+    }
+}
+
+/// What one `FramebufferUpdate` asks of the sink and the owner.
+struct Steps {
+    ops: Vec<DrawOp>,
+    cursor: Option<CursorImage>,
+    resized: bool,
+    layouts: Vec<ExtendedDesktopSize>,
+}
+
+fn is_pixel_encoding(encoding: i32) -> bool {
+    matches!(
+        encoding,
+        crate::decoder::RAW_ENCODING
+            | HEXTILE_ENCODING
+            | TIGHT_ENCODING
+            | ZRLE_ENCODING
+            | TIGHT_PNG_ENCODING
+    )
+}
+
+/// Waits until at least one byte is buffered, without consuming it (cancel-safe).
+async fn readable<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<(), RfbError> {
+    if reader.fill_buf().await?.is_empty() {
+        return Err(RfbError::Io(io::Error::from(io::ErrorKind::UnexpectedEof)));
+    }
+    Ok(())
+}
+
+/// Legacy cut text is ISO 8859-1: characters outside it become `?`.
+fn latin1(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reconnecting connection
+// ---------------------------------------------------------------------------------------------
+
+/// When to reconnect after the link is lost. Only transport failures of a session that was up
+/// are retried; see [`is_transient`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconnectPolicy {
+    /// Attempts after a loss before giving up; 0 disables reconnecting.
+    pub max_attempts: u32,
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+}
+
+impl Default for ReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(30),
+        }
+    }
+}
+
+impl ReconnectPolicy {
+    /// The wait before attempt `attempt` (1-based): doubling from `initial_backoff`, capped.
+    pub fn backoff(&self, attempt: u32) -> Duration {
+        let factor = 1u32
+            .checked_shl(attempt.saturating_sub(1).min(16))
+            .unwrap_or(u32::MAX);
+        self.initial_backoff
+            .saturating_mul(factor)
+            .min(self.max_backoff)
+    }
+}
+
+/// Transport failures (reset, EOF, refused, timeout) are worth a reconnect; authentication,
+/// identity, negotiation and protocol errors are not - retrying cannot fix them and could hide
+/// an attack.
+pub fn is_transient(error: &RfbError) -> bool {
+    matches!(error, RfbError::Io(_))
+}
+
+/// Aborts the connection task when dropped.
+#[derive(Debug)]
+pub struct ConnectionTask(tokio::task::JoinHandle<()>);
+
+impl Drop for ConnectionTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A running, reconnecting VNC connection: its handle, its events and its task (aborted on
+/// drop). See the module docs.
+#[derive(Debug)]
+pub struct RfbConnection {
+    pub handle: SessionHandle,
+    pub events: mpsc::UnboundedReceiver<SessionEvent>,
+    pub task: ConnectionTask,
+}
+
+impl RfbConnection {
+    /// Starts connecting on the current tokio runtime. `connect` opens a fresh stream for every
+    /// attempt (a TCP socket, an SSH tunnel, ...). Events arrive on [`Self::events`].
+    pub fn spawn<F, Fut, S>(
+        connect: F,
+        negotiator: SecurityNegotiator,
+        options: SessionOptions,
+        policy: ReconnectPolicy,
+        sink: Box<dyn FramebufferSink>,
+    ) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = io::Result<S>> + Send + 'static,
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (tx, events) = mpsc::unbounded_channel();
+        let deliver = move |event| tx.send(event).is_ok();
+        let (handle, task) = Self::spawn_with(connect, negotiator, options, policy, sink, deliver);
+        Self {
+            handle,
+            events,
+            task,
+        }
+    }
+
+    /// Like [`Self::spawn`], handing every event to `deliver` (false = the owner is gone, which
+    /// ends the connection), for owners that tag and merge the events of many connections.
+    pub fn spawn_with<F, Fut, S>(
+        connect: F,
+        negotiator: SecurityNegotiator,
+        options: SessionOptions,
+        policy: ReconnectPolicy,
+        sink: Box<dyn FramebufferSink>,
+        deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
+    ) -> (SessionHandle, ConnectionTask)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = io::Result<S>> + Send + 'static,
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel(COMMAND_QUEUE);
+        let redraw = Arc::new(AtomicBool::new(false));
+        let handle = SessionHandle {
+            tx,
+            redraw: redraw.clone(),
+        };
+        let supervisor = Supervisor {
+            negotiator,
+            options,
+            policy,
+            sink,
+            commands: rx,
+            events: Events {
+                deliver: Box::new(deliver),
+                redraw,
+            },
+        };
+        let task = tokio::spawn(supervisor.run(connect));
+        (handle, ConnectionTask(task))
+    }
+}
+
+async fn connect_once<F, Fut, S>(
+    connect: &F,
+    negotiator: &SecurityNegotiator,
+    options: &SessionOptions,
+) -> Result<RfbSession<S>, RfbError>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = io::Result<S>>,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let stream = connect().await?;
+    RfbSession::establish(stream, negotiator, options).await
+}
+
+struct Supervisor {
+    negotiator: SecurityNegotiator,
+    options: SessionOptions,
+    policy: ReconnectPolicy,
+    sink: Box<dyn FramebufferSink>,
+    commands: mpsc::Receiver<Command>,
+    events: Events,
+}
+
+impl Supervisor {
+    async fn run<F, Fut, S>(mut self, connect: F)
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = io::Result<S>>,
+        S: AsyncRead + AsyncWrite + Unpin + Send,
+    {
+        let mut attempt = 0u32;
+        let mut was_up = false;
+        if !self.events.send(SessionEvent::Link(LinkState::Connecting)) {
+            return;
+        }
+        loop {
+            let error = match connect_once(&connect, &self.negotiator, &self.options).await {
+                Ok(session) => {
+                    attempt = 0;
+                    was_up = true;
+                    if !self
+                        .events
+                        .send(SessionEvent::Connected(session.info().clone()))
+                    {
+                        return;
+                    }
+                    match session
+                        .run(self.sink.as_mut(), &mut self.commands, &self.events)
+                        .await
+                    {
+                        Ok(Ended::Closed) => return self.closed(None),
+                        Ok(Ended::OwnerGone) => return,
+                        Err(error) => error,
+                    }
+                }
+                Err(error) => error,
+            };
+            if !(was_up && is_transient(&error)) {
+                return self.closed(Some(error.to_string()));
+            }
+            attempt += 1;
+            if attempt > self.policy.max_attempts {
+                return self.closed(Some(format!(
+                    "{error} (gave up after {} reconnect attempts)",
+                    self.policy.max_attempts
+                )));
+            }
+            let delay = self.policy.backoff(attempt);
+            let state = LinkState::Reconnecting {
+                attempt,
+                max_attempts: self.policy.max_attempts,
+                delay,
+                reason: error.to_string(),
+            };
+            if !self.events.send(SessionEvent::Link(state)) || !self.wait(delay).await {
+                return;
+            }
+        }
+    }
+
+    /// Sleeps before a reconnect attempt, still honouring commands: input is dropped (nothing
+    /// to send it to), view-only is remembered, close ends it. False when the connection ends.
+    async fn wait(&mut self, delay: Duration) -> bool {
+        let sleep = tokio::time::sleep(delay);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                () = &mut sleep => return true,
+                command = self.commands.recv() => match command {
+                    None => return false,
+                    Some(Command::Close) => {
+                        self.closed(None);
+                        return false;
+                    }
+                    Some(Command::ViewOnly(view_only)) => self.options.view_only = view_only,
+                    Some(Command::SendClipboard(_, reply)) => {
+                        let _ = reply.send(Err("reconnecting".to_owned()));
+                    }
+                    Some(Command::RequestClipboard(reply)) => {
+                        let _ = reply.send(Err("reconnecting".to_owned()));
+                    }
+                    Some(_) => {}
+                },
+            }
+        }
+    }
+
+    fn closed(&self, error: Option<String>) {
+        let _ = self
+            .events
+            .send(SessionEvent::Link(LinkState::Closed { error }));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security::SecurityType;
-    use std::sync::Arc;
+    use crate::multimonitor::{EXTENDED_DESKTOP_SIZE_ENCODING, LayoutReason, Screen};
+    use crate::security::{Credentials, SecurityType, VNC_AUTH_ID, vnc_auth_response};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncReadExt, DuplexStream};
 
     /// A hypothetical strong future security type (VeNCrypt's real id),
     /// standing in for 7-8's not-yet-implemented registrations to prove the
@@ -121,5 +1169,679 @@ mod tests {
         let state = HandshakeState::AwaitingVersion;
         let err = SessionState::from_handshake(state, &registry).unwrap_err();
         assert!(matches!(err, RfbError::InvalidTransition(_)));
+    }
+
+    // ---- a scripted server ----
+
+    const PASSWORD: &[u8] = b"hunter2";
+    const CHALLENGE: [u8; 16] = [7; 16];
+
+    /// The server end of one connection, after ServerInit and the client's setup messages.
+    struct Server {
+        io: DuplexStream,
+        encodings: Vec<i32>,
+    }
+
+    impl Server {
+        /// Runs the server side up to the client's first update request. `security` is 1
+        /// (None) or 2 (VNC auth with [`PASSWORD`]).
+        async fn accept(mut io: DuplexStream, security: u8, width: u16, height: u16) -> Self {
+            io.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut greeting = [0u8; 12];
+            io.read_exact(&mut greeting).await.unwrap();
+            io.write_all(&[1, security]).await.unwrap();
+            assert_eq!(io.read_u8().await.unwrap(), security);
+            if security == VNC_AUTH_ID {
+                io.write_all(&CHALLENGE).await.unwrap();
+                let mut response = [0u8; 16];
+                io.read_exact(&mut response).await.unwrap();
+                let ok = response == vnc_auth_response(PASSWORD, &CHALLENGE);
+                io.write_u32(u32::from(!ok)).await.unwrap();
+                if !ok {
+                    io.write_u32(6).await.unwrap();
+                    io.write_all(b"denied").await.unwrap();
+                    return Self {
+                        io,
+                        encodings: Vec::new(),
+                    };
+                }
+            } else {
+                io.write_u32(0).await.unwrap();
+            }
+            let _shared = io.read_u8().await.unwrap();
+            let mut init = Vec::new();
+            init.extend_from_slice(&width.to_be_bytes());
+            init.extend_from_slice(&height.to_be_bytes());
+            init.extend_from_slice(&PixelFormat::rgb_888().to_bytes());
+            init.extend_from_slice(&4u32.to_be_bytes());
+            init.extend_from_slice(b"test");
+            io.write_all(&init).await.unwrap();
+
+            let mut set_pixel_format = [0u8; 20];
+            io.read_exact(&mut set_pixel_format).await.unwrap();
+            assert_eq!(set_pixel_format[0], 0);
+            let mut header = [0u8; 4];
+            io.read_exact(&mut header).await.unwrap();
+            assert_eq!(header[0], 2);
+            let count = u16::from_be_bytes([header[2], header[3]]);
+            let mut encodings = Vec::new();
+            for _ in 0..count {
+                encodings.push(io.read_i32().await.unwrap());
+            }
+            let mut request = [0u8; 10];
+            io.read_exact(&mut request).await.unwrap();
+            assert_eq!(request[..2], [3, 0], "a full update request first");
+            Self { io, encodings }
+        }
+
+        /// A one-rectangle Raw update of `rgba`-ish pixels (the client asked for R,G,B,X).
+        async fn raw_update(&mut self, x: u16, y: u16, width: u16, height: u16, rgbx: [u8; 4]) {
+            let mut bytes = vec![0u8, 0, 0, 1];
+            for value in [x, y, width, height] {
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            bytes.extend_from_slice(&0i32.to_be_bytes());
+            for _ in 0..usize::from(width) * usize::from(height) {
+                bytes.extend_from_slice(&rgbx);
+            }
+            self.io.write_all(&bytes).await.unwrap();
+        }
+
+        async fn extended_clipboard(&mut self, message: &ExtendedClipboardMessage) {
+            let mut wire = Vec::new();
+            message.send(&mut wire).await.unwrap();
+            wire[0] = 3; // ServerCutText
+            self.io.write_all(&wire).await.unwrap();
+        }
+
+        /// Reads one client message of a type this server expects, returning its bytes.
+        async fn client_message(&mut self) -> Vec<u8> {
+            let kind = self.io.read_u8().await.unwrap();
+            let rest = match kind {
+                3 => 9,
+                4 => 7,
+                5 => 5,
+                6 => {
+                    let mut head = [0u8; 7];
+                    self.io.read_exact(&mut head).await.unwrap();
+                    let len = i32::from_be_bytes(head[3..7].try_into().unwrap());
+                    let mut body = vec![0u8; len.unsigned_abs() as usize];
+                    self.io.read_exact(&mut body).await.unwrap();
+                    let mut all = vec![kind];
+                    all.extend_from_slice(&head);
+                    all.extend_from_slice(&body);
+                    return all;
+                }
+                crate::multimonitor::SET_DESKTOP_SIZE_MESSAGE => {
+                    let mut head = [0u8; 7];
+                    self.io.read_exact(&mut head).await.unwrap();
+                    let mut body = vec![0u8; usize::from(head[5]) * 16];
+                    self.io.read_exact(&mut body).await.unwrap();
+                    let mut all = vec![kind];
+                    all.extend_from_slice(&head);
+                    all.extend_from_slice(&body);
+                    return all;
+                }
+                other => panic!("unexpected client message {other}"),
+            };
+            let mut body = vec![0u8; rest];
+            self.io.read_exact(&mut body).await.unwrap();
+            let mut all = vec![kind];
+            all.extend_from_slice(&body);
+            all
+        }
+    }
+
+    /// Records what reached the sink.
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Vec<DrawOp>>>);
+
+    impl FramebufferSink for Recorder {
+        fn apply(&mut self, ops: &[DrawOp]) -> Result<(), String> {
+            self.0.lock().unwrap().extend_from_slice(ops);
+            Ok(())
+        }
+    }
+
+    impl Recorder {
+        fn pixels(&self) -> usize {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|op| matches!(op, DrawOp::Pixels { .. }))
+                .count()
+        }
+    }
+
+    type Accepted = mpsc::UnboundedReceiver<DuplexStream>;
+
+    /// A connect function handing out duplex pipes; the far ends arrive on the receiver.
+    fn pipes() -> (
+        impl Fn() -> std::future::Ready<io::Result<DuplexStream>> + Send + Sync + 'static,
+        Accepted,
+        Arc<AtomicUsize>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = count.clone();
+        let connect = move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let (near, far) = tokio::io::duplex(1 << 16);
+            let _ = tx.send(far);
+            std::future::ready(Ok(near))
+        };
+        (connect, rx, count)
+    }
+
+    fn negotiator(password: Option<&[u8]>) -> SecurityNegotiator {
+        let credentials = match password {
+            Some(password) => Credentials::new().with_password(password),
+            None => Credentials::new(),
+        };
+        SecurityNegotiator::new("vnc.test", 5900).with_credentials(credentials)
+    }
+
+    async fn next(events: &mut mpsc::UnboundedReceiver<SessionEvent>) -> SessionEvent {
+        tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("an event in time")
+            .expect("the connection is alive")
+    }
+
+    async fn until(
+        events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+        mut wanted: impl FnMut(&SessionEvent) -> bool,
+    ) -> SessionEvent {
+        loop {
+            let event = next(events).await;
+            if wanted(&event) {
+                return event;
+            }
+        }
+    }
+
+    fn spawn(
+        password: Option<&[u8]>,
+        options: SessionOptions,
+        policy: ReconnectPolicy,
+    ) -> (RfbConnection, Accepted, Arc<AtomicUsize>, Recorder) {
+        let (connect, accepted, count) = pipes();
+        let recorder = Recorder::default();
+        let connection = RfbConnection::spawn(
+            connect,
+            negotiator(password),
+            options,
+            policy,
+            Box::new(recorder.clone()),
+        );
+        (connection, accepted, count, recorder)
+    }
+
+    #[tokio::test]
+    async fn vnc_auth_connects_decodes_rgba_and_keeps_the_weak_auth_flag() {
+        let (mut connection, mut accepted, _, recorder) = spawn(
+            Some(PASSWORD),
+            SessionOptions::default(),
+            ReconnectPolicy::default(),
+        );
+        let far = accepted.recv().await.unwrap();
+        let mut server = Server::accept(far, VNC_AUTH_ID, 64, 48).await;
+
+        let SessionEvent::Connected(info) = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (info.width, info.height, info.name.as_str()),
+            (64, 48, "test")
+        );
+        assert!(info.state.weak_auth);
+        assert!(info.classification().is_unencrypted());
+        assert!(
+            server
+                .encodings
+                .contains(&crate::pseudo::extended_clipboard::EXTENDED_CLIPBOARD_ENCODING)
+        );
+
+        server.raw_update(1, 2, 2, 1, [10, 20, 30, 0]).await;
+        until(&mut connection.events, |e| *e == SessionEvent::Redraw).await;
+        let ops = recorder.0.lock().unwrap().clone();
+        assert_eq!(
+            ops[0],
+            DrawOp::Resize {
+                width: 64,
+                height: 48
+            }
+        );
+        assert_eq!(
+            ops[1],
+            DrawOp::Pixels {
+                x: 1,
+                y: 2,
+                width: 2,
+                height: 1,
+                encoding: 0,
+                rgba: vec![10, 20, 30, 255, 10, 20, 30, 255],
+            }
+        );
+        // Polling: the next incremental request follows the update.
+        assert_eq!(server.client_message().await[..2], [3, 1]);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_fails_without_reconnecting() {
+        let (mut connection, mut accepted, count, _) = spawn(
+            Some(b"wrong"),
+            SessionOptions::default(),
+            ReconnectPolicy::default(),
+        );
+        let far = accepted.recv().await.unwrap();
+        let _server = Server::accept(far, VNC_AUTH_ID, 8, 8).await;
+        let event = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Link(LinkState::Closed { .. }))
+        })
+        .await;
+        assert!(
+            matches!(event, SessionEvent::Link(LinkState::Closed { error: Some(ref e) }) if e.contains("denied"))
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn view_only_drops_every_outbound_event_but_still_applies_updates() {
+        let options = SessionOptions {
+            view_only: true,
+            ..SessionOptions::default()
+        };
+        let (mut connection, mut accepted, _, recorder) =
+            spawn(None, options, ReconnectPolicy::default());
+        let far = accepted.recv().await.unwrap();
+        let mut server = Server::accept(far, 1, 16, 16).await;
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+
+        let handle = connection.handle.clone();
+        assert!(handle.key(true, 0x61, Some(0x1E)));
+        assert!(handle.key(false, 0x61, None));
+        assert!(handle.pointer(1, 3, 3));
+        let refused = handle.send_clipboard("secret".into()).await;
+        assert!(refused.is_err(), "no clipboard leaves a view-only session");
+
+        server.raw_update(0, 0, 1, 1, [1, 2, 3, 0]).await;
+        until(&mut connection.events, |e| *e == SessionEvent::Redraw).await;
+        assert_eq!(recorder.pixels(), 1, "the inbound update was applied");
+
+        // Leaving view-only sends again; the first thing on the wire after the incremental
+        // request is this key, so nothing from before was sent.
+        assert!(handle.set_view_only(false));
+        assert!(handle.key(true, 0x62, None));
+        assert_eq!(server.client_message().await[..2], [3, 1]);
+        assert_eq!(
+            server.client_message().await,
+            vec![4, 1, 0, 0, 0, 0, 0, 0x62]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clipboard_request_the_server_never_answers_times_out_in_the_bridge_pattern() {
+        // 7-1's ClipboardBridge pattern: the transfer future is bounded by a hard timeout.
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        let (mut connection, mut accepted, _, _) =
+            spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        let far = accepted.recv().await.unwrap();
+        let mut server = Server::accept(far, 1, 8, 8).await;
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+
+        server
+            .extended_clipboard(&ExtendedClipboardMessage::Caps {
+                formats: ClipboardFormats::text(),
+                max_sizes: vec![1 << 20],
+            })
+            .await;
+        let caps = server.client_message().await;
+        assert_eq!(caps[0], 6);
+        let payload = ExtendedClipboardMessage::parse(&caps[8..]).unwrap();
+        assert_eq!(
+            payload,
+            ExtendedClipboardMessage::Caps {
+                formats: ClipboardFormats::text(),
+                max_sizes: vec![0],
+            }
+        );
+        server
+            .extended_clipboard(&ExtendedClipboardMessage::Notify(ClipboardFormats::text()))
+            .await;
+        until(&mut connection.events, |e| {
+            *e == SessionEvent::ClipboardOffered
+        })
+        .await;
+
+        let started = tokio::time::Instant::now();
+        let transfer = connection.handle.request_clipboard();
+        let result = tokio::time::timeout(TIMEOUT, transfer).await;
+        assert!(
+            result.is_err(),
+            "the unanswered request is cut off, not hung"
+        );
+        assert!(started.elapsed() >= TIMEOUT && started.elapsed() < TIMEOUT * 2);
+        let request = server.client_message().await;
+        assert_eq!(
+            ExtendedClipboardMessage::parse(&request[8..]).unwrap(),
+            ExtendedClipboardMessage::Request(ClipboardFormats::text())
+        );
+
+        // A late Provide is discarded, and the session lives on (the bell proves it was read).
+        server
+            .extended_clipboard(&ExtendedClipboardMessage::Provide(vec![
+                ClipboardItem::from_text("late"),
+            ]))
+            .await;
+        server.io.write_all(&[2]).await.unwrap();
+        let after = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Bell | SessionEvent::ClipboardText(_))
+        })
+        .await;
+        assert_eq!(
+            after,
+            SessionEvent::Bell,
+            "the late answer is not delivered"
+        );
+        let answered = connection.handle.request_clipboard();
+        let _ = server.client_message().await;
+        server
+            .extended_clipboard(&ExtendedClipboardMessage::Provide(vec![
+                ClipboardItem::from_text("line\nnext"),
+            ]))
+            .await;
+        assert_eq!(answered.await.unwrap(), "line\nnext");
+    }
+
+    #[tokio::test]
+    async fn local_text_is_announced_and_provided_on_request() {
+        let (mut connection, mut accepted, _, _) =
+            spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        let far = accepted.recv().await.unwrap();
+        let mut server = Server::accept(far, 1, 8, 8).await;
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+
+        // Without Extended Clipboard: legacy Latin-1 cut text.
+        connection.handle.send_clipboard("é€".into()).await.unwrap();
+        assert_eq!(
+            server.client_message().await,
+            vec![6, 0, 0, 0, 0, 0, 0, 2, 0xE9, b'?']
+        );
+
+        server
+            .extended_clipboard(&ExtendedClipboardMessage::Caps {
+                formats: ClipboardFormats::text(),
+                max_sizes: vec![0],
+            })
+            .await;
+        let _caps = server.client_message().await;
+        connection.handle.send_clipboard("hi".into()).await.unwrap();
+        let notify = server.client_message().await;
+        assert_eq!(
+            ExtendedClipboardMessage::parse(&notify[8..]).unwrap(),
+            ExtendedClipboardMessage::Notify(ClipboardFormats::text())
+        );
+        server
+            .extended_clipboard(&ExtendedClipboardMessage::Request(ClipboardFormats::text()))
+            .await;
+        let provide = server.client_message().await;
+        assert_eq!(
+            ExtendedClipboardMessage::parse(&provide[8..]).unwrap(),
+            ExtendedClipboardMessage::Provide(vec![ClipboardItem::from_text("hi")])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_link_reconnects_with_backoff_up_to_the_retry_cap() {
+        let policy = ReconnectPolicy {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(100),
+            max_backoff: Duration::from_millis(250),
+        };
+        let (mut connection, mut accepted, count, _) =
+            spawn(None, SessionOptions::default(), policy);
+        let far = accepted.recv().await.unwrap();
+        let server = Server::accept(far, 1, 8, 8).await;
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+
+        // Kill the link: every later attempt reaches a peer that hangs up at once.
+        drop(server);
+        let mut delays = Vec::new();
+        let started = tokio::time::Instant::now();
+        loop {
+            match next(&mut connection.events).await {
+                SessionEvent::Link(LinkState::Reconnecting {
+                    attempt,
+                    max_attempts,
+                    delay,
+                    ..
+                }) => {
+                    assert_eq!(max_attempts, 3);
+                    assert_eq!(attempt as usize, delays.len() + 1);
+                    delays.push(delay);
+                    // The next attempt's peer is gone immediately.
+                    let far = accepted.recv().await.unwrap();
+                    drop(far);
+                }
+                SessionEvent::Link(LinkState::Closed { error }) => {
+                    assert!(error.unwrap().contains("gave up after 3"));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            delays,
+            [100, 200, 250].map(Duration::from_millis).to_vec(),
+            "doubling backoff, capped"
+        );
+        assert!(started.elapsed() >= Duration::from_millis(550));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            4,
+            "one connect plus three retries"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_user_close_ends_without_reconnecting_and_an_unreachable_first_connect_is_not_retried()
+     {
+        let (mut connection, mut accepted, count, _) =
+            spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        let far = accepted.recv().await.unwrap();
+        let _server = Server::accept(far, 1, 8, 8).await;
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+        assert!(connection.handle.close());
+        assert_eq!(
+            until(&mut connection.events, |e| matches!(
+                e,
+                SessionEvent::Link(_)
+            ))
+            .await,
+            SessionEvent::Link(LinkState::Closed { error: None })
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+
+        let mut failing = RfbConnection::spawn(
+            || {
+                std::future::ready(Err::<DuplexStream, _>(io::Error::from(
+                    io::ErrorKind::ConnectionRefused,
+                )))
+            },
+            negotiator(None),
+            SessionOptions::default(),
+            ReconnectPolicy::default(),
+            Box::new(Recorder::default()),
+        );
+        let closed = until(&mut failing.events, |e| {
+            matches!(e, SessionEvent::Link(LinkState::Closed { .. }))
+        })
+        .await;
+        assert!(matches!(
+            closed,
+            SessionEvent::Link(LinkState::Closed { error: Some(_) })
+        ));
+    }
+
+    #[test]
+    fn backoff_doubles_from_the_initial_delay_and_is_capped() {
+        let policy = ReconnectPolicy {
+            max_attempts: 10,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(3),
+        };
+        let delays: Vec<_> = (1..=5).map(|n| policy.backoff(n).as_millis()).collect();
+        assert_eq!(delays, [500, 1000, 2000, 3000, 3000]);
+        assert!(is_transient(&RfbError::Io(
+            io::ErrorKind::ConnectionReset.into()
+        )));
+        assert!(!is_transient(&RfbError::Authentication("no".into())));
+    }
+
+    /// An update holding one ExtendedDesktopSize rectangle.
+    fn layout_update(
+        reason: u16,
+        status: u16,
+        width: u16,
+        height: u16,
+        screens: &[Screen],
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8, 0, 0, 1];
+        for value in [reason, status, width, height] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes.extend_from_slice(&EXTENDED_DESKTOP_SIZE_ENCODING.to_be_bytes());
+        bytes.extend_from_slice(&[screens.len() as u8, 0, 0, 0]);
+        let request = SetDesktopSize::enclosing(screens.to_vec()).unwrap();
+        bytes.extend_from_slice(&request.to_bytes()[8..]);
+        bytes
+    }
+
+    fn head(id: u32, x: u16, width: u16, height: u16) -> Screen {
+        Screen {
+            id,
+            x,
+            y: 0,
+            width,
+            height,
+            flags: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn screen_layouts_are_reported_and_only_a_new_size_resizes_and_refreshes() {
+        let (mut connection, mut accepted, _, recorder) =
+            spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        let far = accepted.recv().await.unwrap();
+        let mut server = Server::accept(far, 1, 16, 8).await;
+        assert!(server.encodings.contains(&EXTENDED_DESKTOP_SIZE_ENCODING));
+        until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Connected(_))
+        })
+        .await;
+
+        // Before any layout the request is not allowed on the wire: the key queued after it is
+        // the first thing the server reads.
+        let request =
+            SetDesktopSize::enclosing(vec![head(1, 0, 10, 8), head(2, 10, 10, 8)]).unwrap();
+        assert!(connection.handle.set_desktop_size(request.clone()));
+        assert!(connection.handle.key(true, 0x61, None));
+        assert_eq!(server.client_message().await[0], 4);
+
+        // The answer to the first full request: two heads in the current 16x8 framebuffer.
+        let screens = [head(1, 0, 8, 8), head(2, 8, 8, 8)];
+        server
+            .io
+            .write_all(&layout_update(0, 0, 16, 8, &screens))
+            .await
+            .unwrap();
+        let SessionEvent::DesktopLayout(layout) = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::DesktopLayout(_))
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(layout.layout.screens(), &screens);
+        let features = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Features(_))
+        })
+        .await;
+        assert!(matches!(features, SessionEvent::Features(f) if f.extended_desktop_size()));
+        // Same size: no resize, and an incremental (not full) request, so no layout loop.
+        assert_eq!(server.client_message().await[..2], [3, 1]);
+        assert_eq!(recorder.0.lock().unwrap().len(), 1, "only the initial size");
+
+        // Now it goes out byte for byte, and the accepted answer resizes and refreshes.
+        assert!(connection.handle.set_desktop_size(request.clone()));
+        assert_eq!(server.client_message().await, request.to_bytes());
+        server
+            .io
+            .write_all(&layout_update(1, 0, 20, 8, request.layout().screens()))
+            .await
+            .unwrap();
+        until(
+            &mut connection.events,
+            |e| matches!(e, SessionEvent::DesktopLayout(l) if l.reason == LayoutReason::ThisClient),
+        )
+        .await;
+        assert_eq!(server.client_message().await[..2], [3, 0], "a full refresh");
+        assert_eq!(
+            recorder.0.lock().unwrap().last(),
+            Some(&DrawOp::Resize {
+                width: 20,
+                height: 8
+            })
+        );
+
+        // A refusal carries undefined fields: reported, nothing resized.
+        server
+            .io
+            .write_all(&layout_update(1, 3, 99, 99, &[head(0, 0, 99, 99)]))
+            .await
+            .unwrap();
+        let SessionEvent::DesktopLayout(refused) = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::DesktopLayout(_))
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert!(refused.is_refusal());
+        assert_eq!(server.client_message().await[..2], [3, 1]);
+        assert_eq!(recorder.0.lock().unwrap().len(), 2);
+
+        // View-only sends none; the next thing on the wire is the key sent after leaving it.
+        assert!(connection.handle.set_view_only(true));
+        assert!(connection.handle.set_desktop_size(request));
+        assert!(connection.handle.set_view_only(false));
+        assert!(connection.handle.key(true, 0x61, None));
+        assert_eq!(server.client_message().await[0], 4);
+    }
+
+    #[test]
+    fn legacy_cut_text_is_latin1() {
+        assert_eq!(latin1("aé€"), vec![b'a', 0xE9, b'?']);
     }
 }

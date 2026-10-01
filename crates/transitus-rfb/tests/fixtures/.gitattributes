@@ -1,0 +1,2 @@
+# Test-only key material and certificates: never diff or normalise as text.
+*.der binary

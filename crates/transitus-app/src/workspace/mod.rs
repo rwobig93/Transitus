@@ -43,6 +43,14 @@
 //!   the host routes it to that window's workspace only.
 //! - 7-1 (remote display): add a [`Content`] variant, its arms in `Content::view`/`kind`, and
 //!   a kind name for the saved layout; nothing else changes.
+//! - 7-14 (one remote display tab): RDP and VNC tabs are both a [`Content::RemoteDisplay`], so
+//!   they share [`Message::RemoteDisplay`] routing, the keyboard claim and release on focus
+//!   changes, and [`Event::RemoteDisplay`] for input, resize and full screen. What a protocol
+//!   shows besides the display (VNC's bar, standing warnings and in-tab questions) is a
+//!   [`Chrome`] on the tab ([`Workspace::attach_chrome`]): it draws the tab body, handles its own
+//!   [`ChromeMessage`]s and names the tab in the saved layout. The host that owns the session
+//!   reaches its chrome and display together with [`Workspace::display_tab_mut`]. A protocol
+//!   without chrome (RDP) leaves it off.
 //!
 //! # Persistence
 //!
@@ -84,7 +92,7 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
 use transitus_term::security_gate::SharedEscapePolicy;
 
-pub use content::{Content, LiveGuard, LiveTracker, Tab, TabId};
+pub use content::{Chrome, ChromeMessage, Content, LiveGuard, LiveTracker, Tab, TabId};
 use persist::{SavedLayout, SavedTab, WorkspaceStore};
 pub use tabs::Tile;
 use tabs::{DragOutcome, DropTarget, RENAME_INPUT_ID, TabDrag};
@@ -92,6 +100,7 @@ pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
 use crate::strings;
+use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
 use crate::windows::FromWindow;
 
@@ -99,7 +108,7 @@ use crate::windows::FromWindow;
 const RESIZE_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Something the host of the workspace must act on; drain with [`Workspace::take_events`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// A terminal's grid changed size; resize the remote PTY (5-11).
     TerminalResized {
@@ -114,6 +123,12 @@ pub enum Event {
     TabDraggedOut { tab: TabId, window: window::Id },
     /// The saved layout replaced the open tabs; reconnect the tabs that carry a session key.
     LayoutRestored,
+    /// A remote display asks its session for something: input to send, a desktop size, the
+    /// full-screen toggle (7-2).
+    RemoteDisplay {
+        tab: TabId,
+        event: remote_display::Event,
+    },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -176,6 +191,10 @@ pub enum Message {
     RestoreAccepted,
     RestoreDismissed,
     PersistTick,
+    /// A remote display widget message, routed to the display with that id (7-2).
+    RemoteDisplay(remote_display::Message),
+    /// A message of a remote display tab's [`Chrome`], routed to the tab with that display id.
+    Chrome(ChromeMessage),
 }
 
 impl Message {
@@ -185,6 +204,7 @@ impl Message {
         match self {
             Self::Terminal(message) => message.is_focus_request(),
             Self::Focus(_) | Self::TabPressed(..) => true,
+            Self::RemoteDisplay(message) => message.claims_keyboard(),
             _ => false,
         }
     }
@@ -414,6 +434,30 @@ impl Workspace {
         self.tiling.tab_mut(id)?.content_mut().terminal_mut()
     }
 
+    /// The remote display of tab `id` (7-2).
+    pub fn display_mut(&mut self, id: TabId) -> Option<&mut RemoteDisplay> {
+        self.tiling.tab_mut(id)?.content_mut().display_mut()
+    }
+
+    /// Puts a protocol's [`Chrome`] on remote display tab `id`; false (and the chrome is
+    /// dropped) when there is no such tab or it shows no remote display (7-14).
+    pub fn attach_chrome(&mut self, id: TabId, chrome: Box<dyn Chrome>) -> bool {
+        let attached = self
+            .tiling
+            .tab_mut(id)
+            .is_some_and(|tab| tab.set_chrome(chrome));
+        self.changed();
+        attached
+    }
+
+    /// The display and the chrome of remote display tab `id`, when its chrome is a `T`.
+    pub fn display_tab_mut<T: Chrome>(
+        &mut self,
+        id: TabId,
+    ) -> Option<(&mut RemoteDisplay, &mut T)> {
+        self.tiling.tab_mut(id)?.display_tab_mut()
+    }
+
     /// Every open tab.
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
         self.tiling.tabs()
@@ -422,6 +466,13 @@ impl Workspace {
     /// The active tab of the focused tile.
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tiling.focused_tile()?.active_tab()
+    }
+
+    /// The tab showing in each tile (the active tab of every tile).
+    pub fn visible_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tiling
+            .tiles()
+            .filter_map(|(_, tile)| tile.active_tab())
     }
 
     pub fn tile_count(&self) -> usize {
@@ -450,6 +501,7 @@ impl Workspace {
         let layout_changed = !matches!(
             message,
             Message::Terminal(_)
+                | Message::RemoteDisplay(_)
                 | Message::PersistTick
                 | Message::DragMoved(_)
                 | Message::DragOver(_)
@@ -458,6 +510,7 @@ impl Workspace {
                 | Message::DragCursorLeft(_)
                 | Message::Resized(_)
                 | Message::RenameInput(_)
+                | Message::Chrome(_)
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
@@ -540,6 +593,8 @@ impl Workspace {
             Message::RestoreAccepted => self.restore(),
             Message::RestoreDismissed => self.persistence.offer = None,
             Message::PersistTick => self.persistence.resize_dirty = false,
+            Message::RemoteDisplay(message) => task = self.route_display(message),
+            Message::Chrome(message) => task = self.route_chrome(&message),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -573,14 +628,81 @@ impl Workspace {
         }
         let focus = self.tiling.focus();
         let keyboard = self.keyboard;
+        let mut released = Vec::new();
         for (pane, tile) in self.tiling.tiles_mut() {
             let active = tile.active_index();
             for (index, tab) in tile.tabs_mut().iter_mut().enumerate() {
-                if let Some(terminal) = tab.content_mut().terminal_mut() {
-                    terminal.set_focused(keyboard && pane == focus && index == active);
+                let focused = keyboard && pane == focus && index == active;
+                let id = tab.id();
+                match tab.content_mut() {
+                    Content::Terminal(terminal) => terminal.set_focused(focused),
+                    // A display only takes the keyboard by a click; it loses it with its tile
+                    // (so a terminal never types along with it).
+                    Content::RemoteDisplay(display) if !focused => {
+                        if let Some(event) = display.release_keyboard() {
+                            released.push(Event::RemoteDisplay { tab: id, event });
+                        }
+                    }
+                    Content::RemoteDisplay(_) | Content::Placeholder { .. } => {}
                 }
             }
         }
+        self.events.extend(released);
+    }
+
+    /// Hands a display widget message to its display. A click into a display focuses its
+    /// tile first (the widget captures the click, so the tile would not see it). The task is
+    /// the tab chrome's reaction to the display taking the keyboard (7-14).
+    fn route_display(&mut self, message: remote_display::Message) -> Task<Message> {
+        let id = message.id();
+        let Some(tab) = self
+            .tiling
+            .tabs()
+            .find(|tab| tab.content().display().is_some_and(|d| d.id() == id))
+            .map(Tab::id)
+        else {
+            return Task::none();
+        };
+        if message.claims_keyboard()
+            && let Some((pane, _)) = self.tiling.find_tab(tab)
+        {
+            // The host takes the keyboard from a focused panel for this click
+            // (`Message::claims_keyboard`); taking it here keeps `settle` from undoing it.
+            self.keyboard = true;
+            self.tiling.set_focus(pane);
+            if let Some(tile) = self.tiling.tile_mut(pane) {
+                tile.activate(tab);
+            }
+        }
+        let Some(target) = self.tiling.tab_mut(tab) else {
+            return Task::none();
+        };
+        let (event, gained) = match target.content_mut().display_mut() {
+            Some(display) => {
+                let had_keyboard = display.has_keyboard();
+                let event = display.update(message);
+                (event, !had_keyboard && display.has_keyboard())
+            }
+            None => (None, false),
+        };
+        let task = match target.chrome_mut() {
+            Some(chrome) if gained => chrome.keyboard_gained(),
+            _ => Task::none(),
+        };
+        if let Some(event) = event {
+            self.events.push(Event::RemoteDisplay { tab, event });
+        }
+        task
+    }
+
+    /// Hands a message of a tab's chrome to that chrome.
+    fn route_chrome(&mut self, message: &ChromeMessage) -> Task<Message> {
+        let id = message.display();
+        self.tiling
+            .tabs_mut()
+            .find(|tab| tab.content().display().is_some_and(|d| d.id() == id))
+            .and_then(Tab::chrome_mut)
+            .map_or_else(Task::none, |chrome| chrome.update(message))
     }
 
     fn add_tab(&mut self, pane: Pane, tab: Tab) -> TabId {
@@ -858,6 +980,9 @@ fn restored_tab(
     };
     let content = if saved.kind == content::KIND_TERMINAL {
         Content::Terminal(Box::new(Terminal::interim(policy.clone())))
+    } else if saved.kind == content::KIND_REMOTE_DISPLAY {
+        // A blank display the RDP integration reconnects on `Event::LayoutRestored`.
+        Content::RemoteDisplay(Box::new(RemoteDisplay::blank()))
     } else {
         Content::Placeholder {
             kind: saved.kind.clone(),
@@ -1306,6 +1431,127 @@ mod tests {
     }
 
     // ---- Tiles ----
+
+    /// 7-2: a display and a terminal never both have the keyboard.
+    #[test]
+    fn a_clicked_display_takes_the_keyboard_from_the_terminal_and_gives_it_back() {
+        let mut workspace = empty();
+        let display_tab = workspace.open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let display_pane = workspace.tiling.focus();
+        send(&mut workspace, Message::Split(display_pane, Axis::Vertical));
+        let terminal_pane = workspace.tiling.focus();
+        assert_ne!(terminal_pane, display_pane);
+        let terminal_focused = |workspace: &Workspace| {
+            workspace
+                .active_tab()
+                .and_then(|tab| tab.content().terminal())
+                .is_some_and(Terminal::is_focused)
+        };
+        let display_has_keyboard = |workspace: &mut Workspace| {
+            workspace
+                .display_mut(display_tab)
+                .is_some_and(|display| display.has_keyboard())
+        };
+        assert!(terminal_focused(&workspace));
+
+        let click = workspace
+            .display_mut(display_tab)
+            .map(|display| display.click_message())
+            .expect("display");
+        assert!(Message::RemoteDisplay(click.clone()).claims_keyboard());
+        send(&mut workspace, Message::RemoteDisplay(click));
+
+        assert_eq!(
+            workspace.tiling.focus(),
+            display_pane,
+            "the click focuses its tile"
+        );
+        assert!(display_has_keyboard(&mut workspace));
+        send(&mut workspace, Message::Focus(terminal_pane));
+        assert!(terminal_focused(&workspace));
+        assert!(
+            !display_has_keyboard(&mut workspace),
+            "moving to another tile takes the keyboard from the display"
+        );
+    }
+
+    /// A chrome that counts what reaches it.
+    struct CountingChrome {
+        updates: std::rc::Rc<std::cell::Cell<u32>>,
+        gained: std::rc::Rc<std::cell::Cell<u32>>,
+    }
+
+    impl Chrome for CountingChrome {
+        fn kind(&self) -> &str {
+            "stub"
+        }
+
+        fn view<'a>(&'a self, display: &'a RemoteDisplay) -> Element<'a, Message> {
+            display.view().map(Message::RemoteDisplay)
+        }
+
+        fn update(&mut self, _message: &ChromeMessage) -> Task<Message> {
+            self.updates.set(self.updates.get() + 1);
+            Task::none()
+        }
+
+        fn keyboard_gained(&mut self) -> Task<Message> {
+            self.gained.set(self.gained.get() + 1);
+            Task::none()
+        }
+    }
+
+    /// 7-14: a protocol's chrome shares the display routing of every remote display tab, gets
+    /// its own messages, learns when the display takes the keyboard and names the tab in the
+    /// saved layout.
+    #[test]
+    fn a_display_tab_chrome_gets_its_messages_and_the_keyboard_notice() {
+        let mut workspace = empty();
+        let tab = workspace.open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let terminal = open(&mut workspace, "shell");
+        let (updates, gained) = (
+            std::rc::Rc::new(std::cell::Cell::new(0)),
+            std::rc::Rc::new(std::cell::Cell::new(0)),
+        );
+        let chrome = || {
+            Box::new(CountingChrome {
+                updates: updates.clone(),
+                gained: gained.clone(),
+            })
+        };
+        assert!(
+            !workspace.attach_chrome(terminal, chrome()),
+            "terminals have none"
+        );
+        assert!(workspace.attach_chrome(tab, chrome()));
+        assert!(workspace.display_tab_mut::<CountingChrome>(tab).is_some());
+        let saved = format!("{:?}", SavedLayout::capture(&workspace.tiling));
+        assert!(saved.contains("kind: \"stub\""), "{saved}");
+        drop(workspace.view(TerminalTheme::default()));
+
+        let (id, click) = {
+            let display = workspace.display_mut(tab).expect("display");
+            (display.id(), display.click_message())
+        };
+        send(&mut workspace, Message::RemoteDisplay(click.clone()));
+        send(&mut workspace, Message::RemoteDisplay(click));
+        assert_eq!(gained.get(), 1, "told once, when the keyboard was gained");
+
+        send(&mut workspace, Message::Chrome(ChromeMessage::new(id, ())));
+        send(
+            &mut workspace,
+            Message::Chrome(ChromeMessage::new(id + 1000, ())),
+        );
+        assert_eq!(updates.get(), 1, "only the message for its display arrives");
+    }
 
     #[test]
     fn splitting_opens_a_terminal_in_the_new_tile() {

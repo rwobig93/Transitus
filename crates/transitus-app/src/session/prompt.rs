@@ -326,6 +326,8 @@ pub struct PromptQueue {
     /// Each prompt with the sequence number it arrived with.
     items: VecDeque<(u64, Pending)>,
     next_seq: u64,
+    /// Admin policy (7-16): a changed host key cannot be overridden.
+    forbid_changed_update: bool,
 }
 
 impl fmt::Debug for PromptQueue {
@@ -339,6 +341,13 @@ impl fmt::Debug for PromptQueue {
 impl PromptQueue {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// Applies the admin policy that forbids accepting a changed host key (7-16): the
+    /// changed-host-key dialog then offers Close only and never starts an override (the
+    /// verifier refuses one too).
+    pub fn set_forbid_changed_update(&mut self, forbid: bool) {
+        self.forbid_changed_update = forbid;
     }
 
     pub fn len(&self) -> usize {
@@ -493,7 +502,7 @@ impl PromptQueue {
                     result,
                 },
                 Message::Override | Message::Submit,
-            ) if !*busy && !typed.trim().is_empty() => {
+            ) if !self.forbid_changed_update && !*busy && !typed.trim().is_empty() => {
                 *busy = true;
                 *result = None;
                 let outcome = Outcome::Override {
@@ -548,7 +557,13 @@ impl PromptQueue {
                 typed,
                 result,
                 busy,
-            } => changed_view(change, typed, result.as_ref(), *busy),
+            } => changed_view(
+                change,
+                typed,
+                result.as_ref(),
+                *busy,
+                self.forbid_changed_update,
+            ),
             Pending::Username { spec, input, .. } => username_view(spec, input),
             Pending::Notice { text: notice } => column![
                 text(notice.as_str()),
@@ -671,6 +686,7 @@ fn changed_view<'a>(
     typed: &'a str,
     result: Option<&'a Result<String, String>>,
     busy: bool,
+    forbidden: bool,
 ) -> Element<'a, Message> {
     let mut content = column![
         text(strings::HOSTKEY_CHANGED_TITLE)
@@ -693,6 +709,19 @@ fn changed_view<'a>(
     .spacing(8);
     for known in change.known() {
         content = content.push(text(strings::hostkey_known(&known.to_string())).size(12));
+    }
+    if forbidden {
+        // 7-16: no fingerprint entry and no override button, only the reason and Close.
+        return content
+            .push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13))
+            .push(
+                row![
+                    space::horizontal(),
+                    button(text(strings::PROMPT_CLOSE)).on_press(Message::Dismiss),
+                ]
+                .spacing(8),
+            )
+            .into();
     }
     content = content.push(text(strings::HOSTKEY_OVERRIDE_ADVICE).size(13));
     let mut input = text_input(strings::HOSTKEY_OVERRIDE_PLACEHOLDER, typed)
@@ -856,6 +885,67 @@ mod tests {
         assert!(matches!(withdrawn, HubEvent::Withdrawn(_)));
         queue.on_hub(withdrawn);
 
+        assert!(queue.is_empty());
+    }
+
+    /// The hub event of a changed host key, produced by a real verifier that knows another key.
+    async fn changed_key_event() -> HubEvent {
+        use transitus_ssh::hostkey::KnownHostsVerifier;
+        use transitus_ssh::known_hosts::{HostName, KnownHostsStore};
+        use transitus_ssh::russh::keys::ssh_key::Algorithm;
+        use transitus_ssh::russh::keys::{PrivateKey, PublicKeyOrCertificate};
+        use transitus_ssh::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
+            dir.path(),
+        )));
+        let key = || PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+        let name = HostName::new("router", 22).expect("name");
+        store
+            .add_host_key(&name, key().public_key().key_data())
+            .expect("known key");
+        let (hub, mut rx) = PromptHub::new();
+        let verifier = KnownHostsVerifier::new(store, Arc::new(hub));
+        let context = HostKeyContext {
+            host: "router".into(),
+            port: 22,
+        };
+        let presented = PublicKeyOrCertificate::from(key().public_key().clone());
+        let decision = bounded(verifier.verify(&context, &presented)).await;
+        assert!(matches!(decision, HostKeyDecision::Reject { .. }));
+        bounded(rx.recv()).await.expect("changed event")
+    }
+
+    #[tokio::test]
+    async fn a_changed_host_key_dialog_starts_the_override_only_when_the_policy_allows_it() {
+        let mut queue = PromptQueue::default();
+        assert_eq!(queue.on_hub(changed_key_event().await), Outcome::Focus);
+        drop(queue.view().expect("dialog shown"));
+        queue.update(Message::Input(0, "SHA256:typed".into()));
+        assert!(matches!(
+            queue.update(Message::Override),
+            Outcome::Override { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_policy_leaves_the_changed_host_key_dialog_with_close_only() {
+        let mut queue = PromptQueue::default();
+        queue.set_forbid_changed_update(true);
+        assert_eq!(queue.on_hub(changed_key_event().await), Outcome::Focus);
+        // The dialog renders (without the fingerprint entry and the override button) ...
+        drop(queue.view().expect("dialog shown"));
+        assert_eq!(
+            strings::CHANGED_IDENTITY_FORBIDDEN,
+            "Your administrator does not allow accepting a changed server identity"
+        );
+        // ... and a stray override message starts nothing.
+        queue.update(Message::Input(0, "SHA256:typed".into()));
+        assert_eq!(queue.update(Message::Override), Outcome::Nothing);
+        assert_eq!(queue.update(Message::Submit), Outcome::Nothing);
+        assert_eq!(queue.len(), 1);
+        queue.update(Message::Dismiss);
         assert!(queue.is_empty());
     }
 

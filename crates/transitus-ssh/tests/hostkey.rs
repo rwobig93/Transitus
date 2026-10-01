@@ -444,6 +444,47 @@ async fn a_changed_key_is_refused_and_only_the_override_flow_reconnects() {
 }
 
 #[tokio::test]
+async fn the_admin_policy_refuses_the_override_of_a_changed_key_and_keeps_the_old_entry() {
+    let (old, new) = (ed25519_key(), ed25519_key());
+    let server = HostServer::start(vec![new.clone()], ServerOptions::default()).await;
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .add_host_key(&server.name(), old.public_key().key_data())
+        .unwrap();
+    let prompter = RecordingPrompter::new(HostKeyPromptResponse::AcceptAndStore);
+    let verifier = Arc::new(
+        fixture
+            .verifier(prompter.clone())
+            .with_forbid_changed_key_override(true),
+    );
+
+    rejection(server.connect(verifier.clone()).await);
+    let change = verifier
+        .pending_change("127.0.0.1", server.addr.port())
+        .expect("pending change");
+    let before = fixture.store_text();
+
+    // The correct, independently verified fingerprint is refused all the same.
+    let err = verifier
+        .override_changed_key(&change, &fingerprint(&new).to_string())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, OverrideError::Forbidden), "{err}");
+    assert_eq!(fixture.store_text(), before, "the old entry is kept");
+    rejection(server.connect(verifier.clone()).await);
+    assert!(verifier.forbids_changed_key_override());
+
+    // Unknown hosts are unaffected.
+    let other = HostServer::start(vec![ed25519_key()], ServerOptions::default()).await;
+    other
+        .connect(verifier.clone())
+        .await
+        .expect("an unknown host still prompts and is accepted");
+}
+
+#[tokio::test]
 async fn a_new_key_type_for_a_known_host_is_a_change_not_a_prompt() {
     let known = ecdsa_p256_key();
     let presented = ed25519_key();

@@ -1,0 +1,785 @@
+//! MS-RDPESC handler tests against a fake resource manager with two readers, one holding a
+//! card whose PIN is `123456` (a VERIFY APDU answers `90 00` or `63 Cx`).
+
+use std::sync::{Condvar, Mutex};
+
+use ironrdp_core::encode_vec;
+use ironrdp_rdpdr::pdu::RdpdrPdu;
+use ironrdp_rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction};
+use ironrdp_rdpdr::pdu::esc::{
+    ConnectCommon, ContextCall, EstablishContextCall, GetDeviceTypeIdCall, HCardAndDispositionCall,
+    ListReadersCall, ReaderState, SCardIORequest, Scope, StatusCall,
+};
+use transitus_smartcard::redirect::{CardStatusInfo, ScardResult};
+
+use super::*;
+
+const SELECTED: &str = "Selected Reader 0";
+const OTHER: &str = "Other Reader 1";
+const PIN: &[u8] = b"123456";
+const ATR: &[u8] = &[0x3B, 0x8C, 0x80, 0x01];
+const STEP: Duration = Duration::from_secs(5);
+
+/// What the fake saw, in order (never APDU contents).
+type Log = Arc<Mutex<Vec<String>>>;
+
+#[derive(Debug, Default)]
+struct FakeHost {
+    log: Log,
+}
+
+impl FakeHost {
+    fn log(&self) -> Vec<String> {
+        self.log.lock().expect("log").clone()
+    }
+}
+
+impl CardHost for FakeHost {
+    fn establish(&self) -> ScardResult<Box<dyn HostContext>> {
+        Ok(Box::new(FakeContext {
+            log: self.log.clone(),
+            cancelled: Arc::new((Mutex::new(false), Condvar::new())),
+        }))
+    }
+}
+
+struct FakeContext {
+    log: Log,
+    cancelled: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl FakeContext {
+    fn note(&self, entry: String) {
+        self.log.lock().expect("log").push(entry);
+    }
+}
+
+const PRESENT: u32 = 0x20;
+
+impl HostContext for FakeContext {
+    fn canceller(&self) -> Canceller {
+        let cancelled = self.cancelled.clone();
+        Box::new(move || {
+            *cancelled.0.lock().expect("cancel") = true;
+            cancelled.1.notify_all();
+        })
+    }
+
+    fn list_readers(&self) -> ScardResult<Vec<String>> {
+        Ok(vec![SELECTED.to_owned(), OTHER.to_owned()])
+    }
+
+    /// The selected reader holds a card; a caller that knows that waits until cancelled.
+    fn get_status_change(
+        &self,
+        timeout: Option<Duration>,
+        readers: &mut [ReaderWatch],
+    ) -> ScardResult<()> {
+        let names: Vec<_> = readers.iter().map(|watch| watch.reader.clone()).collect();
+        self.note(format!("status change {names:?}"));
+        for watch in readers.iter_mut() {
+            assert_ne!(watch.reader, OTHER, "the other reader reached PC/SC");
+            if watch.reader == SELECTED && watch.current_state & PRESENT == 0 {
+                watch.event_state = PRESENT | 0x2 | (1 << 16);
+                watch.atr = ATR.to_vec();
+                return Ok(());
+            }
+        }
+        let (lock, wake) = &*self.cancelled;
+        let guard = lock.lock().expect("cancel");
+        let limit = timeout.unwrap_or(Duration::from_secs(60));
+        let (mut guard, _) = wake
+            .wait_timeout_while(guard, limit, |cancelled| !*cancelled)
+            .expect("wait");
+        if std::mem::take(&mut *guard) {
+            Err(ScardCode::CANCELLED)
+        } else {
+            Err(ScardCode::TIMEOUT)
+        }
+    }
+
+    fn connect(
+        &self,
+        reader: &str,
+        share: CardShare,
+        protocols: u32,
+    ) -> ScardResult<(Box<dyn HostCard>, u32)> {
+        self.note(format!("connect {reader} {share:?} {protocols}"));
+        assert_eq!(
+            reader, SELECTED,
+            "a connect to another reader reached PC/SC"
+        );
+        Ok((
+            Box::new(FakeCard {
+                log: self.log.clone(),
+                tries: 3,
+            }),
+            PROTOCOL_T1,
+        ))
+    }
+}
+
+struct FakeCard {
+    log: Log,
+    tries: u8,
+}
+
+impl FakeCard {
+    fn note(&self, entry: &str) {
+        self.log.lock().expect("log").push(entry.to_owned());
+    }
+}
+
+impl CardIo for FakeCard {
+    fn transmit(&self, command: &[u8], max_response: usize) -> ScardResult<Vec<u8>> {
+        self.note("transmit");
+        let response = match command {
+            [0x00, 0x20, 0x00, 0x80, 0x06, pin @ ..] if pin == PIN => vec![0x90, 0x00],
+            [0x00, 0x20, ..] => vec![0x63, 0xC0 | self.tries.saturating_sub(1)],
+            [0x00, 0xCB, ..] => vec![0xAB; 300].into_iter().chain([0x90, 0x00]).collect(),
+            _ => vec![0x6D, 0x00],
+        };
+        if response.len() > max_response {
+            return Err(ScardCode(0x8010_0008));
+        }
+        Ok(response)
+    }
+
+    fn status(&self) -> ScardResult<CardStatusInfo> {
+        Ok(CardStatusInfo {
+            reader: SELECTED.to_owned(),
+            state: CardState::Specific,
+            protocol: PROTOCOL_T1,
+            atr: ATR.to_vec(),
+        })
+    }
+}
+
+impl HostCard for FakeCard {
+    fn transaction(
+        &mut self,
+        body: &mut dyn FnMut(&dyn CardIo) -> CardDisposition,
+    ) -> ScardResult<()> {
+        self.note("begin");
+        let disposition = body(&*self);
+        self.note(&format!("end {disposition:?}"));
+        Ok(())
+    }
+
+    fn disconnect(self: Box<Self>, disposition: CardDisposition) -> ScardResult<()> {
+        self.note(&format!("disconnect {disposition:?}"));
+        Ok(())
+    }
+}
+
+/// A redirector for [`SELECTED`] and the answers it sends.
+struct Harness {
+    host: Arc<FakeHost>,
+    redirect: SmartCardRedirect,
+    replies: mpsc::UnboundedReceiver<Reply>,
+    early: HashMap<u32, Answer>,
+    next_completion: u32,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let host = Arc::new(FakeHost::default());
+        let (tx, replies) = mpsc::unbounded_channel();
+        let share = SmartCardShare::with_host(SELECTED, host.clone());
+        Self {
+            redirect: SmartCardRedirect::new(&share, tx),
+            host,
+            replies,
+            early: HashMap::new(),
+            next_completion: 1,
+        }
+    }
+
+    /// Sends one call and waits for its answer (answers carry the completion id).
+    async fn call(&mut self, code: ScardIoCtlCode, call: ScardCall) -> Answer {
+        let completion = self.send(code, call);
+        self.answer(completion).await
+    }
+
+    fn send(&mut self, code: ScardIoCtlCode, call: ScardCall) -> u32 {
+        let completion = self.next_completion;
+        self.next_completion += 1;
+        self.redirect.call(request(code, completion), call);
+        completion
+    }
+
+    /// The answer to call `completion`; answers of calls on different threads may come in any
+    /// order.
+    async fn answer(&mut self, completion: u32) -> Answer {
+        loop {
+            if let Some(answer) = self.early.remove(&completion) {
+                return answer;
+            }
+            let (req, answer) = tokio::time::timeout(STEP, self.replies.recv())
+                .await
+                .expect("an answer in time")
+                .expect("reply channel open");
+            assert_eq!(req.header.device_id, SMARTCARD_DEVICE_ID);
+            let previous = self.early.insert(req.header.completion_id, answer);
+            assert!(previous.is_none(), "one answer per call");
+        }
+    }
+
+    async fn establish(&mut self) -> u32 {
+        let call = ScardCall::EstablishContextCall(EstablishContextCall { scope: Scope::User });
+        match self.call(ScardIoCtlCode::EstablishContext, call).await {
+            Answer::Context(ReturnCode::Success, context) => context,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn connect(&mut self, context: u32, reader: &str) -> Answer {
+        let call = ScardCall::ConnectCall(ConnectCall {
+            reader: reader.to_owned(),
+            common: ConnectCommon {
+                context: ScardContext::new(context),
+                share_mode: SHARE_SHARED,
+                preferred_protocols: CardProtocol::SCARD_PROTOCOL_TX,
+            },
+        });
+        self.call(ScardIoCtlCode::ConnectW, call).await
+    }
+
+    async fn transmit(&mut self, context: u32, handle: u32, apdu: &[u8], room: u32) -> Answer {
+        let call = ScardCall::TransmitCall(TransmitCall {
+            handle: ScardHandle::new(ScardContext::new(context), handle),
+            send_pci: SCardIORequest {
+                protocol: CardProtocol::SCARD_PROTOCOL_T1,
+                extra_bytes_length: 0,
+                extra_bytes: Vec::new(),
+            },
+            send_length: u32::try_from(apdu.len()).expect("length"),
+            send_buffer: apdu.to_vec(),
+            recv_pci: None,
+            recv_buffer_is_null: false,
+            recv_length: room,
+        });
+        self.call(ScardIoCtlCode::Transmit, call).await
+    }
+
+    fn card_call(context: u32, handle: u32, disposition: u32) -> ScardCall {
+        ScardCall::HCardAndDispositionCall(HCardAndDispositionCall {
+            handle: ScardHandle::new(ScardContext::new(context), handle),
+            disposition,
+        })
+    }
+}
+
+fn request(code: ScardIoCtlCode, completion: u32) -> DeviceControlRequest<ScardIoCtlCode> {
+    DeviceControlRequest {
+        header: DeviceIoRequest {
+            device_id: SMARTCARD_DEVICE_ID,
+            file_id: 0,
+            completion_id: completion,
+            major_function: MajorFunction::DeviceControl,
+            minor_function: MinorFunction::from(0),
+        },
+        output_buffer_length: 2048,
+        input_buffer_length: 0,
+        io_control_code: code,
+    }
+}
+
+fn list_readers(context: u32) -> ScardCall {
+    ScardCall::ListReadersCall(ListReadersCall {
+        context: ScardContext::new(context),
+        groups_ptr_length: 0,
+        groups_length: 0,
+        groups_ptr: 0,
+        groups: Vec::new(),
+        readers_is_null: false,
+        readers_size: u32::MAX,
+    })
+}
+
+fn state(reader: &str, current: u32) -> ReaderState {
+    ReaderState {
+        reader: reader.to_owned(),
+        common: ReaderStateCommonCall {
+            current_state: CardStateFlags::from_bits_retain(current),
+            event_state: CardStateFlags::empty(),
+            atr_length: 0,
+            atr: [0; 36],
+        },
+    }
+}
+
+fn status_change(context: u32, timeout: u32, states: Vec<ReaderState>) -> ScardCall {
+    let count = u32::try_from(states.len()).expect("count");
+    ScardCall::GetStatusChangeCall(GetStatusChangeCall {
+        context: ScardContext::new(context),
+        timeout,
+        states_ptr_length: count,
+        states_ptr: 0x0002_0000,
+        states_length: count,
+        states,
+    })
+}
+
+fn verify(pin: &[u8]) -> Vec<u8> {
+    let mut apdu = vec![
+        0x00,
+        0x20,
+        0x00,
+        0x80,
+        u8::try_from(pin.len()).expect("pin"),
+    ];
+    apdu.extend_from_slice(pin);
+    apdu
+}
+
+/// Acceptance (7-11): a card in the selected reader is found, connected, and a PIN the server
+/// sends in a VERIFY APDU inside a transaction reaches it; a wrong one is refused by the card.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_remote_pin_prompt_reaches_the_redirected_card() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    assert_eq!(
+        h.call(ScardIoCtlCode::ListReadersW, list_readers(context))
+            .await,
+        Answer::Readers(ReturnCode::Success, vec![SELECTED.to_owned()])
+    );
+    let Answer::States(ReturnCode::Success, states) = h
+        .call(
+            ScardIoCtlCode::GetStatusChangeW,
+            status_change(context, INFINITE, vec![state(SELECTED, 0)]),
+        )
+        .await
+    else {
+        panic!("status change");
+    };
+    assert!(
+        states[0]
+            .event_state
+            .contains(CardStateFlags::SCARD_STATE_PRESENT)
+    );
+    assert_eq!(&states[0].atr[..ATR.len()], ATR);
+    assert_eq!(states[0].atr_length, 4);
+
+    let Answer::Connect {
+        code: ReturnCode::Success,
+        handle,
+        protocol: PROTOCOL_T1,
+        ..
+    } = h.connect(context, SELECTED).await
+    else {
+        panic!("connect");
+    };
+    let begin = Harness::card_call(context, handle, 0);
+    assert_eq!(
+        h.call(ScardIoCtlCode::BeginTransaction, begin).await,
+        Answer::Long(ReturnCode::Success)
+    );
+    assert_eq!(
+        h.transmit(context, handle, &verify(b"000000"), 258).await,
+        Answer::Transmit(ReturnCode::Success, CardData(vec![0x63, 0xC2]))
+    );
+    assert_eq!(
+        h.transmit(context, handle, &verify(PIN), 258).await,
+        Answer::Transmit(ReturnCode::Success, CardData(vec![0x90, 0x00]))
+    );
+    let status = ScardCall::StatusCall(StatusCall {
+        handle: ScardHandle::new(ScardContext::new(context), handle),
+        reader_names_is_null: false,
+        reader_length: u32::MAX,
+        atr_length: 32,
+    });
+    let Answer::Status { code, reader, .. } = h.call(ScardIoCtlCode::StatusW, status).await else {
+        panic!("status");
+    };
+    assert_eq!((code, reader.as_str()), (ReturnCode::Success, SELECTED));
+    let end = Harness::card_call(context, handle, 0);
+    assert_eq!(
+        h.call(ScardIoCtlCode::EndTransaction, end).await,
+        Answer::Long(ReturnCode::Success)
+    );
+    let disconnect = Harness::card_call(context, handle, 1);
+    assert_eq!(
+        h.call(ScardIoCtlCode::Disconnect, disconnect).await,
+        Answer::Long(ReturnCode::Success)
+    );
+    assert_eq!(
+        h.host.log(),
+        [
+            format!("status change [{SELECTED:?}]"),
+            format!("connect {SELECTED} Shared {}", PROTOCOL_T0 | PROTOCOL_T1),
+            "begin".into(),
+            "transmit".into(),
+            "transmit".into(),
+            "end Leave".into(),
+            "disconnect Reset".into(),
+        ]
+    );
+    // The handle is gone.
+    assert_eq!(
+        h.transmit(context, handle, &verify(PIN), 258).await.code(),
+        ReturnCode::InvalidHandle
+    );
+}
+
+/// Acceptance (7-11): with two local readers only the selected one is visible to the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_selected_reader_is_redirected() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    let Answer::Readers(_, readers) = h
+        .call(ScardIoCtlCode::ListReadersA, list_readers(context))
+        .await
+    else {
+        panic!("list");
+    };
+    assert_eq!(readers, [SELECTED]);
+    assert_eq!(
+        h.connect(context, OTHER).await.code(),
+        ReturnCode::UnknownReader
+    );
+    let device = ScardCall::GetDeviceTypeIdCall(GetDeviceTypeIdCall {
+        context: ScardContext::new(context),
+        reader_ptr: 0x0002_0000,
+        reader_name: OTHER.to_owned(),
+    });
+    assert_eq!(
+        h.call(ScardIoCtlCode::GetDeviceTypeId, device).await,
+        Answer::DeviceType(ReturnCode::UnknownReader)
+    );
+
+    // The other reader is reported unknown once, then nothing changes for it; the selected
+    // reader is still asked for.
+    let Answer::States(ReturnCode::Success, states) = h
+        .call(
+            ScardIoCtlCode::GetStatusChangeW,
+            status_change(context, 0, vec![state(OTHER, 0), state(SELECTED, PRESENT)]),
+        )
+        .await
+    else {
+        panic!("status change");
+    };
+    let unknown = CardStateFlags::SCARD_STATE_UNKNOWN | CardStateFlags::SCARD_STATE_CHANGED;
+    assert_eq!(states[0].event_state, unknown);
+    assert_eq!(states[1].event_state.bits(), PRESENT);
+    assert_eq!(
+        h.call(
+            ScardIoCtlCode::GetStatusChangeW,
+            status_change(context, 0, vec![state(OTHER, unknown.bits())]),
+        )
+        .await
+        .code(),
+        ReturnCode::Timeout
+    );
+    assert!(h.host.log().iter().all(|entry| !entry.contains(OTHER)));
+}
+
+/// A status change the server waits on forever ends when the server cancels it, and contexts
+/// and handles are checked on every call.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_ends_a_wait_and_unknown_handles_are_refused() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    let waiting = h.send(
+        ScardIoCtlCode::GetStatusChangeW,
+        status_change(context, INFINITE, vec![state(SELECTED, PRESENT)]),
+    );
+    // The wait must be running before the cancel; the fake notes it first.
+    tokio::time::timeout(STEP, async {
+        while h.host.log().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the wait started");
+    let cancel = ScardCall::ContextCall(ContextCall {
+        context: ScardContext::new(context),
+    });
+    let cancelled = h.send(ScardIoCtlCode::Cancel, cancel);
+    assert_eq!(h.answer(cancelled).await, Answer::Long(ReturnCode::Success));
+    assert_eq!(h.answer(waiting).await.code(), ReturnCode::Cancelled);
+
+    assert_eq!(
+        h.call(ScardIoCtlCode::ListReadersW, list_readers(context + 100))
+            .await
+            .code(),
+        ReturnCode::InvalidHandle
+    );
+    let Answer::Connect { handle, .. } = h.connect(context, SELECTED).await else {
+        panic!("connect");
+    };
+    let other = h.establish().await;
+    // A real handle named with another context is refused.
+    assert_eq!(
+        h.transmit(other, handle, &verify(PIN), 258).await.code(),
+        ReturnCode::InvalidHandle
+    );
+    let release = ScardCall::ContextCall(ContextCall {
+        context: ScardContext::new(context),
+    });
+    assert_eq!(
+        h.call(ScardIoCtlCode::ReleaseContext, release.clone())
+            .await,
+        Answer::Long(ReturnCode::Success)
+    );
+    assert_eq!(
+        h.call(ScardIoCtlCode::IsValidContext, release).await,
+        Answer::Long(ReturnCode::InvalidHandle)
+    );
+    // Releasing the context ended its card.
+    assert_eq!(
+        h.transmit(context, handle, &verify(PIN), 258).await.code(),
+        ReturnCode::InvalidHandle
+    );
+}
+
+/// Server-chosen sizes are bounded: contexts, readers per wait, APDU and response lengths.
+#[tokio::test(flavor = "multi_thread")]
+async fn server_supplied_sizes_are_bounded() {
+    let mut h = Harness::new();
+    let mut contexts = Vec::new();
+    for _ in 0..MAX_CONTEXTS {
+        contexts.push(h.establish().await);
+    }
+    let call = ScardCall::EstablishContextCall(EstablishContextCall { scope: Scope::User });
+    assert_eq!(
+        h.call(ScardIoCtlCode::EstablishContext, call).await,
+        Answer::Context(ReturnCode::NoMemory, 0)
+    );
+    let context = contexts[0];
+    let many = (0..=MAX_READER_STATES)
+        .map(|_| state(SELECTED, 0))
+        .collect();
+    assert_eq!(
+        h.call(
+            ScardIoCtlCode::GetStatusChangeW,
+            status_change(context, 0, many)
+        )
+        .await
+        .code(),
+        ReturnCode::InvalidParameter
+    );
+
+    let Answer::Connect { handle, .. } = h.connect(context, SELECTED).await else {
+        panic!("connect");
+    };
+    let long = vec![0u8; MAX_COMMAND + 1];
+    assert_eq!(
+        h.transmit(context, handle, &long, 258).await.code(),
+        ReturnCode::InvalidParameter
+    );
+    // 302 response bytes do not fit the 258 the server has room for, whatever it claims
+    // beyond MAX_RESPONSE is capped.
+    let get_data = [0x00, 0xCB, 0x3F, 0xFF];
+    assert_eq!(
+        h.transmit(context, handle, &get_data, 258).await.code(),
+        ReturnCode::InsufficientBuffer
+    );
+    let Answer::Transmit(ReturnCode::Success, data) =
+        h.transmit(context, handle, &get_data, u32::MAX).await
+    else {
+        panic!("transmit");
+    };
+    assert_eq!(data.0.len(), 302);
+    assert_eq!(
+        format!("{data:?}"),
+        "CardData(302 bytes)",
+        "never the bytes"
+    );
+
+    for _ in 1..MAX_CARDS {
+        assert_eq!(
+            h.connect(context, SELECTED).await.code(),
+            ReturnCode::Success
+        );
+    }
+    assert_eq!(
+        h.connect(context, SELECTED).await.code(),
+        ReturnCode::NoMemory
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_without_a_local_counterpart_are_answered_directly() {
+    let mut h = Harness::new();
+    assert_eq!(
+        h.call(ScardIoCtlCode::Control, ScardCall::Unsupported)
+            .await,
+        Answer::Long(ReturnCode::UnsupportedFeature)
+    );
+    let direct = ScardCall::ConnectCall(ConnectCall {
+        reader: SELECTED.to_owned(),
+        common: ConnectCommon {
+            context: ScardContext::new(h.establish().await),
+            share_mode: 3,
+            preferred_protocols: CardProtocol::SCARD_PROTOCOL_UNDEFINED,
+        },
+    });
+    assert_eq!(
+        h.call(ScardIoCtlCode::ConnectW, direct).await.code(),
+        ReturnCode::UnsupportedFeature
+    );
+    assert!(h.host.log().is_empty(), "nothing reached PC/SC");
+}
+
+/// No local PC/SC service.
+#[derive(Debug)]
+struct NoService;
+
+impl CardHost for NoService {
+    fn establish(&self) -> ScardResult<Box<dyn HostContext>> {
+        Err(ScardCode::NO_SERVICE)
+    }
+}
+
+/// A server retrying `EstablishContext` without a local service is told so every time; the
+/// failed contexts do not use up the context limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_contexts_do_not_use_up_the_limit() {
+    let (tx, mut replies) = mpsc::unbounded_channel();
+    let share = SmartCardShare::with_host(SELECTED, Arc::new(NoService));
+    let mut redirect = SmartCardRedirect::new(&share, tx);
+    for completion in 0..u32::try_from(MAX_CONTEXTS * 2).expect("count") {
+        let call = ScardCall::EstablishContextCall(EstablishContextCall { scope: Scope::User });
+        redirect.call(request(ScardIoCtlCode::EstablishContext, completion), call);
+        let (_, answer) = tokio::time::timeout(STEP, replies.recv())
+            .await
+            .expect("an answer in time")
+            .expect("reply channel open");
+        assert_eq!(answer, Answer::Context(ReturnCode::NoService, 0));
+    }
+}
+
+#[test]
+fn local_codes_map_onto_wire_codes() {
+    assert_eq!(return_code(ScardCode::CANCELLED), ReturnCode::Cancelled);
+    assert_eq!(return_code(ScardCode(0x8010_0069)), ReturnCode::RemovedCard);
+    assert_eq!(return_code(ScardCode(0x1234)), ReturnCode::UnknownError);
+    for &code in RETURN_CODES {
+        assert_eq!(return_code(ScardCode(u32::from(code))), code);
+    }
+}
+
+/// `ListReadersA` gets single-byte names, `ListReadersW` UTF-16 (IronRDP's return is UTF-16
+/// only).
+#[test]
+fn reader_lists_follow_the_character_set_of_the_call() {
+    let encoded = |code| {
+        let answer = Answer::Readers(ReturnCode::Success, vec!["AB".to_owned()]);
+        let pdu = RdpdrPdu::DeviceControlResponse(answer.into_response(request(code, 9)));
+        encode_vec(&pdu).expect("encode")
+    };
+    // RDPDR header (4) + device I/O response (12) + output length (4) + RPCE headers (16) +
+    // return code (4) + pointer (8) + length (4), then the names.
+    let names = |bytes: &[u8]| bytes[52..].to_vec();
+    assert!(names(&encoded(ScardIoCtlCode::ListReadersA)).starts_with(b"AB\0\0"));
+    assert!(names(&encoded(ScardIoCtlCode::ListReadersW)).starts_with(b"A\0B\0\0\0\0\0"));
+}
+
+// ---- 7-12: smart card sign-in without NLA ----
+
+/// Every tracing event of this test process, at every level and on every thread (card workers
+/// run on threads of their own).
+static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        CAPTURED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn capture_logs() -> bool {
+    static INSTALLED: OnceLock<bool> = OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(|| Capture)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).is_ok()
+    })
+}
+
+/// Acceptance (7-12): with smart card sign-in the PIN is typed into the server's sign-in
+/// screen and reaches the card as a VERIFY APDU through this redirection; neither the right
+/// nor a wrong PIN appears in the log at TRACE, in any form.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_pin_never_reaches_the_log() {
+    assert!(capture_logs(), "this test owns the global subscriber");
+    std::thread::spawn(|| tracing::trace!("capture-probe"))
+        .join()
+        .expect("probe thread");
+
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    let Answer::Connect { handle, .. } = h.connect(context, SELECTED).await else {
+        panic!("connect");
+    };
+    let begin = Harness::card_call(context, handle, 0);
+    assert_eq!(
+        h.call(ScardIoCtlCode::BeginTransaction, begin).await,
+        Answer::Long(ReturnCode::Success)
+    );
+    const WRONG: &[u8] = b"987654";
+    assert_eq!(
+        h.transmit(context, handle, &verify(WRONG), 258).await,
+        Answer::Transmit(ReturnCode::Success, CardData(vec![0x63, 0xC2]))
+    );
+    assert_eq!(
+        h.transmit(context, handle, &verify(PIN), 258).await,
+        Answer::Transmit(ReturnCode::Success, CardData(vec![0x90, 0x00]))
+    );
+    let end = Harness::card_call(context, handle, 0);
+    h.call(ScardIoCtlCode::EndTransaction, end).await;
+
+    let log = String::from_utf8_lossy(
+        &CAPTURED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
+    assert!(
+        log.contains("capture-probe"),
+        "the capture sees other threads"
+    );
+    for pin in [PIN, WRONG] {
+        let decimal = pin.iter().map(u8::to_string).collect::<Vec<_>>();
+        let hex = pin.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>();
+        let hex_upper = pin.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>();
+        let forms = [
+            String::from_utf8_lossy(pin).into_owned(),
+            decimal.join(", "),
+            hex.join(""),
+            hex.join(" "),
+            hex_upper.join(""),
+            hex_upper.join(" "),
+        ];
+        for form in forms {
+            assert!(!log.contains(&form), "the PIN ({form}) leaked:\n{log}");
+        }
+    }
+}
+
+/// 7-12: the sign-in flag belongs to the share it was set on and shows in `Debug`.
+#[test]
+fn sign_in_without_nla_is_set_on_one_share_only() {
+    let host: Arc<dyn CardHost> = Arc::new(NoService);
+    let plain = SmartCardShare::with_host(SELECTED, host.clone());
+    let signing_in = plain.clone().sign_in_without_nla();
+    assert!(!plain.signs_in_without_nla());
+    assert!(signing_in.signs_in_without_nla());
+    assert_ne!(plain, signing_in);
+    assert_eq!(signing_in.reader(), SELECTED);
+    assert!(format!("{signing_in:?}").contains("sign_in_without_nla: true"));
+}

@@ -6,12 +6,16 @@
 mod app;
 mod dialogs;
 mod layout;
+mod monitor_windows;
+mod monitors;
 mod panels;
+mod rdp_session;
 mod session;
 mod session_lock;
 mod settings_screen;
 mod strings;
 mod theme;
+mod vnc;
 mod widgets;
 mod window_modes;
 mod windows;

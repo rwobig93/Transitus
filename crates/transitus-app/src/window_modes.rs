@@ -10,6 +10,9 @@
 //! - Every other window is a **workspace window** with its own [`Workspace`]: a tab dragged out
 //!   of any window, or a session opened in Session-list mode. It looks the same in both modes,
 //!   so switching modes never touches these windows and never duplicates one.
+//! - **Monitor windows** (7-3, 7-17) show one monitor of a remote desktop each, grouped per
+//!   session tab (`monitor_windows`); they have no workspace, and mode switches never touch
+//!   them.
 //! - All workspaces share one escape policy (the same settings and admin gating as the main
 //!   window, no per-window bypass) and one [`LiveTracker`], so a tab stays counted when it
 //!   moves between windows.
@@ -66,11 +69,13 @@ use iced::{Alignment, Element, Length, Size, Subscription, Task, window};
 use transitus_core::settings::WindowMode;
 use transitus_term::security_gate::SharedEscapePolicy;
 
+use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::settings_screen::SettingsModel;
 use crate::strings;
+use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
-use crate::workspace::{self, Content, LiveTracker, Tab, TabId, Workspace};
+use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, Workspace};
 
 const MAIN_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
 const MAIN_WINDOW_MIN_SIZE: Size = Size::new(640.0, 400.0);
@@ -86,6 +91,8 @@ pub enum Message {
     Workspace(window::Id, workspace::Message),
     ConfirmModeSwitch,
     CancelModeSwitch,
+    /// A display message from a monitor window (7-3, `monitor_windows`).
+    Monitor(monitor_windows::Message),
 }
 
 impl Message {
@@ -136,6 +143,8 @@ pub struct WindowModes {
     events: Vec<(window::Id, workspace::Event)>,
     /// The main window closed; the app is exiting.
     shutting_down: bool,
+    /// Per-monitor remote display windows (7-3, 7-17).
+    monitors: MonitorWindows,
 }
 
 impl WindowModes {
@@ -161,6 +170,7 @@ impl WindowModes {
             pending_switch: None,
             events: Vec::new(),
             shutting_down: false,
+            monitors: MonitorWindows::default(),
         };
         (modes, open.discard())
     }
@@ -237,6 +247,25 @@ impl WindowModes {
         self.workspace_mut(window)?.terminal_mut(tab)
     }
 
+    /// The display and the chrome of remote display tab `tab`, in whichever window it is, when
+    /// its chrome is a `T` (7-14).
+    pub fn display_tab_mut<T: Chrome>(
+        &mut self,
+        tab: TabId,
+    ) -> Option<(&mut RemoteDisplay, &mut T)> {
+        let window = self.find_tab(tab)?;
+        self.workspace_mut(window)?.display_tab_mut(tab)
+    }
+
+    /// Puts a protocol's chrome on remote display tab `tab`, in whichever window it is.
+    pub fn attach_chrome(&mut self, tab: TabId, chrome: Box<dyn Chrome>) -> bool {
+        let Some(window) = self.find_tab(tab) else {
+            return false;
+        };
+        self.workspace_mut(window)
+            .is_some_and(|workspace| workspace.attach_chrome(tab, chrome))
+    }
+
     /// Counts the live tabs of every window.
     pub fn live_tracker(&self) -> &LiveTracker {
         &self.tracker
@@ -283,16 +312,84 @@ impl WindowModes {
         &mut self,
         fill: impl FnOnce(&mut Workspace) -> TabId,
     ) -> (window::Id, TabId, Task<Message>) {
-        let (id, open) = self.registry.open(
-            WindowRole::Workspace,
+        self.open_window(
             &WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE),
-        );
+            fill,
+        )
+    }
+
+    fn open_window(
+        &mut self,
+        request: &WindowRequest,
+        fill: impl FnOnce(&mut Workspace) -> TabId,
+    ) -> (window::Id, TabId, Task<Message>) {
+        let (id, open) = self.registry.open(WindowRole::Workspace, request);
         let workspace = self
             .windows
             .entry(id)
             .or_insert_with(|| Workspace::empty(self.escape_policy.clone(), self.tracker.clone()));
         let tab = fill(workspace);
         (id, tab, open.discard())
+    }
+
+    // ---- Monitor windows (7-3, 7-17, see `monitor_windows`) ----
+
+    /// Opens a borderless full-screen window per monitor of `layout` for tab `owner`, each
+    /// showing the framebuffer at the same position of `framebuffers`.
+    pub fn open_monitor_windows(
+        &mut self,
+        owner: TabId,
+        layout: &transitus_display::MonitorLayout,
+        framebuffers: impl IntoIterator<Item = transitus_display::SharedFramebuffer>,
+        placement_scale: f32,
+    ) -> (MonitorGroup, Task<Message>) {
+        let (group, task) = self.monitors.open(
+            &mut self.registry,
+            owner,
+            layout,
+            framebuffers,
+            placement_scale,
+        );
+        (group, task.discard())
+    }
+
+    /// Opens one window per entry of `screens` for tab `owner`: full screen on its monitor, or an
+    /// ordinary window without one (see `monitor_windows::ScreenWindow`).
+    pub fn open_screen_windows(
+        &mut self,
+        owner: TabId,
+        screens: Vec<monitor_windows::ScreenWindow>,
+        placement_scale: f32,
+    ) -> (MonitorGroup, Task<Message>) {
+        let (group, task) =
+            self.monitors
+                .open_screens(&mut self.registry, owner, screens, placement_scale);
+        (group, task.discard())
+    }
+
+    /// Closes the windows of `group` (reported by [`Self::take_closed_monitor_groups`]).
+    pub fn close_monitor_windows(&mut self, group: MonitorGroup) -> Task<Message> {
+        self.monitors.close_group(&mut self.registry, group)
+    }
+
+    /// Every display of `group`, in layout order.
+    pub fn monitor_displays_mut(
+        &mut self,
+        group: MonitorGroup,
+    ) -> Vec<&mut crate::widgets::remote_display::RemoteDisplay> {
+        self.monitors.displays_mut(group)
+    }
+
+    /// Monitor window groups that closed since the last call.
+    pub fn take_closed_monitor_groups(&mut self) -> Vec<MonitorGroup> {
+        self.monitors.take_closed()
+    }
+
+    /// The content of monitor window `id`.
+    pub fn monitor_window_view(&self, id: window::Id) -> Element<'_, Message> {
+        self.monitors
+            .view(id)
+            .map_or_else(|| space().into(), |view| view.map(Message::Monitor))
     }
 
     // ---- Modes ----
@@ -375,6 +472,15 @@ impl WindowModes {
                 self.pending_switch = None;
                 Task::none()
             }
+            Message::Monitor(message) => {
+                let window = message.window();
+                let (event, task) = self.monitors.update(&mut self.registry, message);
+                if let Some((tab, event)) = event {
+                    self.events
+                        .push((window, workspace::Event::RemoteDisplay { tab, event }));
+                }
+                task
+            }
         }
     }
 
@@ -442,6 +548,7 @@ impl WindowModes {
                 }
                 Task::none()
             }
+            WindowRole::RemoteMonitor => self.monitors.closed(&mut self.registry, closed.id),
         }
     }
 
@@ -513,6 +620,17 @@ impl WindowModes {
                     .and_then(Workspace::active_tab)
                     .map(Tab::title),
             ),
+            Some(WindowRole::RemoteMonitor) => {
+                let tab = self.monitors.describe(id);
+                let title = tab.and_then(|(tab, _)| {
+                    let window = self.find_tab(tab)?;
+                    self.workspace(window)?
+                        .tabs()
+                        .find(|t| t.id() == tab)
+                        .map(|t| t.title().to_owned())
+                });
+                strings::remote_monitor_window_title(title.as_deref(), tab.map_or(0, |d| d.1))
+            }
             Some(WindowRole::Main) | None => strings::APP_NAME.to_owned(),
         }
     }

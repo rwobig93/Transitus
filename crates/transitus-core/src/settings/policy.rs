@@ -97,6 +97,23 @@ pub struct AdminPolicy {
     pub proxy: Option<ProxyMode>,
     pub log_level: Option<LogLevel>,
     pub pkcs11_module_path: Option<Option<PathBuf>>,
+    /// RDP clipboard (7-4): `Some(false)` turns it off in every session and locks the
+    /// per-session choice; `Some(true)` or absent leaves it to each session.
+    pub rdp_clipboard: Option<bool>,
+    /// RDP drive redirection (7-4), with the same meaning as `rdp_clipboard`.
+    pub rdp_drive_redirection: Option<bool>,
+    /// RDP smart card redirection (7-11), with the same meaning as `rdp_clipboard`.
+    pub rdp_smartcard_redirection: Option<bool>,
+    /// RDP smart card sign-in without NLA (7-12 fallback): `Some(false)` forbids it in every
+    /// session (a session asking for it keeps NLA and its reader; a TLS-only session keeps its
+    /// reader too) and locks the per-session choice; `Some(true)` or absent leaves it to each
+    /// session.
+    pub rdp_smartcard_nla_fallback: Option<bool>,
+
+    /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
+    /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
+    /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
+    pub forbid_changed_identity_update: Option<bool>,
 }
 
 impl AdminPolicy {
@@ -143,6 +160,24 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
         proxy: merge_field(base.proxy, overlay.proxy),
         log_level: merge_field(base.log_level, overlay.log_level),
         pkcs11_module_path: merge_field(base.pkcs11_module_path, overlay.pkcs11_module_path),
+        rdp_clipboard: merge_field(base.rdp_clipboard, overlay.rdp_clipboard),
+        rdp_drive_redirection: merge_field(
+            base.rdp_drive_redirection,
+            overlay.rdp_drive_redirection,
+        ),
+        rdp_smartcard_redirection: merge_field(
+            base.rdp_smartcard_redirection,
+            overlay.rdp_smartcard_redirection,
+        ),
+        rdp_smartcard_nla_fallback: merge_field(
+            base.rdp_smartcard_nla_fallback,
+            overlay.rdp_smartcard_nla_fallback,
+        ),
+
+        forbid_changed_identity_update: merge_field(
+            base.forbid_changed_identity_update,
+            overlay.forbid_changed_identity_update,
+        ),
     }
 }
 
@@ -160,6 +195,11 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "proxy",
     "log_level",
     "pkcs11_module_path",
+    "rdp_clipboard",
+    "rdp_drive_redirection",
+    "rdp_smartcard_redirection",
+    "rdp_smartcard_nla_fallback",
+    "forbid_changed_identity_update",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -294,6 +334,24 @@ fn build_admin_policy_from_toml(
     let log_level = toml_field::<LogLevel>(&mut table, &mut issues, source, "log_level");
     let pkcs11_module_path =
         toml_field::<Option<PathBuf>>(&mut table, &mut issues, source, "pkcs11_module_path");
+    let rdp_clipboard = toml_field::<bool>(&mut table, &mut issues, source, "rdp_clipboard");
+    let rdp_drive_redirection =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_drive_redirection");
+    let rdp_smartcard_redirection =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_smartcard_redirection");
+    let rdp_smartcard_nla_fallback = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "rdp_smartcard_nla_fallback",
+    );
+
+    let forbid_changed_identity_update = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "forbid_changed_identity_update",
+    );
 
     (
         AdminPolicy {
@@ -306,6 +364,12 @@ fn build_admin_policy_from_toml(
             proxy,
             log_level,
             pkcs11_module_path,
+            rdp_clipboard,
+            rdp_drive_redirection,
+            rdp_smartcard_redirection,
+            rdp_smartcard_nla_fallback,
+
+            forbid_changed_identity_update,
         },
         issues,
     )
@@ -445,6 +509,30 @@ fn registry_enum<T>(
                 name,
                 raw,
                 "unrecognized value (accepted values are case-sensitive exact names)",
+            );
+            None
+        }
+    }
+}
+
+/// Reads a strict boolean DWORD: 0 or 1. Any other value is rejected with a [`PolicyIssue`]
+/// and the field stays unmanaged.
+#[cfg(any(windows, test))]
+fn registry_flag(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+) -> Option<bool> {
+    match source.dword(name)? {
+        0 => Some(false),
+        1 => Some(true),
+        other => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                name,
+                other.to_string(),
+                "expected a DWORD of 0 or 1",
             );
             None
         }
@@ -596,7 +684,11 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// when `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
 /// `LocalApiEnabled` (DWORD), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
-/// empty locks to auto-discovery).
+/// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
+/// (DWORDs, 0 turns the channel off), `RdpSmartCardRedirection` (DWORD, likewise),
+/// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12),
+/// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
+/// allows it; other values are rejected).
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -648,6 +740,23 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         }
     });
 
+    // 7-4: DWORD 0 turns the RDP channel off everywhere, any other value leaves it allowed.
+    let rdp_clipboard = source.dword("RdpClipboard").map(|value| value != 0);
+    let rdp_drive_redirection = source.dword("RdpDriveRedirection").map(|value| value != 0);
+    // 7-11: likewise for smart card redirection.
+    let rdp_smartcard_redirection = source
+        .dword("RdpSmartCardRedirection")
+        .map(|value| value != 0);
+    // 7-12: likewise for the smart card sign-in without NLA.
+    let rdp_smartcard_nla_fallback = source
+        .dword("RdpSmartCardNlaFallback")
+        .map(|value| value != 0);
+
+    // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
+    // and the field stays unmanaged (a mistyped value must not silently pick a side).
+    let forbid_changed_identity_update =
+        registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
+
     (
         AdminPolicy {
             theme,
@@ -659,6 +768,12 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             proxy,
             log_level,
             pkcs11_module_path,
+            rdp_clipboard,
+            rdp_drive_redirection,
+            rdp_smartcard_redirection,
+            rdp_smartcard_nla_fallback,
+
+            forbid_changed_identity_update,
         },
         issues,
     )
@@ -784,6 +899,122 @@ mod tests {
             Some(Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")))
         );
         assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn rdp_channel_switches_map_from_registry_dwords_and_toml_booleans() {
+        let source = MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpClipboard", 0), ("RdpDriveRedirection", 1)]),
+        };
+        let (policy, issues) = map_registry_policy(&source);
+        assert_eq!(policy.rdp_clipboard, Some(false));
+        assert_eq!(policy.rdp_drive_redirection, Some(true));
+        assert!(issues.is_empty());
+        let (absent, _) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(
+            (absent.rdp_clipboard, absent.rdp_drive_redirection),
+            (None, None)
+        );
+
+        let (policy, issues) = parse_policy_toml(
+            "rdp_drive_redirection = false\nrdp_clipboard = \"no\"\n",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(policy.rdp_drive_redirection, Some(false));
+        assert_eq!(
+            policy.rdp_clipboard, None,
+            "an invalid value stays unmanaged"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "rdp_clipboard");
+    }
+
+    /// 7-11: the smart card switch maps like the other RDP channel switches.
+    #[test]
+    fn rdp_smartcard_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpSmartCardRedirection", 0)]),
+        });
+        assert_eq!(policy.rdp_smartcard_redirection, Some(false));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("rdp_smartcard_redirection = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.rdp_smartcard_redirection, Some(false));
+        assert!(issues.is_empty(), "a known key");
+        let merged = merge_admin_policy(
+            policy,
+            AdminPolicy {
+                rdp_smartcard_redirection: Some(true),
+                ..AdminPolicy::default()
+            },
+        );
+        assert_eq!(merged.rdp_smartcard_redirection, Some(true));
+    }
+
+    /// 7-12: the smart card NLA fallback switch maps like the RDP channel switches and is its
+    /// own field (turning it off leaves smart card redirection alone).
+    #[test]
+    fn rdp_smartcard_nla_fallback_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpSmartCardNlaFallback", 0)]),
+        });
+        assert_eq!(policy.rdp_smartcard_nla_fallback, Some(false));
+        assert_eq!(policy.rdp_smartcard_redirection, None);
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("rdp_smartcard_nla_fallback = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.rdp_smartcard_nla_fallback, Some(false));
+        assert!(issues.is_empty(), "a known key");
+        let merged = merge_admin_policy(AdminPolicy::default(), policy);
+        assert_eq!(merged.rdp_smartcard_nla_fallback, Some(false));
+    }
+
+    #[test]
+    fn forbid_changed_identity_update_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("ForbidChangedIdentityUpdate", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(
+            registry(Some(1)).0.forbid_changed_identity_update,
+            Some(true)
+        );
+        assert_eq!(
+            registry(Some(0)).0.forbid_changed_identity_update,
+            Some(false)
+        );
+        let (absent, issues) = registry(None);
+        assert_eq!(absent.forbid_changed_identity_update, None);
+        assert!(issues.is_empty());
+        let (policy, issues) = registry(Some(2));
+        assert_eq!(
+            policy.forbid_changed_identity_update, None,
+            "an invalid value stays unmanaged"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ForbidChangedIdentityUpdate");
+
+        let (policy, issues) =
+            parse_policy_toml("forbid_changed_identity_update = true\n", "test.toml")
+                .expect("toml");
+        assert_eq!(policy.forbid_changed_identity_update, Some(true));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("forbid_changed_identity_update = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.forbid_changed_identity_update, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "forbid_changed_identity_update");
     }
 
     #[test]

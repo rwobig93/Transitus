@@ -169,7 +169,7 @@ impl SavedLayout {
                                 .iter()
                                 .map(|tab| SavedTab {
                                     title: tab.title().to_owned(),
-                                    kind: tab.content().kind().to_owned(),
+                                    kind: tab.kind().to_owned(),
                                     session: tab.session().map(str::to_owned),
                                 })
                                 .collect(),

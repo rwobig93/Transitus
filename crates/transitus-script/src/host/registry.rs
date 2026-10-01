@@ -61,6 +61,7 @@ impl EngineRegistry {
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(LuaEngine));
+        registry.register(Arc::new(crate::js::JsEngine));
         registry
     }
 

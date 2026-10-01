@@ -29,6 +29,9 @@ subtle = "2.6.1"
 mlua = { version = "0.12.1", features = ["luau", "serde"] }
 # 8-2: script capability manifests are TOML; same version transitus-core uses.
 toml = "1.1.6"
+# 8-6: the JavaScript engine - QuickJS-NG (built from source with cc) for its memory limit and
+# interrupt handler; `classes` + `macro` give the opaque vault secret value a Rust-backed class.
+rquickjs = { version = "0.14.0", features = ["classes", "macro"] }
 
 # 8-3: the socket directory owner check (`geteuid`) without unsafe code.
 [target.'cfg(unix)'.dependencies]

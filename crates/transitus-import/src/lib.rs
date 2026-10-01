@@ -21,6 +21,7 @@ mod export;
 pub mod format;
 mod importer;
 mod native;
+mod securecrt;
 mod stores;
 
 #[cfg(test)]
@@ -36,4 +37,5 @@ pub use importer::{
     Resolutions, UnmappedField,
 };
 pub use native::NativeImporter;
+pub use securecrt::SecureCrtImporter;
 pub use stores::Stores;

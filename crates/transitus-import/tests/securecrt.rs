@@ -1,0 +1,619 @@
+use std::path::{Path, PathBuf};
+
+use transitus_core::button_bar::NoScriptEngine;
+use transitus_core::model::{
+    DataBits, FlowControl, Folder, Parity, ProtocolConfig, Session, SshAuthMethod, StopBits,
+};
+use transitus_import::{
+    ImportBundle, ImportError, ImportPreview, ImportTarget, Importer, ItemStatus, Resolutions,
+    SecureCrtImporter, Stores, UnmappedField,
+};
+use transitus_vault::EntryKind;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/securecrt");
+const SENTINEL: &str = "SECRET-SENTINEL-4d2a";
+
+fn fixture(relative: &str) -> Vec<u8> {
+    std::fs::read(Path::new(FIXTURES).join("Sessions").join(relative)).expect("fixture")
+}
+
+fn parse(text: &str) -> Result<ImportBundle, ImportError> {
+    SecureCrtImporter::new().parse(text.as_bytes())
+}
+
+fn import_fixtures() -> ImportBundle {
+    SecureCrtImporter::new()
+        .import_dir(Path::new(FIXTURES))
+        .expect("fixture tree imports")
+}
+
+fn session<'a>(bundle: &'a ImportBundle, name: &str) -> &'a Session {
+    bundle
+        .entities
+        .sessions
+        .iter()
+        .find(|session| session.name == name)
+        .unwrap_or_else(|| panic!("session {name}"))
+}
+
+fn folder<'a>(bundle: &'a ImportBundle, name: &str) -> &'a Folder {
+    bundle
+        .entities
+        .folders
+        .iter()
+        .find(|folder| folder.name == name)
+        .unwrap_or_else(|| panic!("folder {name}"))
+}
+
+fn unmapped(bundle: &ImportBundle, item: &str) -> Vec<String> {
+    bundle
+        .unmapped
+        .iter()
+        .filter(|field| field.item == item)
+        .map(|field| field.field.clone())
+        .collect()
+}
+
+#[test]
+fn the_folder_tree_is_kept_under_one_root_folder() {
+    let bundle = import_fixtures();
+
+    let root = folder(&bundle, "SecureCRT");
+    let datacenter = folder(&bundle, "Datacenter");
+    let core = folder(&bundle, "Core");
+    let lab = folder(&bundle, "Lab");
+    assert_eq!(root.parent, None);
+    assert_eq!(datacenter.parent, Some(root.id));
+    assert_eq!(core.parent, Some(datacenter.id));
+    assert_eq!(lab.parent, Some(root.id));
+    assert_eq!(bundle.entities.folders.len(), 4);
+
+    assert_eq!(session(&bundle, "core-sw-1").folder, core.id);
+    assert_eq!(session(&bundle, "router-telnet").folder, datacenter.id);
+    assert_eq!(session(&bundle, "console-a").folder, lab.id);
+    assert_eq!(session(&bundle, "top-level").folder, root.id);
+    bundle.validate().expect("a consistent bundle");
+}
+
+#[test]
+fn the_default_session_and_folder_data_files_are_not_sessions() {
+    let bundle = import_fixtures();
+
+    let names: Vec<_> = bundle.entities.sessions.iter().map(|s| &s.name).collect();
+    assert_eq!(names.len(), 5, "{names:?}");
+    assert!(!names.iter().any(|name| *name == "Default"));
+    assert!(!names.iter().any(|name| *name == "__FolderData__"));
+}
+
+#[test]
+fn an_ssh2_session_maps_host_port_and_its_key_file() {
+    let bundle = import_fixtures();
+
+    let ProtocolConfig::Ssh(ssh) = &session(&bundle, "core-sw-1").protocol else {
+        panic!("an SSH session");
+    };
+    assert_eq!(ssh.host, "core-sw-1.example.test");
+    assert_eq!(ssh.port, 2222);
+    assert_eq!(ssh.auth_method, SshAuthMethod::PublicKey);
+    assert_eq!(ssh.proxy, None);
+
+    let [key] = bundle.credentials.as_slice() else {
+        panic!("exactly the key file reference");
+    };
+    assert_eq!(ssh.credential, Some(key.id));
+    let EntryKind::KeyFileRef(path) = &key.kind else {
+        panic!("a key file reference, never a password");
+    };
+    assert_eq!(path, Path::new(r"C:\Users\netops\.ssh\core_ed25519"));
+}
+
+#[test]
+fn a_telnet_session_maps_the_port_and_a_terminal_type() {
+    let bundle = import_fixtures();
+
+    let ProtocolConfig::Telnet(telnet) = &session(&bundle, "router-telnet").protocol else {
+        panic!("a Telnet session");
+    };
+    assert_eq!(telnet.host, "edge-rtr.example.test");
+    assert_eq!(telnet.port, 23);
+    assert_eq!(telnet.terminal_type, "vt220");
+}
+
+#[test]
+fn a_serial_session_maps_every_line_setting() {
+    let bundle = import_fixtures();
+
+    let ProtocolConfig::Serial(serial) = &session(&bundle, "console-a").protocol else {
+        panic!("a serial session");
+    };
+    assert_eq!(serial.port, "COM7");
+    assert_eq!(serial.baud_rate, 115_200);
+    assert_eq!(serial.data_bits, DataBits::Seven);
+    assert_eq!(serial.parity, Parity::Even);
+    assert_eq!(serial.stop_bits, StopBits::Two);
+    assert_eq!(serial.flow_control, FlowControl::Hardware);
+}
+
+#[test]
+fn an_rdp_session_maps_the_target() {
+    let bundle = import_fixtures();
+
+    let ProtocolConfig::Rdp(rdp) = &session(&bundle, "jump-win").protocol else {
+        panic!("an RDP session");
+    };
+    assert_eq!(rdp.host, "win-jump.example.test");
+    assert_eq!(rdp.port, 3389);
+}
+
+#[test]
+fn keys_without_a_transitus_equivalent_are_reported_by_name() {
+    let bundle = import_fixtures();
+
+    let fields = unmapped(&bundle, "Datacenter/Core/core-sw-1");
+    for expected in [
+        "Username",
+        "Password V2",
+        "Port Forward Table V2",
+        "Description",
+        "Window Placement",
+        "Emulation",
+        "ANSI Color",
+        "Keepalive Time",
+    ] {
+        assert!(
+            fields.iter().any(|f| f == expected),
+            "{expected} is unmapped"
+        );
+    }
+    for mapped in [
+        "Hostname",
+        "[SSH2] Port",
+        "Identity Filename V2",
+        "Firewall Name",
+        "SSH2 Authentications V2",
+        "Is Session",
+    ] {
+        assert!(!fields.iter().any(|f| f == mapped), "{mapped} is mapped");
+    }
+    assert!(
+        unmapped(&bundle, "Datacenter/router-telnet").contains(&"Password".to_owned()),
+        "a version 1 password is reported too"
+    );
+}
+
+#[test]
+fn a_protocol_transitus_lacks_is_skipped_and_reported() {
+    let bundle = import_fixtures();
+
+    assert!(
+        !bundle
+            .entities
+            .sessions
+            .iter()
+            .any(|s| s.name == "legacy-ssh1")
+    );
+    assert_eq!(
+        unmapped(&bundle, "Lab/legacy-ssh1"),
+        vec!["Protocol Name".to_owned()]
+    );
+}
+
+#[test]
+fn passwords_are_never_imported_or_echoed() {
+    let bundle = import_fixtures();
+
+    assert!(
+        bundle
+            .credentials
+            .iter()
+            .all(|entry| matches!(entry.kind, EntryKind::KeyFileRef(_))),
+        "no password entry is ever created"
+    );
+    for session in &bundle.entities.sessions {
+        let has_key = bundle
+            .credentials
+            .iter()
+            .any(|entry| Some(entry.id) == session.protocol.credential());
+        assert_eq!(has_key, session.protocol.credential().is_some());
+    }
+    let report = format!("{:?}", bundle.unmapped);
+    assert!(!report.contains("00112233") && !report.contains("ffeeddcc"));
+}
+
+#[test]
+fn a_single_file_parses_into_the_root_folder_named_after_its_host() {
+    let bundle = SecureCrtImporter::new()
+        .parse(&fixture("top-level.ini"))
+        .expect("parse");
+
+    assert_eq!(bundle.entities.folders.len(), 1);
+    let session = &bundle.entities.sessions[0];
+    assert_eq!(session.name, "bastion.example.test");
+    assert_eq!(session.folder, bundle.entities.folders[0].id);
+    let ProtocolConfig::Ssh(ssh) = &session.protocol else {
+        panic!("an SSH session");
+    };
+    assert_eq!(ssh.port, 22);
+    assert_eq!(ssh.auth_method, SshAuthMethod::Password);
+    assert_eq!(ssh.credential, None);
+    assert!(bundle.credentials.is_empty());
+}
+
+#[test]
+fn the_root_folder_name_can_be_chosen() {
+    let bundle = SecureCrtImporter::new()
+        .with_root_name("From SecureCRT")
+        .parse(&fixture("top-level.ini"))
+        .expect("parse");
+
+    assert_eq!(bundle.entities.folders[0].name, "From SecureCRT");
+}
+
+#[test]
+fn a_bom_and_crlf_lines_are_accepted() {
+    let text = "\u{feff}D:\"Is Session\"=00000001\r\nS:\"Protocol Name\"=Telnet\r\nS:\"Hostname\"=h.test\r\nZ:\"Description\"=00000001\r\n\tone line\r\n";
+
+    let bundle = parse(text).expect("parse");
+
+    assert_eq!(bundle.entities.sessions[0].name, "h.test");
+    assert_eq!(unmapped(&bundle, "h.test"), vec!["Description".to_owned()]);
+}
+
+#[test]
+fn serial_settings_transitus_lacks_keep_a_default_and_are_reported() {
+    let bundle = parse(
+        "S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM3\nD:\"Parity\"=00000003\nD:\"Stop Bits\"=00000001\nD:\"XON Flow\"=00000001\nD:\"DTR Flow Control\"=00000001\n",
+    )
+    .expect("parse");
+
+    let ProtocolConfig::Serial(serial) = &bundle.entities.sessions[0].protocol else {
+        panic!("a serial session");
+    };
+    assert_eq!(serial.parity, Parity::None);
+    assert_eq!(serial.stop_bits, StopBits::One);
+    assert_eq!(serial.flow_control, FlowControl::Software);
+    assert_eq!(serial.baud_rate, 38_400);
+    assert_eq!(serial.data_bits, DataBits::Eight);
+    assert_eq!(
+        unmapped(&bundle, "COM3"),
+        ["Parity", "Stop Bits", "DTR Flow Control"]
+    );
+}
+
+#[test]
+fn a_named_firewall_is_reported_but_none_is_not() {
+    let named =
+        parse("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=h.test\nS:\"Firewall Name\"=Corp Proxy\n")
+            .expect("parse");
+    let none = parse("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=h.test\nS:\"Firewall Name\"=None\n")
+        .expect("parse");
+
+    assert_eq!(unmapped(&named, "h.test"), ["Firewall Name"]);
+    assert!(none.unmapped.is_empty());
+}
+
+#[test]
+fn the_parsed_bundle_goes_through_the_shared_preview_and_apply() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stores = Stores::open(&dir.path().join("data"), 3).expect("stores");
+    let bundle = SecureCrtImporter::new()
+        .parse(&fixture("top-level.ini"))
+        .expect("parse");
+
+    let mut target = ImportTarget::new(&stores, &NoScriptEngine);
+    let preview = ImportPreview::new(bundle, &target).expect("preview");
+    assert!(preview.items().iter().all(|i| i.status == ItemStatus::New));
+    assert_eq!(
+        preview.unmapped(),
+        &[UnmappedField {
+            item: "bastion.example.test".into(),
+            field: "Description".into()
+        }]
+    );
+    let report = preview
+        .apply(&Resolutions::new(), &mut target)
+        .expect("apply");
+
+    assert_eq!(report.added.len(), 2, "the root folder and the session");
+}
+
+/// Inputs that must be refused, never partly accepted.
+const HOSTILE: &[(&str, &str)] = &[
+    ("empty", ""),
+    (
+        "no final line break",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a",
+    ),
+    (
+        "dword cut short",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nD:\"[SSH2] Port\"=00000\n",
+    ),
+    ("no protocol", "S:\"Hostname\"=h.test\n"),
+    (
+        "empty protocol",
+        "S:\"Protocol Name\"=\nS:\"Hostname\"=h.test\n",
+    ),
+    ("no hostname", "S:\"Protocol Name\"=SSH2\n"),
+    (
+        "blank hostname",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=   \n",
+    ),
+    (
+        "hostname with a space",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a b\n",
+    ),
+    (
+        "not a key line",
+        "S:\"Protocol Name\"=SSH2\nthis is not ini\n",
+    ),
+    ("unknown value type", "Q:\"Protocol Name\"=SSH2\n"),
+    ("unterminated key", "S:\"Protocol Name=SSH2\n"),
+    (
+        "duplicate key",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nS:\"Hostname\"=b\n",
+    ),
+    (
+        "dword with letters",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nD:\"[SSH2] Port\"=0000zzzz\n",
+    ),
+    (
+        "dword too long",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nD:\"[SSH2] Port\"=000000016\n",
+    ),
+    (
+        "dword with a sign",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nD:\"[SSH2] Port\"=+0000016\n",
+    ),
+    (
+        "port zero",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nD:\"[SSH2] Port\"=00000000\n",
+    ),
+    (
+        "port above 65535",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nD:\"[SSH2] Port\"=00011170\n",
+    ),
+    (
+        "port as a string",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nS:\"[SSH2] Port\"=22\n",
+    ),
+    (
+        "protocol as a dword",
+        "D:\"Protocol Name\"=00000001\nS:\"Hostname\"=a\n",
+    ),
+    (
+        "truncated multi-string",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nZ:\"Description\"=00000002\n\tone\n",
+    ),
+    (
+        "multi-string cut by a key",
+        "S:\"Protocol Name\"=SSH2\nZ:\"Description\"=00000002\n\tone\nS:\"Hostname\"=a\n",
+    ),
+    (
+        "huge multi-string count",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nZ:\"Description\"=ffffffff\n",
+    ),
+    (
+        "truncated binary",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nB:\"Placement\"=00000004\n 01 02\n",
+    ),
+    (
+        "binary longer than declared",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nB:\"Placement\"=00000002\n 01 02 03\n",
+    ),
+    (
+        "binary that is not hex",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nB:\"Placement\"=00000002\n zz 02\n",
+    ),
+    (
+        "huge binary length",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nB:\"Placement\"=ffffffff\n",
+    ),
+    (
+        "stray indented line",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\n\tstray\n",
+    ),
+    ("serial without a port", "S:\"Protocol Name\"=Serial\n"),
+    (
+        "serial with 9 data bits",
+        "S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM1\nD:\"Data Bits\"=00000009\n",
+    ),
+    (
+        "serial with zero baud",
+        "S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM1\nD:\"Baud Rate\"=00000000\n",
+    ),
+    (
+        "serial with an unknown parity",
+        "S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM1\nD:\"Parity\"=00000009\n",
+    ),
+    (
+        "control characters in a path",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nS:\"Identity Filename V2\"=a\u{1}b\n",
+    ),
+];
+
+#[test]
+fn malformed_and_hostile_input_is_rejected() {
+    for (label, text) in HOSTILE {
+        assert!(parse(text).is_err(), "{label} must be rejected");
+    }
+}
+
+#[test]
+fn non_utf8_and_nul_bytes_are_rejected() {
+    let importer = SecureCrtImporter::new();
+
+    assert!(
+        importer
+            .parse(b"S:\"Protocol Name\"=SSH2\n\xff\xfe")
+            .is_err()
+    );
+    assert!(importer.parse(b"\x00\x00\x00\x00").is_err());
+    assert!(
+        importer
+            .parse(b"S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\x00b\n")
+            .is_err()
+    );
+}
+
+#[test]
+fn a_file_over_the_size_limit_is_refused() {
+    let mut text = String::from("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nS:\"Pad\"=");
+    text.push_str(&"x".repeat(1024 * 1024));
+
+    assert!(matches!(parse(&text), Err(ImportError::TooLarge { .. })));
+}
+
+#[test]
+fn too_many_keys_are_refused() {
+    let mut text = String::from("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\n");
+    for key in 0..10_000 {
+        text.push_str(&format!("D:\"K{key}\"=00000001\n"));
+    }
+
+    assert!(parse(&text).is_err());
+}
+
+#[test]
+fn cutting_a_real_file_anywhere_never_panics_and_never_half_imports() {
+    for name in ["Datacenter/Core/core-sw-1.ini", "Lab/console-a.ini"] {
+        let full = fixture(name);
+        for end in 1..full.len() {
+            let result = SecureCrtImporter::new().parse(&full[..end]);
+            if full[end - 1..end] != *b"\n" {
+                assert!(result.is_err(), "{name} cut at byte {end} was accepted");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_cut_inside_a_multi_line_value_is_rejected() {
+    let full = fixture("Datacenter/Core/core-sw-1.ini");
+    let text = String::from_utf8(full).expect("utf-8");
+    let cut = text.find("\tSynthetic").expect("second description line");
+
+    assert!(parse(&text[..cut]).is_err());
+}
+
+#[test]
+fn errors_never_quote_secret_values() {
+    let text = format!(
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nS:\"Password V2\"=02:{SENTINEL}\nS:\"Login Script V3\"=02:{SENTINEL}\nnot a line {SENTINEL}\n"
+    );
+
+    let message = parse(&text).expect_err("rejected").to_string();
+
+    assert!(!message.contains(SENTINEL), "{message}");
+}
+
+#[test]
+fn a_secret_value_in_the_wrong_type_is_not_quoted_either() {
+    let text =
+        format!("S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=a\nD:\"Password V2\"={SENTINEL}\n");
+
+    let message = parse(&text).expect_err("rejected").to_string();
+
+    assert!(!message.contains(SENTINEL), "{message}");
+}
+
+fn scratch() -> tempfile::TempDir {
+    tempfile::tempdir().expect("tempdir")
+}
+
+fn write(root: &Path, relative: &str, text: &str) -> PathBuf {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+    std::fs::write(&path, text).expect("write");
+    path
+}
+
+const GOOD: &str = "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=h.test\n";
+
+#[test]
+fn one_bad_file_fails_the_whole_folder_and_names_the_file() {
+    let dir = scratch();
+    write(dir.path(), "a/good.ini", GOOD);
+    write(
+        dir.path(),
+        "a/b/bad.ini",
+        "S:\"Protocol Name\"=Telnet\nZ:\"X\"=00000003\n",
+    );
+
+    let error = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect_err("fails closed");
+
+    assert!(error.to_string().contains("a/b/bad"), "{error}");
+}
+
+#[test]
+fn an_empty_folder_imports_nothing() {
+    let dir = scratch();
+    write(dir.path(), "notes.txt", "not a session");
+
+    let bundle = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect("import");
+
+    assert!(bundle.entities.folders.is_empty() && bundle.entities.sessions.is_empty());
+}
+
+#[test]
+fn the_number_of_files_and_folders_is_bounded() {
+    let dir = scratch();
+    for index in 0..5 {
+        write(dir.path(), &format!("s{index}.ini"), GOOD);
+    }
+
+    assert!(
+        SecureCrtImporter::new()
+            .with_max_entries(4)
+            .import_dir(dir.path())
+            .is_err()
+    );
+    assert!(
+        SecureCrtImporter::new()
+            .with_max_entries(5)
+            .import_dir(dir.path())
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_oversized_file_in_a_folder_is_refused() {
+    let dir = scratch();
+    write(
+        dir.path(),
+        "big.ini",
+        &format!("{GOOD}S:\"Pad\"={}", "x".repeat(1024 * 1024)),
+    );
+
+    let error = SecureCrtImporter::new()
+        .import_dir(dir.path())
+        .expect_err("too large");
+
+    assert!(matches!(error, ImportError::TooLarge { .. }), "{error}");
+}
+
+#[test]
+fn folders_nested_beyond_the_depth_limit_are_refused() {
+    let dir = scratch();
+    let deep = (0..20)
+        .map(|n| format!("d{n}"))
+        .collect::<Vec<_>>()
+        .join("/");
+    write(dir.path(), &format!("{deep}/s.ini"), GOOD);
+
+    assert!(SecureCrtImporter::new().import_dir(dir.path()).is_err());
+}
+
+#[test]
+fn a_missing_folder_is_an_io_error() {
+    let dir = scratch();
+
+    let error = SecureCrtImporter::new()
+        .import_dir(&dir.path().join("absent"))
+        .expect_err("no such folder");
+
+    assert!(matches!(error, ImportError::Io(_)), "{error}");
+}

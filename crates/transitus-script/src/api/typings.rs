@@ -1,0 +1,599 @@
+//! Editor typings generated from the [`ApiSchema`]: TypeScript `.d.ts` (JavaScript scripts),
+//! LuaLS annotations (Lua scripts) and a Python `.pyi` stub (the `transitus` client package).
+//! No existing generator covers all three (or LuaLS at all), so this reads the small subset of
+//! JSON Schema the model produces into a [`Ty`] tree and renders it per language; any other
+//! schema construct is an error, so a model change cannot silently produce wrong typings.
+//!
+//! Binding convention every adapter follows: a global `transitus` object with one namespace per
+//! method prefix (`transitus.sessions.create(params)`), taking the params object (keyword
+//! arguments in Python) and returning the result (a `Promise` in JavaScript).
+
+mod luals;
+mod python;
+mod typescript;
+
+use serde_json::{Map, Value};
+
+use super::schema::ApiSchema;
+use super::version::ApiVersion;
+
+/// Type name of the global object; its namespaces are `Transitus<Namespace>`.
+const ROOT: &str = "Transitus";
+
+fn namespace_type(namespace: &str) -> String {
+    format!("{ROOT}{}", pascal_case(namespace))
+}
+
+/// A schema construct the generator does not handle.
+#[derive(Debug, thiserror::Error)]
+#[error("unsupported schema at `{at}`: {reason}")]
+pub struct TypingsError {
+    at: String,
+    reason: String,
+}
+
+impl TypingsError {
+    fn new(at: &str, reason: impl Into<String>) -> Self {
+        Self {
+            at: at.to_owned(),
+            reason: reason.into(),
+        }
+    }
+}
+
+/// One generated typings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypingsTarget {
+    TypeScript,
+    LuaLs,
+    Python,
+}
+
+impl TypingsTarget {
+    pub const ALL: [Self; 3] = [Self::TypeScript, Self::LuaLs, Self::Python];
+
+    /// File name under the crate's `typings/` directory.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::TypeScript => "api.d.ts",
+            Self::LuaLs => "api.luals.lua",
+            Self::Python => "api.pyi",
+        }
+    }
+}
+
+/// The API read from its schema, ready to render.
+#[derive(Debug)]
+pub struct Typings {
+    version: ApiVersion,
+    defs: Vec<Def>,
+    methods: Vec<Method>,
+}
+
+impl Typings {
+    pub fn from_schema(schema: &ApiSchema) -> Result<Self, TypingsError> {
+        let document = schema.document();
+        let version = serde_json::from_value(document["x-api-version"].clone())
+            .map_err(|err| TypingsError::new("x-api-version", err.to_string()))?;
+        let defs = document["$defs"]
+            .as_object()
+            .ok_or_else(|| TypingsError::new("$defs", "missing"))?
+            .iter()
+            .map(|(name, schema)| Def::parse(name, schema))
+            .collect::<Result<_, _>>()?;
+        let methods = document["x-methods"]
+            .as_array()
+            .ok_or_else(|| TypingsError::new("x-methods", "missing"))?
+            .iter()
+            .map(Method::parse)
+            .collect::<Result<_, _>>()?;
+        let typings = Self {
+            version,
+            defs,
+            methods,
+        };
+        for (namespace, _) in typings.namespaces() {
+            let name = namespace_type(namespace);
+            if typings.def(&name).is_some() || typings.def(ROOT).is_some() {
+                return Err(TypingsError::new(
+                    namespace,
+                    format!("`{name}` clashes with a type"),
+                ));
+            }
+        }
+        Ok(typings)
+    }
+
+    pub fn render(&self, target: TypingsTarget) -> Result<String, TypingsError> {
+        match target {
+            TypingsTarget::TypeScript => typescript::render(self),
+            TypingsTarget::LuaLs => luals::render(self),
+            TypingsTarget::Python => python::render(self),
+        }
+    }
+
+    fn header(&self) -> String {
+        format!(
+            "Transitus automation API {} - generated from schema/{} by transitus-script; do not edit, run scripts/regenerate-api.sh.",
+            self.version,
+            self.version.schema_file_name()
+        )
+    }
+
+    fn def(&self, name: &str) -> Option<&Def> {
+        self.defs.iter().find(|def| def.name == name)
+    }
+
+    /// The fields of a method's params type; empty for a method without params.
+    fn params_fields(&self, method: &Method) -> Result<&[Field], TypingsError> {
+        let Ty::Ref(name) = &method.params else {
+            return Err(TypingsError::new(&method.name, "params must name a type"));
+        };
+        match self.def(name).map(|def| &def.body) {
+            Some(Body::Object(object)) if !object.open => Ok(&object.fields),
+            _ => Err(TypingsError::new(
+                &method.name,
+                "params must be a closed object",
+            )),
+        }
+    }
+
+    /// How a method takes its params: not at all, optionally (every field is optional) or required.
+    fn params_arity(&self, method: &Method) -> Result<Arity, TypingsError> {
+        let fields = self.params_fields(method)?;
+        Ok(if fields.is_empty() {
+            Arity::None
+        } else if fields.iter().all(|field| field.optional) {
+            Arity::Optional
+        } else {
+            Arity::Required
+        })
+    }
+
+    /// Methods grouped by namespace, in first-seen order.
+    fn namespaces(&self) -> Vec<(&str, Vec<&Method>)> {
+        let mut groups: Vec<(&str, Vec<&Method>)> = Vec::new();
+        for method in &self.methods {
+            match groups.iter_mut().find(|(ns, _)| *ns == method.namespace) {
+                Some((_, methods)) => methods.push(method),
+                None => groups.push((&method.namespace, vec![method])),
+            }
+        }
+        groups
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arity {
+    None,
+    Optional,
+    Required,
+}
+
+/// A named type from `$defs`.
+#[derive(Debug)]
+struct Def {
+    name: String,
+    doc: Option<String>,
+    body: Body,
+}
+
+#[derive(Debug)]
+enum Body {
+    Object(Object),
+    /// A union of objects told apart by a constant tag field (a Rust enum with data).
+    Tagged(Vec<Variant>),
+    Alias(Ty),
+}
+
+#[derive(Debug)]
+struct Variant {
+    /// The tag value in PascalCase, used to name the variant where a language needs names.
+    suffix: String,
+    doc: Option<String>,
+    object: Object,
+}
+
+#[derive(Debug)]
+struct Object {
+    fields: Vec<Field>,
+    /// Extra properties are allowed (the pass-through protocol settings).
+    open: bool,
+}
+
+#[derive(Debug)]
+struct Field {
+    name: String,
+    ty: Ty,
+    optional: bool,
+    doc: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Ty {
+    Ref(String),
+    String,
+    Integer,
+    Number,
+    Boolean,
+    Null,
+    Literal(String),
+    Array(Box<Ty>),
+    Union(Vec<Ty>),
+    Map(Box<Ty>),
+    Unknown,
+}
+
+impl Ty {
+    /// The type without `null`, and whether `null` was part of it.
+    fn strip_null(&self) -> (Ty, bool) {
+        match self {
+            Ty::Union(members) if members.contains(&Ty::Null) => {
+                let rest: Vec<Ty> = members
+                    .iter()
+                    .filter(|m| **m != Ty::Null)
+                    .cloned()
+                    .collect();
+                let ty = match <[Ty; 1]>::try_from(rest) {
+                    Ok([single]) => single,
+                    Err(rest) => Ty::Union(rest),
+                };
+                (ty, true)
+            }
+            other => (other.clone(), false),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Method {
+    name: String,
+    namespace: String,
+    function: String,
+    doc: Option<String>,
+    params: Ty,
+    result: Ty,
+}
+
+impl Method {
+    fn parse(value: &Value) -> Result<Self, TypingsError> {
+        let name = value["name"]
+            .as_str()
+            .ok_or_else(|| TypingsError::new("x-methods", "a method has no name"))?;
+        let (namespace, function) = name
+            .split_once('.')
+            .ok_or_else(|| TypingsError::new(name, "method names are `namespace.function`"))?;
+        Ok(Self {
+            name: name.to_owned(),
+            namespace: namespace.to_owned(),
+            function: function.to_owned(),
+            doc: doc(value),
+            params: Ty::parse(name, &value["params"])?,
+            result: Ty::parse(name, &value["result"])?,
+        })
+    }
+}
+
+const KNOWN_KEYWORDS: [&str; 16] = [
+    "$ref",
+    "const",
+    "enum",
+    "oneOf",
+    "anyOf",
+    "type",
+    "items",
+    "properties",
+    "required",
+    "additionalProperties",
+    "description",
+    "format",
+    "minimum",
+    "maximum",
+    "title",
+    "default",
+];
+
+impl Def {
+    fn parse(name: &str, schema: &Value) -> Result<Self, TypingsError> {
+        check_keywords(name, schema)?;
+        let doc = doc(schema);
+        let body = if schema.get("properties").is_some() || is_empty_object(schema) {
+            Body::Object(Object::parse(name, schema)?)
+        } else if let Some(variants) = schema.get("oneOf").and_then(Value::as_array)
+            && variants.iter().all(|v| v.get("properties").is_some())
+        {
+            Body::Tagged(
+                variants
+                    .iter()
+                    .map(|variant| Variant::parse(name, variant))
+                    .collect::<Result<_, _>>()?,
+            )
+        } else {
+            Body::Alias(Ty::parse(name, schema)?)
+        };
+        Ok(Self {
+            name: name.to_owned(),
+            doc,
+            body,
+        })
+    }
+}
+
+impl Variant {
+    fn parse(at: &str, schema: &Value) -> Result<Self, TypingsError> {
+        let object = Object::parse(at, schema)?;
+        let tag = object
+            .fields
+            .iter()
+            .find_map(|field| match &field.ty {
+                Ty::Literal(tag) => Some(tag.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| TypingsError::new(at, "a union variant has no constant tag field"))?;
+        Ok(Self {
+            suffix: pascal_case(&tag),
+            doc: doc(schema),
+            object,
+        })
+    }
+}
+
+impl Object {
+    fn parse(at: &str, schema: &Value) -> Result<Self, TypingsError> {
+        check_keywords(at, schema)?;
+        let required: Vec<&str> = schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let empty = Map::new();
+        let properties = schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        let fields = properties
+            .iter()
+            .map(|(name, property)| {
+                let at = format!("{at}.{name}");
+                Ok(Field {
+                    name: name.clone(),
+                    ty: Ty::parse(&at, property)?,
+                    optional: !required.contains(&name.as_str()),
+                    doc: doc(property),
+                })
+            })
+            .collect::<Result<_, TypingsError>>()?;
+        let open = match schema.get("additionalProperties") {
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => {
+                return Err(TypingsError::new(
+                    at,
+                    "typed additionalProperties on a struct",
+                ));
+            }
+        };
+        Ok(Self { fields, open })
+    }
+}
+
+impl Ty {
+    fn parse(at: &str, schema: &Value) -> Result<Self, TypingsError> {
+        if schema == &Value::Bool(true) {
+            return Ok(Ty::Unknown);
+        }
+        check_keywords(at, schema)?;
+        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            let name = reference
+                .strip_prefix("#/$defs/")
+                .ok_or_else(|| TypingsError::new(at, format!("external $ref `{reference}`")))?;
+            return Ok(Ty::Ref(name.to_owned()));
+        }
+        if let Some(constant) = schema.get("const") {
+            return literal(at, constant);
+        }
+        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+            return union(
+                values
+                    .iter()
+                    .map(|value| literal(at, value))
+                    .collect::<Result<_, _>>()?,
+            );
+        }
+        for keyword in ["oneOf", "anyOf"] {
+            if let Some(members) = schema.get(keyword).and_then(Value::as_array) {
+                return union(
+                    members
+                        .iter()
+                        .map(|m| Ty::parse(at, m))
+                        .collect::<Result<_, _>>()?,
+                );
+            }
+        }
+        match schema.get("type") {
+            Some(Value::String(name)) => Ty::named(at, name, schema),
+            Some(Value::Array(names)) => union(
+                names
+                    .iter()
+                    .map(|name| Ty::named(at, name.as_str().unwrap_or_default(), schema))
+                    .collect::<Result<_, _>>()?,
+            ),
+            None if schema.as_object().is_some_and(Map::is_empty) => Ok(Ty::Unknown),
+            _ => Err(TypingsError::new(at, "no type")),
+        }
+    }
+
+    fn named(at: &str, name: &str, schema: &Value) -> Result<Self, TypingsError> {
+        Ok(match name {
+            "string" => Ty::String,
+            "integer" => Ty::Integer,
+            "number" => Ty::Number,
+            "boolean" => Ty::Boolean,
+            "null" => Ty::Null,
+            "array" => Ty::Array(Box::new(match schema.get("items") {
+                Some(items) => Ty::parse(at, items)?,
+                None => Ty::Unknown,
+            })),
+            "object" if schema.get("properties").is_none() => {
+                Ty::Map(Box::new(match schema.get("additionalProperties") {
+                    Some(Value::Bool(true)) | None => Ty::Unknown,
+                    Some(items) => Ty::parse(at, items)?,
+                }))
+            }
+            "object" => {
+                return Err(TypingsError::new(
+                    at,
+                    "an inline struct needs a $defs entry",
+                ));
+            }
+            other => return Err(TypingsError::new(at, format!("type `{other}`"))),
+        })
+    }
+}
+
+fn check_keywords(at: &str, schema: &Value) -> Result<(), TypingsError> {
+    let object = schema
+        .as_object()
+        .ok_or_else(|| TypingsError::new(at, "a schema must be an object"))?;
+    match object
+        .keys()
+        .find(|key| !KNOWN_KEYWORDS.contains(&key.as_str()))
+    {
+        Some(key) => Err(TypingsError::new(at, format!("keyword `{key}`"))),
+        None => Ok(()),
+    }
+}
+
+fn is_empty_object(schema: &Value) -> bool {
+    schema.get("type") == Some(&Value::String("object".into()))
+        && schema.get("additionalProperties") == Some(&Value::Bool(false))
+}
+
+fn literal(at: &str, value: &Value) -> Result<Ty, TypingsError> {
+    match value {
+        Value::String(text) => Ok(Ty::Literal(text.clone())),
+        Value::Null => Ok(Ty::Null),
+        other => Err(TypingsError::new(
+            at,
+            format!("non-string constant {other}"),
+        )),
+    }
+}
+
+fn union(members: Vec<Ty>) -> Result<Ty, TypingsError> {
+    Ok(match <[Ty; 1]>::try_from(members) {
+        Ok([single]) => single,
+        Err(members) => Ty::Union(members),
+    })
+}
+
+/// The description collapsed to one line.
+fn doc(schema: &Value) -> Option<String> {
+    schema
+        .get("description")
+        .and_then(Value::as_str)
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Accumulates generated lines.
+#[derive(Default)]
+struct Lines(String);
+
+impl Lines {
+    fn line(&mut self, text: impl AsRef<str>) {
+        self.0.push_str(text.as_ref());
+        self.0.push('\n');
+    }
+
+    fn blank(&mut self) {
+        self.0.push('\n');
+    }
+
+    fn finish(self) -> String {
+        self.0
+    }
+}
+
+/// A double-quoted string literal, valid in TypeScript, Lua and Python alike.
+fn quote(text: &str) -> String {
+    Value::String(text.to_owned()).to_string()
+}
+
+fn pascal_case(text: &str) -> String {
+    text.split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typings() -> Typings {
+        Typings::from_schema(&ApiSchema::generate()).expect("supported schema")
+    }
+
+    #[test]
+    fn every_target_renders_every_method() {
+        let typings = typings();
+
+        for target in TypingsTarget::ALL {
+            let text = typings.render(target).expect("render");
+            for info in super::super::request::Request::METHODS {
+                assert!(
+                    text.contains(info.function()),
+                    "{target:?} lacks {}",
+                    info.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unsupported_schema_keyword_is_an_error_not_a_guess() {
+        let schema = serde_json::json!({ "type": "string", "pattern": "^a" });
+
+        let err = Ty::parse("X", &schema).expect_err("unsupported");
+
+        assert!(err.to_string().contains("pattern"), "{err}");
+    }
+
+    #[test]
+    fn tagged_unions_name_their_variants_after_the_tag() {
+        let typings = typings();
+
+        let Some(Def {
+            body: Body::Tagged(variants),
+            ..
+        }) = typings.def("TabState")
+        else {
+            panic!("TabState is not a tagged union");
+        };
+        let names: Vec<&str> = variants.iter().map(|v| v.suffix.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Connecting", "Connected", "Reconnecting", "Disconnected"]
+        );
+    }
+
+    #[test]
+    fn the_wait_for_timeout_is_a_required_parameter_in_every_language() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        let py = typings.render(TypingsTarget::Python).expect("py");
+        assert!(ts.contains("\ttimeout_ms: number;"), "{ts}");
+        assert!(lua.contains("---@field timeout_ms integer"), "{lua}");
+        assert!(
+            py.contains("timeout_ms: int,") || py.contains("timeout_ms: int)"),
+            "{py}"
+        );
+    }
+}

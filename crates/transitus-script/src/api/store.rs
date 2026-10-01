@@ -1,0 +1,272 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use transitus_core::model::{
+    self as domain, ButtonBar, ColorProfile, FolderId, HighlightProfile, KeepaliveProfile,
+    SessionId, SshConfigProfile,
+};
+use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
+use uuid::Uuid;
+
+use super::error::ApiError;
+use super::events::Events;
+use super::model::{ButtonBarSummary, Event, Folder, ProfileKind, ProfileSummary, Session};
+use super::policy::SessionPolicy;
+use super::request::CreateSessionRequest;
+
+/// Rotating backups kept per entity, the same as the GUI's stores.
+const MAX_BACKUPS: usize = 5;
+
+/// The storage-backed half of the API: reads and writes the same 2-2 stores the GUI's session
+/// tree uses (one file per entity, atomic writes, backups, cross-process lock), so there is no
+/// state of its own and the GUI's store watcher picks every change up. Each write publishes an
+/// [`Event`].
+pub struct ApiStore {
+    root: PathBuf,
+    sessions: TypedStore<domain::Session>,
+    folders: TypedStore<domain::Folder>,
+    policy: SessionPolicy,
+    events: Events,
+}
+
+impl ApiStore {
+    pub fn open(data_root: &Path, policy: SessionPolicy, events: Events) -> Result<Self, ApiError> {
+        Ok(Self {
+            root: data_root.to_owned(),
+            sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
+            folders: TypedStore::open(data_root, MAX_BACKUPS)?,
+            policy,
+            events,
+        })
+    }
+
+    pub fn events(&self) -> &Events {
+        &self.events
+    }
+
+    pub fn sessions(&self, folder: Option<FolderId>) -> Result<Vec<Session>, ApiError> {
+        let mut sessions: Vec<Session> = load_all(&self.sessions)?
+            .into_iter()
+            .filter(|s| folder.is_none_or(|f| s.folder == f))
+            .map(Session::from)
+            .collect();
+        sessions.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
+        Ok(sessions)
+    }
+
+    pub fn session(&self, id: SessionId) -> Result<Session, ApiError> {
+        Ok(self.load_session(id)?.into())
+    }
+
+    pub fn create_session(&self, request: CreateSessionRequest) -> Result<Session, ApiError> {
+        let session = domain::Session {
+            id: SessionId::random(),
+            name: valid_name(request.name)?,
+            folder: request.folder,
+            tags: request.tags,
+            protocol: request.protocol,
+            schema_version: domain::Session::SCHEMA_VERSION,
+        };
+        self.policy.check(None, &session)?;
+        self.load_folder(session.folder)?;
+        self.sessions.save(&session)?;
+        self.events.publish(Event::SessionCreated {
+            session: session.id,
+        });
+        Ok(session.into())
+    }
+
+    pub fn update_session(&self, session: Session) -> Result<Session, ApiError> {
+        let previous = self.load_session(session.id)?;
+        let mut next = session.into_domain();
+        next.name = valid_name(next.name)?;
+        self.policy.check(Some(&previous), &next)?;
+        if next.folder != previous.folder {
+            self.load_folder(next.folder)?;
+        }
+        self.sessions.save(&next)?;
+        self.events
+            .publish(Event::SessionUpdated { session: next.id });
+        Ok(next.into())
+    }
+
+    pub fn move_session(&self, id: SessionId, folder: FolderId) -> Result<Session, ApiError> {
+        let mut session = self.load_session(id)?;
+        self.load_folder(folder)?;
+        session.folder = folder;
+        self.sessions.save(&session)?;
+        self.events.publish(Event::SessionUpdated { session: id });
+        Ok(session.into())
+    }
+
+    pub fn delete_session(&self, id: SessionId) -> Result<(), ApiError> {
+        self.load_session(id)?;
+        self.sessions.delete(id)?;
+        self.events.publish(Event::SessionDeleted { session: id });
+        Ok(())
+    }
+
+    pub fn folders(&self) -> Result<Vec<Folder>, ApiError> {
+        let mut folders: Vec<Folder> = load_all(&self.folders)?
+            .into_iter()
+            .map(Folder::from)
+            .collect();
+        folders.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
+        Ok(folders)
+    }
+
+    pub fn create_folder(
+        &self,
+        name: String,
+        parent: Option<FolderId>,
+    ) -> Result<Folder, ApiError> {
+        if let Some(parent) = parent {
+            self.load_folder(parent)?;
+        }
+        let folder = domain::Folder {
+            id: FolderId::random(),
+            name: valid_name(name)?,
+            parent,
+            schema_version: domain::Folder::SCHEMA_VERSION,
+        };
+        self.folders.save(&folder)?;
+        self.events
+            .publish(Event::FolderCreated { folder: folder.id });
+        Ok(folder.into())
+    }
+
+    pub fn rename_folder(&self, id: FolderId, name: String) -> Result<Folder, ApiError> {
+        let mut folder = self.load_folder(id)?;
+        folder.name = valid_name(name)?;
+        self.folders.save(&folder)?;
+        self.events.publish(Event::FolderUpdated { folder: id });
+        Ok(folder.into())
+    }
+
+    /// Moves a folder; a parent that is the folder itself or one of its descendants is refused.
+    pub fn move_folder(&self, id: FolderId, parent: Option<FolderId>) -> Result<Folder, ApiError> {
+        let mut folder = self.load_folder(id)?;
+        if let Some(parent) = parent {
+            self.load_folder(parent)?;
+            let parents: HashMap<FolderId, Option<FolderId>> = load_all(&self.folders)?
+                .into_iter()
+                .map(|f| (f.id, f.parent))
+                .collect();
+            let mut cursor = Some(parent);
+            // Bounded by the folder count, so a cycle already on disk cannot loop forever.
+            for _ in 0..=parents.len() {
+                match cursor {
+                    Some(current) if current == id => {
+                        return Err(ApiError::invalid(
+                            "a folder cannot move into itself or a descendant",
+                        ));
+                    }
+                    Some(current) => cursor = parents.get(&current).copied().flatten(),
+                    None => break,
+                }
+            }
+        }
+        folder.parent = parent;
+        self.folders.save(&folder)?;
+        self.events.publish(Event::FolderUpdated { folder: id });
+        Ok(folder.into())
+    }
+
+    /// Deletes a folder that holds no folders and no sessions.
+    pub fn delete_folder(&self, id: FolderId) -> Result<(), ApiError> {
+        self.load_folder(id)?;
+        let has_folders = load_all(&self.folders)?
+            .iter()
+            .any(|f| f.parent == Some(id));
+        let has_sessions = load_all(&self.sessions)?.iter().any(|s| s.folder == id);
+        if has_folders || has_sessions {
+            return Err(ApiError::invalid("the folder is not empty"));
+        }
+        self.folders.delete(id)?;
+        self.events.publish(Event::FolderDeleted { folder: id });
+        Ok(())
+    }
+
+    pub fn profiles(&self, kind: ProfileKind) -> Result<Vec<ProfileSummary>, ApiError> {
+        let mut profiles = match kind {
+            ProfileKind::Color => self.summaries::<ColorProfile>(|p| (p.id.0, &p.name))?,
+            ProfileKind::Highlight => self.summaries::<HighlightProfile>(|p| (p.id.0, &p.name))?,
+            ProfileKind::Keepalive => self.summaries::<KeepaliveProfile>(|p| (p.id.0, &p.name))?,
+            ProfileKind::SshConfig => self.summaries::<SshConfigProfile>(|p| (p.id.0, &p.name))?,
+        };
+        profiles.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(profiles)
+    }
+
+    pub fn button_bars(&self) -> Result<Vec<ButtonBarSummary>, ApiError> {
+        let store = TypedStore::<ButtonBar>::open(&self.root, MAX_BACKUPS)?;
+        let mut bars: Vec<ButtonBarSummary> = load_all(&store)?
+            .iter()
+            .map(ButtonBarSummary::from)
+            .collect();
+        bars.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
+        Ok(bars)
+    }
+
+    fn summaries<T: StoredEntity>(
+        &self,
+        summary: impl Fn(&T) -> (Uuid, &String),
+    ) -> Result<Vec<ProfileSummary>, ApiError> {
+        let store = TypedStore::<T>::open(&self.root, MAX_BACKUPS)?;
+        Ok(load_all(&store)?
+            .iter()
+            .map(|profile| {
+                let (id, name) = summary(profile);
+                ProfileSummary {
+                    id,
+                    name: name.clone(),
+                }
+            })
+            .collect())
+    }
+
+    fn load_session(&self, id: SessionId) -> Result<domain::Session, ApiError> {
+        Ok(self
+            .sessions
+            .load(id)
+            .map_err(|err| missing(err, "session", id.0))?
+            .into_value())
+    }
+
+    fn load_folder(&self, id: FolderId) -> Result<domain::Folder, ApiError> {
+        Ok(self
+            .folders
+            .load(id)
+            .map_err(|err| missing(err, "folder", id.0))?
+            .into_value())
+    }
+}
+
+/// Every readable entity; a file that cannot be read is skipped, as the session tree does, so
+/// one corrupt file does not hide the rest.
+fn load_all<T: StoredEntity>(store: &TypedStore<T>) -> Result<Vec<T>, ApiError> {
+    let mut values = Vec::new();
+    for id in store.list()? {
+        match store.load(id) {
+            Ok(loaded) => values.push(loaded.into_value()),
+            Err(LoadError::NotFound(_)) => {}
+            Err(err) => tracing::warn!(error = %err, "a stored file could not be read"),
+        }
+    }
+    Ok(values)
+}
+
+fn missing(err: LoadError, what: &str, id: Uuid) -> ApiError {
+    match err {
+        LoadError::NotFound(_) => ApiError::not_found(format!("no {what} `{id}`")),
+        other => other.into(),
+    }
+}
+
+fn valid_name(name: String) -> Result<String, ApiError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::invalid("the name is empty"));
+    }
+    Ok(trimmed.to_owned())
+}

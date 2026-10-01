@@ -1,0 +1,397 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::json;
+use transitus_core::broadcast::SendTarget;
+use transitus_core::model::{self as domain, ButtonBarId, FolderId, SessionId};
+use transitus_core::storage::TypedStore;
+
+use super::*;
+use crate::api::model::{Event, ScreenText, Session, TabId, TabInfo};
+use crate::api::request::WaitPattern;
+
+/// A host that records what it was asked to do; `wait_for` never matches.
+#[derive(Default)]
+struct FakeHost {
+    sent: Mutex<Vec<(TabId, Vec<u8>)>>,
+    broadcasts: Mutex<Vec<(SendTarget<TabId>, Vec<u8>)>>,
+    vault: Vec<CredentialRef>,
+    secret_reads: AtomicUsize,
+}
+
+impl Host for FakeHost {
+    fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn connect(&self, _session: SessionId) -> HostFuture<'_, TabInfo> {
+        Box::pin(async { Err(ApiError::new(ErrorKind::Unavailable, "no GUI")) })
+    }
+
+    fn disconnect(&self, _tab: TabId) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn send(&self, tab: TabId, bytes: Vec<u8>) -> HostFuture<'_, ()> {
+        self.sent.lock().expect("lock").push((tab, bytes));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn read_screen(&self, _tab: TabId) -> HostFuture<'_, ScreenText> {
+        Box::pin(async { Err(ApiError::not_found("no tab")) })
+    }
+
+    fn read_scrollback(&self, _tab: TabId, _lines: u32) -> HostFuture<'_, Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn wait_for(&self, _tab: TabId, _pattern: WaitPattern) -> HostFuture<'_, WaitMatch> {
+        Box::pin(std::future::pending())
+    }
+
+    fn broadcast(&self, target: SendTarget<TabId>, bytes: Vec<u8>) -> HostFuture<'_, Vec<TabId>> {
+        self.broadcasts.lock().expect("lock").push((target, bytes));
+        Box::pin(async { Ok(vec![TabId(1), TabId(2)]) })
+    }
+
+    fn invoke_button(&self, _tab: TabId, _bar: ButtonBarId, _index: u32) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
+        let ids = self.vault.clone();
+        Box::pin(async move { Ok(ids) })
+    }
+
+    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+        self.secret_reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Secret::new("hunter2".to_owned())) })
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    host: Arc<FakeHost>,
+    api: Api,
+}
+
+fn fixture_with(locked: LockedFields, host: FakeHost) -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = Arc::new(host);
+    let api = Api::open(dir.path(), locked, host.clone()).expect("open");
+    Fixture { dir, host, api }
+}
+
+fn fixture() -> Fixture {
+    fixture_with(LockedFields::default(), FakeHost::default())
+}
+
+impl Fixture {
+    async fn call(&self, method: &str, params: Value) -> Result<Value, ApiError> {
+        let request = Request::from_json(method, params)?;
+        self.api.call(request, &CancelToken::new()).await
+    }
+
+    async fn folder(&self, name: &str, parent: Option<Value>) -> Value {
+        self.call("folders.create", json!({ "name": name, "parent": parent }))
+            .await
+            .expect("folder")
+    }
+}
+
+fn ssh_protocol() -> Value {
+    json!({
+        "protocol": "Ssh",
+        "host": "10.0.0.1",
+        "port": 22,
+        "auth_method": "Password",
+        "algorithm_profile": null,
+        "credential": null,
+        "proxy": null
+    })
+}
+
+#[tokio::test]
+async fn a_session_created_through_the_api_is_exactly_what_the_gui_store_reads_back() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "core-sw1", "folder": folder["id"], "tags": ["lab"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("create");
+
+    let created: Session = serde_json::from_value(created).expect("session");
+    let gui_store = TypedStore::<domain::Session>::open(f.dir.path(), 1).expect("store");
+    let stored = gui_store.load(created.id).expect("load").into_value();
+    assert_eq!(stored, created.clone().into_domain());
+    let read = f
+        .call("sessions.get", json!({ "id": created.id }))
+        .await
+        .expect("get");
+    assert_eq!(
+        serde_json::from_value::<Session>(read).expect("session"),
+        created
+    );
+}
+
+#[tokio::test]
+async fn writes_publish_events_carrying_ids_only() {
+    let f = fixture();
+    let mut events = f.api.events().subscribe();
+    let folder = f.folder("Lab", None).await;
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "sw", "folder": folder["id"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("create");
+
+    let folder_id: FolderId = serde_json::from_value(folder["id"].clone()).expect("id");
+    let session_id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    assert_eq!(
+        events.recv().await.expect("event"),
+        Event::FolderCreated { folder: folder_id }
+    );
+    assert_eq!(
+        events.recv().await.expect("event"),
+        Event::SessionCreated {
+            session: session_id
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_session_needs_an_existing_folder_and_a_name() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+
+    let orphan = f
+        .call(
+            "sessions.create",
+            json!({ "name": "sw", "folder": FolderId::random(), "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect_err("no folder");
+    let blank = f
+        .call(
+            "sessions.create",
+            json!({ "name": "  ", "folder": folder["id"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect_err("blank");
+
+    assert_eq!(orphan.kind, ErrorKind::NotFound);
+    assert_eq!(blank.kind, ErrorKind::InvalidRequest);
+}
+
+#[tokio::test]
+async fn an_update_cannot_change_a_field_the_admin_policy_locks() {
+    let locked = LockedFields {
+        proxy: true,
+        ..LockedFields::default()
+    };
+    let f = fixture_with(locked, FakeHost::default());
+    let folder = f.folder("Lab", None).await;
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "sw", "folder": folder["id"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("create");
+    let mut jumped = created.clone();
+    jumped["protocol"]["proxy"] = json!({ "kind": "Session", "value": SessionId::random() });
+
+    let err = f
+        .call("sessions.update", json!({ "session": jumped }))
+        .await
+        .expect_err("locked");
+
+    assert_eq!(err.kind, ErrorKind::PermissionDenied);
+    let session_id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let stored = f.api.store().session(session_id).expect("stored");
+    assert_eq!(stored.protocol.proxy(), None);
+}
+
+#[tokio::test]
+async fn a_folder_cannot_move_under_its_own_descendant_and_only_empty_folders_delete() {
+    let f = fixture();
+    let top = f.folder("Top", None).await;
+    let child = f.folder("Child", Some(top["id"].clone())).await;
+
+    let cycle = f
+        .call(
+            "folders.move",
+            json!({ "id": top["id"], "parent": child["id"] }),
+        )
+        .await
+        .expect_err("cycle");
+    let not_empty = f
+        .call("folders.delete", json!({ "id": top["id"] }))
+        .await
+        .expect_err("not empty");
+
+    assert_eq!(cycle.kind, ErrorKind::InvalidRequest);
+    assert_eq!(not_empty.kind, ErrorKind::InvalidRequest);
+    f.call("folders.delete", json!({ "id": child["id"] }))
+        .await
+        .expect("delete child");
+    f.call("folders.delete", json!({ "id": top["id"] }))
+        .await
+        .expect("delete top");
+    assert_eq!(
+        f.call("folders.list", Value::Null).await.expect("list"),
+        json!([])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_that_never_matches_fails_with_a_timeout() {
+    let f = fixture();
+
+    let err = f
+        .call(
+            "tabs.wait_for",
+            json!({ "tab": 1, "pattern": "login:", "timeout_ms": 30_000 }),
+        )
+        .await
+        .expect_err("times out");
+
+    assert_eq!(err.kind, ErrorKind::Timeout);
+}
+
+#[tokio::test]
+async fn a_cancelled_token_aborts_a_pending_wait_for() {
+    let f = fixture();
+    let cancel = CancelToken::new();
+    let request = Request::from_json(
+        "tabs.wait_for",
+        json!({ "tab": 1, "pattern": "login:", "timeout_ms": 60_000 }),
+    )
+    .expect("request");
+    let canceller = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        canceller.cancel();
+    });
+
+    let err = f.api.call(request, &cancel).await.expect_err("cancelled");
+
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+}
+
+#[tokio::test]
+async fn keys_are_sent_as_their_terminal_bytes_and_unknown_names_are_refused() {
+    let f = fixture();
+
+    f.call(
+        "tabs.send_keys",
+        json!({ "tab": 4, "keys": ["ctrl-c", "enter"] }),
+    )
+    .await
+    .expect("send");
+    let err = f
+        .call("tabs.send_keys", json!({ "tab": 4, "keys": ["hyper-x"] }))
+        .await
+        .expect_err("unknown");
+
+    assert_eq!(
+        *f.host.sent.lock().expect("lock"),
+        vec![(TabId(4), vec![0x03, b'\r'])]
+    );
+    assert_eq!(err.kind, ErrorKind::InvalidRequest);
+}
+
+#[tokio::test]
+async fn a_broadcast_hands_6_1s_target_and_encoded_line_to_the_host() {
+    let f = fixture();
+
+    let result = f
+        .call(
+            "broadcast.send",
+            json!({ "target": { "kind": "all_tabs_in_window" }, "text": "uptime", "line_ending": "crlf" }),
+        )
+        .await
+        .expect("broadcast");
+
+    assert_eq!(result, json!({ "tabs": [1, 2] }));
+    assert_eq!(
+        *f.host.broadcasts.lock().expect("lock"),
+        vec![(SendTarget::AllTabsInWindow, b"uptime\r\n".to_vec())]
+    );
+}
+
+#[tokio::test]
+async fn the_vault_lists_ids_and_a_secret_needs_a_grant() {
+    struct Deny;
+    impl SecretGrant for Deny {
+        fn allows(&self, _: CredentialRef) -> bool {
+            false
+        }
+    }
+    struct Allow;
+    impl SecretGrant for Allow {
+        fn allows(&self, _: CredentialRef) -> bool {
+            true
+        }
+    }
+    let id = CredentialRef::random();
+    let f = fixture_with(
+        LockedFields::default(),
+        FakeHost {
+            vault: vec![id],
+            ..FakeHost::default()
+        },
+    );
+
+    let listed = f.call("vault.list", Value::Null).await.expect("list");
+    let denied = f
+        .api
+        .resolve_secret(id, &Deny, &CancelToken::new())
+        .await
+        .expect_err("denied");
+
+    assert_eq!(listed, json!([{ "id": id.0.to_string() }]));
+    assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+    assert_eq!(f.host.secret_reads.load(Ordering::SeqCst), 0);
+    let secret = f
+        .api
+        .resolve_secret(id, &Allow, &CancelToken::new())
+        .await
+        .expect("granted");
+    assert_eq!(secret.expose_secret(), "hunter2");
+}
+
+#[tokio::test]
+async fn an_already_cancelled_token_runs_nothing() {
+    let f = fixture();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let request =
+        Request::from_json("tabs.send_text", json!({ "tab": 1, "text": "x" })).expect("request");
+
+    let err = f.api.call(request, &cancel).await.expect_err("cancelled");
+
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    assert!(f.host.sent.lock().expect("lock").is_empty());
+}
+
+#[test]
+fn the_api_and_its_call_future_can_be_shared_across_threads() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    fn assert_send<T: Send>(_: &T) {}
+    assert_send_sync::<Api>();
+    let f = fixture();
+    let cancel = CancelToken::new();
+
+    let call = f.api.call(Request::ListTabs(Default::default()), &cancel);
+
+    assert_send(&call);
+}

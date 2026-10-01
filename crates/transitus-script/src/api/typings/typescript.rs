@@ -1,0 +1,113 @@
+use super::{Arity, Body, Field, Lines, Object, ROOT, Ty, Typings, TypingsError, quote};
+
+/// Unions with more members than this get one member per line.
+const LONG_UNION: usize = 4;
+
+pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
+    let mut out = Lines::default();
+    out.line(format!("// {}", typings.header()));
+    for def in &typings.defs {
+        out.blank();
+        doc(&mut out, "", def.doc.as_deref());
+        match &def.body {
+            Body::Object(object) => {
+                out.line(format!("export interface {} {{", def.name));
+                fields(&mut out, object);
+                out.line("}");
+            }
+            Body::Tagged(variants) => {
+                out.line(format!("export type {} =", def.name));
+                let last = variants.len().saturating_sub(1);
+                for (index, variant) in variants.iter().enumerate() {
+                    let end = if index == last { ";" } else { "" };
+                    out.line(format!("\t| {}{end}", inline(&variant.object)));
+                }
+            }
+            Body::Alias(Ty::Union(members)) if members.len() > LONG_UNION => {
+                out.line(format!("export type {} =", def.name));
+                let last = members.len() - 1;
+                for (index, member) in members.iter().enumerate() {
+                    let end = if index == last { ";" } else { "" };
+                    out.line(format!("\t| {}{end}", expr(member)));
+                }
+            }
+            Body::Alias(ty) => out.line(format!("export type {} = {};", def.name, expr(ty))),
+        }
+    }
+    out.blank();
+    out.line("/** The global `transitus` object scripts call; every method returns a Promise. */");
+    out.line(format!("export interface {ROOT} {{"));
+    for (namespace, methods) in typings.namespaces() {
+        out.line(format!("\t{namespace}: {{"));
+        for method in methods {
+            doc(&mut out, "\t\t", method.doc.as_deref());
+            let params = match typings.params_arity(method)? {
+                Arity::None => String::new(),
+                Arity::Optional => format!("params?: {}", expr(&method.params)),
+                Arity::Required => format!("params: {}", expr(&method.params)),
+            };
+            let result = match &method.result {
+                Ty::Null => "void".to_owned(),
+                other => expr(other),
+            };
+            out.line(format!(
+                "\t\t{}({params}): Promise<{result}>;",
+                method.function
+            ));
+        }
+        out.line("\t};");
+    }
+    out.line("}");
+    out.blank();
+    out.line("declare global {");
+    out.line(format!("\tconst transitus: {ROOT};"));
+    out.line("}");
+    Ok(out.finish())
+}
+
+fn fields(out: &mut Lines, object: &Object) {
+    for field in &object.fields {
+        doc(out, "\t", field.doc.as_deref());
+        out.line(format!("\t{};", member(field)));
+    }
+    if object.open {
+        out.line("\t[key: string]: unknown;");
+    }
+}
+
+fn inline(object: &Object) -> String {
+    let mut members: Vec<String> = object.fields.iter().map(member).collect();
+    if object.open {
+        members.push("[key: string]: unknown".to_owned());
+    }
+    format!("{{ {} }}", members.join("; "))
+}
+
+fn member(field: &Field) -> String {
+    let optional = if field.optional { "?" } else { "" };
+    format!("{}{optional}: {}", field.name, expr(&field.ty))
+}
+
+fn doc(out: &mut Lines, indent: &str, text: Option<&str>) {
+    if let Some(text) = text {
+        out.line(format!("{indent}/** {} */", text.replace("*/", "*\\/")));
+    }
+}
+
+fn expr(ty: &Ty) -> String {
+    match ty {
+        Ty::Ref(name) => name.clone(),
+        Ty::String => "string".to_owned(),
+        Ty::Integer | Ty::Number => "number".to_owned(),
+        Ty::Boolean => "boolean".to_owned(),
+        Ty::Null => "null".to_owned(),
+        Ty::Literal(text) => quote(text),
+        Ty::Array(item) => match item.as_ref() {
+            Ty::Union(_) => format!("({})[]", expr(item)),
+            _ => format!("{}[]", expr(item)),
+        },
+        Ty::Union(members) => members.iter().map(expr).collect::<Vec<_>>().join(" | "),
+        Ty::Map(value) => format!("Record<string, {}>", expr(value)),
+        Ty::Unknown => "unknown".to_owned(),
+    }
+}

@@ -1,0 +1,1368 @@
+{
+  "$defs": {
+    "ApiError": {
+      "description": "An error from one API operation, the same for every language and transport.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ErrorKind"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ApiVersion": {
+      "description": "The version of the automation API. Adding a method, an optional parameter or an event bumps\n`minor`; removing or changing anything existing bumps `major`, which also renames the\nchecked-in schema file (`api.v<major>.json`).",
+      "properties": {
+        "major": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minor": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "type": "object"
+    },
+    "BroadcastGroupId": {
+      "description": "Id of a saved broadcast group.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "BroadcastRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "line_ending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineEnding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sent after `text` to complete a line; the text goes as typed when absent."
+        },
+        "target": {
+          "$ref": "#/$defs/BroadcastTarget"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "text"
+      ],
+      "type": "object"
+    },
+    "BroadcastResult": {
+      "description": "The tabs a broadcast was written to.",
+      "properties": {
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/TabId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "type": "object"
+    },
+    "BroadcastTarget": {
+      "description": "Which tabs a broadcast goes to.",
+      "oneOf": [
+        {
+          "description": "The active tab of the focused tile.",
+          "properties": {
+            "kind": {
+              "const": "current_tab",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every session tab of the focused window.",
+          "properties": {
+            "kind": {
+              "const": "all_tabs_in_window",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tab showing in each tile.",
+          "properties": {
+            "kind": {
+              "const": "all_tiles_in_view",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "These tabs.",
+          "properties": {
+            "kind": {
+              "const": "tabs",
+              "type": "string"
+            },
+            "tabs": {
+              "items": {
+                "$ref": "#/$defs/TabId"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "tabs"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tabs of a saved broadcast group's sessions.",
+          "properties": {
+            "group": {
+              "$ref": "#/$defs/BroadcastGroupId"
+            },
+            "kind": {
+              "const": "group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "group"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ButtonBarId": {
+      "description": "Id of a button bar.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "ButtonBarSummary": {
+      "description": "A button bar and its button labels, in order; a button is invoked by its index.",
+      "properties": {
+        "buttons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/ButtonBarId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "buttons"
+      ],
+      "type": "object"
+    },
+    "CreateFolderRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The parent folder; top level when absent."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "CreateSessionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/FolderId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/ProtocolConfig"
+        },
+        "tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "folder",
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "EngineId": {
+      "description": "The language a script ran in.",
+      "enum": [
+        "lua",
+        "javascript",
+        "python"
+      ],
+      "type": "string"
+    },
+    "ErrorKind": {
+      "description": "What went wrong, shared by API errors and script errors so callers branch on one set.",
+      "oneOf": [
+        {
+          "const": "invalid_request",
+          "description": "Parameters are missing, malformed or out of range.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_method",
+          "description": "No method has the requested name.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "The session, folder, tab or other entity does not exist.",
+          "type": "string"
+        },
+        {
+          "const": "permission_denied",
+          "description": "A capability, admin policy or token scope forbids the operation.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "A wait or other bounded operation ran out of time.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "The caller's cancellation token fired.",
+          "type": "string"
+        },
+        {
+          "const": "resource_limit",
+          "description": "A script exceeded its memory, instruction or wall-clock limit.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "The operation needs something that is not there right now (no GUI, tab not connected).",
+          "type": "string"
+        },
+        {
+          "const": "storage",
+          "description": "Reading or writing the session store failed.",
+          "type": "string"
+        },
+        {
+          "const": "script",
+          "description": "The script itself failed: syntax error, uncaught exception, non-zero exit.",
+          "type": "string"
+        }
+      ]
+    },
+    "Event": {
+      "description": "A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events\ncarry ids, not contents: a subscriber reads what it needs.",
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "const": "session_created",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "event",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "session_updated",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "event",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "session_deleted",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "event",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "folder_created",
+              "type": "string"
+            },
+            "folder": {
+              "$ref": "#/$defs/FolderId"
+            }
+          },
+          "required": [
+            "event",
+            "folder"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "folder_updated",
+              "type": "string"
+            },
+            "folder": {
+              "$ref": "#/$defs/FolderId"
+            }
+          },
+          "required": [
+            "event",
+            "folder"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "folder_deleted",
+              "type": "string"
+            },
+            "folder": {
+              "$ref": "#/$defs/FolderId"
+            }
+          },
+          "required": [
+            "event",
+            "folder"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "tab_opened",
+              "type": "string"
+            },
+            "tab": {
+              "$ref": "#/$defs/TabInfo"
+            }
+          },
+          "required": [
+            "event",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "tab_state_changed",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/TabState"
+            },
+            "tab": {
+              "$ref": "#/$defs/TabId"
+            }
+          },
+          "required": [
+            "event",
+            "tab",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "tab_closed",
+              "type": "string"
+            },
+            "tab": {
+              "$ref": "#/$defs/TabId"
+            }
+          },
+          "required": [
+            "event",
+            "tab"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Folder": {
+      "description": "A folder of the session tree; `parent` is null at the top level.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/FolderId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "FolderId": {
+      "description": "Id of a session folder.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "FolderRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/FolderId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Frame": {
+      "description": "One stack frame of a script error, as far as the engine reports it.",
+      "properties": {
+        "column": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "function": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InvokeButtonRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "bar": {
+          "$ref": "#/$defs/ButtonBarId"
+        },
+        "button": {
+          "description": "Index of the button within the bar, from 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId",
+          "description": "The tab the button acts on."
+        }
+      },
+      "required": [
+        "tab",
+        "bar",
+        "button"
+      ],
+      "type": "object"
+    },
+    "LineEnding": {
+      "description": "The line terminator a broadcast line ends with.",
+      "enum": [
+        "cr",
+        "lf",
+        "crlf"
+      ],
+      "type": "string"
+    },
+    "ListProfilesRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProfileKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ListSessionsRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only the sessions directly in this folder; all sessions when absent."
+        }
+      },
+      "type": "object"
+    },
+    "MoveFolderRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/FolderId"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new parent folder; top level when absent."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "MoveSessionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/FolderId"
+        },
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "id",
+        "folder"
+      ],
+      "type": "object"
+    },
+    "NoParams": {
+      "additionalProperties": false,
+      "description": "Parameters of a method that takes none.",
+      "type": "object"
+    },
+    "ProfileId": {
+      "description": "Id of a profile of any kind.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "ProfileKind": {
+      "description": "The profile types a session can refer to.",
+      "enum": [
+        "color",
+        "highlight",
+        "keepalive",
+        "ssh_config"
+      ],
+      "type": "string"
+    },
+    "ProfileSummary": {
+      "description": "A profile by id and name, enough to point a session at it.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProfileId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProtocolConfig": {
+      "additionalProperties": true,
+      "description": "Protocol settings exactly as stored for the session, tagged by `protocol`; the other fields depend on the protocol.",
+      "properties": {
+        "protocol": {
+          "enum": [
+            "Ssh",
+            "Telnet",
+            "Serial",
+            "Rdp",
+            "Vnc"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "ReadScrollbackRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "lines": {
+          "description": "How many of the newest scrollback lines to return.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "RenameFolderRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/FolderId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ScreenText": {
+      "description": "The visible screen of a terminal tab as text, one string per row.",
+      "properties": {
+        "cursor_column": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor_row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "lines",
+        "cursor_row",
+        "cursor_column"
+      ],
+      "type": "object"
+    },
+    "ScriptError": {
+      "description": "The one error shape every engine adapter and the out-of-process runner return, so the GUI\nlog panel and the CLI handle a failure the same way whichever language raised it.",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/EngineId"
+        },
+        "frames": {
+          "description": "Innermost frame first; empty when the engine has no stack to report.",
+          "items": {
+            "$ref": "#/$defs/Frame"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/ErrorKind"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine",
+        "kind",
+        "message",
+        "frames"
+      ],
+      "type": "object"
+    },
+    "SendKeysRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "description": "Key names as in a button bar's `{key:...}`: `enter`, `ctrl-c`, `f5`, `up`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab",
+        "keys"
+      ],
+      "type": "object"
+    },
+    "SendTextRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        },
+        "text": {
+          "description": "Sent exactly as given, as if typed; add `\\r` to press Enter.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Session": {
+      "description": "A saved session.",
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/FolderId"
+        },
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/ProtocolConfig"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "folder",
+        "tags",
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "SessionId": {
+      "description": "Id of a saved session.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "SessionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "TabId": {
+      "description": "Identifies an open tab for its lifetime; not stable across restarts (use the session id).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TabInfo": {
+      "description": "An open tab.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TabId"
+        },
+        "kind": {
+          "$ref": "#/$defs/TabKind"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The saved session the tab was opened from; null for a quick connect."
+        },
+        "state": {
+          "$ref": "#/$defs/TabState"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "state"
+      ],
+      "type": "object"
+    },
+    "TabKind": {
+      "description": "What an open tab shows.",
+      "oneOf": [
+        {
+          "const": "terminal",
+          "description": "SSH, Telnet or serial terminal.",
+          "type": "string"
+        },
+        {
+          "const": "remote_display",
+          "description": "RDP or VNC desktop; text send, read and wait-for do not apply.",
+          "type": "string"
+        }
+      ]
+    },
+    "TabRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "type": "object"
+    },
+    "TabState": {
+      "description": "The connection state of a tab, as the GUI shows it.",
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "const": "connecting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "connected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "reconnecting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "const": "disconnected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UpdateSessionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/Session",
+          "description": "The full session as it should be stored; `id` names the session to replace."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "VaultId": {
+      "description": "Id of a vault entry; never the secret itself.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "VaultRef": {
+      "description": "A vault entry by id only. It has no secret field: reading a secret is a separate,\ncapability-gated call that no request reaches.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/VaultId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "WaitForRequest": {
+      "additionalProperties": false,
+      "description": "Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required.",
+      "properties": {
+        "pattern": {
+          "description": "Text to wait for.",
+          "type": "string"
+        },
+        "regex": {
+          "default": false,
+          "description": "Treat `pattern` as a regular expression instead of literal text.",
+          "type": "boolean"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        },
+        "timeout_ms": {
+          "description": "Required: give up after this many milliseconds (at most one day).",
+          "format": "uint64",
+          "maximum": 86400000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tab",
+        "pattern",
+        "timeout_ms"
+      ],
+      "type": "object"
+    },
+    "WaitMatch": {
+      "description": "The text a wait-for matched.",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Methods take one params object and return one result; errors are ApiError, script failures ScriptError.",
+  "title": "Transitus automation API",
+  "x-api-version": {
+    "major": 1,
+    "minor": 0
+  },
+  "x-errors": {
+    "api": {
+      "$ref": "#/$defs/ApiError"
+    },
+    "script": {
+      "$ref": "#/$defs/ScriptError"
+    }
+  },
+  "x-event": {
+    "$ref": "#/$defs/Event"
+  },
+  "x-methods": [
+    {
+      "description": "The API version this build serves.",
+      "name": "api.version",
+      "params": {
+        "$ref": "#/$defs/NoParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ApiVersion"
+      }
+    },
+    {
+      "description": "Saved sessions, optionally only those directly in one folder.",
+      "name": "sessions.list",
+      "params": {
+        "$ref": "#/$defs/ListSessionsRequest"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/Session"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "description": "One saved session.",
+      "name": "sessions.get",
+      "params": {
+        "$ref": "#/$defs/SessionRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Session"
+      }
+    },
+    {
+      "description": "Saves a new session in an existing folder.",
+      "name": "sessions.create",
+      "params": {
+        "$ref": "#/$defs/CreateSessionRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Session"
+      }
+    },
+    {
+      "description": "Replaces a saved session; fields an admin policy locks must stay unchanged.",
+      "name": "sessions.update",
+      "params": {
+        "$ref": "#/$defs/UpdateSessionRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Session"
+      }
+    },
+    {
+      "description": "Moves a session to another folder.",
+      "name": "sessions.move",
+      "params": {
+        "$ref": "#/$defs/MoveSessionRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Session"
+      }
+    },
+    {
+      "description": "Deletes a saved session; its file keeps the usual backups.",
+      "name": "sessions.delete",
+      "params": {
+        "$ref": "#/$defs/SessionRequest"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "description": "Opens a tab for a saved session and starts connecting, as a double click in the tree does.",
+      "name": "sessions.connect",
+      "params": {
+        "$ref": "#/$defs/SessionRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/TabInfo"
+      }
+    },
+    {
+      "description": "Every folder.",
+      "name": "folders.list",
+      "params": {
+        "$ref": "#/$defs/NoParams"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/Folder"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "description": "Creates a folder.",
+      "name": "folders.create",
+      "params": {
+        "$ref": "#/$defs/CreateFolderRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Folder"
+      }
+    },
+    {
+      "description": "Renames a folder.",
+      "name": "folders.rename",
+      "params": {
+        "$ref": "#/$defs/RenameFolderRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Folder"
+      }
+    },
+    {
+      "description": "Moves a folder under another folder or to the top level; never into itself.",
+      "name": "folders.move",
+      "params": {
+        "$ref": "#/$defs/MoveFolderRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Folder"
+      }
+    },
+    {
+      "description": "Deletes an empty folder.",
+      "name": "folders.delete",
+      "params": {
+        "$ref": "#/$defs/FolderRequest"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "description": "Profiles of one kind by id and name.",
+      "name": "profiles.list",
+      "params": {
+        "$ref": "#/$defs/ListProfilesRequest"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/ProfileSummary"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "description": "Every open tab.",
+      "name": "tabs.list",
+      "params": {
+        "$ref": "#/$defs/NoParams"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/TabInfo"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "description": "Disconnects a tab and leaves it open.",
+      "name": "tabs.disconnect",
+      "params": {
+        "$ref": "#/$defs/TabRequest"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "description": "Sends text to a terminal tab as if typed.",
+      "name": "tabs.send_text",
+      "params": {
+        "$ref": "#/$defs/SendTextRequest"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "description": "Sends named keys to a terminal tab.",
+      "name": "tabs.send_keys",
+      "params": {
+        "$ref": "#/$defs/SendKeysRequest"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "description": "The visible screen of a terminal tab.",
+      "name": "tabs.read_screen",
+      "params": {
+        "$ref": "#/$defs/TabRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/ScreenText"
+      }
+    },
+    {
+      "description": "The newest scrollback lines of a terminal tab, oldest first.",
+      "name": "tabs.read_scrollback",
+      "params": {
+        "$ref": "#/$defs/ReadScrollbackRequest"
+      },
+      "result": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "description": "Waits until a terminal tab shows a pattern, failing after the mandatory timeout.",
+      "name": "tabs.wait_for",
+      "params": {
+        "$ref": "#/$defs/WaitForRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/WaitMatch"
+      }
+    },
+    {
+      "description": "Sends text to several tabs at once (multi-session send).",
+      "name": "broadcast.send",
+      "params": {
+        "$ref": "#/$defs/BroadcastRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/BroadcastResult"
+      }
+    },
+    {
+      "description": "Every button bar with its button labels.",
+      "name": "button_bars.list",
+      "params": {
+        "$ref": "#/$defs/NoParams"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/ButtonBarSummary"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "description": "Runs one button of a bar against a tab, as a click does.",
+      "name": "button_bars.invoke",
+      "params": {
+        "$ref": "#/$defs/InvokeButtonRequest"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "description": "Vault entries by id; secrets are never returned.",
+      "name": "vault.list",
+      "params": {
+        "$ref": "#/$defs/NoParams"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/VaultRef"
+        },
+        "type": "array"
+      }
+    }
+  ]
+}

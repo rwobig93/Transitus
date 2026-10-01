@@ -175,6 +175,64 @@ async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
     assert_eq!(log.lines(), [(LogStream::Output, "Version 15".to_owned())]);
 }
 
+/// End to end: an authenticated JSON-RPC client lists the open tab through the local server,
+/// the shared API and [`GuiHost`], while this test plays the UI thread answering host calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_api_client_lists_sessions_and_tabs_through_the_gui_host() {
+    use transitus_script::rpc::RpcClient;
+
+    use super::local_api::test_support::{TestEndpoint, client_token};
+
+    let (mut h, tab, _transport) = connected().await;
+    let mut automation = Automation::default();
+    let mut rx = automation.events_rx.take().expect("events");
+    let mut panels = Panels::default();
+    let _ = automation.open(h.dir.path(), LockedFields::default(), None, &mut panels);
+    let fixture = TestEndpoint::new();
+    automation.set_local_api(fixture.local_api());
+    let notice = automation.sync_local_api(&h.effective, &h.locked);
+    assert_eq!(notice, None);
+    assert!(automation.local_api_running());
+    let token = client_token(&automation.authenticator().expect("authenticator"));
+    let endpoint = fixture.endpoint.clone();
+    let client = tokio::spawn(async move {
+        let mut client = RpcClient::connect(&endpoint, &token).await.expect("client");
+        let sessions = client
+            .call("sessions.list", serde_json::json!({}))
+            .await
+            .expect("sessions");
+        let tabs = client
+            .call("tabs.list", serde_json::Value::Null)
+            .await
+            .expect("tabs");
+        (sessions, tabs)
+    });
+    let mut rdp = RdpSessions::default();
+
+    let answered = tokio::time::timeout(Duration::from_secs(20), async {
+        while !client.is_finished() {
+            while let Ok(event) = rx.try_recv() {
+                if let Event::Host(call) = event {
+                    call.answer(&mut Live {
+                        sessions: &mut h.sessions,
+                        rdp: &mut rdp,
+                        windows: &mut h.windows,
+                        data_dir: None,
+                    });
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    answered.expect("the client was answered");
+    let (sessions, tabs) = client.await.expect("client task");
+    assert_eq!(sessions, serde_json::json!([]));
+    assert_eq!(tabs.as_array().map(Vec::len), Some(1));
+    assert_eq!(tabs[0]["id"], serde_json::json!(tab.get()));
+}
+
 #[test]
 fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
     let dir = tempfile::tempdir().expect("tempdir");

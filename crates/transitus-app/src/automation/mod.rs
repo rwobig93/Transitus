@@ -7,6 +7,8 @@
 //!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so 8-3's
 //!   JSON-RPC server can serve the same host as script runs;
 //! - [`panel`] is the scripts panel: the library folder's scripts, the runs and their logs;
+//! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server (8-3) and owns the
+//!   app-wide [`Authenticator`](transitus_script::rpc::Authenticator);
 //! - this file owns the [`ScriptHost`], starts runs on threads of their own and routes what
 //!   comes back - host calls, log lines, finished runs - through one channel into
 //!   [`Message::Event`].
@@ -26,6 +28,7 @@
 //! values that print as `<secret>`. A run's log is capped in lines and line length.
 
 pub mod host;
+pub mod local_api;
 pub mod panel;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +40,7 @@ use iced::Task;
 use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookError, ScriptHookId, ScriptHooks};
 use transitus_core::model::SessionId;
-use transitus_core::settings::LockedFields;
+use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::{Api, ApiError, CancelToken, ErrorKind, Host};
 use transitus_script::host::{
     EngineRegistry, LogSink, LogStream, RunRequest, ScriptHost, ScriptLibrary,
@@ -45,6 +48,7 @@ use transitus_script::host::{
 use transitus_vault::Vault;
 
 pub use self::host::{GuiHost, HostCall, Live};
+use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::ButtonBarPanel;
@@ -108,7 +112,10 @@ pub struct Automation {
     events: mpsc::UnboundedSender<Event>,
     events_rx: Option<mpsc::UnboundedReceiver<Event>>,
     host: Option<Arc<GuiHost>>,
+    /// The one API the scripts and the local JSON-RPC server share.
+    api: Option<Arc<Api>>,
     scripts: Option<Arc<ScriptHost>>,
+    local_api: LocalApi,
     library: Option<ScriptLibrary>,
     data_dir: Option<PathBuf>,
     next_run: u64,
@@ -121,7 +128,9 @@ impl Default for Automation {
             events,
             events_rx: Some(rx),
             host: None,
+            api: None,
             scripts: None,
+            local_api: LocalApi::default(),
             library: None,
             data_dir: None,
             next_run: 1,
@@ -148,7 +157,9 @@ impl Automation {
         let shared: Arc<dyn Host> = host.clone();
         match Api::open(data_dir, locked, shared) {
             Ok(api) => {
-                let scripts = Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin()));
+                let api = Arc::new(api);
+                let scripts = Arc::new(ScriptHost::new(api.clone(), EngineRegistry::builtin()));
+                self.api = Some(api);
                 if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
                     bars.set_hooks(Box::new(LibraryHooks {
                         library: library.clone(),
@@ -174,10 +185,42 @@ impl Automation {
         }
     }
 
-    /// The GUI's automation host, for 8-3's JSON-RPC server; `None` before [`Automation::open`].
-    #[allow(dead_code, reason = "8-3 serves JSON-RPC through this host")]
+    /// The GUI's automation host; `None` before [`Automation::open`].
+    #[allow(dead_code, reason = "kept for the out-of-process runners")]
     pub fn host(&self) -> Option<Arc<dyn Host>> {
         self.host.clone().map(|host| host as Arc<dyn Host>)
+    }
+
+    /// The app-wide authenticator of the local API, once the server started at least once;
+    /// the Python runner (8-7) and the CLI (8-4) issue scoped tokens from it.
+    #[allow(dead_code, reason = "8-4 and 8-7 issue scoped tokens from it")]
+    pub fn authenticator(&self) -> Option<Arc<transitus_script::rpc::Authenticator>> {
+        self.local_api.authenticator()
+    }
+
+    #[cfg(test)]
+    pub fn local_api_running(&self) -> bool {
+        self.local_api.is_running()
+    }
+
+    /// Starts or stops the local API server for the settings and the policy; returns a notice
+    /// when it could not start. Must run inside the Tokio runtime.
+    pub fn sync_local_api(
+        &mut self,
+        settings: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Option<String> {
+        self.local_api.sync(self.api.as_ref(), settings, locked)
+    }
+
+    /// Stops the local API server and waits for its endpoint to be released (app exit).
+    pub fn stop_local_api(&mut self) {
+        self.local_api.stop_blocking();
+    }
+
+    #[cfg(test)]
+    pub fn set_local_api(&mut self, local_api: LocalApi) {
+        self.local_api = local_api;
     }
 
     pub fn update(

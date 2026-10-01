@@ -1970,6 +1970,22 @@ pub fn scripts_error_line(text: &str) -> String {
     format!("Error: {text}")
 }
 
+// Local automation API (8-3)
+pub const SECTION_AUTOMATION: &str = "Automation";
+pub const LABEL_LOCAL_API: &str = "Local automation API";
+pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
+pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";
+pub const LOCAL_API_NO_API: &str =
+    "The local automation API is not available: the automation API could not be opened";
+
+pub const fn on_off_label(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+pub fn local_api_failed(reason: &str) -> String {
+    format!("The local automation API could not start: {reason}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

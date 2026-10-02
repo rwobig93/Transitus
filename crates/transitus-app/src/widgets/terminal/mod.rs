@@ -492,13 +492,27 @@ impl Terminal {
         self.highlight.get_mut()
     }
 
-    /// Parses all of `bytes` (in the parser's bounded chunks).
+    /// Parses all of `bytes` (in the parser's bounded chunks). Remote output goes through
+    /// [`Self::feed_step`] instead, so it cannot hold the UI thread.
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
             let consumed = self.parser.feed(rest);
             rest = &rest[consumed..];
         }
+        self.after_feed();
+    }
+
+    /// Parses the start of `bytes` with one bounded parser call (at most
+    /// `FEED_CHUNK_BYTES` and `FEED_WORK_BUDGET` of work, one frame or less) and returns the
+    /// bytes consumed; the caller passes the rest on a later UI message.
+    pub fn feed_step(&mut self, bytes: &[u8]) -> usize {
+        let consumed = self.parser.feed(bytes);
+        self.after_feed();
+        consumed
+    }
+
+    fn after_feed(&mut self) {
         // The parser does not track dirty rows: rescan the visible screen for highlights.
         self.highlight.get_mut().mark_screen_dirty();
         self.changed();
@@ -1669,6 +1683,45 @@ mod tests {
         let globals = globals(terminal);
         let mut shared = primitive.shared.lock().expect("lock");
         sync.plan(&mut shared, primitive.overlay.key, globals)
+    }
+
+    #[test]
+    fn a_rep_flood_is_parsed_in_bounded_steps() {
+        use transitus_term::parser::FEED_WORK_BUDGET;
+        let mut flood = b"X".to_vec();
+        while flood.len() < 24 * 1024 {
+            flood.extend_from_slice(b"\x1b[65535b");
+        }
+        flood.extend_from_slice(b"\r\nend");
+        let mut whole = terminal(50, 200);
+        whole.feed(&flood);
+
+        let mut stepped = terminal(50, 200);
+        let mut rest = &flood[..];
+        let mut steps = 0;
+        while !rest.is_empty() {
+            let consumed = stepped.feed_step(rest);
+            assert!(consumed > 0, "every step makes progress");
+            let work = stepped.parser().feed_work();
+            assert!(
+                work <= FEED_WORK_BUDGET + 200 * 4,
+                "step {steps} spent {work} units"
+            );
+            rest = &rest[consumed..];
+            steps += 1;
+        }
+        assert!(steps > 1, "the flood is split over several UI messages");
+        let text = |t: &Terminal| -> Vec<String> {
+            (0..50)
+                .map(|r| t.parser().grid().row(r).expect("row").text())
+                .collect()
+        };
+        assert_eq!(text(&whole), text(&stepped));
+        assert_eq!(
+            whole.parser().scrollback().len(),
+            stepped.parser().scrollback().len()
+        );
+        assert_eq!(stepped.parser().grid().row(49).expect("row").text(), "end");
     }
 
     #[test]

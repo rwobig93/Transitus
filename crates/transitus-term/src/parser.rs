@@ -17,12 +17,21 @@
 //! enables `vte/std`, `Parser::new_with_size` disappears and this module
 //! stops compiling instead of silently losing the bound.
 //!
-//! # Chunking
+//! # Chunking and work budget
 //!
 //! [`TermParser::feed`] consumes at most [`FEED_CHUNK_BYTES`] per call and
 //! returns the count, so a multi-megabyte write (Alacritty #2807's runaway
 //! line) yields back to the caller between chunks; async callers loop and
 //! yield. Escape sequences and UTF-8 may span chunk boundaries.
+//!
+//! Bytes do not bound time on their own: before 12-1, `CSI 65535 b` (REP)
+//! repeated a whole screenful, so 64 KiB of it on a 50x200 terminal kept one
+//! call busy for 3.7 s (100x400: 14 s). Each action now charges its estimated
+//! cost (`work.rs`) and a call returns early, at an action boundary, once it
+//! has spent [`FEED_WORK_BUDGET`]; nothing is skipped, the caller passes the
+//! rest again. `vte` dispatches a run of printable text without checking for
+//! the end, so input goes to it in slices of [`FEED_SLICE_BYTES`] to bound the
+//! overshoot. [`TermParser::feed_work`] reports what the last call spent.
 //!
 //! # Security
 //!
@@ -39,17 +48,24 @@ use vte::{Params, Perform};
 use crate::charset::{Charset, CharsetState};
 use crate::csi::{Modes, TabStops};
 use crate::gate::{ClipboardRead, ClipboardWrite, Query, SecurityGate, Verdict};
-use crate::grid::Grid;
+use crate::grid::{Grapheme, Grid};
 use crate::osc::{Hyperlink, HyperlinkStore, Palette, Titles};
 use crate::reflow::ReflowStatus;
 use crate::reply::ReplyChannel;
 use crate::scrollback::Scrollback;
+use crate::work::{Costs, WorkMeter};
 
 /// The OSC/DCS payload bound, owned by the security policy.
 pub use crate::security_gate::MAX_SEQUENCE_BYTES;
+/// Work units one [`TermParser::feed`] call spends before returning early.
+pub use crate::work::FEED_WORK_BUDGET;
 
 /// Maximum input bytes one [`TermParser::feed`] call consumes.
 pub const FEED_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Bytes handed to `vte` at a time within one feed call; a printable run
+/// longer than this is checked against the budget between slices.
+pub const FEED_SLICE_BYTES: usize = 256;
 
 /// Undrained events kept before new ones are dropped.
 pub const MAX_PENDING_EVENTS: usize = 256;
@@ -126,6 +142,7 @@ pub(crate) struct Performer {
     pub(crate) reply: Box<dyn ReplyChannel>,
     pending_reads: usize,
     pub(crate) rejected: u64,
+    pub(crate) work: WorkMeter,
 }
 
 impl Performer {
@@ -155,7 +172,12 @@ impl Performer {
             reply,
             pending_reads: 0,
             rejected: 0,
+            work: WorkMeter::default(),
         }
+    }
+
+    pub(crate) fn costs(&self) -> Costs {
+        Costs::of(&self.grid)
     }
 
     /// Queues `event`, coalescing repeated bells and title changes and
@@ -241,12 +263,21 @@ impl Performer {
 
     /// Linefeed without carriage return (IND and the LF family).
     fn index(&mut self) {
+        self.charge_scroll();
         self.grid.linefeed(&mut self.sb);
     }
 
     fn next_line(&mut self) {
         self.grid.carriage_return();
-        self.grid.linefeed(&mut self.sb);
+        self.index();
+    }
+
+    /// Charges a linefeed that scrolls a row into history at the bottom margin.
+    fn charge_scroll(&mut self) {
+        if self.grid.cursor().row == self.grid.scroll_region().1 {
+            let cost = self.costs().history_row();
+            self.work.charge(cost);
+        }
     }
 
     fn capture(&mut self, c: char) {
@@ -285,8 +316,26 @@ impl Performer {
         self.charsets.designate(g, Charset::from_final(byte));
     }
 
+    /// Bytes of the multi-character cluster a new character could join.
+    fn last_cluster_len(&self) -> usize {
+        let Some((r, col)) = self.grid.last_printed() else {
+            return 0;
+        };
+        match self.grid.row(r).and_then(|row| row.grapheme(col)) {
+            Some(Grapheme::Cluster(s)) => s.len(),
+            _ => 0,
+        }
+    }
+
     /// Prints an already charset-mapped character.
     pub(crate) fn print_char(&mut self, c: char) {
+        let insert = self.modes.insert.then(|| self.grid.cursor().col);
+        let link = self.links.print_cost();
+        let cost = self.costs().print(c, self.last_cluster_len(), insert, link);
+        self.work.charge(cost);
+        if self.grid.cursor().pending_wrap {
+            self.charge_scroll();
+        }
         if self.modes.insert {
             let mut buf = [0; 4];
             let width = crate::cell::cluster_width(c.encode_utf8(&mut buf));
@@ -378,10 +427,21 @@ impl Perform for Performer {
         }
     }
 
+    fn terminated(&self) -> bool {
+        self.work.exhausted()
+    }
+
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         if ignore {
             return;
         }
+        let costs = self.costs();
+        self.work.charge(match (intermediates, byte) {
+            ([], b'M') => costs.row(),
+            ([], b'c') => costs.new_screen(),
+            ([b'#'], b'8') => costs.rows(usize::MAX),
+            _ => 1,
+        });
         match (intermediates, byte) {
             ([], b'7') => self.save_cursor(),
             ([], b'8') => self.restore_cursor(),
@@ -429,14 +489,28 @@ impl TermParser {
         }
     }
 
-    /// Parses up to [`FEED_CHUNK_BYTES`] of `bytes` and returns how many were
-    /// consumed; call again with the remainder (yielding in between when
-    /// async). Any [`TextSink`] receives this chunk's text before returning.
+    /// Parses up to [`FEED_CHUNK_BYTES`] of `bytes`, stopping early once the
+    /// call has spent [`FEED_WORK_BUDGET`], and returns how many were
+    /// consumed (at least one when `bytes` is not empty); call again with the
+    /// remainder (yielding in between when async). Any [`TextSink`] receives
+    /// this call's text before returning.
     pub fn feed(&mut self, bytes: &[u8]) -> usize {
         let n = bytes.len().min(FEED_CHUNK_BYTES);
-        self.vte.advance(&mut self.term, &bytes[..n]);
+        self.term.work.start();
+        let mut done = 0;
+        while done < n && !self.term.work.exhausted() {
+            let end = n.min(done + FEED_SLICE_BYTES);
+            done += self
+                .vte
+                .advance_until_terminated(&mut self.term, &bytes[done..end]);
+        }
         self.term.flush_text();
-        n
+        done
+    }
+
+    /// Work units the last [`Self::feed`] call spent (see the module docs).
+    pub fn feed_work(&self) -> usize {
+        self.term.work.spent()
     }
 
     pub fn grid(&self) -> &Grid {
@@ -607,6 +681,122 @@ mod tests {
         let calls = 1 + feed_all(&mut p, &input[FEED_CHUNK_BYTES..]);
         assert_eq!(calls, input.len().div_ceil(FEED_CHUNK_BYTES));
         assert_eq!(calls, 65);
+    }
+
+    /// Feeds `bytes` and returns (calls, largest work one call spent).
+    fn feed_budgeted(p: &mut TermParser, bytes: &[u8]) -> (usize, usize) {
+        let (mut rest, mut calls, mut most) = (bytes, 0, 0);
+        while !rest.is_empty() {
+            let consumed = p.feed(rest);
+            assert!(consumed > 0, "feed made no progress");
+            most = most.max(p.feed_work());
+            rest = &rest[consumed..];
+            calls += 1;
+        }
+        (calls, most)
+    }
+
+    fn flood(prefix: &[u8], unit: &[u8], len: usize) -> Vec<u8> {
+        let mut out = prefix.to_vec();
+        while out.len() + unit.len() <= len {
+            out.extend_from_slice(unit);
+        }
+        out
+    }
+
+    #[test]
+    fn plain_text_still_takes_one_call_per_chunk() {
+        let mut p = parser(24, 80);
+        let text = flood(
+            b"",
+            b"the quick brown fox jumps over the lazy dog\r\n",
+            FEED_CHUNK_BYTES,
+        );
+        assert_eq!(p.feed(&text), text.len());
+        assert!(p.feed_work() < FEED_WORK_BUDGET);
+    }
+
+    #[test]
+    fn costly_floods_return_early_within_the_work_budget() {
+        // The budget is checked after each action and each slice: the most a call can
+        // overshoot is one REP of a row with an open link (200 x 9 units) or one slice of
+        // combining marks joining a capped cluster (128 marks x 34 units).
+        let slack = 5_000;
+        const KIB: usize = 1024;
+        for (name, rows, cols, bytes) in [
+            ("REP", 50, 200, flood(b"X", b"\x1b[65535b", 32 * KIB)),
+            (
+                "REP+IRM",
+                50,
+                200,
+                flood("\x1b[4h\u{4e2d}".as_bytes(), b"\x1b[H\x1b[65535b", 16 * KIB),
+            ),
+            ("DECALN", 24, 80, flood(b"", b"\x1b#8", 4 * KIB)),
+            (
+                "SU+BCE",
+                24,
+                80,
+                flood(b"\x1b[41m", b"\x1b[65535S", 8 * KIB),
+            ),
+            (
+                "OSC 8+REP",
+                50,
+                200,
+                flood(b"\x1b]8;;http://x\x07X", b"\x1b[65535b", 8 * KIB),
+            ),
+            (
+                "combining",
+                24,
+                80,
+                flood(b"e", "\u{301}".as_bytes(), 32 * KIB),
+            ),
+        ] {
+            let mut p = parser(rows, cols);
+            let (calls, most) = feed_budgeted(&mut p, &bytes);
+            assert!(calls > 1, "{name}: the flood needs several calls");
+            assert!(
+                most <= FEED_WORK_BUDGET + slack,
+                "{name}: a call spent {most} units"
+            );
+        }
+    }
+
+    #[test]
+    fn returning_early_never_loses_or_reorders_bytes() {
+        let mut stream = Vec::new();
+        for i in 0..1000 {
+            stream.extend_from_slice(b"\x1b#8\x1b[1;1Hab\x1b[65535b\x1b[41m\x1b[3S\x1b[0m");
+            stream.extend_from_slice(
+                format!("\x1b]2;t{i}\x07line {i} \u{4e2d}e\u{301}\r\n").as_bytes(),
+            );
+        }
+        let mut budgeted = parser(30, 120);
+        let (calls, _) = feed_budgeted(&mut budgeted, &stream);
+        assert!(calls > 2, "the stream crosses the budget");
+        let mut bytewise = parser(30, 120);
+        for byte in &stream {
+            assert_eq!(bytewise.feed(std::slice::from_ref(byte)), 1);
+        }
+        let rows = |p: &TermParser| (0..30).map(|r| row_text(p, r)).collect::<Vec<_>>();
+        assert_eq!(rows(&budgeted), rows(&bytewise));
+        assert_eq!(budgeted.scrollback().len(), bytewise.scrollback().len());
+        assert_eq!(budgeted.title(), "t999");
+    }
+
+    #[test]
+    fn rep_stops_at_the_end_of_the_line() {
+        let mut p = parser(3, 10);
+        feed_all(&mut p, b"abX\x1b[65535b");
+        assert_eq!(row_text(&p, 0), "abXXXXXXXX");
+        assert_eq!(row_text(&p, 1), "", "nothing past the right margin");
+        feed_all(&mut p, b"\x1b[65535b");
+        assert_eq!(
+            row_text(&p, 1),
+            "X",
+            "at a pending wrap one character wraps"
+        );
+        feed_all(&mut p, b"\x1b[3b");
+        assert_eq!(row_text(&p, 1), "XXXX");
     }
 
     #[test]

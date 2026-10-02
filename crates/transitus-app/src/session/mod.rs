@@ -18,7 +18,8 @@
 //! Connect (tree, quick connect, restored layout) -> the tab opens with a fresh terminal whose
 //! input sink and reply channel feed the session's [`InputQueue`] -> the connector starts the
 //! transport under a `ConnectionLifecycle` -> the pump's events come back as
-//! [`Message::Pump`] and are fed to the terminal on the UI thread -> `TerminalResized` resizes
+//! [`Message::Pump`] and their output is fed to the terminal on the UI thread, one bounded
+//! parser call per message ([`backlog`], [`Message::Drain`]) -> `TerminalResized` resizes
 //! the remote side -> the tab closes (any path: `TabClosed`) and the entry is dropped, which
 //! cancels the pump and closes the transport, its hops and its tasks. A disconnect keeps the
 //! tab and its scrollback; reconnect starts a new connection into the same terminal.
@@ -37,6 +38,7 @@
 // The query and control API serves 5-7, 5-12, 6-1 and 8-1, which land after this item.
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
 
+mod backlog;
 pub mod connect;
 pub mod prompt;
 pub mod pump;
@@ -71,6 +73,7 @@ use transitus_term::session_log::{
 };
 use transitus_vault::Vault;
 
+use self::backlog::OutputBacklog;
 use self::connect::{ConnectionState, SessionConnection};
 use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
@@ -101,6 +104,8 @@ pub enum Message {
         generation: u64,
         event: PumpEvent,
     },
+    /// Parse the next piece of `tab`'s output backlog (one bounded parser call per message).
+    Drain { tab: TabId },
     /// A prompt from a connection task.
     Hub(HubEvent),
     /// The user answered the prompt dialog.
@@ -165,6 +170,10 @@ struct Entry {
     generation: u64,
     logger: Option<SessionLogger>,
     serial: Option<SerialControl>,
+    /// Output received but not yet parsed; kept across reconnects of the tab.
+    backlog: OutputBacklog,
+    /// A [`Message::Drain`] for this tab is on its way.
+    drain_scheduled: bool,
     _guard: Option<LiveGuard>,
 }
 
@@ -540,6 +549,8 @@ impl Sessions {
             generation: 0,
             logger,
             serial: None,
+            backlog: OutputBacklog::default(),
+            drain_scheduled: false,
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
         // A tab reused for a new spec drops its old session first.
@@ -660,6 +671,13 @@ impl Sessions {
                 }
             });
         }
+        // Stands in for the `Message::Drain` tasks, which the test harness does not run.
+        messages.extend(
+            self.entries
+                .iter()
+                .filter(|(_, entry)| !entry.backlog.is_empty())
+                .map(|(tab, _)| Message::Drain { tab: *tab }),
+        );
         messages
     }
 
@@ -708,6 +726,7 @@ impl Sessions {
                 generation,
                 event,
             } => self.on_pump(tab, generation, event, windows),
+            Message::Drain { tab } => self.drain_output(tab, windows),
             Message::Hub(event) => {
                 let outcome = self.prompts.on_hub(event);
                 self.focus(outcome)
@@ -812,17 +831,9 @@ impl Sessions {
                 if let Some(logger) = &entry.logger {
                     logger.log_raw(&bytes);
                 }
-                if let Some(terminal) = windows.terminal_mut(tab) {
-                    terminal.feed(&bytes);
-                    // Bell and title reports are not used by the tab yet; drained so they
-                    // cannot pile up.
-                    let events = terminal.drain_events().count();
-                    if events > 0 {
-                        tracing::trace!(events, "terminal host events drained");
-                    }
-                }
-                if let Some(live) = &entry.live {
-                    live.pump.consumed();
+                entry.backlog.push(bytes, generation);
+                if !entry.drain_scheduled {
+                    return self.drain_output(tab, windows);
                 }
             }
             PumpEvent::Idle => {
@@ -873,6 +884,56 @@ impl Sessions {
             }
         }
         Effects::none()
+    }
+
+    /// Parses the next piece of `tab`'s backlog with one bounded parser call, returns the pump's
+    /// credit for each chunk that finished, and asks for another [`Message::Drain`] while output
+    /// is left. One call per message keeps each UI update within about a frame, so a host that
+    /// sends costly sequences (12-1) slows its own tab instead of freezing every window.
+    fn drain_output(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return Effects::none();
+        };
+        entry.drain_scheduled = false;
+        let finished = match windows.terminal_mut(tab) {
+            Some(terminal) => {
+                let finished = entry.backlog.step(|bytes| terminal.feed_step(bytes));
+                // Bell and title reports are not used by the tab yet; drained so they cannot
+                // pile up.
+                let events = terminal.drain_events().count();
+                if events > 0 {
+                    tracing::trace!(events, "terminal host events drained");
+                }
+                finished.into_iter().collect()
+            }
+            None => entry.backlog.clear(),
+        };
+        for generation in finished {
+            if generation == entry.generation
+                && let Some(live) = &entry.live
+            {
+                live.pump.consumed();
+            }
+        }
+        if entry.backlog.is_empty() {
+            return Effects::none();
+        }
+        entry.drain_scheduled = true;
+        Effects::task(Task::done(Message::Drain { tab }))
+    }
+
+    /// Tests: bytes of `tab`'s output not parsed yet.
+    #[cfg(test)]
+    pub fn pending_output(&self, tab: TabId) -> usize {
+        self.entries
+            .get(&tab)
+            .map_or(0, |entry| entry.backlog.len())
+    }
+
+    /// Tests: the number of `tab`'s current connection.
+    #[cfg(test)]
+    pub fn generation(&self, tab: TabId) -> Option<u64> {
+        self.entries.get(&tab).map(|entry| entry.generation)
     }
 
     /// Acts on what the windows' workspaces report (drained in `App::after_windows_changed`).

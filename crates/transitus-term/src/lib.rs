@@ -42,7 +42,9 @@
 //! stays a single cluster; if the joined width changes, the cluster is
 //! re-placed (wrapping if it no longer fits). A zero-width cluster that
 //! cannot join (for example U+200B) is stored with the previous cell, or
-//! dropped when there is none. Control characters are never stored.
+//! dropped when there is none. Control characters are never stored. A cell's
+//! cluster stops growing at [`grid::MAX_CLUSTER_BYTES`]; characters that
+//! would extend it further are not stored.
 
 pub mod cell;
 pub mod grid;
@@ -59,3 +61,4 @@ pub mod parser;
 pub mod reply;
 pub mod security_gate;
 pub mod session_log;
+mod work;

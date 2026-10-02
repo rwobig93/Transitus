@@ -23,6 +23,24 @@
 //! character, while part of the mixed stream is escape bytes that print nothing. This points
 //! at per-character grid work (not escape parsing) as the cost to look at first; it was not
 //! profiled here.
+//!
+//! `parser_costly` (12-1) feeds one 64 KiB chunk of sequences whose cost is out of proportion
+//! to their size on a 50x200 window: REP (`X` + `CSI 65535 b`), REP in insert mode with a
+//! wide character, DECALN and combining marks. Before 12-1 one `feed` call parsed the chunk
+//! whole: 3.7 s, 7.0 s, 2.1 s and 13.7 s (a throwaway release measurement, 2026-10-01). Now
+//! REP stops at the end of the line, DECALN copies one row, clusters stop at
+//! `MAX_CLUSTER_BYTES`, and each call returns after `FEED_WORK_BUDGET`; the whole chunk takes
+//! (2026-10-01, same host and command, `-- parser_costly`, host loaded by parallel builds):
+//!
+//! ```text
+//! parser_costly/rep_64kib           time: [74.928 ms 93.598 ms 119.50 ms]
+//! parser_costly/rep_irm_wide_64kib  time: [133.62 ms 146.94 ms 161.85 ms]
+//! parser_costly/decaln_64kib        time: [67.172 ms 70.211 ms 73.303 ms]
+//! parser_costly/combining_64kib     time: [44.994 ms 50.649 ms 54.707 ms]
+//! ```
+//!
+//! spread over 5-120 calls averaging 1-10 ms each (worst single call seen: 14 ms, with the
+//! host loaded).
 
 use std::fmt::Write as _;
 use std::hint::black_box;
@@ -135,8 +153,12 @@ fn stream(line: fn(usize, &mut String)) -> Vec<u8> {
 }
 
 fn new_parser() -> TermParser {
+    sized_parser(24, 80)
+}
+
+fn sized_parser(rows: usize, cols: usize) -> TermParser {
     TermParser::new(
-        Grid::new(24, 80),
+        Grid::new(rows, cols),
         Scrollback::new(ScrollbackConfig::default()),
         Box::new(DenyAll),
         Box::new(NullReply),
@@ -175,5 +197,45 @@ fn bench_parser(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_parser);
+/// 64 KiB of `unit` after `prefix`: one pump chunk of a hostile or broken host (12-1).
+fn costly(prefix: &[u8], unit: &[u8]) -> Vec<u8> {
+    let mut out = prefix.to_vec();
+    while out.len() + unit.len() <= 64 * 1024 {
+        out.extend_from_slice(unit);
+    }
+    out
+}
+
+/// One 64 KiB chunk of sequences that cost far more than their size, fed to completion on a
+/// 50x200 window (see the module docs for numbers before and after the work budget).
+fn bench_costly(c: &mut Criterion) {
+    let mut group = c.benchmark_group("parser_costly");
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(4));
+    for (name, data) in [
+        ("rep_64kib", costly(b"X", b"\x1b[65535b")),
+        (
+            "rep_irm_wide_64kib",
+            costly("\x1b[4h\u{4e2d}".as_bytes(), b"\x1b[65535b"),
+        ),
+        ("decaln_64kib", costly(b"", b"\x1b#8")),
+        ("combining_64kib", costly(b"e", "\u{301}".as_bytes())),
+    ] {
+        group.throughput(Throughput::BytesDecimal(data.len() as u64));
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || sized_parser(50, 200),
+                |mut parser| {
+                    feed_all(&mut parser, black_box(&data));
+                    parser
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_parser, bench_costly);
 criterion_main!(benches);

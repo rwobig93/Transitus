@@ -22,6 +22,14 @@ pub const MIN_ROWS: usize = 1;
 pub const MAX_ROWS: usize = 4096;
 /// Maximum input bytes one [`Grid::write`] call consumes before returning.
 pub const WRITE_CHUNK_BYTES: usize = 64 * 1024;
+/// Longest grapheme cluster one cell stores, in bytes. Joining re-reads the
+/// whole cluster, so without a bound a run of combining marks, conjoining
+/// jamo or ZWJ links costs time quadratic in its length (64 KiB of U+0301
+/// took 14 s, 12-1). 64 bytes holds the longest RGI emoji ZWJ sequences
+/// (41 bytes) and a UAX #15 stream-safe run of 30 two-byte non-starters;
+/// characters that would join a cluster past it are not stored (xterm keeps
+/// at most 10 combining characters per cell, Alacritty 5).
+pub const MAX_CLUSTER_BYTES: usize = 64;
 
 /// Clamps requested dimensions into the supported range; never fails, so
 /// zero-sized or absurd window sizes cannot panic the grid.
@@ -306,6 +314,14 @@ impl Row {
             self.cells[col + 1] = Cell::spacer(attr);
         }
         self.trim();
+    }
+
+    /// Makes this row a copy of `src`, reusing its allocations.
+    fn copy_from(&mut self, src: &Row) {
+        self.cells.clone_from(&src.cells);
+        self.clusters.clone_from(&src.clusters);
+        self.width = src.width;
+        self.flags = src.flags;
     }
 
     /// Replaces the grapheme text at `col`, keeping its attribute and width.
@@ -863,11 +879,20 @@ impl Grid {
         let cols = self.cols;
         let mut buf = [0; 4];
         let text: &str = c.encode_utf8(&mut buf);
+        // One row is built and copied into every row: DECALN is three host bytes, so
+        // filling cell by cell made it a cheap way to keep the parser busy (12-1).
+        let mut filled = Row::new(cols);
+        filled.cells = vec![Cell::from_char(c, AttrId::DEFAULT, false); filled.width()];
+        filled.trim();
         let screen = self.active_mut();
         for row in &mut screen.lines {
-            row.set_wrapped(false);
-            for col in 0..cols {
-                row.put(col, text, AttrId::DEFAULT, false);
+            if row.width == filled.width {
+                row.copy_from(&filled);
+            } else {
+                row.set_wrapped(false);
+                for col in 0..cols {
+                    row.put(col, text, AttrId::DEFAULT, false);
+                }
             }
         }
         screen.last = None;
@@ -1031,6 +1056,9 @@ impl Grid {
         if !is_single_grapheme(scratch) {
             return false;
         }
+        if scratch.len() > MAX_CLUSTER_BYTES {
+            return true;
+        }
         let old_w = prev.width().max(1);
         let new_w = cluster_width(scratch).clamp(1, 2);
         let screen = self.active_mut();
@@ -1064,7 +1092,9 @@ impl Grid {
         scratch.clear();
         row.push_grapheme(col, scratch);
         scratch.push(c);
-        row.set_text(col, scratch);
+        if scratch.len() <= MAX_CLUSTER_BYTES {
+            row.set_text(col, scratch);
+        }
     }
 
     fn place(&mut self, sb: &mut Scrollback, text: &str, w: usize, attr: AttrId) {
@@ -1281,6 +1311,39 @@ mod tests {
         put_str(&mut grid, &mut sb, "a\u{200b}b");
         assert_eq!(grid.cursor().col, 2);
         assert_eq!(grid.row(0).expect("row").text(), "a\u{200b}b");
+    }
+
+    #[test]
+    fn clusters_stop_growing_at_the_byte_cap() {
+        let cluster_len = |grid: &Grid| match grid.row(0).expect("row").grapheme(0) {
+            Some(Grapheme::Cluster(s)) => s.len(),
+            other => panic!("expected a cluster, got {other:?}"),
+        };
+        for (base, link) in [
+            ("e", "\u{301}"),
+            ("\u{1100}", "\u{1100}"),
+            ("\u{1f468}", "\u{200d}\u{1f468}"),
+            ("a", "\u{200b}"),
+        ] {
+            let (mut grid, mut sb) = setup(2, 8);
+            let links = link.repeat(MAX_CLUSTER_BYTES / link.len() + 3);
+            put_str(&mut grid, &mut sb, &format!("{base}{links}"));
+            let len = cluster_len(&grid);
+            assert!(
+                len <= MAX_CLUSTER_BYTES && len + link.len() > MAX_CLUSTER_BYTES,
+                "{base:?}+{link:?}: {len} bytes"
+            );
+        }
+        let (mut grid, mut sb) = setup(2, 8);
+        put_str(
+            &mut grid,
+            &mut sb,
+            &format!("e{}x", "\u{301}".repeat(10_000)),
+        );
+        assert_eq!(
+            grid.row(0).expect("row").grapheme(1),
+            Some(Grapheme::Char('x'))
+        );
     }
 
     #[test]
@@ -1556,6 +1619,20 @@ mod tests {
         grid.erase_chars(usize::MAX, AttrId::DEFAULT);
         grid.erase_in_display(EraseMode::All, AttrId::DEFAULT);
         assert!(grid.visible_rows().all(Row::is_empty));
+    }
+
+    #[test]
+    fn fill_screen_clears_wrap_padding_and_clusters() {
+        let (mut grid, mut sb) = setup(2, 3);
+        put_str(&mut grid, &mut sb, "ab\u{4e2d}e\u{301}");
+        assert!(grid.row(0).expect("row").is_padded());
+        grid.fill_screen('E');
+        for r in 0..2 {
+            let row = grid.row(r).expect("row");
+            assert_eq!(row.text(), "EEE");
+            assert!(!row.is_wrapped() && !row.is_padded());
+            assert!((0..3).all(|c| row.grapheme(c) == Some(Grapheme::Char('E'))));
+        }
     }
 
     #[test]

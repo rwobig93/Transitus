@@ -17,6 +17,9 @@
 #   PERF_BASE_PORT      first host port, default 16900 (three ports from it)
 #   VNC_E2E_SKIP_BUILD  1 reuses already built local images (as scripts/vnc-e2e.sh)
 #   PERF_VNC_SERVERS    servers to measure, default "tigervnc x11vnc wayvnc"
+#   PERF_TEST_EXE       path of an already built perf_review test binary to run instead of cargo
+#   TRANSITUS_PERF_UNBUFFERED  1 reads the socket unbuffered (the 11-2 setup); default is the
+#                       BufReader the application uses
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -82,7 +85,18 @@ cases=(
     "wayvnc none perf-vnc-wayvnc $((base + 2)) 1024x768"
 )
 
-cargo test --release -p transitus-rfb --locked --test perf_review --no-run >/dev/null
+if [ -z "${PERF_TEST_EXE:-}" ]; then
+    cargo test --release -p transitus-rfb --locked --test perf_review --no-run >/dev/null
+fi
+# PERF_TEST_EXE runs a previously built perf_review test binary (before/after comparisons).
+run_test() {
+    if [ -n "${PERF_TEST_EXE:-}" ]; then
+        "$PERF_TEST_EXE" --ignored --nocapture --test-threads=1
+    else
+        cargo test --release -p transitus-rfb --locked --test perf_review -- --ignored \
+            --nocapture --test-threads=1
+    fi
+}
 
 failed=0
 for case in "${cases[@]}"; do
@@ -101,8 +115,7 @@ for case in "${cases[@]}"; do
     if TRANSITUS_VNC_E2E=1 TRANSITUS_VNC_SERVER="$server" TRANSITUS_VNC_HOST=127.0.0.1 \
         TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" \
         TRANSITUS_VNC_PASSWORD=hunter2 TRANSITUS_PERF_SECS="${PERF_SECS:-5}" \
-        cargo test --release -p transitus-rfb --locked --test perf_review -- --ignored \
-        --nocapture --test-threads=1 >"$raw" 2>&1; then
+        run_test >"$raw" 2>&1; then
         { grep -o 'PERF .*' "$raw" || true; } | tee "$out/vnc-$server-$os.perf.txt"
     else
         echo "FAIL $server: see $raw"

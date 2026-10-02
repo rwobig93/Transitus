@@ -13,6 +13,7 @@ use crate::error::RfbError;
 use crate::pixel_format::PixelFormat;
 
 const TILE: usize = 16;
+const MAX_SUBRECTS: usize = 255;
 const RAW: u8 = 1;
 const BACKGROUND_SPECIFIED: u8 = 2;
 const FOREGROUND_SPECIFIED: u8 = 4;
@@ -50,6 +51,12 @@ impl HextileDecoder {
         let (width, height) = (buffer.width(), buffer.height());
         let mut background = [0u8; 4];
         let mut foreground = [0u8; 4];
+        // Each tile's data is read with one `read_exact` into these fixed stack buffers
+        // (a raw tile is at most 16 x 16 x 4 bytes, a subrectangle list at most 255
+        // entries of 2 + 4 bytes), so a tile costs a handful of reads instead of one
+        // per pixel colour, position and size.
+        let mut raw = [0u8; TILE * TILE * 4];
+        let mut subrects = [0u8; MAX_SUBRECTS * (2 + 4)];
 
         for tile_y in (0..height).step_by(TILE) {
             let tile_height = TILE.min(height - tile_y);
@@ -58,34 +65,58 @@ impl HextileDecoder {
                 let mask = reader.read_u8().await?;
 
                 if mask & RAW != 0 {
-                    let mut row = vec![0u8; tile_width * bytes];
-                    for y in 0..tile_height {
-                        reader.read_exact(&mut row).await?;
-                        buffer.write_row(tile_x, tile_y + y, &row);
+                    let row_len = tile_width * bytes;
+                    let tile = &mut raw[..row_len * tile_height];
+                    reader.read_exact(tile).await?;
+                    for (y, row) in tile.chunks_exact(row_len).enumerate() {
+                        buffer.write_row(tile_x, tile_y + y, row);
                     }
                     continue;
                 }
 
-                if mask & BACKGROUND_SPECIFIED != 0 {
-                    reader.read_exact(&mut background[..bytes]).await?;
-                }
-                if mask & FOREGROUND_SPECIFIED != 0 {
-                    reader.read_exact(&mut foreground[..bytes]).await?;
+                // Background then foreground, when specified, are adjacent on the wire.
+                let background_len = if mask & BACKGROUND_SPECIFIED != 0 {
+                    bytes
+                } else {
+                    0
+                };
+                let foreground_len = if mask & FOREGROUND_SPECIFIED != 0 {
+                    bytes
+                } else {
+                    0
+                };
+                if background_len + foreground_len != 0 {
+                    let mut colours = [0u8; 8];
+                    reader
+                        .read_exact(&mut colours[..background_len + foreground_len])
+                        .await?;
+                    if background_len != 0 {
+                        background[..bytes].copy_from_slice(&colours[..bytes]);
+                    }
+                    if foreground_len != 0 {
+                        foreground[..bytes]
+                            .copy_from_slice(&colours[background_len..background_len + bytes]);
+                    }
                 }
                 buffer.fill_rect(tile_x, tile_y, tile_width, tile_height, &background);
 
                 if mask & ANY_SUBRECTS == 0 {
                     continue;
                 }
-                let count = reader.read_u8().await?;
-                for _ in 0..count {
+                let count = usize::from(reader.read_u8().await?);
+                let coloured = mask & SUBRECTS_COLOURED != 0;
+                let entry_len = 2 + if coloured { bytes } else { 0 };
+                let list = &mut subrects[..count * entry_len];
+                reader.read_exact(list).await?;
+                for entry in list.chunks_exact(entry_len) {
                     let mut colour = foreground;
-                    if mask & SUBRECTS_COLOURED != 0 {
+                    let (position, size) = if coloured {
                         colour = [0u8; 4];
-                        reader.read_exact(&mut colour[..bytes]).await?;
-                    }
-                    let position = reader.read_u8().await?;
-                    let size = reader.read_u8().await?;
+                        colour[..bytes].copy_from_slice(&entry[..bytes]);
+                        (entry[bytes], entry[bytes + 1])
+                    } else {
+                        (entry[0], entry[1])
+                    };
                     let (x, y) = (usize::from(position >> 4), usize::from(position & 0x0F));
                     let (w, h) = (usize::from(size >> 4) + 1, usize::from(size & 0x0F) + 1);
                     if x + w > tile_width || y + h > tile_height {
@@ -299,5 +330,283 @@ mod tests {
         let payload = [BACKGROUND_SPECIFIED, 0x1F, 0xF8];
         let data = HextileDecoder::decode_bytes(&payload, 2, 1, &format).unwrap();
         assert_eq!(data, [0x1F, 0xF8, 0x1F, 0xF8]);
+    }
+
+    // The decoder before the 12-22 rewrite (one small read per colour, position and size,
+    // per-pixel writes), kept verbatim as the byte-for-byte reference.
+    fn reference_decode(
+        data: &[u8],
+        width: u16,
+        height: u16,
+        pixel_format: &PixelFormat,
+    ) -> Result<Vec<u8>, RfbError> {
+        async fn run(
+            reader: &mut &[u8],
+            width: u16,
+            height: u16,
+            pixel_format: &PixelFormat,
+        ) -> Result<Vec<u8>, RfbError> {
+            let codec = PixelCodec::new(pixel_format)?;
+            let bytes = codec.bytes_per_pixel();
+            let mut buffer = PixelBuffer::new(codec, width, height)?;
+            let (width, height) = (buffer.width(), buffer.height());
+            let mut background = [0u8; 4];
+            let mut foreground = [0u8; 4];
+            let fill = |buffer: &mut PixelBuffer, x, y, w, h, pixel: &[u8; 4]| {
+                for row in y..y + h {
+                    for column in x..x + w {
+                        buffer.put(column, row, pixel);
+                    }
+                }
+            };
+            for tile_y in (0..height).step_by(TILE) {
+                let tile_height = TILE.min(height - tile_y);
+                for tile_x in (0..width).step_by(TILE) {
+                    let tile_width = TILE.min(width - tile_x);
+                    let mask = reader.read_u8().await?;
+                    if mask & RAW != 0 {
+                        let mut row = vec![0u8; tile_width * bytes];
+                        for y in 0..tile_height {
+                            reader.read_exact(&mut row).await?;
+                            buffer.write_row(tile_x, tile_y + y, &row);
+                        }
+                        continue;
+                    }
+                    if mask & BACKGROUND_SPECIFIED != 0 {
+                        reader.read_exact(&mut background[..bytes]).await?;
+                    }
+                    if mask & FOREGROUND_SPECIFIED != 0 {
+                        reader.read_exact(&mut foreground[..bytes]).await?;
+                    }
+                    fill(
+                        &mut buffer,
+                        tile_x,
+                        tile_y,
+                        tile_width,
+                        tile_height,
+                        &background,
+                    );
+                    if mask & ANY_SUBRECTS == 0 {
+                        continue;
+                    }
+                    let count = reader.read_u8().await?;
+                    for _ in 0..count {
+                        let mut colour = foreground;
+                        if mask & SUBRECTS_COLOURED != 0 {
+                            colour = [0u8; 4];
+                            reader.read_exact(&mut colour[..bytes]).await?;
+                        }
+                        let position = reader.read_u8().await?;
+                        let size = reader.read_u8().await?;
+                        let (x, y) = (usize::from(position >> 4), usize::from(position & 0x0F));
+                        let (w, h) = (usize::from(size >> 4) + 1, usize::from(size & 0x0F) + 1);
+                        if x + w > tile_width || y + h > tile_height {
+                            return Err(malformed("Hextile subrectangle exceeds its tile"));
+                        }
+                        fill(&mut buffer, tile_x + x, tile_y + y, w, h, &colour);
+                    }
+                }
+            }
+            Ok(buffer.into_bytes())
+        }
+        let mut reader = data;
+        complete_on_slice(run(&mut reader, width, height, pixel_format))?
+    }
+
+    /// Deterministic xorshift so the fixtures are reproducible without a dependency.
+    struct Prng(u64);
+
+    impl Prng {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 32) as u32
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            self.next() as usize % bound
+        }
+
+        fn bytes(&mut self, out: &mut Vec<u8>, count: usize) {
+            out.extend((0..count).map(|_| self.next() as u8));
+        }
+    }
+
+    /// A payload that follows the Hextile grammar for `width` x `height` with random masks,
+    /// colours and subrectangles; `invalid_percent` of subrectangles overflow their tile.
+    fn structured_payload(
+        rng: &mut Prng,
+        width: usize,
+        height: usize,
+        bytes: usize,
+        invalid_percent: usize,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        for tile_y in (0..height).step_by(TILE) {
+            let tile_h = TILE.min(height - tile_y);
+            for tile_x in (0..width).step_by(TILE) {
+                let tile_w = TILE.min(width - tile_x);
+                let mask = rng.next() as u8;
+                out.push(mask);
+                if mask & RAW != 0 {
+                    rng.bytes(&mut out, tile_w * tile_h * bytes);
+                    continue;
+                }
+                if mask & BACKGROUND_SPECIFIED != 0 {
+                    rng.bytes(&mut out, bytes);
+                }
+                if mask & FOREGROUND_SPECIFIED != 0 {
+                    rng.bytes(&mut out, bytes);
+                }
+                if mask & ANY_SUBRECTS == 0 {
+                    continue;
+                }
+                let count = [0, 1, 7, 40, 255][rng.below(5)];
+                out.push(count as u8);
+                for _ in 0..count {
+                    if mask & SUBRECTS_COLOURED != 0 {
+                        rng.bytes(&mut out, bytes);
+                    }
+                    let (x, y) = (rng.below(tile_w), rng.below(tile_h));
+                    let (w, h) = if rng.below(100) < invalid_percent {
+                        (1 + rng.below(16), 1 + rng.below(16))
+                    } else {
+                        (1 + rng.below(tile_w - x), 1 + rng.below(tile_h - y))
+                    };
+                    out.push(((x << 4) | y) as u8);
+                    out.push((((w - 1) << 4) | (h - 1)) as u8);
+                }
+            }
+        }
+        out
+    }
+
+    fn formats() -> Vec<PixelFormat> {
+        let rgb565 = PixelFormat {
+            bits_per_pixel: 16,
+            depth: 16,
+            big_endian: true,
+            true_colour: true,
+            red_max: 31,
+            green_max: 63,
+            blue_max: 31,
+            red_shift: 11,
+            green_shift: 5,
+            blue_shift: 0,
+        };
+        let bgr233 = PixelFormat {
+            bits_per_pixel: 8,
+            depth: 8,
+            big_endian: false,
+            true_colour: true,
+            red_max: 7,
+            green_max: 7,
+            blue_max: 3,
+            red_shift: 0,
+            green_shift: 3,
+            blue_shift: 6,
+        };
+        vec![PixelFormat::rgb_888(), rgb565, bgr233]
+    }
+
+    const GEOMETRIES: [(u16, u16); 9] = [
+        (1, 1),
+        (16, 16),
+        (17, 17),
+        (33, 5),
+        (3, 70),
+        (40, 40),
+        (64, 32),
+        (15, 31),
+        (100, 20),
+    ];
+
+    fn assert_same_as_reference(payload: &[u8], width: u16, height: u16, format: &PixelFormat) {
+        let new = HextileDecoder::decode_bytes(payload, width, height, format);
+        let old = reference_decode(payload, width, height, format);
+        match (new, old) {
+            (Ok(new), Ok(old)) => assert_eq!(new, old, "{width}x{height} output differs"),
+            // Failures are compared by outcome: a hostile tile can fail on a truncated
+            // read or on its geometry, and which is reported first is not part of the
+            // contract.
+            (Err(_), Err(_)) => {}
+            (new, old) => panic!(
+                "{width}x{height}: outcome differs, new ok={}, reference ok={}",
+                new.is_ok(),
+                old.is_ok()
+            ),
+        }
+    }
+
+    #[test]
+    fn rewrite_matches_the_reference_on_valid_streams() {
+        let mut rng = Prng(0x9E37_79B9_7F4A_7C15);
+        for format in formats() {
+            let bytes = usize::from(format.bits_per_pixel / 8);
+            for (width, height) in GEOMETRIES {
+                for _ in 0..12 {
+                    let payload = structured_payload(
+                        &mut rng,
+                        usize::from(width),
+                        usize::from(height),
+                        bytes,
+                        0,
+                    );
+                    let new = HextileDecoder::decode_bytes(&payload, width, height, &format)
+                        .expect("valid stream decodes");
+                    let old = reference_decode(&payload, width, height, &format)
+                        .expect("valid stream decodes");
+                    assert_eq!(new, old, "{width}x{height} {bytes} bytes per pixel");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rewrite_matches_the_reference_on_invalid_truncated_and_random_streams() {
+        let mut rng = Prng(0xD1B5_4A32_D192_ED03);
+        for format in formats() {
+            let bytes = usize::from(format.bits_per_pixel / 8);
+            for (width, height) in GEOMETRIES {
+                for round in 0..8 {
+                    let payload = structured_payload(
+                        &mut rng,
+                        usize::from(width),
+                        usize::from(height),
+                        bytes,
+                        if round < 4 { 2 } else { 30 },
+                    );
+                    assert_same_as_reference(&payload, width, height, &format);
+                    for _ in 0..6 {
+                        let cut = rng.below(payload.len() + 1);
+                        assert_same_as_reference(&payload[..cut], width, height, &format);
+                    }
+                    let mut noise = Vec::new();
+                    let noise_len = 1 + rng.below(600);
+                    rng.bytes(&mut noise, noise_len);
+                    assert_same_as_reference(&noise, width, height, &format);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rewrite_matches_the_reference_on_the_hand_written_cases() {
+        let mut coloured = vec![BACKGROUND_SPECIFIED | ANY_SUBRECTS | SUBRECTS_COLOURED];
+        coloured.extend_from_slice(&GREEN);
+        coloured.push(2);
+        coloured.extend_from_slice(&RED);
+        coloured.extend_from_slice(&[0x00, 0x00]);
+        coloured.extend_from_slice(&BLUE);
+        coloured.extend_from_slice(&[0x33, 0x00]);
+        let mut persist = vec![BACKGROUND_SPECIFIED | FOREGROUND_SPECIFIED];
+        persist.extend_from_slice(&GREEN);
+        persist.extend_from_slice(&RED);
+        persist.extend_from_slice(&[ANY_SUBRECTS, 1, 0x00, 0x00]);
+        let format = PixelFormat::rgb_888();
+        for (payload, width, height) in [(coloured, 4, 4), (persist, 32, 16)] {
+            assert_same_as_reference(&payload, width, height, &format);
+        }
     }
 }

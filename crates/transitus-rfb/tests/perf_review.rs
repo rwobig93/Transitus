@@ -26,7 +26,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use perf_support::{ProcStats, report};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use transitus_rfb::client::{RfbClient, ServerMessage};
 use transitus_rfb::decoder::DecoderRegistry;
@@ -79,6 +79,54 @@ impl AsyncWrite for Counted {
     }
 }
 
+/// The connection as the decoders see it. The application reads the RFB stream through a
+/// `BufReader` (`session.rs`), so that is the default; `TRANSITUS_PERF_UNBUFFERED=1` reads
+/// the socket directly (one `recv` per small read), which is how 11-2 first measured.
+enum Wire {
+    Plain(Counted),
+    Buffered(BufReader<Counted>),
+}
+
+impl AsyncRead for Wire {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(inner) => Pin::new(inner).poll_read(cx, buf),
+            Self::Buffered(inner) => Pin::new(inner).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Wire {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(inner) => Pin::new(inner).poll_write(cx, buf),
+            Self::Buffered(inner) => Pin::new(inner).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(inner) => Pin::new(inner).poll_flush(cx),
+            Self::Buffered(inner) => Pin::new(inner).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(inner) => Pin::new(inner).poll_shutdown(cx),
+            Self::Buffered(inner) => Pin::new(inner).poll_shutdown(cx),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Phase {
     updates: u64,
@@ -122,14 +170,19 @@ async fn connect(
     security: &str,
     password: &str,
     wire: Arc<AtomicU64>,
-) -> (RfbClient<Counted>, transitus_rfb::init::ServerInit) {
+) -> (RfbClient<Wire>, transitus_rfb::init::ServerInit) {
     let stream = TcpStream::connect((host, port)).await.expect("tcp connect");
     stream.set_nodelay(true).ok();
-    let mut client = RfbClient::new(Counted {
+    let counted = Counted {
         inner: stream,
         read: wire,
-    })
-    .with_decoder_registry(DecoderRegistry::with_extended());
+    };
+    let wire = if var("TRANSITUS_PERF_UNBUFFERED").as_deref() == Some("1") {
+        Wire::Plain(counted)
+    } else {
+        Wire::Buffered(BufReader::new(counted))
+    };
+    let mut client = RfbClient::new(wire).with_decoder_registry(DecoderRegistry::with_extended());
     let secret = if security == "vncauth" { password } else { "" };
     client
         .handshake(secret.as_bytes())
@@ -142,7 +195,7 @@ async fn connect(
 /// Reads messages until one framebuffer update arrived (no timeout: a half-read message
 /// cannot be resumed) and returns its rectangles.
 async fn next_update(
-    client: &mut RfbClient<Counted>,
+    client: &mut RfbClient<Wire>,
     init: &transitus_rfb::init::ServerInit,
 ) -> Vec<transitus_rfb::decoder::DecodedRectangle> {
     loop {
@@ -248,7 +301,15 @@ async fn perf_vnc_decode_per_encoding() {
         ("zrle", EncodingId::Other(ZRLE_ENCODING)),
         ("tight", EncodingId::Other(TIGHT_ENCODING)),
     ];
+    // `TRANSITUS_PERF_ENCODINGS=hextile` (comma separated) limits the run to those encodings.
+    let only = var("TRANSITUS_PERF_ENCODINGS");
     for (name, id) in encodings {
+        if only
+            .as_deref()
+            .is_some_and(|list| !list.split(',').any(|item| item.trim() == name))
+        {
+            continue;
+        }
         let mut list = EncodingList::new();
         list.push(id).push(EncodingId::CopyRect);
         if name == "tight" {
@@ -264,4 +325,108 @@ async fn perf_vnc_decode_per_encoding() {
             &incremental.line(&server, name, "incremental", w, h),
         );
     }
+}
+
+/// Builds a deterministic Hextile payload of `width` x `height` (32-bit pixels) mixing solid,
+/// foreground-subrect, coloured-subrect and raw tiles in roughly the proportions a desktop
+/// with text and a few images produces.
+fn synthetic_hextile(width: usize, height: usize) -> Vec<u8> {
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as u32
+    };
+    let pixel = |value: u32| value.to_le_bytes();
+    let mut out = Vec::new();
+    let mut have_colours = false;
+    for tile_y in (0..height).step_by(16) {
+        let tile_h = 16.min(height - tile_y);
+        for tile_x in (0..width).step_by(16) {
+            let tile_w = 16.min(width - tile_x);
+            match next() % 10 {
+                0..=3 => {
+                    // Solid: later tiles may reuse the persisted background.
+                    if have_colours && next() % 2 == 0 {
+                        out.push(0);
+                    } else {
+                        out.push(2);
+                        out.extend_from_slice(&pixel(next()));
+                    }
+                }
+                4..=6 => {
+                    out.push(2 | 4 | 8);
+                    out.extend_from_slice(&pixel(next()));
+                    out.extend_from_slice(&pixel(next()));
+                    let count = 6 + (next() % 8) as usize;
+                    out.push(count as u8);
+                    for _ in 0..count {
+                        let (x, y) = (next() as usize % tile_w, next() as usize % tile_h);
+                        let w = 1 + next() as usize % 3.min(tile_w - x);
+                        let h = 1 + next() as usize % 8.min(tile_h - y);
+                        out.push(((x << 4) | y) as u8);
+                        out.push((((w - 1) << 4) | (h - 1)) as u8);
+                    }
+                }
+                7..=8 => {
+                    out.push(2 | 8 | 16);
+                    out.extend_from_slice(&pixel(next()));
+                    let count = 10 + (next() % 10) as usize;
+                    out.push(count as u8);
+                    for _ in 0..count {
+                        out.extend_from_slice(&pixel(next()));
+                        let (x, y) = (next() as usize % tile_w, next() as usize % tile_h);
+                        let h = 1 + next() as usize % 3.min(tile_h - y);
+                        out.push(((x << 4) | y) as u8);
+                        out.push((h - 1) as u8);
+                    }
+                }
+                _ => {
+                    out.push(1);
+                    for _ in 0..tile_w * tile_h {
+                        out.extend_from_slice(&pixel(next()));
+                    }
+                }
+            }
+            have_colours = true;
+        }
+    }
+    out
+}
+
+/// Pure decode cost of a synthetic 1280x800 Hextile frame (no socket, no server): a stable
+/// number to compare decoder changes with.
+#[test]
+#[ignore = "performance review; run in release mode with --nocapture"]
+fn perf_hextile_decode_synthetic() {
+    use transitus_rfb::decoders::HextileDecoder;
+    use transitus_rfb::pixel_format::PixelFormat;
+
+    let (width, height) = (1280usize, 800usize);
+    let payload = synthetic_hextile(width, height);
+    let format = PixelFormat::rgb_888();
+    let frames = 40u32;
+    let decode = || {
+        HextileDecoder::decode_bytes(&payload, width as u16, height as u16, &format)
+            .expect("synthetic payload decodes")
+    };
+    decode();
+    let start = Instant::now();
+    let mut checksum = 0u64;
+    for _ in 0..frames {
+        let frame = decode();
+        checksum = checksum.wrapping_add(frame.iter().step_by(4099).map(|b| u64::from(*b)).sum());
+    }
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let mpx = width as f64 * height as f64 / 1e6;
+    report(
+        "hextile_decode_synthetic",
+        &format!(
+            "size={width}x{height} payload_bytes={} frames={frames} ms_per_frame={:.2} ms_per_mpx={:.2} checksum={checksum}",
+            payload.len(),
+            ms / f64::from(frames),
+            ms / f64::from(frames) / mpx
+        ),
+    );
 }

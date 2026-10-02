@@ -253,10 +253,19 @@ impl PixelBuffer {
     pub fn fill_rect(&mut self, x: usize, y: usize, width: usize, height: usize, pixel: &Pixel) {
         let x_end = x.saturating_add(width).min(self.width);
         let y_end = y.saturating_add(height).min(self.height);
-        for row in y..y_end {
-            for column in x..x_end {
-                self.put(column, row, pixel);
-            }
+        if x >= x_end || y >= y_end {
+            return;
+        }
+        // Fill the first row pixel by pixel, then replicate it with plain copies.
+        let bytes = self.codec.bytes_per_pixel();
+        let row_len = (x_end - x) * bytes;
+        let first = self.offset(x, y);
+        for chunk in self.data[first..first + row_len].chunks_exact_mut(bytes) {
+            chunk.copy_from_slice(&pixel[..bytes]);
+        }
+        for row in y + 1..y_end {
+            let at = self.offset(x, row);
+            self.data.copy_within(first..first + row_len, at);
         }
     }
 

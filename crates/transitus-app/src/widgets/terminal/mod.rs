@@ -55,7 +55,7 @@ mod ime;
 mod input;
 mod overlay;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ use clipboard::{
 use frame::{FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
 use glyph_atlas::{ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasFull, CellMetrics, GlyphAtlas};
 pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};
-use ime::{ImeEvent, ImeState, PreeditGlyph, PreeditOverlay};
+use ime::{ImeEvent, ImeReset, ImeState, PreeditGlyph, PreeditOverlay};
 use input::{
     CellGeometry, Gesture, HistoryPoint, InputLayer, Key, KeyInput, KeyModes, Mods, MouseAction,
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, Span, SystemOpener,
@@ -374,6 +374,11 @@ pub struct Terminal {
     input_config: InputConfig,
     window_focused: bool,
     ime: ImeState,
+    /// Lost keyboard focus mid-composition; the host hands the reset on (12-57).
+    ime_abandoned: bool,
+    /// The platform IME reset this terminal runs after taking focus (advanced by the widget's
+    /// redraws, hence the cell).
+    ime_reset: Cell<ImeReset>,
     gesture: Option<Gesture>,
     /// The grid selection the terminal made a block, with its columns.
     block: Option<(Selection, (usize, usize))>,
@@ -443,6 +448,8 @@ impl Terminal {
             input_config: InputConfig::default(),
             window_focused: true,
             ime: ImeState::default(),
+            ime_abandoned: false,
+            ime_reset: Cell::new(ImeReset::Idle),
             gesture: None,
             block: None,
             paste: None,
@@ -540,6 +547,47 @@ impl Terminal {
     /// the window's own focus is not part of it.
     pub fn is_focused(&self) -> bool {
         self.focused
+    }
+
+    /// After a focus change, makes the terminal that has keyboard focus reset the platform IME
+    /// when any of `terminals` lost focus mid-composition, so the abandoned composition cannot
+    /// continue or commit there (12-57, see `ime`). Hosts pass every terminal of one window
+    /// after each focus change. With no terminal focused nothing else is needed (no terminal
+    /// asks for the IME, so iced turns it off unless a text field takes it).
+    pub fn hand_over_ime<'a>(terminals: impl IntoIterator<Item = &'a mut Terminal>) {
+        let mut focused = None;
+        let mut abandoned = false;
+        for terminal in terminals {
+            abandoned |= std::mem::take(&mut terminal.ime_abandoned);
+            if terminal.focused && focused.is_none() {
+                focused = Some(terminal);
+            }
+        }
+        if abandoned && let Some(terminal) = focused {
+            terminal.reset_ime();
+        }
+    }
+
+    /// Starts a platform IME reset: the next redraw asks for no IME and IME events are dropped
+    /// until the one after it.
+    fn reset_ime(&mut self) {
+        if self.ime.clear() {
+            self.changed();
+        }
+        self.ime_reset.get_mut().arm();
+    }
+
+    /// Whether the widget may ask for the IME in the redraw stamped `now`; advances a reset.
+    fn ime_redraw(&self, now: Instant) -> bool {
+        let mut reset = self.ime_reset.get();
+        let ask = reset.redraw(now);
+        self.ime_reset.set(reset);
+        ask
+    }
+
+    /// Whether a platform IME reset is running (IME events are the abandoned composition's).
+    fn ime_resetting(&self) -> bool {
+        self.ime_reset.get().is_running()
     }
 
     /// Scrolls the viewport `delta` rows (negative = back into history); 0 rows back follows
@@ -1100,19 +1148,31 @@ impl Terminal {
         self.focused && self.window_focused
     }
 
-    fn focus_changed(&mut self, before: bool) {
+    /// Applies a change of [`has_focus`](Self::has_focus) from `before`; returns whether it
+    /// abandoned a composition. The composition is discarded, never committed (see `ime`).
+    fn focus_changed(&mut self, before: bool) -> bool {
         self.changed();
         let now = self.has_focus();
         if now == before {
-            return;
+            return false;
         }
+        let mut abandoned = false;
         if !now {
             self.gesture = None;
-            self.ime.clear();
+            abandoned = self.ime.clear();
+            if !self.focused {
+                // Keyboard focus moved to another terminal or a panel, in a window that keeps
+                // the IME: the terminal taking focus must reset it (`hand_over_ime`), and so
+                // must one taking focus from this terminal before it finished its own reset.
+                // A window losing focus needs no hand-over: no terminal of it asks for the IME.
+                let resetting = self.ime_reset.replace(ImeReset::Idle).is_running();
+                self.ime_abandoned |= abandoned || resetting;
+            }
         }
         if self.parser.modes().focus_events {
             self.send_to_host(if now { FOCUS_IN } else { FOCUS_OUT });
         }
+        abandoned
     }
 
     /// Back to the live screen (typing, pasting and composing do this).
@@ -2776,6 +2836,110 @@ mod tests {
         send(&mut terminal, Kind::WindowFocus(false));
         send(&mut terminal, Kind::WindowFocus(true));
         assert_eq!(sink.take(), b"\x1b[I\x1b[O\x1b[I".to_vec());
+    }
+
+    fn compose(terminal: &mut Terminal, text: &str) {
+        send(
+            terminal,
+            Kind::Ime(ImeEvent::Preedit(text.to_owned(), None)),
+        );
+        assert!(terminal.ime.is_composing());
+    }
+
+    #[test]
+    fn a_focus_move_mid_composition_discards_it_and_hands_the_ime_reset_on() {
+        let (mut a, sink_a) = wired(2, 20, Box::new(EscapePolicy::default()));
+        let (mut b, sink_b) = wired(2, 20, Box::new(EscapePolicy::default()));
+        b.set_focused(false);
+        compose(&mut a, "\u{65e5}\u{672c}");
+
+        // What the workspace does when the user clicks pane B (settle()).
+        a.set_focused(false);
+        b.set_focused(true);
+        assert!(!a.ime.is_composing(), "the composition is discarded");
+        assert!(a.ime_abandoned);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert!(!a.ime_abandoned, "handed over once");
+        assert_eq!(
+            b.ime_reset.get(),
+            ImeReset::Armed,
+            "B resets the platform IME"
+        );
+        assert_eq!(a.ime_reset.get(), ImeReset::Idle);
+        assert!(
+            sink_a.take().is_empty() && sink_b.take().is_empty(),
+            "nothing committed"
+        );
+
+        // The reset survives a further move before B ever redrew: C takes it over.
+        let (mut c, _) = wired(2, 20, Box::new(EscapePolicy::default()));
+        c.set_focused(false);
+        b.set_focused(false);
+        c.set_focused(true);
+        Terminal::hand_over_ime([&mut a, &mut b, &mut c]);
+        assert_eq!(b.ime_reset.get(), ImeReset::Idle);
+        assert_eq!(c.ime_reset.get(), ImeReset::Armed);
+    }
+
+    #[test]
+    fn only_a_composition_abandoned_by_a_focus_move_resets_the_ime() {
+        let (mut a, _) = wired(2, 20, Box::new(EscapePolicy::default()));
+        let (mut b, _) = wired(2, 20, Box::new(EscapePolicy::default()));
+        b.set_focused(false);
+
+        // Moving focus without a composition: no reset.
+        a.set_focused(false);
+        b.set_focused(true);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert_eq!(b.ime_reset.get(), ImeReset::Idle);
+
+        // The window losing focus mid-composition clears the preedit but hands nothing over:
+        // single-pane focus out and back in keeps working as before.
+        compose(&mut b, "\u{3042}");
+        send(&mut b, Kind::WindowFocus(false));
+        assert!(!b.ime.is_composing());
+        send(&mut b, Kind::WindowFocus(true));
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert!(!b.ime_abandoned);
+        assert_eq!(b.ime_reset.get(), ImeReset::Idle);
+
+        // Focus going to a panel (no terminal focused): nothing to hand over to, and the flag
+        // does not linger to reset a later, unrelated focus change.
+        compose(&mut b, "\u{3042}");
+        b.set_focused(false);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert_eq!(
+            (a.ime_reset.get(), b.ime_reset.get()),
+            (ImeReset::Idle, ImeReset::Idle)
+        );
+        a.set_focused(true);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert_eq!(a.ime_reset.get(), ImeReset::Idle);
+    }
+
+    #[test]
+    fn the_workspace_hands_the_ime_reset_to_the_tab_it_switches_to() {
+        use crate::workspace::{self, Action, Workspace};
+
+        let policy = SharedEscapePolicy::new(EscapePolicy::default());
+        let mut workspace = Workspace::new(policy.clone());
+        let a = workspace.active_tab().expect("a terminal tab").id();
+        let b = workspace.open_terminal("b", None, Terminal::interim(policy));
+        let _ = workspace.update(workspace::Message::Action(Action::PreviousTab));
+        let terminal = workspace.terminal_mut(a).expect("terminal a");
+        assert!(terminal.is_focused());
+        let message = Message {
+            id: terminal.id,
+            kind: Kind::Ime(ImeEvent::Preedit("\u{65e5}".to_owned(), None)),
+        };
+        let _ = workspace.update(workspace::Message::Terminal(message));
+
+        let _ = workspace.update(workspace::Message::Action(Action::NextTab));
+        let b = workspace.terminal_mut(b).expect("terminal b");
+        assert!(b.is_focused());
+        assert_eq!(b.ime_reset.get(), ImeReset::Armed);
+        let a = workspace.terminal_mut(a).expect("terminal a");
+        assert!(!a.ime.is_composing() && !a.ime_abandoned);
     }
 
     #[test]

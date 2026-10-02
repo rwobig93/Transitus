@@ -29,6 +29,8 @@
 //! The workspace unfocuses every terminal while a modal dialog is open (12-43), because the
 //! dialog's backdrop stops only mouse presses and every other event still reaches this layer;
 //! [`Message::carries_user_input`] lets it drop typed input that was already in flight.
+//! A terminal that takes focus from one that was composing first resets the platform IME and
+//! drops the abandoned composition's events (12-57, see `ime`).
 
 use std::io;
 use std::process::{Command, Stdio};
@@ -1332,6 +1334,31 @@ impl<'a> InputLayer<'a> {
         }
     }
 
+    /// Asks for the IME in the redraw stamped `now`, at the cursor area in window coordinates.
+    fn request_ime(&self, now: Instant, bounds: Rectangle, shell: &mut Shell<'_, Message>) {
+        let terminal = self.terminal;
+        // iced keeps the first request of a frame, so an unfocused terminal (a panel or a modal
+        // dialog has the keyboard) must not ask, or it would hold the IME for the session.
+        if !(terminal.focused && terminal.window_focused && terminal.prompts.is_empty()) {
+            return;
+        }
+        if !terminal.ime_redraw(now) {
+            // Resetting the platform IME after a focus move (12-57, see `ime`): asking for
+            // nothing in this redraw makes iced turn the IME off, the next redraw turns it on.
+            shell.request_redraw();
+            return;
+        }
+        let area = terminal
+            .cursor_rect()
+            .unwrap_or_else(|| Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)));
+        shell.request_input_method(&InputMethod::<&str>::Enabled {
+            cursor: area + Vector::new(bounds.x, bounds.y),
+            purpose: Purpose::Terminal,
+            // Drawn by the terminal itself, on the spot (see `ime`).
+            preedit: None,
+        });
+    }
+
     fn on_redraw(
         &self,
         state: &mut LayerState,
@@ -1339,21 +1366,8 @@ impl<'a> InputLayer<'a> {
         bounds: Rectangle,
         shell: &mut Shell<'_, Message>,
     ) {
-        let terminal = self.terminal;
-        // iced keeps the first request of a frame, so an unfocused terminal (a panel or a modal
-        // dialog has the keyboard) must not ask, or it would hold the IME for the session.
-        if terminal.focused && terminal.window_focused && terminal.prompts.is_empty() {
-            let area = terminal
-                .cursor_rect()
-                .unwrap_or_else(|| Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)));
-            shell.request_input_method(&InputMethod::<&str>::Enabled {
-                cursor: area + Vector::new(bounds.x, bounds.y),
-                purpose: Purpose::Terminal,
-                // Drawn by the terminal itself, on the spot (see `ime`).
-                preedit: None,
-            });
-        }
-        if terminal.paste.is_some() {
+        self.request_ime(now, bounds, shell);
+        if self.terminal.paste.is_some() {
             let due = *state.next_paste_tick.get_or_insert(now);
             if now >= due {
                 state.next_paste_tick = Some(now + PASTE_TICK);
@@ -1492,6 +1506,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
         }
         let state = tree.state.downcast_mut::<LayerState>();
         state.focused = self.terminal.focused;
+        if !self.terminal.focused || self.terminal.ime_resetting() {
+            // A composition ends with the terminal's focus (12-57); otherwise keys would stay
+            // swallowed when it comes back, or in another terminal reusing this tree slot.
+            state.composing = false;
+        }
         if let Some(focus) = state.focus_request.take()
             && focus != self.terminal.focused
         {
@@ -1507,6 +1526,13 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
             }
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.modifiers = *modifiers;
+            }
+            iced::Event::InputMethod(_)
+                if self.terminal.focused && self.terminal.ime_resetting() =>
+            {
+                // The tail of a composition abandoned in another terminal (a platform may
+                // commit it when the IME turns off): discarded, never typed here (12-57).
+                shell.capture_event();
             }
             iced::Event::InputMethod(event) if self.terminal.focused => {
                 let ime = match event {
@@ -2435,7 +2461,7 @@ mod modal_tests {
         ime: InputMethod,
     }
 
-    fn renderer() -> iced::Renderer {
+    pub(super) fn renderer() -> iced::Renderer {
         // The software backend is ready at once, so one poll is enough.
         let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
             Font::default(),
@@ -2584,5 +2610,198 @@ mod modal_tests {
         ] {
             assert!(!message(kind).carries_user_input());
         }
+    }
+}
+
+/// Two terminals side by side on a real (software) renderer: the IME across a focus move in
+/// the middle of a composition (12-57).
+#[cfg(test)]
+mod focus_move_tests {
+    use std::time::{Duration, Instant};
+
+    use iced::advanced::clipboard;
+    use iced::advanced::input_method::{self as input_method, InputMethod};
+    use iced::widget::Row;
+    use iced::{Event, Size, mouse, window};
+    use iced_runtime::user_interface::{Cache, State, UserInterface};
+    use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
+
+    use super::super::{Terminal, TerminalTheme};
+    use super::modal_tests::renderer;
+    use crate::workspace::test_support::{ime_commit, typed_x};
+
+    /// What one update pass did to the window.
+    struct Pass {
+        ime: InputMethod,
+        redraw: window::RedrawRequest,
+        typed: usize,
+    }
+
+    /// Terminal A (left half) and B (right half) of one window whose widget state persists
+    /// across passes, as in the app.
+    struct Window {
+        a: Terminal,
+        b: Terminal,
+        cache: Option<Cache>,
+        renderer: iced::Renderer,
+        clock: Instant,
+    }
+
+    impl Window {
+        fn new() -> Self {
+            let terminal = || Terminal::interim(SharedEscapePolicy::new(EscapePolicy::default()));
+            let mut window = Self {
+                a: terminal(),
+                b: terminal(),
+                cache: None,
+                renderer: renderer(),
+                clock: Instant::now(),
+            };
+            window.focus_a(true);
+            window
+        }
+
+        /// Runs `events` like one iced update; the published messages go to their terminals.
+        fn pass(&mut self, events: &[Event]) -> Pass {
+            let Self {
+                a,
+                b,
+                cache,
+                renderer,
+                ..
+            } = self;
+            let theme = TerminalTheme::default();
+            let view = Row::with_children([a.view(theme), b.view(theme)]);
+            let mut ui = UserInterface::build(
+                view,
+                Size::new(800.0, 600.0),
+                cache.take().unwrap_or_default(),
+                renderer,
+            );
+            let mut messages = Vec::new();
+            let (state, _) = ui.update(
+                events,
+                mouse::Cursor::Unavailable,
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            *cache = Some(ui.into_cache());
+            let State::Updated {
+                input_method,
+                redraw_request,
+                ..
+            } = state
+            else {
+                panic!("the interface went out of date");
+            };
+            let typed = messages.iter().filter(|m| m.carries_user_input()).count();
+            for message in messages {
+                let terminal = if message.id() == a.id() {
+                    &mut *a
+                } else {
+                    &mut *b
+                };
+                let _ = terminal.update(message);
+            }
+            Pass {
+                ime: input_method,
+                redraw: redraw_request,
+                typed,
+            }
+        }
+
+        /// A redraw stamped with the next frame's instant.
+        fn redraw(&mut self) -> Event {
+            self.clock += Duration::from_millis(16);
+            Event::Window(window::Event::RedrawRequested(self.clock))
+        }
+
+        /// What the workspace does when the user moves focus between the panes (`settle`).
+        fn focus_a(&mut self, a: bool) {
+            self.a.set_focused(a);
+            self.b.set_focused(!a);
+            Terminal::hand_over_ime([&mut self.a, &mut self.b]);
+        }
+    }
+
+    fn preedit(text: &str) -> Event {
+        Event::InputMethod(input_method::Event::Preedit(text.to_owned(), None))
+    }
+
+    fn closed() -> Event {
+        Event::InputMethod(input_method::Event::Closed)
+    }
+
+    /// Left edge of the requested IME area, in window coordinates (B starts at x = 400).
+    fn area_x(ime: &InputMethod) -> f32 {
+        match ime {
+            InputMethod::Enabled { cursor, .. } => cursor.x,
+            InputMethod::Disabled => panic!("no IME request"),
+        }
+    }
+
+    #[test]
+    fn a_composition_never_follows_the_focus_into_another_pane() {
+        let mut window = Window::new();
+        let redraw = window.redraw();
+        let pass = window.pass(&[preedit("\u{65e5}\u{672c}"), redraw]);
+        assert!(area_x(&pass.ime) < 400.0, "A has the IME");
+        assert!(window.a.ime.is_composing());
+
+        window.focus_a(false);
+        // The first redraw after the move asks for nothing, so iced turns the platform IME off
+        // (`set_ime_allowed(false)`). iced runs a redraw again, with the same instant, when it
+        // published messages, and only the last run counts: every run must skip.
+        let redraw = window.redraw();
+        for _ in 0..2 {
+            let pass = window.pass(std::slice::from_ref(&redraw));
+            assert_eq!(pass.ime, InputMethod::Disabled, "the IME is reset");
+            assert_eq!(
+                pass.redraw,
+                window::RedrawRequest::NextFrame,
+                "another redraw finishes the reset"
+            );
+        }
+        // Turning the IME off ends the composition; Windows may report its text as a commit
+        // (winit, WM_IME_ENDCOMPOSITION). It is dropped, not typed into B's session.
+        let pass = window.pass(&[preedit(""), ime_commit("\u{65e5}\u{672c}"), closed()]);
+        assert_eq!(pass.typed, 0, "nothing reaches B");
+        assert!(!window.a.ime.is_composing() && !window.b.ime.is_composing());
+
+        // The next redraw turns the IME back on, for B, and B composes normally.
+        let redraw = window.redraw();
+        let pass = window.pass(&[redraw]);
+        assert!(area_x(&pass.ime) >= 400.0, "B has the IME");
+        let pass = window.pass(&[preedit("\u{3042}"), ime_commit("\u{3042}")]);
+        assert_eq!(pass.typed, 2, "B's own composition is B's");
+
+        // Back in A, keys are not swallowed by the composition A abandoned.
+        window.focus_a(true);
+        let pass = window.pass(&[typed_x()]);
+        assert_eq!(pass.typed, 1);
+    }
+
+    #[test]
+    fn a_window_focus_out_and_in_keeps_the_ime_without_a_reset() {
+        let mut window = Window::new();
+        let redraw = window.redraw();
+        window.pass(&[preedit("\u{65e5}"), redraw]);
+        window.pass(&[Event::Window(window::Event::Unfocused)]);
+        assert!(!window.a.ime.is_composing());
+        let redraw = window.redraw();
+        let pass = window.pass(&[redraw]);
+        assert_eq!(
+            pass.ime,
+            InputMethod::Disabled,
+            "an unfocused window asks for nothing"
+        );
+
+        window.pass(&[Event::Window(window::Event::Focused)]);
+        let redraw = window.redraw();
+        let pass = window.pass(&[redraw]);
+        assert!(area_x(&pass.ime) < 400.0, "A asks again at once");
+        let pass = window.pass(&[typed_x()]);
+        assert_eq!(pass.typed, 1, "and types");
     }
 }

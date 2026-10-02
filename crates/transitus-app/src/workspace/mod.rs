@@ -692,6 +692,11 @@ impl Workspace {
             }
         }
         self.events.extend(released);
+        Terminal::hand_over_ime(
+            self.tiling
+                .tabs_mut()
+                .filter_map(|tab| tab.content_mut().terminal_mut()),
+        );
     }
 
     /// Hands a display widget message to its display. A click into a display focuses its

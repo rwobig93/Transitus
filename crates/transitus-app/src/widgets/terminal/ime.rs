@@ -25,8 +25,36 @@
 //!   at the preedit's top-left corner.
 //! - While composing, winit sends no key presses (they belong to the IME); the input layer also
 //!   drops any that arrive between a preedit and its commit.
+//!
+//! # Focus moving to another terminal mid-composition (12-57)
+//!
+//! A composition belongs to the terminal it started in. When that terminal loses keyboard
+//! focus, the composition is **discarded**, never committed: the local preedit is cleared and
+//! the terminal records that it abandoned one (`Terminal::focus_changed`).
+//!
+//! The platform input method must be told too. iced keeps one IME state per window and asks
+//! for it anew on every redraw; the first `Enabled` request of a redraw wins and `Disabled` is
+//! only the absence of a request (`InputMethod::merge`). So when another terminal takes focus
+//! and asks for the IME at once, iced only moves the cursor area (`iced_winit` `enable_ime`)
+//! and the engine keeps composing into the new pane, which may belong to another host. iced
+//! has no cancel call, and the terminal losing focus cannot cancel either (its `Disabled` is a
+//! no-op next to the new terminal's `Enabled`). The terminal *gaining* focus therefore runs an
+//! [`ImeReset`], handed to it by its host (`Terminal::hand_over_ime`): it asks for nothing in
+//! one redraw, so iced calls `set_ime_allowed(false)`, and asks again in the next one, so iced
+//! calls `set_ime_allowed(true)` on a fresh state. What winit 0.30 does with that toggle:
+//!
+//! - **Windows:** the window's input context is detached and reattached
+//!   (`ImmAssociateContextEx`); the IME ends the composition, and winit may report its text as
+//!   a `Commit` on `WM_IME_ENDCOMPOSITION`.
+//! - **X11:** the input context is destroyed and a new one created.
+//! - **Wayland:** `zwp_text_input_v3` is disabled and enabled again.
+//!
+//! IME events that arrive while the reset runs are the abandoned composition's tail (such as
+//! that Windows commit) and are dropped. Focus moving to a panel or dialog text field is not
+//! covered: iced's own text input asks for the IME at once and nothing toggles it.
 
 use std::ops::Range;
+use std::time::Instant;
 
 use transitus_term::cell::{cluster_width, is_single_grapheme};
 use transitus_term::grid::Grapheme;
@@ -96,6 +124,50 @@ impl ImeState {
                 .map(|cell| cell.width)
                 .sum(),
         )
+    }
+}
+
+/// The one-redraw IME reset a terminal runs when it takes focus from a terminal that was
+/// composing (see the module docs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImeReset {
+    /// No reset; the terminal asks for the IME on every redraw it may.
+    #[default]
+    Idle,
+    /// The next redraw asks for nothing.
+    Armed,
+    /// Asking for nothing in the redraw stamped with this instant. iced runs a redraw again,
+    /// with the same instant, when it publishes messages, and only the last run's request
+    /// counts, so every run of that redraw must skip.
+    Skipping(Instant),
+}
+
+impl ImeReset {
+    /// Starts a reset (again, if one is running).
+    pub fn arm(&mut self) {
+        *self = Self::Armed;
+    }
+
+    /// Advances at a redraw stamped `now` in which the terminal could ask for the IME; returns
+    /// whether it may. A `false` needs another redraw to finish the reset.
+    pub fn redraw(&mut self, now: Instant) -> bool {
+        match *self {
+            Self::Idle => true,
+            Self::Armed => {
+                *self = Self::Skipping(now);
+                false
+            }
+            Self::Skipping(at) if at == now => false,
+            Self::Skipping(_) => {
+                *self = Self::Idle;
+                true
+            }
+        }
+    }
+
+    /// Whether a reset is running; IME events are dropped meanwhile.
+    pub fn is_running(self) -> bool {
+        self != Self::Idle
     }
 }
 
@@ -246,6 +318,31 @@ mod tests {
         let mut ime = ImeState::default();
         ime.set(&"\u{3042}".repeat(MAX_PREEDIT_CHARS + 10), None);
         assert_eq!(ime.cells().len(), MAX_PREEDIT_CHARS);
+    }
+
+    #[test]
+    fn a_reset_skips_exactly_one_redraw_and_all_its_reruns() {
+        let start = Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let mut reset = ImeReset::default();
+        assert!(reset.redraw(at(0)), "idle asks every redraw");
+        assert!(!reset.is_running());
+
+        reset.arm();
+        assert!(reset.is_running());
+        assert!(!reset.redraw(at(16)), "the first redraw skips");
+        assert!(!reset.redraw(at(16)), "so does iced's rerun of it");
+        assert!(reset.is_running(), "events are still fenced");
+        assert!(reset.redraw(at(32)), "the next redraw asks again");
+        assert!(!reset.is_running());
+        assert!(reset.redraw(at(32)), "and keeps asking");
+
+        // Armed again mid-reset: the skip starts over.
+        reset.arm();
+        assert!(!reset.redraw(at(48)));
+        reset.arm();
+        assert!(!reset.redraw(at(64)));
+        assert!(reset.redraw(at(80)));
     }
 
     #[test]

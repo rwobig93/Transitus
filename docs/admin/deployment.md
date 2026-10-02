@@ -131,13 +131,13 @@ The steps below turn update checks off and confirm that Transitus accepted the p
    sudo chmod 0644 /etc/transitus/policy.d/10-transitus.toml
    ```
 
-2. Check the directory owner, which is the one thing Transitus verifies
+2. Check the owner and mode of the directory and the file. Transitus ignores the directory unless root owns it and group and others cannot write to it, and skips a file that root does not own, that group or others can write to, or that is a symlink
 
    ```sh
-   stat -c '%U:%G %a' /etc/transitus/policy.d
+   stat -c '%U:%G %a %n' /etc/transitus/policy.d /etc/transitus/policy.d/*.toml
    ```
 
-3. Start Transitus and open Settings, with the same expectations as on Windows. If nothing is locked, look in the log for "admin policy directory is not root-owned, ignoring" or "failed to parse admin policy file". Logs are daily files named `transitus.*` in `%LOCALAPPDATA%\Transitus\logs` on Windows and in `${XDG_DATA_HOME:-~/.local/share}/Transitus/logs` on Linux
+3. Start Transitus and open Settings, with the same expectations as on Windows. If nothing is locked, look in the Administrator policy problems list or in the log for "admin policy: untrusted policy directory ignored", "admin policy: untrusted policy file ignored" (each names the path and the reason) or "failed to parse admin policy file". Logs are daily files named `transitus.*` in `%LOCALAPPDATA%\Transitus\logs` on Windows and in `${XDG_DATA_HOME:-~/.local/share}/Transitus/logs` on Linux
 
 ### Turn off the things you may not want
 

@@ -34,7 +34,7 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | Platform | Location |
 | --- | --- |
 | Windows | `HKLM\Software\Policies\Transitus` |
-| Linux | `/etc/transitus/policy.d/*.toml`, the directory owned by root |
+| Linux | `/etc/transitus/policy.d/*.toml`, the directory and files owned by root and not writable by group or others |
 
 ## Known gaps
 

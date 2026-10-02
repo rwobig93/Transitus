@@ -21,7 +21,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 - An invalid value is never guessed at. It is rejected, the setting stays unmanaged, and the problem is listed under "Administrator policy problems" in the Settings screen and written to the log. Enum names are case-sensitive exact names, DWORDs and ports are range-checked and never truncated
 - Windows: only `HKLM` is read, never `HKCU`. A value of the wrong registry type (a DWORD where a string is expected, or the reverse) is treated as absent without a reported problem, so create string values as `REG_SZ` and flags as `REG_DWORD`
 - Linux: every `*.toml` file directly inside the directory is read in file name order, and a later file overrides an earlier one per top-level key (a table such as `[proxy]` is replaced as a whole, not merged). A key that is not in the table below (a typo) is reported as a problem. A file that is not valid TOML is skipped entirely with a warning in the log and no entry in the Settings screen
-- Linux ownership: Transitus ignores the whole directory, with a warning in the log, unless the directory is owned by root (uid 0). That is the only check. It does not look at the directory mode or at who owns the files, so set both yourself (see [Linux files](#linux-files))
+- Linux trust checks: Transitus ignores the whole directory unless it is a directory owned by root (uid 0) that is not writable by group or others (mode `0755` or stricter, no `g+w` or `o+w`). Inside a trusted directory it skips each `*.toml` file that is not a regular file (a symlink counts as not regular), is not owned by root, or is writable by group or others, and still applies the other files. Every ignored directory or file is written to the log and listed under "Administrator policy problems" in the Settings screen with the reason, so a rejected file never silently counts as "no policy" (see [Linux files](#linux-files))
 
 ## Settings
 
@@ -135,7 +135,7 @@ end_hour = 3
 end_minute = 0
 ```
 
-Keep single values above the first table header, because TOML assigns every line after `[proxy.Custom]` to that table. Make the directory and files root-owned and not writable by anyone else
+Keep single values above the first table header, because TOML assigns every line after `[proxy.Custom]` to that table. Make the directory and files root-owned and not writable by group or others, or Transitus ignores them
 
 ```sh
 sudo install -d -m 0755 -o root -g root /etc/transitus/policy.d

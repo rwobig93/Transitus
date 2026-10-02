@@ -35,7 +35,7 @@ use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPromptRequest, HostKeyPromptResponse, HostKeyPrompter,
 };
 use transitus_ssh::prompt::{AuthPrompter, PromptKind, PromptRequest, PromptResponse};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
@@ -215,7 +215,8 @@ enum Pending {
     Auth {
         id: PromptId,
         request: Box<PromptRequest>,
-        answers: Vec<String>,
+        /// Typed answers (passwords, PINs); wiped when the prompt ends (12-4).
+        answers: Vec<Zeroizing<String>>,
         reply: Reply<PromptResponse>,
     },
     HostKey {
@@ -262,8 +263,7 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         match self {
-            Self::Auth { answers, reply, .. } => {
-                answers.iter_mut().for_each(Zeroize::zeroize);
+            Self::Auth { reply, .. } => {
                 // An unanswered prompt going away is a cancel, never a silent hang.
                 reply.send(PromptResponse::Cancelled);
             }
@@ -360,7 +360,11 @@ impl PromptQueue {
         let was_empty = self.first_id();
         match event {
             HubEvent::Auth { id, request, reply } => {
-                let answers = vec![String::new(); request.fields.len()];
+                let answers = request
+                    .fields
+                    .iter()
+                    .map(|_| Zeroizing::new(String::new()))
+                    .collect();
                 self.push(Pending::Auth {
                     id,
                     request,
@@ -465,15 +469,15 @@ impl PromptQueue {
         let (done, outcome) = match (front, message) {
             (Pending::Auth { answers, .. }, Message::Input(index, value)) => {
                 if let Some(answer) = answers.get_mut(index) {
-                    answer.zeroize();
-                    *answer = value;
+                    // The old text is wiped as it is replaced; the new text moves in unchanged.
+                    *answer = Zeroizing::new(value);
                 }
                 (false, Outcome::Nothing)
             }
             (Pending::Auth { answers, reply, .. }, Message::Submit) => {
                 let secrets = answers
                     .iter_mut()
-                    .map(|answer| Secret::new(std::mem::take(answer)))
+                    .map(|answer| Secret::new(std::mem::take(&mut **answer)))
                     .collect();
                 reply.send(PromptResponse::Answers(secrets));
                 (true, Outcome::Nothing)
@@ -600,7 +604,10 @@ fn plain(input: &str) -> String {
         .join("\n")
 }
 
-fn auth_view<'a>(request: &'a PromptRequest, answers: &'a [String]) -> Element<'a, Message> {
+fn auth_view<'a>(
+    request: &'a PromptRequest,
+    answers: &'a [Zeroizing<String>],
+) -> Element<'a, Message> {
     let mut content = column![
         text(strings::prompt_auth_title(&request.kind)).size(18),
         text(strings::prompt_for(
@@ -992,5 +999,24 @@ mod tests {
         let message = Message::Input(0, "hunter2".into());
         let printed = format!("{message:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
+    }
+
+    /// 12-4: the typed answers are held in wiping types.
+    #[test]
+    fn typed_answers_are_held_in_zeroizing_buffers() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &[T]) {}
+        let (reply, _answer) = oneshot::channel();
+        let mut queue = PromptQueue::default();
+        queue.on_hub(HubEvent::Auth {
+            id: 1,
+            request: Box::new(password_request()),
+            reply: Reply::new(reply),
+        });
+        queue.update(Message::Input(0, "hunter2".into()));
+        let Some((_, Pending::Auth { answers, .. })) = queue.items.front() else {
+            panic!("the auth dialog is first");
+        };
+        assert_zeroize_on_drop(answers);
+        assert_eq!(answers[0].as_str(), "hunter2");
     }
 }

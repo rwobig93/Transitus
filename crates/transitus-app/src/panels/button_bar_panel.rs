@@ -51,6 +51,7 @@ use transitus_core::variables::{
     VariableResolver,
 };
 use transitus_vault::{EntryKind, Vault, VaultError};
+use zeroize::Zeroizing;
 
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
@@ -158,7 +159,8 @@ impl std::fmt::Debug for SendPlan {
 struct Pending {
     button: String,
     prompts: Vec<PromptSpec>,
-    values: Vec<String>,
+    /// Typed answers, which may be passwords; wiped when the form ends (12-4).
+    values: Vec<Zeroizing<String>>,
     plan: SendPlan,
 }
 
@@ -175,13 +177,14 @@ impl std::fmt::Display for BarChoice {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Message {
     /// A button of the shown bar, by position.
     Pressed(usize),
     BarPicked(BarChoice),
     UseDefault,
     MakeDefault,
+    /// A prompt value changed (may be a password: never printed, see `Debug`).
     PromptEdited(usize, String),
     PromptSubmitted,
     PromptCancelled,
@@ -191,6 +194,25 @@ pub enum Message {
     Import,
     ClipboardRead(Option<String>),
     DismissNotice,
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pressed(index) => f.debug_tuple("Pressed").field(index).finish(),
+            Self::BarPicked(choice) => f.debug_tuple("BarPicked").field(choice).finish(),
+            Self::UseDefault => f.write_str("UseDefault"),
+            Self::MakeDefault => f.write_str("MakeDefault"),
+            Self::PromptEdited(index, _) => write!(f, "PromptEdited({index}, <redacted>)"),
+            Self::PromptSubmitted => f.write_str("PromptSubmitted"),
+            Self::PromptCancelled => f.write_str("PromptCancelled"),
+            Self::Resume(plan) => f.debug_tuple("Resume").field(plan).finish(),
+            Self::Export => f.write_str("Export"),
+            Self::Import => f.write_str("Import"),
+            Self::ClipboardRead(text) => f.debug_tuple("ClipboardRead").field(text).finish(),
+            Self::DismissNotice => f.write_str("DismissNotice"),
+        }
+    }
 }
 
 /// The stores the panel persists through.
@@ -325,7 +347,8 @@ impl ButtonBarPanel {
                     .as_mut()
                     .and_then(|pending| pending.values.get_mut(index))
                 {
-                    *slot = value;
+                    // The old text is wiped as it is replaced; the new text moves in unchanged.
+                    *slot = Zeroizing::new(value);
                 }
             }
             Message::PromptSubmitted => {
@@ -381,7 +404,7 @@ impl ButtonBarPanel {
                         button: button.label,
                         values: prompts
                             .iter()
-                            .map(|prompt| prompt.default.clone())
+                            .map(|prompt| Zeroizing::new(prompt.default.clone()))
                             .collect(),
                         prompts,
                         plan,
@@ -892,13 +915,38 @@ mod tests {
         );
         let pending = panel.pending.as_ref().expect("asks");
         assert_eq!(pending.prompts.len(), 1, "one prompt per label");
-        assert_eq!(pending.values, ["10"]);
+        assert_eq!(
+            pending
+                .values
+                .iter()
+                .map(|value| value.as_str())
+                .collect::<Vec<_>>(),
+            ["10"]
+        );
 
         let _ = panel.update(Message::PromptEdited(0, "42".into()), &sink);
         let _ = panel.update(Message::PromptSubmitted, &sink);
 
         assert_eq!(sink.written(), b"vlan 42 42\r");
         assert!(panel.pending.is_none());
+    }
+
+    /// 12-4: the typed values are held in wiping types and never printed.
+    #[test]
+    fn typed_prompt_values_are_zeroizing_and_never_show_up_in_debug_output() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &[T]) {}
+        let printed = format!("{:?}", Message::PromptEdited(0, "hunter2".into()));
+        assert!(!printed.contains("hunter2"), "{printed}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("V", send("{prompt:Id}"))])]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel.update(Message::PromptEdited(0, "hunter2".into()), &sink);
+        let pending = panel.pending.as_ref().expect("asks");
+        assert_zeroize_on_drop(&pending.values);
+        assert_eq!(pending.values[0].as_str(), "hunter2");
     }
 
     #[test]

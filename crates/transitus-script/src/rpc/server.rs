@@ -13,6 +13,7 @@ use tokio::io::{
 use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use transitus_core::settings::{EffectiveSettings, LockedFields};
+use zeroize::Zeroizing;
 
 use super::auth::{Authenticator, Denial, Principal, RateLimit, Scope, TokenBucket, TokenId};
 use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
@@ -237,8 +238,9 @@ where
                     return Ok(());
                 }
             };
+            // The line may carry the bearer token (`rpc.authenticate`): wipe it after use.
             let line = match frame {
-                Frame::Line(line) => line,
+                Frame::Line(line) => Zeroizing::new(line),
                 Frame::Closed => return Ok(()),
                 Frame::TooLarge => {
                     let fault = RpcFault::new(
@@ -315,18 +317,12 @@ where
     }
 
     async fn authenticate(&mut self, incoming: Incoming) -> std::io::Result<Flow> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Params {
-            token: String,
-        }
-
         if incoming.method != protocol::AUTHENTICATE {
             let fault = unauthorized("authenticate with rpc.authenticate first");
             self.reply(incoming.id, Err(fault)).await?;
             return Ok(Flow::Close);
         }
-        let principal = serde_json::from_value::<Params>(incoming.params)
+        let principal = serde_json::from_value::<AuthenticateParams>(incoming.params)
             .ok()
             .and_then(|params| self.shared.auth.authenticate(&params.token));
         let Some(principal) = principal else {
@@ -445,6 +441,30 @@ async fn peer_closed<R: AsyncBufRead + Unpin>(reader: &mut R) {
     }
 }
 
+/// The params of `rpc.authenticate`. The bearer token is moved straight out of the parsed
+/// request into a buffer that is wiped when dropped (12-4); `Debug` never shows it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthenticateParams {
+    #[serde(deserialize_with = "zeroizing_string")]
+    token: Zeroizing<String>,
+}
+
+impl fmt::Debug for AuthenticateParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthenticateParams")
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+fn zeroizing_string<'de, D>(deserializer: D) -> Result<Zeroizing<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Zeroizing::new)
+}
+
 fn owner_only(principal: &Principal) -> Result<(), RpcFault> {
     match principal {
         Principal::Owner => Ok(()),
@@ -493,6 +513,27 @@ mod tests {
         assert_eq!(state(None, false), LocalApiState::DisabledByUser);
         assert_eq!(state(Some(false), true), LocalApiState::DisabledByPolicy);
         assert_eq!(state(Some(true), false), LocalApiState::Enabled);
+    }
+
+    #[test]
+    fn the_authenticate_token_is_zeroizing_and_never_shows_up_in_debug_output() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        let params: AuthenticateParams =
+            serde_json::from_value(json!({ "token": "bearer-secret" })).expect("params");
+        assert_zeroize_on_drop(&params.token);
+        assert_eq!(params.token.as_str(), "bearer-secret");
+        let printed = format!("{params:?}");
+        assert!(!printed.contains("bearer-secret"), "{printed}");
+
+        assert!(
+            serde_json::from_value::<AuthenticateParams>(json!({ "token": 1 })).is_err(),
+            "a non-string token is refused"
+        );
+        assert!(
+            serde_json::from_value::<AuthenticateParams>(json!({ "token": "t", "extra": 1 }))
+                .is_err(),
+            "unknown fields are refused"
+        );
     }
 
     #[test]

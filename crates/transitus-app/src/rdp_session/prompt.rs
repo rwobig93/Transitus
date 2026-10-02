@@ -20,7 +20,7 @@ use iced::{Element, Font, Length};
 use tokio::sync::oneshot;
 use transitus_core::logging::Secret;
 use transitus_rdp::{TrustDecision, TrustProblem, UntrustedCertificate};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use super::RdpTarget;
 use super::monitor_picker::{self, MonitorPicker};
@@ -89,7 +89,8 @@ enum Pending {
     Account {
         request: AccountRequest,
         username: String,
-        password: String,
+        /// Wiped when the dialog ends (12-4).
+        password: Zeroizing<String>,
         /// 7-3: a tab or monitors.
         monitors: MonitorPicker,
     },
@@ -99,17 +100,10 @@ enum Pending {
     Notice(String),
 }
 
-impl Drop for Pending {
-    fn drop(&mut self) {
-        if let Self::Account { password, .. } = self {
-            password.zeroize();
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Message {
     Username(String),
+    /// The typed password: never printed, see `Debug`.
     Password(String),
     Submit,
     Cancel,
@@ -117,6 +111,20 @@ pub enum Message {
     Dismiss,
     /// The monitor choice of the account dialog (7-3).
     Monitors(monitor_picker::Message),
+}
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Username(name) => f.debug_tuple("Username").field(name).finish(),
+            Self::Password(_) => f.write_str("Password(<redacted>)"),
+            Self::Submit => f.write_str("Submit"),
+            Self::Cancel => f.write_str("Cancel"),
+            Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
+            Self::Dismiss => f.write_str("Dismiss"),
+            Self::Monitors(message) => f.debug_tuple("Monitors").field(message).finish(),
+        }
+    }
 }
 
 /// What the dialog asks the session integration to do.
@@ -169,7 +177,7 @@ impl PromptQueue {
         self.items.push_back(Pending::Account {
             request,
             username,
-            password: String::new(),
+            password: Zeroizing::new(String::new()),
             monitors,
         });
     }
@@ -197,9 +205,9 @@ impl PromptQueue {
         };
         match (front, message) {
             (Pending::Account { username, .. }, Message::Username(value)) => *username = value,
-            (Pending::Account { password, .. }, Message::Password(mut value)) => {
-                password.zeroize();
-                *password = std::mem::take(&mut value);
+            (Pending::Account { password, .. }, Message::Password(value)) => {
+                // The old draft is wiped as it is replaced; the new text moves in unchanged.
+                *password = Zeroizing::new(value);
             }
             (Pending::Account { monitors, .. }, Message::Monitors(message)) => {
                 monitors.update(message);
@@ -224,7 +232,7 @@ impl PromptQueue {
                 let username = username.trim().to_owned();
                 let password = request
                     .needs_password
-                    .then(|| Secret::new(std::mem::take(password)));
+                    .then(|| Secret::new(std::mem::take(&mut **password)));
                 let monitors = Box::new(monitors.clone());
                 // Dropping the prompt zeroizes what is left of the draft.
                 self.items.pop_front();
@@ -571,6 +579,32 @@ mod tests {
         assert_eq!(username, r"CORP\alice");
         assert_eq!(password.expect("typed").expose_secret(), "hunter2");
         assert!(queue.is_empty());
+    }
+
+    /// 12-4: the typed password is held in a wiping type and never printed.
+    #[test]
+    fn the_typed_password_is_zeroizing_and_never_shows_up_in_debug_output() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        let printed = format!("{:?}", Message::Password("hunter2".into()));
+        assert!(!printed.contains("hunter2"), "{printed}");
+
+        let mut queue = PromptQueue::default();
+        queue.ask_account(
+            AccountRequest {
+                target: target(),
+                tab: None,
+                needs_password: true,
+                card_sign_in: false,
+            },
+            String::new(),
+            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
+        );
+        queue.update(Message::Password("hunter2".into()));
+        let Some(Pending::Account { password, .. }) = queue.items.front() else {
+            panic!("the account dialog is first");
+        };
+        assert_zeroize_on_drop(password);
+        assert_eq!(password.as_str(), "hunter2");
     }
 
     /// 7-12: smart card sign-in asks for no password and needs no user name.

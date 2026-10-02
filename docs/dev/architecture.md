@@ -86,6 +86,16 @@ The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and e
 | Capability manifest and scoped tokens | `transitus-script` | A script gets only what it lists; the local API checks a token on every connection |
 | Untrusted-input parsers | SCP wire codec, importers, SOCKS, VT parser, RFB decoders | Bounded, fail closed, fuzzed |
 
+### Secret copies we cannot wipe
+
+Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus code holds are wrapped in `Secret` or `Zeroizing`, so they are wiped when dropped. Copies that live in a dependency stay behind until the allocator reuses the memory. These are accepted residuals, and locking them in memory (mlock) is out of scope for such short-lived copies:
+
+- iced `text_input` keeps its own `String` of what is typed, and iced clones messages carrying typed text
+- russh and ssh-key parse buffers, including keyboard-interactive answers handed to russh
+- the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (reported upstream; Transitus never `Debug`-prints the connector)
+- ctap-hid-fido2 copies the FIDO PIN into unwiped buffers
+- `read_frame` in the local API grows a `Vec` for each request line, so a realloc can leave an earlier, unwiped copy of an `rpc.authenticate` line
+
 ## Extension seams
 
 | To add | Do this |

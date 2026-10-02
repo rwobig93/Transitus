@@ -58,7 +58,12 @@ for suite in "${suites[@]}"; do
             # Existing 4-2 measurement of a full 200x60 frame build (T6b); not modified.
             run_suite app-frame -p transitus-app --bin transitus full_screen_build || status=1
             ;;
-        *) echo "unknown suite $suite (term, script, app)" >&2; status=2 ;;
+        idle)
+            # 12-25: idle CPU of 50 sessions split by transport and harness loop; also the 50-session run (T5c)
+            run_suite app-idle_cpu_breakdown -p transitus-app --bin transitus perf_idle_cpu_breakdown || status=1
+            run_suite app-fifty_concurrent_ssh_sessions -p transitus-app --bin transitus perf_fifty_concurrent_ssh_sessions || status=1
+            ;;
+        *) echo "unknown suite $suite (term, script, app, idle)" >&2; status=2 ;;
     esac
 done
 exit "$status"

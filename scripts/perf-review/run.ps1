@@ -5,11 +5,11 @@
 
 .DESCRIPTION
     Thresholds live in temp/performance-review/report.md; nothing here asserts on a number.
-    Suites: term, script, app (host-native), vnc and rdp (Docker servers, delegated to the bash
+    Suites: term, script, app, idle (host-native), vnc and rdp (Docker servers, delegated to the bash
     scripts through Git Bash). The Linux counterpart is scripts/perf-review/run-linux.sh.
 
 .PARAMETER Suite
-    One or more of term, script, app, vnc, rdp. Default: term, script, app.
+    One or more of term, script, app, idle (12-25 idle CPU breakdown), vnc, rdp. Default: term, script, app.
 
 .PARAMETER OutDir
     Output folder, default target/perf-review.
@@ -19,7 +19,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('term', 'script', 'app', 'vnc', 'rdp')]
+    [ValidateSet('term', 'script', 'app', 'idle', 'vnc', 'rdp')]
     [string[]]$Suite = @('term', 'script', 'app'),
     [string]$OutDir = 'target/perf-review'
 )
@@ -79,6 +79,10 @@ $suites = @{
     term   = @([PerfSuite]::new('term', @('-p', 'transitus-term', '--test', 'perf_review')))
     script = @([PerfSuite]::new('script', @('-p', 'transitus-script', '--test', 'perf_review')))
     app    = $appSuites
+    idle   = @(
+        [PerfSuite]::new('app-idle_cpu_breakdown', @('-p', 'transitus-app', '--bin', 'transitus', 'perf_idle_cpu_breakdown')),
+        [PerfSuite]::new('app-fifty_concurrent_ssh_sessions', @('-p', 'transitus-app', '--bin', 'transitus', 'perf_fifty_concurrent_ssh_sessions'))
+    )
 }
 
 $failed = $false

@@ -314,6 +314,99 @@ mod tests {
         drop(scheduler);
     }
 
+    /// Counts how often the wrapped future is polled, i.e. how often its task is woken.
+    struct PollCounter<F> {
+        inner: Pin<Box<F>>,
+        polls: Arc<AtomicU64>,
+    }
+
+    impl<F: Future> Future for PollCounter<F> {
+        type Output = F::Output;
+
+        fn poll(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Self::Output> {
+            self.polls.fetch_add(1, Ordering::Relaxed);
+            self.inner.as_mut().poll(cx)
+        }
+    }
+
+    /// 12-25: an idle session costs the scheduler task one wakeup per configured interval and
+    /// nothing in between (no ticking, no polling of the activity tracker). Fifty idle sessions
+    /// then add up to well under two wakeups per second. Fails if the loops are changed to
+    /// poll, if a shorter timer is added, or if a hook fires more often than configured.
+    #[tokio::test(start_paused = true)]
+    async fn idle_scheduler_wakes_only_when_a_keepalive_is_due() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        let protocol = ProtocolKeepaliveHook::new(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
+        let custom_calls = Arc::new(AtomicU64::new(0));
+        let custom_counted = custom_calls.clone();
+        let custom = CustomKeepaliveHook::new(move |_| {
+            let custom_counted = custom_counted.clone();
+            async move {
+                custom_counted.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
+        let mut profile = test_profile(CustomKeepalive {
+            payload: KeepaliveSequence::Text("\0".into()),
+            interval: Duration::from_secs(60),
+            idle_threshold: Duration::from_secs(120),
+        });
+        profile.protocol_keepalive = Some(Duration::from_secs(30));
+        profile.protocol_keepalive_count_max = Some(3);
+        let hooks = KeepaliveHooks {
+            protocol: Some(protocol),
+            custom_write: Some(custom),
+        };
+        let (events, _rx) = broadcast::channel(8);
+        let cancel = CancellationToken::new();
+        let polls = Arc::new(AtomicU64::new(0));
+        let task = PollCounter {
+            inner: Box::pin(run(
+                profile,
+                hooks,
+                Arc::new(ActivityTracker::new()),
+                events,
+                cancel.clone(),
+            )),
+            polls: polls.clone(),
+        };
+        let handle = tokio::spawn(task);
+        settle().await;
+
+        // Ten minutes in one-second steps: a polling loop would be woken on every step.
+        for _ in 0..600 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            settle().await;
+        }
+        let protocol_calls = calls.load(Ordering::SeqCst);
+        let custom_sends = custom_calls.load(Ordering::SeqCst);
+        let wakeups = polls.load(Ordering::Relaxed);
+
+        assert_eq!(protocol_calls, 20, "one protocol keepalive per 30 s");
+        assert_eq!(
+            custom_sends, 9,
+            "first custom write after the 120 s threshold, then one per 60 s"
+        );
+        // Spawn poll + 20 protocol timers + 1 threshold timer + 9 custom intervals.
+        assert!(
+            wakeups <= 32,
+            "scheduler task woke {wakeups} times in 600 s for {protocol_calls} + {custom_sends} keepalives"
+        );
+
+        cancel.cancel();
+        handle.await.expect("scheduler task ends on cancel");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn protocol_keepalive_missed_replies_emit_timeout_after_count_max() {
         let mock = MockTransport::new(MockTransportConfig::default());

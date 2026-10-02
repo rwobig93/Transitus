@@ -10,6 +10,10 @@
 //!
 //! The SSH and Telnet servers run in this process, so memory and CPU figures include their
 //! server side: they are an upper bound for the client.
+//!
+//! Idle windows are event driven, like the GUI: it never polls the pump receivers (each is an
+//! iced task woken by a message), and a harness loop calling `Harness::pump` every 20 ms cost
+//! about 6 % of a core on Linux by itself (12-25, `perf_idle_cpu_breakdown`).
 
 #[path = "../../../../../scripts/perf-review/rust/perf_support.rs"]
 mod perf_support;
@@ -38,15 +42,6 @@ async fn drive(h: &mut Harness, mut done: impl FnMut(&mut Harness) -> bool) {
         }
     })
     .await;
-}
-
-/// Pumps for `pause` (what a running GUI would do while idle).
-async fn idle_pump(h: &mut Harness, pause: Duration) {
-    let end = Instant::now() + pause;
-    while Instant::now() < end {
-        h.pump();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 /// Types `rounds` short lines into `tab` one at a time, each on a row of its own so a wrapped
@@ -139,13 +134,21 @@ async fn perf_fifty_concurrent_ssh_sessions() {
         .filter(|t| !h.sessions.state(**t).is_some_and(is_connected))
         .count();
 
-    // Idle for five seconds with every session open.
-    let idle_start = ProcStats::now();
-    let idle_clock = Instant::now();
-    idle_pump(&mut h, Duration::from_secs(5)).await;
-    let idle_end = ProcStats::now();
-    let idle_cpu_pct =
-        (idle_end.cpu - idle_start.cpu).as_secs_f64() / idle_clock.elapsed().as_secs_f64() * 100.0;
+    // Idle for five seconds with every session open. The GUI never polls the pump receivers
+    // (each one is an iced task that wakes on a message), so the window is event driven: a
+    // polling loop here measured the loop itself (about 6 % of a core at 20 ms on Linux, with
+    // no session open at all, see `perf_idle_cpu_breakdown`). Any pump event during the window
+    // would mean an idle session is not idle, so it fails the run.
+    let idle = IdleRun {
+        transport: IdleTransport::Ssh,
+        driver: IdleDriver::EventDriven,
+        sessions: SESSIONS,
+        window: Duration::from_secs(5),
+    }
+    .measure(&mut h)
+    .await;
+    let idle_cpu_pct = idle.cpu_pct_of_core;
+    let idle_events = idle.pump_events;
 
     // Load: every round sends a 16 KB payload ending in a marker to all tabs at once; a tab is
     // answered when the server's echo shows the marker on its screen.
@@ -184,7 +187,7 @@ async fn perf_fifty_concurrent_ssh_sessions() {
     report(
         "ssh_50_sessions",
         &format!(
-            "sessions={SESSIONS} not_connected={not_connected} connect_all_s={connect_secs:.2} idle_private_mib_delta={:.1} idle_private_kib_per_session={:.0} idle_cpu_pct_of_core={idle_cpu_pct:.2} load_rounds={ROUNDS} payload_bytes={PAYLOAD} echo_{} load_wall_s={load_wall:.2} load_cpu_s={load_cpu:.2} load_echoed_mib={echoed_mib:.2} private_mib_after_load_delta={:.1}",
+            "sessions={SESSIONS} not_connected={not_connected} connect_all_s={connect_secs:.2} idle_private_mib_delta={:.1} idle_private_kib_per_session={:.0} idle_driver=event_driven idle_cpu_pct_of_core={idle_cpu_pct:.2} idle_pump_events={idle_events} load_rounds={ROUNDS} payload_bytes={PAYLOAD} echo_{} load_wall_s={load_wall:.2} load_cpu_s={load_cpu:.2} load_echoed_mib={echoed_mib:.2} private_mib_after_load_delta={:.1}",
             mib(connected.private_delta(&before)),
             connected.private_delta(&before) as f64 / SESSIONS as f64 / 1024.0,
             samples.summary(),
@@ -206,6 +209,7 @@ async fn perf_fifty_concurrent_ssh_sessions() {
         ),
     );
     assert_eq!(not_connected, 0, "every session reached Connected");
+    assert_eq!(idle_events, 0, "idle sessions produce no pump events");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -345,6 +349,268 @@ async fn perf_open_close_thousand_tabs() {
     );
     assert_eq!(live, 0, "tracked tab/session/task objects returned to zero");
     assert_eq!(tabs, 0);
+}
+
+/// How the idle window of [`IdleRun`] keeps the harness alive.
+#[derive(Clone, Copy)]
+enum IdleDriver {
+    /// `Harness::pump` every `n` ms, what `idle_pump` does (the polling loop of the 11-2 run).
+    Poll(u64),
+    /// Nothing but a sleep: the app consumes pump events from iced tasks that wake on a
+    /// message, it never polls, so this is what the GUI process does while sessions are idle.
+    EventDriven,
+}
+
+impl IdleDriver {
+    fn label(self) -> String {
+        match self {
+            Self::Poll(ms) => format!("poll{ms}ms"),
+            Self::EventDriven => "event_driven".into(),
+        }
+    }
+}
+
+/// Which transport the idle sessions use.
+#[derive(Clone, Copy)]
+enum IdleTransport {
+    Ssh,
+    Telnet,
+    /// No session at all: the harness and the in-process servers alone.
+    None,
+}
+
+impl IdleTransport {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Telnet => "telnet",
+            Self::None => "none",
+        }
+    }
+}
+
+/// One idle-CPU measurement of the 12-25 breakdown: `sessions` connected sessions, left alone
+/// for `window` while `driver` keeps the harness alive. Nothing is written to any session, so
+/// the shared `SshServer` fixture's stall after about 98 echoed writes per channel (unread
+/// receivers) cannot be reached.
+struct IdleRun {
+    transport: IdleTransport,
+    driver: IdleDriver,
+    sessions: usize,
+    window: Duration,
+}
+
+/// The result of an [`IdleRun`].
+struct IdleReading {
+    cpu_pct_of_core: f64,
+    /// Pump events that arrived during the window (an idle session has none).
+    pump_events: usize,
+    /// Voluntary plus involuntary context switches per second, all threads (Linux only).
+    context_switches_per_s: Option<f64>,
+    /// CPU seconds per thread name over the window, busiest first (Linux only).
+    threads: Vec<(String, f64)>,
+}
+
+impl IdleRun {
+    async fn run(&self, ssh: &SshServer, telnet: &TelnetServer) -> IdleReading {
+        let mut h = system_harness(Some(ssh), FakeBackend::new());
+        let tabs: Vec<TabId> = (0..self.sessions)
+            .map(|_| match self.transport {
+                IdleTransport::Ssh => connect(&mut h, ssh_spec(ssh)),
+                IdleTransport::Telnet => connect(&mut h, telnet_spec(telnet)),
+                IdleTransport::None => unreachable!("no sessions are opened"),
+            })
+            .collect();
+        drive(&mut h, |h| {
+            tabs.iter()
+                .all(|t| h.sessions.state(*t).is_some_and(is_connected))
+        })
+        .await;
+        if matches!(self.transport, IdleTransport::Ssh) {
+            for tab in &tabs {
+                wait_for_screen(&mut h, *tab, "welcome").await;
+            }
+        }
+        let reading = self.measure(&mut h).await;
+        for tab in &tabs {
+            close_tab(&mut h, *tab);
+        }
+        wait_until(|| h.windows.live_tracker().live() == 0).await;
+        reading
+    }
+
+    /// The idle window with no session: harness and servers only.
+    async fn run_without_sessions(&self) -> IdleReading {
+        let mut h = system_harness(None, FakeBackend::new());
+        self.measure(&mut h).await
+    }
+
+    async fn measure(&self, h: &mut Harness) -> IdleReading {
+        // Let connection set-up tasks (key exchange tails, window adjusts) finish first.
+        settle(Duration::from_millis(500));
+        h.pump();
+        let before = ThreadClock::now();
+        let clock = Instant::now();
+        let start = ProcStats::now();
+        let mut pump_events = 0;
+        match self.driver {
+            IdleDriver::Poll(ms) => {
+                let end = Instant::now() + self.window;
+                while Instant::now() < end {
+                    pump_events += h.pump();
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
+            }
+            IdleDriver::EventDriven => tokio::time::sleep(self.window).await,
+        }
+        let end = ProcStats::now();
+        let elapsed = clock.elapsed().as_secs_f64();
+        let after = ThreadClock::now();
+        // Whatever the window queued for the UI (nothing, for an idle session).
+        pump_events += h.pump();
+        IdleReading {
+            cpu_pct_of_core: (end.cpu - start.cpu).as_secs_f64() / elapsed * 100.0,
+            pump_events,
+            context_switches_per_s: after.context_switches_since(&before, elapsed),
+            threads: after.cpu_since(&before),
+        }
+    }
+
+    fn report(&self, run: usize, reading: &IdleReading) {
+        let threads = reading
+            .threads
+            .iter()
+            .take(6)
+            .map(|(name, secs)| format!("{name}:{secs:.2}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        report(
+            "idle_cpu",
+            &format!(
+                "transport={} driver={} sessions={} run={run} window_s={:.0} cpu_pct_of_core={:.2} pump_events={} context_switches_per_s={} threads_cpu_s=[{threads}]",
+                self.transport.label(),
+                self.driver.label(),
+                self.sessions,
+                self.window.as_secs_f64(),
+                reading.cpu_pct_of_core,
+                reading.pump_events,
+                reading
+                    .context_switches_per_s
+                    .map_or("n/a".into(), |v| format!("{v:.0}")),
+            ),
+        );
+    }
+}
+
+/// Per-thread CPU time and context switches from `/proc/self/task` (Linux); empty elsewhere.
+struct ThreadClock {
+    /// `(name, cpu seconds, context switches)` per thread id.
+    threads: std::collections::HashMap<String, (String, f64, u64)>,
+}
+
+impl ThreadClock {
+    fn now() -> Self {
+        let mut threads = std::collections::HashMap::new();
+        if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
+            for entry in dir.flatten() {
+                let path = entry.path();
+                let (Ok(stat), Ok(status)) = (
+                    std::fs::read_to_string(path.join("stat")),
+                    std::fs::read_to_string(path.join("status")),
+                ) else {
+                    continue;
+                };
+                let name = stat
+                    .split_once('(')
+                    .and_then(|(_, rest)| rest.rsplit_once(')'))
+                    .map(|(name, _)| name.to_owned())
+                    .unwrap_or_default();
+                let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+                let fields: Vec<&str> = after.split_whitespace().collect();
+                let ticks: u64 = [11, 12]
+                    .iter()
+                    .filter_map(|&i| fields.get(i).and_then(|f| f.parse::<u64>().ok()))
+                    .sum();
+                let switches: u64 = status
+                    .lines()
+                    .filter(|l| l.contains("ctxt_switches:"))
+                    .filter_map(|l| l.split(':').nth(1)?.trim().parse::<u64>().ok())
+                    .sum();
+                let id = entry.file_name().to_string_lossy().into_owned();
+                threads.insert(id, (name, ticks as f64 / 100.0, switches));
+            }
+        }
+        Self { threads }
+    }
+
+    fn context_switches_since(&self, earlier: &Self, elapsed: f64) -> Option<f64> {
+        if self.threads.is_empty() {
+            return None;
+        }
+        let total: u64 = self
+            .threads
+            .iter()
+            .map(|(id, (_, _, now))| now.saturating_sub(earlier.threads.get(id).map_or(0, |t| t.2)))
+            .sum();
+        Some(total as f64 / elapsed)
+    }
+
+    /// CPU seconds per thread name, busiest first.
+    fn cpu_since(&self, earlier: &Self) -> Vec<(String, f64)> {
+        let mut by_name: std::collections::BTreeMap<String, f64> = Default::default();
+        for (id, (name, now, _)) in &self.threads {
+            let delta = now - earlier.threads.get(id).map_or(0.0, |t| t.1);
+            *by_name.entry(name.clone()).or_default() += delta;
+        }
+        let mut rows: Vec<(String, f64)> = by_name.into_iter().collect();
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        rows
+    }
+}
+
+/// 12-25: where the idle CPU of 50 connected sessions goes. Variants separate the polling
+/// harness (a loop the GUI does not have), the in-process server and SSH crypto/keepalive
+/// from the client's own cost. Three repetitions of each, all reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "performance review, run in release via scripts/perf-review"]
+async fn perf_idle_cpu_breakdown() {
+    const SESSIONS: usize = 50;
+    const REPEATS: usize = 3;
+    let ssh = SshServer::start().await;
+    let telnet = TelnetServer::start().await;
+    let window = Duration::from_secs(5);
+    let variants = [
+        (IdleTransport::Ssh, IdleDriver::Poll(20)),
+        (IdleTransport::Ssh, IdleDriver::Poll(200)),
+        (IdleTransport::Ssh, IdleDriver::EventDriven),
+        (IdleTransport::Telnet, IdleDriver::Poll(20)),
+        (IdleTransport::Telnet, IdleDriver::EventDriven),
+        (IdleTransport::None, IdleDriver::Poll(20)),
+        (IdleTransport::None, IdleDriver::EventDriven),
+    ];
+    for (transport, driver) in variants {
+        for run in 1..=REPEATS {
+            let idle = IdleRun {
+                transport,
+                driver,
+                sessions: if matches!(transport, IdleTransport::None) {
+                    0
+                } else {
+                    SESSIONS
+                },
+                window,
+            };
+            let reading = match transport {
+                IdleTransport::None => idle.run_without_sessions().await,
+                _ => idle.run(&ssh, &telnet).await,
+            };
+            idle.report(run, &reading);
+            assert_eq!(
+                reading.pump_events, 0,
+                "idle sessions produce no pump events"
+            );
+        }
+    }
 }
 
 /// Gives finished connections a moment to wind down (server-side tasks included).

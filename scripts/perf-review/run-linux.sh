@@ -4,12 +4,16 @@
 # (Git Bash) or from Linux. No display, X11 or Wayland session is involved: rendering and
 # windowing profiles are NOT measured by this script.
 #
-# Usage:   scripts/perf-review/run-linux.sh [suite...]    suites: term script app python  (default: all)
+# Usage:   scripts/perf-review/run-linux.sh [suite...]    suites: term script app idle python  (default: all but idle)
 # Environment:
 #   PERF_OUT_DIR                   output folder on the host, default target/perf-review
 #   TRANSITUS_LINUX_IMAGE          image, default rust:1.98.1-bookworm
 #   TRANSITUS_LINUX_TARGET_VOLUME  named volume with target/ (default transitus-linux-target;
 #                                  a second volume "<name>-cargo" caches downloaded crates)
+#   CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS  passed through when set. The widget tests of
+#                                  transitus-app (12-41, 12-45) use iced's `()` null renderer,
+#                                  which iced only compiles with debug assertions, so the app
+#                                  suites need `=true` in release until those tests are gated.
 #
 # The source tree is mounted read-only; build output lives in the named volume.
 set -euo pipefail
@@ -37,6 +41,7 @@ docker run --rm \
     -v "${volume}-cargo:/usr/local/cargo/registry" \
     -e CARGO_TARGET_DIR=/target \
     -e SUITES="$suite_list" \
+    ${CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS:+-e CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS} \
     -w /src \
     "$image" \
     bash -c '
@@ -63,6 +68,10 @@ docker run --rm \
                         run "app-${test#perf_}" -p transitus-app --bin transitus "$test"
                     done
                     run app-frame -p transitus-app --bin transitus full_screen_build ;;
+                idle)
+                    # 12-25: idle CPU of 50 sessions split by transport and harness loop.
+                    run app-idle_cpu_breakdown -p transitus-app --bin transitus perf_idle_cpu_breakdown
+                    run app-fifty_concurrent_ssh_sessions -p transitus-app --bin transitus perf_fifty_concurrent_ssh_sessions ;;
                 python)
                     # Interpreter start to exit and peak RSS (T10c/T10d).
                     bash scripts/perf-review/python-startup.sh 20 | tee /out/python-linux.perf.txt ;;

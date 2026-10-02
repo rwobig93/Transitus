@@ -47,10 +47,6 @@
 //!     .width(Length::Fill)
 //!     .id("theme")
 //! ```
-#![allow(
-    dead_code,
-    reason = "adopted per call-site group by the 12-45 migration"
-)]
 
 use std::borrow::Borrow;
 use std::rc::Rc;

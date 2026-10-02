@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 
-use iced::widget::{self, button, checkbox, column, pick_list, row, scrollable, text, text_input};
+use iced::widget::{self, button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{BroadcastPrefs, LineEnding, SendMode, SendTarget, TargetContext};
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
@@ -29,6 +29,8 @@ use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::widgets::key_check::key_check;
+use crate::widgets::key_select::key_select;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
@@ -472,7 +474,7 @@ impl CommandPanel {
     fn content(&self) -> Element<'_, Message> {
         let targets = self.targets();
         let mut options = row![
-            pick_list(
+            key_select(
                 self.choices(),
                 Some(self.choice.clone()),
                 Message::TargetChosen
@@ -482,14 +484,14 @@ impl CommandPanel {
         .spacing(GAP)
         .align_y(Alignment::Center);
         options = options.push(
-            checkbox(self.raw)
+            key_check(self.raw)
                 .label(strings::COMMAND_RAW_KEYS)
                 .text_size(SMALL_TEXT_SIZE)
                 .on_toggle(Message::RawToggled),
         );
         if !self.raw {
             options = options.push(
-                pick_list(
+                key_select(
                     LineEnding::ALL.map(Ending).to_vec(),
                     Some(Ending(self.prefs.line_ending)),
                     |ending| Message::EndingChosen(ending.0),
@@ -498,7 +500,7 @@ impl CommandPanel {
             );
         }
         options = options.push(
-            pick_list(
+            key_select(
                 self.prefs.history.entries().to_vec(),
                 None::<String>,
                 |line| Message::HistoryChosen(Typed(line)),
@@ -590,11 +592,11 @@ impl CommandPanel {
             row![
                 text(mark).size(TEXT_SIZE),
                 text(tab.title.as_str()).size(TEXT_SIZE).width(Length::Fill),
-                checkbox(self.selected.contains(&id))
+                key_check(self.selected.contains(&id))
                     .label(strings::COMMAND_TAB_SELECT)
                     .text_size(SMALL_TEXT_SIZE)
                     .on_toggle(move |on| Message::Selected(id, on)),
-                checkbox(self.excluded.contains(&id))
+                key_check(self.excluded.contains(&id))
                     .label(strings::COMMAND_TAB_EXCLUDE)
                     .text_size(SMALL_TEXT_SIZE)
                     .on_toggle(move |on| Message::Excluded(id, on)),

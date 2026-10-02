@@ -17,9 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{
-    button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
-};
+use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Element, Length};
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
@@ -32,6 +30,9 @@ use transitus_term::security_gate::EscapePolicy;
 
 use crate::strings;
 use crate::theme::{ThemeCatalog, secondary_text};
+use crate::widgets::key_button::key_button;
+use crate::widgets::key_check::key_check;
+use crate::widgets::key_select::key_select;
 
 /// `admin_strict` for [`EscapePolicy::from_settings`]: no admin strict-mode policy field exists
 /// yet, so it is always off.
@@ -464,7 +465,7 @@ impl SettingsModel {
                     value: self.effective.theme,
                     label: strings::theme_choice_label(self.effective.theme),
                 };
-                pick_list(options, Some(selected), |c| Message::ThemeSelected(c.value)).into()
+                key_select(options, Some(selected), |c| Message::ThemeSelected(c.value)).into()
             }
             (RowId::WindowMode, true) => {
                 let options = [WindowMode::Central, WindowMode::SessionList].map(|value| Choice {
@@ -475,7 +476,7 @@ impl SettingsModel {
                     value: self.effective.window_mode,
                     label: strings::window_mode_label(self.effective.window_mode),
                 };
-                pick_list(options, Some(selected), |c| {
+                key_select(options, Some(selected), |c| {
                     Message::WindowModeSelected(c.value)
                 })
                 .into()
@@ -492,18 +493,18 @@ impl SettingsModel {
                     value: self.effective.osc52_policy,
                     label: strings::osc52_policy_label(self.effective.osc52_policy),
                 };
-                pick_list(options, Some(selected), |c| Message::Osc52Selected(c.value)).into()
+                key_select(options, Some(selected), |c| Message::Osc52Selected(c.value)).into()
             }
             (RowId::Pkcs11Module, true) => row![
                 text_input(strings::PKCS11_PLACEHOLDER, &self.pkcs11_draft)
                     .on_input(Message::Pkcs11Edited)
                     .on_submit(Message::Pkcs11Submitted)
                     .width(Length::Fill),
-                button(text(strings::BUTTON_APPLY)).on_press(Message::Pkcs11Submitted),
+                key_button(text(strings::BUTTON_APPLY)).on_press(Message::Pkcs11Submitted),
             ]
             .spacing(8)
             .into(),
-            (RowId::LocalApi, true) => checkbox(self.effective.local_api_enabled)
+            (RowId::LocalApi, true) => key_check(self.effective.local_api_enabled)
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
                 .into(),
@@ -842,5 +843,105 @@ mod tests {
         let view = model.view(&themes);
 
         drop(view);
+    }
+
+    /// The keyboard traversal of the screen (12-59): Tab reaches every editable control in
+    /// visual order and each answers its own keys. A control that is not focusable lowers the
+    /// count and shifts every later position, so this fails for it.
+    mod keyboard {
+        use iced::keyboard::key::Named;
+
+        use super::*;
+        use crate::panels::focus_probe::Probe;
+
+        /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the switch.
+        const CONTROLS: usize = 6;
+
+        /// A model whose three lists start on their first option, so Down always has a target.
+        fn first_options() -> (SettingsModel, tempfile::TempDir) {
+            let (mut model, dir) = model_with(LockedFields::default());
+            model.effective.theme = ThemeChoice::ALL[0];
+            model.effective.window_mode = WindowMode::Central;
+            model.effective.osc52_policy = Osc52Policy::Allow;
+            (model, dir)
+        }
+
+        fn tap_each(model: &SettingsModel, key: Named) -> Vec<Vec<Message>> {
+            let themes = ThemeCatalog::builtin();
+            let mut probe = Probe::new(model.view(&themes));
+            assert_eq!(
+                probe.focusable_count(),
+                CONTROLS,
+                "every control takes focus"
+            );
+            probe.activate_each(key)
+        }
+
+        #[test]
+        fn tab_reaches_every_control_in_order_and_each_list_steps_with_down() {
+            let (model, _dir) = first_options();
+
+            let messages = tap_each(&model, Named::ArrowDown);
+
+            assert!(
+                matches!(messages[0][..], [Message::ThemeSelected(_)]),
+                "{:?}",
+                messages[0]
+            );
+            assert!(
+                matches!(
+                    messages[1][..],
+                    [Message::WindowModeSelected(WindowMode::SessionList)]
+                ),
+                "{:?}",
+                messages[1]
+            );
+            assert!(
+                matches!(
+                    messages[2][..],
+                    [Message::Osc52Selected(Osc52Policy::Prompt)]
+                ),
+                "{:?}",
+                messages[2]
+            );
+            for (at, sent) in messages.iter().enumerate().skip(3) {
+                assert!(
+                    sent.is_empty(),
+                    "Down does nothing on control {at}: {sent:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn space_applies_the_field_and_flips_the_switch() {
+            let (model, _dir) = first_options();
+
+            let messages = tap_each(&model, Named::Space);
+
+            assert!(
+                matches!(messages[4][..], [Message::Pkcs11Submitted]),
+                "{:?}",
+                messages[4]
+            );
+            assert!(
+                matches!(messages[5][..], [Message::LocalApiToggled(false)]),
+                "{:?}",
+                messages[5]
+            );
+        }
+
+        #[test]
+        fn a_policy_locked_control_is_not_a_tab_stop() {
+            let (model, _dir) = model_with(LockedFields {
+                theme: true,
+                local_api_enabled: true,
+                ..LockedFields::default()
+            });
+            let themes = ThemeCatalog::builtin();
+
+            let mut probe = Probe::new(model.view(&themes));
+
+            assert_eq!(probe.focusable_count(), CONTROLS - 2);
+        }
     }
 }

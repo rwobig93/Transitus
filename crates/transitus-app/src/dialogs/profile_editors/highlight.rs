@@ -22,8 +22,8 @@
 use iced::font::Weight;
 use iced::widget::text::Span;
 use iced::widget::{
-    Column, button, checkbox, column, container, rich_text, row, scrollable, span, text,
-    text_editor, text_input,
+    Column, button, column, container, rich_text, row, scrollable, span, text, text_editor,
+    text_input,
 };
 use iced::{Background, Color, Element, Font, Length};
 use transitus_core::model::{HighlightProfile, HighlightRule, Rgb, TextStyle};
@@ -37,6 +37,7 @@ use super::shell::ProfileEditor;
 use crate::strings;
 use crate::theme::MONO_FONT;
 use crate::widgets::key_button::key_button;
+use crate::widgets::key_check::key_check;
 
 /// Lines of the sample that are matched; the rest are ignored.
 pub const MAX_SAMPLE_LINES: usize = 200;
@@ -537,7 +538,7 @@ impl HighlightEditor {
     fn rule_view<'a>(&'a self, index: usize, draft: &'a RuleDraft) -> Element<'a, Edit> {
         let count = self.rules.len();
         let first = row![
-            checkbox(draft.rule.enabled)
+            key_check(draft.rule.enabled)
                 .label(strings::HIGHLIGHT_ENABLED)
                 .on_toggle(move |on| Edit::Enabled(index, on)),
             text_input(strings::HIGHLIGHT_PLACEHOLDER_PATTERN, &draft.rule.regex)
@@ -582,7 +583,7 @@ impl HighlightEditor {
         .align_y(iced::Alignment::Center);
         for flag in StyleFlag::ALL {
             second = second.push(
-                checkbox(draft.rule.style.contains(flag.flag()))
+                key_check(draft.rule.style.contains(flag.flag()))
                     .label(strings::highlight_style_label(flag))
                     .on_toggle(move |on| Edit::Style(index, flag, on)),
             );

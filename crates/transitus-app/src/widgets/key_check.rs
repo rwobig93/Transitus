@@ -28,10 +28,6 @@
 //!     .label(strings::COMPRESSION)
 //!     .on_toggle(Edit::Compression)
 //! ```
-#![allow(
-    dead_code,
-    reason = "adopted per call-site group by the 12-45 migration"
-)]
 
 use std::rc::Rc;
 use std::slice;

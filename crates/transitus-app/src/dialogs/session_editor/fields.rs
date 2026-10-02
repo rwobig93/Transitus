@@ -3,13 +3,14 @@
 
 use std::fmt;
 
-use iced::widget::{column, pick_list, row, text};
+use iced::widget::{column, row, text};
 use iced::{Element, Length};
 
 use super::Message;
 use super::form::{FieldId, FormError, SessionForm};
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::key_select::key_select;
 
 /// A pick-list option: a value with the label shown for it. Two choices are equal when their
 /// values are, whatever their labels.
@@ -41,7 +42,7 @@ where
     T: Clone + PartialEq + 'a,
 {
     let selected = current.and_then(|value| options.iter().find(|c| &c.value == value).cloned());
-    pick_list(options, selected, move |choice: Choice<T>| {
+    key_select(options, selected, move |choice: Choice<T>| {
         on_select(choice.value)
     })
     .placeholder(strings::EDITOR_CHOOSE)

@@ -10,9 +10,7 @@ use std::fmt::Debug;
 use std::io;
 use std::path::Path;
 
-use iced::widget::{
-    button, column, container, pick_list, row, scrollable, space, text, text_input,
-};
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Element, Length};
 use transitus_core::storage::StoredEntity;
 
@@ -20,6 +18,7 @@ use super::defaults::{DefaultProfiles, FileDefaults};
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, ProfileStore, Referrer};
 use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 
 /// Longest profile name, in characters.
@@ -672,7 +671,7 @@ impl<E: ProfileEditor> Shell<E> {
             content = content.push(
                 row![
                     text(strings::PROFILES_REPLACE_WITH),
-                    pick_list(choices, selected, |choice| ShellMessage::Replacement(
+                    key_select(choices, selected, |choice| ShellMessage::Replacement(
                         choice.value
                     ))
                     .placeholder(strings::EDITOR_CHOOSE)

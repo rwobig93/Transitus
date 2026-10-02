@@ -6,9 +6,10 @@
 use std::collections::BTreeSet;
 
 use iced::Element;
-use iced::widget::{checkbox, column, text};
+use iced::widget::{column, text};
 use transitus_display::{Monitor, MonitorLayout};
 
+use crate::widgets::key_check::key_check;
 use crate::{monitors, strings};
 
 /// What the user chose last time (per session, this run).
@@ -118,10 +119,10 @@ impl MonitorPicker {
             return None;
         }
         let mut content = column![
-            checkbox(!self.on_monitors)
+            key_check(!self.on_monitors)
                 .label(strings::RDP_DISPLAY_IN_TAB)
                 .on_toggle(|tab| Message::OnMonitors(!tab)),
-            checkbox(self.on_monitors)
+            key_check(self.on_monitors)
                 .label(strings::RDP_DISPLAY_ON_MONITORS)
                 .on_toggle(Message::OnMonitors),
         ]
@@ -131,14 +132,14 @@ impl MonitorPicker {
             for (index, (monitor, selected)) in self.monitors.iter().zip(&self.selected).enumerate()
             {
                 list = list.push(
-                    checkbox(*selected)
+                    key_check(*selected)
                         .label(strings::rdp_monitor_label(index + 1, monitor))
                         .size(14)
                         .on_toggle(move |on| Message::Select(index, on)),
                 );
             }
             list = list.push(
-                checkbox(self.span)
+                key_check(self.span)
                     .label(strings::RDP_SPAN_MONITORS)
                     .size(14)
                     .on_toggle(Message::Span),

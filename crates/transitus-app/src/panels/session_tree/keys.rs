@@ -405,8 +405,9 @@ mod tests {
 
     use super::*;
     use crate::theme::ThemeCatalog;
+    use crate::widgets::key_button::test_support::Recorder;
 
-    type Ui = UserInterface<'static, Msg, Theme, ()>;
+    type Ui = UserInterface<'static, Msg, Theme, Recorder>;
 
     #[derive(Clone, Debug, PartialEq)]
     enum Msg {
@@ -417,7 +418,7 @@ mod tests {
     const ROW: f32 = 24.0;
     const ROWS: usize = 40;
 
-    fn rows() -> Element<'static, Msg, Theme, ()> {
+    fn rows() -> Element<'static, Msg, Theme, Recorder> {
         let mut list = column![];
         for _ in 0..ROWS {
             list = list.push(Space::new().width(Length::Fill).height(Length::Fixed(ROW)));
@@ -427,23 +428,28 @@ mod tests {
 
     /// The rows in a scrollable of known height, then a text input below it, so Tab has
     /// somewhere to go and the span has a real offset to report.
-    fn view(current: Option<usize>) -> Element<'static, Msg, Theme, ()> {
+    fn view(current: Option<usize>) -> Element<'static, Msg, Theme, Recorder> {
         let list = scrollable(key_rows(rows(), "rows", ROW, current, Msg::Key))
             .id("scroll")
             .height(Length::Fixed(120.0));
-        let input = text_input::<Msg, Theme, ()>("", "")
+        let input = text_input::<Msg, Theme, Recorder>("", "")
             .id("after")
             .on_input(Msg::Input);
         column![list, input].into()
     }
 
-    fn build(view: Element<'static, Msg, Theme, ()>) -> Ui {
-        UserInterface::build(view, Size::new(300.0, 400.0), Cache::default(), &mut ())
+    fn build(view: Element<'static, Msg, Theme, Recorder>) -> Ui {
+        UserInterface::build(
+            view,
+            Size::new(300.0, 400.0),
+            Cache::default(),
+            &mut Recorder::default(),
+        )
     }
 
     fn run(ui: &mut Ui, mut op: Box<dyn Operation>) {
         loop {
-            ui.operate(&(), op.as_mut());
+            ui.operate(&Recorder::default(), op.as_mut());
             match op.finish() {
                 Outcome::Chain(next) => op = next,
                 _ => break,
@@ -481,7 +487,7 @@ mod tests {
     /// The ids of the focusables in order, and which one has focus.
     fn focus_state(ui: &mut Ui) -> (Vec<String>, Option<String>) {
         let mut seen = Seen::default();
-        ui.operate(&(), &mut seen);
+        ui.operate(&Recorder::default(), &mut seen);
         let focused = seen.0.iter().find(|(_, f)| *f).map(|(id, _)| id.clone());
         (seen.0.into_iter().map(|(id, _)| id).collect(), focused)
     }
@@ -534,7 +540,13 @@ mod tests {
     fn send(ui: &mut Ui, events: &[Event], at: Option<Point>) -> (Vec<Msg>, Vec<event::Status>) {
         let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
         let mut messages = Vec::new();
-        let (_, statuses) = ui.update(events, cursor, &mut (), &mut clipboard::Null, &mut messages);
+        let (_, statuses) = ui.update(
+            events,
+            cursor,
+            &mut Recorder::default(),
+            &mut clipboard::Null,
+            &mut messages,
+        );
         (messages, statuses)
     }
 

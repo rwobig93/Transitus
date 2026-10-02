@@ -27,7 +27,7 @@
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{checkbox, column, text, text_input};
+use iced::widget::{column, text, text_input};
 use transitus_core::model::{
     ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
 };
@@ -45,6 +45,7 @@ use super::profiles::profile_options;
 use super::store::EditorContext;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::key_check::key_check;
 
 /// The protocols a session can use, one tab each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1023,7 +1024,7 @@ fn rdp_view<'a>(
                 RdpSecurity::TlsOnly
             })
             .to_owned(),
-            move || checkbox(nla)
+            move || key_check(nla)
                 .on_toggle(move |on| rdp(RdpEdit::Nla(on)))
                 .into(),
         )
@@ -1107,7 +1108,7 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
         rows = rows
             .push(text(strings::EDITOR_RDP_DRIVE_WARNING).style(text::danger))
             .push(
-                checkbox(form.drive.accepted)
+                key_check(form.drive.accepted)
                     .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
                     .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
             );
@@ -1178,7 +1179,7 @@ fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Ele
         strings::EDITOR_RDP_SMARTCARD_SIGN_IN,
         strings::vnc_yes_no(on).to_owned(),
         move || {
-            checkbox(on)
+            key_check(on)
                 .on_toggle(move |on| rdp(RdpEdit::SmartCardSignIn(on)))
                 .into()
         },

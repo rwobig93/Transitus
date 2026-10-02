@@ -50,7 +50,7 @@ use transitus_term::grid::{Grapheme, Grid};
 use transitus_term::scrollback::Scrollback;
 
 use super::clipboard::ClipboardKind;
-use super::ime::ImeEvent;
+use super::ime::{ImeEvent, ImeKind, ImeTrace, TraceKind};
 use super::{Kind, Message, Terminal};
 
 const ESC: u8 = 0x1b;
@@ -1143,6 +1143,11 @@ impl<'a> InputLayer<'a> {
         });
     }
 
+    /// Records `kind` in the IME trace when it is on (12-58).
+    fn trace(&self, kind: TraceKind) {
+        ImeTrace::trace(self.terminal.id.0, kind);
+    }
+
     fn on_key(
         &self,
         state: &mut LayerState,
@@ -1165,6 +1170,11 @@ impl<'a> InputLayer<'a> {
             }
             return;
         };
+        if ImeTrace::is_dump_key(key, *modifiers) && ImeTrace::global().is_some() {
+            ImeTrace::dump_global();
+            shell.capture_event();
+            return;
+        }
         let terminal = self.terminal;
         if !terminal.prompts.is_empty() {
             // Only Escape (decline) reaches a prompt from the keyboard; accepting needs a click.
@@ -1340,19 +1350,23 @@ impl<'a> InputLayer<'a> {
         // iced keeps the first request of a frame, so an unfocused terminal (a panel or a modal
         // dialog has the keyboard) must not ask, or it would hold the IME for the session.
         if !(terminal.focused && terminal.window_focused && terminal.prompts.is_empty()) {
+            self.trace(TraceKind::Release);
             return;
         }
         if !terminal.ime_redraw(now) {
             // Resetting the platform IME after a focus move (12-57, see `ime`): asking for
             // nothing in this redraw makes iced turn the IME off, the next redraw turns it on.
+            self.trace(TraceKind::ResetSkip);
             shell.request_redraw();
             return;
         }
         let area = terminal
             .cursor_rect()
-            .unwrap_or_else(|| Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)));
+            .unwrap_or_else(|| Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)))
+            + Vector::new(bounds.x, bounds.y);
+        self.trace(TraceKind::Request(area));
         shell.request_input_method(&InputMethod::<&str>::Enabled {
-            cursor: area + Vector::new(bounds.x, bounds.y),
+            cursor: area,
             purpose: Purpose::Terminal,
             // Drawn by the terminal itself, on the spot (see `ime`).
             preedit: None,
@@ -1527,14 +1541,22 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.modifiers = *modifiers;
             }
-            iced::Event::InputMethod(_)
+            iced::Event::InputMethod(event)
                 if self.terminal.focused && self.terminal.ime_resetting() =>
             {
                 // The tail of a composition abandoned in another terminal (a platform may
                 // commit it when the IME turns off): discarded, never typed here (12-57).
+                self.trace(TraceKind::Ime {
+                    event: ImeKind::of(event),
+                    dropped: true,
+                });
                 shell.capture_event();
             }
             iced::Event::InputMethod(event) if self.terminal.focused => {
+                self.trace(TraceKind::Ime {
+                    event: ImeKind::of(event),
+                    dropped: false,
+                });
                 let ime = match event {
                     iced::advanced::input_method::Event::Opened => return,
                     iced::advanced::input_method::Event::Preedit(text, caret) => {
@@ -1557,9 +1579,15 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
                 self.on_mouse(state, event, bounds, cursor, clipboard, shell);
             }
             iced::Event::Window(window::Event::Focused) => {
+                if self.terminal.focused {
+                    self.trace(TraceKind::WindowFocused);
+                }
                 self.publish(shell, Kind::WindowFocus(true));
             }
             iced::Event::Window(window::Event::Unfocused) => {
+                if self.terminal.focused {
+                    self.trace(TraceKind::WindowUnfocused);
+                }
                 state.held = None;
                 state.composing = false;
                 self.publish(shell, Kind::WindowFocus(false));
@@ -2584,6 +2612,22 @@ mod modal_tests {
             "Tab is left for focus traversal in the dialog"
         );
         assert_eq!(outcome.ime, InputMethod::Disabled, "no IME request");
+    }
+
+    #[test]
+    fn without_the_ime_trace_its_dump_key_goes_to_the_host() {
+        if super::super::ime::ImeTrace::global().is_some() {
+            // TRANSITUS_DEBUG_IME=1 in this test environment: the key dumps instead.
+            return;
+        }
+        let terminal = terminal(true);
+        let dump_key = key_press(
+            iced::keyboard::Key::Named(Named::F12),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            None,
+        );
+        let outcome = run(&terminal, false, &[dump_key]);
+        assert_eq!(outcome.typed, 1, "Ctrl+Shift+F12 is sent to the session");
     }
 
     #[test]

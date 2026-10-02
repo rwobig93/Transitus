@@ -86,7 +86,7 @@ use clipboard::{
 use frame::{FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
 use glyph_atlas::{ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasFull, CellMetrics, GlyphAtlas};
 pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};
-use ime::{ImeEvent, ImeReset, ImeState, PreeditGlyph, PreeditOverlay};
+use ime::{ImeEvent, ImeReset, ImeState, ImeTrace, PreeditGlyph, PreeditOverlay, TraceKind};
 use input::{
     CellGeometry, Gesture, HistoryPoint, InputLayer, Key, KeyInput, KeyModes, Mods, MouseAction,
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, Span, SystemOpener,
@@ -575,6 +575,7 @@ impl Terminal {
             self.changed();
         }
         self.ime_reset.get_mut().arm();
+        ImeTrace::trace(self.id.0, TraceKind::ResetArmed);
     }
 
     /// Whether the widget may ask for the IME in the redraw stamped `now`; advances a reset.
@@ -1169,6 +1170,14 @@ impl Terminal {
                 self.ime_abandoned |= abandoned || resetting;
             }
         }
+        ImeTrace::trace(
+            self.id.0,
+            if now {
+                TraceKind::FocusIn
+            } else {
+                TraceKind::FocusOut { abandoned }
+            },
+        );
         if self.parser.modes().focus_events {
             self.send_to_host(if now { FOCUS_IN } else { FOCUS_OUT });
         }

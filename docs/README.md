@@ -54,6 +54,7 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [CI security](dev/ci-security.md) | Audit of the pipeline's security posture |
 | [Windows runner](dev/windows-runner.md) | Setting up the Windows GitLab runner |
 | [Smart card SSH manual checks](dev/smartcard-ssh-manual-checks.md) | Hardware verification steps |
+| [IME review](dev/ime-review.md) | CJK input method checks per platform, with the IME trace |
 | [Fuzzing](../fuzz/README.md) | Running and extending the fuzz targets |
 
 ## Known limits

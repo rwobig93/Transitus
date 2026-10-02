@@ -52,10 +52,25 @@
 //! IME events that arrive while the reset runs are the abandoned composition's tail (such as
 //! that Windows commit) and are dropped. Focus moving to a panel or dialog text field is not
 //! covered: iced's own text input asks for the IME at once and nothing toggles it.
+//!
+//! # Trace (12-58)
+//!
+//! [`ImeTrace`] records the IME traffic for manual review on real desktops
+//! (`docs/dev/ime-review.md`, `scripts/ime-review/`) when `TRANSITUS_DEBUG_IME=1`: kinds,
+//! areas, terminal ids and lengths, never text. Without the variable nothing is recorded or
+//! logged and the dump key is an ordinary key.
 
+use std::collections::{HashMap, VecDeque};
+use std::fs::OpenOptions;
+use std::io::{self, Write as _};
 use std::ops::Range;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
+use iced::Rectangle;
+use iced::advanced::input_method;
+use iced::keyboard;
 use transitus_term::cell::{cluster_width, is_single_grapheme};
 use transitus_term::grid::Grapheme;
 
@@ -266,6 +281,266 @@ pub struct PreeditOverlay<'a> {
     pub bg: [u8; 4],
 }
 
+// ---------------------------------------------------------------------------------------------
+// IME trace (12-58)
+// ---------------------------------------------------------------------------------------------
+
+/// Set to `1` to turn the IME trace on (any build); read once, at the first traced event.
+pub const TRACE_ENV_VAR: &str = "TRANSITUS_DEBUG_IME";
+/// The file a dump is appended to; [`ImeTrace::out_path`] has the default.
+pub const TRACE_OUT_ENV_VAR: &str = "TRANSITUS_DEBUG_IME_OUT";
+/// Entries kept between dumps; older ones are dropped and counted.
+pub const TRACE_CAPACITY: usize = 4096;
+
+/// A platform IME event, reduced to its kind and length. Composition text never gets past
+/// [`ImeKind::of`]: an IME can be used on a password prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImeKind {
+    Opened,
+    /// Preedit length in characters (0 ends the composition).
+    Preedit(usize),
+    /// Commit length in characters.
+    Commit(usize),
+    Closed,
+}
+
+impl ImeKind {
+    pub fn of(event: &input_method::Event) -> Self {
+        match event {
+            input_method::Event::Opened => Self::Opened,
+            input_method::Event::Preedit(text, _) => Self::Preedit(text.chars().count()),
+            input_method::Event::Commit(text) => Self::Commit(text.chars().count()),
+            input_method::Event::Closed => Self::Closed,
+        }
+    }
+}
+
+/// What one trace entry records: kinds, areas and lengths only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TraceKind {
+    /// The terminal asked for the IME at this area, in window coordinates.
+    Request(Rectangle),
+    /// The terminal stopped asking (it, or its window, lost focus, or a prompt opened).
+    Release,
+    /// The terminal took focus from a composing one and will reset the IME (12-57).
+    ResetArmed,
+    /// The terminal asked for nothing in one redraw to reset the IME (12-57).
+    ResetSkip,
+    /// A platform event the focused terminal received; `dropped` while a reset ran.
+    Ime {
+        event: ImeKind,
+        dropped: bool,
+    },
+    /// The terminal (in a focused window) gained focus.
+    FocusIn,
+    /// The terminal lost focus; `abandoned` when that discarded a composition.
+    FocusOut {
+        abandoned: bool,
+    },
+    WindowFocused,
+    WindowUnfocused,
+}
+
+impl std::fmt::Display for TraceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Request(area) => write!(
+                f,
+                "request area={:.1},{:.1} {:.1}x{:.1}",
+                area.x, area.y, area.width, area.height
+            ),
+            Self::Release => f.write_str("release"),
+            Self::ResetArmed => f.write_str("reset-armed"),
+            Self::ResetSkip => f.write_str("reset-skip"),
+            Self::Ime { event, dropped } => {
+                match event {
+                    ImeKind::Opened => f.write_str("opened")?,
+                    ImeKind::Preedit(len) => write!(f, "preedit len={len}")?,
+                    ImeKind::Commit(len) => write!(f, "commit len={len}")?,
+                    ImeKind::Closed => f.write_str("closed")?,
+                }
+                if dropped {
+                    f.write_str(" dropped")?;
+                }
+                Ok(())
+            }
+            Self::FocusIn => f.write_str("focus-in"),
+            Self::FocusOut { abandoned: false } => f.write_str("focus-out"),
+            Self::FocusOut { abandoned: true } => f.write_str("focus-out abandoned"),
+            Self::WindowFocused => f.write_str("window-focused"),
+            Self::WindowUnfocused => f.write_str("window-unfocused"),
+        }
+    }
+}
+
+/// One traced event. `Copy`, so it cannot own text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraceEntry {
+    /// Since the trace started.
+    pub at: Duration,
+    /// The terminal's id (one per tab).
+    pub terminal: u64,
+    pub kind: TraceKind,
+}
+
+/// A bounded, text-free record of the IME traffic, for filling the IME matrix on real desktops
+/// (`docs/dev/ime-review.md`). Off unless [`TRACE_ENV_VAR`] is `1`; then the terminal records
+/// its IME requests, the platform events, focus changes and resets, and Ctrl+Shift+F12 in a
+/// terminal appends the buffer to [`ImeTrace::out_path`] and starts it over. Window ids are not
+/// recorded: a widget does not know its window.
+#[derive(Debug)]
+pub struct ImeTrace {
+    start: Instant,
+    capacity: usize,
+    entries: VecDeque<TraceEntry>,
+    /// Entries pushed out since the last dump.
+    overflow: u64,
+    dumps: u32,
+    /// The area each terminal last asked for: unchanged requests are recorded once, not on
+    /// every redraw.
+    asking: HashMap<u64, Rectangle>,
+}
+
+impl ImeTrace {
+    pub fn new(start: Instant, capacity: usize) -> Self {
+        Self {
+            start,
+            capacity: capacity.max(1),
+            entries: VecDeque::new(),
+            overflow: 0,
+            dumps: 0,
+            asking: HashMap::new(),
+        }
+    }
+
+    /// Whether `value` of [`TRACE_ENV_VAR`] turns the trace on.
+    pub fn is_on(value: Option<&str>) -> bool {
+        value == Some("1")
+    }
+
+    /// The process-wide trace, when [`TRACE_ENV_VAR`] was `1` at the first use.
+    pub fn global() -> Option<&'static Mutex<ImeTrace>> {
+        static TRACE: OnceLock<Option<Mutex<ImeTrace>>> = OnceLock::new();
+        TRACE
+            .get_or_init(|| {
+                let value = std::env::var(TRACE_ENV_VAR).ok();
+                Self::is_on(value.as_deref())
+                    .then(|| Mutex::new(Self::new(Instant::now(), TRACE_CAPACITY)))
+            })
+            .as_ref()
+    }
+
+    /// Records `kind` for `terminal` in the global trace, if it is on.
+    pub fn trace(terminal: u64, kind: TraceKind) {
+        if let Some(trace) = Self::global() {
+            let mut trace = trace.lock().unwrap_or_else(PoisonError::into_inner);
+            trace.record(Instant::now(), terminal, kind);
+        }
+    }
+
+    /// Where dumps go: [`TRACE_OUT_ENV_VAR`], else `transitus-ime-trace.txt` in the temp folder.
+    pub fn out_path() -> PathBuf {
+        std::env::var_os(TRACE_OUT_ENV_VAR)
+            .filter(|path| !path.is_empty())
+            .map_or_else(
+                || std::env::temp_dir().join("transitus-ime-trace.txt"),
+                PathBuf::from,
+            )
+    }
+
+    /// Whether a key press is the dump key, Ctrl+Shift+F12.
+    pub fn is_dump_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> bool {
+        matches!(key, keyboard::Key::Named(keyboard::key::Named::F12))
+            && modifiers.control()
+            && modifiers.shift()
+            && !modifiers.alt()
+            && !modifiers.logo()
+    }
+
+    pub fn record(&mut self, now: Instant, terminal: u64, kind: TraceKind) {
+        match kind {
+            TraceKind::Request(area) => {
+                if self.asking.insert(terminal, area) == Some(area) {
+                    return;
+                }
+            }
+            TraceKind::Release => {
+                if self.asking.remove(&terminal).is_none() {
+                    return;
+                }
+            }
+            // The request after a skip is a new one even at the same area.
+            TraceKind::ResetSkip => {
+                self.asking.remove(&terminal);
+            }
+            _ => {}
+        }
+        if self.entries.len() == self.capacity {
+            self.entries.pop_front();
+            self.overflow += 1;
+        }
+        self.entries.push_back(TraceEntry {
+            at: now.saturating_duration_since(self.start),
+            terminal,
+            kind,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn entries(&self) -> impl Iterator<Item = &TraceEntry> {
+        self.entries.iter()
+    }
+
+    /// The buffered entries as text, oldest first, under a numbered header; empties the buffer.
+    pub fn take_dump(&mut self) -> String {
+        use std::fmt::Write as _;
+
+        self.dumps += 1;
+        let mut text = format!(
+            "# dump {}: {} entries, {} older entries dropped\n",
+            self.dumps,
+            self.entries.len(),
+            self.overflow
+        );
+        for entry in self.entries.drain(..) {
+            let _ = writeln!(
+                text,
+                "{:>12.3} t{} {}",
+                entry.at.as_secs_f64() * 1000.0,
+                entry.terminal,
+                entry.kind
+            );
+        }
+        self.overflow = 0;
+        text
+    }
+
+    /// Appends a dump to `path`; returns how many entries it held.
+    pub fn dump_to(&mut self, path: &Path) -> io::Result<usize> {
+        let count = self.entries.len();
+        let text = self.take_dump();
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        file.write_all(text.as_bytes())?;
+        Ok(count)
+    }
+
+    /// Appends the global trace to [`out_path`](Self::out_path) and logs where (Ctrl+Shift+F12).
+    pub fn dump_global() {
+        let Some(trace) = Self::global() else {
+            return;
+        };
+        let path = Self::out_path();
+        let written = trace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dump_to(&path);
+        match written {
+            Ok(entries) => tracing::info!(entries, path = %path.display(), "IME trace dumped"),
+            Err(err) => tracing::warn!(%err, path = %path.display(), "IME trace dump failed"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +618,151 @@ mod tests {
         reset.arm();
         assert!(!reset.redraw(at(64)));
         assert!(reset.redraw(at(80)));
+    }
+
+    fn ime(event: input_method::Event, dropped: bool) -> TraceKind {
+        TraceKind::Ime {
+            event: ImeKind::of(&event),
+            dropped,
+        }
+    }
+
+    #[test]
+    fn the_trace_never_holds_composition_text() {
+        // A `Copy` entry cannot own a string, so no text can be stored, only lengths.
+        fn copy<T: Copy>() {}
+        copy::<TraceEntry>();
+
+        let secret = "hunter2\u{79d8}\u{5bc6}";
+        let start = Instant::now();
+        let mut trace = ImeTrace::new(start, 16);
+        for event in [
+            input_method::Event::Opened,
+            input_method::Event::Preedit(secret.to_owned(), Some(3..3)),
+            input_method::Event::Commit(secret.to_owned()),
+            input_method::Event::Closed,
+        ] {
+            trace.record(start, 1, ime(event, false));
+        }
+        trace.record(
+            start,
+            1,
+            ime(input_method::Event::Commit(secret.to_owned()), true),
+        );
+        let shown = format!("{:?}", trace.entries().collect::<Vec<_>>());
+        let dump = trace.take_dump();
+        for text in [&shown, &dump] {
+            assert!(
+                !text.contains("hunter2") && !text.contains('\u{79d8}'),
+                "{text}"
+            );
+        }
+        assert!(dump.contains("preedit len=9") && dump.contains("commit len=9 dropped"));
+    }
+
+    #[test]
+    fn the_dump_lists_entries_in_order_and_starts_over() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut trace = ImeTrace::new(start, 16);
+        let area = Rectangle::new(iced::Point::new(14.0, 40.0), iced::Size::new(8.0, 18.0));
+        trace.record(ms(5), 3, TraceKind::Request(area));
+        trace.record(
+            ms(7),
+            3,
+            ime(input_method::Event::Preedit("ab".into(), None), false),
+        );
+        trace.record(ms(9), 3, TraceKind::FocusOut { abandoned: true });
+        trace.record(ms(9), 4, TraceKind::ResetArmed);
+        trace.record(ms(12), 4, TraceKind::ResetSkip);
+        assert_eq!(
+            trace.take_dump(),
+            "# dump 1: 5 entries, 0 older entries dropped\n\
+             \x20      5.000 t3 request area=14.0,40.0 8.0x18.0\n\
+             \x20      7.000 t3 preedit len=2\n\
+             \x20      9.000 t3 focus-out abandoned\n\
+             \x20      9.000 t4 reset-armed\n\
+             \x20     12.000 t4 reset-skip\n"
+        );
+        assert_eq!(
+            trace.take_dump(),
+            "# dump 2: 0 entries, 0 older entries dropped\n"
+        );
+    }
+
+    #[test]
+    fn unchanged_requests_are_recorded_once() {
+        let start = Instant::now();
+        let mut trace = ImeTrace::new(start, 16);
+        let at = |x| Rectangle::new(iced::Point::new(x, 0.0), iced::Size::new(8.0, 18.0));
+        trace.record(start, 1, TraceKind::Release);
+        trace.record(start, 1, TraceKind::Request(at(0.0)));
+        trace.record(start, 1, TraceKind::Request(at(0.0)));
+        trace.record(start, 1, TraceKind::Request(at(8.0)));
+        trace.record(start, 1, TraceKind::ResetSkip);
+        trace.record(start, 1, TraceKind::Request(at(8.0)));
+        trace.record(start, 1, TraceKind::Release);
+        trace.record(start, 1, TraceKind::Release);
+        let kinds: Vec<String> = trace.entries().map(|e| e.kind.to_string()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "request area=0.0,0.0 8.0x18.0",
+                "request area=8.0,0.0 8.0x18.0",
+                "reset-skip",
+                "request area=8.0,0.0 8.0x18.0",
+                "release",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_trace_is_bounded_and_counts_what_it_dropped() {
+        let start = Instant::now();
+        let mut trace = ImeTrace::new(start, 3);
+        for terminal in 0..5 {
+            trace.record(start, terminal, TraceKind::FocusIn);
+        }
+        let kept: Vec<u64> = trace.entries().map(|e| e.terminal).collect();
+        assert_eq!(kept, [2, 3, 4]);
+        assert!(
+            trace
+                .take_dump()
+                .starts_with("# dump 1: 3 entries, 2 older entries dropped\n")
+        );
+    }
+
+    #[test]
+    fn dumps_append_to_the_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("trace.txt");
+        let start = Instant::now();
+        let mut trace = ImeTrace::new(start, 16);
+        trace.record(start, 1, TraceKind::WindowUnfocused);
+        assert_eq!(trace.dump_to(&path).expect("dump"), 1);
+        trace.record(start, 1, TraceKind::WindowFocused);
+        assert_eq!(trace.dump_to(&path).expect("dump"), 1);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text.matches("# dump ").count(), 2);
+        assert!(text.contains("window-unfocused") && text.contains("window-focused"));
+    }
+
+    #[test]
+    fn only_one_turns_the_trace_on_and_only_ctrl_shift_f12_dumps() {
+        assert!(ImeTrace::is_on(Some("1")));
+        for value in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
+            assert!(!ImeTrace::is_on(value), "{value:?}");
+        }
+        let f12 = keyboard::Key::Named(keyboard::key::Named::F12);
+        let ctrl_shift = keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT;
+        assert!(ImeTrace::is_dump_key(&f12, ctrl_shift));
+        assert!(!ImeTrace::is_dump_key(&f12, keyboard::Modifiers::CTRL));
+        assert!(!ImeTrace::is_dump_key(
+            &f12,
+            ctrl_shift | keyboard::Modifiers::ALT
+        ));
+        let f11 = keyboard::Key::Named(keyboard::key::Named::F11);
+        assert!(!ImeTrace::is_dump_key(&f11, ctrl_shift));
     }
 
     #[test]

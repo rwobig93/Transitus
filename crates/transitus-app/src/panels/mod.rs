@@ -495,6 +495,52 @@ enum Event {
     Focused(bool),
 }
 
+/// The panel framework's keyboard chords, without the Escape that closes an overlay (that one
+/// depends on whether a widget used the key). One definition: [`shortcut`] acts on it and the
+/// terminal's reserved keys (`reserved_keys`) ask it, so a chord added here is never also sent
+/// to a remote host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chord {
+    /// Move a slot's divider.
+    Resize(Heading),
+    /// Show or hide a slot.
+    ToggleSlot(Slot),
+    FocusNext,
+    FocusPrevious,
+}
+
+impl Chord {
+    /// The chord a key stands for; key repeat and focus status play no part.
+    pub fn of(key: &Key, modifiers: keyboard::Modifiers) -> Option<Self> {
+        let Key::Named(named) = key else { return None };
+        let slot_chord = modifiers.control() && modifiers.alt() && !modifiers.shift();
+        let resize_chord =
+            modifiers.control() && modifiers.alt() && modifiers.shift() && !modifiers.logo();
+        let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
+        match named {
+            Named::ArrowLeft if resize_chord => Some(Self::Resize(Heading::Left)),
+            Named::ArrowRight if resize_chord => Some(Self::Resize(Heading::Right)),
+            Named::ArrowUp if resize_chord => Some(Self::Resize(Heading::Up)),
+            Named::ArrowDown if resize_chord => Some(Self::Resize(Heading::Down)),
+            Named::ArrowLeft if slot_chord => Some(Self::ToggleSlot(Slot::Left)),
+            Named::ArrowRight if slot_chord => Some(Self::ToggleSlot(Slot::Right)),
+            Named::ArrowDown if slot_chord => Some(Self::ToggleSlot(Slot::Bottom)),
+            Named::F6 if plain && modifiers.shift() => Some(Self::FocusPrevious),
+            Named::F6 if plain => Some(Self::FocusNext),
+            _ => None,
+        }
+    }
+
+    fn message(self) -> Message {
+        match self {
+            Self::Resize(heading) => Message::ResizeDivider(heading),
+            Self::ToggleSlot(slot) => Message::ToggleSlot(slot),
+            Self::FocusNext => Message::FocusNext,
+            Self::FocusPrevious => Message::FocusPrevious,
+        }
+    }
+}
+
 /// The framework message a key press stands for, if any. Escape only counts when no widget
 /// used it (for example to leave a text input).
 pub fn shortcut(event: &keyboard::Event, status: event::Status) -> Option<Message> {
@@ -507,27 +553,15 @@ pub fn shortcut(event: &keyboard::Event, status: event::Status) -> Option<Messag
     else {
         return None;
     };
-    let Key::Named(named) = key else { return None };
-    let slot_chord = modifiers.control() && modifiers.alt() && !modifiers.shift();
-    let resize_chord =
-        modifiers.control() && modifiers.alt() && modifiers.shift() && !modifiers.logo();
-    let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
-    // Holding the resize chord keeps resizing; every other shortcut fires once per press.
-    match named {
-        Named::ArrowLeft if resize_chord => return Some(Message::ResizeDivider(Heading::Left)),
-        Named::ArrowRight if resize_chord => return Some(Message::ResizeDivider(Heading::Right)),
-        Named::ArrowUp if resize_chord => return Some(Message::ResizeDivider(Heading::Up)),
-        Named::ArrowDown if resize_chord => return Some(Message::ResizeDivider(Heading::Down)),
-        _ if *repeat => return None,
-        _ => {}
+    if let Some(chord) = Chord::of(key, *modifiers) {
+        // Holding the resize chord keeps resizing; every other shortcut fires once per press.
+        return (!*repeat || matches!(chord, Chord::Resize(_))).then(|| chord.message());
     }
-    match named {
-        Named::ArrowLeft if slot_chord => Some(Message::ToggleSlot(Slot::Left)),
-        Named::ArrowRight if slot_chord => Some(Message::ToggleSlot(Slot::Right)),
-        Named::ArrowDown if slot_chord => Some(Message::ToggleSlot(Slot::Bottom)),
-        Named::F6 if plain && modifiers.shift() => Some(Message::FocusPrevious),
-        Named::F6 if plain => Some(Message::FocusNext),
-        Named::Escape if plain && !modifiers.shift() && status == event::Status::Ignored => {
+    let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
+    match key {
+        Key::Named(Named::Escape)
+            if !*repeat && plain && !modifiers.shift() && status == event::Status::Ignored =>
+        {
             Some(Message::DismissOverlay)
         }
         _ => None,

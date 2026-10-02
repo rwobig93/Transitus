@@ -23,9 +23,9 @@
 //!
 //! # The terminal must not also send them
 //!
-//! A chord handled here must not reach the remote host as well. [`Chord::from_letter`] is the
-//! predicate for that: the terminal's reserved-key check (`widgets::terminal::input`) is meant
-//! to consult it next to `workspace::shortcut` (plan item 12-51).
+//! A chord handled here must not reach the remote host as well. [`Chord::of`] (built on
+//! [`Chord::from_letter`]) is the predicate for that: `reserved_keys` lists it with the
+//! workspace and panel chords, and the terminal sends none of them (plan item 12-51).
 
 use iced::keyboard::{self, Key};
 use iced::{Subscription, event, window};
@@ -86,16 +86,9 @@ impl Chord {
         Self::ALL.into_iter().find(|chord| chord.letter() == letter)
     }
 
-    /// The chord a keyboard event stands for. Key repeat never counts: holding the keys must
-    /// not reconnect or toggle again and again.
-    pub fn from_event(event: &keyboard::Event) -> Option<Self> {
-        let keyboard::Event::KeyPressed {
-            key: Key::Character(letter),
-            modifiers,
-            repeat: false,
-            ..
-        } = event
-        else {
+    /// The chord a key with these modifiers stands for, whether pressed or repeated.
+    pub fn of(key: &Key, modifiers: keyboard::Modifiers) -> Option<Self> {
+        let Key::Character(letter) = key else {
             return None;
         };
         Self::from_letter(
@@ -105,6 +98,21 @@ impl Chord {
             modifiers.alt(),
             modifiers.logo(),
         )
+    }
+
+    /// The chord a keyboard event stands for. Key repeat never counts: holding the keys must
+    /// not reconnect or toggle again and again.
+    pub fn from_event(event: &keyboard::Event) -> Option<Self> {
+        let keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat: false,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        Self::of(key, *modifiers)
     }
 
     /// The status bar action this chord triggers, for the session chords.

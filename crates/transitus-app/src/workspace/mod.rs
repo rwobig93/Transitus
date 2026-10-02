@@ -73,6 +73,10 @@
 //!
 //! Ctrl+Alt+arrows and F6/Shift+F6 belong to the panel framework and are never used here.
 //!
+//! Every chord above is reserved: a focused terminal does not send it to the host, even though
+//! tmux or vim bind some (Ctrl+Tab, Ctrl+Shift+T). `chord_action` is the one definition and
+//! `reserved_keys` the one list the terminal asks (12-51).
+//!
 //! # Under a modal dialog (12-43)
 //!
 //! While the host says a modal dialog is open ([`Workspace::set_modal`]) the workspace owns no
@@ -1054,7 +1058,8 @@ fn dev_demo_enabled() -> bool {
     std::env::var_os("TRANSITUS_DEV_TERMINAL_DEMO").is_some_and(|value| value == "1")
 }
 
-/// The action a key press stands for, if any. See the module docs for the table.
+/// The action a key press stands for, if any. See the module docs for the table. Key repeat
+/// never counts: holding the keys must not open tab after tab.
 pub fn shortcut(event: &keyboard::Event) -> Option<Action> {
     let keyboard::Event::KeyPressed {
         key,
@@ -1065,6 +1070,13 @@ pub fn shortcut(event: &keyboard::Event) -> Option<Action> {
     else {
         return None;
     };
+    chord_action(key, *modifiers)
+}
+
+/// The action a key with these modifiers is the chord of, whether pressed or repeated. The one
+/// definition of the workspace chords: [`shortcut`] acts on it and the terminal's reserved keys
+/// (`reserved_keys`) ask it, so a chord added here is never also sent to a remote host.
+pub fn chord_action(key: &Key, modifiers: keyboard::Modifiers) -> Option<Action> {
     let chord = modifiers.control() && modifiers.shift() && !modifiers.alt() && !modifiers.logo();
     let focus_chord =
         modifiers.alt() && modifiers.shift() && !modifiers.control() && !modifiers.logo();

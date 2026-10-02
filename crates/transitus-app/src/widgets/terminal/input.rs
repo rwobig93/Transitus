@@ -6,8 +6,9 @@
 //! - [`encode_key`] and [`key_action`]: normal/application cursor keys (DECCKM), normal/
 //!   application keypad (DECKPAM/DECKPNM), xterm modifier parameters (`1 + Shift + 2*Alt +
 //!   4*Ctrl`), Alt as an ESC prefix, Ctrl as C0 codes, LNM for Enter, and the local shortcuts
-//!   (copy, paste, scrollback paging, paste cancel). Keys the panel framework (4-4) owns
-//!   (Ctrl+Alt+Left/Right/Down, F6, Shift+F6) are left alone and not captured.
+//!   (copy, paste, scrollback paging, paste cancel). [`event_action`] first drops the keys the
+//!   app reserves for itself (workspace, chrome and panel chords, see `reserved_keys`): they are
+//!   neither sent nor captured, so the shortcut subscriptions act on them (12-51).
 //! - [`encode_mouse`]: X10 (9), normal (1000), button-event (1002) and any-event (1003)
 //!   tracking in the default, UTF-8 (1005), SGR (1006) and urxvt (1015) encodings. Shift turns
 //!   reporting off for that gesture so the user can still select locally.
@@ -53,6 +54,7 @@ use transitus_term::scrollback::Scrollback;
 use super::clipboard::{ClipboardKind, PromptId, PromptKey, PromptKeys, PromptOutcome};
 use super::ime::{ImeEvent, ImeKind, ImeTrace, TraceKind};
 use super::{Kind, Message, Terminal};
+use crate::reserved_keys::Reserved;
 
 const ESC: u8 = 0x1b;
 
@@ -392,7 +394,6 @@ pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyActi
     let m = input.mods;
     let only = |shift: bool, ctrl: bool| m.shift == shift && m.ctrl == ctrl && !m.alt && !m.logo;
     match input.key {
-        _ if is_panel_shortcut(input) => KeyAction::Ignore,
         Key::Char { latin: Some(c) } if only(true, true) && c.eq_ignore_ascii_case(&'c') => {
             KeyAction::Copy
         }
@@ -412,16 +413,43 @@ pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyActi
     }
 }
 
-/// The panel framework's shortcuts (see `panels::shortcut`).
-fn is_panel_shortcut(input: &KeyInput) -> bool {
-    let m = input.mods;
-    match input.key {
-        Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Down) => {
-            m.ctrl && m.alt && !m.shift
-        }
-        Key::Named(NamedKey::F(6)) => !m.ctrl && !m.alt && !m.logo,
-        _ => false,
+/// What the terminal does with a key event: nothing for a key the app reserves for itself (the
+/// workspace, chrome and panel chords, see `reserved_keys`; its subscriptions act on them, the
+/// host never sees them, and repeats are dropped too), else [`key_action`]. `None` when the
+/// event is not a key press or the key is not input.
+///
+/// The check uses the iced key and modifiers, exactly what the shortcut subscriptions match, so
+/// a chord is never both acted on and sent (or dropped without being acted on, as a Latin
+/// letter on a non-Latin layout would be if the check used the physical key).
+pub fn event_action(
+    event: &keyboard::Event,
+    modes: KeyModes,
+    ctx: KeyContext,
+) -> Option<KeyAction> {
+    let keyboard::Event::KeyPressed {
+        key,
+        modified_key,
+        physical_key,
+        location,
+        modifiers,
+        text,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if Reserved::of(key, *modifiers).is_some() {
+        return Some(KeyAction::Ignore);
     }
+    let input = key_input(
+        key,
+        modified_key,
+        *physical_key,
+        *location,
+        *modifiers,
+        text.as_deref(),
+    )?;
+    Some(key_action(&input, modes, ctx))
 }
 
 /// Converts an iced key press; `None` for keys that are not input (modifiers, media keys).
@@ -1184,36 +1212,18 @@ impl<'a> InputLayer<'a> {
             }
             return;
         }
-        let keyboard::Event::KeyPressed {
-            key,
-            modified_key,
-            physical_key,
-            location,
-            modifiers,
-            text,
-            ..
-        } = event
-        else {
-            return;
-        };
-        if state.composing {
+        if !matches!(event, keyboard::Event::KeyPressed { .. }) || state.composing {
             return;
         }
-        let Some(input) = key_input(
-            key,
-            modified_key,
-            *physical_key,
-            *location,
-            *modifiers,
-            text.as_deref(),
-        ) else {
-            return;
-        };
         let ctx = KeyContext {
             alt_screen: terminal.parser.grid().is_alt(),
             pasting: terminal.paste.is_some(),
         };
-        let kind = match key_action(&input, KeyModes::from_modes(terminal.parser.modes()), ctx) {
+        let modes = KeyModes::from_modes(terminal.parser.modes());
+        let Some(action) = event_action(event, modes, ctx) else {
+            return;
+        };
+        let kind = match action {
             KeyAction::Send(bytes) => Kind::Input(bytes),
             KeyAction::Copy => Kind::Copy,
             // Reading the clipboard here, in the key handler, is the user gesture.
@@ -2024,22 +2034,274 @@ mod tests {
             act(named(NamedKey::Escape, Mods::NONE), ctx),
             KeyAction::Send(vec![ESC])
         );
-        // The panel framework's shortcuts are neither sent nor captured.
-        for key in [NamedKey::Left, NamedKey::Right, NamedKey::Down] {
-            assert_eq!(act(named(key, CTRL_ALT), ctx), KeyAction::Ignore);
+    }
+
+    // ---- Reserved keys (12-51) ----
+
+    fn key_event(key: keyboard::Key, modifiers: Modifiers, repeat: bool) -> keyboard::Event {
+        let text = match &key {
+            keyboard::Key::Character(c) => Some(c.as_str().into()),
+            _ => None,
+        };
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text,
+            repeat,
         }
-        assert_eq!(
-            act(named(NamedKey::F(6), Mods::NONE), ctx),
-            KeyAction::Ignore
+    }
+
+    fn event_result(key: keyboard::Key, modifiers: Modifiers) -> Option<KeyAction> {
+        event_action(
+            &key_event(key, modifiers, false),
+            NORMAL,
+            KeyContext::default(),
+        )
+    }
+
+    fn character(s: &str) -> keyboard::Key {
+        keyboard::Key::Character(s.into())
+    }
+
+    const ICED_CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
+
+    /// Every key a shortcut could use: letters in both cases, digits, punctuation, and the
+    /// named keys shortcuts are made of.
+    fn candidate_keys() -> Vec<keyboard::Key> {
+        let characters = ('a'..='z')
+            .flat_map(|c| [c.to_string(), c.to_ascii_uppercase().to_string()])
+            .chain(('0'..='9').map(|c| c.to_string()))
+            .chain(
+                [
+                    " ", ",", ".", "/", ";", "'", "[", "]", "\\", "-", "=", "`", "+",
+                ]
+                .map(str::to_owned),
+            )
+            .map(|s| character(&s));
+        let named = [
+            Named::Tab,
+            Named::Enter,
+            Named::Escape,
+            Named::Space,
+            Named::Backspace,
+            Named::Delete,
+            Named::Insert,
+            Named::Home,
+            Named::End,
+            Named::PageUp,
+            Named::PageDown,
+            Named::ArrowLeft,
+            Named::ArrowRight,
+            Named::ArrowUp,
+            Named::ArrowDown,
+            Named::F1,
+            Named::F2,
+            Named::F3,
+            Named::F4,
+            Named::F5,
+            Named::F6,
+            Named::F7,
+            Named::F8,
+            Named::F9,
+            Named::F10,
+            Named::F11,
+            Named::F12,
+        ]
+        .map(keyboard::Key::Named);
+        characters.chain(named).collect()
+    }
+
+    /// Every combination of Ctrl, Shift, Alt and Logo.
+    fn all_modifiers() -> Vec<Modifiers> {
+        let flags = [
+            Modifiers::CTRL,
+            Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers::LOGO,
+        ];
+        (0..16usize)
+            .map(|bits| {
+                flags
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| bits & (1 << bit) != 0)
+                    .fold(Modifiers::empty(), |all, (_, flag)| all | *flag)
+            })
+            .collect()
+    }
+
+    /// Whatever a shortcut subscription acts on, the terminal neither sends nor captures, for
+    /// every key and modifier combination. The matchers asked here are the ones the
+    /// subscriptions call (`workspace::shortcut`, `chrome_keys::Chord::from_event`,
+    /// `panels::shortcut`), not the predicates `reserved_keys` is built on, so a shortcut added
+    /// to a family's table without being reserved fails here, and so does a new family that
+    /// `Reserved` does not list yet (add its matcher to `app_acts_on`).
+    #[test]
+    fn nothing_a_shortcut_subscription_acts_on_reaches_the_host() {
+        use crate::{chrome_keys, panels, workspace};
+
+        let app_acts_on = |event: &keyboard::Event| {
+            workspace::shortcut(event).is_some()
+                || chrome_keys::Chord::from_event(event).is_some()
+                || panels::shortcut(event, iced::event::Status::Ignored)
+                    .is_some_and(|message| !matches!(message, panels::Message::DismissOverlay))
+        };
+        let mut reserved = 0;
+        for key in candidate_keys() {
+            for modifiers in all_modifiers() {
+                let event = key_event(key.clone(), modifiers, false);
+                if app_acts_on(&event) {
+                    reserved += 1;
+                    assert_eq!(
+                        event_action(&event, NORMAL, KeyContext::default()),
+                        Some(KeyAction::Ignore),
+                        "{key:?} with {modifiers:?} is a shortcut and must not reach the host"
+                    );
+                    // A held key is not sent either.
+                    assert_eq!(
+                        event_action(
+                            &key_event(key.clone(), modifiers, true),
+                            NORMAL,
+                            KeyContext::default()
+                        ),
+                        Some(KeyAction::Ignore),
+                        "{key:?} with {modifiers:?} repeating"
+                    );
+                }
+            }
+        }
+        // Six workspace letters in two cases, six chrome letters in two cases, two Tab chords,
+        // four focus arrows, four resize arrows, three slot arrows and two F6 chords.
+        assert!(reserved >= 12 * 2 + 2 + 4 + 4 + 3 + 2, "{reserved} chords");
+    }
+
+    #[test]
+    fn every_named_chord_is_ignored_by_a_focused_terminal() {
+        let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
+        let mut chords: Vec<(keyboard::Key, Modifiers)> = "twexolpbardf"
+            .chars()
+            .flat_map(|c| {
+                [
+                    (character(&c.to_string()), ICED_CTRL_SHIFT),
+                    (
+                        character(&c.to_ascii_uppercase().to_string()),
+                        ICED_CTRL_SHIFT,
+                    ),
+                ]
+            })
+            .collect();
+        chords.extend([
+            (keyboard::Key::Named(Named::Tab), Modifiers::CTRL),
+            (keyboard::Key::Named(Named::Tab), ICED_CTRL_SHIFT),
+            (keyboard::Key::Named(Named::F6), Modifiers::empty()),
+            (keyboard::Key::Named(Named::F6), Modifiers::SHIFT),
+        ]);
+        for named in [
+            Named::ArrowLeft,
+            Named::ArrowRight,
+            Named::ArrowUp,
+            Named::ArrowDown,
+        ] {
+            chords.push((
+                keyboard::Key::Named(named),
+                Modifiers::ALT | Modifiers::SHIFT,
+            ));
+            chords.push((keyboard::Key::Named(named), ctrl_alt_shift));
+        }
+        for named in [Named::ArrowLeft, Named::ArrowRight, Named::ArrowDown] {
+            chords.push((
+                keyboard::Key::Named(named),
+                Modifiers::CTRL | Modifiers::ALT,
+            ));
+        }
+        for (key, modifiers) in chords {
+            assert_eq!(
+                event_result(key.clone(), modifiers),
+                Some(KeyAction::Ignore),
+                "{key:?} with {modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unreserved_keys_still_encode_as_before() {
+        let sends = |key: keyboard::Key, modifiers: Modifiers, bytes: &[u8]| {
+            assert_eq!(
+                event_result(key.clone(), modifiers),
+                Some(KeyAction::Send(bytes.to_vec())),
+                "{key:?} with {modifiers:?}"
+            );
+        };
+        // Ctrl+Shift combinations that no shortcut uses keep their control codes.
+        sends(character("g"), ICED_CTRL_SHIFT, b"\x07");
+        sends(character("n"), ICED_CTRL_SHIFT, b"\x0e");
+        sends(character("z"), ICED_CTRL_SHIFT, b"\x1a");
+        // Copy and paste keep their local meaning.
+        for (letter, action) in [("c", KeyAction::Copy), ("v", KeyAction::Paste)] {
+            assert_eq!(
+                event_result(character(letter), ICED_CTRL_SHIFT),
+                Some(action)
+            );
+        }
+        // Without Shift the same letters are plain Ctrl codes.
+        sends(character("a"), Modifiers::CTRL, b"\x01");
+        sends(character("d"), Modifiers::CTRL, b"\x04");
+        sends(character("t"), Modifiers::CTRL, b"\x14");
+        // Chords that only look like the reserved ones.
+        sends(
+            keyboard::Key::Named(Named::F6),
+            Modifiers::CTRL,
+            b"\x1b[17;5~",
         );
-        assert_eq!(act(named(NamedKey::F(6), SHIFT), ctx), KeyAction::Ignore);
+        sends(
+            keyboard::Key::Named(Named::ArrowUp),
+            Modifiers::CTRL | Modifiers::ALT,
+            b"\x1b[1;7A",
+        );
+        sends(
+            keyboard::Key::Named(Named::ArrowLeft),
+            Modifiers::SHIFT,
+            b"\x1b[1;2D",
+        );
+        sends(
+            keyboard::Key::Named(Named::Tab),
+            Modifiers::SHIFT,
+            b"\x1b[Z",
+        );
+        sends(keyboard::Key::Named(Named::Tab), Modifiers::empty(), b"\t");
+        // The clipboard prompt's accept chord is handled before this list is asked, and when no
+        // prompt is open it stays an Enter.
+        sends(keyboard::Key::Named(Named::Enter), ICED_CTRL_SHIFT, b"\r");
+        // Only key presses are keys.
         assert_eq!(
-            act(named(NamedKey::F(6), CTRL), ctx),
-            KeyAction::Send(b"\x1b[17;5~".to_vec())
+            event_action(
+                &keyboard::Event::ModifiersChanged(ICED_CTRL_SHIFT),
+                NORMAL,
+                KeyContext::default()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_answered_with_the_armed_chord_even_though_chords_are_reserved() {
+        // `on_keyboard` hands every key to the prompt first and returns, so the reserved list
+        // is never asked while one is open; the chord it answers with is not reserved either.
+        assert_eq!(
+            super::super::clipboard::ACCEPT_CHORD,
+            "Ctrl+Shift+Enter",
+            "the accept chord this test is about"
         );
         assert_eq!(
-            act(named(NamedKey::Up, CTRL_ALT), ctx),
-            KeyAction::Send(b"\x1b[1;7A".to_vec())
+            Reserved::of(&keyboard::Key::Named(Named::Enter), ICED_CTRL_SHIFT),
+            None
+        );
+        assert_eq!(
+            prompt_key(&keyboard::Key::Named(Named::Enter), ICED_CTRL_SHIFT),
+            Some(PromptKey::Enter { chord: true })
         );
     }
 

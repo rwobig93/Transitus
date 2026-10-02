@@ -99,7 +99,7 @@ use std::time::Duration;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::pane_grid::{self, Axis, Direction};
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
 use transitus_term::security_gate::SharedEscapePolicy;
 
@@ -111,6 +111,7 @@ pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
 use crate::windows::FromWindow;
@@ -962,6 +963,9 @@ impl Workspace {
             .into()
     }
 
+    /// The restore offer or layout problem. Its buttons are focusable but the offer never takes
+    /// focus by itself (a terminal that has the keyboard keeps it); Tab reaches them once a
+    /// panel has focus (F6), as everywhere else in the main window.
     fn banner(&self) -> Option<Element<'_, Message>> {
         let content: Element<'_, Message> = if let Some(offer) = &self.persistence.offer {
             row![
@@ -970,8 +974,8 @@ impl Workspace {
                     offer.tile_count()
                 )),
                 space::horizontal(),
-                button(text(strings::WORKSPACE_RESTORE)).on_press(Message::RestoreAccepted),
-                button(text(strings::WORKSPACE_RESTORE_DISMISS))
+                key_button(text(strings::WORKSPACE_RESTORE)).on_press(Message::RestoreAccepted),
+                key_button(text(strings::WORKSPACE_RESTORE_DISMISS))
                     .on_press(Message::RestoreDismissed),
             ]
             .spacing(8)
@@ -1871,6 +1875,37 @@ mod tests {
         assert!(kinds.contains(&"rdp"), "unknown kinds become placeholders");
         assert!(relaunched.take_events().contains(&Event::LayoutRestored));
         assert_eq!(relaunched.tiling.splits()[0].ratio, 0.3);
+    }
+
+    /// The restore offer is reached by Tab and answered with Enter or Space, and it never takes
+    /// focus by itself: it is a question nobody asked in this session, and a terminal that has
+    /// the keyboard keeps it.
+    #[test]
+    fn the_restore_offer_works_from_the_keyboard_and_does_not_take_focus() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(arranged(dir.path()));
+        let mut relaunched = Workspace::new(policy());
+        relaunched.load_persisted(dir.path());
+
+        for key in [Named::Enter, Named::Space] {
+            let banner = relaunched.banner().expect("the offer is shown");
+            let mut probe = Probe::new(banner);
+            assert_eq!(probe.focused_position(), None, "the offer takes no focus");
+            let pressed: Vec<String> = probe
+                .activate_each(key)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect();
+            assert_eq!(
+                pressed,
+                ["[RestoreAccepted]", "[RestoreDismissed]"],
+                "{key:?}"
+            );
+        }
     }
 
     #[test]

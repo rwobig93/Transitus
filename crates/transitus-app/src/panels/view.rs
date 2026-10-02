@@ -7,6 +7,7 @@ use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{STRIP_THICKNESS, SlotPlan, Tab, TabKind};
 use super::{Message, PanelHost, PanelId, Panels, Slot};
+use crate::widgets::key_button::key_button;
 use crate::{layout, strings};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
@@ -254,7 +255,7 @@ fn fill<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
 }
 
 fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<'a, M> {
-    button(text(label).size(TAB_TEXT_SIZE))
+    key_button(text(label).size(TAB_TEXT_SIZE))
         .padding([1.0, PADDING])
         .style(button::text)
         .on_press(message)
@@ -276,7 +277,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         Slot::Left | Slot::Right => host.icon().to_owned(),
         Slot::Bottom => format!("{} {}", host.icon(), host.title()),
     };
-    let tab_button = button(text(label).size(TAB_TEXT_SIZE).center())
+    let tab_button = key_button(text(label).size(TAB_TEXT_SIZE).center())
         .padding([1.0, PADDING])
         .style(style)
         .on_press(wrap(Message::TabClicked(tab.id.clone())));
@@ -321,6 +322,70 @@ fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Eleme
 mod tests {
     use super::*;
     use crate::theme::{ThemeCatalog, floor};
+
+    /// A panel with nothing in it, for the framework's own chrome.
+    struct Blank(&'static str);
+
+    impl PanelHost<Message> for Blank {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "B"
+        }
+        fn slots(&self) -> &[Slot] {
+            &Slot::ALL
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+    }
+
+    fn debug(rows: Vec<Vec<Message>>) -> Vec<String> {
+        rows.into_iter()
+            .map(|messages| format!("{messages:?}"))
+            .collect()
+    }
+
+    /// Tab reaches every button of the panel chrome and Enter or Space presses it: the pin and
+    /// collapse buttons of a docked panel's header, and the edge tab of a collapsed one.
+    #[test]
+    fn the_header_buttons_and_edge_tabs_are_reached_by_tab_and_pressed_by_enter_and_space() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        let _ = panels.update(Message::ToggleCollapsed(PanelId::new("log")));
+        let mut slots = layout::Slots::default();
+        panels.fill_slots(&mut slots, |message| message);
+
+        for key in [Named::Enter, Named::Space] {
+            let left = slots.left.take().expect("left slot");
+            let pressed = debug(Probe::new(left).activate_each(key));
+            assert_eq!(
+                pressed,
+                [
+                    "[TogglePinned(PanelId(\"tree\"))]",
+                    "[ToggleCollapsed(PanelId(\"tree\"))]"
+                ],
+                "{key:?}"
+            );
+
+            let bottom = slots.bottom.take().expect("bottom slot");
+            let pressed = debug(Probe::new(bottom).activate_each(key));
+            assert_eq!(pressed, ["[TabClicked(PanelId(\"log\"))]"], "{key:?}");
+
+            // `fill_slots` made fresh elements for the next key.
+            slots = layout::Slots::default();
+            panels.fill_slots(&mut slots, |message| message);
+        }
+    }
 
     #[test]
     fn the_focused_header_differs_in_its_text_not_only_its_color() {

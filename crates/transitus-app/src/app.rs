@@ -34,7 +34,8 @@
 //!
 //! While any modal is open ([`App::modal_open`]: the session editor, the profile editors, a
 //! session or an RDP prompt) every workspace in every window holds no keyboard (see the
-//! `workspace` module docs) and the panel shortcuts are not listened for. [`App::update`]
+//! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
+//! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
 //! re-derives this after every message, so no dialog has to remember to; closing the last
 //! modal hands the keyboard back to the focused tile's terminal. iced's modal backdrop stops
 //! mouse presses only, so this is what keeps keys typed into a dialog from a live session.
@@ -59,6 +60,7 @@ use transitus_vault::Vault;
 
 use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
+use crate::chrome_keys::{self, Chord};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
@@ -77,7 +79,7 @@ use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::widgets::terminal::TerminalTheme;
-use crate::window_modes::{self, WindowModes};
+use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
 use crate::workspace;
 
@@ -124,6 +126,9 @@ pub enum Message {
     /// Tab or Shift+Tab pressed while a dialog, the settings screen or a panel owns the
     /// keyboard (12-40): moves focus between its fields.
     Focus(FocusMove),
+    /// A chrome shortcut (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP)
+    /// pressed in a window (12-44).
+    Chrome(Option<window::Id>, Chord),
 }
 
 /// The application state.
@@ -307,8 +312,15 @@ impl App {
                 }
                 self.escape_policy.set(self.settings.escape_policy());
                 if let Some(mode) = self.settings.take_window_mode_request() {
-                    self.windows.request_mode(mode, &mut self.settings);
-                    return self.after_windows_changed();
+                    let decision = self.windows.request_mode(mode, &mut self.settings);
+                    let changed = self.after_windows_changed();
+                    // The question that closes tabs takes keyboard focus; nothing else does.
+                    return match decision {
+                        ModeDecision::NeedsConfirmation { .. } => {
+                            Task::batch([changed, window_modes::focus_question()])
+                        }
+                        _ => changed,
+                    };
                 }
             }
             Message::SessionLock(message) => self.session_lock.update(message),
@@ -399,6 +411,10 @@ impl App {
                 return self.rdp_effects(effects, opens_tabs);
             }
             Message::Focus(focus) => return focus.task(),
+            Message::Chrome(window, chord) => {
+                let window = window.unwrap_or_else(|| self.windows.main_window());
+                return self.route_chord(window, chord);
+            }
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -424,6 +440,52 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Runs a chrome shortcut (12-44) the way the matching toolbar or status bar button would.
+    /// Dropped while a modal dialog is open (12-43): a chord already in flight when the dialog
+    /// opened must not act on what is behind it.
+    fn route_chord(&mut self, window: window::Id, chord: Chord) -> Task<Message> {
+        if self.modal_open()
+            || (chord.is_main_window_only() && window != self.windows.main_window())
+        {
+            return Task::none();
+        }
+        match chord {
+            Chord::Settings => self.route(Message::Layout(layout::Message::Show(Screen::Settings))),
+            Chord::Workspace => {
+                let shown = self.route(Message::Layout(layout::Message::Show(Screen::Workspace)));
+                // The keyboard goes back to the workspace's terminal, as when it is clicked.
+                let claimed = self.panels.focus_workspace();
+                let sessions = self.after_windows_changed();
+                Task::batch([shown, claimed, sessions])
+            }
+            Chord::ProfileEditors => self.route(Message::ProfileEditors(
+                profile_editors::Message::Open(profile_editors::ProfileType::Color),
+            )),
+            Chord::Reconnect | Chord::Disconnect | Chord::Sftp => chord
+                .bar_action()
+                .and_then(|action| self.bar_message(window, action))
+                .map_or_else(Task::none, |message| self.route(message)),
+        }
+    }
+
+    /// The message of the status bar button `action` in `window`, when the bar of the session
+    /// in its active tab offers that button right now.
+    fn bar_message(&self, window: window::Id, action: BarAction) -> Option<Message> {
+        let tab = self.windows.workspace(window)?.active_tab()?.id();
+        let sftp_open = self.session_sftp.is_open(tab);
+        if self
+            .sessions
+            .offered_actions(tab, sftp_open)
+            .contains(&action)
+        {
+            Some(Message::Session(session::Message::Bar(tab, action)))
+        } else if self.rdp.offered_actions(tab).contains(&action) {
+            Some(Message::Rdp(rdp_session::Message::Bar(tab, action)))
+        } else {
+            None
+        }
     }
 
     /// Starts or stops the local API server for the settings and the policy (8-3); a server
@@ -744,6 +806,7 @@ impl App {
         Subscription::batch([
             system::theme_changes().map(Message::SystemThemeMode),
             self.panels_subscription(),
+            self.chrome_subscription(),
             self.sftp_subscription(),
             self.session_tree_subscription(),
             FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
@@ -773,6 +836,15 @@ impl App {
         } else {
             panels.map(|(_, message)| Message::Panels(message))
         }
+    }
+
+    /// The chrome chords of every window (Settings, Workspace, Profile editors, Reconnect,
+    /// Disconnect, SFTP), not listened for while a modal dialog is open.
+    fn chrome_subscription(&self) -> Subscription<Message> {
+        if self.modal_open() {
+            return Subscription::none();
+        }
+        chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
     /// Whether a modal dialog is open: the session editor, the profile editors, or a session
@@ -1196,6 +1268,127 @@ mod tests {
         let mut app = app_in(&dir, LockedFields::default());
         for focus in [FocusMove::Next, FocusMove::Previous] {
             assert_eq!(app.update(Message::Focus(focus)).units(), 1, "{focus:?}");
+        }
+    }
+
+    // ---- Chrome shortcuts (12-44) ----
+
+    fn chord_press(letter: &str) -> iced::Event {
+        use crate::workspace::test_support::key_press;
+        key_press(
+            iced::keyboard::Key::Character(letter.into()),
+            iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::SHIFT,
+            None,
+        )
+    }
+
+    fn heard_chords(app: &App, window: window::Id, letter: &str) -> Vec<String> {
+        crate::workspace::test_support::deliver(
+            app.chrome_subscription(),
+            window,
+            &[chord_press(letter)],
+        )
+        .into_iter()
+        .map(|message| format!("{message:?}"))
+        .collect()
+    }
+
+    #[test]
+    fn the_chrome_chords_are_heard_in_every_window_and_do_what_the_toolbar_buttons_do() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        let main = app.windows.main_window();
+
+        // Heard, and tagged with the window they were pressed in.
+        let heard = heard_chords(&app, main, "p");
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert!(heard[0].starts_with("Chrome(Some("), "{heard:?}");
+        assert!(heard[0].ends_with("Settings)"), "{heard:?}");
+        let elsewhere = window::Id::unique();
+        assert!(!heard_chords(&app, elsewhere, "r").is_empty());
+
+        assert_eq!(app.screen, Screen::Workspace);
+        let _ = app.update(Message::Chrome(Some(main), Chord::Settings));
+        assert_eq!(app.screen, Screen::Settings, "Ctrl+Shift+P shows settings");
+        let _ = app.update(Message::Chrome(Some(main), Chord::Workspace));
+        assert_eq!(app.screen, Screen::Workspace, "Ctrl+Shift+B goes back");
+
+        assert!(!app.profile_editors.is_open());
+        let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
+        assert!(app.profile_editors.is_open(), "Ctrl+Shift+A opens them");
+    }
+
+    #[test]
+    fn the_workspace_chord_hands_the_keyboard_back_to_the_terminal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Panels(panels::Message::FocusNext));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+        assert!(!main_terminal_focused(&app));
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::Workspace));
+
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        assert!(main_terminal_focused(&app));
+    }
+
+    #[test]
+    fn the_chrome_chords_are_not_heard_or_acted_on_while_a_modal_is_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        let main = app.windows.main_window();
+        assert!(!heard_chords(&app, main, "p").is_empty());
+
+        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+        assert!(app.modal_open());
+        assert!(heard_chords(&app, main, "p").is_empty(), "not listened for");
+
+        // One that was already in flight when the dialog opened.
+        let _ = app.update(Message::Chrome(Some(main), Chord::Settings));
+        assert_eq!(
+            app.screen,
+            Screen::Workspace,
+            "a dropped chord does nothing"
+        );
+        let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
+        assert!(!app.profile_editors.is_open());
+
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert!(!heard_chords(&app, main, "p").is_empty(), "heard again");
+    }
+
+    #[test]
+    fn the_settings_workspace_and_profile_chords_belong_to_the_main_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+
+        let other = window::Id::unique();
+        let _ = app.update(Message::Chrome(Some(other), Chord::Settings));
+        let _ = app.update(Message::Chrome(Some(other), Chord::ProfileEditors));
+
+        assert_eq!(app.screen, Screen::Workspace);
+        assert!(!app.profile_editors.is_open());
+    }
+
+    #[test]
+    fn a_session_chord_does_nothing_without_a_session_whose_bar_offers_the_action() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+
+        for action in [BarAction::Reconnect, BarAction::Disconnect, BarAction::Sftp] {
+            assert!(app.bar_message(main, action).is_none(), "{action:?}");
+        }
+        for chord in [Chord::Reconnect, Chord::Disconnect, Chord::Sftp] {
+            assert_eq!(
+                app.update(Message::Chrome(Some(main), chord)).units(),
+                0,
+                "{chord:?}: no session, no task"
+            );
         }
     }
 

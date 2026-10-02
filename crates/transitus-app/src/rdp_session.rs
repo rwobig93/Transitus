@@ -46,7 +46,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Task, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
@@ -71,7 +71,9 @@ use crate::dialogs;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::connect::{ConnectionState, SessionConnection};
-use crate::session::status_bar::{BarAction, clean_remote_text};
+use crate::session::status_bar::{
+    BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
+};
 use crate::strings;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
@@ -1007,6 +1009,14 @@ impl RdpSessions {
         Some(bar_view(tab, entry))
     }
 
+    /// The actions the status bar of RDP tab `tab` offers (none when `tab` is not an RDP tab);
+    /// the keyboard shortcuts act only on these.
+    pub fn offered_actions(&self, tab: TabId) -> Vec<BarAction> {
+        self.entries.get(&tab).map_or_else(Vec::new, |entry| {
+            offered_actions(entry.connection.state(), SftpButton::Hidden)
+        })
+    }
+
     /// Draws the first pending dialog over `base`.
     pub fn overlay<'a, M: 'a>(
         &'a self,
@@ -1107,19 +1117,16 @@ impl RdpSessions {
 /// The summary line, the action button, the standing warnings and the last reason.
 fn bar_view(tab: TabId, entry: &Entry) -> Element<'_, Message> {
     let state = entry.connection.state();
-    let action = if state.is_disconnected() {
-        button(text(strings::SESSION_RECONNECT).size(12))
-            .padding([1, 8])
-            .on_press(Message::Bar(tab, BarAction::Reconnect))
-    } else {
-        button(text(strings::SESSION_DISCONNECT).size(12))
-            .padding([1, 8])
-            .style(button::secondary)
-            .on_press(Message::Bar(tab, BarAction::Disconnect))
-    };
-    let summary = row![text(entry.summary()).size(13), space::horizontal(), action]
+    let mut summary = row![text(entry.summary()).size(13), space::horizontal()]
         .spacing(8)
         .align_y(Alignment::Center);
+    for action in offered_actions(state, SftpButton::Hidden) {
+        summary = summary.push(action_button(
+            action,
+            SftpButton::Hidden,
+            Message::Bar(tab, action),
+        ));
+    }
     let mut lines = column![summary].spacing(2);
     for warning in entry.warnings() {
         lines = lines.push(text(warning).size(13).style(text::danger));

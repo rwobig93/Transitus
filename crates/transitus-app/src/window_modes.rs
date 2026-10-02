@@ -64,7 +64,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, container, row, space, text};
+use iced::widget::{self, button, container, row, space, text};
 use iced::{Alignment, Element, Length, Size, Subscription, Task, window};
 use transitus_core::settings::WindowMode;
 use transitus_term::security_gate::SharedEscapePolicy;
@@ -72,10 +72,22 @@ use transitus_term::security_gate::SharedEscapePolicy;
 use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::settings_screen::SettingsModel;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, Workspace};
+
+/// The Cancel button of the mode-switch question: the safe answer, so it is the button that
+/// takes keyboard focus when the question appears (see [`focus_question`]).
+const MODE_SWITCH_CANCEL_ID: widget::Id = widget::Id::new("mode-switch-cancel");
+
+/// Moves keyboard focus to the mode-switch question's Cancel button. The question interrupts
+/// the user with a decision that closes tabs, so it takes focus when it appears; Cancel is the
+/// non-destructive answer, so an Enter typed in passing never confirms it.
+pub fn focus_question<M: Send + 'static>() -> Task<M> {
+    widget::operation::focus(MODE_SWITCH_CANCEL_ID)
+}
 
 const MAIN_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
 const MAIN_WINDOW_MIN_SIZE: Size = Size::new(640.0, 400.0);
@@ -633,10 +645,12 @@ impl WindowModes {
         let content = row![
             text(strings::window_mode_switch_confirm(tabs)),
             space::horizontal(),
-            button(text(strings::WINDOW_MODE_SWITCH_ACCEPT))
+            key_button(text(strings::WINDOW_MODE_SWITCH_ACCEPT))
                 .style(button::danger)
                 .on_press(Message::ConfirmModeSwitch),
-            button(text(strings::WINDOW_MODE_SWITCH_CANCEL)).on_press(Message::CancelModeSwitch),
+            key_button(text(strings::WINDOW_MODE_SWITCH_CANCEL))
+                .id(MODE_SWITCH_CANCEL_ID)
+                .on_press(Message::CancelModeSwitch),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -903,6 +917,45 @@ mod tests {
             WindowMode::Central,
             "a stale confirm does nothing"
         );
+    }
+
+    /// The mode-switch question is a decision that closes tabs: it takes keyboard focus when it
+    /// appears, on the safe answer, and both answers work from the keyboard.
+    #[test]
+    fn the_mode_switch_question_takes_focus_on_cancel_and_both_answers_use_the_keyboard() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut h = Harness::new(WindowMode::Central);
+        h.open_session("router", "s1");
+        let decision = h
+            .modes
+            .request_mode(WindowMode::SessionList, &mut h.settings);
+        assert_eq!(decision, ModeDecision::NeedsConfirmation { tabs: 1 });
+
+        let mut probe = Probe::new(h.modes.confirmation_view().expect("question shown"));
+        assert_eq!(probe.focused(), None, "nothing is focused before the task");
+        assert_eq!(probe.apply(focus_question::<Message>()), 1);
+        assert_eq!(
+            probe.focused(),
+            Some(named("mode-switch-cancel")),
+            "Cancel, not the destructive answer"
+        );
+
+        for key in [Named::Enter, Named::Space] {
+            let mut probe = Probe::new(h.modes.confirmation_view().expect("question shown"));
+            let pressed: Vec<String> = probe
+                .activate_each(key)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect();
+            assert_eq!(
+                pressed,
+                ["[ConfirmModeSwitch]", "[CancelModeSwitch]"],
+                "{key:?}"
+            );
+        }
     }
 
     #[test]

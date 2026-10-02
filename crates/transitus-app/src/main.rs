@@ -5,6 +5,7 @@
 
 mod app;
 mod automation;
+mod chrome_keys;
 #[cfg(test)]
 mod contrast;
 mod dialogs;

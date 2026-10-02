@@ -1,0 +1,264 @@
+//! Keyboard shortcuts for the window chrome outside the panels and the workspace (plan item
+//! 12-44): the toolbar's Settings, Workspace and Profile editors, and the session status bar's
+//! Reconnect, Disconnect and SFTP actions.
+//!
+//! The chrome's buttons are focusable (`widgets::key_button`), but Tab does not reach them
+//! while a terminal owns the keyboard (Tab belongs to the host there, see `dialogs::focus`), so
+//! each action also has a chord that works wherever the keyboard is.
+//!
+//! | Keys | Action |
+//! |------|--------|
+//! | Ctrl+Shift+P | Show the settings screen |
+//! | Ctrl+Shift+B | Back to the workspace (and the keyboard to its terminal) |
+//! | Ctrl+Shift+A | Open the profile editors |
+//! | Ctrl+Shift+R | Reconnect the session of the active tab (when its bar offers Reconnect) |
+//! | Ctrl+Shift+D | Disconnect the session of the active tab (when its bar offers Disconnect) |
+//! | Ctrl+Shift+F | Open or close the SFTP panel of the active SSH tab (when its bar offers it) |
+//!
+//! The family is the workspace's (Ctrl+Shift+letter, `workspace::shortcut`) and no letter is
+//! shared with it or with the terminal's copy and paste. No chord uses Alt, so AltGr layouts
+//! cannot type one by accident. `App` drops the chords while a modal dialog is open (12-43),
+//! and a chord that names an action the status bar does not offer in the session's state does
+//! nothing (`session::status_bar::offered_actions`).
+//!
+//! # The terminal must not also send them
+//!
+//! A chord handled here must not reach the remote host as well. [`Chord::from_letter`] is the
+//! predicate for that: the terminal's reserved-key check (`widgets::terminal::input`) is meant
+//! to consult it next to `workspace::shortcut` (plan item 12-51).
+
+use iced::keyboard::{self, Key};
+use iced::{Subscription, event, window};
+
+use crate::session::status_bar::BarAction;
+use crate::windows::FromWindow;
+
+/// A chrome shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chord {
+    Settings,
+    Workspace,
+    ProfileEditors,
+    Reconnect,
+    Disconnect,
+    Sftp,
+}
+
+impl Chord {
+    pub const ALL: [Chord; 6] = [
+        Chord::Settings,
+        Chord::Workspace,
+        Chord::ProfileEditors,
+        Chord::Reconnect,
+        Chord::Disconnect,
+        Chord::Sftp,
+    ];
+
+    /// The letter that, with Ctrl and Shift, makes this chord.
+    pub const fn letter(self) -> char {
+        match self {
+            Chord::Settings => 'p',
+            Chord::Workspace => 'b',
+            Chord::ProfileEditors => 'a',
+            Chord::Reconnect => 'r',
+            Chord::Disconnect => 'd',
+            Chord::Sftp => 'f',
+        }
+    }
+
+    /// The chord a key press stands for: exactly Ctrl and Shift (no Alt or Logo) with one of
+    /// the chord letters, in either case.
+    pub fn from_letter(
+        letter: &str,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        logo: bool,
+    ) -> Option<Self> {
+        if !(ctrl && shift && !alt && !logo) {
+            return None;
+        }
+        let mut chars = letter.chars();
+        let letter = chars.next()?.to_ascii_lowercase();
+        if chars.next().is_some() {
+            return None;
+        }
+        Self::ALL.into_iter().find(|chord| chord.letter() == letter)
+    }
+
+    /// The chord a keyboard event stands for. Key repeat never counts: holding the keys must
+    /// not reconnect or toggle again and again.
+    pub fn from_event(event: &keyboard::Event) -> Option<Self> {
+        let keyboard::Event::KeyPressed {
+            key: Key::Character(letter),
+            modifiers,
+            repeat: false,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        Self::from_letter(
+            letter.as_str(),
+            modifiers.control(),
+            modifiers.shift(),
+            modifiers.alt(),
+            modifiers.logo(),
+        )
+    }
+
+    /// The status bar action this chord triggers, for the session chords.
+    pub const fn bar_action(self) -> Option<BarAction> {
+        match self {
+            Chord::Reconnect => Some(BarAction::Reconnect),
+            Chord::Disconnect => Some(BarAction::Disconnect),
+            Chord::Sftp => Some(BarAction::Sftp),
+            Chord::Settings | Chord::Workspace | Chord::ProfileEditors => None,
+        }
+    }
+
+    /// Whether this chord acts on the main window's chrome (the others act on the session of
+    /// the window the keys were pressed in).
+    pub const fn is_main_window_only(self) -> bool {
+        self.bar_action().is_none()
+    }
+}
+
+/// The chrome chords of every window, each tagged with the window it was pressed in.
+pub fn subscription() -> Subscription<FromWindow<Chord>> {
+    event::listen_with(key_event)
+}
+
+fn key_event(
+    event: iced::Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Chord>> {
+    match event {
+        iced::Event::Keyboard(event) => {
+            Chord::from_event(&event).map(|chord| (Some(window), chord))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::{Location, Modifiers, key};
+
+    use super::*;
+
+    fn press(letter: &str, modifiers: Modifiers, repeat: bool) -> keyboard::Event {
+        let key = Key::Character(letter.into());
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat,
+        }
+    }
+
+    const CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
+
+    #[test]
+    fn each_chord_is_ctrl_shift_and_its_letter_in_either_case() {
+        let expected = [
+            ("p", Chord::Settings),
+            ("b", Chord::Workspace),
+            ("a", Chord::ProfileEditors),
+            ("r", Chord::Reconnect),
+            ("d", Chord::Disconnect),
+            ("f", Chord::Sftp),
+        ];
+        for (letter, chord) in expected {
+            assert_eq!(
+                Chord::from_event(&press(letter, CTRL_SHIFT, false)),
+                Some(chord)
+            );
+            assert_eq!(
+                Chord::from_event(&press(&letter.to_uppercase(), CTRL_SHIFT, false)),
+                Some(chord),
+                "Shift makes the letter upper case"
+            );
+            assert_eq!(chord.letter().to_string(), letter);
+        }
+        assert_eq!(
+            expected.len(),
+            Chord::ALL.len(),
+            "every chord is covered here"
+        );
+    }
+
+    #[test]
+    fn other_modifiers_repeat_and_other_keys_are_not_chords() {
+        for modifiers in [
+            Modifiers::empty(),
+            Modifiers::CTRL,
+            Modifiers::SHIFT,
+            Modifiers::ALT | Modifiers::SHIFT,
+            CTRL_SHIFT | Modifiers::ALT,
+            CTRL_SHIFT | Modifiers::LOGO,
+        ] {
+            for chord in Chord::ALL {
+                assert_eq!(
+                    Chord::from_event(&press(&chord.letter().to_string(), modifiers, false)),
+                    None,
+                    "{chord:?} with {modifiers:?}"
+                );
+            }
+        }
+        assert_eq!(
+            Chord::from_event(&press("r", CTRL_SHIFT, true)),
+            None,
+            "a held key does not repeat the action"
+        );
+        for other in ["t", "w", "c", "v", "x", "pp", ""] {
+            assert_eq!(
+                Chord::from_event(&press(other, CTRL_SHIFT, false)),
+                None,
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_chord_letter_is_taken_by_the_workspace_or_the_terminal() {
+        use crate::workspace;
+
+        let mut letters = Vec::new();
+        for chord in Chord::ALL {
+            let letter = chord.letter();
+            assert!(!letters.contains(&letter), "{letter} is used twice");
+            letters.push(letter);
+            assert_eq!(
+                workspace::shortcut(&press(&letter.to_string(), CTRL_SHIFT, false)),
+                None,
+                "{chord:?} clashes with a workspace chord"
+            );
+            // Copy and paste.
+            assert!(!matches!(letter, 'c' | 'v'));
+        }
+    }
+
+    #[test]
+    fn only_the_session_chords_name_a_status_bar_action() {
+        let actions: Vec<_> = Chord::ALL.into_iter().map(Chord::bar_action).collect();
+        assert_eq!(
+            actions,
+            [
+                None,
+                None,
+                None,
+                Some(BarAction::Reconnect),
+                Some(BarAction::Disconnect),
+                Some(BarAction::Sftp)
+            ]
+        );
+        for chord in Chord::ALL {
+            assert_eq!(chord.is_main_window_only(), chord.bar_action().is_none());
+        }
+    }
+}

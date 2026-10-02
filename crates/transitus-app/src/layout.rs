@@ -21,10 +21,11 @@
 //! This module also owns which [`Screen`] the workspace region shows, since the toolbar's
 //! navigation buttons are the only thing that changes it.
 
-use iced::widget::{button, column, container, row, space, stack, text};
+use iced::widget::{column, container, row, space, stack, text};
 use iced::{Alignment, Element, Length};
 
 use crate::strings;
+use crate::widgets::key_button::key_button;
 
 /// A named region of the main window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +191,7 @@ fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
 pub fn toolbar(active: Screen) -> Element<'static, Message> {
     let nav = |label: &'static str, screen: Screen| {
         let target = (active != screen).then_some(Message::Show(screen));
-        button(text(label)).on_press_maybe(target)
+        key_button(text(label)).on_press_maybe(target)
     };
 
     row![
@@ -227,6 +228,31 @@ mod tests {
 
         update(&mut screen, Message::Show(Screen::Workspace));
         assert_eq!(screen, Screen::Workspace);
+    }
+
+    /// The toolbar's navigation is reached by Tab and pressed by Enter or Space, and the button
+    /// of the screen already showing is neither focusable nor pressable.
+    #[test]
+    fn the_toolbar_navigation_works_from_the_keyboard() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        for (active, target) in [
+            (Screen::Workspace, Screen::Settings),
+            (Screen::Settings, Screen::Workspace),
+        ] {
+            for key in [Named::Enter, Named::Space] {
+                let mut probe = Probe::new(toolbar(active));
+                let pressed = probe.activate_each(key);
+
+                assert_eq!(pressed.len(), 1, "only the other screen's button");
+                assert!(
+                    matches!(pressed[0].as_slice(), [Message::Show(shown)] if *shown == target),
+                    "{active:?} {key:?}: {pressed:?}"
+                );
+            }
+        }
     }
 
     #[test]

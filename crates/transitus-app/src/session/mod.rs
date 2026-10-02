@@ -1020,6 +1020,19 @@ impl Sessions {
         ))
     }
 
+    /// The actions the status bar of session tab `tab` offers (none when `tab` is not a
+    /// session tab); the keyboard shortcuts act only on these.
+    pub fn offered_actions(&self, tab: TabId, sftp_open: bool) -> Vec<BarAction> {
+        self.entries.get(&tab).map_or_else(Vec::new, |entry| {
+            let sftp = SftpButton::for_session(
+                entry.status.protocol(),
+                entry.connection.state(),
+                sftp_open,
+            );
+            status_bar::offered_actions(entry.connection.state(), sftp)
+        })
+    }
+
     /// Draws the first pending prompt over `base` (every window shows it, so it is seen
     /// wherever the session is).
     pub fn overlay<'a, M: 'a>(

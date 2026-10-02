@@ -385,6 +385,20 @@ impl Dock {
         self.layout.slot_mut(slot).size = size;
     }
 
+    /// Grows (positive `delta`) or shrinks `slot`'s docked area by `delta` logical pixels, the
+    /// keyboard's counterpart of a drag, clamped to the slot's bounds. Does nothing while a
+    /// drag is in progress or when no panel is docked in the slot. Returns whether the size
+    /// changed.
+    pub fn resize_by(&mut self, slot: Slot, delta: f32) -> bool {
+        if self.drag.is_some() || !delta.is_finite() || self.plan(slot).docked.is_empty() {
+            return false;
+        }
+        let current = self.layout.slot(slot).size;
+        let size = (current + delta).clamp(slot.min_size(), slot.max_size());
+        self.layout.slot_mut(slot).size = size;
+        size != current
+    }
+
     /// Ends the drag; returns whether one was in progress.
     pub fn end_resize(&mut self) -> bool {
         self.drag.take().is_some()

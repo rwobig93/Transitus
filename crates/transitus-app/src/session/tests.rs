@@ -522,11 +522,26 @@ async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
     let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
     states_until(&mut h, tab, is_connected).await;
     let tasks: TaskProbe = h.sessions.task_probe(tab).expect("live");
+    // The keyboard shortcuts act on what the bar offers: Disconnect while connected.
+    assert_eq!(
+        h.sessions.offered_actions(tab, false),
+        [BarAction::Disconnect]
+    );
+    assert!(
+        h.sessions
+            .offered_actions(TabId::test(u64::MAX), false)
+            .is_empty()
+    );
 
     bar(&mut h, tab, BarAction::Disconnect);
     assert_eq!(
         state(&h, tab),
         ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+    );
+    assert_eq!(
+        h.sessions.offered_actions(tab, false),
+        [BarAction::Reconnect],
+        "Reconnect once disconnected"
     );
     assert!(!h.sessions.send(tab, b"x"), "nothing to send to");
     wait_until(|| tasks.active() == 0).await;

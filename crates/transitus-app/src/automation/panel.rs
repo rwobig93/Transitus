@@ -186,7 +186,7 @@ impl ScriptsPanel {
             let label = strings::scripts_run_label(&run.name, run.state);
             let cancel = (run.state == ScriptRunState::Running).then_some(Message::Cancel(run.id));
             row![
-                button(text(label).size(TEXT_SIZE))
+                key_button(text(label).size(TEXT_SIZE))
                     .style(if self.selected == Some(run.id) {
                         button::primary
                     } else {
@@ -271,6 +271,45 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
 mod tests {
     use super::*;
     use crate::panels::focus_probe::{Probe, named};
+
+    /// Every control of the panel, including the run list's select buttons, is reached by Tab
+    /// and pressed by Enter or Space.
+    #[test]
+    fn every_scripts_panel_control_works_from_the_keyboard() {
+        use iced::keyboard::key::Named;
+        use transitus_script::api::EngineId;
+
+        let mut panel = ScriptsPanel::default();
+        panel.set_library(
+            Path::new("scripts"),
+            vec![LibraryScript {
+                name: "backup.lua".to_owned(),
+                path: PathBuf::from("scripts/backup.lua"),
+                engine: EngineId::Lua,
+            }],
+        );
+        panel.set_notice("a notice".to_owned());
+        panel.started(RunId(7), "backup.lua".to_owned(), CancelToken::new());
+
+        for key in [Named::Enter, Named::Space] {
+            let pressed: Vec<String> = Probe::new(panel.content())
+                .activate_each(key)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect();
+            assert_eq!(
+                pressed,
+                [
+                    "[Refresh]",
+                    "[DismissNotice]",
+                    "[Run(\"backup.lua\")]",
+                    "[Select(RunId(7))]",
+                    "[Cancel(RunId(7))]",
+                ],
+                "{key:?}"
+            );
+        }
+    }
 
     #[test]
     fn focusing_the_panel_lands_on_the_refresh_button() {

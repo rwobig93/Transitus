@@ -22,6 +22,7 @@ use transitus_ssh::profile::{LegacyReport, legacy_in_use};
 
 use super::connect::ConnectionState;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 
 /// Longest banner excerpt shown in the bar, in characters.
 const MAX_BANNER_CHARS: usize = 240;
@@ -249,6 +250,45 @@ impl SftpButton {
     }
 }
 
+/// The actions the bar offers a session in `state`, in the order the buttons are drawn: the
+/// SFTP toggle when [`SftpButton`] shows one, then Reconnect for a disconnected session or
+/// Disconnect otherwise. The keyboard shortcuts for these actions (`chrome_keys`) apply only to
+/// what this lists, so a shortcut never does what the bar would not offer.
+pub fn offered_actions(state: &ConnectionState, sftp: SftpButton) -> Vec<BarAction> {
+    let mut actions = Vec::new();
+    if sftp != SftpButton::Hidden {
+        actions.push(BarAction::Sftp);
+    }
+    actions.push(if state.is_disconnected() {
+        BarAction::Reconnect
+    } else {
+        BarAction::Disconnect
+    });
+    actions
+}
+
+/// One of the bar's buttons: focusable, so Tab reaches it and Enter or Space press it.
+pub fn action_button<'a, M: Clone + 'a>(
+    action: BarAction,
+    sftp: SftpButton,
+    message: M,
+) -> Element<'a, M> {
+    let label = match action {
+        BarAction::Reconnect => strings::SESSION_RECONNECT,
+        BarAction::Disconnect => strings::SESSION_DISCONNECT,
+        BarAction::Sftp if sftp == SftpButton::Close => strings::SESSION_SFTP_CLOSE,
+        BarAction::Sftp => strings::SESSION_SFTP_OPEN,
+    };
+    let control = key_button(text(label).size(12))
+        .padding([1, 8])
+        .on_press(message);
+    if action == BarAction::Reconnect {
+        control.into()
+    } else {
+        control.style(button::secondary).into()
+    }
+}
+
 /// The bar for one session: the summary line with its action buttons, then one line per
 /// warning, then the banner excerpt.
 pub fn view<'a, M: Clone + 'a>(
@@ -257,33 +297,13 @@ pub fn view<'a, M: Clone + 'a>(
     sftp: SftpButton,
     on_action: impl Fn(BarAction) -> M,
 ) -> Element<'a, M> {
-    let action = if state.is_disconnected() {
-        button(text(strings::SESSION_RECONNECT).size(12))
-            .padding([1, 8])
-            .on_press(on_action(BarAction::Reconnect))
-    } else {
-        button(text(strings::SESSION_DISCONNECT).size(12))
-            .padding([1, 8])
-            .style(button::secondary)
-            .on_press(on_action(BarAction::Disconnect))
-    };
     let mut summary = row![text(status.summary(state)).size(13), space::horizontal()]
         .spacing(8)
         .align_y(Alignment::Center);
-    let sftp_label = match sftp {
-        SftpButton::Hidden => None,
-        SftpButton::Open => Some(strings::SESSION_SFTP_OPEN),
-        SftpButton::Close => Some(strings::SESSION_SFTP_CLOSE),
-    };
-    if let Some(label) = sftp_label {
-        summary = summary.push(
-            button(text(label).size(12))
-                .padding([1, 8])
-                .style(button::secondary)
-                .on_press(on_action(BarAction::Sftp)),
-        );
+    for action in offered_actions(state, sftp) {
+        summary = summary.push(action_button(action, sftp, on_action(action)));
     }
-    let mut lines = column![summary.push(action)].spacing(2);
+    let mut lines = column![summary].spacing(2);
     for warning in status.warnings() {
         lines = lines.push(text(warning.text()).size(13).style(text::danger));
     }
@@ -438,6 +458,65 @@ mod tests {
         );
         let long = clean_remote_text(&"x".repeat(500), 10);
         assert_eq!(long.chars().count(), 11);
+    }
+
+    /// Every state's bar: Tab reaches each button and Enter or Space presses it, and the
+    /// buttons are exactly the actions `offered_actions` lists (the ones the shortcuts use).
+    #[test]
+    fn the_bar_buttons_are_reached_and_pressed_from_the_keyboard() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let status = SessionStatus::new(Protocol::Ssh, "alice@h:22");
+        let cases = [
+            (
+                ConnectionState::Connected,
+                SftpButton::Open,
+                vec![BarAction::Sftp, BarAction::Disconnect],
+            ),
+            (
+                ConnectionState::Connected,
+                SftpButton::Close,
+                vec![BarAction::Sftp, BarAction::Disconnect],
+            ),
+            (
+                ConnectionState::Connecting,
+                SftpButton::Hidden,
+                vec![BarAction::Disconnect],
+            ),
+            (
+                ConnectionState::Reconnecting,
+                SftpButton::Hidden,
+                vec![BarAction::Disconnect],
+            ),
+            (
+                ConnectionState::Disconnected(
+                    super::super::connect::DisconnectReason::ConnectionLost { detail: None },
+                ),
+                SftpButton::Hidden,
+                vec![BarAction::Reconnect],
+            ),
+        ];
+        for (state, sftp, expected) in cases {
+            assert_eq!(
+                offered_actions(&state, sftp),
+                expected,
+                "{state:?} {sftp:?}"
+            );
+            for key in [Named::Enter, Named::Space] {
+                let mut probe = Probe::new(view(&status, &state, sftp, |action| action));
+                let pressed: Vec<Vec<BarAction>> = probe.activate_each(key);
+                let pressed: Vec<BarAction> = pressed
+                    .into_iter()
+                    .map(|messages| {
+                        assert_eq!(messages.len(), 1, "one press, one action");
+                        messages[0]
+                    })
+                    .collect();
+                assert_eq!(pressed, expected, "{state:?} {sftp:?} {key:?}");
+            }
+        }
     }
 
     #[test]

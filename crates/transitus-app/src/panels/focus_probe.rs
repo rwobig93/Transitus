@@ -100,6 +100,80 @@ impl<'a, M: 'a> Probe<'a, M> {
     }
 }
 
+impl<'a, M: 'a> Probe<'a, M> {
+    /// How many widgets take keyboard focus.
+    pub fn focusable_count(&mut self) -> usize {
+        let mut seen = Seen::default();
+        self.ui.operate(&self.renderer, &mut seen);
+        seen.seen.len()
+    }
+
+    /// The position, in focus order, of the focused widget.
+    pub fn focused_position(&mut self) -> Option<usize> {
+        let mut seen = Seen::default();
+        self.ui.operate(&self.renderer, &mut seen);
+        seen.seen.iter().position(|(_, focused)| *focused)
+    }
+
+    /// Feeds `events` to the view and returns the messages they produced.
+    pub fn send(&mut self, events: &[iced::Event]) -> Vec<M> {
+        let mut messages = Vec::new();
+        self.ui.update(
+            events,
+            iced::mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
+    /// Tabs to each focusable widget in turn (`focus_next`, as the Tab key does) and taps `key`
+    /// on it (a press then a release); returns the messages each tap produced, in focus order.
+    /// Panics when `focus_next` does not land on the next widget in order, so a control the
+    /// keyboard cannot reach fails the test instead of being skipped.
+    pub fn activate_each(&mut self, key: iced::keyboard::key::Named) -> Vec<Vec<M>> {
+        let count = self.focusable_count();
+        (0..count)
+            .map(|index| {
+                self.apply(iced::widget::operation::focus_next::<()>());
+                assert_eq!(
+                    self.focused_position(),
+                    Some(index),
+                    "focus_next reaches focusable {index} of {count}"
+                );
+                self.send(&[key_event(true, key), key_event(false, key)])
+            })
+            .collect()
+    }
+}
+
+fn key_event(pressed: bool, key: iced::keyboard::key::Named) -> iced::Event {
+    use iced::keyboard;
+    let key = keyboard::Key::Named(key);
+    let physical_key =
+        keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified);
+    iced::Event::Keyboard(if pressed {
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key,
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        }
+    } else {
+        keyboard::Event::KeyReleased {
+            key: key.clone(),
+            modified_key: key,
+            physical_key,
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+        }
+    })
+}
+
 /// How an id prints, to compare with [`Probe::focused`].
 pub fn named(id: impl Into<Id>) -> String {
     format!("{:?}", id.into())

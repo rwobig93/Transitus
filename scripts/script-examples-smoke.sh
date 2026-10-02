@@ -48,6 +48,9 @@ output="$(run examples/js/update-jump-host.js "${jump[@]}" --arg apply=true)"
 expect_last "$output" "done: 1 updated"
 
 cat >"$work/check-store.lua" <<'LUA'
+-- transitus:capabilities
+-- api = ["sessions:read"]
+
 local function find(items, name)
 	for _, item in ipairs(items) do
 		if item.name == name then

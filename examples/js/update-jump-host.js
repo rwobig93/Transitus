@@ -1,6 +1,9 @@
+// transitus:capabilities
+// api = ["sessions:read", "sessions:write"]
+
 // Points every SSH session whose name contains a filter at a jump host (another saved
-// session), changing nothing unless `apply=true` is passed. It uses only the automation API, so
-// it has no capability manifest and is granted nothing else.
+// session), changing nothing unless `apply=true` is passed. It reads and saves sessions through
+// the automation API and is granted nothing else: no files, programs, endpoints or tabs.
 //
 // Arguments (transitus.args):
 //   jump    name of the session to use as the jump host            (required)

@@ -10,8 +10,12 @@ Scripts create and organise sessions, open connections, type into terminals and 
 2. Save this as `hello.lua` in that folder
 
    ```lua
+   -- transitus:capabilities
+   -- api = ["sessions:read"]
    print("sessions: " .. #transitus.sessions.list())
    ```
+
+   The first two lines are its [manifest](#capabilities-what-a-script-may-touch): they let it read the saved sessions
 
 3. Choose **Refresh**. `hello.lua` appears in the list
 4. Choose **Run**. The row reads `hello.lua - running`, then `hello.lua - finished`, and the output `sessions: 12` appears in its log below
@@ -52,10 +56,11 @@ The exact names and types are generated from the API model: `crates/transitus-sc
 
 ## Capabilities: what a script may touch
 
-A script gets the API and nothing else, unless its manifest asks for more. The manifest is a comment block at the top of the script, right after a `transitus:capabilities` line, written in TOML:
+A script gets nothing but `transitus.api.version` unless its manifest asks for more. The manifest is a comment block at the top of the script, right after a `transitus:capabilities` line, written in TOML:
 
 ```lua
 -- transitus:capabilities
+-- api = ["sessions:read", "tabs:write"]
 -- filesystem = ["reports"]
 -- exec = ["/usr/bin/ping"]
 -- network = ["intranet.example:8080"]
@@ -64,12 +69,15 @@ A script gets the API and nothing else, unless its manifest asks for more. The m
 
 | Key | Grants | Through |
 | --- | --- | --- |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `tabs:read`, `tabs:write`, `vault:list` | The [API](#the-api) groups |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
 | `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |
 | `vault` | Read the secret of the listed vault entries | `transitus.vault.resolve` |
 
 Everything is denied unless listed, and asking for anything else is an error rather than a prompt. An unknown key in the manifest is an error, so a typo cannot widen what a script may do. Paths are resolved before the check, so `..` and symbolic links cannot reach outside the granted folders. Reads, command output and network replies are capped at 4 MiB. A vault secret reaches the script as an opaque value that prints as `<secret>` and never reaches the log. Resolving one needs an unlocked vault, which the app cannot open yet (see [Vault](vault.md))
+
+The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into every open tab, including SSH sessions you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path. What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](../scripting-examples.md#api-scopes-and-the-sandbox)
 
 Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](../scripting-examples.md#the-python-client)
 
@@ -85,6 +93,6 @@ Script output goes to the Scripts panel only, never to the application log, and 
 | --- | --- | --- |
 | "The scripts folder could not be read: ..." | The folder is not readable | Check permissions on the `scripts` folder |
 | "Scripting is not available: the automation API could not be opened" | The stores could not be opened | Check the data folder and restart |
-| `permission_denied` error in a script | The manifest does not grant what the script uses | Add the entry to `transitus:capabilities` |
+| `permission_denied` error in a script | The manifest does not grant what the script uses, for example ``needs the `sessions:read` API scope`` | Add the entry or scope to `transitus:capabilities` |
 | `the script exceeded its time limit` (or memory, or instruction limit) | A run passed one of the limits | Simplify the script, or give waits a `timeout_ms` |
 | `... is locked by the administrator policy` | The write changes a locked field | Leave that field unchanged |

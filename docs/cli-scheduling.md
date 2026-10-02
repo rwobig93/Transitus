@@ -13,6 +13,8 @@ Prerequisites: Transitus installed. `transitus-cli` sits next to the `transitus`
 1. Save this script as `hello.lua`
 
    ```lua
+   -- transitus:capabilities
+   -- api = ["sessions:read"]
    print("sessions: " .. #transitus.sessions.list())
    ```
 

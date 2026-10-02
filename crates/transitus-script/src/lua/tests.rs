@@ -2,7 +2,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::api::{CancelToken, ErrorKind, TabId};
-use crate::host::test_support::{Fixture, SECRET};
+use crate::host::test_support::{Fixture, Lang, SECRET, lua_literal};
 use crate::host::{Limits, LogStream};
 
 fn run(fixture: &Fixture, source: &str) -> Result<(), crate::api::ScriptError> {
@@ -146,7 +146,8 @@ fn the_wall_clock_limit_ends_a_blocked_api_call() {
     let started = Instant::now();
 
     let (result, _) = fixture.run_lua(
-        r#"transitus.tabs.wait_for{ tab = 1, pattern = "$ ", timeout_ms = 60000 }"#,
+        "-- transitus:capabilities\n-- api = [\"tabs:read\"]\n\
+         transitus.tabs.wait_for{ tab = 1, pattern = \"$ \", timeout_ms = 60000 }",
         limits,
         CancelToken::new(),
     );
@@ -160,6 +161,8 @@ fn the_wall_clock_limit_ends_a_blocked_api_call() {
 fn the_api_is_callable_with_tables_and_returns_tables() {
     let fixture = Fixture::new();
     let source = r#"
+        -- transitus:capabilities
+        -- api = ["sessions:read", "sessions:write", "tabs:write"]
         local folder = transitus.folders.create{ name = "lab" }
         local session = transitus.sessions.create{
             name = "core-sw1", folder = folder.id,
@@ -192,7 +195,8 @@ fn an_api_error_keeps_its_kind_and_a_lua_error_its_location() {
 
     let missing = run(
         &fixture,
-        r#"transitus.sessions.get{ id = "6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10" }"#,
+        "-- transitus:capabilities\n-- api = [\"sessions:read\"]\n\
+         transitus.sessions.get{ id = \"6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10\" }",
     )
     .expect_err("missing");
     let failed = run(&fixture, "local x = 1\nerror(\"boom\")").expect_err("error");
@@ -225,7 +229,9 @@ fn a_vault_secret_needs_its_capability_and_never_reaches_the_log() {
         transitus.tabs.send_text{{ tab = 1, text = secret }}
         "#
     );
-    let granted = format!("-- transitus:capabilities\n-- vault = [\"{id}\"]\n{use_secret}");
+    let granted = format!(
+        "-- transitus:capabilities\n-- api = [\"tabs:write\"]\n-- vault = [\"{id}\"]\n{use_secret}"
+    );
 
     let denied = run(&fixture, &use_secret).expect_err("no capability");
     let (result, log) = fixture.run_lua(&granted, Limits::default(), CancelToken::new());
@@ -271,4 +277,34 @@ fn a_filesystem_grant_does_not_reach_outside_by_relative_paths() {
         .expect_err(path);
         assert_eq!(err.kind, ErrorKind::PermissionDenied, "{path}: {err}");
     }
+}
+
+/// The statement calling API method `method` with `params`, for the 12-2 gating cases.
+fn lua_call(method: &str, params: &serde_json::Value) -> String {
+    if params.is_null() {
+        format!("transitus.{method}()\n")
+    } else {
+        format!("transitus.{method}({})\n", lua_literal(params))
+    }
+}
+
+const LUA: Lang = Lang {
+    comment: "--",
+    call: lua_call,
+    run,
+};
+
+#[test]
+fn every_api_method_needs_its_scope() {
+    LUA.assert_every_method_needs_its_scope();
+}
+
+#[test]
+fn a_telnet_session_is_no_tcp_client_without_write_scopes() {
+    LUA.assert_a_telnet_session_is_no_tcp_client();
+}
+
+#[test]
+fn an_rdp_drive_share_needs_a_matching_filesystem_grant() {
+    LUA.assert_a_drive_share_needs_a_filesystem_grant();
 }

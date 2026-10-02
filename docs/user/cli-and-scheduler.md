@@ -9,6 +9,8 @@ Audience: end users who run Transitus scripts without the window, from a termina
 1. Save `hello.lua`
 
    ```lua
+   -- transitus:capabilities
+   -- api = ["sessions:read"]
    print("sessions: " .. #transitus.sessions.list())
    ```
 

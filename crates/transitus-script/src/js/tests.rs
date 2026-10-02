@@ -2,7 +2,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::api::{CancelToken, ErrorKind, ScriptError, TabId};
-use crate::host::test_support::{Fixture, SECRET, write_script};
+use crate::host::test_support::{Fixture, Lang, SECRET, write_script};
 use crate::host::{EngineRegistry, Limits, LogStream, MemoryLog, ScriptHost};
 use std::sync::Arc;
 
@@ -132,12 +132,14 @@ fn a_script_cannot_await_its_way_past_a_stop() {
         wall_clock: Duration::from_millis(200),
         ..Limits::default()
     };
-    let source = r"
+    let source = r#"
+        // transitus:capabilities
+        // api = ["tabs:read"]
         while (true) {
             try { await transitus.tabs.wait_for({ tab: 1, pattern: '$ ', timeout_ms: 60000 }); }
             catch (err) {}
         }
-    ";
+    "#;
 
     let (result, _) = fixture.run_js(source, limits, CancelToken::new());
 
@@ -206,7 +208,8 @@ fn the_wall_clock_limit_ends_a_blocked_api_call() {
     let started = Instant::now();
 
     let (result, _) = fixture.run_js(
-        r#"await transitus.tabs.wait_for({ tab: 1, pattern: "$ ", timeout_ms: 60000 })"#,
+        "// transitus:capabilities\n// api = [\"tabs:read\"]\n\
+         await transitus.tabs.wait_for({ tab: 1, pattern: \"$ \", timeout_ms: 60000 })",
         limits,
         CancelToken::new(),
     );
@@ -220,6 +223,8 @@ fn the_wall_clock_limit_ends_a_blocked_api_call() {
 fn the_api_is_callable_with_objects_and_returns_objects() {
     let fixture = Fixture::new();
     let source = r#"
+        // transitus:capabilities
+        // api = ["sessions:read", "sessions:write", "tabs:write"]
         const folder = await transitus.folders.create({ name: "lab" });
         const session = await transitus.sessions.create({
             name: "core-sw1", folder: folder.id,
@@ -256,6 +261,8 @@ fn the_api_is_callable_with_objects_and_returns_objects() {
 fn an_api_error_rejects_with_its_kind_and_can_be_caught() {
     let fixture = Fixture::new();
     let source = r#"
+        // transitus:capabilities
+        // api = ["sessions:read"]
         try {
             await transitus.sessions.get({ id: "6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10" });
         } catch (err) {
@@ -278,20 +285,22 @@ fn an_api_error_rejects_with_its_kind_and_can_be_caught() {
 #[test]
 fn an_unhandled_rejection_fails_the_run_with_its_kind_and_line() {
     let fixture = Fixture::new();
+    // Two lines, so the script's own lines start at 3.
+    let manifest = "// transitus:capabilities\n// api = [\"sessions:read\"]\n";
 
     let missing = run(
         &fixture,
-        "const x = 1;\ntransitus.sessions.get({ id: \"6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10\" });\nawait new Promise(() => {});",
+        &format!("{manifest}const x = 1;\ntransitus.sessions.get({{ id: \"6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10\" }});\nawait new Promise(() => {{}});"),
     )
     .expect_err("missing");
     let floating = run(
         &fixture,
-        "(async () => {\n  await transitus.folders.list();\n  throw new TypeError(\"boom\");\n})();",
+        &format!("{manifest}(async () => {{\n  await transitus.folders.list();\n  throw new TypeError(\"boom\");\n}})();"),
     )
     .expect_err("floating");
     let awaited = run(
         &fixture,
-        "const x = 1;\nawait transitus.sessions.get({ id: \"6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10\" });",
+        &format!("{manifest}const x = 1;\nawait transitus.sessions.get({{ id: \"6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10\" }});"),
     )
     .expect_err("awaited");
 
@@ -299,14 +308,14 @@ fn an_unhandled_rejection_fails_the_run_with_its_kind_and_line() {
     assert_eq!(awaited.kind, ErrorKind::NotFound);
     assert_eq!(
         awaited.frames.first().and_then(|frame| frame.line),
-        Some(2),
+        Some(4),
         "{awaited:?}"
     );
     assert_eq!(floating.kind, ErrorKind::Script);
     assert_eq!(floating.message, "TypeError: boom");
     assert_eq!(
         floating.frames.first().and_then(|frame| frame.line),
-        Some(3),
+        Some(5),
         "{floating:?}"
     );
 }
@@ -367,7 +376,9 @@ fn a_vault_secret_needs_its_capability_and_never_reaches_the_log() {
         await transitus.tabs.send_text({{ tab: 1, text: secret }});
         "#
     );
-    let granted = format!("// transitus:capabilities\n// vault = [\"{id}\"]\n{use_secret}");
+    let granted = format!(
+        "// transitus:capabilities\n// api = [\"tabs:write\"]\n// vault = [\"{id}\"]\n{use_secret}"
+    );
 
     let denied = run(&fixture, &use_secret).expect_err("no capability");
     let (result, log) = fixture.run_js(&granted, Limits::default(), CancelToken::new());
@@ -423,6 +434,8 @@ fn a_filesystem_grant_does_not_reach_outside_by_relative_paths() {
 fn a_wait_for_rejects_at_its_timeout_and_never_stays_pending() {
     let fixture = Fixture::new();
     let source = r#"
+        // transitus:capabilities
+        // api = ["tabs:read"]
         const started = Date.now();
         try {
             await transitus.tabs.wait_for({ tab: 1, pattern: "$ ", timeout_ms: 100 });
@@ -466,11 +479,42 @@ fn calls_made_without_await_still_run_in_order() {
     let fixture = Fixture::new();
 
     let (result, _) = fixture.run_js(
-        "transitus.tabs.send_text({ tab: 1, text: 'a' }); transitus.tabs.send_text({ tab: 1, text: 'b' });",
+        "// transitus:capabilities\n// api = [\"tabs:write\"]\n\
+         transitus.tabs.send_text({ tab: 1, text: 'a' }); transitus.tabs.send_text({ tab: 1, text: 'b' });",
         Limits::default(),
         CancelToken::new(),
     );
 
     result.expect("ran");
     assert_eq!(fixture.sent_text(), ["a", "b"]);
+}
+
+/// The statement calling API method `method` with `params`, for the 12-2 gating cases.
+fn js_call(method: &str, params: &serde_json::Value) -> String {
+    if params.is_null() {
+        format!("await transitus.{method}();\n")
+    } else {
+        format!("await transitus.{method}({params});\n")
+    }
+}
+
+const JS: Lang = Lang {
+    comment: "//",
+    call: js_call,
+    run,
+};
+
+#[test]
+fn every_api_method_needs_its_scope() {
+    JS.assert_every_method_needs_its_scope();
+}
+
+#[test]
+fn a_telnet_session_is_no_tcp_client_without_write_scopes() {
+    JS.assert_a_telnet_session_is_no_tcp_client();
+}
+
+#[test]
+fn an_rdp_drive_share_needs_a_matching_filesystem_grant() {
+    JS.assert_a_drive_share_needs_a_filesystem_grant();
 }

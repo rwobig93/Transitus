@@ -88,6 +88,11 @@ impl<'a, M: 'a> Probe<'a, M> {
         }
     }
 
+    /// Runs `operation` over the built view, for tests that read what widgets report.
+    pub fn operate(&mut self, operation: &mut dyn Operation) {
+        self.ui.operate(&self.renderer, operation);
+    }
+
     /// The id (as [`named`] prints it) of the focused widget.
     pub fn focused(&mut self) -> Option<String> {
         let mut seen = Seen::default();

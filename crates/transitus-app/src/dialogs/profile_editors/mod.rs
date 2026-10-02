@@ -61,6 +61,7 @@ use self::shell::{MessageOf, Outcome, Pane, ShellMessage};
 use super::{FocusRestore, ModalKeys};
 use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
 
 /// The dialog's width.
 const DIALOG_WIDTH: f32 = 980.0;
@@ -385,18 +386,19 @@ impl Dialog {
             State::Ready(open) => {
                 let current = open.ty();
                 let tabs = row(ProfileType::ALL.iter().map(|ty| {
-                    let tab = key_button(text(strings::profile_type_label(*ty)))
-                        .on_press(Message::Switch(*ty))
-                        .style(if *ty == current {
-                            button::primary
-                        } else {
-                            button::secondary
-                        });
-                    if *ty == current {
-                        tab.id(TAB_ID).into()
+                    let selected = *ty == current;
+                    let tab = key_button(marked(
+                        text(strings::profile_type_label(*ty)),
+                        selected,
+                        DEFAULT_TEXT_SIZE,
+                    ))
+                    .on_press(Message::Switch(*ty))
+                    .style(if selected {
+                        button::primary
                     } else {
-                        tab.into()
-                    }
+                        button::secondary
+                    });
+                    underlined(if selected { tab.id(TAB_ID) } else { tab }, selected)
                 }))
                 .spacing(6);
                 (tabs.into(), open.view())
@@ -625,6 +627,25 @@ mod tests {
             drop(dialog.view());
         }
         drop(toolbar());
+    }
+
+    #[test]
+    fn the_open_type_tab_has_a_marker_and_an_underline_the_others_lack() {
+        use crate::widgets::selection_cue::{Shape, probe::flags};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        for (index, ty) in ProfileType::ALL.iter().enumerate() {
+            let _ = editors.update(Message::Open(*ty));
+            let expected: Vec<bool> = (0..ProfileType::ALL.len())
+                .map(|other| other == index)
+                .collect();
+            let dialog = editors.dialog.as_ref().expect("open");
+
+            // No profile exists, so the list adds no entries: every cue belongs to a tab.
+            assert_eq!(flags(dialog.view(), Shape::Marker), expected, "{ty:?}");
+            assert_eq!(flags(dialog.view(), Shape::Bar), expected, "{ty:?}");
+        }
     }
 
     #[test]

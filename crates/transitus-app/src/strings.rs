@@ -598,6 +598,10 @@ pub const TILE_RESTORE_HINT: &str = "Restore (Ctrl+Shift+X)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
 
+// State cues that do not depend on color (12-52)
+/// Leading text of the selected tab, profile entry or script run, and of the focused tile.
+pub const SELECTED_MARKER: &str = "> ";
+
 // Saved layout
 pub const WORKSPACE_RESTORE: &str = "Restore";
 pub const WORKSPACE_RESTORE_DISMISS: &str = "Start fresh";

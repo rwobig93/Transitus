@@ -57,6 +57,7 @@ use super::{FocusRestore, ModalKeys};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
 
 #[cfg(test)]
 pub use self::form::FieldId;
@@ -395,14 +396,15 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
             Tab::General => strings::EDITOR_TAB_GENERAL,
             Tab::Protocol(kind) => strings::protocol_kind_label(kind),
         };
-        key_button(text(label))
+        let selected = tab == state.tab();
+        let button = key_button(marked(text(label), selected, DEFAULT_TEXT_SIZE))
             .on_press(Message::Tab(tab))
-            .style(if tab == state.tab() {
+            .style(if selected {
                 button::primary
             } else {
                 button::secondary
-            })
-            .into()
+            });
+        underlined(button, selected)
     }))
     .spacing(6);
 
@@ -608,6 +610,25 @@ mod tests {
         let _ = editor.update(Message::Save);
         let _ = editor.update(Message::Cancel);
         drop(editor.dialog.as_ref().expect("open").view());
+    }
+
+    #[test]
+    fn the_selected_dialog_tab_has_a_marker_and_an_underline_the_others_lack() {
+        use crate::widgets::selection_cue::{Shape, probe::flags};
+
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let tabs = editor.state().expect("ready").tabs();
+        assert_eq!(tabs.len(), 2);
+
+        for (index, tab) in tabs.into_iter().enumerate() {
+            let _ = editor.update(Message::Tab(tab));
+            let expected: Vec<bool> = (0..tabs.len()).map(|other| other == index).collect();
+            let state = editor.state().expect("ready");
+
+            assert_eq!(flags(ready_view(state), Shape::Marker), expected, "{tab:?}");
+            assert_eq!(flags(ready_view(state), Shape::Bar), expected, "{tab:?}");
+        }
     }
 
     #[test]

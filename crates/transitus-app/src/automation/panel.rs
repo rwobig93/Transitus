@@ -13,6 +13,7 @@ use super::RunEvent;
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings::{self, ScriptRunState};
 use crate::widgets::key_button::{KeyButton, key_button};
+use crate::widgets::selection_cue::marked;
 
 const PANEL_ID: &str = "scripts";
 /// The Refresh button, the control that takes keyboard focus when the panel is focused (F6).
@@ -185,9 +186,10 @@ impl ScriptsPanel {
         let runs = self.runs.iter().rev().map(|run| {
             let label = strings::scripts_run_label(&run.name, run.state);
             let cancel = (run.state == ScriptRunState::Running).then_some(Message::Cancel(run.id));
+            let chosen = self.selected == Some(run.id);
             row![
-                key_button(text(label).size(TEXT_SIZE))
-                    .style(if self.selected == Some(run.id) {
+                key_button(marked(text(label).size(TEXT_SIZE), chosen, TEXT_SIZE))
+                    .style(if chosen {
                         button::primary
                     } else {
                         button::text
@@ -309,6 +311,20 @@ mod tests {
                 "{key:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_selected_run_has_a_marker_the_others_lack() {
+        use crate::widgets::selection_cue::{Shape, probe::flags};
+
+        let mut panel = ScriptsPanel::default();
+        panel.started(RunId(1), "one.lua".to_owned(), CancelToken::new());
+        panel.started(RunId(2), "two.lua".to_owned(), CancelToken::new());
+
+        // The list shows the newest run first.
+        assert_eq!(flags(panel.content(), Shape::Marker), [true, false]);
+        panel.update(Message::Select(RunId(1)));
+        assert_eq!(flags(panel.content(), Shape::Marker), [false, true]);
     }
 
     #[test]

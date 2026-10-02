@@ -20,6 +20,7 @@ use super::defaults::{DefaultProfiles, FileDefaults};
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, ProfileStore, Referrer};
 use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 
 /// Longest profile name, in characters.
 pub const MAX_NAME_CHARS: usize = 80;
@@ -543,9 +544,10 @@ impl<E: ProfileEditor> Shell<E> {
             } else {
                 entry.name.clone()
             };
-            key_button(text(label))
+            let chosen = selected == Some(entry.id) && !self.is_new();
+            key_button(marked(text(label), chosen, DEFAULT_TEXT_SIZE))
                 .width(Length::Fill)
-                .style(if selected == Some(entry.id) && !self.is_new() {
+                .style(if chosen {
                     button::primary
                 } else {
                     button::secondary
@@ -815,6 +817,22 @@ mod tests {
                 .expect("listed")
                 .id
         }
+    }
+
+    #[test]
+    fn the_open_profile_has_a_marker_in_the_list_and_a_new_one_has_none() {
+        use crate::widgets::selection_cue::{Shape, probe::flags};
+
+        let mut f = fixture();
+        f.create("A");
+        f.create("B");
+        let expected: Vec<bool> = f.shell.entries().iter().map(|e| e.name == "B").collect();
+        assert_eq!(expected.len(), 2);
+
+        assert_eq!(flags(f.shell.list_view(), Shape::Marker), expected);
+
+        f.send(ShellMessage::New);
+        assert_eq!(flags(f.shell.list_view(), Shape::Marker), [false, false]);
     }
 
     #[test]

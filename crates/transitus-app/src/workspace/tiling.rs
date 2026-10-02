@@ -338,6 +338,10 @@ pub struct GridContext<'a> {
 
 const SPACING: f32 = 4.0;
 const MIN_TILE_SIZE: f32 = 80.0;
+/// Border of a tile, and the thicker one of the focused tile (with the title bar marker it is
+/// the non-color cue of focus, 12-52).
+const BORDER_WIDTH: f32 = 1.0;
+const FOCUSED_BORDER_WIDTH: f32 = 2.0;
 const RESIZE_LEEWAY: f32 = 6.0;
 
 /// Draws the tiles: a tab bar and controls per tile, the active tab's content as the body, and
@@ -543,15 +547,15 @@ fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
 
 fn content_style(theme: &Theme, focused: bool) -> container::Style {
     let palette = theme.extended_palette();
-    let color = if focused {
-        palette.primary.strong.color
+    let (color, width) = if focused {
+        (palette.primary.strong.color, FOCUSED_BORDER_WIDTH)
     } else {
-        palette.background.strong.color
+        (palette.background.strong.color, BORDER_WIDTH)
     };
     container::Style {
         border: Border {
             color,
-            width: 1.0,
+            width,
             radius: 2.0.into(),
         },
         ..container::Style::default()
@@ -1028,5 +1032,60 @@ mod tests {
         drop(view(&tiling, &ctx(Some(&drag), None)));
         tiling.toggle_maximize(second);
         drop(view(&tiling, &ctx(None, None)));
+    }
+
+    #[test]
+    fn the_focused_tile_has_a_thicker_border_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let focused = content_style(&theme, true).border;
+            let idle = content_style(&theme, false).border;
+
+            assert_eq!(focused.width, FOCUSED_BORDER_WIDTH, "{}", app_theme.id);
+            assert!(focused.width >= 2.0, "{}: 2 px or more", app_theme.id);
+            assert!(focused.width > idle.width, "{}", app_theme.id);
+
+            // The focused border is the focus ring color, held to the selection floor against
+            // the page by the contrast tests; here it must also differ from the idle border.
+            let page = theme.extended_palette().background.base.color;
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                crate::contrast::Floors::HIGH_CONTRAST
+            } else {
+                crate::contrast::Floors::BUILT_IN
+            };
+            assert!(
+                focused.color.relative_contrast(page) >= floors.selection,
+                "{}: focused border contrast",
+                app_theme.id
+            );
+            assert_ne!(focused.color, idle.color, "{}", app_theme.id);
+        }
+    }
+
+    /// The focused tile's title bar is led by the marker and the others are not.
+    #[test]
+    fn only_the_focused_tile_title_bar_carries_the_marker() {
+        use crate::widgets::selection_cue::{Shape, probe::cues};
+
+        let mut tiling = Tiling::new();
+        let first = tiling.focus();
+        let second = tiling.split(first, Axis::Vertical).expect("split");
+        let ctx = GridContext {
+            theme: TerminalTheme::default(),
+            drag: None,
+            renaming: None,
+        };
+
+        assert_eq!(tiling.focus(), second);
+        assert_eq!(
+            cues(view(&tiling, &ctx)),
+            [(Shape::Marker, false), (Shape::Marker, true)]
+        );
+
+        tiling.set_focus(first);
+        assert_eq!(
+            cues(view(&tiling, &ctx)),
+            [(Shape::Marker, true), (Shape::Marker, false)]
+        );
     }
 }

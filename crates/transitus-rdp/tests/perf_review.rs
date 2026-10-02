@@ -6,8 +6,15 @@
 //!
 //! Environment: the `rdp_e2e.rs` contract (`TRANSITUS_RDP_E2E=1`, `_HOST`, `_TLS_PORT`,
 //! `_USERNAME`, `_PASSWORD`) plus `TRANSITUS_PERF_IDLE_SECS` (idle window, default 8) and
-//! `TRANSITUS_PERF_SECS` (animated window, default 10). A `RdpEvent::Frame` is one
-//! framebuffer update delivered to the display.
+//! `TRANSITUS_PERF_SECS` (animated window, default 10) and `TRANSITUS_PERF_DRIVER` (name of
+//! the animation driver, only echoed into the report). A `RdpEvent::Frame` is one
+//! framebuffer update delivered to the display (at most 60 per second, updates arriving
+//! faster are coalesced), so the rate is the server's pace as seen by the display.
+//!
+//! The session is the one the app runs: `RdpSession::spawn` over `Dialer::tcp` (TCP_NODELAY,
+//! TLS, IronRDP framing), reading the events as the app's event pump does; only the GPU upload
+//! is missing (12-24: nothing in this path is unbuffered or otherwise unlike the app).
+//! The animated phase fails when it sees no update at all, which means the driver did not run.
 
 #[path = "../../../scripts/perf-review/rust/perf_support.rs"]
 mod perf_support;
@@ -126,10 +133,11 @@ async fn perf_rdp_frame_rate() {
     // Animated window: the script's driver changes the whole desktop continuously.
     let window = Duration::from_secs(secs("TRANSITUS_PERF_SECS", 10));
     let (frames, cpu, wall) = count_frames(&mut events, window).await;
+    let driver = std::env::var("TRANSITUS_PERF_DRIVER").unwrap_or_else(|_| "unknown".into());
     report(
         "rdp_frame_rate",
         &format!(
-            "phase=animated size={width}x{height} secs={:.1} frames={frames} frames_per_s={:.1} cpu_pct_of_core={:.1} cpu_ms_per_frame={:.2}",
+            "phase=animated driver={driver} size={width}x{height} secs={:.1} frames={frames} frames_per_s={:.1} cpu_pct_of_core={:.1} cpu_ms_per_frame={:.2}",
             wall.as_secs_f64(),
             frames as f64 / wall.as_secs_f64(),
             cpu / wall.as_secs_f64() * 100.0,
@@ -141,4 +149,8 @@ async fn perf_rdp_frame_rate() {
         ),
     );
     session.disconnect();
+    assert!(
+        frames > 0,
+        "no update arrived in the animated window: the driver did not run (see run-rdp.sh)"
+    );
 }

@@ -75,7 +75,7 @@ No prose, no exhaustive file listings.
 - crates/transitus-app/src/rdp_session.rs (+ rdp_session/prompt.rs) - RDP tabs: RdpSessions registry, account/certificate dialogs, RDP status bar, display event routing
 - crates/transitus-app/src/rdp_session/channels.rs - per-tab RDP channel plan (admin policy gate, shared folder) and clipboard glue
 - crates/transitus-app/src/monitors.rs (+ monitors/) - platform monitor enumeration (Win32, X11 RandR); monitor_windows.rs - per-monitor full-screen display windows grouped per tab (owned by WindowModes)
-- themes/ - built-in theme files (dark.toml, light.toml) embedded by transitus-app
+- themes/ - built-in theme files (dark, light, high-contrast-dark, high-contrast-light; optional [terminal] ansi) embedded by transitus-app; crates/transitus-app/src/os_contrast.rs (+ os_contrast/{windows,linux}.rs) = OS high-contrast detection for ThemeChoice::SystemHighContrast
 - crates/transitus-cli - transitus-cli run-script (lib + bin): live-GUI forwarding (remote.rs), headless API + run lock + temporary Python local API (headless.rs), exit codes (exit.rs), run.rs, --detach (detach.rs)
 - crates/transitus-app/src/automation/ - GuiHost (Host over Sessions/RDP/VNC), Automation run threads + button-bar hooks, ScriptsPanel, local_api.rs (GUI JSON-RPC server, Automation::authenticator), python.rs (GUI .py runner); run_script.rs = transitus --run-script shim
 - examples/ - Lua/JS example scripts and the transitus Python client package (python/transitus, api.pyi copy of the generated stubs, tests in python/tests)

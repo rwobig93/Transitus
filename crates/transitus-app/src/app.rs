@@ -65,6 +65,7 @@ use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
 use crate::layout::{self, Screen};
+use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::session_tree::{self, SessionTree};
@@ -137,6 +138,8 @@ pub struct App {
     settings: SettingsModel,
     themes: ThemeCatalog,
     system_mode: Mode,
+    /// The OS high-contrast setting; read only while `ThemeChoice::SystemHighContrast` is chosen.
+    system_contrast: SystemContrast,
     /// One clone per terminal; updated whenever the settings change so open terminals follow.
     escape_policy: SharedEscapePolicy,
     session_lock: SessionLock,
@@ -270,6 +273,7 @@ impl App {
             settings,
             themes,
             system_mode: Mode::None,
+            system_contrast: SystemContrast::default(),
             session_lock: SessionLock::new(vault),
             panels,
             session_editor: SessionEditor::default(),
@@ -311,6 +315,7 @@ impl App {
                     self.sync_local_api();
                 }
                 self.escape_policy.set(self.settings.escape_policy());
+                self.refresh_system_contrast();
                 if let Some(mode) = self.settings.take_window_mode_request() {
                     let decision = self.windows.request_mode(mode, &mut self.settings);
                     let changed = self.after_windows_changed();
@@ -330,7 +335,10 @@ impl App {
                 return Task::batch([task, sessions]);
             }
             Message::SessionTree(message) => return self.route_session_tree(message),
-            Message::SystemThemeMode(mode) => self.system_mode = mode,
+            Message::SystemThemeMode(mode) => {
+                self.system_mode = mode;
+                self.refresh_system_contrast();
+            }
             Message::Windows(message) => {
                 // A click into the main window's workspace takes the keyboard from its panels.
                 let claimed = if message.claims_keyboard_of(self.windows.main_window()) {
@@ -681,7 +689,7 @@ impl App {
     /// Draws window `window`: the main window with its toolbar, panels and status bar, a
     /// workspace window with only its tabs.
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
-        let theme = TerminalTheme::from_palette(&self.active_theme().iced().palette());
+        let theme = self.active_theme().terminal_theme();
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
@@ -982,8 +990,17 @@ impl App {
     }
 
     fn active_theme(&self) -> &theme::AppTheme {
-        self.themes
-            .resolve(self.settings.effective().theme, self.system_mode)
+        self.themes.resolve(
+            self.settings.effective().theme,
+            self.system_mode,
+            self.system_contrast,
+        )
+    }
+
+    /// Re-reads the OS high-contrast setting if the chosen theme follows it.
+    fn refresh_system_contrast(&mut self) {
+        self.system_contrast
+            .refresh(self.settings.effective().theme);
     }
 
     /// Opens a VNC tab when `action` connects a VNC session (7-9); `None` for anything else.
@@ -1083,6 +1100,59 @@ mod tests {
 
         assert_ne!(background(&app), dark);
         assert_eq!(app.active_theme().id, theme::LIGHT_ID);
+    }
+
+    #[test]
+    fn choosing_a_high_contrast_theme_changes_the_page_and_the_terminal_colors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(app.active_theme().terminal_theme().ansi, None);
+
+        for (choice, id, page) in [
+            (
+                ThemeChoice::HighContrastDark,
+                theme::HIGH_CONTRAST_DARK_ID,
+                Color::BLACK,
+            ),
+            (
+                ThemeChoice::HighContrastLight,
+                theme::HIGH_CONTRAST_LIGHT_ID,
+                Color::WHITE,
+            ),
+        ] {
+            let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+                choice,
+            )));
+
+            assert_eq!(app.active_theme().id, id);
+            assert_eq!(background(&app), page);
+            assert!(app.active_theme().terminal_theme().ansi.is_some());
+            assert_eq!(app.settings.effective().theme, choice, "the choice is kept");
+        }
+    }
+
+    #[test]
+    fn the_os_contrast_is_read_only_after_opting_in_to_follow_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.system_contrast = SystemContrast::HighLight;
+
+        // Any other choice drops a stale reading instead of keeping it.
+        let _ = app.update(Message::SystemThemeMode(Mode::Dark));
+        assert_eq!(app.system_contrast, SystemContrast::Normal);
+        assert_eq!(app.active_theme().id, theme::DARK_ID);
+
+        // Opting in reads the OS; this machine's answer is whatever it is, and the theme follows
+        // that answer rather than a fixed one.
+        let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+            ThemeChoice::SystemHighContrast,
+        )));
+        let expected = app.themes.resolve(
+            ThemeChoice::SystemHighContrast,
+            app.system_mode,
+            SystemContrast::detect(),
+        );
+        assert_eq!(app.active_theme().id, expected.id);
     }
 
     #[test]

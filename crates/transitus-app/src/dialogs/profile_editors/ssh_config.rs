@@ -344,10 +344,10 @@ impl ProfileEditor for SshConfigEditor {
         let mut content = column![
             text(strings::SSH_ORDER_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
             text(strings::SSH_STRICT_KEX_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(6);
         if self.shows_legacy_banner() {
@@ -374,7 +374,7 @@ impl ProfileEditor for SshConfigEditor {
                         .on_toggle(Edit::Compression),
                     text(strings::SSH_COMPRESSION_NOTE)
                         .size(12)
-                        .style(text::secondary),
+                        .style(crate::theme::secondary_text),
                 ]
                 .spacing(2),
             )
@@ -385,7 +385,7 @@ impl ProfileEditor for SshConfigEditor {
                         .on_toggle(Edit::AllowLegacy),
                     text(strings::SSH_ALLOW_LEGACY_NOTE)
                         .size(12)
-                        .style(text::secondary),
+                        .style(crate::theme::secondary_text),
                 ]
                 .spacing(2),
             )

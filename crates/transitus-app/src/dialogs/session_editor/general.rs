@@ -466,7 +466,8 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         },
     ));
     if context.credentials.is_empty() {
-        content = content.push(text(strings::EDITOR_NO_CREDENTIALS).style(text::secondary));
+        content =
+            content.push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
     }
 
     if is_network {

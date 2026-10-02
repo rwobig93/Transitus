@@ -1032,7 +1032,7 @@ mod tests {
     fn the_ring_is_an_outline_with_a_gap_and_contrasts_in_both_built_in_themes() {
         let catalog = ThemeCatalog::builtin();
         let themes = catalog.themes();
-        assert_eq!(themes.len(), 2, "dark and light");
+        assert_eq!(themes.len(), 4, "dark, light and two high contrast");
         let bounds = Rectangle::new(Point::new(40.0, 30.0), Size::new(80.0, 24.0));
         for app_theme in themes {
             let theme = app_theme.iced();

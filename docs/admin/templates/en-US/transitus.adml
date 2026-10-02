@@ -21,6 +21,9 @@ If you disable or do not configure this setting, users choose their own theme.</
       <string id="Theme_Dark">Dark</string>
       <string id="Theme_Light">Light</string>
       <string id="Theme_System">Follow the system</string>
+      <string id="Theme_HighContrastDark">High contrast dark</string>
+      <string id="Theme_HighContrastLight">High contrast light</string>
+      <string id="Theme_SystemHighContrast">Follow the system, including high contrast</string>
 
       <string id="WindowMode">Window mode</string>
       <string id="WindowMode_Help">Locks whether Transitus opens to one central workspace or to a session-list-first layout.

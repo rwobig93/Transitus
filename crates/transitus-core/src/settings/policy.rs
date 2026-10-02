@@ -828,6 +828,9 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         "Dark" => Some(ThemeChoice::Dark),
         "Light" => Some(ThemeChoice::Light),
         "System" => Some(ThemeChoice::System),
+        "HighContrastDark" => Some(ThemeChoice::HighContrastDark),
+        "HighContrastLight" => Some(ThemeChoice::HighContrastLight),
+        "SystemHighContrast" => Some(ThemeChoice::SystemHighContrast),
         _ => None,
     });
 
@@ -1276,6 +1279,54 @@ mod tests {
         assert_eq!(issues[0].source, "registry");
         assert_eq!(issues[0].key, "Osc52Policy");
         assert_eq!(issues[0].value, "deny");
+    }
+
+    /// The high-contrast theme names are accepted from both admin sources, and a name this build
+    /// does not know is still reported rather than falling back to a theme (policy is strict,
+    /// unlike the user settings file).
+    #[test]
+    fn admin_policy_accepts_the_high_contrast_themes_and_still_rejects_unknown_names() {
+        let cases = [
+            ("HighContrastDark", ThemeChoice::HighContrastDark),
+            ("HighContrastLight", ThemeChoice::HighContrastLight),
+            ("SystemHighContrast", ThemeChoice::SystemHighContrast),
+        ];
+        for (name, expected) in cases {
+            let source = MockSource {
+                strings: HashMap::from([("Theme", name.to_string())]),
+                dwords: HashMap::new(),
+            };
+            let (policy, issues) = map_registry_policy(&source);
+            assert_eq!(policy.theme, Some(expected), "registry {name}");
+            assert!(issues.is_empty());
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("10-theme.toml"),
+                format!("theme = \"{name}\"\n"),
+            )
+            .expect("write");
+            let (policy, issues) = merge_policy_files(dir.path());
+            assert_eq!(policy.theme, Some(expected), "toml {name}");
+            assert!(issues.is_empty(), "{issues:?}");
+        }
+
+        let source = MockSource {
+            strings: HashMap::from([("Theme", "HighContrast".to_string())]),
+            dwords: HashMap::new(),
+        };
+        let (policy, issues) = map_registry_policy(&source);
+        assert_eq!(policy.theme, None);
+        assert_eq!(issues.len(), 1);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-theme.toml"),
+            "theme = \"HighContrast\"\n",
+        )
+        .expect("write");
+        let (policy, issues) = merge_policy_files(dir.path());
+        assert_eq!(policy.theme, None);
+        assert_eq!(issues.len(), 1);
     }
 
     /// Acceptance criterion: an out-of-range install-window DWORD (hour

@@ -29,7 +29,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
-| Theme | `Theme` (string) | `theme` | `Dark`, `Light`, `System` | `Dark` |
+| Theme | `Theme` (string) | `theme` | `Dark`, `Light`, `System`, `HighContrastDark`, `HighContrastLight`, `SystemHighContrast` | `Dark` |
 | Window mode | `WindowMode` (string) | `window_mode` | `Central`, `SessionList` | `Central` |
 | Session transcript logging default | `SessionLoggingDefault` (DWORD) | `session_logging_default` | `0` or any other number, `false` or `true` | off |
 | OSC 52 clipboard write | `Osc52Policy` (string) | `osc52_policy` | `Deny`, `Prompt`, `Allow` | `Allow` |
@@ -52,7 +52,7 @@ Strictness differs by setting, on purpose. `LocalApiEnabled`, `ForbidChangedIden
 
 | Setting | Effect | Applied in this build |
 | --- | --- | --- |
-| Theme, window mode | Lock the choice in the Settings screen and set the value everywhere | Yes |
+| Theme, window mode | Lock the choice in the Settings screen and set the value everywhere. `SystemHighContrast` switches to a high-contrast theme while the operating system's high-contrast setting is on, and behaves like `System` otherwise. An unknown theme name is rejected and listed under **Administrator policy problems** | Yes |
 | Session transcript logging default | `0` forbids transcript logging for every session and locks it off. `1` makes it the default for new sessions | Yes |
 | OSC 52 clipboard write | `Deny` blocks a program in a terminal from writing the clipboard, `Prompt` asks every time, `Allow` writes plain text silently and still asks for binary or control-character payloads. Reading the clipboard from a terminal is always denied and is not a setting | Yes |
 | Local automation API | `0` stops the API server from starting and locks the toggle off, `1` locks it on. See [local-api-policy.md](local-api-policy.md) | Yes |

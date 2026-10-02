@@ -158,10 +158,12 @@ pub struct TerminalTheme {
     pub cursor: Rgb,
     /// Straight RGBA drawn over selected cells.
     pub selection: [u8; 4],
+    /// The 16 ANSI colors a theme sets (high-contrast themes); `None` keeps xterm's.
+    pub ansi: Option<[Rgb; 16]>,
 }
 
 impl TerminalTheme {
-    /// Derives terminal colors from the app palette.
+    /// Derives terminal colors from the app palette (xterm's ANSI colors).
     pub fn from_palette(palette: &iced::theme::Palette) -> Self {
         let rgb = |color: iced::Color| {
             let [r, g, b, _] = color.into_rgba8();
@@ -173,6 +175,7 @@ impl TerminalTheme {
             foreground: rgb(palette.text),
             cursor: rgb(palette.text),
             selection: [r, g, b, 96],
+            ansi: None,
         }
     }
 }
@@ -184,6 +187,7 @@ impl Default for TerminalTheme {
             foreground: Rgb::new(229, 229, 229),
             cursor: Rgb::new(229, 229, 229),
             selection: [79, 140, 255, 96],
+            ansi: None,
         }
     }
 }
@@ -767,6 +771,18 @@ impl Terminal {
         palette.set_base(ColorSlot::Background, theme.background);
         palette.set_base(ColorSlot::Foreground, theme.foreground);
         palette.set_base(ColorSlot::Cursor, theme.cursor);
+        // The ANSI colors are touched only when a theme sets them or one did before (then the
+        // xterm defaults come back); other themes leave the palette, and host OSC 4 edits, alone.
+        if theme.ansi.is_some() || self.theme.is_some_and(|previous| previous.ansi.is_some()) {
+            let xterm = transitus_term::osc::Palette::default();
+            for n in 0u8..16 {
+                let color = theme.ansi.map_or_else(
+                    || xterm.get(ColorSlot::Indexed(n)),
+                    |ansi| ansi[usize::from(n)],
+                );
+                palette.set_base(ColorSlot::Indexed(n), color);
+            }
+        }
         self.theme = Some(theme);
         self.changed();
     }
@@ -2259,6 +2275,41 @@ mod tests {
         );
         terminal.ensure_frame();
         assert_eq!(terminal.lock_shared().underlay, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn a_theme_with_ansi_colors_reaches_the_palette_and_leaving_it_restores_xterm() {
+        let mut terminal = terminal(2, 10);
+        let sync = |terminal: &mut Terminal, theme: TerminalTheme| {
+            let widget = TerminalWidget {
+                terminal: &*terminal,
+                theme,
+            };
+            let message = widget.message(Kind::Sync(SyncRequest {
+                theme: Some(theme),
+                ..SyncRequest::default()
+            }));
+            terminal.update(message);
+        };
+        let ansi =
+            |terminal: &Terminal, n: u8| terminal.parser.palette().get(ColorSlot::Indexed(n));
+        let xterm_red = ansi(&terminal, 1);
+        let custom = TerminalTheme {
+            ansi: Some([Rgb::new(9, 8, 7); 16]),
+            ..TerminalTheme::default()
+        };
+
+        sync(&mut terminal, custom);
+        assert!((0..16).all(|n| ansi(&terminal, n) == Rgb::new(9, 8, 7)));
+        assert_eq!(
+            ansi(&terminal, 16),
+            Rgb::new(0, 0, 0),
+            "the cube is not touched"
+        );
+
+        sync(&mut terminal, TerminalTheme::default());
+        assert_eq!(ansi(&terminal, 1), xterm_red);
+        assert_eq!(ansi(&terminal, 15), Rgb::new(255, 255, 255));
     }
 
     #[test]

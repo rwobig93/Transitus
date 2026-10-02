@@ -45,6 +45,21 @@
               <string>System</string>
             </value>
           </item>
+          <item displayName="$(string.Theme_HighContrastDark)">
+            <value>
+              <string>HighContrastDark</string>
+            </value>
+          </item>
+          <item displayName="$(string.Theme_HighContrastLight)">
+            <value>
+              <string>HighContrastLight</string>
+            </value>
+          </item>
+          <item displayName="$(string.Theme_SystemHighContrast)">
+            <value>
+              <string>SystemHighContrast</string>
+            </value>
+          </item>
         </enum>
       </elements>
     </policy>

@@ -5,13 +5,51 @@ use serde::{Deserialize, Serialize};
 use crate::model::CredentialRef;
 use crate::storage::Versioned;
 
-/// UI color theme. `System` follows the OS light/dark preference.
+/// UI color theme. `System` follows the OS light/dark preference only; `SystemHighContrast` is the
+/// opt-in that also follows the OS high-contrast setting (high-contrast dark or light while it is
+/// on, `System` otherwise).
+///
+/// The serialized names are the variant names and are part of the settings file and admin policy
+/// formats. A user settings file that names a theme this build does not know loads with the
+/// default theme (see [`UserSettings::theme`]); admin policy stays strict and reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeChoice {
     #[default]
     Dark,
     Light,
     System,
+    HighContrastDark,
+    HighContrastLight,
+    SystemHighContrast,
+}
+
+impl ThemeChoice {
+    /// Every choice, in the order the settings screen lists them.
+    pub const ALL: [Self; 6] = [
+        Self::Dark,
+        Self::Light,
+        Self::HighContrastDark,
+        Self::HighContrastLight,
+        Self::System,
+        Self::SystemHighContrast,
+    ];
+}
+
+/// Reads a [`ThemeChoice`] but maps a value this build does not know (a file written by a newer
+/// version, or edited by hand) to the default instead of failing the whole settings load.
+fn lenient_theme<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ThemeChoice, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Known(ThemeChoice),
+        Unknown(serde::de::IgnoredAny),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Known(choice) => choice,
+        Stored::Unknown(_) => ThemeChoice::default(),
+    })
 }
 
 /// Whether the app shell opens to a single central workspace or a
@@ -168,6 +206,8 @@ pub enum ProxyMode {
 /// [`crate::settings::EffectiveSettings`] view for the UI.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UserSettings {
+    /// An unknown stored value loads as the default theme rather than failing the load.
+    #[serde(deserialize_with = "lenient_theme")]
     pub theme: ThemeChoice,
     pub window_mode: WindowMode,
     pub update_mode: UpdateMode,
@@ -267,6 +307,100 @@ mod tests {
         assert_eq!(
             TimeWindow::try_new(1, 0, 3, 75),
             Err(TimeWindowError::MinuteOutOfRange(75))
+        );
+    }
+
+    /// Fails to compile when a variant is added without being handled here, which is the cue to
+    /// extend `ThemeChoice::ALL` (and the settings screen, labels and admin templates with it).
+    #[test]
+    fn all_lists_every_theme_choice_once() {
+        let position = |choice: ThemeChoice| match choice {
+            ThemeChoice::Dark => 0,
+            ThemeChoice::Light => 1,
+            ThemeChoice::HighContrastDark => 2,
+            ThemeChoice::HighContrastLight => 3,
+            ThemeChoice::System => 4,
+            ThemeChoice::SystemHighContrast => 5,
+        };
+        let mut seen = [false; 6];
+        for choice in ThemeChoice::ALL {
+            assert!(!seen[position(choice)], "{choice:?} listed twice");
+            seen[position(choice)] = true;
+        }
+        assert!(seen.iter().all(|listed| *listed));
+    }
+
+    #[test]
+    fn every_theme_choice_round_trips_under_its_documented_name() {
+        let names = [
+            (ThemeChoice::Dark, "Dark"),
+            (ThemeChoice::Light, "Light"),
+            (ThemeChoice::System, "System"),
+            (ThemeChoice::HighContrastDark, "HighContrastDark"),
+            (ThemeChoice::HighContrastLight, "HighContrastLight"),
+            (ThemeChoice::SystemHighContrast, "SystemHighContrast"),
+        ];
+        assert_eq!(names.len(), ThemeChoice::ALL.len());
+        for (choice, name) in names {
+            assert!(ThemeChoice::ALL.contains(&choice));
+            let settings = UserSettings {
+                theme: choice,
+                ..UserSettings::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize");
+            assert!(json.contains(&format!("\"theme\":\"{name}\"")), "{json}");
+            let back: UserSettings = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back.theme, choice);
+        }
+    }
+
+    #[test]
+    fn a_settings_file_naming_an_unknown_theme_loads_with_the_default_theme() {
+        let mut value = serde_json::to_value(UserSettings {
+            theme: ThemeChoice::Light,
+            osc52_policy: Osc52Policy::Deny,
+            ..UserSettings::default()
+        })
+        .expect("serialize");
+        value["theme"] = serde_json::json!("UltraViolet");
+
+        let loaded: UserSettings = serde_json::from_value(value).expect("an unknown theme loads");
+
+        assert_eq!(loaded.theme, ThemeChoice::default());
+        assert_eq!(loaded.osc52_policy, Osc52Policy::Deny, "other fields kept");
+    }
+
+    #[test]
+    fn a_settings_file_written_before_the_high_contrast_themes_still_loads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        for old in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
+            store
+                .save(&UserSettings {
+                    theme: old,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            let text = std::fs::read_to_string(dir.path().join("settings.toml")).expect("read");
+            assert!(text.contains(&format!("theme = \"{old:?}\"")), "{text}");
+
+            assert_eq!(store.load().expect("load").into_value().theme, old);
+        }
+
+        let text = std::fs::read_to_string(dir.path().join("settings.toml")).expect("read");
+        std::fs::write(
+            dir.path().join("settings.toml"),
+            text.replace("theme = \"System\"", "theme = \"FromTheFuture\""),
+        )
+        .expect("write");
+        assert_eq!(
+            store
+                .load()
+                .expect("an unknown theme still loads")
+                .into_value()
+                .theme,
+            ThemeChoice::default()
         );
     }
 

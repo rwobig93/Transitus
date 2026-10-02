@@ -95,11 +95,13 @@ uuid = "1.26.1"
 zeroize = "1.9.0"
 
 # 7-3: local monitor enumeration (`monitors`; iced 0.14 has none). The Win32 monitor APIs
-# through the `windows-sys` transitus-ssh already uses.
+# through the `windows-sys` transitus-ssh already uses; `Win32_UI_Accessibility` is the
+# high-contrast query (`os_contrast`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }

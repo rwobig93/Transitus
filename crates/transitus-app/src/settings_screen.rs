@@ -456,13 +456,10 @@ impl SettingsModel {
         let editable = row.state == RowState::Editable;
         let control: Element<'a, Message> = match (row.id, editable) {
             (RowId::Theme, true) => {
-                let options =
-                    [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System].map(|value| {
-                        Choice {
-                            value,
-                            label: strings::theme_choice_label(value),
-                        }
-                    });
+                let options = ThemeChoice::ALL.map(|value| Choice {
+                    value,
+                    label: strings::theme_choice_label(value),
+                });
                 let selected = Choice {
                     value: self.effective.theme,
                     label: strings::theme_choice_label(self.effective.theme),
@@ -738,6 +735,38 @@ mod tests {
         // A fresh load sees the same values, so they reached the disk.
         let reloaded = SettingsModel::load(dir.path());
         assert_eq!(reloaded.effective().theme, ThemeChoice::Light);
+    }
+
+    #[test]
+    fn every_theme_choice_is_offered_saved_and_reloaded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut model = SettingsModel::load(dir.path());
+
+        for choice in ThemeChoice::ALL {
+            model.update(Message::ThemeSelected(choice));
+
+            assert!(model.save_error.is_none(), "{choice:?}");
+            assert_eq!(model.effective().theme, choice);
+            assert_eq!(
+                SettingsModel::load(dir.path()).effective().theme,
+                choice,
+                "{choice:?} reached the disk"
+            );
+        }
+    }
+
+    #[test]
+    fn a_locked_theme_rejects_the_high_contrast_choices() {
+        let (mut model, _dir) = model_with(LockedFields {
+            theme: true,
+            ..LockedFields::default()
+        });
+
+        for choice in ThemeChoice::ALL {
+            model.update(Message::ThemeSelected(choice));
+        }
+
+        assert_eq!(model.effective().theme, ThemeChoice::Dark);
     }
 
     #[test]

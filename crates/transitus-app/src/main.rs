@@ -12,6 +12,7 @@ mod dialogs;
 mod layout;
 mod monitor_windows;
 mod monitors;
+mod os_contrast;
 mod panels;
 mod rdp_session;
 mod run_script;

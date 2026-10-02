@@ -73,6 +73,6 @@ These parts exist in the code but are not available from the app yet, or are onl
 | Button bars | No editor. Bars are imported from, and exported to, the clipboard ([Button bars](user/button-bars.md)) |
 | Sessions | No stored SSH user name, no tag editor, no per-session keepalive or color. Session logging has no switch in the window |
 | RDP and VNC | RDP through a jump host or proxy is refused. VNC tabs are not restored with a saved layout, and VNC and RDP tabs are not reached by the send panel or button bars |
-| Settings | The theme choice offers Dark, Light and Follow system, and custom themes can only replace those two |
-| Accessibility | No high-contrast theme, no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |
+| Settings | The theme choice offers only the built-in themes, and custom themes can only replace those by id |
+| Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |
 | Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

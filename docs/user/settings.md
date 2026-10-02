@@ -8,7 +8,7 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 
 | Setting | Choices | Default | Notes |
 | --- | --- | --- | --- |
-| Theme | Dark, Light, Follow system | Dark | Also drives the terminal colors. See [Theme](#theme) |
+| Theme | Dark, Light, High contrast dark, High contrast light, Follow system, Follow system including high contrast | Dark | Also drives the terminal colors. See [Theme](#theme) |
 | Window mode | Central, Session list | Central | See [Window modes](window-modes.md) |
 | Clipboard write (OSC 52) | Allow, Ask each time, Deny | Allow | Lets a program on the remote side set your clipboard. See [terminal security](sessions.md#what-the-remote-host-may-do-to-your-terminal) |
 | Clipboard read (OSC 52) | Denied | Fixed | Shown for information, not configurable |
@@ -22,7 +22,15 @@ If the settings file cannot be loaded, the screen says so and every field is rea
 
 ### Theme
 
-Transitus ships a dark and a light theme. Custom themes are TOML files in the `themes` folder of the config folder, in the shape of the built-in `themes/dark.toml`:
+Transitus ships a dark and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **Follow system including high contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
+
+| System | How high contrast is detected | Not detected |
+| --- | --- | --- |
+| Windows | The high-contrast flag, with the scheme's window color deciding dark or light | Switching high contrast while Transitus runs is noticed at the next change of the system light or dark mode or of this setting, not at once |
+| Linux | The desktop portal `org.freedesktop.appearance contrast` setting through `gdbus`, else GNOME's `org.gnome.desktop.a11y.interface high-contrast` through `gsettings`; dark or light follows the system light or dark mode | A desktop with neither tool or neither setting (nothing happens, the theme stays as for Follow system) |
+| Other systems | Not detected | Always behaves like Follow system |
+
+Custom themes are TOML files in the `themes` folder of the config folder, in the shape of the built-in `themes/dark.toml`:
 
 ```toml
 id = "solar"
@@ -37,7 +45,7 @@ warning = "#e0a030"
 danger = "#e05561"
 ```
 
-Every palette key is required and colors are `#rrggbb`. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark` or `light` replaces that built-in theme. A theme with another id is loaded but cannot be selected yet, because the **Theme** choice only offers Dark, Light and Follow system. The font is the bundled JetBrains Mono
+Every palette key is required and colors are `#rrggbb`. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is loaded but cannot be selected yet, because the **Theme** choice only offers the built-in themes. The font is the bundled JetBrains Mono
 
 ### Settings that only exist in the file
 

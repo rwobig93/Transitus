@@ -555,7 +555,8 @@ impl<E: ProfileEditor> Shell<E> {
         });
         let mut list = column(items).spacing(4);
         if self.entries.is_empty() {
-            list = list.push(text(strings::PROFILES_LIST_EMPTY).style(text::secondary));
+            list =
+                list.push(text(strings::PROFILES_LIST_EMPTY).style(crate::theme::secondary_text));
         }
         column![
             key_button(text(strings::PROFILES_NEW))
@@ -570,9 +571,11 @@ impl<E: ProfileEditor> Shell<E> {
 
     fn editor_view(&self) -> Element<'_, MessageOf<E>> {
         let Some(current) = self.current.as_ref() else {
-            return column![text(strings::PROFILES_SELECT_HINT).style(text::secondary)]
-                .width(Length::Fill)
-                .into();
+            return column![
+                text(strings::PROFILES_SELECT_HINT).style(crate::theme::secondary_text)
+            ]
+            .width(Length::Fill)
+            .into();
         };
         let name = row![
             text(strings::PROFILES_LABEL_NAME).width(80),

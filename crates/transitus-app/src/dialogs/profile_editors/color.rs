@@ -375,7 +375,7 @@ impl ProfileEditor for ColorEditor {
             .spacing(8),
             text(strings::COLOR_IMPORT_FORMATS)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(4);
         match &self.import_status {

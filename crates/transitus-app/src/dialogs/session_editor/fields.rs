@@ -83,7 +83,7 @@ impl FieldView<'_> {
             cell = cell.push(
                 text(strings::LOCKED_BY_POLICY)
                     .size(12)
-                    .style(text::secondary),
+                    .style(crate::theme::secondary_text),
             );
         }
         if let Some(error) = self.errors.iter().find(|error| error.field == field) {

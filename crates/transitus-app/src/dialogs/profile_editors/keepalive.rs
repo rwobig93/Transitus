@@ -351,7 +351,7 @@ impl ProfileEditor for KeepaliveEditor {
                 .on_toggle(Edit::Protocol),
             text(strings::KEEPALIVE_PROTOCOL_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(2);
         let mut protocol_fields = column![].spacing(6);
@@ -376,7 +376,7 @@ impl ProfileEditor for KeepaliveEditor {
                 .on_toggle(Edit::Tcp),
             text(strings::KEEPALIVE_TCP_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(2);
         let mut tcp_fields = column![].spacing(6);
@@ -393,7 +393,7 @@ impl ProfileEditor for KeepaliveEditor {
                 .on_toggle(Edit::Custom),
             text(strings::KEEPALIVE_CUSTOM_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(2);
         let mut custom_fields = column![].spacing(6);

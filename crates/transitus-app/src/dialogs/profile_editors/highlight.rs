@@ -500,7 +500,7 @@ impl ProfileEditor for HighlightEditor {
         content = content.push(
             text(strings::HIGHLIGHT_ORDER_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         );
         for warning in &self.analysis.warnings {
             content =
@@ -592,7 +592,7 @@ impl HighlightEditor {
                 self.analysis.hit_counts.get(index).copied().unwrap_or(0),
             ))
             .size(12)
-            .style(text::secondary),
+            .style(crate::theme::secondary_text),
         );
 
         let mut cell = column![first, second].spacing(4);
@@ -639,7 +639,7 @@ impl HighlightEditor {
                 self.analysis.lines.len()
             ))
             .size(12)
-            .style(text::secondary),
+            .style(crate::theme::secondary_text),
             container(scrollable(lines).width(Length::Fill))
                 .padding(8)
                 .max_height(SAMPLE_HEIGHT)

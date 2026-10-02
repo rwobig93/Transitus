@@ -690,9 +690,12 @@ impl VncTab {
             // The screens are in their own windows (7-6); drawing the desktop here as well
             // would only upload it twice.
             let server = source == SplitSource::ServerReported;
-            container(text(strings::vnc_split_summary(windows, server)).style(text::secondary))
-                .center(Length::Fill)
-                .into()
+            container(
+                text(strings::vnc_split_summary(windows, server))
+                    .style(crate::theme::secondary_text),
+            )
+            .center(Length::Fill)
+            .into()
         } else if self.info.is_some()
             && matches!(
                 self.state,
@@ -703,7 +706,7 @@ impl VncTab {
         } else if matches!(self.state, TabState::Closed { .. }) && self.recipe_needs_password() {
             self.password_view().map(wrap)
         } else {
-            container(text(self.summary()).style(text::secondary))
+            container(text(self.summary()).style(crate::theme::secondary_text))
                 .center(Length::Fill)
                 .into()
         };
@@ -930,7 +933,7 @@ impl VncTab {
             .on_submit(self.message(Action::Reconnect))
             .width(280);
         let form = column![
-            text(self.summary()).style(text::secondary),
+            text(self.summary()).style(crate::theme::secondary_text),
             row![text(strings::VNC_PASSWORD_LABEL), input]
                 .spacing(8)
                 .align_y(Alignment::Center),

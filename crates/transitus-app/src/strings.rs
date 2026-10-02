@@ -140,6 +140,9 @@ pub fn theme_error(error: &ThemeError) -> String {
         ThemeError::DuplicateId(id) => {
             format!("`id` = `{id}` is already used by another theme file")
         }
+        ThemeError::AnsiCount(count) => {
+            format!("`[terminal] ansi` must list exactly 16 colors, not {count}")
+        }
     }
 }
 
@@ -149,6 +152,9 @@ pub const fn theme_choice_label(choice: ThemeChoice) -> &'static str {
         ThemeChoice::Dark => "Dark",
         ThemeChoice::Light => "Light",
         ThemeChoice::System => "Follow system",
+        ThemeChoice::HighContrastDark => "High contrast dark",
+        ThemeChoice::HighContrastLight => "High contrast light",
+        ThemeChoice::SystemHighContrast => "Follow system, including high contrast",
     }
 }
 
@@ -1997,7 +2003,7 @@ mod tests {
 
     #[test]
     fn enum_labels_are_non_empty_and_distinct() {
-        let themes = [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System];
+        let themes = ThemeChoice::ALL;
         let policies = [Osc52Policy::Allow, Osc52Policy::Prompt, Osc52Policy::Deny];
         let verdicts = [Verdict::Allow, Verdict::Confirm, Verdict::Deny];
         let regions = Region::ALL;

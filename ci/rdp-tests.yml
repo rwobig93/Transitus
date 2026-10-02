@@ -19,14 +19,12 @@
 # --- Image and digest pin ------------------------------------------------------------------------
 # The service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never by
 # a floating tag. `rdp-image:xrdp` builds and pushes it when the Dockerfile changes and prints
-# the digest; copying it into CI_RDP_XRDP_IMAGE is a deliberate, reviewed commit. Until then the
-# pin is a placeholder and the interop job cannot pull its service.
+# the digest; copying it into CI_RDP_XRDP_IMAGE is a deliberate, reviewed commit.
 #
-# OPEN BLOCKER: CI is not enabled yet, so nothing has been pushed; see
-# temp/human-review/phase-7-pipeline-checks.md for the checks to run once it is.
+# The current pin was built locally from this Dockerfile and pushed on 2026-10-02.
 
 variables:
-  CI_RDP_XRDP_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp@sha256:0000000000000000000000000000000000000000000000000000000000000000" # replace with the digest printed by rdp-image:xrdp
+  CI_RDP_XRDP_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp@sha256:17679430fda1ed8bad2081fa9efac47ae54992ef0ae76a914855d44251b5eade" # tag 2026-10-02
   # Image used to build the test-server image (Quay, not Docker Hub); same pin as
   # ci/vnc-interop.yml's CI_VNC_BUILDAH_IMAGE (`v1.43.4-immutable`, checked 2026-09-29).
   CI_RDP_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"

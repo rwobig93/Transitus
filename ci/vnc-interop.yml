@@ -30,16 +30,14 @@
 # by a floating tag. The two own images are built and pushed by `vnc-image:*` below; those jobs
 # only run when the matching Dockerfile changes (default branch, or manually on a merge request)
 # and print the pushed digest. Updating the pins is a deliberate, reviewed commit: copy the printed
-# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE. Until that is done the pins
-# are placeholders and the x11vnc/wayvnc interop jobs cannot pull their service.
+# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE.
 #
-# OPEN BLOCKER: CI is not enabled yet, so nothing has been pushed; see
-# temp/human-review/phase-7-pipeline-checks.md for the checks to run once it is.
+# The current pins were built locally from these Dockerfiles and pushed on 2026-10-02.
 
 variables:
   CI_VNC_TIGERVNC_IMAGE: "ghcr.io/dtinth/xtigervnc-docker@sha256:fc44019c8ea34916590ca76e8fd76c15e066fac27b6f013aefe4ce40cd34d94e" # tag `main`, checked 2026-09-29
-  CI_VNC_X11VNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-x11vnc@sha256:0000000000000000000000000000000000000000000000000000000000000000" # replace with the digest printed by vnc-image:x11vnc
-  CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:0000000000000000000000000000000000000000000000000000000000000000" # replace with the digest printed by vnc-image:wayvnc
+  CI_VNC_X11VNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-x11vnc@sha256:ea9b516de1eac0fe1caafb66105fb5fbab37332ea29e3613f2f93e88f7eb99df" # tag 2026-10-02
+  CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:956f42e97147790ef1328ff0ff0d64cb10b0f29dad85f743c59f223b6ed9bb2c" # tag 2026-10-02
   # Image used to build the two test-server images (Quay, not Docker Hub), digest of the
   # `v1.43.4-immutable` tag checked 2026-09-29.
   CI_VNC_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"

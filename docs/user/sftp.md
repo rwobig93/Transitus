@@ -28,6 +28,18 @@ Choose **Close SFTP** in the status bar when you are done. This cancels unfinish
 
 A long folder listing shows part of it and says `N more not shown; open a subfolder or narrow it down`
 
+### From the keyboard
+
+Everything above works without a mouse. Press F6 to move into the panel, then Tab and Shift+Tab to step through the controls. Each file list is one stop: a frame around the list shows it has the keyboard. The buttons, the **If a file exists** choice and the transfer buttons are stops too (Enter or Space presses a button, and the arrow keys change the choice). With a list focused:
+
+| Key | Effect |
+| --- | --- |
+| Up, Down, Home, End | Move the selection. The list scrolls to keep it in view |
+| Enter | Open the selected folder |
+| Backspace | Go up one folder |
+| Left, Right | Move to the **This computer** or the **Server** list |
+| F5 or Ctrl+Enter | Upload the selection from the local list, or download it from the server list. It uses the same checks and the same **If a file exists** choice as the buttons and drag and drop, and holding the key starts only one transfer |
+
 ### If a file already exists
 
 Choose **If a file exists** before you start:

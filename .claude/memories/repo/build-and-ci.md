@@ -24,7 +24,8 @@
 - `fuzz/src/lib.rs includes crates/transitus-ssh/src/scp/wire/ by #[path]; files there may only use std, super:: and thiserror (enforced by wire_sources_are_self_contained); keep fuzz thiserror major in step with transitus-ssh`.
 - Docker scripts building transitus-ssh on Linux need libpcsclite-dev libudev-dev pkg-config.
 - `scripts/scp-e2e.sh` can reuse a warm target volume via SCP_E2E_TARGET=transitus-sftp-target.
-- fuzz Docker run mounts transitus-fuzz-cargo at /usr/local/cargo and transitus-fuzz-rustup at /usr/local/rustup.
+- fuzz Docker run mounts transitus-fuzz-cargo at /usr/local/cargo and transitus-fuzz-rustup at /usr/local/rustup (`scripts/fuzz-docker.sh` does it).
+- fuzz/ `#[path]` includes of transitus-ssh/-rdp sources (12-3) must sit in files next to lib.rs (forward.rs, x11.rs, ...), not in inline `mod {}` blocks: Linux resolves `../` through the nonexistent inline-module directory and fails (Windows lexical paths hide it).
 - Agent worktree isolation creates the worktree from origin/main, not the local feature branch; in a fresh agent worktree run `git reset --hard <feature branch>` before work (ff-only merges fail when main has moved)
 - Commits are GPG-signed (commit.gpgsign=true); a pinentry timeout means the passphrase cache expired - ask the user to unlock (`echo test | gpg --clearsign > /dev/null`), never disable signing
 - GitLab MRs into main may squash: after a squash merge of a base branch, stacked branches merge `origin/main` with `-s ours` once the main tree equals the already-contained base tip (verify with `git diff origin/main <base-tip>` being empty)

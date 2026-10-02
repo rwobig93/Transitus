@@ -1,0 +1,963 @@
+//! Seed corpus generator and corpus replay test for the protocol targets (12-3; test builds
+//! only), next to `seeds.rs` which owns the terminal and SCP seeds.
+//!
+//! `cargo test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds`
+//! regenerates `fuzz/corpus/{ssh_known_hosts,ssh_proxy,ssh_socks,ssh_x11,transfer_names,
+//! telnet_session,rdp_smartcard_decode}/`. The seeds are the vectors of the unit tests of the
+//! parsers (`known_hosts.rs`, `proxy.rs`, `forward/socks.rs`, `x11/`, `transfer/paths.rs`, the
+//! telnet `iac` and `negotiate` tests, `smartcard/decode.rs`) laid out in each target's input
+//! format. The always-on `protocol_corpora_replay_cleanly` test runs them, and every saved
+//! reproducer under `fuzz/regressions/<target>/`, through the harnesses.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use base64ct::{Base64, Encoding};
+use hmac::{Hmac, KeyInit, Mac};
+
+use crate::rdp_smartcard_decode::wrap;
+use crate::ssh_known_hosts::SEED_KEY_LINE;
+use crate::{
+    rdp_smartcard, rdp_smartcard_decode, ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11,
+    telnet_session, transfer_names,
+};
+
+/// Same key as in `transitus-ssh/src/hostkey.rs` tests (RSA 1024, a legal but weak size).
+const RSA_KEY_LINE: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC0tm+LbBKtdcuIDe5HWEMA5CuEsIft/TvEopU2p6QRUYsyJMR4m4lF4sFQwpBE3vVbbCnA/zev56HMsKLpX4ZtBR4MuzoY3bc7wpawgoVkVmcmdntL2GAyHAOnRhIPNBp/PvsLXIaO8SJIafmJUQvWQiCXAZZj28+PSBMn+v6Knw==";
+
+fn corpus_dir(target: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("corpus")
+        .join(target)
+}
+
+fn write_seed(target: &str, name: &str, input: &[u8]) {
+    let dir = corpus_dir(target);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), input).unwrap();
+}
+
+/// `mode` byte followed by `payload`.
+fn moded(mode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut input = vec![mode];
+    input.extend_from_slice(payload);
+    input
+}
+
+// ssh_known_hosts
+
+fn hashed_field(salt: &[u8; 20], lookup: &str) -> String {
+    let mut mac = <Hmac<sha1::Sha1> as KeyInit>::new_from_slice(salt).unwrap();
+    mac.update(lookup.as_bytes());
+    format!(
+        "|1|{}|{}",
+        Base64::encode_string(salt),
+        Base64::encode_string(&mac.finalize().into_bytes())
+    )
+}
+
+fn write_known_hosts_seeds() {
+    let target = "ssh_known_hosts";
+    let file = |name: &str, text: &str| write_seed(target, name, &moded(0, text.as_bytes()));
+    let ed = SEED_KEY_LINE;
+    let rsa = RSA_KEY_LINE;
+
+    file("plain_ed25519", &format!("example.com {ed}\n"));
+    file(
+        "plain_rsa",
+        &format!("example.com,10.0.0.1 {rsa} comment\n"),
+    );
+    file(
+        "ports_and_ipv6",
+        &format!("[example.com]:2222 {ed}\n[::1]:2200 {rsa}\n::1 {ed}\n"),
+    );
+    file(
+        "wildcards_and_negation",
+        &format!("*.example.com,!bad.example.com {ed}\nh?st,a*b*c {rsa}\n*,!* {ed}\n"),
+    );
+    file(
+        "markers",
+        &format!(
+            "@cert-authority *.example.com {ed}\n@revoked old.example.com {rsa}\n@bogus host {ed}\n"
+        ),
+    );
+    file(
+        "hashed",
+        &format!("{} {ed}\n", hashed_field(&[7; 20], "example.com")),
+    );
+    file(
+        "hashed_port",
+        &format!("{} {rsa}\n", hashed_field(&[9; 20], "[example.com]:2222")),
+    );
+    file(
+        "comments_blank_crlf",
+        &format!("# a comment\r\n\r\n  example.com\t{ed}\r\n\t\r\n#trailing"),
+    );
+    file(
+        "malformed_lines",
+        "@bogus host ssh-ed25519 AAAA\n|1|short|AAAA ssh-ed25519 AAAA\nonlyhost\nhost ssh-ed25519\n\
+         host ssh-ed25519 !!!not-base64!!!\nhost ssh-rsa AAAAB3NzaC1yc2E\n,, ssh-ed25519 AAAA\n!\n",
+    );
+    file(
+        "key_type_mismatch",
+        &format!(
+            "host ssh-rsa {}\nhost ssh-ed25519 {}\n",
+            ed.split(' ').nth(1).unwrap(),
+            rsa.split(' ').nth(1).unwrap()
+        ),
+    );
+    file("not_utf8", "host ssh-ed25519 AAAA\n\u{0}\n");
+    write_seed(
+        target,
+        "invalid_utf8_line",
+        &moded(0, b"\xff\xfe host key\nok.example.com ssh-ed25519\n"),
+    );
+    let many = (0..200)
+        .map(|i| format!("h{i}.example.com"))
+        .collect::<Vec<_>>()
+        .join(",");
+    file("many_patterns", &format!("{many} {ed}\n"));
+    let long = "a".repeat(1100);
+    file("long_pattern", &format!("{long} {ed}\n"));
+    file("long_line", &format!("{} {ed}\n", "x".repeat(70_000)));
+    file(
+        "glob_backtracking",
+        &format!("{} {ed}\n", format!("{}b", "a*".repeat(60))),
+    );
+
+    // Mode 1 / 2: 2 bytes port, host name.
+    let name = |name: &str, mode: u8, port: u16, host: &str| {
+        let mut payload = port.to_be_bytes().to_vec();
+        payload.extend_from_slice(host.as_bytes());
+        write_seed(target, name, &moded(mode, &payload));
+    };
+    name("write_default_port", 1, 22, "Example.COM");
+    name("write_custom_port", 1, 2222, "example.com");
+    name("write_ipv6", 1, 22, "::1");
+    name("write_injection_attempt", 1, 22, "a b");
+    name("write_wildcard_attempt", 1, 22, "*.example.com");
+    name("hash_default_port", 2, 22, "example.com");
+    name("hash_custom_port", 2, 65535, "host");
+}
+
+// ssh_proxy
+
+fn write_proxy_seeds() {
+    let target = "ssh_proxy";
+    let seed =
+        |name: &str, mode: u8, payload: &[u8]| write_seed(target, name, &moded(mode, payload));
+
+    seed("http_ok", 0, b"HTTP/1.1 200 Connection established\r\n\r\n");
+    seed(
+        "http_ok_bare_lf",
+        0,
+        b"HTTP/1.0 200 OK\n\nSSH-2.0-OpenSSH_9.9\r\n",
+    );
+    seed(
+        "http_ok_with_ssh_banner",
+        0,
+        b"HTTP/1.1 200 OK\r\nVia: 1.1 proxy\r\n\r\nSSH-2.0-x\r\n",
+    );
+    seed(
+        "http_407",
+        0,
+        b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\nProxy-Authenticate: NTLM\r\n\r\n",
+    );
+    seed("http_incomplete", 0, b"HTTP/1.1 200 OK\r\nVia: x\r\n");
+    seed("http_partial_prefix", 0, b"HTT");
+    seed("http_not_http", 0, b"SSH-2.0-OpenSSH\r\n\r\n");
+    seed("http_status_range", 0, b"HTTP/1.1 600 X\r\n\r\n");
+    seed(
+        "http_reason_control",
+        0,
+        b"HTTP/1.1 502 Bad\x1b[2J Gateway\r\n\r\n",
+    );
+    seed("http_bare_cr", 0, b"HTTP/1.1 200 OK\r\nA: b\rc\r\n\r\n");
+    seed("http_folded", 0, b"HTTP/1.1 200 OK\r\nA: b\r\n c\r\n\r\n");
+    seed(
+        "http_bad_header_name",
+        0,
+        b"HTTP/1.1 200 OK\r\nA B: c\r\n\r\n",
+    );
+    let mut many = b"HTTP/1.1 200 OK\r\n".to_vec();
+    for i in 0..70 {
+        many.extend_from_slice(format!("H{i}: v\r\n").as_bytes());
+    }
+    many.extend_from_slice(b"\r\n");
+    seed("http_many_headers", 0, &many);
+    let mut big = b"HTTP/1.1 200 OK\r\n".to_vec();
+    big.extend_from_slice(&vec![b'a'; 9000]);
+    seed("http_oversized_head", 0, &big);
+    seed(
+        "http_long_reason",
+        0,
+        &[
+            b"HTTP/1.1 500 ".to_vec(),
+            vec![b'r'; 300],
+            b"\r\n\r\n".to_vec(),
+        ]
+        .concat(),
+    );
+
+    seed("socks5_method_none", 1, &[0, 5, 0]);
+    seed("socks5_method_userpass", 1, &[1, 5, 2]);
+    seed("socks5_method_none_acceptable", 1, &[1, 5, 0xFF]);
+    seed("socks5_method_unoffered", 1, &[0, 5, 2]);
+    seed("socks5_method_wrong_version", 1, &[0, 4, 0]);
+    seed("socks5_auth_ok", 2, &[1, 0]);
+    seed("socks5_auth_rejected", 2, &[1, 1]);
+    seed("socks5_auth_wrong_version", 2, &[5, 0]);
+    seed(
+        "socks5_reply_ipv4",
+        3,
+        &[5, 0, 0, 1, 127, 0, 0, 1, 0x1F, 0x90],
+    );
+    seed(
+        "socks5_reply_ipv6",
+        3,
+        &[&[5, 0, 0, 4][..], &[0; 15], &[1, 0, 22]].concat(),
+    );
+    seed(
+        "socks5_reply_domain",
+        3,
+        &[&[5, 0, 0, 3, 4][..], b"host", &[0, 80]].concat(),
+    );
+    seed("socks5_reply_empty_domain", 3, &[5, 0, 0, 3, 0, 0, 0]);
+    seed(
+        "socks5_reply_max_domain",
+        3,
+        &[&[5, 0, 0, 3, 255][..], &[b'a'; 255], &[0, 80]].concat(),
+    );
+    seed(
+        "socks5_reply_domain_control",
+        3,
+        &[&[5, 0, 0, 3, 3][..], b"a\x1bb", &[0, 80]].concat(),
+    );
+    seed("socks5_reply_refused", 3, &[5, 5]);
+    seed("socks5_reply_unknown_atyp", 3, &[5, 0, 0, 9, 1]);
+    seed("socks5_reply_short", 3, &[5, 0, 0]);
+    seed(
+        "socks5_reply_trailing",
+        3,
+        &[5, 0, 0, 1, 1, 2, 3, 4, 0, 80, 0xAA, 0xBB],
+    );
+    seed("socks4_granted", 4, &[0, 90, 0, 80, 1, 2, 3, 4]);
+    seed("socks4_rejected", 4, &[0, 91, 0, 80, 1, 2, 3, 4]);
+    seed("socks4_identd", 4, &[0, 92, 0, 80, 1, 2, 3, 4]);
+    seed("socks4_wrong_version", 4, &[4, 90, 0, 80, 1, 2, 3, 4]);
+    seed("socks4_short", 4, &[0, 90]);
+    seed("socks4_long", 4, &[0, 90, 0, 80, 1, 2, 3, 4, 5]);
+
+    // 5/6/7: [flag] port host [NUL user]
+    let target_input = |flag: Option<u8>, port: u16, host: &str, tail: &[u8]| {
+        let mut payload = flag.map(|f| vec![f]).unwrap_or_default();
+        payload.extend_from_slice(&port.to_be_bytes());
+        payload.extend_from_slice(host.as_bytes());
+        payload.extend_from_slice(tail);
+        payload
+    };
+    seed(
+        "http_request_name",
+        5,
+        &target_input(Some(0), 22, "example.com", b""),
+    );
+    seed(
+        "http_request_ipv4_creds",
+        5,
+        &target_input(Some(1), 22, "10.0.0.1", b""),
+    );
+    seed(
+        "http_request_ipv6",
+        5,
+        &target_input(Some(0), 2222, "::1", b""),
+    );
+    seed(
+        "http_request_bracketed_ipv6",
+        5,
+        &target_input(Some(0), 22, "[fe80::1]", b""),
+    );
+    seed(
+        "http_request_colon_user",
+        5,
+        &target_input(Some(2), 22, "example.com", b""),
+    );
+    seed(
+        "http_request_injection",
+        5,
+        &target_input(Some(0), 22, "a.com\r\nX: y", b""),
+    );
+    seed(
+        "http_request_port_zero",
+        5,
+        &target_input(Some(0), 0, "example.com", b""),
+    );
+    seed(
+        "http_request_long_creds",
+        5,
+        &target_input(Some(3), 22, "example.com", b""),
+    );
+    seed(
+        "socks5_request_name",
+        6,
+        &target_input(None, 22, "example.com", b""),
+    );
+    seed(
+        "socks5_request_ipv4",
+        6,
+        &target_input(None, 22, "192.168.1.1", b""),
+    );
+    seed(
+        "socks5_request_ipv6",
+        6,
+        &target_input(None, 22, "::1", b""),
+    );
+    seed(
+        "socks5_request_long_name",
+        6,
+        &target_input(None, 22, &"a".repeat(256), b""),
+    );
+    seed(
+        "socks5_request_max_name",
+        6,
+        &target_input(None, 22, &"a".repeat(255), b""),
+    );
+    seed(
+        "socks4_request_ipv4",
+        7,
+        &target_input(Some(0), 22, "10.0.0.1", b"\0user"),
+    );
+    seed(
+        "socks4a_request_name",
+        7,
+        &target_input(Some(1), 22, "example.com", b"\0user"),
+    );
+    seed(
+        "socks4_request_name_refused",
+        7,
+        &target_input(Some(0), 22, "example.com", b"\0"),
+    );
+    seed(
+        "socks4a_request_empty_user",
+        7,
+        &target_input(Some(1), 22, "example.com", b""),
+    );
+    seed(
+        "socks4_request_ipv6_refused",
+        7,
+        &target_input(Some(1), 22, "::1", b"\0u"),
+    );
+    seed(
+        "socks4_request_zero_net",
+        7,
+        &target_input(Some(0), 22, "0.0.0.5", b"\0u"),
+    );
+}
+
+// ssh_socks
+
+fn write_socks_seeds() {
+    let target = "ssh_socks";
+    // Stage selector: 0 greeting, 1 username/password, 2 request.
+    let seed =
+        |name: &str, stage: u8, payload: &[u8]| write_seed(target, name, &moded(stage, payload));
+    seed("greeting_no_auth", 0, &[5, 1, 0]);
+    seed("greeting_both", 0, &[5, 2, 0, 2]);
+    seed("greeting_none_acceptable", 0, &[5, 1, 0xFF]);
+    seed("greeting_no_methods", 0, &[5, 0]);
+    seed("greeting_socks4", 0, &[4, 1, 0]);
+    seed("greeting_short", 0, &[5, 3, 0]);
+    seed(
+        "greeting_255_methods",
+        0,
+        &[&[5, 255][..], &[2; 255]].concat(),
+    );
+    seed(
+        "userpass_ok",
+        1,
+        &[&[1, 4][..], b"user", &[4], b"pass"].concat(),
+    );
+    seed("userpass_empty_user", 1, &[1, 0, 1, b'x']);
+    seed("userpass_empty_password", 1, &[1, 1, b'u', 0]);
+    seed("userpass_wrong_version", 1, &[5, 1, b'u', 1, b'p']);
+    seed(
+        "userpass_max",
+        1,
+        &[&[1, 255][..], &[b'u'; 255], &[255], &[b'p'; 255]].concat(),
+    );
+    seed("userpass_short", 1, &[1, 10, b'u']);
+    seed(
+        "request_domain",
+        2,
+        &[&[5, 1, 0, 3, 11][..], b"example.com", &[0, 80]].concat(),
+    );
+    seed("request_ipv4", 2, &[5, 1, 0, 1, 127, 0, 0, 1, 0x1F, 0x90]);
+    seed(
+        "request_ipv6",
+        2,
+        &[&[5, 1, 0, 4][..], &[0; 15], &[1, 0, 22]].concat(),
+    );
+    seed("request_port_zero", 2, &[5, 1, 0, 1, 1, 2, 3, 4, 0, 0]);
+    seed("request_bind", 2, &[5, 2, 0, 1, 1, 2, 3, 4, 0, 80]);
+    seed("request_udp", 2, &[5, 3, 0, 1, 1, 2, 3, 4, 0, 80]);
+    seed("request_reserved", 2, &[5, 1, 7, 1, 1, 2, 3, 4, 0, 80]);
+    seed("request_unknown_atyp", 2, &[5, 1, 0, 9, 1, 2]);
+    seed("request_empty_domain", 2, &[5, 1, 0, 3, 0, 0, 80]);
+    seed(
+        "request_control_domain",
+        2,
+        &[&[5, 1, 0, 3, 3][..], b"a\nb", &[0, 80]].concat(),
+    );
+    seed(
+        "request_space_domain",
+        2,
+        &[&[5, 1, 0, 3, 3][..], b"a b", &[0, 80]].concat(),
+    );
+    seed(
+        "request_non_utf8_domain",
+        2,
+        &[&[5, 1, 0, 3, 2][..], &[0xFF, 0xFE], &[0, 80]].concat(),
+    );
+    seed(
+        "request_max_domain",
+        2,
+        &[&[5, 1, 0, 3, 255][..], &[b'a'; 255], &[0, 80]].concat(),
+    );
+    seed(
+        "request_trailing_tunnel_bytes",
+        2,
+        &[&[5, 1, 0, 1, 1, 2, 3, 4, 0, 80][..], b"SSH-2.0-x\r\n"].concat(),
+    );
+    seed("request_short", 2, &[5, 1, 0, 3]);
+}
+
+// ssh_x11
+
+fn setup_request(order: u8, name: &[u8], data: &[u8]) -> Vec<u8> {
+    let u16 = |value: u16| {
+        if order == b'B' {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        }
+    };
+    let mut out = vec![order, 0];
+    out.extend_from_slice(&u16(11));
+    out.extend_from_slice(&u16(0));
+    out.extend_from_slice(&u16(u16::try_from(name.len()).unwrap()));
+    out.extend_from_slice(&u16(u16::try_from(data.len()).unwrap()));
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(name);
+    out.resize(out.len() + (4 - name.len() % 4) % 4, 0);
+    out.extend_from_slice(data);
+    out.resize(out.len() + (4 - data.len() % 4) % 4, 0);
+    out
+}
+
+fn xauth_record(family: u16, address: &[u8], number: &[u8], name: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut out = family.to_be_bytes().to_vec();
+    for field in [address, number, name, data] {
+        out.extend_from_slice(&u16::try_from(field.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(field);
+    }
+    out
+}
+
+fn write_x11_seeds() {
+    let target = "ssh_x11";
+    let seed =
+        |name: &str, mode: u8, payload: &[u8]| write_seed(target, name, &moded(mode, payload));
+    let cookie = [0xA5; 16];
+    let mit = b"MIT-MAGIC-COOKIE-1";
+
+    seed("setup_little_endian", 0, &setup_request(b'l', mit, &cookie));
+    seed("setup_big_endian", 0, &setup_request(b'B', mit, &cookie));
+    seed("setup_no_auth", 0, &setup_request(b'l', b"", b""));
+    seed(
+        "setup_odd_lengths",
+        0,
+        &setup_request(b'l', b"ABC", b"12345"),
+    );
+    seed(
+        "setup_trailing_requests",
+        0,
+        &[setup_request(b'l', mit, &cookie), vec![0x62; 40]].concat(),
+    );
+    seed(
+        "setup_unknown_byte_order",
+        0,
+        &setup_request(b'X', mit, &cookie),
+    );
+    seed(
+        "setup_name_too_long",
+        0,
+        &setup_request(b'l', &[b'n'; 65], &cookie),
+    );
+    seed(
+        "setup_data_too_long",
+        0,
+        &setup_request(b'l', mit, &[1; 257]),
+    );
+    seed(
+        "setup_max_fields",
+        0,
+        &setup_request(b'B', &[b'n'; 64], &[1; 256]),
+    );
+    seed(
+        "setup_truncated",
+        0,
+        &setup_request(b'l', mit, &cookie)[..20],
+    );
+    seed(
+        "setup_header_only",
+        0,
+        &setup_request(b'l', mit, &cookie)[..12],
+    );
+    seed("setup_one_byte", 0, b"l");
+
+    let mut file = Vec::new();
+    file.extend(xauth_record(256, b"myhost", b"0", mit, &cookie));
+    file.extend(xauth_record(65535, b"", b"", mit, &[0x11; 16]));
+    file.extend(xauth_record(
+        0,
+        &[127, 0, 0, 1],
+        b"10",
+        b"XDM-AUTHORIZATION-1",
+        &[2; 8],
+    ));
+    file.extend(xauth_record(256, b"myhost", b"1", mit, &[]));
+    seed("xauthority_mixed", 1, &file);
+    seed("xauthority_truncated", 1, &file[..file.len() - 5]);
+    seed(
+        "xauthority_oversized_field",
+        1,
+        &xauth_record(256, &[b'h'; 255], &[b'1'; 17], mit, &cookie),
+    );
+    seed("xauthority_empty", 1, b"");
+    seed("xauthority_garbage", 1, &[0xFF; 40]);
+
+    let display = |name: &str, flag: u8, value: &str| {
+        let mut payload = vec![flag];
+        payload.extend_from_slice(value.as_bytes());
+        write_seed(target, name, &moded(2, &payload));
+    };
+    display("display_local_unix", 1, ":0");
+    display("display_local_screen", 1, ":10.1");
+    display("display_local_tcp", 0, ":0");
+    display("display_unix_prefix", 1, "unix:3");
+    display("display_host", 1, "remote.example.com:2.0");
+    display("display_ipv6", 1, "[::1]:0");
+    display("display_tcp", 0, "tcp:127.0.0.1:6000");
+    display("display_tcp_ipv6", 0, "tcp:[::1]:6001");
+    display("display_tcp_port_zero", 0, "tcp:host:0");
+    display("display_traversal_host", 1, "../../etc:0");
+    display("display_huge_number", 1, ":4294967295");
+    display("display_control", 1, "host\x1b[2J:0");
+    display("display_empty", 1, "");
+    display("display_double_dot", 1, ":0..1");
+
+    seed("cookies_equal", 3, &[4, 1, 2, 3, 4, 1, 2, 3, 4]);
+    seed("cookies_differ", 3, &[4, 1, 2, 3, 4, 1, 2, 3, 5]);
+    seed("cookies_length_differs", 3, &[3, 1, 2, 3, 1, 2]);
+}
+
+// transfer_names
+
+fn write_transfer_names_seeds() {
+    let target = "transfer_names";
+    let seed = |name: &str, input: &str| write_seed(target, name, input.as_bytes());
+    seed("plain", "report.txt");
+    seed("dot", ".");
+    seed("dot_dot", "..");
+    seed("dots_and_spaces", ".. ");
+    seed("three_dots", "...");
+    seed("empty", "");
+    seed("slash", "a/b");
+    seed("backslash", "a\\b");
+    seed("absolute", "/etc/passwd");
+    seed("traversal", "../../etc/passwd");
+    seed("relative_dirs", "dir/sub/file.txt");
+    seed("trailing_slash", "dir/");
+    seed("empty_component", "a//b");
+    seed("drive_letter", "C:evil");
+    seed("drive_path", "C:\\Windows\\x");
+    seed("device_con", "CON");
+    seed("device_lower_ext", "nul.txt");
+    seed("device_trailing_space", "COM1 ");
+    seed("device_superscript", "LPT\u{b9}");
+    seed("device_conin", "CONIN$");
+    seed("not_a_device", "COM10");
+    seed("reserved_chars", "a<b>c:d\"e|f?g*h");
+    seed("trailing_dot", "name.");
+    seed("trailing_space", "name ");
+    seed("control", "a\u{1b}[2Jb\nc\u{0}d");
+    seed("bidi_override", "cod\u{202e}fdp.exe");
+    seed("bidi_isolate", "a\u{2066}b\u{2069}");
+    seed(
+        "unicode",
+        "\u{4e2d}\u{6587} e\u{301} \u{1f468}\u{200d}\u{1f469}",
+    );
+    seed("max_length", &"a".repeat(255));
+    seed("too_long", &"a".repeat(256));
+    seed("long_multibyte", &"\u{e9}".repeat(128));
+    seed("deep", &vec!["d"; 64].join("/"));
+    seed("too_deep", &vec!["d"; 65].join("/"));
+    seed("part_suffix", "file.txt.transitus-part");
+    seed("unc", "\\\\server\\share");
+    seed("colon_stream", "file.txt:stream");
+    write_seed(target, "invalid_utf8", b"a\xff\xfeb/..");
+}
+
+// telnet_session
+
+fn write_telnet_seeds() {
+    let target = "telnet_session";
+    const IAC: u8 = 255;
+    const SE: u8 = 240;
+    const SB: u8 = 250;
+    const WILL: u8 = 251;
+    const WONT: u8 = 252;
+    const DO: u8 = 253;
+    const DONT: u8 = 254;
+    // The first 8 bytes double as chunk selectors, so seeds start with an 8 byte lead.
+    let seed = |name: &str, lead: [u8; 8], stream: &[u8]| {
+        write_seed(target, name, &[&lead[..], stream].concat());
+    };
+    let plain = [0; 8];
+    seed("plain_text", plain, b"login: ");
+    seed("will_echo", [1; 8], &[b'p', IAC, WILL, 1, b'w', b'd']);
+    seed(
+        "do_ttype_then_send",
+        [3; 8],
+        &[IAC, DO, 24, IAC, SB, 24, 1, IAC, SE],
+    );
+    seed(
+        "naws",
+        [0; 8],
+        &[IAC, DO, 31, IAC, SB, 31, 0, 80, 0, 24, IAC, SE],
+    );
+    seed(
+        "binary_and_sga",
+        [2; 8],
+        &[IAC, DO, 0, IAC, WILL, 0, IAC, DO, 3, IAC, WILL, 3],
+    );
+    seed("escaped_iac", [5; 8], &[b'a', IAC, IAC, b'b']);
+    seed(
+        "refusals",
+        [0; 8],
+        &[IAC, WONT, 1, IAC, DONT, 24, IAC, DO, 200, IAC, WILL, 201],
+    );
+    seed(
+        "negotiation_loop",
+        [1; 8],
+        &[IAC, WILL, 1, IAC, WONT, 1, IAC, WILL, 1, IAC, WONT, 1],
+    );
+    seed("truncated_iac", [7; 8], &[b'x', IAC]);
+    seed("truncated_option", [7; 8], &[b'x', IAC, DO]);
+    seed("unterminated_sb", [0; 8], &[IAC, SB, 24, 1, b'a', b'b']);
+    seed("sb_embedded_iac", [4; 8], &[IAC, SB, 24, IAC, IAC, IAC, SE]);
+    seed("sb_bad_end", [4; 8], &[IAC, SB, 24, 1, IAC, 7, b'x']);
+    seed(
+        "bare_commands",
+        [6; 8],
+        &[IAC, 241, IAC, 247, IAC, 249, IAC, 0, b'z'],
+    );
+    let mut long_sb = vec![IAC, SB, 24, 0];
+    long_sb.extend_from_slice(&[b'a'; 600]);
+    long_sb.extend_from_slice(&[IAC, SE]);
+    seed("oversized_sb", [0; 8], &long_sb);
+    let storm: Vec<u8> = (0..120).flat_map(|i| [IAC, DO, i as u8]).collect();
+    seed("do_storm", [3; 8], &storm);
+    seed("cr_nul_cr_lf", [0; 8], b"a\r\0b\r\nc\r");
+}
+
+// rdp_smartcard_decode
+
+/// NDR body builder, as in `smartcard/decode.rs` tests.
+struct Body(Vec<u8>);
+
+impl Body {
+    fn u32(mut self, value: u32) -> Self {
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    /// A wide name the way xrdp writes it (counted with two NULs).
+    fn xrdp_name(mut self, name: &str) -> Self {
+        let chars = u32::try_from(name.len()).unwrap() + 2;
+        self = self.u32(chars).u32(0).u32(chars);
+        for unit in name.encode_utf16().chain([0, 0]) {
+            self.0.extend_from_slice(&unit.to_le_bytes());
+        }
+        while !self.0.len().is_multiple_of(4) {
+            self.0.push(0);
+        }
+        self
+    }
+
+    /// An ANSI name, counted with one NUL (Windows style).
+    fn ansi_name(mut self, name: &str) -> Self {
+        let chars = u32::try_from(name.len()).unwrap() + 1;
+        self = self.u32(chars).u32(0).u32(chars);
+        self.0.extend_from_slice(name.as_bytes());
+        self.0.push(0);
+        while !self.0.len().is_multiple_of(4) {
+            self.0.push(0);
+        }
+        self
+    }
+}
+
+fn connect_body(name: impl FnOnce(Body) -> Body) -> Vec<u8> {
+    name(
+        Body(Vec::new())
+            .u32(0x0002_0000)
+            .u32(4)
+            .u32(0x0002_0004)
+            .u32(2)
+            .u32(3),
+    )
+    .u32(4)
+    .u32(9)
+    .u32(0)
+    .0
+}
+
+fn status_change_body(readers: &[(u32, &str)]) -> Vec<u8> {
+    let mut body = Body(Vec::new())
+        .u32(4)
+        .u32(0x0002_0000)
+        .u32(u32::MAX)
+        .u32(u32::try_from(readers.len()).unwrap())
+        .u32(0x0002_0004)
+        .u32(4)
+        .u32(9)
+        .u32(u32::try_from(readers.len()).unwrap());
+    for (i, (current, _)) in readers.iter().enumerate() {
+        body = body
+            .u32(0x0002_0008 + 4 * u32::try_from(i).unwrap())
+            .u32(*current)
+            .u32(0)
+            .u32(0);
+        body.0.extend_from_slice(&[0; 36]);
+    }
+    for (_, name) in readers {
+        body = body.xrdp_name(name);
+    }
+    body.0
+}
+
+fn write_rdp_smartcard_seeds() {
+    let target = "rdp_smartcard_decode";
+    const READER: &str = "Virtual PCD 00 00";
+    // Mode byte: bit 0 clear = wrapped body, bits 1-3 select IOCTL and device.
+    let (connect_a, connect_w, status_a, status_w, transmit, drive_connect) = (0, 2, 4, 6, 8, 10);
+    let wrapped = |name: &str, mode: u8, body: &[u8]| write_seed(target, name, &moded(mode, body));
+
+    wrapped(
+        "connect_w_xrdp",
+        connect_w,
+        &connect_body(|b| b.xrdp_name(READER)),
+    );
+    wrapped(
+        "connect_w_odd_name",
+        connect_w,
+        &connect_body(|b| b.xrdp_name("odd")),
+    );
+    wrapped(
+        "connect_a_windows",
+        connect_a,
+        &connect_body(|b| b.ansi_name(READER)),
+    );
+    wrapped(
+        "connect_no_reader",
+        connect_w,
+        &Body(Vec::new())
+            .u32(0)
+            .u32(0x0002_0000)
+            .u32(4)
+            .u32(0x0002_0004)
+            .u32(2)
+            .u32(3)
+            .u32(4)
+            .u32(9)
+            .0,
+    );
+    wrapped(
+        "connect_huge_count",
+        connect_w,
+        &[
+            Body(Vec::new())
+                .u32(0x0002_0000)
+                .u32(4)
+                .u32(0x0002_0004)
+                .u32(2)
+                .u32(3)
+                .u32(u32::MAX)
+                .u32(0)
+                .u32(u32::MAX)
+                .0,
+            vec![0x41; 64],
+        ]
+        .concat(),
+    );
+    wrapped(
+        "connect_truncated",
+        connect_w,
+        &connect_body(|b| b.xrdp_name(READER))[..30],
+    );
+    wrapped(
+        "status_w_two_readers",
+        status_w,
+        &status_change_body(&[(0x20, READER), (0x10, r"\\?PnP?\Notification")]),
+    );
+    wrapped(
+        "status_a_one_reader",
+        status_a,
+        &status_change_body(&[(0x20, READER)]),
+    );
+    wrapped(
+        "status_sixteen_readers",
+        status_w,
+        &status_change_body(&(0..16).map(|i| (i, "r")).collect::<Vec<_>>()),
+    );
+    wrapped(
+        "status_seventeen_readers",
+        status_w,
+        &status_change_body(&(0..17).map(|i| (i, "r")).collect::<Vec<_>>()),
+    );
+    wrapped(
+        "status_many_count_only",
+        status_w,
+        &Body(Vec::new())
+            .u32(4)
+            .u32(0x0002_0000)
+            .u32(0)
+            .u32(u32::MAX)
+            .u32(0x0002_0004)
+            .u32(4)
+            .u32(9)
+            .0,
+    );
+    wrapped("status_zero_readers", status_w, &status_change_body(&[]));
+    wrapped("status_count_mismatch", status_w, &{
+        let mut body = status_change_body(&[(1, "a")]);
+        body[28..32].copy_from_slice(&5u32.to_le_bytes());
+        body
+    });
+    wrapped("status_empty", status_w, b"");
+    wrapped(
+        "transmit_unclaimed",
+        transmit,
+        &connect_body(|b| b.xrdp_name(READER)),
+    );
+    wrapped(
+        "drive_device_unclaimed",
+        drive_connect,
+        &connect_body(|b| b.xrdp_name(READER)),
+    );
+
+    // Raw mode: the whole payload, as an unwrapped input.
+    let raw = |name: &str, payload: &[u8]| write_seed(target, name, &moded(1, payload));
+    raw(
+        "raw_connect_w",
+        &wrap(
+            0x0009_00B0,
+            rdp_smartcard::SMARTCARD_DEVICE_ID,
+            &connect_body(|b| b.xrdp_name(READER)),
+        ),
+    );
+    raw(
+        "raw_status_w",
+        &wrap(
+            0x0009_00A4,
+            rdp_smartcard::SMARTCARD_DEVICE_ID,
+            &status_change_body(&[(1, READER)]),
+        ),
+    );
+    raw(
+        "raw_header_only",
+        &wrap(0x0009_00B0, rdp_smartcard::SMARTCARD_DEVICE_ID, b"")[..56],
+    );
+    raw("raw_empty", b"");
+    raw("raw_garbage", &[0xFF; 80]);
+}
+
+#[test]
+#[ignore = "regenerates the committed seed corpus"]
+fn write_protocol_seeds() {
+    write_known_hosts_seeds();
+    write_proxy_seeds();
+    write_socks_seeds();
+    write_x11_seeds();
+    write_transfer_names_seeds();
+    write_telnet_seeds();
+    write_rdp_smartcard_seeds();
+}
+
+/// Feeds every file in `dir` to `run`.
+fn replay(dir: &Path, run: fn(&[u8])) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut files = 0;
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            run(&fs::read(&path).unwrap());
+            files += 1;
+        }
+    }
+    files
+}
+
+#[test]
+fn protocol_corpora_replay_cleanly() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (target, run) in [
+        ("ssh_known_hosts", ssh_known_hosts::run as fn(&[u8])),
+        ("ssh_proxy", ssh_proxy::run as fn(&[u8])),
+        ("ssh_socks", ssh_socks::run as fn(&[u8])),
+        ("ssh_x11", ssh_x11::run as fn(&[u8])),
+        ("transfer_names", transfer_names::run as fn(&[u8])),
+        ("telnet_session", telnet_session::run as fn(&[u8])),
+        (
+            "rdp_smartcard_decode",
+            rdp_smartcard_decode::run as fn(&[u8]),
+        ),
+    ] {
+        let seeds = replay(&root.join("corpus").join(target), run);
+        assert!(seeds > 0, "no seeds found for {target}");
+        replay(&root.join("regressions").join(target), run);
+    }
+}
+
+/// The two constants `rdp_smartcard` copies from transitus-rdp still have those values.
+#[test]
+fn constants_match_transitus_rdp() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/transitus-rdp/src/channels/smartcard.rs");
+    let source = fs::read_to_string(source).unwrap();
+    assert!(
+        source.contains(&format!(
+            "pub const SMARTCARD_DEVICE_ID: u32 = {};",
+            rdp_smartcard::SMARTCARD_DEVICE_ID
+        )),
+        "SMARTCARD_DEVICE_ID changed in transitus-rdp"
+    );
+    assert!(
+        source.contains(&format!(
+            "pub const MAX_READER_STATES: usize = {};",
+            rdp_smartcard::MAX_READER_STATES
+        )),
+        "MAX_READER_STATES changed in transitus-rdp"
+    );
+}
+
+/// The seed keys are what the harnesses rely on to reach the key parser.
+#[test]
+fn seed_keys_parse() {
+    for line in [SEED_KEY_LINE, RSA_KEY_LINE] {
+        let file = crate::known_hosts::parse_known_hosts(format!("h {line}\n").as_bytes());
+        assert_eq!(file.entries().len(), 1, "{:?}", file.issues());
+    }
+}

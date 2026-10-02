@@ -398,6 +398,22 @@ fn is_field_space(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
+/// Text taken from the file (or quoted by the key parser from a key blob, which can spell any
+/// byte in an algorithm name) made safe to show in a [`ParseIssue`]: control characters and
+/// bidirectional overrides become `?`, and at most `max` characters are kept.
+fn printable(text: &str, max: usize) -> String {
+    text.chars()
+        .take(max)
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// `Ok(None)` for blank and comment lines.
 fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, ParseIssue> {
     let issue = |kind, hosts| ParseIssue {
@@ -423,7 +439,7 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
             "@cert-authority" => Marker::CertAuthority,
             "@revoked" => Marker::Revoked,
             other => {
-                let shown = other.chars().take(64).collect();
+                let shown = printable(other, 64);
                 return Err(issue(ParseIssueKind::UnknownMarker(shown), None));
             }
         };
@@ -443,7 +459,7 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
         Ok(key) => key,
         Err(err) => {
             return Err(issue(
-                ParseIssueKind::InvalidKey(err.to_string()),
+                ParseIssueKind::InvalidKey(printable(&err.to_string(), 160)),
                 Some(hosts),
             ));
         }
@@ -1066,6 +1082,28 @@ mod tests {
         ));
         // The damaged entry for `host` is attributable to it.
         assert_eq!(file.malformed_lines_for(&name("host", 22)), vec![1, 3, 8]);
+    }
+
+    /// Found by the `ssh_known_hosts` fuzz target (12-3): the key parser quotes the algorithm
+    /// name spelled in the blob (here `ssh-ed2551` plus a backspace), and an unknown marker is
+    /// shown as written, so both put file bytes into the issue text.
+    #[test]
+    fn issue_texts_never_carry_control_characters() {
+        let text = "host ssh-ed25519 AAAAC3NzaC1lZDI1NTEIAAAA5MOqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n\
+                    @\u{1b}[2J\u{202e}x host ssh-ed25519 AAAA\n";
+        let file = parse_known_hosts(text.as_bytes());
+        assert_eq!(file.issues().len(), 2, "{:?}", file.issues());
+        for issue in file.issues() {
+            let shown = issue.to_string();
+            assert!(
+                !shown.contains(|c: char| c.is_control() || c == '\u{202e}'),
+                "{shown:?}"
+            );
+        }
+        assert!(matches!(
+            file.issues()[1].kind,
+            ParseIssueKind::UnknownMarker(ref marker) if marker == "@?[2J?x"
+        ));
     }
 
     #[test]

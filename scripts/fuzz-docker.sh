@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Builds, tests and runs the cargo-fuzz targets of fuzz/ in the Rust container the CI jobs use
+# (the targets were built and run on Linux only; this is the way to run them from a Windows
+# host). Wraps the docker command documented in fuzz/README.md; the fuzzing itself stays in
+# `cargo xtask fuzz`.
+#
+# Usage:
+#   scripts/fuzz-docker.sh run [xtask fuzz args...]   e.g. run --target ssh_proxy --seconds 300
+#   scripts/fuzz-docker.sh check                      cargo +nightly check of the fuzz crate (all targets)
+#   scripts/fuzz-docker.sh test                       fuzz crate unit tests (corpus and regression replay)
+#   scripts/fuzz-docker.sh seeds                      regenerate the protocol seed corpora (12-3)
+#   scripts/fuzz-docker.sh replay <target> <file...>  run one target once per file (a saved crash or timeout)
+#
+# Environment:
+#   FUZZ_TARGET_VOLUME  named volume for CARGO_TARGET_DIR (build output and the work corpus,
+#                       which must not live on a bind mount: about 10x slower), default
+#                       transitus-fuzz-target
+#   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz-scheduled.yml)
+#   FUZZ_IMAGE          container image, default rust:1.98.1-bookworm
+# The cargo and rustup homes live in the volumes transitus-fuzz-cargo and transitus-fuzz-rustup
+# so the toolchain and cargo-fuzz install once.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
+    export MSYS_NO_PATHCONV=1
+    mount_source="$(cd "$repo_root" && pwd -W)"
+else
+    mount_source="$repo_root"
+fi
+
+command="${1:-run}"
+shift || true
+
+toolchain="${FUZZ_TOOLCHAIN:-nightly-2026-09-25}"
+cargo_fuzz_version="0.13.2"
+image="${FUZZ_IMAGE:-rust:1.98.1-bookworm}"
+target_volume="${FUZZ_TARGET_VOLUME:-transitus-fuzz-target}"
+
+case "$command" in
+    run)
+        inner='cargo run -p xtask --target-dir /target/xtask -- fuzz --toolchain "$FUZZ_TOOLCHAIN" "$@"'
+        ;;
+    check)
+        inner='cargo "+$FUZZ_TOOLCHAIN" check --manifest-path fuzz/Cargo.toml --bins --lib --tests'
+        ;;
+    test)
+        inner='cargo "+$FUZZ_TOOLCHAIN" test --manifest-path fuzz/Cargo.toml --lib "$@"'
+        ;;
+    seeds)
+        inner='cargo "+$FUZZ_TOOLCHAIN" test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds'
+        ;;
+    replay)
+        # replay <target> <file...>: runs the target once on each file (a saved crash or timeout)
+        inner='target="$1"; shift; cargo "+$FUZZ_TOOLCHAIN" fuzz run --fuzz-dir fuzz "$target" "$@" -- -timeout=60'
+        ;;
+    *)
+        echo "unknown command '$command' (run, check, test, seeds, replay)" >&2
+        exit 2
+        ;;
+esac
+
+setup='rustup toolchain list | grep -q "^$FUZZ_TOOLCHAIN" || rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal'
+if [ "$command" = run ]; then
+    setup="$setup"'; cargo fuzz --version 2>/dev/null | grep -qx "cargo-fuzz $CARGO_FUZZ_VERSION" || cargo install --locked cargo-fuzz --version "$CARGO_FUZZ_VERSION"'
+fi
+
+exec docker run --rm \
+    -v "$mount_source:/src" \
+    -v transitus-fuzz-cargo:/usr/local/cargo \
+    -v transitus-fuzz-rustup:/usr/local/rustup \
+    -v "$target_volume:/target" \
+    -e CARGO_TARGET_DIR=/target \
+    -e "FUZZ_TOOLCHAIN=$toolchain" \
+    -e "CARGO_FUZZ_VERSION=$cargo_fuzz_version" \
+    -w /src \
+    "$image" \
+    bash -c "set -euo pipefail; $setup; $inner" fuzz-docker "$@"

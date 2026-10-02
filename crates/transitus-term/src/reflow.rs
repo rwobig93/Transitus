@@ -483,7 +483,9 @@ impl AnchorFix {
             fixes.push(Self {
                 slot,
                 line,
-                grapheme: before + anchor.grapheme,
+                // An anchor can name any grapheme index (a drag past the end of a line is clamped
+                // later, not here), so the sum must not overflow.
+                grapheme: before.saturating_add(anchor.grapheme),
             });
         }
         fixes

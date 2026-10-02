@@ -56,3 +56,4 @@ include:
   - local: ci/fuzz-import.yml
   - local: ci/script-examples.yml
   - local: ci/semgrep.yml
+  - local: ci/fuzz-protocols.yml

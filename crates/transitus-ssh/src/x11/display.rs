@@ -16,7 +16,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
-use super::X11Error;
+use super::error::X11Error;
 use super::proto::{MAX_AUTH_DATA_LEN, MIT_MAGIC_COOKIE};
 
 /// First TCP port of the X display range (`6000 + display number`).

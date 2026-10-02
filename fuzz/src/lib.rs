@@ -16,8 +16,49 @@ pub mod vt_parser;
 #[path = "../../crates/transitus-ssh/src/scp/wire/mod.rs"]
 pub mod scp_wire;
 
+pub mod rdp_smartcard_decode;
+pub mod ssh_known_hosts;
+pub mod ssh_proxy;
+pub mod ssh_socks;
+pub mod ssh_x11;
+pub mod telnet_session;
+pub mod transfer_names;
+
+// 12-3: the sans-IO parsers of transitus-ssh that read remote or local-client bytes, compiled in
+// by path under the same module names transitus-ssh uses (`crate::proxy`, `crate::credentials`,
+// `crate::x11::...`), so the files build unmodified and the fuzz crate needs neither the SSH
+// session code (russh client, FIDO, smart card, GSSAPI) nor its system libraries. A file that
+// gains a `use crate::...` outside this list stops compiling here: add its module below, or move
+// the parser into a self-contained file like `scp/wire/`.
+
+/// `crate::BoxFuture` as in `transitus-ssh/src/lib.rs`, which `credentials.rs` names.
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+#[path = "../../crates/transitus-ssh/src/credentials.rs"]
+#[allow(dead_code)]
+pub mod credentials;
+#[path = "../../crates/transitus-ssh/src/known_hosts.rs"]
+#[allow(dead_code)]
+pub mod known_hosts;
+#[path = "../../crates/transitus-ssh/src/proxy.rs"]
+#[allow(dead_code)]
+pub mod proxy;
+
+// The reduced modules are small files next to this one that point at the owning crate's sources
+// (the `#[path]` of a module in an inline `mod { }` here would name directories that do not exist).
+/// `transitus_ssh::forward`, reduced to the SOCKS5 server parser.
+pub mod forward;
+/// The smart card IOCTL decoder of transitus-rdp.
+pub mod rdp_smartcard;
+/// `transitus_ssh::transfer`, reduced to the remote-name sanitizer.
+pub mod transfer;
+/// `transitus_ssh::x11`, reduced to the wire format, display discovery and error type.
+pub mod x11;
+
 #[cfg(test)]
 mod seeds;
+#[cfg(test)]
+mod seeds_protocols;
 
 use transitus_term::gate::{ClipboardRead, ClipboardWrite, DenyAll, Query, SecurityGate, Verdict};
 use transitus_term::grid::Grid;
@@ -124,6 +165,14 @@ pub fn scrollback_config(selector: u8) -> ScrollbackConfig {
 /// Structural invariants that must hold after every operation (the same set the term
 /// conformance tests use as `assert_consistent`).
 pub fn assert_grid_consistent(grid: &Grid) {
+    assert_grid_cursor_consistent(grid);
+    assert_eq!(grid.visible_rows().count(), grid.rows());
+}
+
+/// The constant-time part of [`assert_grid_consistent`] (cursor and scroll region in bounds):
+/// `grid_ops` runs it after every operation and the full check, which walks every visible row,
+/// only every few operations, so a window of thousands of rows does not dominate the cost.
+pub fn assert_grid_cursor_consistent(grid: &Grid) {
     let cursor = grid.cursor();
     assert!(
         cursor.row < grid.rows() && cursor.col < grid.cols(),
@@ -137,5 +186,4 @@ pub fn assert_grid_consistent(grid: &Grid) {
         "bad scroll region {top}..={bottom} for {} rows",
         grid.rows()
     );
-    assert_eq!(grid.visible_rows().count(), grid.rows());
 }

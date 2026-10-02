@@ -84,7 +84,7 @@ The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and e
 | Admin policy overlay | `transitus-core/src/settings/` | Policy wins over user settings and is enforced at resolution time |
 | `HostKeyVerifier`, certificate and identity pins | `transitus-ssh`, `transitus-rdp`, `transitus-rfb` | Nothing is trusted silently; a changed identity is refused unless the user verifies it, and an admin can remove that option |
 | Capability manifest and scoped tokens | `transitus-script` | A script gets only what it lists; the local API checks a token on every connection |
-| Untrusted-input parsers | SCP wire codec, importers, SOCKS, VT parser, RFB decoders | Bounded, fail closed, fuzzed |
+| Untrusted-input parsers | SCP wire codec, importers, SOCKS and proxy replies, known_hosts, X11 setup, transfer names, Telnet, RDP smart card IOCTLs, VT parser, RFB decoders | Bounded, fail closed, fuzzed |
 
 ### Secret copies we cannot wipe
 

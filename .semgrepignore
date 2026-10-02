@@ -1,0 +1,24 @@
+# Paths the Semgrep SAST job (ci/semgrep.yml) does not scan. Setting this file replaces
+# Semgrep's built-in default ignore list, so everything that must stay out is listed here.
+
+# Build output and caches
+target/
+.cargo/
+node_modules/
+
+# Fuzz corpora and crash reproducers (binary or hostile inputs, not source)
+fuzz/corpus/
+fuzz/regressions/
+fuzz/target/
+
+# Test code and fixtures (captured protocol traffic, sample configs, throwaway keys); the
+# GitLab SAST template skips tests/ by default for the same reason. Unit tests in `src/` files
+# are still scanned.
+tests/
+
+# Third-party code patched in tree (decision N19); reviewed upstream, not ours to triage
+vendor/
+
+# Agent worktrees and working documents
+.claude/
+temp/

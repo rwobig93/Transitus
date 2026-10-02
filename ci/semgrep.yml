@@ -1,0 +1,43 @@
+# Semgrep OSS SAST for the Rust workspace (12-6). GitLab's own Semgrep analyzer (included in
+# ci/quality.yml) does not route `.rs` files, so Rust has no coverage there; this job runs Semgrep
+# OSS directly over the whole tree (Rust, CI Dockerfiles, the Python client, JavaScript examples,
+# secrets) and fails on any finding that is not in the triaged baseline
+# ci/semgrep-baseline.json (ci/semgrep-baseline.md, docs/dev/ci-security.md).
+# `bash scripts/semgrep.sh` runs the same steps locally (`--docker` on a host without Semgrep).
+#
+# Pins (security.md section 9): the image by digest, the rules as the semgrep-rules repository at
+# a fixed commit with the tarball SHA-256 checked by the script - never a floating registry
+# ruleset, so a rule change cannot fail a pipeline unannounced. Metrics are off and the rules come
+# from GitHub, never from semgrep.dev, so no source or telemetry is sent to a third party.
+# Updating either pin is a deliberate commit: re-run the scan, re-triage new findings, update the
+# baseline. The scripts read these variables from this file, so there is one source.
+#
+# OPEN BLOCKER: CI is not enabled yet, so this job has only been run locally through
+# `scripts/semgrep.sh --docker`; the first pipeline run is the remaining check.
+
+variables:
+  # semgrep/semgrep 1.178.0 (Docker Hub, the version the 11-1 review triaged), digest checked 2026-10-01.
+  CI_SEMGREP_IMAGE: "semgrep/semgrep@sha256:32e459968daabe7ab86968184a29109b9564aa00392401156f9788452b42786b"
+  # semgrep/semgrep-rules `develop` at 2026-09-22 and the SHA-256 of its GitHub archive tarball.
+  SEMGREP_RULES_COMMIT: "a84ff9cc2453ca91d581380de4b8b3f272f6f4be"
+  SEMGREP_RULES_SHA256: "b227c2d234ffd9c84c4dbd6619a5897a7192637c141baeace3bfc37b0715a887"
+
+sast:semgrep-rust:
+  extends: .rules_mr_main_schedule
+  stage: security
+  tags:
+    - general
+  image:
+    name: $CI_SEMGREP_IMAGE
+    entrypoint: [""]
+  variables:
+    SEMGREP_SEND_METRICS: "off"
+    SEMGREP_ENABLE_VERSION_CHECK: "0"
+    SEMGREP_REPORT: semgrep-report.json
+  script:
+    - bash scripts/semgrep.sh
+  artifacts:
+    when: always
+    paths:
+      - semgrep-report.json
+    expire_in: 1 week

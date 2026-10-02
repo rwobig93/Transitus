@@ -90,6 +90,7 @@ No prose, no exhaustive file listings.
 - ci/vnc-interop.yml, ci/vnc-{x11vnc,wayvnc}.Dockerfile - VNC interop jobs and test-server images (buildah build/push, digest pins)
 - ci/fuzz-rfb.yml - scheduled fuzz job for RFB decoder targets
 - ci/fuzz-import.yml, ci/script-examples.yml - scheduled import fuzzing; Python client tests and Lua/JS example smoke runs
+- ci/semgrep.yml, ci/semgrep-baseline.{json,md}, .semgrepignore, scripts/semgrep.sh + semgrep_gate.py - 12-6 Semgrep OSS SAST job (pinned image + semgrep-rules commit) gated on the triaged baseline; GitLab SAST template for Python/JS is included in ci/quality.yml; `scripts/semgrep.sh --docker` runs it locally (~10 min)
 - docs/dev/ - developer docs: build.md (toolchain, xtask, tests, packages, third-party notices), architecture.md (crates, seams, strings catalog), contributing.md, release-process.md, windows runner, CI security
 - docs/admin/ - admin-facing docs: README.md index, policy-reference.md (every registry value/TOML key, mirrors core settings/policy.rs), deployment.md (MSI/deb/AppImage, proxy), smartscreen-and-signing.md, templates/ (ADMX + en-US ADML, hand-synced with policy.rs), per-policy pages (changed-identity, local-api, update-check, rdp-smartcard-sign-in), smartcard-linux.md, kerberos.md
 - docs/scripting-examples.md, docs/cli-scheduling.md - scripting examples and Python client; CLI usage, exit codes, cron and Task Scheduler

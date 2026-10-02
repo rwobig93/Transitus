@@ -55,3 +55,4 @@ include:
   - local: ci/rdp-tests.yml
   - local: ci/fuzz-import.yml
   - local: ci/script-examples.yml
+  - local: ci/semgrep.yml

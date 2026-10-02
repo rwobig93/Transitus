@@ -28,6 +28,28 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 
 The right-click menu opens as a row of actions above the list, because the toolkit cannot place a menu at the pointer
 
+### Keyboard
+
+Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one Tab stop between the search box and the quick connect bar). A frame marks the current row, which is the row the keys act on and can differ from the selected rows. Tab and Shift+Tab always move on, the list never traps the keyboard. Every button, including the menu actions, takes Tab, and Enter or Space presses it
+
+| Key | Action |
+| --- | --- |
+| Up, Down, Home, End | Move to a row and select only it |
+| Shift+Up, Shift+Down, Shift+Home, Shift+End | Extend the selection |
+| Ctrl+Up, Ctrl+Down, Ctrl+Home, Ctrl+End | Move without changing the selection |
+| Space | Select or deselect the current row |
+| Right | Open a closed folder, or go to its first item |
+| Left | Close an open folder, or go to the folder that holds the row |
+| Enter | Open a session (all selected sessions when it is one of several), or open or close a folder |
+| F2 | Rename. Enter saves, Escape cancels |
+| Delete | Ask to delete. Focus lands on **Cancel**, so Tab to **Delete** and press Enter to confirm |
+| Menu key, Shift+F10 | Open the menu above the list and move to its first action. Escape closes it |
+| Ctrl+X, then Ctrl+V | Cut the current row, then move it into the current folder, or next to the current session |
+| Ctrl+X, then Ctrl+Shift+V | Move the cut folder to the top level |
+| Escape | Close the menu, the delete question or a rename, or forget a cut |
+
+Nothing connects except Enter on a session (or a press on **Connect**). A cut row shows `(cut)` after its name
+
 Folders are listed first, then sessions, each sorted by name without regard to case. There is no manual ordering. A folder cannot be moved into itself or into one of its own subfolders
 
 Names have at most 128 characters and no control characters. The tree shows each session's protocol next to its name

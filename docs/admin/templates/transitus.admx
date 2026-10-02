@@ -1,0 +1,274 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Group Policy template for Transitus. Every value name and range comes from
+  crates/transitus-core/src/settings/policy.rs; change this file together with it.
+  Install: copy this file to %SystemRoot%\PolicyDefinitions (or the domain Central Store)
+  and en-US\transitus.adml to the en-US folder next to it.
+-->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="transitus" namespace="Transitus.Policies.Transitus" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_Transitus" displayName="$(string.SUPPORTED_Transitus)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="Transitus" displayName="$(string.Cat_Transitus)" explainText="$(string.Cat_Transitus_Help)" />
+    <category name="Transitus_RemoteDesktop" displayName="$(string.Cat_RemoteDesktop)">
+      <parentCategory ref="Transitus" />
+    </category>
+    <category name="Transitus_Updates" displayName="$(string.Cat_Updates)">
+      <parentCategory ref="Transitus" />
+    </category>
+  </categories>
+  <policies>
+    <policy name="Theme" class="Machine" displayName="$(string.Theme)" explainText="$(string.Theme_Help)" presentation="$(presentation.Theme)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <enum id="Theme_Value" valueName="Theme">
+          <item displayName="$(string.Theme_Dark)">
+            <value>
+              <string>Dark</string>
+            </value>
+          </item>
+          <item displayName="$(string.Theme_Light)">
+            <value>
+              <string>Light</string>
+            </value>
+          </item>
+          <item displayName="$(string.Theme_System)">
+            <value>
+              <string>System</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="WindowMode" class="Machine" displayName="$(string.WindowMode)" explainText="$(string.WindowMode_Help)" presentation="$(presentation.WindowMode)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <enum id="WindowMode_Value" valueName="WindowMode">
+          <item displayName="$(string.WindowMode_Central)">
+            <value>
+              <string>Central</string>
+            </value>
+          </item>
+          <item displayName="$(string.WindowMode_SessionList)">
+            <value>
+              <string>SessionList</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="SessionLoggingDefault" class="Machine" displayName="$(string.SessionLoggingDefault)" explainText="$(string.SessionLoggingDefault_Help)" key="Software\Policies\Transitus" valueName="SessionLoggingDefault">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="Osc52Policy" class="Machine" displayName="$(string.Osc52Policy)" explainText="$(string.Osc52Policy_Help)" presentation="$(presentation.Osc52Policy)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <enum id="Osc52Policy_Value" valueName="Osc52Policy">
+          <item displayName="$(string.Osc52Policy_Deny)">
+            <value>
+              <string>Deny</string>
+            </value>
+          </item>
+          <item displayName="$(string.Osc52Policy_Prompt)">
+            <value>
+              <string>Prompt</string>
+            </value>
+          </item>
+          <item displayName="$(string.Osc52Policy_Allow)">
+            <value>
+              <string>Allow</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="LocalApiEnabled" class="Machine" displayName="$(string.LocalApiEnabled)" explainText="$(string.LocalApiEnabled_Help)" key="Software\Policies\Transitus" valueName="LocalApiEnabled">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="Proxy" class="Machine" displayName="$(string.Proxy)" explainText="$(string.Proxy_Help)" presentation="$(presentation.Proxy)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <enum id="Proxy_Mode" valueName="ProxyMode">
+          <item displayName="$(string.Proxy_Mode_System)">
+            <value>
+              <string>System</string>
+            </value>
+          </item>
+          <item displayName="$(string.Proxy_Mode_Custom)">
+            <value>
+              <string>Custom</string>
+            </value>
+          </item>
+        </enum>
+        <enum id="Proxy_Kind" valueName="ProxyKind">
+          <item displayName="$(string.Proxy_Kind_Http)">
+            <value>
+              <string>Http</string>
+            </value>
+          </item>
+          <item displayName="$(string.Proxy_Kind_Socks)">
+            <value>
+              <string>Socks</string>
+            </value>
+          </item>
+        </enum>
+        <text id="Proxy_Host" valueName="ProxyHost" maxLength="255" />
+        <decimal id="Proxy_Port" valueName="ProxyPort" minValue="1" maxValue="65535" />
+      </elements>
+    </policy>
+    <policy name="LogLevel" class="Machine" displayName="$(string.LogLevel)" explainText="$(string.LogLevel_Help)" presentation="$(presentation.LogLevel)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <enum id="LogLevel_Value" valueName="LogLevel">
+          <item displayName="$(string.LogLevel_Error)">
+            <value>
+              <string>Error</string>
+            </value>
+          </item>
+          <item displayName="$(string.LogLevel_Warn)">
+            <value>
+              <string>Warn</string>
+            </value>
+          </item>
+          <item displayName="$(string.LogLevel_Info)">
+            <value>
+              <string>Info</string>
+            </value>
+          </item>
+          <item displayName="$(string.LogLevel_Debug)">
+            <value>
+              <string>Debug</string>
+            </value>
+          </item>
+          <item displayName="$(string.LogLevel_Trace)">
+            <value>
+              <string>Trace</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Pkcs11ModulePath" class="Machine" displayName="$(string.Pkcs11ModulePath)" explainText="$(string.Pkcs11ModulePath_Help)" presentation="$(presentation.Pkcs11ModulePath)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <text id="Pkcs11ModulePath_Value" valueName="Pkcs11ModulePath" maxLength="260" />
+      </elements>
+    </policy>
+    <policy name="ForbidChangedIdentityUpdate" class="Machine" displayName="$(string.ForbidChangedIdentityUpdate)" explainText="$(string.ForbidChangedIdentityUpdate_Help)" key="Software\Policies\Transitus" valueName="ForbidChangedIdentityUpdate">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpClipboard" class="Machine" displayName="$(string.RdpClipboard)" explainText="$(string.RdpClipboard_Help)" key="Software\Policies\Transitus" valueName="RdpClipboard">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpDriveRedirection" class="Machine" displayName="$(string.RdpDriveRedirection)" explainText="$(string.RdpDriveRedirection_Help)" key="Software\Policies\Transitus" valueName="RdpDriveRedirection">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpSmartCardRedirection" class="Machine" displayName="$(string.RdpSmartCardRedirection)" explainText="$(string.RdpSmartCardRedirection_Help)" key="Software\Policies\Transitus" valueName="RdpSmartCardRedirection">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpSmartCardNlaFallback" class="Machine" displayName="$(string.RdpSmartCardNlaFallback)" explainText="$(string.RdpSmartCardNlaFallback_Help)" key="Software\Policies\Transitus" valueName="RdpSmartCardNlaFallback">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="UpdatesEnabled" class="Machine" displayName="$(string.UpdatesEnabled)" explainText="$(string.UpdatesEnabled_Help)" key="Software\Policies\Transitus" valueName="UpdatesEnabled">
+      <parentCategory ref="Transitus_Updates" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="UpdateCheckIntervalHours" class="Machine" displayName="$(string.UpdateCheckIntervalHours)" explainText="$(string.UpdateCheckIntervalHours_Help)" presentation="$(presentation.UpdateCheckIntervalHours)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus_Updates" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <decimal id="UpdateCheckIntervalHours_Value" valueName="UpdateCheckIntervalHours" minValue="1" maxValue="720" />
+      </elements>
+    </policy>
+    <policy name="UpdateMode" class="Machine" displayName="$(string.UpdateMode)" explainText="$(string.UpdateMode_Help)" presentation="$(presentation.UpdateMode)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus_Updates" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <enum id="UpdateMode_Value" valueName="UpdateMode">
+          <item displayName="$(string.UpdateMode_Notify)">
+            <value>
+              <string>Notify</string>
+            </value>
+          </item>
+          <item displayName="$(string.UpdateMode_Auto)">
+            <value>
+              <string>Auto</string>
+            </value>
+          </item>
+        </enum>
+        <decimal id="UpdateInstallWindowStartHour_Value" valueName="UpdateInstallWindowStartHour" minValue="0" maxValue="23" />
+        <decimal id="UpdateInstallWindowStartMinute_Value" valueName="UpdateInstallWindowStartMinute" minValue="0" maxValue="59" />
+        <decimal id="UpdateInstallWindowEndHour_Value" valueName="UpdateInstallWindowEndHour" minValue="0" maxValue="23" />
+        <decimal id="UpdateInstallWindowEndMinute_Value" valueName="UpdateInstallWindowEndMinute" minValue="0" maxValue="59" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

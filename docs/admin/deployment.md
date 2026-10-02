@@ -1,0 +1,182 @@
+# Deploy Transitus
+
+Audience: administrators who install Transitus on managed Windows and Linux machines, apply admin policy and check that it took effect
+
+Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an AppImage and a portable tarball for Linux. Every release is published at <https://gitlab.wobig.tech/applications/transitus/-/releases>. Policy is independent of the install type: the same registry key or policy directory applies to all of them ([policy-reference.md](policy-reference.md))
+
+## Choose and verify a package
+
+| Target | Asset | Install type |
+| --- | --- | --- |
+| Windows, managed fleet | `transitus-<version>-windows-x86_64.msi` | MSI, per-machine |
+| Windows, single user | the same MSI | MSI, per-user (default) |
+| Windows, no installer | `transitus-<version>-windows-x86_64.zip` | portable |
+| Debian and Ubuntu | `transitus-<version>-linux-x86_64.deb` | deb |
+| Other Linux | `transitus-<version>-linux-x86_64.AppImage` or `.tar.gz` | AppImage, portable |
+
+None of the Windows binaries is Authenticode-signed, see [smartscreen-and-signing.md](smartscreen-and-signing.md). Integrity comes from the release `SHA256SUMS` and the minisign signature on `release-manifest.json`. Verify both before you stage a package (the [release process](../dev/release-process.md) shows the commands)
+
+## Windows MSI
+
+The MSI is one package that installs per user by default and per machine on request. It shows only Windows Installer's progress window: there is no wizard and no scope choice in the user interface, so scope is chosen on the command line
+
+### Silent install per machine
+
+Run from an elevated prompt, or from a software distribution tool that runs as SYSTEM
+
+```bat
+msiexec /i transitus-<version>-windows-x86_64.msi /qn /norestart ALLUSERS=1 MSIINSTALLPERUSER="" /l*v "%TEMP%\transitus-install.log"
+```
+
+From PowerShell, keep the empty value inside one argument string
+
+```powershell
+Start-Process -FilePath msiexec.exe -Wait -ArgumentList '/i "C:\stage\transitus-<version>-windows-x86_64.msi" /qn /norestart ALLUSERS=1 MSIINSTALLPERUSER="" /l*v "C:\Windows\Temp\transitus-install.log"'
+```
+
+### Silent install per user
+
+No elevation is needed and only the installing account gets Transitus
+
+```bat
+msiexec /i transitus-<version>-windows-x86_64.msi /qn /norestart /l*v "%TEMP%\transitus-install.log"
+```
+
+A fleet normally wants per machine: a per-user install has to be repeated for every account. Install either scope on a computer, not both for the same user. Transitus finds out which one it runs from by asking Windows Installer, and two matching installs make that ambiguous, so the update engine then refuses to touch it
+
+### Properties
+
+These are the only properties the package defines or sets (`packaging/wix/main.wxs`). It has no Transitus-specific public property, no feature selection and no property that reads policy
+
+| Property | Value | Effect |
+| --- | --- | --- |
+| `ALLUSERS` | `1` | Per-machine install. The package is authored as per-user-or-machine, so Windows Installer's own default of `2` applies when you omit it |
+| `MSIINSTALLPERUSER` | `""` (empty) | Pair it with `ALLUSERS=1`, as above. The default is `1` (per-user) |
+| `APPLICATIONFOLDER` | a folder | The install folder (`Transitus` under Program Files for the chosen scope). Windows Installer treats an all-caps directory name as a public property; overriding this one has not been tested |
+
+Standard Windows Installer switches work as usual: `/qn` for silent, `/norestart`, `/l*v <file>` for a verbose log, and `/x <msi>` to uninstall. Exit code `0` is success and `3010` is success with a restart pending, anything else is a failure to look up in the log
+
+### What the MSI installs
+
+Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD-PARTY-NOTICES`, and the `python-runtime` and `python-client` folders the Python script runner uses. It creates no shortcut, does not add the folder to `PATH` and writes no registry value, so add a shortcut or a `PATH` entry through your own tooling if you want them. It does not create or touch the policy key
+
+### Upgrade and downgrade
+
+Installing a newer MSI replaces the installed version (a major upgrade that removes the old product first). Installing an older version over a newer one stops with "A newer version of Transitus is already installed", so uninstall first to go back
+
+## Windows portable zip
+
+Extract the zip anywhere writable and run `transitus.exe`. The empty `portable` file next to the executable keeps settings and data under the extracted folder instead of the user profile. Policy is still read from `HKLM`, so a machine-wide policy applies to portable copies too
+
+## Debian package
+
+```sh
+sudo apt install ./transitus-<version>-linux-x86_64.deb
+```
+
+`sudo dpkg -i` also works but does not fetch dependencies. The package installs `/usr/bin/transitus`, `/usr/bin/transitus-cli`, the notices under `/usr/share/doc/transitus/` and the Python runner support under `/usr/lib/transitus/`. It installs no desktop entry and does not create `/etc/transitus/policy.d/`
+
+The package declares its shared-library dependencies automatically (cargo-deb `$auto`, which includes `libudev1`) and declares no `Recommends`. These are runtime requirements you install yourself where you use the feature
+
+| Feature | Needs |
+| --- | --- |
+| Smart cards | `pcscd` running and a polkit rule, see [smartcard-linux.md](smartcard-linux.md) |
+| Kerberos single sign-on | `libgssapi-krb5-2` (Debian and Ubuntu) or `krb5-libs` (Fedora). Without it the method is skipped, nothing else changes |
+| FIDO keys | access to `/dev/hidraw*` (systemd 244 and later grants it to the signed-in user) |
+
+A deb install never updates itself: when update checks are active, a new version is announced and its package is downloaded and verified, and a person installs it with root rights ([updates](../user/updates.md))
+
+## AppImage and Linux tarball
+
+```sh
+chmod +x transitus-<version>-linux-x86_64.AppImage
+./transitus-<version>-linux-x86_64.AppImage
+```
+
+The tarball is extracted and run in place, with the same `portable` marker as the Windows zip. Both read policy from `/etc/transitus/policy.d/` like every other Linux install. An AppImage that updates itself replaces the `.AppImage` file and keeps the old one next to it as `<file>.previous`
+
+## Apply policy and check it
+
+The steps below turn update checks off and confirm that Transitus accepted the policy. In-app update checks are not active in this build, so `UpdatesEnabled` has no visible effect yet: it is parsed and takes effect once the app uses the update engine. To prove the policy file is being read, the steps pair it with `Theme`, which shows as locked in the Settings screen
+
+### Windows
+
+1. Write the values
+
+   ```powershell
+   $key = "HKLM:\Software\Policies\Transitus"
+   New-Item -Path $key -Force | Out-Null
+   New-ItemProperty -Path $key -Name UpdatesEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+   New-ItemProperty -Path $key -Name Theme -PropertyType String -Value "Dark" -Force | Out-Null
+   ```
+
+2. Read them back
+
+   ```powershell
+   Get-ItemProperty -Path "HKLM:\Software\Policies\Transitus"
+   ```
+
+   `UpdatesEnabled` must be `0` and be a DWORD, `Theme` a string
+
+3. Start Transitus and open Settings. The Theme row must show "Locked by administrator policy". The section "Administrator policy problems" must not appear: an entry there names the value, what was found and why it was rejected
+
+### Linux
+
+1. Create the policy directory and file, owned by root
+
+   ```sh
+   sudo install -d -m 0755 -o root -g root /etc/transitus/policy.d
+   printf 'updates_enabled = false\ntheme = "Dark"\n' | sudo tee /etc/transitus/policy.d/10-transitus.toml
+   sudo chown root:root /etc/transitus/policy.d/10-transitus.toml
+   sudo chmod 0644 /etc/transitus/policy.d/10-transitus.toml
+   ```
+
+2. Check the directory owner, which is the one thing Transitus verifies
+
+   ```sh
+   stat -c '%U:%G %a' /etc/transitus/policy.d
+   ```
+
+3. Start Transitus and open Settings, with the same expectations as on Windows. If nothing is locked, look in the log for "admin policy directory is not root-owned, ignoring" or "failed to parse admin policy file". Logs are daily files named `transitus.*` in `%LOCALAPPDATA%\Transitus\logs` on Windows and in `${XDG_DATA_HOME:-~/.local/share}/Transitus/logs` on Linux
+
+### Turn off the things you may not want
+
+| To disable | Set | Notes |
+| --- | --- | --- |
+| Update checks | `UpdatesEnabled` = 0, or `updates_enabled = false` | [update-check-policy.md](update-check-policy.md) |
+| Local scripting API | `LocalApiEnabled` = 0, or `local_api_enabled = false` | [local-api-policy.md](local-api-policy.md) |
+| Terminal clipboard writes (OSC 52) | `Osc52Policy` = `Deny`, or `osc52_policy = "Deny"` | Prompt asks every time. The default is Allow |
+| Session transcript logging | `SessionLoggingDefault` = 0, or `session_logging_default = false` | Forbids it for every session |
+| Accepting changed server identities | `ForbidChangedIdentityUpdate` = 1 | [changed-identity-policy.md](changed-identity-policy.md) |
+| RDP clipboard, drives, smart cards | `RdpClipboard`, `RdpDriveRedirection`, `RdpSmartCardRedirection` = 0 | [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) |
+| Legacy SSH algorithms | not available | No policy key exists, see [policy-reference.md](policy-reference.md#controls-that-have-no-policy-key) |
+| Diagnostic logging | not available | `LogLevel` has no off value and is not applied yet |
+
+## Proxy configuration
+
+Which proxy Transitus uses is decided in this order, first match wins
+
+1. Admin policy, when `ProxyMode` / `proxy` is set. This wins over everything, a policy of `System` included
+2. The user's own custom proxy setting
+3. The system default
+
+| Where the traffic comes from | `System` means | `Custom` means |
+| --- | --- | --- |
+| SSH, Telnet, VNC and RDP sessions | Connect directly, no proxy | Route through the configured HTTP or SOCKS proxy unless the session has its own jump host or proxy |
+| Update checks and downloads | The operating system proxy: environment variables and, on Windows, the Internet Settings registry | The configured proxy (SOCKS resolves names at the proxy) |
+
+When policy manages the proxy, the per-session jump host field is locked in the session editor and for scripts using the local API, because it could route around the proxy. Proxy credentials are never part of a policy proxy, and update checks do not use proxy credentials at all
+
+```powershell
+$key = "HKLM:\Software\Policies\Transitus"
+New-ItemProperty -Path $key -Name ProxyMode -PropertyType String -Value "Custom" -Force | Out-Null
+New-ItemProperty -Path $key -Name ProxyKind -PropertyType String -Value "Http" -Force | Out-Null
+New-ItemProperty -Path $key -Name ProxyHost -PropertyType String -Value "proxy.example.com" -Force | Out-Null
+New-ItemProperty -Path $key -Name ProxyPort -PropertyType DWord -Value 3128 -Force | Out-Null
+```
+
+## What was and was not verified
+
+- Policy names, accepted values, ownership check, merge order and every behaviour in the policy tables were read from the code and are covered by its unit tests
+- MSI scope handling and the property list come from `packaging/wix/main.wxs` and `packaging/wix/README`. No installer was run on a managed machine for this page, so test the silent commands once on a pilot machine
+- The Group Policy template has not been loaded into the Group Policy editor ([policy-reference.md](policy-reference.md#group-policy-templates))

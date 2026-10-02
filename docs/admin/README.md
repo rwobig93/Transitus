@@ -1,0 +1,44 @@
+# Administrator guide
+
+Audience: administrators who deploy Transitus on managed machines, lock down its settings, or set up the sign-in methods it supports
+
+Start with [deployment.md](deployment.md) to install and apply a first policy, then use [policy-reference.md](policy-reference.md) for every setting an administrator can manage. Policy always overrides what a user chose and locks the matching control
+
+## Deploy and manage
+
+| Page | Read it to |
+| --- | --- |
+| [deployment.md](deployment.md) | Install the MSI, deb, AppImage or portable builds silently, apply policy, confirm it took effect, configure the proxy |
+| [policy-reference.md](policy-reference.md) | Look up every registry value and TOML key, its allowed values, default and effect, and which controls have no policy key |
+| [templates/transitus.admx](templates/transitus.admx), [templates/en-US/transitus.adml](templates/en-US/transitus.adml) | Manage the Windows settings from Group Policy |
+| [smartscreen-and-signing.md](smartscreen-and-signing.md) | Understand what Windows shows for the unsigned binaries and how to deploy around it |
+
+## Individual policies
+
+| Page | Policy |
+| --- | --- |
+| [update-check-policy.md](update-check-policy.md) | `UpdatesEnabled`, `UpdateCheckIntervalHours` |
+| [local-api-policy.md](local-api-policy.md) | `LocalApiEnabled` |
+| [changed-identity-policy.md](changed-identity-policy.md) | `ForbidChangedIdentityUpdate` |
+| [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | `RdpSmartCardNlaFallback` (and how smart card sign-in to RDP works) |
+
+## Sign-in methods
+
+| Page | Read it to |
+| --- | --- |
+| [kerberos.md](kerberos.md) | Understand and test Kerberos single sign-on for SSH |
+| [smartcard-linux.md](smartcard-linux.md) | Give a Linux user or service account access to smart cards (`pcscd`, polkit) |
+
+## Where policy lives
+
+| Platform | Location |
+| --- | --- |
+| Windows | `HKLM\Software\Policies\Transitus` |
+| Linux | `/etc/transitus/policy.d/*.toml`, the directory owned by root |
+
+## Known gaps
+
+- In-app update checks and installs are not active in this build. The update policy keys are accepted and take effect once the app uses the update engine
+- No policy key exists for legacy SSH algorithms, SSH port forwarding or turning diagnostic logging off, and `LogLevel` is accepted but not yet applied
+- The Group Policy template has not been loaded into the Group Policy editor yet, and there is no Intune or MDM mapping
+- The Windows binaries are not Authenticode-signed

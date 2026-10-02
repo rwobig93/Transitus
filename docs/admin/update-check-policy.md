@@ -2,6 +2,10 @@
 
 Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
 
+## Status
+
+In-app update checks and installs are not active in this build: no part of the app calls the update engine yet. The keys below are parsed, range-checked and enforced by the engine, so they take effect as soon as the app uses it, but today they change nothing a user can see. The rest of this page describes the engine's behaviour. The update mode (`UpdateMode`, notify or automatic with a daily install window) is covered in [policy-reference.md](policy-reference.md#update-mode-values) and for users in [updates](../user/updates.md)
+
 ## What it does
 
 Transitus looks for new releases by asking the release server (`gitlab.wobig.tech`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest. The request carries nothing but a `User-Agent` of `Transitus/<version>`. Pre-release tags are ignored. Nothing is downloaded or installed by the check itself

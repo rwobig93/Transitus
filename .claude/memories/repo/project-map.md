@@ -88,10 +88,10 @@ No prose, no exhaustive file listings.
 - ci/fuzz-rfb.yml - scheduled fuzz job for RFB decoder targets
 - ci/fuzz-import.yml, ci/script-examples.yml - scheduled import fuzzing; Python client tests and Lua/JS example smoke runs
 - docs/dev/ - developer docs: build.md (toolchain, xtask, tests, packages, third-party notices), architecture.md (crates, seams, strings catalog), contributing.md, release-process.md, windows runner, CI security
-- docs/admin/ - admin-facing docs (smart card pcscd/polkit on Linux), changed-identity-policy.md (ForbidChangedIdentityUpdate), rdp-smartcard-sign-in.md (RdpSmartCardNlaFallback), local-api-policy.md (LocalApiEnabled), update-check-policy.md (UpdatesEnabled, UpdateCheckIntervalHours)
+- docs/admin/ - admin-facing docs: README.md index, policy-reference.md (every registry value/TOML key, mirrors core settings/policy.rs), deployment.md (MSI/deb/AppImage, proxy), smartscreen-and-signing.md, templates/ (ADMX + en-US ADML, hand-synced with policy.rs), per-policy pages (changed-identity, local-api, update-check, rdp-smartcard-sign-in), smartcard-linux.md, kerberos.md
 - docs/scripting-examples.md, docs/cli-scheduling.md - scripting examples and Python client; CLI usage, exit codes, cron and Task Scheduler
 - docs/README.md - docs index (users, admins, developers) and the known-limits table of unwired features; keep it in step when a feature gets wired into the app
-- docs/user/ - end-user guides, one per topic (sessions, remote-desktop, folders, profiles, highlighting, tiling, window-modes, broadcast, button-bars, sftp, forwarding, x11-forwarding, scripting, cli-and-scheduler, import-export, vault, settings); updates.md is still to be written with update install (10-2)
+- docs/user/ - end-user guides, one per topic (sessions, remote-desktop, folders, profiles, highlighting, tiling, window-modes, broadcast, button-bars, sftp, forwarding, x11-forwarding, scripting, cli-and-scheduler, import-export, vault, settings, updates)
 - cliff.toml - git-cliff changelog config (bump logic authoritative in `xtask/src/commands/version.rs`)
 - .claude/memories/repo/ - repo specific memories; keep to a minimum, context must provide long term benefit
 - .claude/memories/repo/build-and-ci.md - verified xtask, packaging and local CI gotchas

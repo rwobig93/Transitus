@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use transitus_term::cell::{Attrs, Cell, Color};
-use transitus_term::grid::Grid;
+use transitus_term::grid::{Grapheme, Grid, Row};
 use transitus_term::highlight::{
     ColorSpec, CompiledProfile, FrameBudget, HighlightEngine, HighlightProfile, HighlightRule,
     MAX_RULES, Overlay, ProfileError, ProfileSelection,
@@ -256,6 +256,115 @@ fn engine_spans_use_columns_not_bytes() {
     highlight_all(&mut term, &mut engine);
     // Two wide characters take columns 0-3, a space column 4, "error" 5..10.
     assert_eq!(engine_spans(&engine, &p, 0), vec![(5..10, "error")]);
+}
+
+/// Reference scan of one row: its text with the columns of every byte, then
+/// the profile's byte spans mapped back to columns.
+fn reference_spans(profile: &CompiledProfile, row: &Row) -> Vec<(Range<usize>, usize)> {
+    let end = if row.is_wrapped() {
+        row.width() - usize::from(row.is_padded())
+    } else {
+        row.len()
+    };
+    let mut text = String::new();
+    let mut byte_cols = Vec::new();
+    for col in 0..end {
+        let before = text.len();
+        match row.grapheme(col) {
+            Some(Grapheme::Char(c)) => text.push(c),
+            Some(Grapheme::Cluster(s)) => text.push_str(s),
+            None => continue,
+        }
+        let width = row.cell(col).width().max(1);
+        byte_cols.extend(std::iter::repeat_n((col, col + width), text.len() - before));
+    }
+    profile
+        .spans_in(&text)
+        .iter()
+        .map(|m| (byte_cols[m.start].0..byte_cols[m.end - 1].1, m.rule))
+        .collect()
+}
+
+/// Every row of `term` (scrollback and screen) must hold the reference spans.
+fn assert_engine_matches_reference(term: &Term, engine: &HighlightEngine, p: &CompiledProfile) {
+    let first = term.sb.first_abs();
+    let rows = term.sb.len() + term.grid.rows();
+    let mut with_spans = 0;
+    for abs in first..first + rows as u64 {
+        let row = term.grid.history_row(&term.sb, abs).expect("row exists");
+        let stored: Vec<_> = engine
+            .spans(abs)
+            .iter()
+            .map(|s| (s.cols.clone(), s.rule))
+            .collect();
+        assert_eq!(stored, reference_spans(p, row), "row {abs}");
+        with_spans += usize::from(!stored.is_empty());
+    }
+    assert!(with_spans > 10, "the corpus must exercise matches");
+}
+
+#[test]
+fn engine_matches_the_reference_on_plain_wide_cluster_and_wrapped_rows() {
+    let p = network_gear();
+    let mut term = Term::new(6, 24, 1000);
+    let long = format!("{} error 10.1.1.1 down", "x".repeat(30));
+    let blank_tail = format!("error{}up", " ".repeat(30));
+    let at_edge = format!("{}\u{65e5} up", "a".repeat(23));
+    let lines = [
+        "GigabitEthernet0/1 is up, line protocol is up",
+        "\u{65e5}\u{672c} error x 10.0.0.1",
+        "e\u{301}rror up \u{1f642} down",
+        "",
+        "   ",
+        "aabb.cc00.0001 fe80::1 CRC",
+        "Vlan10 is administratively down",
+        &long,
+        &at_edge,
+        &blank_tail,
+        "tab\tup\tdown",
+        "caf\u{e9} warning timeout",
+    ];
+    for _ in 0..3 {
+        term.feed_lines(&lines);
+    }
+    let mut engine = HighlightEngine::new(ProfileSelection::new(Some(p.clone())));
+    highlight_all(&mut term, &mut engine);
+    assert_engine_matches_reference(&term, &engine, &p);
+}
+
+#[test]
+fn plain_ascii_rows_map_bytes_to_the_same_columns() {
+    let p = network_gear();
+    let mut term = Term::new(3, 40, 100);
+    term.feed_lines(&["ab up cd error ef 10.0.0.1"]);
+    let mut engine = HighlightEngine::new(ProfileSelection::new(Some(p.clone())));
+    highlight_all(&mut term, &mut engine);
+    assert_eq!(
+        engine_spans(&engine, &p, 0),
+        vec![(3..5, "interface-up"), (9..14, "error"), (18..26, "ipv4")]
+    );
+}
+
+#[test]
+fn rows_after_a_non_ascii_row_still_scan_correctly() {
+    // The scratch buffers are shared: a wide row must not leak its column
+    // table into the next plain row, nor the reverse.
+    let p = network_gear();
+    let mut term = Term::new(2, 40, 100);
+    term.feed_lines(&[
+        "\u{65e5}\u{672c} up",
+        "ab up",
+        "\u{65e5} down",
+        "x error",
+        "short",
+    ]);
+    let mut engine = HighlightEngine::new(ProfileSelection::new(Some(p.clone())));
+    highlight_all(&mut term, &mut engine);
+    assert_eq!(engine_spans(&engine, &p, 0), vec![(5..7, "interface-up")]);
+    assert_eq!(engine_spans(&engine, &p, 1), vec![(3..5, "interface-up")]);
+    assert_eq!(engine_spans(&engine, &p, 2), vec![(3..7, "interface-down")]);
+    assert_eq!(engine_spans(&engine, &p, 3), vec![(2..7, "error")]);
+    assert!(engine.spans(4).is_empty());
 }
 
 #[test]

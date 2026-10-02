@@ -268,8 +268,10 @@ fn perf_highlight_overhead() {
     report(
         "highlight_overhead",
         &format!(
-            "lines={LINES} bytes={total} base_s={base:.3} bundled_rules={bundled_rules} bundled_s={with_bundled:.3} bundled_overhead_pct={:.1} hundred_rules_s={with_hundred:.3} hundred_overhead_pct={:.1}",
+            "lines={LINES} bytes={total} base_s={base:.3} bundled_rules={bundled_rules} bundled_s={with_bundled:.3} bundled_extra_s={:.3} bundled_overhead_pct={:.1} hundred_rules_s={with_hundred:.3} hundred_extra_s={:.3} hundred_overhead_pct={:.1}",
+            with_bundled - base,
             (with_bundled / base - 1.0) * 100.0,
+            with_hundred - base,
             (with_hundred / base - 1.0) * 100.0,
         ),
     );

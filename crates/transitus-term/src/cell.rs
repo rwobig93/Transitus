@@ -273,6 +273,14 @@ impl Cell {
         }
     }
 
+    /// Branch-free probe for scanning plain text: the code point of a narrow,
+    /// inline cell, and a value above `0x7f` for every cell that is wide, a
+    /// spacer, a cluster or a non-ASCII character. A run of cells is plain
+    /// ASCII when the OR of its probes is at most `0x7f`.
+    pub(crate) fn ascii_probe(self) -> u32 {
+        self.content | (u32::from(self.flags.0 != 0) << 8)
+    }
+
     pub(crate) fn cluster_index(self) -> Option<usize> {
         (self.flags.0 & CellFlags::CLUSTER != 0).then_some(self.content as usize)
     }

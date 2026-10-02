@@ -6,9 +6,20 @@
 //! highlight engine needs on top of that baseline, compared as
 //! `grid_plus_highlight` vs `grid_only` at 100 active rules (the 7 bundled
 //! network gear rules plus 93 generated ones). Each row is highlighted once,
-//! when it commits to scrollback; a real parser makes the baseline slower, so
-//! the ratio measured here is an upper bound on the final overhead. Target
-//! (3-4): under 20%.
+//! when it commits to scrollback. Target (3-4): under 20%.
+//!
+//! The ratio is only meaningful against a slow baseline. Since the VT parser
+//! work (12-20) the real parse+print path costs about 0.2 s for the 12 MB
+//! corpus of `tests/perf_review.rs::perf_highlight_overhead`, so the same
+//! highlight work reads as +150% to +230% there; 20% of that base (about
+//! 0.04 s, 300 MB/s of multi-rule regex matching) is not reachable by any
+//! regex engine that scans each line, so 12-21 tracks the absolute cost
+//! instead. Measured on the Windows dev host (release, minimum of 7 runs,
+//! 200 000 network gear lines, `HighlightEngine::apply_committed` only):
+//! 0.35 s (7 rules) / 0.40 s (100 rules) before 12-21, 0.23 s / 0.25 s after
+//! (ASCII rows scanned without a byte-to-column table, no literal prefilter
+//! on per-rule searches, early exit of the pattern-set walk). Lines without
+//! any match cost 0.155 s / 0.200 s before and 0.085 s after.
 
 use std::hint::black_box;
 use std::sync::Arc;

@@ -46,6 +46,7 @@
 //! |------|--------|
 //! | Ctrl+Alt+Left, Ctrl+Alt+Right, Ctrl+Alt+Down | Show or hide the left, right or bottom slot |
 //! | F6, Shift+F6 | Move focus to the next or previous panel, and out to the workspace |
+//! | Tab, Shift+Tab | While a panel has focus (not the workspace): move focus to the next or previous field, see `dialogs::focus` |
 //! | Escape | Close the auto-hide overlay |
 
 // 6-2: the button bar panel.

@@ -52,6 +52,7 @@ use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
+use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
 use crate::layout::{self, Screen};
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
@@ -111,6 +112,9 @@ pub enum Message {
     Rdp(rdp_session::Message),
     /// Scripting (8-2): automation host calls, script runs and the scripts panel.
     Automation(automation::Message),
+    /// Tab or Shift+Tab pressed while a dialog, the settings screen or a panel owns the
+    /// keyboard (12-40): moves focus between its fields.
+    Focus(FocusMove),
 }
 
 /// The application state.
@@ -357,6 +361,7 @@ impl App {
                 let effects = self.rdp.update(message, &mut self.windows);
                 return self.rdp_effects(effects, opens_tabs);
             }
+            Message::Focus(focus) => return focus.task(),
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -706,12 +711,37 @@ impl App {
             panels,
             self.sftp_subscription(),
             self.session_tree_subscription(),
+            FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
+                .map(Message::Focus),
             self.windows
                 .subscription(main_workspace_shown)
                 .map(Message::Windows),
             time::every(session_lock::TICK_INTERVAL)
                 .map(|_| Message::SessionLock(session_lock::Message::Tick)),
         ])
+    }
+
+    /// Whether a modal dialog is open: the session editor, the profile editors, or a session
+    /// or RDP prompt.
+    fn modal_open(&self) -> bool {
+        self.session_editor.is_open()
+            || self.profile_editors.is_open()
+            || self.sessions.has_prompt()
+            || self.rdp.has_prompt()
+    }
+
+    /// Who receives the keyboard: decides whether Tab moves focus here or goes to the
+    /// terminal (see `dialogs::focus`).
+    fn keyboard_owner(&self) -> KeyboardOwner {
+        if self.modal_open() {
+            KeyboardOwner::Modal
+        } else if self.screen == Screen::Settings {
+            KeyboardOwner::Screen
+        } else if self.panels.dock().focus().is_some() {
+            KeyboardOwner::Panel
+        } else {
+            KeyboardOwner::Workspace
+        }
     }
 
     /// Gives the session tree its store; returns the task that loads it.
@@ -1054,6 +1084,64 @@ mod tests {
         for screen in [Screen::Workspace, Screen::Settings] {
             app.screen = screen;
             drop(app.view(app.windows.main_window()));
+        }
+    }
+
+    // ---- Tab focus traversal (12-40) ----
+
+    #[test]
+    fn tab_belongs_to_the_terminal_unless_a_modal_the_settings_screen_or_a_panel_owns_the_keyboard()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        let main = app.windows.main_window();
+        let scope = |app: &App| FocusKeys::scope(app.keyboard_owner());
+
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        assert_eq!(scope(&app), None, "the terminal gets Tab");
+        drop(app.subscription());
+
+        app.screen = Screen::Settings;
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Screen);
+        assert!(scope(&app).is_some());
+        app.screen = Screen::Workspace;
+
+        let _ = app.panels.update(panels::Message::FocusNext);
+        assert!(app.panels.dock().focus().is_some(), "F6 focused a panel");
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+        assert!(scope(&app).is_some());
+        let _ = app.panels.focus_workspace();
+        assert_eq!(
+            app.keyboard_owner(),
+            KeyboardOwner::Workspace,
+            "clicking back into the workspace returns Tab to the terminal"
+        );
+
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
+        drop(app.view(main));
+        drop(app.subscription());
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+
+        let _ = app.session_tree_action(session_tree::Action::Connect(
+            transitus_core::model::SessionId::random(),
+        ));
+        assert!(app.sessions.has_prompt());
+        assert_eq!(
+            app.keyboard_owner(),
+            KeyboardOwner::Modal,
+            "a session prompt is a modal too"
+        );
+    }
+
+    #[test]
+    fn the_focus_message_runs_a_focus_operation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        for focus in [FocusMove::Next, FocusMove::Previous] {
+            assert_eq!(app.update(Message::Focus(focus)).units(), 1, "{focus:?}");
         }
     }
 

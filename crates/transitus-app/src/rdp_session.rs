@@ -376,9 +376,11 @@ impl RdpSessions {
         }
     }
 
-    #[cfg(test)]
+    /// Whether a prompt dialog is waiting.
     pub fn has_prompt(&self) -> bool {
-        !self.prompts.is_empty()
+        // `PromptQueue::is_empty` is test-only (rdp_session/prompt.rs is owned elsewhere); the
+        // view is `Some` exactly while a prompt waits.
+        self.prompts.view().is_some()
     }
 
     /// Whether `tab` is an RDP tab.

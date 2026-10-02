@@ -236,7 +236,7 @@ impl SessionEditor {
         }
     }
 
-    #[cfg(test)]
+    /// Whether the dialog is open (a modal over the main window).
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
     }

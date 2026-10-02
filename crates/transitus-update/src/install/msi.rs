@@ -201,9 +201,33 @@ mod windows {
         None
     }
 
-    fn msiexec() -> PathBuf {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        PathBuf::from(root).join("System32").join("msiexec.exe")
+    /// `msiexec.exe` in the system directory as the OS reports it. Never derived from
+    /// `%SystemRoot%`: the user environment controls that variable, and the binary may be
+    /// launched elevated, so a spoofed value would put another program behind the update's
+    /// UAC prompt (11-1).
+    fn msiexec() -> io::Result<PathBuf> {
+        Ok(system_directory()?.join("msiexec.exe"))
+    }
+
+    fn system_directory() -> io::Result<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+        // MAX_PATH: the system directory always fits.
+        let mut buffer = [0u16; 260];
+        let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buffer` is valid for writes of `capacity` UTF-16 units.
+        let written = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), capacity) };
+        let written = usize::try_from(written).unwrap_or(usize::MAX);
+        if written == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // On success the length excludes the terminator; a larger value is the size needed.
+        let path = buffer
+            .get(..written)
+            .filter(|_| written < buffer.len())
+            .ok_or_else(|| io::Error::other("the system directory path is too long"))?;
+        Ok(PathBuf::from(std::ffi::OsString::from_wide(path)))
     }
 
     pub(crate) fn system_launch(launch: &MsiLaunch) -> io::Result<()> {
@@ -212,12 +236,12 @@ mod windows {
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
         if !launch.elevate() {
             // Not waited for: the app exits so msiexec can replace its files.
-            Command::new(msiexec()).raw_arg(&arguments).spawn()?;
+            Command::new(msiexec()?).raw_arg(&arguments).spawn()?;
             return Ok(());
         }
 
         let verb = wide("runas");
-        let file = wide(msiexec());
+        let file = wide(msiexec()?);
         let parameters = wide(&arguments);
         // SAFETY: an all-zero SHELLEXECUTEINFOW is the documented "no options" value.
         let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
@@ -233,5 +257,53 @@ mod windows {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PROBE: &str = "install::msi::windows::tests::msiexec_path_probe";
+        const MARKER: &str = "msiexec-path=";
+
+        /// Run only as a child of the test below, with a spoofed environment.
+        #[test]
+        #[ignore = "child probe of msiexec_ignores_a_spoofed_system_root"]
+        fn msiexec_path_probe() {
+            println!("{MARKER}{}", msiexec().expect("msiexec").display());
+        }
+
+        /// The elevated installer must not follow a user-controlled `%SystemRoot%`. Runs the
+        /// probe in a child process so the spoofed variable never touches this process.
+        #[test]
+        fn msiexec_ignores_a_spoofed_system_root() {
+            let spoofed = std::env::temp_dir().join("transitus-spoofed-system-root");
+            let output = Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    PROBE,
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("SystemRoot", &spoofed)
+                .output()
+                .expect("run the probe");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let reported = stdout
+                .lines()
+                .find_map(|line| line.split_once(MARKER).map(|(_, path)| path.trim()))
+                .unwrap_or_else(|| panic!("probe printed no path: {stdout}"));
+
+            let expected = system_directory()
+                .expect("system directory")
+                .join("msiexec.exe");
+            assert_eq!(PathBuf::from(reported), expected);
+            assert!(
+                !reported.starts_with(&*spoofed.to_string_lossy()),
+                "followed the spoofed %SystemRoot%: {reported}"
+            );
+            assert!(expected.is_file(), "{} exists", expected.display());
+        }
     }
 }

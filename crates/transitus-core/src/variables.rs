@@ -215,9 +215,22 @@ impl SessionContext {
 
 /// The answers to a button's prompts for one send, by label; a label asked twice in one
 /// string is asked once.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Answers are typed by the user and may be passwords, so `Debug` lists only the labels,
+/// each with [`REDACTED`] in place of its value (11-1).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct PromptAnswers {
     answers: HashMap<String, String>,
+}
+
+impl fmt::Debug for PromptAnswers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut labels: Vec<&str> = self.answers.keys().map(String::as_str).collect();
+        labels.sort_unstable();
+        f.debug_map()
+            .entries(labels.into_iter().map(|label| (label, REDACTED)))
+            .finish()
+    }
 }
 
 impl PromptAnswers {
@@ -545,6 +558,18 @@ mod tests {
 
         assert_eq!(wire(&resolved), b"enable topsecret");
         assert_eq!(resolved.log_text(), "enable ***");
+    }
+
+    #[test]
+    fn prompt_answers_debug_shows_labels_but_never_values() {
+        let mut answers = PromptAnswers::default();
+        answers.set("Enable", "topsecret");
+        answers.set("VLAN", "10");
+
+        let debug = format!("{answers:?}");
+
+        assert_eq!(debug, r#"{"Enable": "***", "VLAN": "***"}"#);
+        assert!(!debug.contains("topsecret"), "debug output: {debug}");
     }
 
     #[test]

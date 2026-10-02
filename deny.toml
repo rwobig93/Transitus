@@ -2,16 +2,21 @@
 #
 # 1-9 audit note (cargo-deny 0.20.2, matching ci/linux/Dockerfile's CARGO_DENY_VERSION):
 # https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html (checked 2026-09-28)
-# confirms the 0.19+ schema: `vulnerability`, `unsound` (as a deny/warn/allow severity),
-# `notice` and `severity-threshold` were all removed and now unconditionally emit an error -
-# there is no config point to soften a vulnerability advisory except `ignore`, so none is set
-# here. `unmaintained` is no longer a severity either; it is a scope (`all`/`workspace`/
-# `transitive`/`none`) and its documented default is already `all` (strictest - any crate
-# matching an unmaintained advisory fails, not just direct workspace deps). The brief's
-# `unmaintained = "warn"` suggestion predates this schema and is no longer valid syntax; `all`
-# is set explicitly below so a future cargo-deny upgrade cannot silently loosen this policy by
-# changing its default. `version` is documented as "no longer used" in 0.20.x, so it is not
-# set - it would be a no-op.
+# confirms the 0.19+ schema: `vulnerability`, `notice` and `severity-threshold` were all removed
+# and now unconditionally emit an error - there is no config point to soften a vulnerability
+# advisory except `ignore`, so none is set here. `unmaintained` is no longer a severity either;
+# it is a scope (`all`/`workspace`/`transitive`/`none`) and its documented default is already
+# `all` (strictest - any crate matching an unmaintained advisory fails, not just direct
+# workspace deps). The brief's `unmaintained = "warn"` suggestion predates this schema and is no
+# longer valid syntax; `all` is set explicitly below so a future cargo-deny upgrade cannot
+# silently loosen this policy by changing its default. `version` is documented as "no longer
+# used" in 0.20.x, so it is not set - it would be a no-op.
+#
+# 11-1 correction: `unsound` was NOT removed - like `unmaintained` it became a scope, but its
+# documented default is `workspace` (only direct dependencies of workspace crates fail), so a
+# transitive unsound advisory (RUSTSEC-2026-0253, lru via iced) passed silently while
+# `cargo audit` reported it. `unsound = "all"` below makes every unsound advisory fail;
+# accepted ones carry an `ignore` with a reason, like vulnerabilities.
 #
 # 5-1 note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
 # with no fixed upstream version; ignoring it was explicitly approved by the user. Drop the
@@ -43,9 +48,11 @@ targets = [
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa: no fix upstream; needed by russh for RSA host key verification and RSA user-key signing (and later IronRDP); the SSH client only signs locally and verifies server signatures, no network-observable RSA decryption" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; iced 0.14 (pinned, D24) needs cosmic-text 0.15 -> fontdb 0.23 -> ttf-parser, and winit 0.30 sctk-adwaita -> ab_glyph -> ttf-parser; fontdb 0.24 drops it but no iced 0.14 compatible cosmic-text uses it, so it needs the iced migration" },
+    { id = "RUSTSEC-2026-0253", reason = "lru 0.16.4 unsound only when a key's Drop panics inside LruCache::pop (fixed in lru >= 0.18.2); the only user is cryoglyph 0.1 (iced_wgpu 0.14, pinned by D24) whose key is cosmic-text's Copy CacheKey with no Drop, so the path is unreachable; drop with the iced migration" },
 ]
 yanked = "deny"
 unmaintained = "all"
+unsound = "all"
 unused-ignored-advisory = "deny"
 
 # This section is considered when running `cargo deny check licenses`.

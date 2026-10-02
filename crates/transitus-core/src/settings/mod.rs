@@ -17,9 +17,12 @@ mod merge;
 mod policy;
 mod user_settings;
 
-pub use merge::{EffectiveSettings, LockedFields, resolve_settings};
+pub use merge::{
+    DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields, resolve_settings,
+};
 pub use policy::{
-    AdminPolicy, DEFAULT_LINUX_POLICY_DIR, DEFAULT_WINDOWS_POLICY_KEY, PolicyIssue,
+    AdminPolicy, DEFAULT_LINUX_POLICY_DIR, DEFAULT_WINDOWS_POLICY_KEY,
+    MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS, PolicyIssue,
     merge_policy_files,
 };
 pub use user_settings::{

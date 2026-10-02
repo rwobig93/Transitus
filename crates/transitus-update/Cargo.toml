@@ -8,4 +8,17 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# ureq is blocking (the app runs checks on a worker thread). Its TLS uses rustls on the ring provider
+# with the OS trust store (rustls-no-provider: the provider is passed in explicitly, and no bundled
+# webpki-roots), like transitus-rdp and transitus-rfb; `socks-proxy` serves the SOCKS option of the
+# proxy setting and `win-system-proxy` the Windows system proxy.
 [dependencies]
+rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+ureq = { version = "3.4.2", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"] }
+url = "2.5.8"

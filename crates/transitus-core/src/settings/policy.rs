@@ -116,6 +116,31 @@ pub struct AdminPolicy {
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
     /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
     pub forbid_changed_identity_update: Option<bool>,
+
+    /// Update checks (10-1): `Some(false)` stops Transitus from contacting the update server at
+    /// all and locks that state; `Some(true)` or absent leaves checks on (the default).
+    pub updates_enabled: Option<bool>,
+    /// Hours between background update checks, within
+    /// [`MIN_UPDATE_CHECK_INTERVAL_HOURS`]..=[`MAX_UPDATE_CHECK_INTERVAL_HOURS`]; absent means
+    /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`](super::DEFAULT_UPDATE_CHECK_INTERVAL_HOURS).
+    pub update_check_interval_hours: Option<u32>,
+}
+
+/// Shortest update check interval an admin policy may set (hours).
+pub const MIN_UPDATE_CHECK_INTERVAL_HOURS: u32 = 1;
+/// Longest update check interval an admin policy may set (hours; 30 days).
+pub const MAX_UPDATE_CHECK_INTERVAL_HOURS: u32 = 720;
+
+/// Validates an update check interval without clamping it: out-of-range values are rejected so
+/// a typo cannot silently become a different schedule.
+fn validate_check_interval_hours(raw: u32) -> Result<u32, String> {
+    if (MIN_UPDATE_CHECK_INTERVAL_HOURS..=MAX_UPDATE_CHECK_INTERVAL_HOURS).contains(&raw) {
+        Ok(raw)
+    } else {
+        Err(format!(
+            "interval must be {MIN_UPDATE_CHECK_INTERVAL_HOURS}-{MAX_UPDATE_CHECK_INTERVAL_HOURS} hours, got {raw}"
+        ))
+    }
 }
 
 impl AdminPolicy {
@@ -180,6 +205,11 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.forbid_changed_identity_update,
             overlay.forbid_changed_identity_update,
         ),
+        updates_enabled: merge_field(base.updates_enabled, overlay.updates_enabled),
+        update_check_interval_hours: merge_field(
+            base.update_check_interval_hours,
+            overlay.update_check_interval_hours,
+        ),
     }
 }
 
@@ -202,6 +232,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_smartcard_redirection",
     "rdp_smartcard_nla_fallback",
     "forbid_changed_identity_update",
+    "updates_enabled",
+    "update_check_interval_hours",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -355,6 +387,27 @@ fn build_admin_policy_from_toml(
         "forbid_changed_identity_update",
     );
 
+    let updates_enabled = toml_field::<bool>(&mut table, &mut issues, source, "updates_enabled");
+    let update_check_interval_hours = toml_field::<u32>(
+        &mut table,
+        &mut issues,
+        source,
+        "update_check_interval_hours",
+    )
+    .and_then(|hours| match validate_check_interval_hours(hours) {
+        Ok(hours) => Some(hours),
+        Err(reason) => {
+            PolicyIssue::record(
+                &mut issues,
+                source,
+                "update_check_interval_hours",
+                hours.to_string(),
+                reason,
+            );
+            None
+        }
+    });
+
     (
         AdminPolicy {
             theme,
@@ -372,6 +425,8 @@ fn build_admin_policy_from_toml(
             rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
+            updates_enabled,
+            update_check_interval_hours,
         },
         issues,
     )
@@ -691,7 +746,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// (DWORDs, 0 turns the channel off), `RdpSmartCardRedirection` (DWORD, likewise),
 /// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
-/// allows it; other values are rejected).
+/// allows it; other values are rejected), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
+/// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
+/// values are rejected).
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -761,6 +818,25 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let forbid_changed_identity_update =
         registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
 
+    // 10-1: 0 stops update checks entirely, so only 0 or 1 is understood.
+    let updates_enabled = registry_flag(source, &mut issues, "UpdatesEnabled");
+    let update_check_interval_hours =
+        source.dword("UpdateCheckIntervalHours").and_then(
+            |raw| match validate_check_interval_hours(raw) {
+                Ok(hours) => Some(hours),
+                Err(reason) => {
+                    PolicyIssue::record(
+                        &mut issues,
+                        "registry",
+                        "UpdateCheckIntervalHours",
+                        raw.to_string(),
+                        reason,
+                    );
+                    None
+                }
+            },
+        );
+
     (
         AdminPolicy {
             theme,
@@ -778,6 +854,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
+            updates_enabled,
+            update_check_interval_hours,
         },
         issues,
     )
@@ -1019,6 +1097,63 @@ mod tests {
         assert_eq!(policy.forbid_changed_identity_update, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
+    }
+
+    /// 10-1: `UpdatesEnabled` is a strict 0/1 DWORD and a TOML boolean, like `LocalApiEnabled`.
+    #[test]
+    fn updates_enabled_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("UpdatesEnabled", value)]),
+            })
+        };
+        assert_eq!(registry(0).0.updates_enabled, Some(false));
+        assert_eq!(registry(1).0.updates_enabled, Some(true));
+        let (policy, issues) = registry(2);
+        assert_eq!(policy.updates_enabled, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "UpdatesEnabled");
+
+        let (policy, issues) =
+            parse_policy_toml("updates_enabled = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.updates_enabled, Some(false));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("updates_enabled = 0\n", "test.toml").expect("toml");
+        assert_eq!(policy.updates_enabled, None);
+        assert_eq!(issues[0].key, "updates_enabled");
+    }
+
+    /// 10-1: the interval is accepted only within 1-720 hours, never clamped.
+    #[test]
+    fn update_check_interval_is_range_checked_in_registry_and_toml() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("UpdateCheckIntervalHours", value)]),
+            })
+        };
+        assert_eq!(registry(1).0.update_check_interval_hours, Some(1));
+        assert_eq!(registry(720).0.update_check_interval_hours, Some(720));
+        for bad in [0, 721, u32::MAX] {
+            let (policy, issues) = registry(bad);
+            assert_eq!(policy.update_check_interval_hours, None, "{bad}");
+            assert_eq!(issues[0].key, "UpdateCheckIntervalHours");
+        }
+
+        let toml = |raw: &str| parse_policy_toml(raw, "test.toml").expect("toml");
+        assert_eq!(
+            toml("update_check_interval_hours = 6\n")
+                .0
+                .update_check_interval_hours,
+            Some(6)
+        );
+        for bad in ["0", "721", "-3", "\"daily\""] {
+            let (policy, issues) = toml(&format!("update_check_interval_hours = {bad}\n"));
+            assert_eq!(policy.update_check_interval_hours, None, "{bad}");
+            assert_eq!(issues[0].key, "update_check_interval_hours");
+        }
     }
 
     /// 8-3: DWORD 0 turns the local API off; a mistyped value is reported and stays unmanaged.

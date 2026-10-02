@@ -33,7 +33,7 @@ No prose, no exhaustive file listings.
 - crates/transitus-script/src/python/ - out-of-process Python runner (8-7): PythonRunner (.py ExternalRunner), bundled python-runtime or system 3.11+, TokenIssuer scoped tokens from manifest api scopes, Job Object / rlimits + process group
 - crates/transitus-script/src/rpc/ - local JSON-RPC API (8-3): RpcServer/RpcHandle + LocalApiState gate, BearerToken/Authenticator/Scope, line protocol + error codes, RpcClient, owner-only pipe DACL / 0700 socket dir; tests/rpc.rs; examples/rpc_fixture.rs test server
 - crates/transitus-import - export/import (9-1..9-4): native encrypted envelope (format.rs, export.rs, native.rs), shared pipeline (importer.rs ImportPreview/Resolutions, apply.rs journaled ImportTarget, bundle.rs), securecrt.rs, putty/, remmina/; fixtures in tests/fixtures/
-- crates/transitus-update - lib crate skeleton (see architecture table in temp/todo/0-0-overview.md)
+- crates/transitus-update - update check (10-1): UpdateChecker::check_now + UpdateCheckResult (check.rs, ureq/rustls, same-origin https asset links, bounded 429 backoff), unverified Manifest parser (manifest.rs, mirrors xtask release_manifest), ProxyPlan (proxy.rs), UpdateScheduler (schedule.rs); no signature check or install (10-2); test_server.rs mock HTTP server
 - crates/transitus-display - protocol-neutral remote display model: Framebuffer/SharedFramebuffer + exact-once DirtyRegion (framebuffer.rs, rect.rs), ScaleMode/Placement/DisplayRequest (scale.rs), CursorImage (cursor.rs), Scancode/InputMapper (input.rs), ClipboardBridge (clipboard.rs)
 - crates/transitus-display/src/monitors.rs - MonitorLayout (order/primary/desktop rects) and DesktopSurfaces (per-monitor framebuffers) for 7-3/7-6
 - crates/transitus-rdp - RDP client on IronRDP: RdpSession (thread/session, supervisor, reconnect), tls.rs (OS store, pins, prompt), pins.rs (<data>/rdp/certificates), display.rs, input.rs, kdc.rs, stream.rs Dialer; tests/rdp_e2e.rs, scripts/rdp-e2e.sh, ci/rdp-xrdp.Dockerfile, ci/rdp-tests.yml
@@ -87,7 +87,7 @@ No prose, no exhaustive file listings.
 - ci/fuzz-rfb.yml - scheduled fuzz job for RFB decoder targets
 - ci/fuzz-import.yml, ci/script-examples.yml - scheduled import fuzzing; Python client tests and Lua/JS example smoke runs
 - docs/dev/ - developer docs (windows runner setup, CI/release process)
-- docs/admin/ - admin-facing docs (smart card pcscd/polkit on Linux), changed-identity-policy.md (ForbidChangedIdentityUpdate), rdp-smartcard-sign-in.md (RdpSmartCardNlaFallback), local-api-policy.md (LocalApiEnabled)
+- docs/admin/ - admin-facing docs (smart card pcscd/polkit on Linux), changed-identity-policy.md (ForbidChangedIdentityUpdate), rdp-smartcard-sign-in.md (RdpSmartCardNlaFallback), local-api-policy.md (LocalApiEnabled), update-check-policy.md (UpdatesEnabled, UpdateCheckIntervalHours)
 - docs/scripting-examples.md, docs/cli-scheduling.md - scripting examples and Python client; CLI usage, exit codes, cron and Task Scheduler
 - cliff.toml - git-cliff changelog config (bump logic authoritative in `xtask/src/commands/version.rs`)
 - .claude/memories/repo/ - repo specific memories; keep to a minimum, context must provide long term benefit

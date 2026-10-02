@@ -40,6 +40,8 @@ use crate::workspace::{self, Content, TabId};
 
 const SERIAL_PORT: &str = "COM-TEST";
 
+mod perf_review;
+
 fn system(
     verifier: Arc<dyn HostKeyVerifier>,
     hub: PromptHub,

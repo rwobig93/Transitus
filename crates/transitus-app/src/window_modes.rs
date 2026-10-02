@@ -145,6 +145,9 @@ pub struct WindowModes {
     shutting_down: bool,
     /// Per-monitor remote display windows (7-3, 7-17).
     monitors: MonitorWindows,
+    /// A modal dialog is open ([`WindowModes::set_modal`]); workspaces created meanwhile start
+    /// without the keyboard too.
+    modal: bool,
 }
 
 impl WindowModes {
@@ -171,6 +174,7 @@ impl WindowModes {
             events: Vec::new(),
             shutting_down: false,
             monitors: MonitorWindows::default(),
+            modal: false,
         };
         (modes, open.discard())
     }
@@ -328,6 +332,8 @@ impl WindowModes {
             .windows
             .entry(id)
             .or_insert_with(|| Workspace::empty(self.escape_policy.clone(), self.tracker.clone()));
+        // A window a prompt's connection opened (Session list) must not take keys under it.
+        workspace.set_modal(self.modal);
         let tab = fill(workspace);
         (id, tab, open.discard())
     }
@@ -430,6 +436,7 @@ impl WindowModes {
                     if let Some(dir) = &self.config_dir {
                         workspace.load_persisted(dir);
                     }
+                    workspace.set_modal(self.modal);
                     self.main_workspace = Some(workspace);
                 }
             }
@@ -444,6 +451,37 @@ impl WindowModes {
         if let Some(workspace) = &mut self.main_workspace {
             workspace.set_keyboard_focus(!panel_focused);
         }
+    }
+
+    /// Keyboard for every workspace, in every window, while a modal dialog is open (12-43):
+    /// none. Prompts are drawn over every workspace window and the editors over the main one;
+    /// either way no terminal or remote display of the app takes keys, IME input or shortcuts
+    /// until the last modal closes, and windows opened meanwhile follow. Monitor windows (7-3)
+    /// are not workspaces and keep their display's keyboard (no dialog is drawn there).
+    ///
+    /// Returns whether this changed anything; then [`Self::take_events`] may hold a remote
+    /// display's keyboard release for its session.
+    pub fn set_modal(&mut self, modal: bool) -> bool {
+        if self.modal == modal {
+            return false;
+        }
+        self.modal = modal;
+        let main = self.main;
+        let workspaces = self
+            .main_workspace
+            .iter_mut()
+            .map(|workspace| (main, workspace))
+            .chain(
+                self.windows
+                    .iter_mut()
+                    .map(|(id, workspace)| (*id, workspace)),
+            );
+        for (id, workspace) in workspaces {
+            workspace.set_modal(modal);
+            self.events
+                .extend(workspace.take_events().into_iter().map(|event| (id, event)));
+        }
+        true
     }
 
     // ---- Update ----
@@ -1239,6 +1277,69 @@ mod tests {
         h.modes.set_panel_focus(false);
         assert_eq!(
             h.modes.main_workspace().map(Workspace::has_keyboard_focus),
+            Some(true)
+        );
+    }
+
+    fn keyboards(modes: &WindowModes) -> Vec<bool> {
+        modes
+            .workspaces()
+            .map(|(_, workspace)| workspace.has_keyboard_focus())
+            .collect()
+    }
+
+    #[test]
+    fn a_modal_takes_the_keyboard_of_every_window_and_windows_opened_meanwhile() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        for (title, session) in [("a", "s1"), ("b", "s2"), ("c", "s3")] {
+            h.open_session(title, session);
+        }
+        let active = |h: &Harness| {
+            h.modes
+                .main_workspace()
+                .and_then(Workspace::active_tab)
+                .map(Tab::id)
+                .expect("tab")
+        };
+        h.drag_out(main, active(&h));
+        assert_eq!(keyboards(&h.modes), [true, true]);
+
+        assert!(h.modes.set_modal(true));
+        assert!(!h.modes.set_modal(true), "nothing changes twice");
+        assert_eq!(keyboards(&h.modes), [false, false]);
+        // A tab dragged out (or a session window opened) while the dialog is up.
+        h.drag_out(main, active(&h));
+        assert_eq!(secondary_windows(&h.modes).len(), 2);
+        assert_eq!(keyboards(&h.modes), [false, false, false]);
+
+        h.modes.set_panel_focus(true);
+        assert!(h.modes.set_modal(false));
+        assert_eq!(
+            keyboards(&h.modes),
+            [false, true, true],
+            "a focused panel keeps the main window's keyboard"
+        );
+        h.modes.set_panel_focus(false);
+        assert_eq!(keyboards(&h.modes), [true, true, true]);
+    }
+
+    #[test]
+    fn a_session_window_opened_under_a_modal_starts_without_the_keyboard() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        h.modes.set_modal(true);
+        let placement = h.open_session("a", "s1");
+        assert_eq!(
+            h.modes
+                .workspace(placement.window)
+                .map(Workspace::has_keyboard_focus),
+            Some(false)
+        );
+        h.modes.set_modal(false);
+        assert_eq!(
+            h.modes
+                .workspace(placement.window)
+                .map(Workspace::has_keyboard_focus),
             Some(true)
         );
     }

@@ -23,6 +23,12 @@
 //! iced events into terminal messages, requests the IME, and performs clipboard reads (user
 //! gestures only) and the clipboard writes the terminal queued. See `clipboard` for the
 //! security rules on clipboard access and `ime` for the IME.
+//!
+//! Keys, IME events and the IME request all follow the terminal's focus, which its host sets:
+//! an unfocused terminal publishes no input, never captures Tab and never asks for the IME.
+//! The workspace unfocuses every terminal while a modal dialog is open (12-43), because the
+//! dialog's backdrop stops only mouse presses and every other event still reaches this layer;
+//! [`Message::carries_user_input`] lets it drop typed input that was already in flight.
 
 use std::io;
 use std::process::{Command, Stdio};
@@ -1104,6 +1110,16 @@ impl operation::Focusable for LayerState {
 /// Paste chunks go out at most this often.
 const PASTE_TICK: Duration = Duration::from_millis(8);
 
+impl Message {
+    /// Whether this message carries what the user typed for the remote side: encoded keys, an
+    /// IME event or a paste. A host that has taken the keyboard away (a modal dialog, 12-43)
+    /// drops these instead of handing them to the terminal. A paste already running keeps
+    /// going (its chunks are not typed input).
+    pub fn carries_user_input(&self) -> bool {
+        matches!(self.kind, Kind::Input(_) | Kind::Ime(_) | Kind::Paste(_))
+    }
+}
+
 /// Wraps a terminal's view and turns iced input into terminal messages. See the module docs.
 pub struct InputLayer<'a> {
     terminal: &'a Terminal,
@@ -1324,6 +1340,8 @@ impl<'a> InputLayer<'a> {
         shell: &mut Shell<'_, Message>,
     ) {
         let terminal = self.terminal;
+        // iced keeps the first request of a frame, so an unfocused terminal (a panel or a modal
+        // dialog has the keyboard) must not ask, or it would hold the IME for the session.
         if terminal.focused && terminal.window_focused && terminal.prompts.is_empty() {
             let area = terminal
                 .cursor_rect()
@@ -2386,6 +2404,185 @@ mod tests {
             "no-scheme",
         ] {
             assert!(!is_openable(bad), "{bad}");
+        }
+    }
+}
+
+/// The input layer on a real (software) renderer, under a modal dialog (12-43).
+#[cfg(test)]
+mod modal_tests {
+    use std::time::Instant;
+
+    use iced::advanced::clipboard;
+    use iced::advanced::input_method::{InputMethod, Purpose};
+    use iced::advanced::renderer::Headless;
+    use iced::keyboard::Modifiers;
+    use iced::keyboard::key::Named;
+    use iced::widget::text;
+    use iced::{Element, Event, Font, Pixels, Size, event, mouse, window};
+    use iced_runtime::user_interface::{Cache, State, UserInterface};
+    use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
+
+    use super::super::ime::ImeEvent;
+    use super::super::{Kind, Message, Terminal, TerminalTheme};
+    use crate::dialogs;
+    use crate::workspace::test_support::{enter, ime_commit, key_press, typed_x};
+
+    /// What one batch of events did to the window.
+    struct Outcome {
+        typed: usize,
+        statuses: Vec<event::Status>,
+        ime: InputMethod,
+    }
+
+    fn renderer() -> iced::Renderer {
+        // The software backend is ready at once, so one poll is enough.
+        let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
+            Font::default(),
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::future::Future::poll(creating, &mut context) {
+            std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
+            std::task::Poll::Pending => panic!("the software renderer waited on something"),
+        }
+    }
+
+    /// Builds `terminal`'s view (under a dialog with no focused field when `modal`), sends
+    /// `events` and reports the typed-input messages, the event statuses and the IME request.
+    fn run(terminal: &Terminal, modal: bool, events: &[Event]) -> Outcome {
+        let view = terminal.view(TerminalTheme::default());
+        let view: Element<'_, Message> = if modal {
+            dialogs::modal(view, text("Trust this host key?").into())
+        } else {
+            view
+        };
+        let mut renderer = renderer();
+        let mut ui = UserInterface::build(
+            view,
+            Size::new(800.0, 600.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let (state, statuses) = ui.update(
+            events,
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let ime = match state {
+            State::Updated { input_method, .. } => input_method,
+            State::Outdated => panic!("the interface went out of date"),
+        };
+        Outcome {
+            typed: messages.iter().filter(|m| m.carries_user_input()).count(),
+            statuses,
+            ime,
+        }
+    }
+
+    fn tab() -> Event {
+        key_press(
+            iced::keyboard::Key::Named(Named::Tab),
+            Modifiers::empty(),
+            None,
+        )
+    }
+
+    fn redraw() -> Event {
+        Event::Window(window::Event::RedrawRequested(Instant::now()))
+    }
+
+    fn terminal(focused: bool) -> Terminal {
+        let mut terminal = Terminal::interim(SharedEscapePolicy::new(EscapePolicy::default()));
+        terminal.set_focused(focused);
+        terminal
+    }
+
+    fn asks_for_terminal_ime(ime: &InputMethod) -> bool {
+        matches!(
+            ime,
+            InputMethod::Enabled {
+                purpose: Purpose::Terminal,
+                ..
+            }
+        )
+    }
+
+    #[test]
+    fn a_focused_terminal_types_takes_tab_and_asks_for_the_ime() {
+        let terminal = terminal(true);
+        let outcome = run(
+            &terminal,
+            false,
+            &[typed_x(), enter(), ime_commit("x"), tab(), redraw()],
+        );
+        assert_eq!(
+            outcome.typed, 4,
+            "x, Enter, the commit and Tab go to the host"
+        );
+        assert_eq!(outcome.statuses[3], event::Status::Captured, "Tab");
+        assert!(asks_for_terminal_ime(&outcome.ime));
+    }
+
+    #[test]
+    fn a_modal_backdrop_alone_does_not_stop_keys() {
+        // Why the host must unfocus terminals: iced's backdrop stops mouse presses only, so a
+        // terminal that kept its focus under a dialog would still type, take Tab and the IME.
+        let terminal = terminal(true);
+        let outcome = run(
+            &terminal,
+            true,
+            &[typed_x(), ime_commit("x"), tab(), redraw()],
+        );
+        assert_eq!(outcome.typed, 3);
+        assert_eq!(outcome.statuses[2], event::Status::Captured);
+        assert!(asks_for_terminal_ime(&outcome.ime));
+    }
+
+    #[test]
+    fn an_unfocused_terminal_under_a_modal_takes_no_keys_ime_or_tab() {
+        let terminal = terminal(false);
+        let outcome = run(
+            &terminal,
+            true,
+            &[typed_x(), enter(), ime_commit("x"), tab(), redraw()],
+        );
+        assert_eq!(outcome.typed, 0);
+        assert_eq!(
+            outcome.statuses[3],
+            event::Status::Ignored,
+            "Tab is left for focus traversal in the dialog"
+        );
+        assert_eq!(outcome.ime, InputMethod::Disabled, "no IME request");
+    }
+
+    #[test]
+    fn typed_input_is_keys_ime_and_paste_only() {
+        let terminal = terminal(true);
+        let message = |kind| Message {
+            id: terminal.id,
+            kind,
+        };
+        for kind in [
+            Kind::Input(b"x".to_vec()),
+            Kind::Ime(ImeEvent::Commit("x".to_owned())),
+            Kind::Ime(ImeEvent::Preedit("x".to_owned(), None)),
+            Kind::Paste("x".to_owned()),
+        ] {
+            assert!(message(kind).carries_user_input());
+        }
+        for kind in [
+            Kind::Focus(true),
+            Kind::PasteTick,
+            Kind::CancelPaste,
+            Kind::Copy,
+            Kind::ScrollPage(1),
+        ] {
+            assert!(!message(kind).carries_user_input());
         }
     }
 }

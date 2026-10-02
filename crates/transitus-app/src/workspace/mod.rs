@@ -72,6 +72,17 @@
 //! | Escape | Cancel a tab drag or a label edit |
 //!
 //! Ctrl+Alt+arrows and F6/Shift+F6 belong to the panel framework and are never used here.
+//!
+//! # Under a modal dialog (12-43)
+//!
+//! While the host says a modal dialog is open ([`Workspace::set_modal`]) the workspace owns no
+//! keyboard: no terminal is focused (so none takes keys, IME events or Tab, or asks for the
+//! IME), a remote display gives the keyboard back, the shortcuts above and the label edit's
+//! Escape are not listened for, and a shortcut or typed terminal input still in flight is
+//! dropped. iced's modal backdrop only stops mouse presses, so this is what keeps a key typed
+//! into a dialog (a password, a host-key answer) from reaching a session underneath. When the
+//! last modal closes the focused tile's terminal gets the keyboard back without a click; a
+//! remote display only takes it by a click, as always.
 
 // The workspace API is complete before its consumers (4-7, 5-11, 7-1) land, so parts of it
 // are unused until then.
@@ -243,6 +254,9 @@ pub struct Workspace {
     /// Whether this workspace may hold keyboard focus at all; false while a panel of its window
     /// has focus ([`set_keyboard_focus`](Self::set_keyboard_focus)).
     keyboard: bool,
+    /// A modal dialog is open somewhere in the app ([`set_modal`](Self::set_modal)): the
+    /// workspace holds no keyboard and acts on no key, whatever `keyboard` says.
+    modal: bool,
 }
 
 impl Workspace {
@@ -282,6 +296,7 @@ impl Workspace {
             events: Vec::new(),
             persistence: Persistence::default(),
             keyboard: true,
+            modal: false,
         }
     }
 
@@ -394,8 +409,33 @@ impl Workspace {
         }
     }
 
+    /// Whether keys typed in the window reach this workspace: no panel has focus and no modal
+    /// dialog is open.
     pub fn has_keyboard_focus(&self) -> bool {
-        self.keyboard
+        self.keyboard && !self.modal
+    }
+
+    /// A modal dialog opened (`true`) or the last one closed (see the module docs, "Under a
+    /// modal dialog"). Opening unfocuses every terminal and releases a remote display's
+    /// keyboard; closing gives the focused tile's terminal the keyboard back unless a panel has
+    /// it ([`set_keyboard_focus`](Self::set_keyboard_focus)). The tile focus is kept throughout.
+    pub fn set_modal(&mut self, modal: bool) {
+        if self.modal != modal {
+            self.modal = modal;
+            self.settle();
+        }
+    }
+
+    /// Whether `message` must not act while a modal is open: a shortcut, or what the user
+    /// typed for a terminal (keys, an IME commit or preedit, a paste) that was published before
+    /// the terminal lost focus. A key that races the dialog's appearance is dropped rather
+    /// than sent to a session.
+    fn blocked_by_modal(message: &Message) -> bool {
+        match message {
+            Message::Action(_) => true,
+            Message::Terminal(message) => message.carries_user_input(),
+            _ => false,
+        }
     }
 
     /// The escape-sequence policy every terminal of this workspace is created with.
@@ -497,6 +537,10 @@ impl Workspace {
     // ---- Update ----
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.modal && Self::blocked_by_modal(&message) {
+            tracing::debug!("workspace input dropped: a modal dialog owns the keyboard");
+            return Task::none();
+        }
         // Terminal traffic (hover, sync) and drag tracking never change the layout.
         let layout_changed = !matches!(
             message,
@@ -627,7 +671,7 @@ impl Workspace {
             self.drag = None;
         }
         let focus = self.tiling.focus();
-        let keyboard = self.keyboard;
+        let keyboard = self.has_keyboard_focus();
         let mut released = Vec::new();
         for (pane, tile) in self.tiling.tiles_mut() {
             let active = tile.active_index();
@@ -942,19 +986,23 @@ impl Workspace {
 
     // ---- Subscription ----
 
-    /// Keyboard shortcuts always; pointer tracking while a tab is pressed; Escape while a
-    /// label is edited; the debounce timer while a divider move is unsaved.
+    /// Keyboard shortcuts unless a modal is open; pointer tracking while a tab is pressed;
+    /// Escape while a label is edited (not under a modal); the debounce timer while a divider
+    /// move is unsaved. A drag keeps its listener under a modal so its release still ends it.
     ///
     /// Every message carries the window whose event produced it (see [`FromWindow`]): the host
     /// runs one workspace per window and hands each only its own window's messages. The
     /// release that ends a tab drag and the debounce timer carry `None`, so they reach the
     /// workspace wherever the pointer was released.
     pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
-        let mut subscriptions = vec![event::listen_with(key_event)];
+        let mut subscriptions = Vec::new();
+        if !self.modal {
+            subscriptions.push(event::listen_with(key_event));
+        }
         if self.drag.is_some() {
             subscriptions.push(event::listen_with(drag_event));
         }
-        if self.rename.is_some() {
+        if self.rename.is_some() && !self.modal {
             subscriptions.push(event::listen_with(rename_event));
         }
         if self.persistence.resize_dirty {
@@ -1085,6 +1133,83 @@ fn rename_event(
             Some((Some(window), Message::RenameCancel))
         }
         _ => None,
+    }
+}
+
+/// Test helpers for what a subscription does with real events (shared with `app` tests).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::task::{Context, Poll, Waker};
+
+    use iced::advanced::subscription::{self, into_recipes};
+    use iced::futures::{StreamExt, stream};
+    use iced::keyboard::key::{self, Named};
+    use iced::keyboard::{self, Key, Location, Modifiers};
+    use iced::{Subscription, event, window};
+
+    /// Hands `events` (as happening in `window`, uncaptured) to every listener of
+    /// `subscription` and returns what they produced. Timers produce nothing here.
+    pub fn deliver<T: 'static>(
+        subscription: Subscription<T>,
+        window: window::Id,
+        events: &[iced::Event],
+    ) -> Vec<T> {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut produced = Vec::new();
+        for recipe in into_recipes(subscription) {
+            let interactions: Vec<_> = events
+                .iter()
+                .cloned()
+                .map(|event| subscription::Event::Interaction {
+                    window,
+                    event,
+                    status: event::Status::Ignored,
+                })
+                .collect();
+            let input = stream::iter(interactions).boxed();
+            let mut output = recipe.stream(input);
+            while let Poll::Ready(Some(item)) = output.poll_next_unpin(&mut context) {
+                produced.push(item);
+            }
+        }
+        produced
+    }
+
+    /// A key press of `key` with `modifiers`, typing `text`.
+    pub fn key_press(key: Key, modifiers: Modifiers, text: Option<&str>) -> iced::Event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    /// Ctrl+Shift+W: closes the active tab.
+    pub fn close_tab_chord() -> iced::Event {
+        key_press(
+            Key::Character("w".into()),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            None,
+        )
+    }
+
+    /// The letter `x`, typed.
+    pub fn typed_x() -> iced::Event {
+        key_press(Key::Character("x".into()), Modifiers::empty(), Some("x"))
+    }
+
+    /// Enter, typed.
+    pub fn enter() -> iced::Event {
+        key_press(Key::Named(Named::Enter), Modifiers::empty(), Some("\r"))
+    }
+
+    /// An IME commit of `text` (what a CJK input method sends when a word is chosen).
+    pub fn ime_commit(text: &str) -> iced::Event {
+        iced::Event::InputMethod(iced::advanced::input_method::Event::Commit(text.to_owned()))
     }
 }
 
@@ -2118,5 +2243,172 @@ mod tests {
         assert!(Message::TabPressed(pane, TabId::test(1)).claims_keyboard());
         assert!(!Message::PersistTick.claims_keyboard());
         assert!(!Message::Action(Action::NextTab).claims_keyboard());
+    }
+
+    // ---- Under a modal dialog (12-43) ----
+
+    use std::sync::{Arc, Mutex};
+
+    use super::test_support::{close_tab_chord, deliver, enter, ime_commit, typed_x};
+    use crate::dialogs;
+    use crate::dialogs::keys::harness::Ui;
+    use crate::widgets::terminal::InputSink;
+
+    /// Records what a terminal would write to its session.
+    #[derive(Clone, Default)]
+    struct Sent(Arc<Mutex<Vec<u8>>>);
+
+    impl Sent {
+        fn bytes(&self) -> Vec<u8> {
+            self.0.lock().expect("recorder").clone()
+        }
+    }
+
+    impl InputSink for Sent {
+        fn send(&mut self, bytes: &[u8]) {
+            self.0.lock().expect("recorder").extend_from_slice(bytes);
+        }
+    }
+
+    fn active_terminal_focused(workspace: &Workspace) -> bool {
+        workspace
+            .active_tab()
+            .and_then(|tab| tab.content().terminal())
+            .is_some_and(Terminal::is_focused)
+    }
+
+    /// Draws `workspace` (under a dialog that has no focused field when `modal`), sends
+    /// `events` to it and hands every message it published back to it, as iced would.
+    fn type_into(workspace: &mut Workspace, modal: bool, events: &[iced::Event]) {
+        let messages = published(workspace, modal, events);
+        for message in messages {
+            send(workspace, message);
+        }
+    }
+
+    fn published(workspace: &Workspace, modal: bool, events: &[iced::Event]) -> Vec<Message> {
+        let view = workspace.view(TerminalTheme::default());
+        let view = if modal {
+            dialogs::modal(view, text("Trust this host key?").into())
+        } else {
+            view
+        };
+        Ui::new(view).send(events, None)
+    }
+
+    #[test]
+    fn keys_and_ime_typed_under_a_modal_never_reach_the_session() {
+        let mut workspace = with_terminals(1, 1);
+        let tab = workspace.active_tab().map(Tab::id).expect("tab");
+        let sent = Sent::default();
+        workspace
+            .terminal_mut(tab)
+            .expect("terminal")
+            .set_input_sink(Box::new(sent.clone()));
+        // Typed just before the dialog appears, handled just after it: still in flight.
+        let in_flight = published(&workspace, false, &[typed_x()]);
+        assert!(
+            in_flight.iter().any(|message| matches!(
+                message,
+                Message::Terminal(message) if message.carries_user_input()
+            )),
+            "the harness reaches the terminal"
+        );
+
+        workspace.set_modal(true);
+        assert!(!workspace.has_keyboard_focus());
+        assert!(!active_terminal_focused(&workspace));
+        type_into(&mut workspace, true, &[typed_x(), enter(), ime_commit("x")]);
+        for message in in_flight {
+            send(&mut workspace, message);
+        }
+        assert_eq!(
+            sent.bytes(),
+            b"",
+            "nothing typed under the dialog reached the session"
+        );
+
+        workspace.set_modal(false);
+        assert!(
+            active_terminal_focused(&workspace),
+            "the terminal has the keyboard back without a click"
+        );
+        type_into(&mut workspace, false, &[typed_x(), ime_commit("y")]);
+        assert_eq!(sent.bytes(), b"xy");
+    }
+
+    #[test]
+    fn shortcuts_and_the_label_escape_are_not_listened_for_under_a_modal() {
+        let mut workspace = with_terminals(1, 2);
+        let window = window::Id::unique();
+        let escape = iced::Event::Keyboard(press(Key::Named(Named::Escape), Modifiers::empty()));
+        let pane = workspace.focused_pane();
+        let _ = workspace.update(Message::BeginRename(pane));
+        let heard = |workspace: &Workspace| {
+            deliver(
+                workspace.subscription(),
+                window,
+                &[close_tab_chord(), escape.clone()],
+            )
+            .len()
+        };
+        assert_eq!(heard(&workspace), 2, "Ctrl+Shift+W and the rename's Escape");
+
+        workspace.set_modal(true);
+        assert_eq!(heard(&workspace), 0);
+        // A shortcut that was already on its way does nothing either.
+        send(&mut workspace, Message::Action(Action::CloseTab));
+        assert_eq!(workspace.tabs().count(), 2);
+        send(&mut workspace, Message::Action(Action::NewTab));
+        assert_eq!(workspace.tabs().count(), 2);
+
+        workspace.set_modal(false);
+        assert_eq!(heard(&workspace), 2);
+        send(&mut workspace, Message::Action(Action::CloseTab));
+        assert_eq!(workspace.tabs().count(), 1);
+    }
+
+    #[test]
+    fn closing_the_modal_leaves_the_keyboard_with_a_focused_panel() {
+        let mut workspace = with_terminals(2, 1);
+        let focused_tile = workspace.focused_pane();
+        workspace.set_keyboard_focus(false);
+        workspace.set_modal(true);
+        workspace.set_modal(false);
+        assert!(!workspace.has_keyboard_focus(), "the panel still has it");
+        assert!(!active_terminal_focused(&workspace));
+
+        workspace.set_keyboard_focus(true);
+        assert!(active_terminal_focused(&workspace));
+        assert_eq!(workspace.focused_pane(), focused_tile, "the same tile");
+    }
+
+    #[test]
+    fn a_remote_display_gives_up_the_keyboard_under_a_modal() {
+        let mut workspace = empty();
+        let tab = workspace.open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let has_keyboard = |workspace: &mut Workspace| {
+            workspace
+                .display_mut(tab)
+                .is_some_and(|display| display.has_keyboard())
+        };
+        let click = workspace
+            .display_mut(tab)
+            .map(|display| display.click_message())
+            .expect("display");
+        send(&mut workspace, Message::RemoteDisplay(click.clone()));
+        assert!(has_keyboard(&mut workspace));
+
+        workspace.set_modal(true);
+        assert!(!has_keyboard(&mut workspace));
+        send(&mut workspace, Message::RemoteDisplay(click));
+        assert!(
+            !has_keyboard(&mut workspace),
+            "a click that reaches it under the dialog does not take the keyboard"
+        );
     }
 }

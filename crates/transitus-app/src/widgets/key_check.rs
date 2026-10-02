@@ -387,15 +387,15 @@ mod tests {
 
     /// A checked "compression" box, a text input and an unchecked "legacy" box, ids set.
     /// `lock_first` leaves the first box without an `on_toggle` (disabled).
-    fn view(lock_first: bool) -> Element<'static, Msg, Theme, ()> {
-        let first = key_check::<Msg, ()>(true)
+    fn view(lock_first: bool) -> Element<'static, Msg, Theme, Recorder> {
+        let first = key_check::<Msg, Recorder>(true)
             .label("Compression")
             .id("compression")
             .on_toggle_maybe((!lock_first).then_some(Msg::Compression));
-        let input = text_input::<Msg, Theme, ()>("", "")
+        let input = text_input::<Msg, Theme, Recorder>("", "")
             .id("input")
             .on_input(Msg::Input);
-        let second = key_check::<Msg, ()>(false)
+        let second = key_check::<Msg, Recorder>(false)
             .label("Legacy")
             .id("legacy")
             .on_toggle(Msg::Legacy);
@@ -558,7 +558,7 @@ mod tests {
             view(true),
             Size::new(300.0, 300.0),
             cache,
-            &mut (),
+            &mut Recorder::default(),
         );
         assert!(send(&mut ui, &tap(Named::Space), None).is_empty());
         assert_eq!(snapshot(&mut ui).1, None, "a disabled box drops its focus");

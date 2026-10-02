@@ -889,15 +889,15 @@ mod tests {
 
     /// A theme list with "b" selected, a text input and a mode list with nothing selected, ids
     /// set. `empty_first` gives the first list no options.
-    fn view(empty_first: bool) -> Element<'static, Msg, Theme, ()> {
+    fn view(empty_first: bool) -> Element<'static, Msg, Theme, Recorder> {
         let options: &'static [&'static str] = if empty_first { &[] } else { &ITEMS };
-        let first =
-            key_select::<&'static str, _, _, Msg, ()>(options, Some("b"), Msg::Theme).id("theme");
-        let input = text_input::<Msg, Theme, ()>("", "")
+        let first = key_select::<&'static str, _, _, Msg, Recorder>(options, Some("b"), Msg::Theme)
+            .id("theme");
+        let input = text_input::<Msg, Theme, Recorder>("", "")
             .id("input")
             .on_input(Msg::Input);
         let second =
-            key_select::<&'static str, _, &'static str, Msg, ()>(&ITEMS[..], None, Msg::Mode)
+            key_select::<&'static str, _, &'static str, Msg, Recorder>(&ITEMS[..], None, Msg::Mode)
                 .placeholder("Choose")
                 .id("mode");
         column![first, input, second].spacing(10.0).into()
@@ -986,14 +986,19 @@ mod tests {
 
     fn rebuild(ui: Ui<Msg>) -> Ui<Msg> {
         let cache = ui.into_cache();
-        UserInterface::build(view(false), Size::new(300.0, 300.0), cache, &mut ())
+        UserInterface::build(
+            view(false),
+            Size::new(300.0, 300.0),
+            cache,
+            &mut Recorder::default(),
+        )
     }
 
     fn statuses(ui: &mut Ui<Msg>, event: Event) -> Status {
         let (_, statuses) = ui.update(
             &[event],
             mouse::Cursor::Unavailable,
-            &mut (),
+            &mut Recorder::default(),
             &mut clipboard::Null,
             &mut Vec::new(),
         );

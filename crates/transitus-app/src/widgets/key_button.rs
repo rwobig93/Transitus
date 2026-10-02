@@ -521,19 +521,20 @@ where
 }
 
 /// Widget-tree test helpers shared by the keyboard widgets (`key_button`, `key_check`,
-/// `key_select`): build a `UserInterface` on the null renderer, run focus operations the way the
+/// `key_select`): build a `UserInterface` on the [`Recorder`] renderer, run focus operations the way the
 /// iced runtime does, send events and read back the focus order.
 #[cfg(test)]
-pub(super) mod test_support {
+pub(crate) mod test_support {
     use iced::advanced::clipboard;
     use iced::advanced::renderer::{self, Quad};
+    use iced::advanced::text;
     use iced::advanced::widget::operation::{Outcome, focusable};
     use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::key::Named;
     use iced::{Background, Element, Event, Point, Rectangle, Size, Theme, keyboard, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
 
-    pub type Ui<Message> = UserInterface<'static, Message, Theme, ()>;
+    pub type Ui<Message> = UserInterface<'static, Message, Theme, Recorder>;
 
     /// Records every focusable it meets, in traversal order.
     #[derive(Default)]
@@ -556,14 +557,19 @@ pub(super) mod test_support {
         }
     }
 
-    pub fn build<Message>(view: Element<'static, Message, Theme, ()>) -> Ui<Message> {
-        UserInterface::build(view, Size::new(300.0, 300.0), Cache::default(), &mut ())
+    pub fn build<Message>(view: Element<'static, Message, Theme, Recorder>) -> Ui<Message> {
+        UserInterface::build(
+            view,
+            Size::new(300.0, 300.0),
+            Cache::default(),
+            &mut Recorder::default(),
+        )
     }
 
     /// Runs an operation to completion the way the iced runtime does (following `Chain`).
     pub fn run<Message>(ui: &mut Ui<Message>, mut op: Box<dyn Operation>) {
         loop {
-            ui.operate(&(), op.as_mut());
+            ui.operate(&Recorder::default(), op.as_mut());
             match op.finish() {
                 Outcome::Chain(next) => op = next,
                 _ => break,
@@ -582,7 +588,7 @@ pub(super) mod test_support {
     /// The ids of the focusables in traversal order and the id of the focused one.
     pub fn snapshot<Message>(ui: &mut Ui<Message>) -> (Vec<String>, Option<String>) {
         let mut probe = Probe::default();
-        ui.operate(&(), &mut probe);
+        ui.operate(&Recorder::default(), &mut probe);
         let name = |id: &Option<Id>| format!("{:?}", id.as_ref().expect("every control has an id"));
         let order = probe.seen.iter().map(|(id, _)| name(id)).collect();
         let focused = probe.seen.iter().find(|(_, f)| *f).map(|(id, _)| name(id));
@@ -627,8 +633,128 @@ pub(super) mod test_support {
         }
     }
 
+    /// A paragraph that measures as empty (iced's `()` stand-in only exists in debug builds).
+    #[derive(Default)]
+    pub struct NullParagraph;
+
+    impl iced::advanced::text::Paragraph for NullParagraph {
+        type Font = iced::Font;
+
+        fn with_text(_: iced::advanced::Text<&str>) -> Self {
+            Self
+        }
+        fn with_spans<Link>(
+            _: iced::advanced::Text<&[text::Span<'_, Link, Self::Font>], Self::Font>,
+        ) -> Self {
+            Self
+        }
+        fn resize(&mut self, _: Size) {}
+        fn compare(&self, _: iced::advanced::Text<()>) -> text::Difference {
+            text::Difference::None
+        }
+        fn size(&self) -> iced::Pixels {
+            iced::Pixels(16.0)
+        }
+        fn font(&self) -> iced::Font {
+            iced::Font::DEFAULT
+        }
+        fn line_height(&self) -> text::LineHeight {
+            text::LineHeight::default()
+        }
+        fn align_x(&self) -> text::Alignment {
+            text::Alignment::Default
+        }
+        fn align_y(&self) -> iced::alignment::Vertical {
+            iced::alignment::Vertical::Top
+        }
+        fn wrapping(&self) -> text::Wrapping {
+            text::Wrapping::default()
+        }
+        fn shaping(&self) -> text::Shaping {
+            text::Shaping::default()
+        }
+        fn grapheme_position(&self, _: usize, _: usize) -> Option<Point> {
+            None
+        }
+        fn bounds(&self) -> Size {
+            Size::ZERO
+        }
+        fn min_bounds(&self) -> Size {
+            Size::ZERO
+        }
+        fn hit_test(&self, _: Point) -> Option<text::Hit> {
+            None
+        }
+        fn hit_span(&self, _: Point) -> Option<usize> {
+            None
+        }
+        fn span_bounds(&self, _: usize) -> Vec<Rectangle> {
+            Vec::new()
+        }
+    }
+
+    /// An editor with no text and no size (iced's `()` stand-in only exists in debug builds).
+    #[derive(Default)]
+    pub struct NullEditor;
+
+    impl text::Editor for NullEditor {
+        type Font = iced::Font;
+
+        fn with_text(_: &str) -> Self {
+            Self
+        }
+        fn is_empty(&self) -> bool {
+            true
+        }
+        fn cursor(&self) -> text::editor::Cursor {
+            text::editor::Cursor {
+                position: text::editor::Position { line: 0, column: 0 },
+                selection: None,
+            }
+        }
+        fn selection(&self) -> text::editor::Selection {
+            text::editor::Selection::Caret(Point::ORIGIN)
+        }
+        fn copy(&self) -> Option<String> {
+            None
+        }
+        fn line(&self, _: usize) -> Option<text::editor::Line<'_>> {
+            None
+        }
+        fn line_count(&self) -> usize {
+            0
+        }
+        fn perform(&mut self, _: text::editor::Action) {}
+        fn move_to(&mut self, _: text::editor::Cursor) {}
+        fn bounds(&self) -> Size {
+            Size::ZERO
+        }
+        fn min_bounds(&self) -> Size {
+            Size::ZERO
+        }
+        fn update(
+            &mut self,
+            _: Size,
+            _: Self::Font,
+            _: iced::Pixels,
+            _: text::LineHeight,
+            _: text::Wrapping,
+            _: &mut impl text::Highlighter,
+        ) {
+        }
+        fn highlight<H: text::Highlighter>(
+            &mut self,
+            _: Self::Font,
+            _: &mut H,
+            _: impl Fn(&H::Highlight) -> text::highlighter::Format<Self::Font>,
+        ) {
+        }
+    }
+
     /// A renderer that only records the quads it is asked to fill and counts layers; text is
-    /// measured as empty, like the null renderer.
+    /// measured as empty, like iced's `()` null renderer. That renderer, with its paragraph and
+    /// editor, only exists under `cfg(debug_assertions)`, so the tests use this one to build and
+    /// run in `--release` too (the perf suites run `cargo test --release`).
     #[derive(Default)]
     pub struct Recorder {
         pub quads: Vec<Quad>,
@@ -658,8 +784,8 @@ pub(super) mod test_support {
 
     impl iced::advanced::text::Renderer for Recorder {
         type Font = iced::Font;
-        type Paragraph = ();
-        type Editor = ();
+        type Paragraph = NullParagraph;
+        type Editor = NullEditor;
 
         const ICON_FONT: iced::Font = iced::Font::DEFAULT;
         const CHECKMARK_ICON: char = '0';
@@ -676,8 +802,8 @@ pub(super) mod test_support {
         fn default_size(&self) -> iced::Pixels {
             iced::Pixels(16.0)
         }
-        fn fill_paragraph(&mut self, _: &(), _: Point, _: iced::Color, _: Rectangle) {}
-        fn fill_editor(&mut self, _: &(), _: Point, _: iced::Color, _: Rectangle) {}
+        fn fill_paragraph(&mut self, _: &NullParagraph, _: Point, _: iced::Color, _: Rectangle) {}
+        fn fill_editor(&mut self, _: &NullEditor, _: Point, _: iced::Color, _: Rectangle) {}
         fn fill_text(&mut self, _: iced::advanced::Text, _: Point, _: iced::Color, _: Rectangle) {}
     }
 
@@ -728,7 +854,13 @@ pub(super) mod test_support {
     ) -> Vec<Message> {
         let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
         let mut messages = Vec::new();
-        ui.update(events, cursor, &mut (), &mut clipboard::Null, &mut messages);
+        ui.update(
+            events,
+            cursor,
+            &mut Recorder::default(),
+            &mut clipboard::Null,
+            &mut messages,
+        );
         messages
     }
 }
@@ -947,7 +1079,7 @@ mod tests {
     /// A column of KeyButton "first", a text input and KeyButton "second", ids set, with the
     /// buttons fixed-size so the layout is deterministic. `disable_first` leaves the first
     /// button without a message.
-    fn view(disable_first: bool) -> Element<'static, Msg, Theme, ()> {
+    fn view(disable_first: bool) -> Element<'static, Msg, Theme, Recorder> {
         let first = key_button(
             Space::new()
                 .width(Length::Fixed(100.0))
@@ -955,7 +1087,7 @@ mod tests {
         )
         .id("first")
         .on_press_maybe((!disable_first).then_some(Msg::First));
-        let input = text_input::<Msg, Theme, ()>("", "")
+        let input = text_input::<Msg, Theme, Recorder>("", "")
             .id("input")
             .on_input(Msg::Input);
         let second = key_button(
@@ -1087,7 +1219,12 @@ mod tests {
         focus_next(&mut ui);
         assert_eq!(snapshot(&mut ui).1, Some(named("first")));
         let cache = ui.into_cache();
-        let mut ui = UserInterface::build(view(true), Size::new(300.0, 300.0), cache, &mut ());
+        let mut ui = UserInterface::build(
+            view(true),
+            Size::new(300.0, 300.0),
+            cache,
+            &mut Recorder::default(),
+        );
 
         let events = [
             key_event(true, Named::Enter, false),
@@ -1102,7 +1239,12 @@ mod tests {
 
         // Re-enabling it must not resurrect the old focus (and its ring).
         let cache = ui.into_cache();
-        let mut ui = UserInterface::build(view(false), Size::new(300.0, 300.0), cache, &mut ());
+        let mut ui = UserInterface::build(
+            view(false),
+            Size::new(300.0, 300.0),
+            cache,
+            &mut Recorder::default(),
+        );
         assert_eq!(
             snapshot(&mut ui).1,
             None,

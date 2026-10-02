@@ -338,6 +338,7 @@ mod tests {
     use super::*;
     use crate::dialogs::modal;
     use crate::widgets::key_button::key_button;
+    use crate::widgets::key_button::test_support::Recorder;
 
     fn press(key: keyboard::Key, modifiers: Modifiers) -> keyboard::Event {
         keyboard::Event::KeyPressed {
@@ -423,17 +424,17 @@ mod tests {
         Input,
     }
 
-    type Ui<'a> = UserInterface<'a, Msg, Theme, ()>;
+    type Ui<'a> = UserInterface<'a, Msg, Theme, Recorder>;
 
-    fn input(id: &'static str) -> Element<'static, Msg, Theme, ()> {
-        text_input::<Msg, Theme, ()>("", "")
+    fn input(id: &'static str) -> Element<'static, Msg, Theme, Recorder> {
+        text_input::<Msg, Theme, Recorder>("", "")
             .id(id)
             .on_input(|_| Msg::Input)
             .into()
     }
 
     /// A base layer with a focusable button and field, as a terminal screen would have.
-    fn base() -> Element<'static, Msg, Theme, ()> {
+    fn base() -> Element<'static, Msg, Theme, Recorder> {
         let button = key_button(
             Space::new()
                 .width(Length::Fixed(50.0))
@@ -444,7 +445,7 @@ mod tests {
         column![button, input("base-field")].into()
     }
 
-    fn dialog() -> Element<'static, Msg, Theme, ()> {
+    fn dialog() -> Element<'static, Msg, Theme, Recorder> {
         column![input("first"), input("second")].into()
     }
 
@@ -468,14 +469,19 @@ mod tests {
         }
     }
 
-    fn build(view: Element<'static, Msg, Theme, ()>) -> Ui<'static> {
-        UserInterface::build(view, Size::new(300.0, 300.0), Cache::default(), &mut ())
+    fn build(view: Element<'static, Msg, Theme, Recorder>) -> Ui<'static> {
+        UserInterface::build(
+            view,
+            Size::new(300.0, 300.0),
+            Cache::default(),
+            &mut Recorder::default(),
+        )
     }
 
     fn focus_next(ui: &mut Ui<'_>) {
         let mut op: Box<dyn Operation> = Box::new(focusable::focus_next::<()>());
         loop {
-            ui.operate(&(), op.as_mut());
+            ui.operate(&Recorder::default(), op.as_mut());
             match op.finish() {
                 Outcome::Chain(next) => op = next,
                 _ => break,
@@ -485,7 +491,7 @@ mod tests {
 
     fn focused(ui: &mut Ui<'_>) -> Option<String> {
         let mut probe = Probe::default();
-        ui.operate(&(), &mut probe);
+        ui.operate(&Recorder::default(), &mut probe);
         probe
             .seen
             .iter()
@@ -550,7 +556,7 @@ mod tests {
         ui.update(
             &click,
             mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
-            &mut (),
+            &mut Recorder::default(),
             &mut clipboard::Null,
             &mut messages,
         );

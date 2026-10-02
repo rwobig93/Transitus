@@ -111,6 +111,8 @@ x11rb = { version = "0.13.2", default-features = false, features = ["randr", "re
 [dev-dependencies]
 # Test-time host key generation for the in-process SSH server (no key material committed).
 rand = "0.10.3"
+# Widget-tree tests (widgets/key_button.rs) drive iced's `UserInterface` directly; same version as iced.
+iced_runtime = "0.14.0"
 # The in-memory SFTP server the tests share with transitus-ssh (`test_support::SftpFiles`).
 russh-sftp = "3.0.1"
 tempfile = "3.27.0"

@@ -306,8 +306,18 @@ impl App {
                 let sessions = self.after_windows_changed();
                 return Task::batch([claimed, task.map(Message::Windows), sessions]);
             }
-            Message::SessionEditor(message) => self.session_editor.update(message),
-            Message::ProfileEditors(message) => self.profile_editors.update(message),
+            Message::SessionEditor(message) => {
+                return self
+                    .session_editor
+                    .update(message)
+                    .map(Message::SessionEditor);
+            }
+            Message::ProfileEditors(message) => {
+                return self
+                    .profile_editors
+                    .update(message)
+                    .map(Message::ProfileEditors);
+            }
             Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
                 let task = self.session_sftp.toggle(

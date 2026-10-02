@@ -21,6 +21,13 @@
 //! `Message::SessionEditor`. Saving needs no message to the session tree: the tree's store
 //! watcher sees the write and refreshes.
 //!
+//! # Keyboard
+//!
+//! The dialog follows the contract in `dialogs`: the name field is focused when the form
+//! appears, Tab walks the tabs, fields and buttons, Escape cancels (asking first when there are
+//! unsaved changes, and answering that question with "keep editing"), Enter saves, and closing
+//! gives focus back to what had it. Enter never discards.
+//!
 //! # Not in the dialog
 //!
 //! Vault unlock and credential storage (the picker lists ids the caller reads from the vault),
@@ -37,6 +44,7 @@ mod store;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Element, Length, Task};
 use transitus_core::model::{CredentialRef, FolderId, SessionId};
@@ -45,7 +53,10 @@ use self::fields::FieldView;
 use self::form::{Edit, SessionForm};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
 use self::store::{EditorData, EditorStore};
+use super::{FocusRestore, ModalKeys};
+use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 
 #[cfg(test)]
 pub use self::form::FieldId;
@@ -59,9 +70,21 @@ const DIALOG_WIDTH: f32 = 640.0;
 const BODY_MAX_HEIGHT: f32 = 520.0;
 const PADDING: f32 = 16.0;
 
+/// The name field: focused when the form opens.
+const NAME_ID: &str = "session-editor-name";
+/// The Close button of a dialog that failed to load: its only control, focused on open.
+const CLOSE_ID: &str = "session-editor-close";
+/// "Keep editing" of the discard question: focused when the question appears, and Enter's
+/// answer to it.
+const KEEP_ID: &str = "session-editor-keep-editing";
+/// Save, focused again once the discard question is answered with "keep editing".
+const SAVE_ID: &str = "session-editor-save";
+
 /// Messages of the session editor.
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// The widget that had focus when the dialog opened (answer of [`FocusRestore::capture`]).
+    Remembered(Id),
     /// The data for the dialog opened as `generation` was read.
     Loaded {
         generation: u64,
@@ -107,6 +130,8 @@ pub struct SessionEditor {
     data_dir: Option<PathBuf>,
     dialog: Option<Dialog>,
     generation: u64,
+    /// What had focus before the dialog opened; given back on close.
+    restore: FocusRestore,
 }
 
 impl SessionEditor {
@@ -144,6 +169,12 @@ impl SessionEditor {
     ) -> Task<Message> {
         self.generation += 1;
         let generation = self.generation;
+        // Ask what has focus before the dialog is drawn; a reopen keeps the first answer.
+        let capture = if self.dialog.is_none() {
+            FocusRestore::capture().map(Message::Remembered)
+        } else {
+            Task::none()
+        };
         let mut dialog = Dialog {
             generation,
             target,
@@ -153,8 +184,9 @@ impl SessionEditor {
         };
         let Some(dir) = self.data_dir.clone() else {
             dialog.state = DialogState::Failed(strings::SESSION_STORE_UNAVAILABLE.to_owned());
+            let focus = dialog.initial_focus();
             self.dialog = Some(dialog);
-            return Task::none();
+            return capture.chain(focus);
         };
         self.dialog = Some(dialog);
         let edit = match target {
@@ -162,7 +194,7 @@ impl SessionEditor {
             Target::Edit(id) => Some(id),
         };
         // The read runs on the runtime's worker threads, not the UI thread.
-        Task::perform(
+        let load = Task::perform(
             async move {
                 Arc::new(
                     EditorStore::open(&dir)
@@ -171,19 +203,31 @@ impl SessionEditor {
                 )
             },
             move |result| Message::Loaded { generation, result },
-        )
+        );
+        Task::batch([capture, load])
     }
 
-    pub fn update(&mut self, message: Message) {
+    /// Applies `message`; the task puts keyboard focus where the dialog's state calls for it
+    /// (the first field when the form appears, the safe button of a question, the widget that
+    /// had focus before when the dialog closes).
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::Remembered(id) = message {
+            if self.dialog.is_some() {
+                self.restore.remember(id);
+            }
+            return Task::none();
+        }
         let Some(dialog) = self.dialog.as_mut() else {
-            return;
+            return Task::none();
         };
         if let Message::Loaded { generation, result } = message {
             if generation == dialog.generation {
                 dialog.loaded(&result);
+                return dialog.initial_focus();
             }
-            return;
+            return Task::none();
         }
+        let mut focus = Task::none();
         let close = match (&mut dialog.state, message) {
             (DialogState::Ready(state), Message::Tab(tab)) => {
                 state.select_tab(tab);
@@ -209,10 +253,16 @@ impl SessionEditor {
                 }
             },
             (DialogState::Ready(state), Message::Cancel) => {
-                state.request_cancel() == CancelOutcome::Close
+                let outcome = state.request_cancel();
+                if outcome == CancelOutcome::Confirm {
+                    // The question's safe answer takes focus; Discard needs a deliberate move.
+                    focus = iced::widget::operation::focus(KEEP_ID);
+                }
+                outcome == CancelOutcome::Close
             }
             (DialogState::Ready(state), Message::KeepEditing) => {
                 state.keep_editing();
+                focus = iced::widget::operation::focus(SAVE_ID);
                 false
             }
             // Nothing to lose while loading or after a failure, or after a confirmed discard.
@@ -221,7 +271,9 @@ impl SessionEditor {
         };
         if close {
             self.dialog = None;
+            return self.restore.restore();
         }
+        focus
     }
 
     /// Draws the dialog over `base` when one is open, otherwise `base` alone.
@@ -251,6 +303,39 @@ impl SessionEditor {
 }
 
 impl Dialog {
+    /// The keyboard focus the dialog starts with: the name field, or when an administrator
+    /// locks it the first control; the Close button when there is no form.
+    fn initial_focus(&self) -> Task<Message> {
+        match &self.state {
+            DialogState::Loading => Task::none(),
+            DialogState::Failed(_) => iced::widget::operation::focus(CLOSE_ID),
+            DialogState::Ready(state) => {
+                if state.form().field_state(form::FieldId::Name) == RowState::Editable {
+                    iced::widget::operation::focus(NAME_ID)
+                } else {
+                    iced::widget::operation::focus_next()
+                }
+            }
+        }
+    }
+
+    /// What Escape and Enter do now. Escape always backs out: closes (asking first when there
+    /// are changes), or answers the discard question with "keep editing". Enter saves, except
+    /// that it never discards: on the question it keeps editing, and a failed dialog closes.
+    fn keys(&self) -> ModalKeys<Message> {
+        let keys = ModalKeys::new("session-editor").cancel(Message::Cancel);
+        match &self.state {
+            DialogState::Loading => keys,
+            DialogState::Failed(_) => keys.default_action(Message::Cancel),
+            DialogState::Ready(state) if state.is_confirming_discard() => {
+                ModalKeys::new("session-editor")
+                    .cancel(Message::KeepEditing)
+                    .default_action(Message::KeepEditing)
+            }
+            DialogState::Ready(_) => keys.default_action(Message::Save),
+        }
+    }
+
     /// Builds the form from what was read.
     fn loaded(&mut self, result: &Result<EditorData, EditorError>) {
         self.state = match result {
@@ -286,17 +371,21 @@ impl Dialog {
             DialogState::Loading => text(strings::EDITOR_LOADING).into(),
             DialogState::Failed(reason) => column![
                 text(reason).style(text::danger),
-                button(text(strings::EDITOR_CLOSE)).on_press(Message::Cancel),
+                key_button(text(strings::EDITOR_CLOSE))
+                    .id(CLOSE_ID)
+                    .on_press(Message::Cancel),
             ]
             .spacing(12)
             .into(),
             DialogState::Ready(state) => ready_view(state),
         };
-        container(column![text(title).size(20), body].spacing(12))
-            .padding(PADDING)
-            .width(DIALOG_WIDTH)
-            .style(container::rounded_box)
-            .into()
+        let dialog: Element<'_, Message> =
+            container(column![text(title).size(20), body].spacing(12))
+                .padding(PADDING)
+                .width(DIALOG_WIDTH)
+                .style(container::rounded_box)
+                .into();
+        self.keys().wrap(dialog)
     }
 }
 
@@ -306,7 +395,7 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
             Tab::General => strings::EDITOR_TAB_GENERAL,
             Tab::Protocol(kind) => strings::protocol_kind_label(kind),
         };
-        button(text(label))
+        key_button(text(label))
             .on_press(Message::Tab(tab))
             .style(if tab == state.tab() {
                 button::primary
@@ -347,10 +436,11 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
         row![
             text(strings::EDITOR_DISCARD_PROMPT),
             space::horizontal(),
-            button(text(strings::EDITOR_KEEP_EDITING))
+            key_button(text(strings::EDITOR_KEEP_EDITING))
+                .id(KEEP_ID)
                 .on_press(Message::KeepEditing)
-                .style(button::secondary),
-            button(text(strings::EDITOR_DISCARD))
+                .style(button::primary),
+            key_button(text(strings::EDITOR_DISCARD))
                 .on_press(Message::Discard)
                 .style(button::danger),
         ]
@@ -359,10 +449,12 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
     } else {
         row![
             space::horizontal(),
-            button(text(strings::EDITOR_CANCEL))
+            key_button(text(strings::EDITOR_CANCEL))
                 .on_press(Message::Cancel)
                 .style(button::secondary),
-            button(text(strings::EDITOR_SAVE)).on_press(Message::Save),
+            key_button(text(strings::EDITOR_SAVE))
+                .id(SAVE_ID)
+                .on_press(Message::Save),
         ]
         .spacing(8)
         .into()
@@ -381,7 +473,7 @@ mod tests {
     fn loaded(editor: &mut SessionEditor, store: &EditorStore, edit: Option<SessionId>) {
         let generation = editor.generation;
         let result = Arc::new(store.load_data(edit));
-        editor.update(Message::Loaded { generation, result });
+        let _ = editor.update(Message::Loaded { generation, result });
     }
 
     #[test]
@@ -395,10 +487,10 @@ mod tests {
         assert!(editor.state().is_none(), "loading");
         loaded(&mut editor, &store, None);
         assert!(editor.state().is_some());
-        editor.update(Message::Edit(Edit::Name("core".to_owned())));
-        editor.update(Message::Edit(Edit::Host("10.0.0.1".to_owned())));
+        let _ = editor.update(Message::Edit(Edit::Name("core".to_owned())));
+        let _ = editor.update(Message::Edit(Edit::Host("10.0.0.1".to_owned())));
         let id = editor.state().expect("ready").form().id();
-        editor.update(Message::Save);
+        let _ = editor.update(Message::Save);
 
         assert!(editor.dialog.is_none(), "a saved dialog closes");
         let saved: Session = TypedStore::<Session>::open(dir.path(), 1)
@@ -419,7 +511,7 @@ mod tests {
         let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
         loaded(&mut editor, &store, None);
 
-        editor.update(Message::Save);
+        let _ = editor.update(Message::Save);
 
         let state = editor.state().expect("still open");
         assert_eq!(state.errors().len(), 2);
@@ -436,7 +528,7 @@ mod tests {
         let stale = editor.generation;
         let _second = editor.open_new(None, Vec::new(), FieldPolicy::default());
 
-        editor.update(Message::Loaded {
+        let _ = editor.update(Message::Loaded {
             generation: stale,
             result: Arc::new(store.load_data(Some(sw.id))),
         });
@@ -457,7 +549,7 @@ mod tests {
         let _load = editor.open_edit(missing, Vec::new(), FieldPolicy::default());
 
         let generation = editor.generation;
-        editor.update(Message::Loaded {
+        let _ = editor.update(Message::Loaded {
             generation,
             result: Arc::new(store.load_data(Some(missing))),
         });
@@ -466,7 +558,7 @@ mod tests {
             Some(DialogState::Failed(_))
         ));
 
-        editor.update(Message::Cancel);
+        let _ = editor.update(Message::Cancel);
         assert!(editor.dialog.is_none());
     }
 
@@ -506,15 +598,15 @@ mod tests {
         let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
         loaded(&mut editor, &store, None);
         for kind in protocol_tabs::ProtocolKind::ALL {
-            editor.update(Message::Edit(Edit::Kind(kind)));
+            let _ = editor.update(Message::Edit(Edit::Kind(kind)));
             for tab in [Tab::General, Tab::Protocol(kind)] {
-                editor.update(Message::Tab(tab));
+                let _ = editor.update(Message::Tab(tab));
                 drop(editor.dialog.as_ref().expect("open").view());
             }
         }
         // A locked field and an unsaved discard prompt also draw.
-        editor.update(Message::Save);
-        editor.update(Message::Cancel);
+        let _ = editor.update(Message::Save);
+        let _ = editor.update(Message::Cancel);
         drop(editor.dialog.as_ref().expect("open").view());
     }
 
@@ -526,18 +618,18 @@ mod tests {
         editor.set_data_dir(dir.path());
         let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
         loaded(&mut editor, &store, None);
-        editor.update(Message::Edit(Edit::Name("tty".to_owned())));
-        editor.update(Message::Edit(Edit::Kind(
+        let _ = editor.update(Message::Edit(Edit::Name("tty".to_owned())));
+        let _ = editor.update(Message::Edit(Edit::Kind(
             protocol_tabs::ProtocolKind::Serial,
         )));
-        editor.update(Message::Edit(Edit::Protocol(
+        let _ = editor.update(Message::Edit(Edit::Protocol(
             protocol_tabs::ProtocolEdit::Serial(protocol_tabs::SerialEdit::Device(
                 "COM5".to_owned(),
             )),
         )));
         let id = editor.state().expect("ready").form().id();
 
-        editor.update(Message::Save);
+        let _ = editor.update(Message::Save);
 
         let saved: Session = TypedStore::<Session>::open(dir.path(), 1)
             .expect("open")
@@ -549,5 +641,236 @@ mod tests {
         };
         assert_eq!(config.port, "COM5");
         assert_eq!(config.baud_rate, 115_200);
+    }
+
+    // ---- keyboard (12-42) ----
+
+    use iced::keyboard::key::Named;
+
+    use crate::dialogs::keys::harness::{Ui, press};
+
+    /// The messages as the names they debug-print to (the message type is not `PartialEq`).
+    fn names(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    fn ready_editor(lab: &Folder) -> (tempfile::TempDir, SessionEditor) {
+        let (dir, store) = store_with(std::slice::from_ref(lab), &[]);
+        let mut editor = SessionEditor::default();
+        editor.set_data_dir(dir.path());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
+        loaded(&mut editor, &store, None);
+        (dir, editor)
+    }
+
+    fn view(editor: &SessionEditor) -> Ui<'_, Message> {
+        Ui::new(editor.dialog.as_ref().expect("open").view())
+    }
+
+    fn apply(editor: &mut SessionEditor, messages: Vec<Message>) {
+        for message in messages {
+            let _ = editor.update(message);
+        }
+    }
+
+    #[test]
+    fn a_session_is_created_and_saved_from_the_keyboard() {
+        let lab = folder("Lab", None);
+        let (dir, mut editor) = ready_editor(&lab);
+        let _ = editor.update(Message::Edit(Edit::Name("core".to_owned())));
+        let _ = editor.update(Message::Edit(Edit::Host("10.0.0.1".to_owned())));
+        let id = editor.state().expect("ready").form().id();
+
+        // The form opens on the name field and Enter, which the field does not take, saves.
+        let sent = {
+            let mut ui = view(&editor);
+            ui.focus(NAME_ID);
+            assert_eq!(ui.focused(), Some(Ui::<Message>::named(NAME_ID)));
+            ui.tap(Named::Enter)
+        };
+        assert_eq!(names(&sent), ["Save"]);
+        apply(&mut editor, sent);
+
+        assert!(editor.dialog.is_none(), "saved and closed");
+        let saved: Session = TypedStore::<Session>::open(dir.path(), 1)
+            .expect("open")
+            .load(id)
+            .expect("stored")
+            .into_value();
+        assert_eq!(saved.name, "core");
+    }
+
+    #[test]
+    fn escape_cancels_a_clean_form_even_from_inside_a_field() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let sent = {
+            let mut ui = view(&editor);
+            ui.focus(NAME_ID);
+            ui.send(&[press(Named::Escape, false)], None)
+        };
+        assert_eq!(names(&sent), ["Cancel"]);
+
+        apply(&mut editor, sent);
+        assert!(editor.dialog.is_none());
+    }
+
+    #[test]
+    fn escape_and_enter_on_the_discard_question_keep_editing_and_discarding_needs_focus() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let _ = editor.update(Message::Edit(Edit::Name("draft".to_owned())));
+
+        let sent = {
+            let mut ui = view(&editor);
+            ui.send(&[press(Named::Escape, false)], None)
+        };
+        assert_eq!(names(&sent), ["Cancel"], "a dirty form asks first");
+        let asked = editor.update(sent.into_iter().next().expect("cancel"));
+        assert!(editor.state().expect("open").is_confirming_discard());
+        assert_eq!(asked.units(), 1, "the safe answer takes focus");
+
+        // Enter and Escape answer the question with "keep editing", with nothing focused.
+        {
+            let mut ui = view(&editor);
+            assert_eq!(names(&ui.tap(Named::Enter)), ["KeepEditing"]);
+            let mut ui = view(&editor);
+            assert_eq!(
+                names(&ui.send(&[press(Named::Escape, false)], None)),
+                ["KeepEditing"]
+            );
+            // Focused on "keep editing", Enter presses it; the discard button is one Tab on and
+            // only a press on it discards.
+            let mut ui = view(&editor);
+            ui.focus(KEEP_ID);
+            assert_eq!(names(&ui.tap(Named::Enter)), ["KeepEditing"]);
+            let mut ui = view(&editor);
+            ui.focus(KEEP_ID);
+            ui.tab();
+            assert_eq!(names(&ui.tap(Named::Enter)), ["Discard"]);
+        }
+        assert!(
+            editor.state().is_some(),
+            "none of that closed or discarded anything"
+        );
+
+        let _ = editor.update(Message::KeepEditing);
+        assert!(!editor.state().expect("open").is_confirming_discard());
+        let _ = editor.update(Message::Cancel);
+        let _ = editor.update(Message::Discard);
+        assert!(editor.dialog.is_none());
+    }
+
+    #[test]
+    fn a_failed_dialog_closes_with_enter_or_escape_and_starts_on_close() {
+        let mut editor = SessionEditor::default();
+        let _task = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        assert!(matches!(
+            editor.dialog.as_ref().map(|d| &d.state),
+            Some(DialogState::Failed(_))
+        ));
+        assert_eq!(
+            editor
+                .dialog
+                .as_ref()
+                .expect("open")
+                .initial_focus()
+                .units(),
+            1
+        );
+
+        let mut ui = view(&editor);
+        ui.focus(CLOSE_ID);
+        assert_eq!(ui.focused(), Some(Ui::<Message>::named(CLOSE_ID)));
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Cancel"]);
+        let mut ui = view(&editor);
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Cancel"]);
+        let mut ui = view(&editor);
+        assert_eq!(
+            names(&ui.send(&[press(Named::Escape, false)], None)),
+            ["Cancel"]
+        );
+    }
+
+    #[test]
+    fn a_loading_dialog_can_be_cancelled_and_has_nothing_to_focus_yet() {
+        let lab = folder("Lab", None);
+        let (dir, _store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editor = SessionEditor::default();
+        editor.set_data_dir(dir.path());
+        let _load = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        let dialog = editor.dialog.as_ref().expect("open");
+        assert!(matches!(dialog.state, DialogState::Loading));
+        assert_eq!(dialog.initial_focus().units(), 0);
+
+        let mut ui = view(&editor);
+        assert_eq!(
+            names(&ui.send(&[press(Named::Escape, false)], None)),
+            ["Cancel"]
+        );
+        assert!(ui.tap(Named::Enter).is_empty(), "no default while loading");
+    }
+
+    #[test]
+    fn tab_walks_the_tabs_the_fields_and_the_buttons_in_order() {
+        let lab = folder("Lab", None);
+        let (_dir, editor) = ready_editor(&lab);
+        let mut ui = view(&editor);
+
+        let order = ui.focusables();
+        let ids: Vec<Option<String>> = order.iter().map(|(id, _)| id.clone()).collect();
+        let name = ids
+            .iter()
+            .position(|id| *id == Some(Ui::<Message>::named(NAME_ID)))
+            .expect("the name field is focusable");
+        assert!(name >= 2, "the two tab buttons come first: {ids:?}");
+        assert_eq!(
+            ids.last(),
+            Some(&Some(Ui::<Message>::named(SAVE_ID))),
+            "Save is last"
+        );
+        assert!(ids[ids.len() - 2].is_none(), "Cancel is just before it");
+
+        // Tab reaches every one of them, in that order.
+        let mut seen = Vec::new();
+        for _ in 0..order.len() {
+            ui.tab();
+            seen.push(ui.focused_position().expect("something has focus"));
+        }
+        assert_eq!(seen, (0..order.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn closing_gives_focus_back_to_what_had_it_before_the_dialog_opened() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editor = SessionEditor::default();
+        editor.set_data_dir(dir.path());
+
+        // Opening asks what has focus (and loads); opening again over it does not ask again.
+        let first = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        assert_eq!(first.units(), 2, "capture and load");
+        let again = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        assert_eq!(again.units(), 1, "load only");
+        loaded(&mut editor, &store, None);
+
+        // An answer with no dialog open is dropped.
+        let mut closed = SessionEditor::default();
+        let _ = closed.update(Message::Remembered(Id::new("tree-search")));
+        assert!(closed.restore.pending().is_none());
+
+        let _ = editor.update(Message::Remembered(Id::new("tree-search")));
+        assert!(editor.restore.pending().is_some());
+        let task = editor.update(Message::Cancel);
+        assert!(editor.dialog.is_none());
+        assert_eq!(task.units(), 1, "the remembered widget is focused again");
+        assert!(editor.restore.pending().is_none(), "and only once");
+    }
+
+    #[test]
+    fn closing_with_nothing_remembered_focuses_nothing() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        assert_eq!(editor.update(Message::Cancel).units(), 0);
     }
 }

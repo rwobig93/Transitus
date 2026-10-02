@@ -1,0 +1,934 @@
+//! The keyboard contract every modal dialog shares (plan item 12-42): [`ModalKeys`] wraps a
+//! dialog's content so Escape cancels it and Enter runs its default action.
+//!
+//! # The two keys
+//!
+//! - **Escape** sends the dialog's *cancel* message. It is taken before the content sees it, so
+//!   it works from inside a text field too (a bare `text_input` only unfocuses on Escape, which
+//!   would leave the dialog needing a second press). Key repeat never cancels: a held Escape
+//!   cannot walk through a queue of dialogs and reject each of them.
+//! - **Enter** sends the dialog's *default* message, but only when nothing in the dialog took
+//!   the key: a focused button activates itself, a text field with `on_submit` submits, and a
+//!   multi-line editor inserts a line break. Like [`crate::widgets::key_button`], the key is
+//!   armed by a fresh press and fires on release, so a press that started before the dialog
+//!   existed (Enter in the previous dialog) and key repeat can never fire it.
+//!
+//! The wrapper never decides what the messages are. Each dialog names them, and a decision
+//! dialog (a host key, a certificate) must name its rejecting answer for both: Enter and Escape
+//! never accept (see the security notes in `session::prompt` and `rdp_session::prompt`).
+//!
+//! # Fresh state per dialog
+//!
+//! iced keeps widget state by position in the tree, so a button focused in one dialog would be
+//! focused in the next dialog that has a button at the same position, and Enter would press
+//! whatever sits there. [`ModalKeys::new`] takes a `scope` naming the kind of dialog; when the
+//! scope changes, the content's widget state is dropped and the new dialog starts with nothing
+//! focused (initial focus is then requested by id, see `dialogs`).
+//!
+//! # Tab inside the content
+//!
+//! Dialogs drawn through `dialogs::modal` get Tab and Shift+Tab from the app (`dialogs::focus`).
+//! A question drawn inside a tab (the VNC identity question) is not a modal, so the app leaves
+//! Tab to the remote display; [`ModalKeys::with_tab_traversal`] makes the wrapper move focus
+//! between the focusable widgets of its own content instead.
+
+use std::slice;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::operation::{Outcome, focusable};
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell, overlay};
+use iced::keyboard::key::Named;
+use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mouse, window};
+
+use super::focus::{FocusKeys, FocusMove};
+
+/// What a dialog key asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModalAction {
+    /// Escape.
+    Cancel,
+    /// Enter, when nothing in the dialog took it.
+    Default,
+}
+
+/// What a key event did to a [`KeyGate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOutcome {
+    /// Not for the dialog: let the event travel on.
+    Ignored,
+    /// Consumed (armed, or swallowed a repeat) without acting.
+    Captured,
+    /// The dialog acts now (and the event is consumed).
+    Fire(ModalAction),
+}
+
+/// The press and release rules of the dialog keys, free of iced widgets so they test directly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyGate {
+    enter_armed: bool,
+}
+
+impl KeyGate {
+    /// Whether a fresh Enter press is waiting for its release.
+    #[cfg(test)]
+    pub fn is_armed(&self) -> bool {
+        self.enter_armed
+    }
+
+    /// Drops a pending Enter (the window lost focus).
+    pub fn disarm(&mut self) {
+        self.enter_armed = false;
+    }
+
+    /// Escape: acts on a fresh press, swallows its repeats. Ctrl, Alt and Logo chords belong to
+    /// shortcuts. Meant to run before the dialog's content sees the event.
+    pub fn escape(&mut self, event: &keyboard::Event) -> KeyOutcome {
+        let keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::Escape),
+            modifiers,
+            repeat,
+            ..
+        } = event
+        else {
+            return KeyOutcome::Ignored;
+        };
+        if is_chord(*modifiers) {
+            KeyOutcome::Ignored
+        } else if *repeat {
+            KeyOutcome::Captured
+        } else {
+            KeyOutcome::Fire(ModalAction::Cancel)
+        }
+    }
+
+    /// Enter: a fresh press arms, the matching release acts, repeats and a release that has no
+    /// armed press (the key went down elsewhere) are not the dialog's. Meant to run only for
+    /// events the dialog's content left uncaptured.
+    pub fn enter(&mut self, event: &keyboard::Event) -> KeyOutcome {
+        match event {
+            keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(Named::Enter),
+                modifiers,
+                repeat,
+                ..
+            } if !is_chord(*modifiers) => {
+                if !*repeat {
+                    self.enter_armed = true;
+                    KeyOutcome::Captured
+                } else if self.enter_armed {
+                    KeyOutcome::Captured
+                } else {
+                    KeyOutcome::Ignored
+                }
+            }
+            keyboard::Event::KeyReleased {
+                key: keyboard::Key::Named(Named::Enter),
+                ..
+            } if self.enter_armed => {
+                self.enter_armed = false;
+                KeyOutcome::Fire(ModalAction::Default)
+            }
+            _ => KeyOutcome::Ignored,
+        }
+    }
+}
+
+fn is_chord(modifiers: keyboard::Modifiers) -> bool {
+    modifiers.control() || modifiers.alt() || modifiers.logo()
+}
+
+/// The messages a dialog answers its keys with. See the module docs.
+#[derive(Clone, Debug)]
+pub struct ModalKeys<M> {
+    scope: &'static str,
+    cancel: Option<M>,
+    default: Option<M>,
+    tabs: bool,
+}
+
+impl<M> ModalKeys<M> {
+    /// Keys for the dialog kind `scope` (state is reset when the scope changes). With no
+    /// messages set they do nothing.
+    pub fn new(scope: &'static str) -> Self {
+        Self {
+            scope,
+            cancel: None,
+            default: None,
+            tabs: false,
+        }
+    }
+
+    /// What Escape sends.
+    #[must_use]
+    pub fn cancel(mut self, message: M) -> Self {
+        self.cancel = Some(message);
+        self
+    }
+
+    /// What Enter sends when nothing in the dialog took it. For a decision dialog this is the
+    /// rejecting answer, never an accepting one.
+    #[must_use]
+    pub fn default_action(mut self, message: M) -> Self {
+        self.default = Some(message);
+        self
+    }
+
+    /// Like [`Self::default_action`]; `None` leaves Enter alone.
+    #[must_use]
+    pub fn default_action_maybe(mut self, message: Option<M>) -> Self {
+        self.default = message;
+        self
+    }
+
+    /// Moves focus with Tab and Shift+Tab inside the wrapped content (for questions that are
+    /// not drawn as a modal).
+    #[must_use]
+    pub fn with_tab_traversal(mut self) -> Self {
+        self.tabs = true;
+        self
+    }
+
+    /// What Escape sends.
+    #[cfg(test)]
+    pub fn cancel_message(&self) -> Option<&M> {
+        self.cancel.as_ref()
+    }
+
+    /// What Enter sends when nothing took it.
+    #[cfg(test)]
+    pub fn default_message(&self) -> Option<&M> {
+        self.default.as_ref()
+    }
+
+    /// Wraps `content` so these keys apply to it.
+    pub fn wrap<'a, R>(self, content: Element<'a, M, Theme, R>) -> Element<'a, M, Theme, R>
+    where
+        M: Clone + 'a,
+        R: iced::advanced::Renderer + 'a,
+    {
+        Element::new(Keyed {
+            keys: self,
+            content,
+        })
+    }
+}
+
+/// The widget behind [`ModalKeys::wrap`].
+struct Keyed<'a, M, R> {
+    keys: ModalKeys<M>,
+    content: Element<'a, M, Theme, R>,
+}
+
+struct KeyedState {
+    scope: &'static str,
+    gate: KeyGate,
+}
+
+impl<M, R> Keyed<'_, M, R>
+where
+    R: iced::advanced::Renderer,
+{
+    /// Moves focus inside the content like the app-level Tab handling does for a modal.
+    fn move_focus(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &R,
+        direction: FocusMove,
+    ) {
+        let mut operation: Box<dyn Operation> = match direction {
+            FocusMove::Next => Box::new(focusable::focus_next::<()>()),
+            FocusMove::Previous => Box::new(focusable::focus_previous::<()>()),
+        };
+        loop {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                operation.as_mut(),
+            );
+            match operation.finish() {
+                Outcome::Chain(next) => operation = next,
+                _ => break,
+            }
+        }
+    }
+}
+
+impl<M, R> Widget<M, Theme, R> for Keyed<'_, M, R>
+where
+    M: Clone,
+    R: iced::advanced::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<KeyedState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(KeyedState {
+            scope: self.keys.scope,
+            gate: KeyGate::default(),
+        })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<KeyedState>();
+        if state.scope != self.keys.scope {
+            // Another kind of dialog: nothing it holds (focus, armed keys) carries over.
+            state.scope = self.keys.scope;
+            state.gate = KeyGate::default();
+            tree.children = vec![Tree::new(&self.content)];
+        }
+        tree.diff_children(slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &R, limits: &layout::Limits) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &R,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &R,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        // Escape first: it has to work from inside a text field, which would otherwise take it.
+        if let (Event::Keyboard(key), Some(cancel), false) =
+            (event, &self.keys.cancel, shell.is_event_captured())
+        {
+            let gate = &mut tree.state.downcast_mut::<KeyedState>().gate;
+            match gate.escape(key) {
+                KeyOutcome::Fire(_) => {
+                    shell.publish(cancel.clone());
+                    shell.capture_event();
+                    return;
+                }
+                KeyOutcome::Captured => {
+                    shell.capture_event();
+                    return;
+                }
+                KeyOutcome::Ignored => {}
+            }
+        }
+        if matches!(event, Event::Window(window::Event::Unfocused)) {
+            tree.state.downcast_mut::<KeyedState>().gate.disarm();
+        }
+
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+
+        let Event::Keyboard(key) = event else {
+            return;
+        };
+        if shell.is_event_captured() {
+            return;
+        }
+        if self.keys.tabs
+            && let Some(direction) = FocusKeys::shortcut(key, iced::event::Status::Ignored)
+        {
+            self.move_focus(tree, layout, renderer, direction);
+            shell.request_redraw();
+            shell.capture_event();
+            return;
+        }
+        let Some(default) = &self.keys.default else {
+            return;
+        };
+        let gate = &mut tree.state.downcast_mut::<KeyedState>().gate;
+        match gate.enter(key) {
+            KeyOutcome::Fire(_) => {
+                shell.publish(default.clone());
+                shell.capture_event();
+            }
+            KeyOutcome::Captured => shell.capture_event(),
+            KeyOutcome::Ignored => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut R,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &R,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &R,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, R>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+/// Test helpers shared by the dialogs' keyboard tests: a real (headless, software) renderer so
+/// a dialog's own `view()` can be built, focused and sent key events.
+#[cfg(test)]
+pub(crate) mod harness {
+    use iced::advanced::clipboard;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Outcome, focusable};
+    use iced::advanced::widget::{Id, Operation};
+    use iced::keyboard::{Location, Modifiers, key};
+    use iced::{Element, Event, Font, Pixels, Point, Rectangle, Size, Theme, keyboard, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    /// A built dialog and the renderer it was built with.
+    pub struct Ui<'a, M> {
+        ui: Option<UserInterface<'a, M, Theme, iced::Renderer>>,
+        renderer: iced::Renderer,
+    }
+
+    #[derive(Default)]
+    struct Probe {
+        seen: Vec<(Option<Id>, bool)>,
+    }
+
+    impl Operation for Probe {
+        fn focusable(
+            &mut self,
+            id: Option<&Id>,
+            _: Rectangle,
+            state: &mut dyn focusable::Focusable,
+        ) {
+            self.seen.push((id.cloned(), state.is_focused()));
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    fn renderer() -> iced::Renderer {
+        // Asking for the software backend finishes without waiting on anything (the GPU one
+        // declines at once), so one poll is enough and this also works inside a tokio test.
+        let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
+            Font::default(),
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match creating.poll(&mut context) {
+            std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
+            std::task::Poll::Pending => panic!("the software renderer waited on something"),
+        }
+    }
+
+    /// A key press of a named key, no modifiers.
+    pub fn press(key: key::Named, repeat: bool) -> Event {
+        let key = keyboard::Key::Named(key);
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat,
+        })
+    }
+
+    /// A key release of a named key, no modifiers.
+    pub fn release(key: key::Named) -> Event {
+        let key = keyboard::Key::Named(key);
+        Event::Keyboard(keyboard::Event::KeyReleased {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+        })
+    }
+
+    impl<'a, M> Ui<'a, M> {
+        pub fn new(view: Element<'a, M, Theme, iced::Renderer>) -> Self {
+            Self::rebuild(view, Cache::default())
+        }
+
+        /// Builds `view` on the widget state `cache` kept from an earlier [`Self::into_cache`],
+        /// as iced does between two frames.
+        pub fn rebuild(view: Element<'a, M, Theme, iced::Renderer>, cache: Cache) -> Self {
+            let mut renderer = renderer();
+            let ui = UserInterface::build(view, Size::new(900.0, 700.0), cache, &mut renderer);
+            Self {
+                ui: Some(ui),
+                renderer,
+            }
+        }
+
+        /// The widget state, to carry into the next [`Self::rebuild`].
+        pub fn into_cache(mut self) -> Cache {
+            self.ui.take().expect("built").into_cache()
+        }
+
+        fn run(&mut self, mut operation: Box<dyn Operation>) {
+            let ui = self.ui.as_mut().expect("built");
+            loop {
+                ui.operate(&self.renderer, operation.as_mut());
+                match operation.finish() {
+                    Outcome::Chain(next) => operation = next,
+                    _ => break,
+                }
+            }
+        }
+
+        /// Focuses the widget with `id`, as the app's initial-focus task does.
+        pub fn focus(&mut self, id: &'static str) {
+            self.run(Box::new(focusable::focus::<()>(Id::new(id))));
+        }
+
+        /// Tab: the same operation the app runs.
+        pub fn tab(&mut self) {
+            self.run(Box::new(focusable::focus_next::<()>()));
+        }
+
+        /// The ids of the focusable widgets in traversal order, and which has focus.
+        pub fn focusables(&mut self) -> Vec<(Option<String>, bool)> {
+            let mut probe = Probe::default();
+            self.ui
+                .as_mut()
+                .expect("built")
+                .operate(&self.renderer, &mut probe);
+            probe
+                .seen
+                .into_iter()
+                .map(|(id, focused)| (id.map(|id| format!("{id:?}")), focused))
+                .collect()
+        }
+
+        /// The position, in traversal order, of the focused widget (ids or not).
+        pub fn focused_position(&mut self) -> Option<usize> {
+            self.focusables().iter().position(|(_, focused)| *focused)
+        }
+
+        /// The id (as `Id::new(..)` prints it) of the focused widget.
+        pub fn focused(&mut self) -> Option<String> {
+            self.focusables()
+                .into_iter()
+                .find(|(_, focused)| *focused)
+                .and_then(|(id, _)| id)
+        }
+
+        /// How `Id::new(id)` prints, to compare with [`Self::focused`].
+        pub fn named(id: &'static str) -> String {
+            format!("{:?}", Id::new(id))
+        }
+
+        /// Sends `events` with the pointer at `at` (or none) and returns what was published.
+        pub fn send(&mut self, events: &[Event], at: Option<Point>) -> Vec<M> {
+            let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+            let mut messages = Vec::new();
+            self.ui.as_mut().expect("built").update(
+                events,
+                cursor,
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            messages
+        }
+
+        /// A key pressed and released once.
+        pub fn tap(&mut self, key: key::Named) -> Vec<M> {
+            self.send(&[press(key, false), release(key)], None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::Id;
+    use iced::widget::{column, text_input};
+    use iced::{Alignment, Event};
+
+    use super::harness::{Ui, press, release};
+    use super::*;
+    use crate::widgets::key_button::key_button;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Cancel,
+        Default,
+        Accept,
+        Input(String),
+        Submit,
+    }
+
+    fn input(id: &'static str, submit: bool) -> Element<'static, Msg> {
+        let field = text_input("", "").id(id).on_input(Msg::Input);
+        if submit {
+            field.on_submit(Msg::Submit).into()
+        } else {
+            field.into()
+        }
+    }
+
+    fn accept_button() -> Element<'static, Msg> {
+        key_button(iced::widget::text("Accept"))
+            .id("accept")
+            .on_press(Msg::Accept)
+            .into()
+    }
+
+    fn dialog(keys: ModalKeys<Msg>, submit: bool) -> Element<'static, Msg> {
+        keys.wrap(
+            column![input("name", submit), accept_button()]
+                .align_x(Alignment::Start)
+                .into(),
+        )
+    }
+
+    fn keys() -> ModalKeys<Msg> {
+        ModalKeys::new("test")
+            .cancel(Msg::Cancel)
+            .default_action(Msg::Default)
+    }
+
+    fn event_press(key: Named, repeat: bool) -> keyboard::Event {
+        let Event::Keyboard(event) = press(key, repeat) else {
+            unreachable!()
+        };
+        event
+    }
+
+    fn event_release(key: Named) -> keyboard::Event {
+        let Event::Keyboard(event) = release(key) else {
+            unreachable!()
+        };
+        event
+    }
+
+    // ---- the gate ----
+
+    #[test]
+    fn escape_acts_on_a_fresh_press_and_swallows_repeats() {
+        let mut gate = KeyGate::default();
+        assert_eq!(
+            gate.escape(&event_press(Named::Escape, false)),
+            KeyOutcome::Fire(ModalAction::Cancel)
+        );
+        for _ in 0..30 {
+            assert_eq!(
+                gate.escape(&event_press(Named::Escape, true)),
+                KeyOutcome::Captured,
+                "a held Escape never cancels the next dialog in the queue"
+            );
+        }
+        assert_eq!(
+            gate.escape(&event_release(Named::Escape)),
+            KeyOutcome::Ignored
+        );
+        assert_eq!(
+            gate.escape(&event_press(Named::Enter, false)),
+            KeyOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn enter_arms_on_press_and_acts_once_on_release() {
+        let mut gate = KeyGate::default();
+        assert_eq!(
+            gate.enter(&event_press(Named::Enter, false)),
+            KeyOutcome::Captured
+        );
+        assert!(gate.is_armed());
+        for _ in 0..30 {
+            assert_eq!(
+                gate.enter(&event_press(Named::Enter, true)),
+                KeyOutcome::Captured,
+                "a held Enter does not act"
+            );
+        }
+        assert_eq!(
+            gate.enter(&event_release(Named::Enter)),
+            KeyOutcome::Fire(ModalAction::Default)
+        );
+        assert!(!gate.is_armed());
+        assert_eq!(
+            gate.enter(&event_release(Named::Enter)),
+            KeyOutcome::Ignored,
+            "a second release does nothing"
+        );
+    }
+
+    #[test]
+    fn an_enter_that_went_down_before_the_dialog_existed_never_acts() {
+        // The previous dialog was answered with Enter; this one sees only the held key's
+        // repeats and the release.
+        let mut gate = KeyGate::default();
+        assert_eq!(
+            gate.enter(&event_press(Named::Enter, true)),
+            KeyOutcome::Ignored
+        );
+        assert!(!gate.is_armed(), "a repeat never arms");
+        assert_eq!(
+            gate.enter(&event_release(Named::Enter)),
+            KeyOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn losing_the_window_mid_press_cancels_the_enter() {
+        let mut gate = KeyGate::default();
+        gate.enter(&event_press(Named::Enter, false));
+        gate.disarm();
+        assert_eq!(
+            gate.enter(&event_release(Named::Enter)),
+            KeyOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn chords_are_left_to_shortcuts() {
+        let chord = |key, modifiers| {
+            let key = keyboard::Key::Named(key);
+            keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat: false,
+            }
+        };
+        for modifiers in [
+            keyboard::Modifiers::CTRL,
+            keyboard::Modifiers::ALT,
+            keyboard::Modifiers::LOGO,
+        ] {
+            let mut gate = KeyGate::default();
+            assert_eq!(
+                gate.escape(&chord(Named::Escape, modifiers)),
+                KeyOutcome::Ignored
+            );
+            assert_eq!(
+                gate.enter(&chord(Named::Enter, modifiers)),
+                KeyOutcome::Ignored
+            );
+            assert!(!gate.is_armed());
+        }
+    }
+
+    // ---- the widget ----
+
+    #[test]
+    fn escape_cancels_even_from_inside_a_focused_text_field() {
+        let mut ui = Ui::new(dialog(keys(), true));
+        ui.focus("name");
+        assert_eq!(ui.focused(), Some(Ui::<Msg>::named("name")));
+
+        let sent = ui.send(&[press(Named::Escape, false)], None);
+
+        assert_eq!(sent, [Msg::Cancel]);
+    }
+
+    #[test]
+    fn enter_in_a_field_with_on_submit_submits_instead_of_the_default() {
+        let mut ui = Ui::new(dialog(keys(), true));
+        ui.focus("name");
+
+        let sent = ui.tap(Named::Enter);
+
+        assert_eq!(sent, [Msg::Submit], "the field took the key");
+    }
+
+    #[test]
+    fn enter_in_a_field_without_on_submit_runs_the_default_on_release() {
+        let mut ui = Ui::new(dialog(keys(), false));
+        ui.focus("name");
+
+        assert!(ui.send(&[press(Named::Enter, false)], None).is_empty());
+        let sent = ui.send(&[release(Named::Enter)], None);
+
+        assert_eq!(sent, [Msg::Default]);
+    }
+
+    #[test]
+    fn enter_on_a_focused_button_activates_the_button_not_the_default() {
+        let mut ui = Ui::new(dialog(keys(), false));
+        ui.focus("accept");
+
+        let sent = ui.tap(Named::Enter);
+
+        assert_eq!(sent, [Msg::Accept], "the focused button took the key");
+    }
+
+    #[test]
+    fn a_held_enter_runs_the_default_once() {
+        let mut ui = Ui::new(dialog(keys(), false));
+        let mut events = vec![press(Named::Enter, false)];
+        events.extend((0..40).map(|_| press(Named::Enter, true)));
+        events.push(release(Named::Enter));
+
+        assert_eq!(ui.send(&events, None), [Msg::Default]);
+    }
+
+    #[test]
+    fn an_enter_held_from_before_the_dialog_cannot_run_the_default() {
+        let mut ui = Ui::new(dialog(keys(), false));
+        let mut events: Vec<Event> = (0..10).map(|_| press(Named::Enter, true)).collect();
+        events.push(release(Named::Enter));
+
+        assert!(ui.send(&events, None).is_empty());
+    }
+
+    #[test]
+    fn without_messages_the_keys_leave_everything_alone() {
+        let mut ui = Ui::new(dialog(ModalKeys::new("none"), false));
+        ui.focus("name");
+
+        assert!(ui.send(&[press(Named::Escape, false)], None).is_empty());
+        assert!(ui.tap(Named::Enter).is_empty());
+    }
+
+    #[test]
+    fn a_default_alone_does_not_take_escape() {
+        let keys = ModalKeys::new("default-only").default_action(Msg::Default);
+        let mut ui = Ui::new(dialog(keys, false));
+
+        assert!(ui.send(&[press(Named::Escape, false)], None).is_empty());
+    }
+
+    #[test]
+    fn tab_traversal_moves_inside_the_content_only_when_asked() {
+        let mut plain = Ui::new(dialog(keys(), false));
+        assert!(plain.send(&[press(Named::Tab, false)], None).is_empty());
+        assert_eq!(plain.focused(), None, "no traversal unless asked for");
+
+        let mut tabbed = Ui::new(dialog(keys().with_tab_traversal(), false));
+        tabbed.send(&[press(Named::Tab, false)], None);
+        assert_eq!(tabbed.focused(), Some(Ui::<Msg>::named("name")));
+        tabbed.send(&[press(Named::Tab, false)], None);
+        assert_eq!(tabbed.focused(), Some(Ui::<Msg>::named("accept")));
+        tabbed.send(&[press(Named::Tab, false)], None);
+        assert_eq!(tabbed.focused(), None, "past the last control");
+    }
+
+    #[test]
+    fn the_scope_resets_what_the_next_dialog_inherits() {
+        // Dialog one has a focused button; dialog two (another scope) has a button at the same
+        // position. Without the reset it would arrive focused and Enter would press it.
+        let first = ModalKeys::new("one")
+            .wrap(column![key_button(iced::widget::text("A")).on_press(Msg::Accept)].into());
+        let mut ui = Ui::new(first);
+        ui.tab();
+        assert!(ui.focused().is_none(), "the button has no id");
+        assert_eq!(ui.focusables(), [(None, true)], "but it is focused");
+        let cache = ui.into_cache();
+
+        let same_scope = ModalKeys::new("one")
+            .wrap(column![key_button(iced::widget::text("B")).on_press(Msg::Default)].into());
+        let mut ui = Ui::rebuild(same_scope, cache);
+        assert_eq!(ui.focusables(), [(None, true)], "same dialog kind: kept");
+        let cache = ui.into_cache();
+
+        let other_scope = ModalKeys::new("two")
+            .wrap(column![key_button(iced::widget::text("B")).on_press(Msg::Default)].into());
+        let mut ui = Ui::rebuild(other_scope, cache);
+        assert_eq!(ui.focusables(), [(None, false)], "another kind: reset");
+        assert!(ui.tap(Named::Enter).is_empty());
+    }
+
+    #[test]
+    fn the_messages_are_what_the_dialog_named() {
+        let keys = keys();
+        assert_eq!(keys.cancel_message(), Some(&Msg::Cancel));
+        assert_eq!(keys.default_message(), Some(&Msg::Default));
+        let cleared = keys.default_action_maybe(None);
+        assert_eq!(cleared.default_message(), None);
+        assert_eq!(cleared.cancel_message(), Some(&Msg::Cancel));
+    }
+
+    #[test]
+    fn ids_are_usable_for_initial_focus() {
+        // Guards the harness itself: an unknown id focuses nothing and breaks nothing.
+        let mut ui = Ui::new(dialog(keys(), false));
+        ui.focus("missing");
+        assert_eq!(ui.focused(), None);
+        let _ = Id::new("name");
+    }
+}

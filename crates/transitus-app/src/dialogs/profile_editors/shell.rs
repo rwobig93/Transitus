@@ -19,12 +19,19 @@ use transitus_core::storage::StoredEntity;
 use super::defaults::{DefaultProfiles, FileDefaults};
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, ProfileStore, Referrer};
 use crate::strings;
+use crate::widgets::key_button::key_button;
 
 /// Longest profile name, in characters.
 pub const MAX_NAME_CHARS: usize = 80;
 /// The tallest the editor area grows before it scrolls.
 const BODY_MAX_HEIGHT: f32 = 460.0;
 const LIST_WIDTH: f32 = 210.0;
+
+/// "Keep editing" of the discard and delete questions: focused when a question appears, and
+/// Enter's answer to it (Enter never discards or deletes).
+pub const KEEP_ID: &str = "profile-editors-keep-editing";
+/// Save, focused again once a question is answered with "keep editing".
+pub const SAVE_ID: &str = "profile-editors-save";
 
 /// The id type of the profiles an editor edits.
 pub type IdOf<E> = <<E as ProfileEditor>::Profile as StoredEntity>::Id;
@@ -260,6 +267,28 @@ impl<E: ProfileEditor> Shell<E> {
     #[cfg(test)]
     pub fn is_confirming_discard(&self) -> bool {
         matches!(self.confirm, Some(Confirm::Discard(_)))
+    }
+
+    /// Whether a discard or delete question is waiting for an answer.
+    pub fn is_confirming(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    /// What Escape answers while a question is open: "keep editing". `None` with no question,
+    /// where the dialog's own cancel (close) applies.
+    pub fn escape_message(&self) -> Option<MessageOf<E>> {
+        self.confirm.as_ref().map(|_| ShellMessage::KeepEditing)
+    }
+
+    /// What Enter does when no control took it: answers an open question with the safe "keep
+    /// editing" (never discard or delete), otherwise saves the open profile; nothing with no
+    /// profile open.
+    pub fn default_message(&self) -> Option<MessageOf<E>> {
+        if self.confirm.is_some() {
+            Some(ShellMessage::KeepEditing)
+        } else {
+            self.current.as_ref().map(|_| ShellMessage::Save)
+        }
     }
 
     /// The sessions listed in the open delete question, and the replacement chosen for them.
@@ -514,7 +543,7 @@ impl<E: ProfileEditor> Shell<E> {
             } else {
                 entry.name.clone()
             };
-            button(text(label))
+            key_button(text(label))
                 .width(Length::Fill)
                 .style(if selected == Some(entry.id) && !self.is_new() {
                     button::primary
@@ -529,7 +558,7 @@ impl<E: ProfileEditor> Shell<E> {
             list = list.push(text(strings::PROFILES_LIST_EMPTY).style(text::secondary));
         }
         column![
-            button(text(strings::PROFILES_NEW))
+            key_button(text(strings::PROFILES_NEW))
                 .width(Length::Fill)
                 .on_press(ShellMessage::New),
             container(scrollable(list)).max_height(BODY_MAX_HEIGHT),
@@ -576,10 +605,11 @@ impl<E: ProfileEditor> Shell<E> {
             Some(Confirm::Discard(_)) => row![
                 text(strings::PROFILES_DISCARD_PROMPT),
                 space::horizontal(),
-                button(text(strings::EDITOR_KEEP_EDITING))
+                key_button(text(strings::EDITOR_KEEP_EDITING))
+                    .id(KEEP_ID)
                     .on_press(ShellMessage::KeepEditing)
-                    .style(button::secondary),
-                button(text(strings::EDITOR_DISCARD))
+                    .style(button::primary),
+                key_button(text(strings::EDITOR_DISCARD))
                     .on_press(ShellMessage::Discard)
                     .style(button::danger),
             ]
@@ -595,12 +625,14 @@ impl<E: ProfileEditor> Shell<E> {
                     strings::PROFILES_SET_DEFAULT
                 };
                 row![
-                    button(text(strings::EDITOR_SAVE)).on_press(ShellMessage::Save),
-                    button(text(default_label))
+                    key_button(text(strings::EDITOR_SAVE))
+                        .id(SAVE_ID)
+                        .on_press(ShellMessage::Save),
+                    key_button(text(default_label))
                         .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
                         .style(button::secondary),
                     space::horizontal(),
-                    button(text(strings::PROFILES_DELETE))
+                    key_button(text(strings::PROFILES_DELETE))
                         .on_press(ShellMessage::Delete)
                         .style(button::danger),
                 ]
@@ -653,10 +685,11 @@ impl<E: ProfileEditor> Shell<E> {
             .push(
                 row![
                     space::horizontal(),
-                    button(text(strings::EDITOR_KEEP_EDITING))
+                    key_button(text(strings::EDITOR_KEEP_EDITING))
+                        .id(KEEP_ID)
                         .on_press(ShellMessage::KeepEditing)
-                        .style(button::secondary),
-                    button(text(confirm_label))
+                        .style(button::primary),
+                    key_button(text(confirm_label))
                         .on_press_maybe((!blocked).then_some(ShellMessage::ConfirmDelete))
                         .style(button::danger),
                 ]

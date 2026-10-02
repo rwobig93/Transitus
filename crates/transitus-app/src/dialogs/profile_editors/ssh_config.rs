@@ -27,6 +27,7 @@ use transitus_ssh::profile::AlgorithmProfile;
 
 use super::shell::ProfileEditor;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 
 /// The lists the editor offers, in display order. Compression is the profile's flag, not a list.
 pub const LISTS: [AlgorithmKind; 4] = [
@@ -411,13 +412,13 @@ impl SshConfigEditor {
         for (index, name) in names.iter().enumerate() {
             let line = row![
                 text(name.as_str()).width(Length::Fill),
-                button(text(strings::SSH_MOVE_UP))
+                key_button(text(strings::SSH_MOVE_UP))
                     .on_press_maybe((index > 0).then_some(Edit::MoveUp(kind, index)))
                     .style(button::secondary),
-                button(text(strings::SSH_MOVE_DOWN))
+                key_button(text(strings::SSH_MOVE_DOWN))
                     .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(kind, index)))
                     .style(button::secondary),
-                button(text(strings::SSH_REMOVE))
+                key_button(text(strings::SSH_REMOVE))
                     .on_press(Edit::Remove(kind, index))
                     .style(button::danger),
             ]

@@ -10,6 +10,14 @@
 //! password becomes a `Secret` on submit and the draft is zeroized whenever the dialog ends.
 //! Certificate names come from the server and are shown as plain text, control characters
 //! removed.
+//!
+//! # Keyboard
+//!
+//! Every dialog can be answered without a mouse (the contract is in `dialogs`). The account
+//! dialog starts with focus on the user name, a certificate question on Reject (Close for a
+//! changed certificate). Escape and Enter on a certificate question both reject, so accepting
+//! means moving focus to an accept button and pressing it; the account dialog's Enter connects
+//! and Escape cancels.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -24,8 +32,10 @@ use zeroize::Zeroizing;
 
 use super::RdpTarget;
 use super::monitor_picker::{self, MonitorPicker};
+use crate::dialogs::ModalKeys;
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::workspace::TabId;
 
 /// The dialog's width.
@@ -130,6 +140,8 @@ impl fmt::Debug for Message {
 /// What the dialog asks the session integration to do.
 pub enum Outcome {
     None,
+    /// The dialog was answered and the next one is now on screen: focus its first control.
+    Focus,
     Connect {
         request: AccountRequest,
         username: String,
@@ -157,7 +169,7 @@ impl fmt::Debug for PromptQueue {
 }
 
 impl PromptQueue {
-    #[cfg(test)]
+    /// Whether no dialog is waiting.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -200,6 +212,7 @@ impl PromptQueue {
 
     pub fn update(&mut self, message: Message) -> Outcome {
         self.prune();
+        let waiting = self.items.len();
         let Some(front) = self.items.front_mut() else {
             return Outcome::None;
         };
@@ -270,7 +283,37 @@ impl PromptQueue {
             }
             _ => {}
         }
-        Outcome::None
+        // One was answered and another takes its place: the new dialog starts focused (the
+        // widgets of the old one must not leave their focus behind on the new one).
+        if self.items.len() < waiting && !self.items.is_empty() {
+            Outcome::Focus
+        } else {
+            Outcome::None
+        }
+    }
+
+    /// What Escape and Enter do on the dialog on screen. Escape backs out of every dialog and
+    /// Enter does the dialog's default, but neither ever answers a certificate question with
+    /// "accept": both reject (Close on a changed certificate is a rejection too), so accepting
+    /// means Tab to an accept button and pressing it.
+    fn front_keys(&self) -> Option<ModalKeys<Message>> {
+        Some(match self.items.front()? {
+            Pending::Account { .. } => ModalKeys::new("account")
+                .cancel(Message::Cancel)
+                .default_action(Message::Submit),
+            Pending::Trust { ask } => {
+                let scope = match ask.certificate.problem {
+                    TrustProblem::Unknown { .. } => "certificate",
+                    TrustProblem::Changed { .. } => "changed-certificate",
+                };
+                ModalKeys::new(scope)
+                    .cancel(Message::Trust(TrustDecision::Reject))
+                    .default_action(Message::Trust(TrustDecision::Reject))
+            }
+            Pending::Notice(_) => ModalKeys::new("notice")
+                .cancel(Message::Dismiss)
+                .default_action(Message::Dismiss),
+        })
     }
 
     pub fn view(&self) -> Option<Element<'_, Message>> {
@@ -286,7 +329,9 @@ impl PromptQueue {
                 text(notice.as_str()),
                 row![
                     space::horizontal(),
-                    button(text(strings::PROMPT_OK)).on_press(Message::Dismiss)
+                    key_button(text(strings::PROMPT_OK))
+                        .id(INPUT_ID)
+                        .on_press(Message::Dismiss)
                 ]
             ]
             .spacing(12)
@@ -297,14 +342,13 @@ impl PromptQueue {
             content =
                 content.push(text(strings::prompt_more_waiting(self.items.len() - 1)).size(12));
         }
-        Some(
-            container(scrollable(content))
-                .padding(16)
-                .max_width(DIALOG_WIDTH)
-                .max_height(640)
-                .style(container::rounded_box)
-                .into(),
-        )
+        let dialog: Element<'_, Message> = container(scrollable(content))
+            .padding(16)
+            .max_width(DIALOG_WIDTH)
+            .max_height(640)
+            .style(container::rounded_box)
+            .into();
+        Some(self.front_keys()?.wrap(dialog))
     }
 }
 
@@ -338,12 +382,12 @@ fn account_view<'a>(
     if let Some(picker) = monitors.view() {
         content = content.push(picker.map(Message::Monitors));
     }
-    let submit = button(text(strings::RDP_CONNECT));
+    let submit = key_button(text(strings::RDP_CONNECT));
     content
         .push(
             row![
                 space::horizontal(),
-                button(text(strings::PROMPT_CANCEL))
+                key_button(text(strings::PROMPT_CANCEL))
                     .style(button::secondary)
                     .on_press(Message::Cancel),
                 if username.trim().is_empty() || !monitors.is_ready() {
@@ -358,9 +402,8 @@ fn account_view<'a>(
 }
 
 /// The buttons of the changed-certificate prompt, in display order and with what each answers.
-/// Close comes first and is the primary button (iced buttons take no keyboard focus, so the
-/// default is expressed as position and style); updating is never the default and there is no
-/// trust-once for a changed certificate.
+/// Close comes first, is the primary button and has focus (Enter and Escape answer it too);
+/// updating is never the default and there is no trust-once for a changed certificate.
 const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
     (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
     (
@@ -443,13 +486,17 @@ fn trust_view(certificate: &UntrustedCertificate, forbidden: bool) -> Element<'_
         text(strings::RDP_CERT_VERIFY_ADVICE).size(13),
         row![
             space::horizontal(),
-            button(text(strings::RDP_CERT_REJECT))
-                .style(button::secondary)
+            // Reject is what has focus and what Enter and Escape answer; it is also the
+            // emphasised button. Accepting means moving focus to an accept button.
+            key_button(text(strings::RDP_CERT_REJECT))
+                .id(INPUT_ID)
+                .style(button::primary)
                 .on_press(Message::Trust(TrustDecision::Reject)),
-            button(text(strings::RDP_CERT_ACCEPT_ONCE))
+            key_button(text(strings::RDP_CERT_ACCEPT_ONCE))
                 .style(button::secondary)
                 .on_press(Message::Trust(TrustDecision::AcceptOnce)),
-            button(text(strings::RDP_CERT_REMEMBER))
+            key_button(text(strings::RDP_CERT_REMEMBER))
+                .style(button::secondary)
                 .on_press(Message::Trust(TrustDecision::AcceptAndRemember)),
         ]
         .spacing(8),
@@ -477,11 +524,15 @@ fn changed_view<'a>(shown: ChangedText, forbidden: bool) -> Element<'a, Message>
         } else {
             button::danger
         };
-        buttons = buttons.push(
-            button(text(label))
-                .style(style)
-                .on_press(Message::Trust(decision)),
-        );
+        let choice = key_button(text(label))
+            .style(style)
+            .on_press(Message::Trust(decision));
+        // Close comes first: it is what has focus (updating is never the default).
+        buttons = buttons.push(if index == 0 {
+            choice.id(INPUT_ID)
+        } else {
+            choice
+        });
     }
     let mut content = column![
         text(shown.title).size(18).style(text::danger),
@@ -808,5 +859,237 @@ mod tests {
         drop(rx);
         queue.prune();
         assert!(queue.is_empty());
+    }
+
+    // ---- keyboard (12-42) ----
+
+    use iced::keyboard::key::Named;
+
+    use crate::dialogs::keys::harness::{Ui, press, release};
+
+    /// The messages as the names they debug-print to.
+    fn names(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    fn focus_id() -> String {
+        Ui::<Message>::named(INPUT_ID)
+    }
+
+    fn escape() -> iced::Event {
+        press(Named::Escape, false)
+    }
+
+    /// A queue with one certificate question and the receiver of its answer.
+    fn trust_queue(
+        problem: TrustProblem,
+        forbid_update: bool,
+    ) -> (PromptQueue, oneshot::Receiver<TrustDecision>) {
+        let mut queue = PromptQueue::default();
+        queue.set_forbid_changed_update(forbid_update);
+        let (ask, rx) = ask(problem);
+        queue.ask_trust(ask);
+        (queue, rx)
+    }
+
+    fn unknown() -> TrustProblem {
+        TrustProblem::Unknown { reason: "x".into() }
+    }
+
+    fn changed() -> TrustProblem {
+        TrustProblem::Changed {
+            pinned: Fingerprint::of(b"old"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_certificate_is_rejected_by_enter_and_by_escape_and_starts_on_reject() {
+        for (focused, keys) in [
+            (true, "enter"),
+            (true, "space"),
+            (false, "enter"),
+            (true, "escape"),
+            (false, "escape"),
+        ] {
+            let (mut queue, mut rx) = trust_queue(unknown(), false);
+            let sent = {
+                let mut ui = Ui::new(queue.view().expect("dialog"));
+                if focused {
+                    ui.focus(INPUT_ID);
+                    assert_eq!(ui.focused(), Some(focus_id()));
+                }
+                match keys {
+                    "enter" => ui.tap(Named::Enter),
+                    "space" => ui.tap(Named::Space),
+                    _ => ui.send(&[escape()], None),
+                }
+            };
+            assert_eq!(names(&sent), ["Trust(Reject)"], "{keys}, focused {focused}");
+            for message in sent {
+                queue.update(message);
+            }
+            assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
+        }
+    }
+
+    #[test]
+    fn accepting_a_certificate_needs_focus_on_an_accept_button_and_a_press() {
+        for (tabs, expected, answer) in [
+            (1, "Trust(AcceptOnce)", TrustDecision::AcceptOnce),
+            (
+                2,
+                "Trust(AcceptAndRemember)",
+                TrustDecision::AcceptAndRemember,
+            ),
+        ] {
+            let (mut queue, mut rx) = trust_queue(unknown(), false);
+            let sent = {
+                let mut ui = Ui::new(queue.view().expect("dialog"));
+                ui.focus(INPUT_ID);
+                for _ in 0..tabs {
+                    ui.tab();
+                }
+                assert_eq!(ui.focused_position(), Some(tabs));
+                ui.tap(Named::Enter)
+            };
+            assert_eq!(names(&sent), [expected]);
+            for message in sent {
+                queue.update(message);
+            }
+            assert_eq!(rx.try_recv(), Ok(answer));
+        }
+    }
+
+    #[test]
+    fn no_amount_of_enter_or_escape_accepts_a_certificate() {
+        for problem in [unknown(), changed()] {
+            let (queue, mut rx) = trust_queue(problem, false);
+            let mut ui = Ui::new(queue.view().expect("dialog"));
+            let mut all = ui.tap(Named::Enter);
+            ui.focus(INPUT_ID);
+            all.extend(ui.tap(Named::Enter));
+            all.extend(ui.tap(Named::Enter));
+            all.extend(ui.send(&[escape()], None));
+            assert!(!all.is_empty());
+            assert!(names(&all).iter().all(|m| m == "Trust(Reject)"), "{all:?}");
+            assert!(rx.try_recv().is_err(), "nothing was applied here");
+        }
+    }
+
+    #[test]
+    fn a_changed_certificate_starts_on_close_and_updating_is_only_a_deliberate_press() {
+        let (queue, _rx) = trust_queue(changed(), false);
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(INPUT_ID);
+        assert_eq!(ui.focused(), Some(focus_id()));
+        assert_eq!(ui.focused_position(), Some(0), "Close comes first");
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Trust(Reject)"]);
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Trust(AcceptAndRemember)"]);
+
+        // Under the policy there is nothing to move to.
+        let (queue, _rx) = trust_queue(changed(), true);
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        assert_eq!(ui.focusables().len(), 1, "Close only");
+        ui.focus(INPUT_ID);
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Trust(Reject)"]);
+    }
+
+    #[test]
+    fn an_enter_held_down_from_the_previous_dialog_cannot_answer_a_certificate() {
+        let (mut queue, mut rx) = trust_queue(unknown(), false);
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(INPUT_ID);
+        let mut events: Vec<iced::Event> = (0..20).map(|_| press(Named::Enter, true)).collect();
+        events.push(release(Named::Enter));
+        assert!(ui.send(&events, None).is_empty());
+        drop(ui);
+        assert!(rx.try_recv().is_err(), "the question is still open");
+        assert!(!queue.is_empty());
+        queue.update(Message::Cancel);
+    }
+
+    fn account_queue(needs_password: bool) -> PromptQueue {
+        let mut queue = PromptQueue::default();
+        queue.ask_account(
+            AccountRequest {
+                target: target(),
+                tab: None,
+                needs_password,
+                card_sign_in: false,
+            },
+            "alice".into(),
+            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
+        );
+        queue
+    }
+
+    #[test]
+    fn the_account_dialog_reaches_the_password_with_tab_and_connects_with_enter() {
+        let queue = account_queue(true);
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(INPUT_ID);
+        assert_eq!(ui.focused(), Some(focus_id()), "the user name has focus");
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Submit"]);
+        ui.tab();
+        assert_eq!(ui.focused_position(), Some(1), "the password field");
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Submit"]);
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Cancel"]);
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Submit"], "Connect");
+        assert_eq!(names(&ui.send(&[escape()], None)), ["Cancel"]);
+    }
+
+    #[test]
+    fn enter_connects_from_the_account_dialog_when_nothing_has_focus() {
+        let mut queue = account_queue(false);
+        let sent = Ui::new(queue.view().expect("dialog")).tap(Named::Enter);
+        assert_eq!(names(&sent), ["Submit"]);
+        let Outcome::Connect { username, .. } = queue.update(sent.into_iter().next().expect("one"))
+        else {
+            panic!("a complete account connects");
+        };
+        assert_eq!(username, "alice");
+    }
+
+    #[test]
+    fn a_notice_is_dismissed_with_enter_or_escape_and_focuses_ok() {
+        let mut queue = PromptQueue::default();
+        queue.notice("no".into());
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(INPUT_ID);
+        assert_eq!(ui.focused(), Some(focus_id()));
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Dismiss"]);
+        assert_eq!(names(&ui.send(&[escape()], None)), ["Dismiss"]);
+    }
+
+    #[test]
+    fn answering_a_dialog_with_another_waiting_asks_for_focus_on_the_next() {
+        let mut queue = PromptQueue::default();
+        let (first, _rx1) = ask(unknown());
+        let (second, _rx2) = ask(unknown());
+        queue.ask_trust(first);
+        queue.ask_trust(second);
+
+        assert!(matches!(queue.update(Message::Cancel), Outcome::Focus));
+        assert!(
+            matches!(queue.update(Message::Cancel), Outcome::None),
+            "nothing is left to focus"
+        );
+        assert!(matches!(queue.update(Message::Cancel), Outcome::None));
+    }
+
+    #[test]
+    fn a_new_kind_of_dialog_does_not_inherit_focus_from_the_one_before() {
+        let (mut queue, _rx) = trust_queue(unknown(), false);
+        queue.notice("next".into());
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(INPUT_ID);
+        let cache = ui.into_cache();
+        queue.update(Message::Cancel);
+        let mut ui = Ui::rebuild(queue.view().expect("notice"), cache);
+        assert_eq!(ui.focused(), None, "until the app focuses the new dialog");
+        assert!(ui.tap(Named::Space).is_empty());
     }
 }

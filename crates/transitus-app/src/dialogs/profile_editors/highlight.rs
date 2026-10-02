@@ -36,6 +36,7 @@ use super::color_import;
 use super::shell::ProfileEditor;
 use crate::strings;
 use crate::theme::MONO_FONT;
+use crate::widgets::key_button::key_button;
 
 /// Lines of the sample that are matched; the rest are ignored.
 pub const MAX_SAMPLE_LINES: usize = 200;
@@ -524,7 +525,7 @@ impl ProfileEditor for HighlightEditor {
         content = content
             .push(rules)
             .push(
-                button(text(strings::HIGHLIGHT_ADD_RULE))
+                key_button(text(strings::HIGHLIGHT_ADD_RULE))
                     .on_press_maybe((count < MAX_RULES).then_some(Edit::AddRule)),
             )
             .push(self.test_view());
@@ -542,13 +543,13 @@ impl HighlightEditor {
             text_input(strings::HIGHLIGHT_PLACEHOLDER_PATTERN, &draft.rule.regex)
                 .on_input(move |pattern| Edit::Pattern(index, pattern))
                 .font(MONO_FONT),
-            button(text(strings::HIGHLIGHT_MOVE_UP))
+            key_button(text(strings::HIGHLIGHT_MOVE_UP))
                 .on_press_maybe((index > 0).then_some(Edit::MoveUp(index)))
                 .style(button::secondary),
-            button(text(strings::HIGHLIGHT_MOVE_DOWN))
+            key_button(text(strings::HIGHLIGHT_MOVE_DOWN))
                 .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index)))
                 .style(button::secondary),
-            button(text(strings::HIGHLIGHT_REMOVE))
+            key_button(text(strings::HIGHLIGHT_REMOVE))
                 .on_press(Edit::RemoveRule(index))
                 .style(button::danger),
         ]

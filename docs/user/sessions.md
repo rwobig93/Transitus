@@ -78,6 +78,8 @@ Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) 
 
 An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md))
 
+The host key dialog works from the keyboard. **Reject** has focus when it opens, and Enter and Escape both reject. To accept, press Tab to **Accept once** or **Accept and remember** and press Enter or Space on it. On a changed host key Enter does nothing and Escape closes the dialog. Replacing the stored key takes Tab to the **Override** button and a press on it. The same keys work in the other dialogs: Escape cancels (a session or profile editor with unsaved changes asks first), Enter runs the default action such as Save or Connect, and Tab and Shift+Tab move between fields and buttons
+
 ### Algorithms and legacy equipment
 
 New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar

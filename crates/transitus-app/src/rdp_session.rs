@@ -378,9 +378,7 @@ impl RdpSessions {
 
     /// Whether a prompt dialog is waiting.
     pub fn has_prompt(&self) -> bool {
-        // `PromptQueue::is_empty` is test-only (rdp_session/prompt.rs is owned elsewhere); the
-        // view is `Some` exactly while a prompt waits.
-        self.prompts.view().is_some()
+        !self.prompts.is_empty()
     }
 
     /// Whether `tab` is an RDP tab.
@@ -450,7 +448,7 @@ impl RdpSessions {
             Ok(target) => target,
             Err(notice) => {
                 self.prompts.notice(notice);
-                return Effects::none();
+                return Effects::task(focus_input());
             }
         };
         // 7-12: a session signing in with its smart card sends no password.
@@ -768,6 +766,7 @@ impl RdpSessions {
                         .insert(request.target.key.to_string(), monitors.choice());
                     self.open(request, username, password, monitors.setup(), windows)
                 }
+                Outcome::Focus => Effects::task(focus_input()),
                 Outcome::None => Effects::none(),
             },
             Message::Bar(tab, BarAction::Disconnect) => {

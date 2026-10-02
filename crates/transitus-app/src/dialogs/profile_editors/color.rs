@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::widget::{column, container, row, space, text, text_input};
 use iced::{Background, Color, Element, Length};
 use transitus_core::model::{ColorProfile, Rgb};
 use transitus_term::gate::DenyAll;
@@ -17,7 +17,9 @@ use transitus_term::reply::NullReply;
 
 use super::color_import::{self, ImportError, Scheme};
 use super::shell::ProfileEditor;
+use crate::dialogs::focus::inert;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::widgets::terminal::{self, Terminal, TerminalConfig, TerminalTheme};
 
 /// Rows and columns of the preview terminal before the widget resizes it to its space.
@@ -309,7 +311,9 @@ impl ProfileEditor for ColorEditor {
     }
 
     fn view(&self) -> Element<'_, Edit> {
-        let preview = container(self.preview.view(self.theme()).map(Edit::Preview))
+        // The preview is a terminal widget, which would take Tab for its (absent) host and keep
+        // the keyboard: Tab traversal passes it by.
+        let preview = container(inert(self.preview.view(self.theme()).map(Edit::Preview)))
             .height(PREVIEW_HEIGHT)
             .width(Length::Fill)
             .style(container::bordered_box);
@@ -366,7 +370,7 @@ impl ProfileEditor for ColorEditor {
                 text_input(strings::COLOR_IMPORT_PLACEHOLDER, &self.import_path)
                     .on_input(Edit::ImportPath)
                     .on_submit(Edit::Import),
-                button(text(strings::COLOR_IMPORT_BUTTON)).on_press(Edit::Import),
+                key_button(text(strings::COLOR_IMPORT_BUTTON)).on_press(Edit::Import),
             ]
             .spacing(8),
             text(strings::COLOR_IMPORT_FORMATS)

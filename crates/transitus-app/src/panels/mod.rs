@@ -30,7 +30,10 @@
 //! panel when it becomes visible or hidden (docked, or shown as the overlay) and when it gains
 //! or loses focus. They run after each framework message and once from [`Panels::sync`], which
 //! `App::boot` calls so panels that start visible hear about it. A hook may return a `Task`,
-//! for example to focus a text input.
+//! for example to focus a text input. A panel that can take keyboard input implements
+//! `focus_changed(true)` with an `operation::focus` on its first control (give it an `Id`), or F6
+//! would leave no widget focused; losing focus needs no task. The framework marks the focused
+//! panel with a `>` before the title and a 2 px frame (`view::panel_header`, `focus_frame`).
 //!
 //! # What the framework guarantees
 //!
@@ -58,6 +61,8 @@ pub mod sftp_panel;
 pub mod state;
 // 6-1: the multi-session send panel.
 pub mod command_panel;
+#[cfg(test)]
+pub(crate) mod focus_probe;
 mod view;
 
 use std::any::Any;
@@ -676,6 +681,68 @@ mod tests {
             log(&panels, "tree"),
             vec!["visible=true", "focus=true", "visible=false", "focus=false"]
         );
+    }
+
+    /// What F6 does to the real panels: each one it lands on gets a task that really focuses a
+    /// control in that panel's own view, and focus can come back with Shift+F6.
+    #[test]
+    fn f6_focus_lands_on_a_control_of_each_panel_and_shift_f6_returns() {
+        use super::button_bar_panel::ButtonBarPanel;
+        use super::command_panel::CommandPanel;
+        use super::focus_probe::{Probe, named};
+        use crate::automation::panel::ScriptsPanel;
+
+        // The control each panel focuses, by panel id. The button bar has no bars here, so its
+        // picker is empty (not focusable) and Import takes the focus.
+        let expected = |panel: &PanelId| match panel.as_str() {
+            "command-panel" => named("command-panel-input"),
+            "button-bars" => named("button-bars-import"),
+            "scripts" => named("scripts-refresh"),
+            other => panic!("unexpected panel {other}"),
+        };
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels
+            .register(CommandPanel::new(), Slot::Bottom)
+            .expect("command panel");
+        panels
+            .register(ButtonBarPanel::default(), Slot::Bottom)
+            .expect("button bars");
+        panels
+            .register(ScriptsPanel::default(), Slot::Bottom)
+            .expect("scripts");
+
+        // Runs the task a focus move returned against the view of the panel that now has focus.
+        let focused_control = |panels: &Panels<crate::app::Message>, task| {
+            let focus = panels.dock().focus().expect("a panel has focus").clone();
+            let view = match focus.as_str() {
+                "command-panel" => panels.host::<CommandPanel>(&focus).expect("host").view(),
+                "button-bars" => panels.host::<ButtonBarPanel>(&focus).expect("host").view(),
+                _ => panels.host::<ScriptsPanel>(&focus).expect("host").view(),
+            };
+            let mut probe = Probe::new(view);
+            probe.apply(task);
+            (focus, probe.focused())
+        };
+
+        let mut visited = Vec::new();
+        for _ in 0..3 {
+            let task = panels.update(Message::FocusNext);
+            let (focus, control) = focused_control(&panels, task);
+            assert_eq!(control, Some(expected(&focus)), "F6 onto {focus}");
+            visited.push(focus);
+        }
+        visited.sort();
+        visited.dedup();
+        assert_eq!(visited.len(), 3, "F6 visited every panel: {visited:?}");
+
+        // Next F6 leaves the panels for the workspace: no panel is focused.
+        let _ = panels.update(Message::FocusNext);
+        assert_eq!(panels.dock().focus(), None);
+
+        // Shift+F6 from the workspace comes back into the last panel, on its control.
+        let task = panels.update(Message::FocusPrevious);
+        let (focus, control) = focused_control(&panels, task);
+        assert_eq!(control, Some(expected(&focus)), "Shift+F6 onto {focus}");
     }
 
     #[test]

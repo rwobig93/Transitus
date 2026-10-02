@@ -3,7 +3,7 @@
 //! by [`super::dock::Dock`], where it is tested.
 
 use iced::widget::{button, column, container, mouse_area, row, space, stack, text, tooltip};
-use iced::{Alignment, Element, Length, alignment, mouse};
+use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{STRIP_THICKNESS, SlotPlan, Tab, TabKind};
 use super::{Message, PanelHost, PanelId, Panels, Slot};
@@ -148,38 +148,100 @@ impl<M: Clone + Send + 'static> Panels<M> {
     ) -> Element<'a, M> {
         let id = host.id();
         let focused = self.dock.focus() == Some(&id);
-        let title = text(host.title())
-            .size(HEADER_TEXT_SIZE)
-            .width(Length::Fill)
-            .style(if focused {
-                text::primary
-            } else {
-                text::default
-            });
         let (pin_label, close_label) = if docked {
             (strings::PANEL_UNPIN, strings::PANEL_COLLAPSE)
         } else {
             (strings::PANEL_PIN, strings::PANEL_HIDE)
         };
-        let header = row![
-            title,
-            header_button(pin_label, wrap(Message::TogglePinned(id.clone()))),
-            header_button(close_label, wrap(Message::ToggleCollapsed(id))),
-        ]
+        let header = panel_header(
+            host.title(),
+            focused,
+            [
+                header_button(pin_label, wrap(Message::TogglePinned(id.clone()))),
+                header_button(close_label, wrap(Message::ToggleCollapsed(id))),
+            ],
+        );
+
+        focus_frame(
+            column![
+                header,
+                container(host.view())
+                    .padding(PADDING)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
+            focused,
+        )
+    }
+}
+
+/// Leading marker on the focused panel's title. A shape, so the focused panel is identifiable
+/// without color (monochrome display, color blindness).
+pub(super) const FOCUS_MARKER: &str = "> ";
+/// Width of the frame drawn around the focused panel, in logical pixels.
+pub(super) const FOCUS_FRAME_WIDTH: f32 = 2.0;
+
+/// The header text of a panel: the title, led by [`FOCUS_MARKER`] while the panel has focus.
+pub(super) fn header_title(title: &str, focused: bool) -> String {
+    if focused {
+        format!("{FOCUS_MARKER}{title}")
+    } else {
+        title.to_owned()
+    }
+}
+
+/// The header row shared by every panel: the title (marked and colored while `focused`) and the
+/// `actions` buttons on its right.
+pub(super) fn panel_header<'a, M: 'a>(
+    title: &str,
+    focused: bool,
+    actions: impl IntoIterator<Item = Element<'a, M>>,
+) -> Element<'a, M> {
+    let title = text(header_title(title, focused))
+        .size(HEADER_TEXT_SIZE)
+        .width(Length::Fill)
+        .style(if focused {
+            text::primary
+        } else {
+            text::default
+        });
+    row![title]
+        .extend(actions)
         .spacing(PADDING)
         .padding(PADDING)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .into()
+}
 
-        column![
-            header,
-            container(host.view())
-                .padding(PADDING)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        ]
+/// Wraps a panel in the frame that marks keyboard focus: [`FOCUS_FRAME_WIDTH`] thick while
+/// focused, transparent but the same size otherwise, so focus moving does not shift the layout.
+pub(super) fn focus_frame<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    focused: bool,
+) -> Element<'a, M> {
+    container(content)
+        .padding(FOCUS_FRAME_WIDTH)
         .width(Length::Fill)
         .height(Length::Fill)
+        .style(move |theme: &Theme| focus_frame_style(theme, focused))
         .into()
+}
+
+fn focus_frame_style(theme: &Theme, focused: bool) -> container::Style {
+    let color = if focused {
+        theme.extended_palette().primary.strong.color
+    } else {
+        Color::TRANSPARENT
+    };
+    container::Style {
+        border: Border {
+            color,
+            width: FOCUS_FRAME_WIDTH,
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
     }
 }
 
@@ -253,4 +315,50 @@ fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Eleme
         .on_press(wrap(Message::ResizeStarted(slot)))
         .interaction(cursor)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ThemeCatalog, floor};
+
+    #[test]
+    fn the_focused_header_differs_in_its_text_not_only_its_color() {
+        assert_eq!(header_title("Commands", false), "Commands");
+        assert_eq!(header_title("Commands", true), "> Commands");
+        assert_ne!(
+            header_title("Commands", true),
+            header_title("Commands", false)
+        );
+    }
+
+    #[test]
+    fn the_focus_frame_is_drawn_only_around_the_focused_panel_and_never_moves_the_layout() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let focused = focus_frame_style(&theme, true).border;
+            let idle = focus_frame_style(&theme, false).border;
+
+            assert_eq!(focused.width, FOCUS_FRAME_WIDTH, "{}", app_theme.id);
+            assert_eq!(idle.width, focused.width, "{}: same size", app_theme.id);
+            assert!(focused.color.a > 0.99, "{}: visible", app_theme.id);
+            assert_eq!(idle.color.a, 0.0, "{}: invisible", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn the_focus_frame_stands_out_from_the_page_in_every_built_in_theme() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let frame = focus_frame_style(&theme, true).border.color;
+            let page = theme.extended_palette().background.base.color;
+            let ratio = frame.relative_contrast(page);
+
+            assert!(
+                ratio >= floor::SELECTION,
+                "{}: focus frame contrast {ratio:.2}",
+                app_theme.id
+            );
+        }
+    }
 }

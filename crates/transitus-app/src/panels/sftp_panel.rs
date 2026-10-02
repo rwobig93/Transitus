@@ -55,8 +55,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::widget::{
-    button, column, container, mouse_area, pick_list, progress_bar, row, scrollable, space, text,
-    text_input,
+    self, button, column, container, mouse_area, pick_list, progress_bar, row, scrollable, space,
+    text, text_input,
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme, event, mouse, time, window};
 use transitus_ssh::sftp::mode::{self, ModeError};
@@ -752,6 +752,15 @@ impl SftpPanel {
         .into()
     }
 
+    /// The id of `side`'s path input; per panel, since several SFTP panels can be on screen.
+    fn path_input_id(&self, side: Side) -> widget::Id {
+        let side = match side {
+            Side::Local => "local",
+            Side::Remote => "remote",
+        };
+        widget::Id::from(format!("sftp-path-{side}-{}", self.id))
+    }
+
     fn pane_view(&self, side: Side) -> Element<'_, Message> {
         let pane = self.pane(side);
         let heading = match side {
@@ -761,6 +770,7 @@ impl SftpPanel {
         let bar = row![
             small_button(strings::SFTP_UP, pane.parent().map(|_| Message::Up(side))),
             text_input(strings::SFTP_PATH_PLACEHOLDER, pane.input())
+                .id(self.path_input_id(side))
                 .on_input(move |input| Message::PathEdited(side, input))
                 .on_submit(Message::PathSubmitted(side))
                 .size(TEXT_SIZE)
@@ -1086,6 +1096,15 @@ impl PanelHost<app::Message> for SftpPanel {
         let id = self.id.clone();
         self.content()
             .map(move |message| app::Message::Sftp(Event::Panel(id.clone(), message)))
+    }
+
+    /// F6 puts the cursor in the local path input, the first control of the panel.
+    fn focus_changed(&mut self, focused: bool) -> Task<app::Message> {
+        if focused {
+            widget::operation::focus(self.path_input_id(Side::Local))
+        } else {
+            Task::none()
+        }
     }
 
     fn visibility_changed(&mut self, visible: bool) -> Task<app::Message> {
@@ -2164,6 +2183,36 @@ mod tests {
         let mut empty = SftpHost::default();
         assert_eq!(empty.drop_target(&panels), None);
         drop(empty.update(&mut panels, Event::FileDropped(PathBuf::from("x"))));
+    }
+
+    #[tokio::test]
+    async fn focusing_a_panel_lands_in_its_own_local_path_input() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut one = Rig::new().await;
+        let mut other = Rig::new().await;
+        other.panel.id = SftpKey::new("other").panel_id();
+
+        let gained = PanelHost::focus_changed(&mut one.panel, true);
+        let lost = PanelHost::focus_changed(&mut one.panel, false);
+        let mut probe = Probe::new(PanelHost::view(&one.panel));
+        assert_eq!(probe.focused(), None, "nothing is focused before the hook");
+        assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
+        assert_eq!(probe.apply(gained), 1);
+        assert_eq!(
+            probe.focused(),
+            Some(named(format!(
+                "sftp-path-local-{}",
+                SftpKey::new("one").panel_id()
+            )))
+        );
+
+        // Another panel's hook finds nothing here: ids are per panel, so two panels on screen
+        // never steal each other's focus.
+        let foreign = PanelHost::focus_changed(&mut other.panel, true);
+        let mut probe = Probe::new(PanelHost::view(&one.panel));
+        probe.apply(foreign);
+        assert_eq!(probe.focused(), None);
     }
 
     #[tokio::test]

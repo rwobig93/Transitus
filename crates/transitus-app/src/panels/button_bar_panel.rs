@@ -37,7 +37,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use iced::widget::{self, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::button_bar::{
     BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, NoScriptEngine, ScriptHooks,
@@ -57,9 +57,15 @@ use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::widgets::key_button::{KeyButton, key_button};
+use crate::widgets::key_select::key_select;
 use crate::workspace::TabId;
 
 const PANEL_ID: &str = "button-bars";
+/// The bar picker, the control that takes keyboard focus when the panel is focused (F6).
+const PICKER_ID: widget::Id = widget::Id::new("button-bars-picker");
+/// Import, the always-enabled button that takes that focus while there is no bar to pick.
+const IMPORT_ID: widget::Id = widget::Id::new("button-bars-import");
 /// Rotating backups kept per bar, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
 const TEXT_SIZE: f32 = 12.0;
@@ -528,6 +534,16 @@ impl ButtonBarPanel {
         }
     }
 
+    /// The control F6 focuses: the bar picker, or Import when there is no bar to pick (a list
+    /// with no options is not focusable).
+    fn focus_target(&self) -> widget::Id {
+        if self.bars.is_empty() {
+            IMPORT_ID
+        } else {
+            PICKER_ID
+        }
+    }
+
     fn content(&self) -> Element<'_, Message> {
         let mut body = column![self.switcher()].spacing(GAP);
         if let Some(notice) = &self.notice {
@@ -572,7 +588,8 @@ impl ButtonBarPanel {
             .is_some_and(|session| self.assignments.has_override(session));
         let shown = self.shown().is_some();
         row![
-            pick_list(choices, selected, Message::BarPicked)
+            key_select(choices, selected, Message::BarPicked)
+                .id(PICKER_ID)
                 .placeholder(strings::BUTTON_BARS_CHOOSE)
                 .text_size(TEXT_SIZE)
                 .width(Length::Fill),
@@ -588,7 +605,7 @@ impl ButtonBarPanel {
                 strings::BUTTON_BARS_EXPORT,
                 shown.then_some(Message::Export)
             ),
-            small_button(strings::BUTTON_BARS_IMPORT, Some(Message::Import)),
+            key_small(strings::BUTTON_BARS_IMPORT, Some(Message::Import)).id(IMPORT_ID),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center)
@@ -646,12 +663,15 @@ fn sleep(delay: Duration, plan: SendPlan) -> Task<Message> {
     )
 }
 
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(TEXT_SIZE))
+fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
+    key_button(text(label.to_owned()).size(TEXT_SIZE))
         .padding([2.0, 6.0])
         .style(button::secondary)
         .on_press_maybe(on_press)
-        .into()
+}
+
+fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
+    key_small(label, on_press).into()
 }
 
 impl PanelHost<crate::app::Message> for ButtonBarPanel {
@@ -673,6 +693,14 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::ButtonBar)
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
+        if focused {
+            widget::operation::focus(self.focus_target())
+        } else {
+            Task::none()
+        }
     }
 }
 
@@ -1081,6 +1109,55 @@ mod tests {
                 .notice
                 .as_deref()
                 .is_some_and(|notice| notice.contains("backup") && notice.contains("Not imported"))
+        );
+    }
+
+    /// The widget that holds keyboard focus after the panel's `focus_changed(true)` task ran
+    /// against its real view.
+    fn focused_after_focus_gained(panel: &mut ButtonBarPanel) -> Option<String> {
+        use crate::panels::focus_probe::Probe;
+
+        let gained = PanelHost::focus_changed(panel, true);
+        let mut probe = Probe::new(PanelHost::view(panel));
+        probe.apply(gained);
+        probe.focused()
+    }
+
+    #[test]
+    fn focusing_the_panel_lands_on_the_bar_picker() {
+        use crate::panels::focus_probe::named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(
+            &dir,
+            vec![bar(
+                "Ops",
+                &[("Up", ButtonAction::RunScriptHook(ScriptHookId("up".into())))],
+            )],
+        );
+
+        assert_eq!(
+            focused_after_focus_gained(&mut panel),
+            Some(named("button-bars-picker"))
+        );
+        let lost = PanelHost::focus_changed(&mut panel, false);
+        assert_eq!(
+            crate::panels::focus_probe::Probe::new(PanelHost::view(&panel)).apply(lost),
+            0,
+            "losing focus does not touch widgets"
+        );
+    }
+
+    #[test]
+    fn focusing_the_panel_without_bars_lands_on_import() {
+        use crate::panels::focus_probe::named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, Vec::new());
+
+        assert_eq!(
+            focused_after_focus_gained(&mut panel),
+            Some(named("button-bars-import"))
         );
     }
 }

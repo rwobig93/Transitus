@@ -4,16 +4,19 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, row, scrollable, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{self, button, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length, Task};
 use transitus_script::api::CancelToken;
 use transitus_script::host::{LibraryScript, LogStream};
 
 use super::RunEvent;
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings::{self, ScriptRunState};
+use crate::widgets::key_button::{KeyButton, key_button};
 
 const PANEL_ID: &str = "scripts";
+/// The Refresh button, the control that takes keyboard focus when the panel is focused (F6).
+const REFRESH_ID: widget::Id = widget::Id::new("scripts-refresh");
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
 /// Runs kept in the list; the oldest finished ones go first.
@@ -124,7 +127,7 @@ impl ScriptsPanel {
         let mut body = column![
             row![
                 text(folder).size(TEXT_SIZE).width(Length::Fill),
-                small_button(strings::SCRIPTS_REFRESH, Some(Message::Refresh)),
+                key_small(strings::SCRIPTS_REFRESH, Some(Message::Refresh)).id(REFRESH_ID),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center)
@@ -222,12 +225,15 @@ impl ScriptsPanel {
     }
 }
 
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(TEXT_SIZE))
+fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
+    key_button(text(label.to_owned()).size(TEXT_SIZE))
         .padding([2.0, 6.0])
         .style(button::secondary)
         .on_press_maybe(on_press)
-        .into()
+}
+
+fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
+    key_small(label, on_press).into()
 }
 
 impl PanelHost<crate::app::Message> for ScriptsPanel {
@@ -250,5 +256,32 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content()
             .map(|message| crate::app::Message::Automation(super::Message::Panel(message)))
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
+        if focused {
+            widget::operation::focus(REFRESH_ID)
+        } else {
+            Task::none()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::focus_probe::{Probe, named};
+
+    #[test]
+    fn focusing_the_panel_lands_on_the_refresh_button() {
+        let mut panel = ScriptsPanel::default();
+        let gained = PanelHost::focus_changed(&mut panel, true);
+        let lost = PanelHost::focus_changed(&mut panel, false);
+
+        let mut probe = Probe::new(PanelHost::view(&panel));
+        assert_eq!(probe.focused(), None, "nothing is focused before the hook");
+        assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
+        assert_eq!(probe.apply(gained), 1);
+        assert_eq!(probe.focused(), Some(named("scripts-refresh")));
     }
 }

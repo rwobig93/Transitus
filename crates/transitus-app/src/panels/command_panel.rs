@@ -19,8 +19,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 
-use iced::widget::{button, checkbox, column, pick_list, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::widget::{self, button, checkbox, column, pick_list, row, scrollable, text, text_input};
+use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{BroadcastPrefs, LineEnding, SendMode, SendTarget, TargetContext};
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
@@ -36,6 +36,8 @@ use crate::workspace::TabId;
 const PREFS_FILE: &str = "command-panel.toml";
 /// Rotating backups kept for the preferences and for each group file.
 const BACKUPS: usize = 3;
+/// The command input, the control that takes keyboard focus when the panel is focused (F6).
+const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
 const GAP: f32 = 4.0;
@@ -511,6 +513,7 @@ impl CommandPanel {
 
         let input = row![
             text_input(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
+                .id(INPUT_ID)
                 .on_input(|text| Message::InputChanged(Typed(text)))
                 .on_submit(Message::Send)
                 .size(TEXT_SIZE)
@@ -632,6 +635,14 @@ impl PanelHost<crate::app::Message> for CommandPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::CommandPanel)
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
+        if focused {
+            widget::operation::focus(INPUT_ID)
+        } else {
+            Task::none()
+        }
     }
 }
 
@@ -969,5 +980,21 @@ mod tests {
         let _ = panel.update(Message::RawToggled(true));
         drop(panel.content());
         drop(CommandPanel::new().content());
+    }
+
+    #[test]
+    fn focusing_the_panel_puts_keyboard_focus_in_the_command_input() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let (mut panel, ..) = fake_tabs(1);
+        let gained = PanelHost::focus_changed(&mut panel, true);
+        let lost = PanelHost::focus_changed(&mut panel, false);
+
+        let mut probe = Probe::new(PanelHost::view(&panel));
+        assert_eq!(probe.focused(), None, "nothing is focused before the hook");
+        assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
+        assert_eq!(probe.focused(), None);
+        assert_eq!(probe.apply(gained), 1);
+        assert_eq!(probe.focused(), Some(named("command-panel-input")));
     }
 }

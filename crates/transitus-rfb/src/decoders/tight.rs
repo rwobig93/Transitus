@@ -22,8 +22,8 @@ use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
 use super::common::{
-    MAX_RECT_BYTES, PixelBuffer, PixelCodec, ZlibStream, complete_on_slice, malformed,
-    read_bounded, read_compact_length,
+    MAX_RECT_BYTES, Pixel, PixelBuffer, PixelCodec, ZlibStream, complete_on_slice, malformed,
+    read_bounded, read_bounded_into, read_compact_length, trim_scratch,
 };
 use super::{TIGHT_ENCODING, TIGHT_PNG_ENCODING};
 use crate::decoder::{BoxFuture, DecodedRectangle, RectangleHeader, RfbDecoder};
@@ -58,6 +58,10 @@ pub enum TightVariant {
 pub struct TightDecoder {
     variant: TightVariant,
     streams: [ZlibStream; 4],
+    /// Compressed and filtered-pixel buffers reused across rectangles; each is cleared
+    /// before use, so a rectangle never sees bytes of an earlier one.
+    compressed: Vec<u8>,
+    pixel_data: Vec<u8>,
 }
 
 impl TightDecoder {
@@ -65,6 +69,8 @@ impl TightDecoder {
         Self {
             variant,
             streams: Default::default(),
+            compressed: Vec::new(),
+            pixel_data: Vec::new(),
         }
     }
 
@@ -115,8 +121,10 @@ impl TightDecoder {
                 decode_png(&image, &codec, &mut buffer)?;
             }
             basic if basic < 0x8 && self.variant == TightVariant::Tight => {
-                self.decode_basic(reader, basic, &codec, &mut buffer)
-                    .await?;
+                let outcome = self.decode_basic(reader, basic, &codec, &mut buffer).await;
+                trim_scratch(&mut self.compressed);
+                trim_scratch(&mut self.pixel_data);
+                outcome?;
             }
             other => {
                 return Err(malformed(format!(
@@ -135,23 +143,39 @@ impl TightDecoder {
         codec: &PixelCodec,
         buffer: &mut PixelBuffer,
     ) -> Result<(), RfbError> {
-        let stream = usize::from(nibble & 0x3);
+        let Self {
+            streams,
+            compressed,
+            pixel_data,
+            ..
+        } = self;
+        let stream = &mut streams[usize::from(nibble & 0x3)];
         let filter = if nibble & 0x4 != 0 {
             reader.read_u8().await?
         } else {
             FILTER_COPY
         };
         let (width, height) = (buffer.width(), buffer.height());
+        let bytes = codec.bytes_per_pixel();
         let tpixel = codec.tpixel_len();
 
         match filter {
             FILTER_COPY => {
-                let data = self
-                    .read_pixel_data(reader, stream, width * height * tpixel)
-                    .await?;
-                for (index, chunk) in data.chunks_exact(tpixel).enumerate() {
-                    let pixel = codec.tpixel_to_pixel(chunk)?;
-                    buffer.put(index % width, index / width, &pixel);
+                read_pixel_data(
+                    reader,
+                    stream,
+                    compressed,
+                    pixel_data,
+                    width * height * tpixel,
+                )
+                .await?;
+                // The rectangle buffer has the data's row-major layout, so the whole
+                // rectangle converts in one pass.
+                if codec.tpixel_is_rgb24() {
+                    let packer = codec.rgb_packer()?;
+                    packer.pack_slice(pixel_data, buffer.as_bytes_mut());
+                } else {
+                    buffer.as_bytes_mut().copy_from_slice(pixel_data);
                 }
             }
             FILTER_PALETTE => {
@@ -163,26 +187,19 @@ impl TightDecoder {
                 for _ in 0..colours {
                     palette.push(read_tpixel(reader, codec).await?);
                 }
-                let row_bytes = if colours == 2 {
-                    width.div_ceil(8)
-                } else {
-                    width
-                };
-                let data = self
-                    .read_pixel_data(reader, stream, row_bytes * height)
-                    .await?;
+                let bitmap = colours == 2;
+                let row_bytes = if bitmap { width.div_ceil(8) } else { width };
+                read_pixel_data(reader, stream, compressed, pixel_data, row_bytes * height).await?;
                 for y in 0..height {
-                    let row = &data[y * row_bytes..(y + 1) * row_bytes];
-                    for x in 0..width {
-                        let index = if colours == 2 {
-                            usize::from((row[x / 8] >> (7 - x % 8)) & 1)
-                        } else {
-                            usize::from(row[x])
-                        };
-                        let pixel = palette
-                            .get(index)
-                            .ok_or_else(|| malformed("Tight palette index out of range"))?;
-                        buffer.put(x, y, pixel);
+                    let row = &pixel_data[y * row_bytes..(y + 1) * row_bytes];
+                    let dst = buffer.row_mut(0, y, width);
+                    let valid = match bytes {
+                        4 => paint_indexed_row::<4>(dst, row, bitmap, &palette),
+                        2 => paint_indexed_row::<2>(dst, row, bitmap, &palette),
+                        _ => paint_indexed_row::<1>(dst, row, bitmap, &palette),
+                    };
+                    if !valid {
+                        return Err(malformed("Tight palette index out of range"));
                     }
                 }
             }
@@ -192,26 +209,28 @@ impl TightDecoder {
                         "Tight gradient filter is only supported for 24-bit RGB pixel formats",
                     ));
                 }
-                let data = self
-                    .read_pixel_data(reader, stream, width * height * 3)
-                    .await?;
-                let mut previous = vec![[0u8; 3]; width];
+                read_pixel_data(reader, stream, compressed, pixel_data, width * height * 3).await?;
+                let packer = codec.rgb_packer()?;
+                let row_len = width * 3;
+                let mut previous = vec![0u8; row_len];
+                let mut current = vec![0u8; row_len];
                 for y in 0..height {
-                    let mut current = vec![[0u8; 3]; width];
-                    for x in 0..width {
-                        for channel in 0..3 {
-                            let left = if x > 0 { current[x - 1][channel] } else { 0 };
-                            let above = previous[x][channel];
-                            let corner = if x > 0 { previous[x - 1][channel] } else { 0 };
-                            let predicted = (i32::from(left) + i32::from(above) - i32::from(corner))
-                                .clamp(0, 255) as u8;
-                            current[x][channel] =
-                                data[(y * width + x) * 3 + channel].wrapping_add(predicted);
-                        }
-                        let [r, g, b] = current[x];
-                        buffer.put(x, y, &codec.pack_rgb(r, g, b)?);
+                    let residuals = &pixel_data[y * row_len..(y + 1) * row_len];
+                    for (index, residual) in residuals.iter().enumerate() {
+                        // The pixel one to the left is three bytes back; it and the corner
+                        // are zero in the first column.
+                        let (left, corner) = if index >= 3 {
+                            (current[index - 3], previous[index - 3])
+                        } else {
+                            (0, 0)
+                        };
+                        let predicted = (i32::from(left) + i32::from(previous[index])
+                            - i32::from(corner))
+                        .clamp(0, 255) as u8;
+                        current[index] = residual.wrapping_add(predicted);
                     }
-                    previous = current;
+                    packer.pack_slice(&current, buffer.row_mut(0, y, width));
+                    std::mem::swap(&mut previous, &mut current);
                 }
             }
             other => {
@@ -220,26 +239,50 @@ impl TightDecoder {
         }
         Ok(())
     }
+}
 
-    /// Reads `len` bytes of filtered pixel data: raw when short, otherwise
-    /// a compact length followed by a chunk of the selected zlib stream.
-    async fn read_pixel_data<R: AsyncRead + Unpin + ?Sized>(
-        &mut self,
-        reader: &mut R,
-        stream: usize,
-        len: usize,
-    ) -> Result<Vec<u8>, RfbError> {
-        if len < MIN_COMPRESSED_LEN {
-            return read_bounded(reader, len, MIN_COMPRESSED_LEN).await;
-        }
-        let compressed_len = read_compact_length(reader).await?;
-        let compressed = read_bounded(reader, compressed_len, len + len / 4 + 1024).await?;
-        let data = self.streams[stream].inflate(&compressed, len)?;
-        if data.len() != len {
-            return Err(malformed("Tight zlib data is shorter than the rectangle"));
-        }
-        Ok(data)
+/// Reads `len` bytes of filtered pixel data into `data`: raw when short, otherwise a compact
+/// length followed by a chunk of the selected zlib stream. `data` holds exactly `len` bytes
+/// on success.
+async fn read_pixel_data<R: AsyncRead + Unpin + ?Sized>(
+    reader: &mut R,
+    stream: &mut ZlibStream,
+    compressed: &mut Vec<u8>,
+    data: &mut Vec<u8>,
+    len: usize,
+) -> Result<(), RfbError> {
+    if len < MIN_COMPRESSED_LEN {
+        return read_bounded_into(reader, len, MIN_COMPRESSED_LEN, data).await;
     }
+    let compressed_len = read_compact_length(reader).await?;
+    read_bounded_into(reader, compressed_len, len + len / 4 + 1024, compressed).await?;
+    stream.inflate_into(compressed, len, data)?;
+    if data.len() != len {
+        return Err(malformed("Tight zlib data is shorter than the rectangle"));
+    }
+    Ok(())
+}
+
+/// Paints one row of palette indices (one bit per pixel for a two-colour palette, otherwise
+/// one byte); false when an index names no colour.
+fn paint_indexed_row<const N: usize>(
+    dst: &mut [u8],
+    row: &[u8],
+    bitmap: bool,
+    palette: &[Pixel],
+) -> bool {
+    for (x, pixel) in dst.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+        let index = if bitmap {
+            usize::from((row[x / 8] >> (7 - x % 8)) & 1)
+        } else {
+            usize::from(row[x])
+        };
+        let Some(colour) = palette.get(index) else {
+            return false;
+        };
+        pixel.copy_from_slice(&colour[..N]);
+    }
+    true
 }
 
 async fn read_tpixel<R: AsyncRead + Unpin + ?Sized>(
@@ -257,15 +300,20 @@ async fn read_image<R: AsyncRead + Unpin + ?Sized>(reader: &mut R) -> Result<Vec
     read_bounded(reader, len, MAX_IMAGE_BYTES).await
 }
 
-fn write_rgb(
+/// Packs decoded image pixels of `S` bytes each (red, green and blue at `offsets`) into the
+/// rectangle buffer, which shares the image's row-major layout.
+fn write_rgb<const S: usize>(
     buffer: &mut PixelBuffer,
     codec: &PixelCodec,
-    rgb: impl Iterator<Item = (u8, u8, u8)>,
+    source: &[u8],
+    offsets: [usize; 3],
 ) -> Result<(), RfbError> {
-    let width = buffer.width();
-    for (index, (r, g, b)) in rgb.enumerate() {
-        buffer.put(index % width, index / width, &codec.pack_rgb(r, g, b)?);
+    if source.len() < S {
+        return Ok(());
     }
+    codec
+        .rgb_packer()?
+        .pack_strided::<S>(source, offsets, buffer.as_bytes_mut());
     Ok(())
 }
 
@@ -285,11 +333,7 @@ fn decode_jpeg(image: &[u8], codec: &PixelCodec, buffer: &mut PixelBuffer) -> Re
     if rgb.len() != width * height * 3 {
         return Err(malformed("JPEG did not decode to RGB"));
     }
-    write_rgb(
-        buffer,
-        codec,
-        rgb.as_chunks::<3>().0.iter().map(|[r, g, b]| (*r, *g, *b)),
-    )
+    write_rgb::<3>(buffer, codec, &rgb, [0, 1, 2])
 }
 
 fn decode_png(image: &[u8], codec: &PixelCodec, buffer: &mut PixelBuffer) -> Result<(), RfbError> {
@@ -312,25 +356,10 @@ fn decode_png(image: &[u8], codec: &PixelCodec, buffer: &mut PixelBuffer) -> Res
         return Err(malformed("PNG did not decode to 8 bits per channel"));
     }
     match color {
-        ColorType::Rgb => write_rgb(
-            buffer,
-            codec,
-            data.as_chunks::<3>().0.iter().map(|[r, g, b]| (*r, *g, *b)),
-        ),
-        ColorType::Rgba => write_rgb(
-            buffer,
-            codec,
-            data.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|[r, g, b, _]| (*r, *g, *b)),
-        ),
-        ColorType::Grayscale => write_rgb(buffer, codec, data.iter().map(|g| (*g, *g, *g))),
-        ColorType::GrayscaleAlpha => write_rgb(
-            buffer,
-            codec,
-            data.as_chunks::<2>().0.iter().map(|[g, _]| (*g, *g, *g)),
-        ),
+        ColorType::Rgb => write_rgb::<3>(buffer, codec, &data, [0, 1, 2]),
+        ColorType::Rgba => write_rgb::<4>(buffer, codec, &data, [0, 1, 2]),
+        ColorType::Grayscale => write_rgb::<1>(buffer, codec, &data, [0, 0, 0]),
+        ColorType::GrayscaleAlpha => write_rgb::<2>(buffer, codec, &data, [0, 0, 0]),
         ColorType::Indexed => Err(malformed("PNG palette was not expanded")),
     }
 }
@@ -824,5 +853,648 @@ mod tests {
         assert_eq!(TightJpegQuality::new(200).level(), 9);
         assert_eq!(TightCompressionLevel::new(0).wire_value(), -256);
         assert_eq!(TightCompressionLevel::new(9).wire_value(), -247);
+    }
+
+    /// The decoder before the 12-23 rewrite (per-pixel `tpixel_to_pixel`/`put`/`pack_rgb`
+    /// conversion, a fresh buffer per inflate, a `Vec` per gradient row), kept verbatim as the
+    /// byte-for-byte reference.
+    mod reference {
+        use std::io::Cursor;
+
+        use png::{BitDepth, ColorType, Decoder as PngDecoder, Transformations};
+        use tokio::io::{AsyncRead, AsyncReadExt};
+        use zune_core::bytestream::ZCursor;
+        use zune_core::colorspace::ColorSpace;
+        use zune_core::options::DecoderOptions;
+        use zune_jpeg::JpegDecoder;
+
+        use crate::decoders::common::{
+            MAX_RECT_BYTES, PixelBuffer, PixelCodec, ZlibStream, complete_on_slice, malformed,
+            read_bounded, read_compact_length,
+        };
+        use crate::decoders::tight::{
+            FILTER_COPY, FILTER_GRADIENT, FILTER_PALETTE, MAX_IMAGE_BYTES, MIN_COMPRESSED_LEN,
+            TightVariant,
+        };
+        use crate::error::RfbError;
+        use crate::pixel_format::PixelFormat;
+
+        pub struct ReferenceTight {
+            variant: TightVariant,
+            streams: [ZlibStream; 4],
+        }
+
+        impl ReferenceTight {
+            pub fn new(variant: TightVariant) -> Self {
+                Self {
+                    variant,
+                    streams: Default::default(),
+                }
+            }
+
+            /// Decodes one Tight payload held in memory for a `width` x `height`
+            /// rectangle. This is the entry point the fuzz target drives: it never
+            /// panics, and trailing bytes are ignored. The zlib streams persist
+            /// across calls as they do on a live connection.
+            pub fn decode_bytes(
+                &mut self,
+                data: &[u8],
+                width: u16,
+                height: u16,
+                pixel_format: &PixelFormat,
+            ) -> Result<Vec<u8>, RfbError> {
+                let mut reader = data;
+                complete_on_slice(self.decode_from(&mut reader, width, height, pixel_format))?
+            }
+
+            /// Reads exactly one Tight rectangle payload from `reader`.
+            pub async fn decode_from<R: AsyncRead + Unpin + ?Sized>(
+                &mut self,
+                reader: &mut R,
+                width: u16,
+                height: u16,
+                pixel_format: &PixelFormat,
+            ) -> Result<Vec<u8>, RfbError> {
+                let codec = PixelCodec::new(pixel_format)?;
+                let mut buffer = PixelBuffer::new(codec, width, height)?;
+                let control = reader.read_u8().await?;
+                for (index, stream) in self.streams.iter_mut().enumerate() {
+                    if control & (1 << index) != 0 {
+                        stream.reset();
+                    }
+                }
+
+                match control >> 4 {
+                    0x8 => {
+                        let pixel = read_tpixel(reader, &codec).await?;
+                        let (w, h) = (buffer.width(), buffer.height());
+                        buffer.fill_rect(0, 0, w, h, &pixel);
+                    }
+                    0x9 => {
+                        let image = read_image(reader).await?;
+                        decode_jpeg(&image, &codec, &mut buffer)?;
+                    }
+                    0xA if self.variant == TightVariant::TightPng => {
+                        let image = read_image(reader).await?;
+                        decode_png(&image, &codec, &mut buffer)?;
+                    }
+                    basic if basic < 0x8 && self.variant == TightVariant::Tight => {
+                        self.decode_basic(reader, basic, &codec, &mut buffer)
+                            .await?;
+                    }
+                    other => {
+                        return Err(malformed(format!(
+                            "unsupported Tight compression control nibble {other:#x} for {:?}",
+                            self.variant
+                        )));
+                    }
+                }
+                Ok(buffer.into_bytes())
+            }
+
+            async fn decode_basic<R: AsyncRead + Unpin + ?Sized>(
+                &mut self,
+                reader: &mut R,
+                nibble: u8,
+                codec: &PixelCodec,
+                buffer: &mut PixelBuffer,
+            ) -> Result<(), RfbError> {
+                let stream = usize::from(nibble & 0x3);
+                let filter = if nibble & 0x4 != 0 {
+                    reader.read_u8().await?
+                } else {
+                    FILTER_COPY
+                };
+                let (width, height) = (buffer.width(), buffer.height());
+                let tpixel = codec.tpixel_len();
+
+                match filter {
+                    FILTER_COPY => {
+                        let data = self
+                            .read_pixel_data(reader, stream, width * height * tpixel)
+                            .await?;
+                        for (index, chunk) in data.chunks_exact(tpixel).enumerate() {
+                            let pixel = codec.tpixel_to_pixel(chunk)?;
+                            buffer.put(index % width, index / width, &pixel);
+                        }
+                    }
+                    FILTER_PALETTE => {
+                        let colours = usize::from(reader.read_u8().await?) + 1;
+                        if colours < 2 {
+                            return Err(malformed("Tight palette must hold at least 2 colours"));
+                        }
+                        let mut palette = Vec::with_capacity(colours);
+                        for _ in 0..colours {
+                            palette.push(read_tpixel(reader, codec).await?);
+                        }
+                        let row_bytes = if colours == 2 {
+                            width.div_ceil(8)
+                        } else {
+                            width
+                        };
+                        let data = self
+                            .read_pixel_data(reader, stream, row_bytes * height)
+                            .await?;
+                        for y in 0..height {
+                            let row = &data[y * row_bytes..(y + 1) * row_bytes];
+                            for x in 0..width {
+                                let index = if colours == 2 {
+                                    usize::from((row[x / 8] >> (7 - x % 8)) & 1)
+                                } else {
+                                    usize::from(row[x])
+                                };
+                                let pixel = palette
+                                    .get(index)
+                                    .ok_or_else(|| malformed("Tight palette index out of range"))?;
+                                buffer.put(x, y, pixel);
+                            }
+                        }
+                    }
+                    FILTER_GRADIENT => {
+                        if !codec.tpixel_is_rgb24() {
+                            return Err(malformed(
+                                "Tight gradient filter is only supported for 24-bit RGB pixel formats",
+                            ));
+                        }
+                        let data = self
+                            .read_pixel_data(reader, stream, width * height * 3)
+                            .await?;
+                        let mut previous = vec![[0u8; 3]; width];
+                        for y in 0..height {
+                            let mut current = vec![[0u8; 3]; width];
+                            for x in 0..width {
+                                for channel in 0..3 {
+                                    let left = if x > 0 { current[x - 1][channel] } else { 0 };
+                                    let above = previous[x][channel];
+                                    let corner = if x > 0 { previous[x - 1][channel] } else { 0 };
+                                    let predicted = (i32::from(left) + i32::from(above)
+                                        - i32::from(corner))
+                                    .clamp(0, 255)
+                                        as u8;
+                                    current[x][channel] =
+                                        data[(y * width + x) * 3 + channel].wrapping_add(predicted);
+                                }
+                                let [r, g, b] = current[x];
+                                buffer.put(x, y, &codec.pack_rgb(r, g, b)?);
+                            }
+                            previous = current;
+                        }
+                    }
+                    other => {
+                        return Err(malformed(format!("unknown Tight filter id {other}")));
+                    }
+                }
+                Ok(())
+            }
+
+            /// Reads `len` bytes of filtered pixel data: raw when short, otherwise
+            /// a compact length followed by a chunk of the selected zlib stream.
+            async fn read_pixel_data<R: AsyncRead + Unpin + ?Sized>(
+                &mut self,
+                reader: &mut R,
+                stream: usize,
+                len: usize,
+            ) -> Result<Vec<u8>, RfbError> {
+                if len < MIN_COMPRESSED_LEN {
+                    return read_bounded(reader, len, MIN_COMPRESSED_LEN).await;
+                }
+                let compressed_len = read_compact_length(reader).await?;
+                let compressed = read_bounded(reader, compressed_len, len + len / 4 + 1024).await?;
+                let data = self.streams[stream].inflate(&compressed, len)?;
+                if data.len() != len {
+                    return Err(malformed("Tight zlib data is shorter than the rectangle"));
+                }
+                Ok(data)
+            }
+        }
+
+        async fn read_tpixel<R: AsyncRead + Unpin + ?Sized>(
+            reader: &mut R,
+            codec: &PixelCodec,
+        ) -> Result<[u8; 4], RfbError> {
+            let mut bytes = [0u8; 4];
+            let len = codec.tpixel_len();
+            reader.read_exact(&mut bytes[..len]).await?;
+            codec.tpixel_to_pixel(&bytes[..len])
+        }
+
+        async fn read_image<R: AsyncRead + Unpin + ?Sized>(
+            reader: &mut R,
+        ) -> Result<Vec<u8>, RfbError> {
+            let len = read_compact_length(reader).await?;
+            read_bounded(reader, len, MAX_IMAGE_BYTES).await
+        }
+
+        fn write_rgb(
+            buffer: &mut PixelBuffer,
+            codec: &PixelCodec,
+            rgb: impl Iterator<Item = (u8, u8, u8)>,
+        ) -> Result<(), RfbError> {
+            let width = buffer.width();
+            for (index, (r, g, b)) in rgb.enumerate() {
+                buffer.put(index % width, index / width, &codec.pack_rgb(r, g, b)?);
+            }
+            Ok(())
+        }
+
+        fn decode_jpeg(
+            image: &[u8],
+            codec: &PixelCodec,
+            buffer: &mut PixelBuffer,
+        ) -> Result<(), RfbError> {
+            let (width, height) = (buffer.width(), buffer.height());
+            let options = DecoderOptions::default()
+                .set_max_width(width)
+                .set_max_height(height)
+                .jpeg_set_out_colorspace(ColorSpace::RGB);
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(image), options);
+            let jpeg_error =
+                |error: zune_jpeg::errors::DecodeErrors| malformed(format!("JPEG: {error:?}"));
+            decoder.decode_headers().map_err(jpeg_error)?;
+            if decoder.dimensions() != Some((width, height)) {
+                return Err(malformed("JPEG dimensions do not match the rectangle"));
+            }
+            let rgb = decoder.decode().map_err(jpeg_error)?;
+            if rgb.len() != width * height * 3 {
+                return Err(malformed("JPEG did not decode to RGB"));
+            }
+            write_rgb(
+                buffer,
+                codec,
+                rgb.as_chunks::<3>().0.iter().map(|[r, g, b]| (*r, *g, *b)),
+            )
+        }
+
+        fn decode_png(
+            image: &[u8],
+            codec: &PixelCodec,
+            buffer: &mut PixelBuffer,
+        ) -> Result<(), RfbError> {
+            let (width, height) = (buffer.width(), buffer.height());
+            let mut decoder = PngDecoder::new(Cursor::new(image));
+            decoder.set_transformations(Transformations::normalize_to_color8());
+            let png_error = |error: png::DecodingError| malformed(format!("PNG: {error}"));
+            let mut reader = decoder.read_info().map_err(png_error)?;
+            if reader.info().size() != (width as u32, height as u32) {
+                return Err(malformed("PNG dimensions do not match the rectangle"));
+            }
+            let (color, depth) = reader.output_color_type();
+            let size = reader
+                .output_buffer_size()
+                .filter(|size| *size <= MAX_RECT_BYTES)
+                .ok_or_else(|| malformed("PNG output is too large"))?;
+            let mut data = vec![0u8; size];
+            reader.next_frame(&mut data).map_err(png_error)?;
+            if depth != BitDepth::Eight {
+                return Err(malformed("PNG did not decode to 8 bits per channel"));
+            }
+            match color {
+                ColorType::Rgb => write_rgb(
+                    buffer,
+                    codec,
+                    data.as_chunks::<3>().0.iter().map(|[r, g, b]| (*r, *g, *b)),
+                ),
+                ColorType::Rgba => write_rgb(
+                    buffer,
+                    codec,
+                    data.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|[r, g, b, _]| (*r, *g, *b)),
+                ),
+                ColorType::Grayscale => write_rgb(buffer, codec, data.iter().map(|g| (*g, *g, *g))),
+                ColorType::GrayscaleAlpha => write_rgb(
+                    buffer,
+                    codec,
+                    data.as_chunks::<2>().0.iter().map(|[g, _]| (*g, *g, *g)),
+                ),
+                ColorType::Indexed => Err(malformed("PNG palette was not expanded")),
+            }
+        }
+    }
+
+    use reference::ReferenceTight;
+
+    /// Deterministic xorshift so the fixtures are reproducible without a dependency.
+    struct Prng(u64);
+
+    impl Prng {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 32) as u32
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            self.next() as usize % bound
+        }
+
+        fn bytes(&mut self, count: usize) -> Vec<u8> {
+            (0..count).map(|_| self.next() as u8).collect()
+        }
+    }
+
+    fn formats() -> Vec<PixelFormat> {
+        let mut big_endian = PixelFormat::rgb_888();
+        big_endian.big_endian = true;
+        let mut high_byte = PixelFormat::rgb_888();
+        high_byte.red_shift = 24;
+        high_byte.green_shift = 16;
+        high_byte.blue_shift = 8;
+        let mut huge_shift = PixelFormat::rgb_888();
+        huge_shift.green_shift = 255;
+        huge_shift.blue_shift = 64;
+        let mut depth_32 = PixelFormat::rgb_888();
+        depth_32.depth = 32;
+        let mut narrow_red = PixelFormat::rgb_888();
+        narrow_red.red_max = 127;
+        let rgb565 = PixelFormat {
+            bits_per_pixel: 16,
+            depth: 16,
+            big_endian: true,
+            true_colour: true,
+            red_max: 31,
+            green_max: 63,
+            blue_max: 31,
+            red_shift: 11,
+            green_shift: 5,
+            blue_shift: 0,
+        };
+        let bgr233 = PixelFormat {
+            bits_per_pixel: 8,
+            depth: 8,
+            big_endian: false,
+            true_colour: true,
+            red_max: 7,
+            green_max: 7,
+            blue_max: 3,
+            red_shift: 0,
+            green_shift: 3,
+            blue_shift: 6,
+        };
+        let colour_map = PixelFormat {
+            bits_per_pixel: 8,
+            depth: 8,
+            big_endian: false,
+            true_colour: false,
+            red_max: 0,
+            green_max: 0,
+            blue_max: 0,
+            red_shift: 0,
+            green_shift: 0,
+            blue_shift: 0,
+        };
+        vec![
+            PixelFormat::rgb_888(),
+            big_endian,
+            high_byte,
+            huge_shift,
+            depth_32,
+            narrow_red,
+            rgb565,
+            bgr233,
+            colour_map,
+        ]
+    }
+
+    const GEOMETRIES: [(u16, u16); 8] = [
+        (1, 1),
+        (3, 2),
+        (7, 5),
+        (16, 16),
+        (33, 17),
+        (64, 64),
+        (65, 3),
+        (100, 40),
+    ];
+
+    fn new_compressor() -> Compress {
+        Compress::new(Compression::default(), true)
+    }
+
+    fn jpeg_image(rng: &mut Prng, width: u16, height: u16) -> Vec<u8> {
+        let rgb = rng.bytes(usize::from(width) * usize::from(height) * 3);
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 90)
+            .encode(&rgb, width, height, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        jpeg
+    }
+
+    fn png_image(rng: &mut Prng, width: u16, height: u16) -> Vec<u8> {
+        let (color, channels) = [
+            (png::ColorType::Rgb, 3),
+            (png::ColorType::Rgba, 4),
+            (png::ColorType::Grayscale, 1),
+            (png::ColorType::GrayscaleAlpha, 2),
+        ][rng.below(4)];
+        let pixels = rng.bytes(usize::from(width) * usize::from(height) * channels);
+        let mut png_bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png_bytes, u32::from(width), u32::from(height));
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+        png_bytes
+    }
+
+    /// One random rectangle payload: fill, copy, two-colour or many-colour palette, gradient
+    /// or an embedded image (PNG for TightPNG, otherwise JPEG), with stream-reset flags the
+    /// writer mirrors. `invalid` lets palette indices run past the palette.
+    fn random_rect(
+        rng: &mut Prng,
+        writer: &mut TightWriter,
+        format: &PixelFormat,
+        (width, height): (u16, u16),
+        png: bool,
+        invalid: bool,
+        gradient: bool,
+    ) -> Vec<u8> {
+        let codec = PixelCodec::new(format).unwrap();
+        let tpixel = codec.tpixel_len();
+        let (w, h) = (usize::from(width), usize::from(height));
+        let stream = rng.below(4);
+        let mask = if rng.below(5) == 0 { rng.below(16) } else { 0 } as u8;
+        for index in 0..4 {
+            if mask & (1 << index) != 0 {
+                writer.streams[index] = new_compressor();
+            }
+        }
+        let control = |nibble: usize| ((nibble as u8) << 4) | mask;
+        let kind = rng.below(6);
+        match if kind == 4 && !gradient { 1 } else { kind } {
+            0 => {
+                let mut payload = vec![control(8)];
+                payload.extend(rng.bytes(tpixel));
+                payload
+            }
+            1 => {
+                let mut payload = vec![control(stream)];
+                let data = rng.bytes(w * h * tpixel);
+                payload.extend(writer.data(stream, &data));
+                payload
+            }
+            2 | 3 => {
+                let colours = if rng.below(2) == 0 {
+                    2
+                } else {
+                    [3, 17, 256][rng.below(3)]
+                };
+                let mut payload = vec![control(4 | stream), FILTER_PALETTE, (colours - 1) as u8];
+                payload.extend(rng.bytes(colours * tpixel));
+                let data = if colours == 2 {
+                    rng.bytes(w.div_ceil(8) * h)
+                } else {
+                    let limit = if invalid { 256 } else { colours };
+                    (0..w * h).map(|_| rng.below(limit) as u8).collect()
+                };
+                payload.extend(writer.data(stream, &data));
+                payload
+            }
+            4 => {
+                let mut payload = vec![control(4 | stream), FILTER_GRADIENT];
+                let data = rng.bytes(w * h * 3);
+                payload.extend(writer.data(stream, &data));
+                payload
+            }
+            _ => {
+                let image = if png {
+                    png_image(rng, width, height)
+                } else {
+                    jpeg_image(rng, width, height)
+                };
+                let mut payload = vec![control(if png { 0xA } else { 0x9 })];
+                payload.extend(TightWriter::compact_length(image.len()));
+                payload.extend(image);
+                payload
+            }
+        }
+    }
+
+    /// Both decoders must agree on the output of valid rectangles; failures are compared by
+    /// outcome (which of several problems is reported first is not part of the contract).
+    fn assert_same(
+        new: &mut TightDecoder,
+        old: &mut ReferenceTight,
+        payload: &[u8],
+        (width, height): (u16, u16),
+        format: &PixelFormat,
+    ) -> bool {
+        let got = new.decode_bytes(payload, width, height, format);
+        let want = old.decode_bytes(payload, width, height, format);
+        match (got, want) {
+            (Ok(got), Ok(want)) => {
+                assert_eq!(got, want, "{width}x{height} output differs");
+                true
+            }
+            (Err(_), Err(_)) => false,
+            (got, want) => panic!(
+                "{width}x{height}: outcome differs, new ok={}, reference ok={}",
+                got.is_ok(),
+                want.is_ok()
+            ),
+        }
+    }
+
+    #[test]
+    fn rewrite_matches_the_reference_on_valid_streams_across_formats_and_rectangles() {
+        let mut rng = Prng(0x9E37_79B9_7F4A_7C15);
+        for format in formats() {
+            let rgb24 = PixelCodec::new(&format).unwrap().tpixel_is_rgb24();
+            for variant in [TightVariant::Tight, TightVariant::TightPng] {
+                // One decoder pair per format so the four zlib streams and the reused buffers
+                // carry over from rectangle to rectangle. Gradient rectangles fail before
+                // touching their stream outside 24-bit RGB formats, which would desynchronise
+                // the writer, so only those formats get them.
+                let (mut new, mut old) = (TightDecoder::new(variant), ReferenceTight::new(variant));
+                let mut writer = TightWriter::new();
+                let png = variant == TightVariant::TightPng;
+                let mut decoded = 0;
+                for _ in 0..5 {
+                    for geometry in GEOMETRIES {
+                        let payload = random_rect(
+                            &mut rng,
+                            &mut writer,
+                            &format,
+                            geometry,
+                            png,
+                            false,
+                            rgb24,
+                        );
+                        decoded += usize::from(assert_same(
+                            &mut new, &mut old, &payload, geometry, &format,
+                        ));
+                    }
+                }
+                if !format.true_colour {
+                    continue;
+                }
+                let wanted = if png { 5 } else { 20 };
+                assert!(decoded > wanted, "valid rectangles decode ({decoded})");
+            }
+        }
+    }
+
+    #[test]
+    fn rewrite_matches_the_reference_on_invalid_truncated_and_random_streams() {
+        let mut rng = Prng(0xD1B5_4A32_D192_ED03);
+        for format in formats() {
+            let mut failures = 0;
+            for variant in [TightVariant::Tight, TightVariant::TightPng] {
+                let png = variant == TightVariant::TightPng;
+                for geometry in GEOMETRIES {
+                    for _ in 0..6 {
+                        // Fresh decoders and writer per rectangle: a failure leaves the
+                        // writer and the decoders in different stream states.
+                        let mut writer = TightWriter::new();
+                        let payload =
+                            random_rect(&mut rng, &mut writer, &format, geometry, png, true, true);
+                        let mut variants = vec![payload.clone()];
+                        variants.push(payload[..rng.below(payload.len() + 1)].to_vec());
+                        let mut flipped = payload.clone();
+                        let at = rng.below(flipped.len());
+                        flipped[at] ^= 1 << rng.below(8);
+                        variants.push(flipped);
+                        let noise_len = 1 + rng.below(300);
+                        variants.push(rng.bytes(noise_len));
+                        for variant_payload in variants {
+                            failures += usize::from(!assert_same(
+                                &mut TightDecoder::new(variant),
+                                &mut ReferenceTight::new(variant),
+                                &variant_payload,
+                                geometry,
+                                &format,
+                            ));
+                        }
+                    }
+                }
+            }
+            assert!(failures > 0, "the corpus exercises failing rectangles");
+        }
+    }
+
+    #[test]
+    fn a_short_rectangle_after_a_large_one_never_reads_the_earlier_bytes() {
+        // The decoder reuses its inflate buffer: a later rectangle whose zlib data is shorter
+        // than its pixels must fail instead of picking up the previous contents.
+        let format = PixelFormat::rgb_888();
+        let mut writer = TightWriter::new();
+        let mut decoder = decoder();
+        let mut first = vec![0x00];
+        first.extend(writer.data(0, &vec![0xAB; 64 * 64 * 3]));
+        assert!(decoder.decode_bytes(&first, 64, 64, &format).is_ok());
+
+        let mut short = vec![0x00];
+        short.extend(writer.data(0, &[0xCD; 100]));
+        assert!(decoder.decode_bytes(&short, 8, 8, &format).is_err());
+
+        let mut small = vec![0x00];
+        small.extend(writer.data(0, &[7; 12]));
+        let data = decoder.decode_bytes(&small, 2, 2, &format).unwrap();
+        assert_eq!(data, [7, 7, 7, 0].repeat(4));
     }
 }

@@ -17,6 +17,9 @@
 #   PERF_BASE_PORT      first host port, default 16900 (three ports from it)
 #   VNC_E2E_SKIP_BUILD  1 reuses already built local images (as scripts/vnc-e2e.sh)
 #   PERF_VNC_SERVERS    servers to measure, default "tigervnc x11vnc wayvnc"
+#   PERF_TIGERVNC_OPENBOX  0 starts the TigerVNC image without its openbox supervisor
+#                       (OPENBOX_ENABLED=0); the image's supervisor has been seen exiting with
+#                       "daemon not healthy" while the bare Xvnc runs fine
 #   PERF_TEST_EXE       path of an already built perf_review test binary to run instead of cargo
 #   TRANSITUS_PERF_UNBUFFERED  1 reads the socket unbuffered (the 11-2 setup); default is the
 #                       BufReader the application uses
@@ -47,7 +50,8 @@ if [ -z "${VNC_E2E_SKIP_BUILD:-}" ]; then
     docker pull -q "$tigervnc_image" >/dev/null
 fi
 
-docker run -d --name perf-vnc-tigervnc -p "127.0.0.1:$base:5900" "$tigervnc_image" >/dev/null
+docker run -d --name perf-vnc-tigervnc ${PERF_TIGERVNC_OPENBOX:+-e "OPENBOX_ENABLED=$PERF_TIGERVNC_OPENBOX"} \
+    -p "127.0.0.1:$base:5900" "$tigervnc_image" >/dev/null
 docker run -d --name perf-vnc-x11vnc -p "127.0.0.1:$((base + 1)):5900" transitus-vnc-x11vnc:local >/dev/null
 docker run -d --name perf-vnc-wayvnc -p "127.0.0.1:$((base + 2)):5900" transitus-vnc-wayvnc:local >/dev/null
 

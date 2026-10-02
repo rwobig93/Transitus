@@ -12,6 +12,11 @@
 //! - `incremental`: incremental requests for the whole screen while something changes the
 //!   desktop continuously (the script's animation driver; typical case).
 //!
+//! `perf_hextile_decode_synthetic`, `perf_zrle_decode_synthetic` and
+//! `perf_tight_decode_synthetic` need no server: they time the decoders alone on generated
+//! payloads, a stable number for comparing decoder changes (run with `--ignored --nocapture
+//! synthetic` in release mode).
+//!
 //! CPU is the whole test process (single-threaded runtime), so it covers decoding plus the
 //! loopback socket reads and the update bookkeeping, not just the decoder function.
 
@@ -429,4 +434,304 @@ fn perf_hextile_decode_synthetic() {
             ms / f64::from(frames) / mpx
         ),
     );
+}
+
+/// Deterministic xorshift for the synthetic payloads.
+struct Prng(u64);
+
+impl Prng {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 33) as u32
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        self.next() as usize % bound
+    }
+}
+
+/// Sync-flushes `data` through `compressor` (one connection-long zlib stream segment).
+fn deflate_segment(compressor: &mut flate2::Compress, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 64);
+    compressor
+        .compress_vec(data, &mut out, flate2::FlushCompress::Sync)
+        .expect("compress");
+    out
+}
+
+fn compact_length(len: usize) -> Vec<u8> {
+    if len < 0x80 {
+        vec![len as u8]
+    } else if len < 0x4000 {
+        vec![(len & 0x7F) as u8 | 0x80, (len >> 7) as u8]
+    } else {
+        vec![
+            (len & 0x7F) as u8 | 0x80,
+            ((len >> 7) & 0x7F) as u8 | 0x80,
+            (len >> 14) as u8,
+        ]
+    }
+}
+
+/// Appends a ZRLE run length (the value minus one, in 255-steps).
+fn push_run_length(out: &mut Vec<u8>, run: usize) {
+    let mut extra = run - 1;
+    while extra >= 255 {
+        out.push(255);
+        extra -= 255;
+    }
+    out.push(extra as u8);
+}
+
+/// Uncompressed ZRLE tile data (CPIXELs are 3 bytes for the default RGB888 format) for a
+/// `width` x `height` frame, mixing solid, packed-palette, RLE, palette-RLE and raw tiles.
+fn synthetic_zrle_tiles(width: usize, height: usize, rng: &mut Prng) -> Vec<u8> {
+    let cpixel = |rng: &mut Prng, out: &mut Vec<u8>| {
+        let value = rng.next();
+        out.extend_from_slice(&value.to_le_bytes()[..3]);
+    };
+    let mut out = Vec::new();
+    for tile_y in (0..height).step_by(64) {
+        let tile_h = 64.min(height - tile_y);
+        for tile_x in (0..width).step_by(64) {
+            let tile_w = 64.min(width - tile_x);
+            let pixels = tile_w * tile_h;
+            match rng.below(20) {
+                0..=4 => {
+                    out.push(1);
+                    cpixel(rng, &mut out);
+                }
+                5..=9 => {
+                    let size = [2, 3, 4, 5, 8, 16][rng.below(6)];
+                    out.push(size as u8);
+                    for _ in 0..size {
+                        cpixel(rng, &mut out);
+                    }
+                    let bits = match size {
+                        2 => 1,
+                        3..=4 => 2,
+                        _ => 4,
+                    };
+                    for _ in 0..tile_h {
+                        // Runs of equal indices, as text and gradients produce.
+                        let mut index = rng.below(size);
+                        let mut row = vec![0u8; (tile_w * bits).div_ceil(8)];
+                        for column in 0..tile_w {
+                            if rng.below(4) == 0 {
+                                index = rng.below(size);
+                            }
+                            let bit = column * bits;
+                            row[bit / 8] |= (index as u8) << (8 - bits - bit % 8);
+                        }
+                        out.extend_from_slice(&row);
+                    }
+                }
+                10..=13 => {
+                    out.push(0x80 | 6);
+                    for _ in 0..6 {
+                        cpixel(rng, &mut out);
+                    }
+                    let mut left = pixels;
+                    while left > 0 {
+                        let run = (1 + rng.below(40)).min(left);
+                        left -= run;
+                        let index = rng.below(6) as u8;
+                        if run == 1 {
+                            out.push(index);
+                        } else {
+                            out.push(0x80 | index);
+                            push_run_length(&mut out, run);
+                        }
+                    }
+                }
+                14..=16 => {
+                    out.push(0x80);
+                    let mut left = pixels;
+                    while left > 0 {
+                        let run = (1 + rng.below(60)).min(left);
+                        left -= run;
+                        cpixel(rng, &mut out);
+                        push_run_length(&mut out, run);
+                    }
+                }
+                _ => {
+                    out.push(0);
+                    for _ in 0..pixels {
+                        cpixel(rng, &mut out);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Pure decode cost of synthetic 1280x800 ZRLE frames (no socket, no server).
+#[test]
+#[ignore = "performance review; run in release mode with --nocapture"]
+fn perf_zrle_decode_synthetic() {
+    use transitus_rfb::decoders::ZrleDecoder;
+    use transitus_rfb::pixel_format::PixelFormat;
+
+    let (width, height) = (1280usize, 800usize);
+    let format = PixelFormat::rgb_888();
+    let frames = 30usize;
+    let mut rng = Prng(0x2545_F491_4F6C_DD1D);
+    let mut compressor = flate2::Compress::new(flate2::Compression::new(6), true);
+    let mut payloads = Vec::new();
+    let mut inflated_bytes = 0usize;
+    for _ in 0..frames {
+        let tiles = synthetic_zrle_tiles(width, height, &mut rng);
+        inflated_bytes += tiles.len();
+        let compressed = deflate_segment(&mut compressor, &tiles);
+        let mut payload = (compressed.len() as u32).to_be_bytes().to_vec();
+        payload.extend_from_slice(&compressed);
+        payloads.push(payload);
+    }
+    let mut decoder = ZrleDecoder::new();
+    let start = Instant::now();
+    let mut checksum = 0u64;
+    for payload in &payloads {
+        let frame = decoder
+            .decode_bytes(payload, width as u16, height as u16, &format)
+            .expect("synthetic payload decodes");
+        checksum = checksum.wrapping_add(frame.iter().step_by(4099).map(|b| u64::from(*b)).sum());
+    }
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let mpx = width as f64 * height as f64 / 1e6;
+    report(
+        "zrle_decode_synthetic",
+        &format!(
+            "size={width}x{height} frames={frames} inflated_bytes_per_frame={} ms_per_frame={:.2} ms_per_mpx={:.2} checksum={checksum}",
+            inflated_bytes / frames,
+            ms / frames as f64,
+            ms / frames as f64 / mpx
+        ),
+    );
+}
+
+/// One synthetic Tight rectangle.
+struct TightRect {
+    width: u16,
+    height: u16,
+    payload: Vec<u8>,
+}
+
+/// Builds `frames` frames of lossless Tight rectangles of one variant, spread over the four
+/// zlib streams: `copy64` (64x64 copy-filter tiles, wayvnc's mix), `gradient64`,
+/// `palette2_strip` and `palette8_strip` (full-width strips, TigerVNC's mix).
+fn synthetic_tight_rects(name: &str, frames: usize, rng: &mut Prng) -> Vec<TightRect> {
+    let mut compressors: Vec<flate2::Compress> = (0..4)
+        .map(|_| flate2::Compress::new(flate2::Compression::new(2), true))
+        .collect();
+    let (rect_w, rect_h) = match name {
+        "copy64" | "gradient64" => (64usize, 64usize),
+        _ => (1280, 50),
+    };
+    let per_frame = 1280usize * 800 / (rect_w * rect_h);
+    let mut rects = Vec::new();
+    for index in 0..frames * per_frame {
+        let stream = index % 4;
+        let mut payload = vec![(stream as u8) << 4];
+        let data: Vec<u8> = match name {
+            "copy64" => {
+                // Mostly flat colours with some noise, as a desktop compresses.
+                let mut rgb = Vec::with_capacity(rect_w * rect_h * 3);
+                let mut colour = [rng.next() as u8, rng.next() as u8, rng.next() as u8];
+                for _ in 0..rect_w * rect_h {
+                    if rng.below(8) == 0 {
+                        colour = [rng.next() as u8, rng.next() as u8, rng.next() as u8];
+                    }
+                    rgb.extend_from_slice(&colour);
+                }
+                rgb
+            }
+            "gradient64" => {
+                payload[0] |= 0x40;
+                payload.push(2);
+                (0..rect_w * rect_h * 3)
+                    .map(|_| (rng.below(5) as u8).wrapping_sub(2))
+                    .collect()
+            }
+            strip => {
+                payload[0] |= 0x40;
+                payload.push(1);
+                let colours = if strip == "palette2_strip" { 2 } else { 8 };
+                payload.push((colours - 1) as u8);
+                for _ in 0..colours {
+                    for _ in 0..3 {
+                        payload.push(rng.next() as u8);
+                    }
+                }
+                if colours == 2 {
+                    (0..rect_w.div_ceil(8) * rect_h)
+                        .map(|_| {
+                            if rng.below(3) == 0 {
+                                rng.next() as u8
+                            } else {
+                                0
+                            }
+                        })
+                        .collect()
+                } else {
+                    let mut palette_index = 0u8;
+                    (0..rect_w * rect_h)
+                        .map(|_| {
+                            if rng.below(6) == 0 {
+                                palette_index = rng.below(colours) as u8;
+                            }
+                            palette_index
+                        })
+                        .collect()
+                }
+            }
+        };
+        let compressed = deflate_segment(&mut compressors[stream], &data);
+        payload.extend(compact_length(compressed.len()));
+        payload.extend_from_slice(&compressed);
+        rects.push(TightRect {
+            width: rect_w as u16,
+            height: rect_h as u16,
+            payload,
+        });
+    }
+    rects
+}
+
+/// Pure decode cost of synthetic lossless Tight rectangles per variant, in ms per megapixel.
+#[test]
+#[ignore = "performance review; run in release mode with --nocapture"]
+fn perf_tight_decode_synthetic() {
+    use transitus_rfb::decoders::{TightDecoder, TightVariant};
+    use transitus_rfb::pixel_format::PixelFormat;
+
+    let format = PixelFormat::rgb_888();
+    let mut rng = Prng(0x9E37_79B9_7F4A_7C15);
+    for name in ["copy64", "palette2_strip", "palette8_strip", "gradient64"] {
+        let rects = synthetic_tight_rects(name, 12, &mut rng);
+        let pixels: usize = rects
+            .iter()
+            .map(|rect| usize::from(rect.width) * usize::from(rect.height))
+            .sum();
+        let mut decoder = TightDecoder::new(TightVariant::Tight);
+        let start = Instant::now();
+        let mut checksum = 0u64;
+        for rect in &rects {
+            let data = decoder
+                .decode_bytes(&rect.payload, rect.width, rect.height, &format)
+                .expect("synthetic payload decodes");
+            checksum = checksum.wrapping_add(data.iter().step_by(37).map(|b| u64::from(*b)).sum());
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        report(
+            "tight_decode_synthetic",
+            &format!(
+                "variant={name} rects={} ms_per_mpx={:.2} checksum={checksum}",
+                rects.len(),
+                ms / (pixels as f64 / 1e6)
+            ),
+        );
+    }
 }

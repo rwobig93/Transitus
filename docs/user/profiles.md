@@ -1,0 +1,78 @@
+# Profiles
+
+Audience: end users who reuse terminal colors, highlight rules, keepalive behaviour and SSH algorithm choices across sessions
+
+A profile is a named, reusable set of options. Transitus has four kinds: color, highlight, keepalive and SSH algorithms. You create them in the **Profiles** dialog and mark one of each kind as the default. A session that says **Use default** gets that default when it connects
+
+## Status
+
+| Profile | Can be created and edited | Used when a session connects |
+| --- | --- | --- |
+| SSH algorithms | Yes | Yes. A session picks one, or uses the default, or the built-in **Modern** set |
+| Keepalive | Yes | Yes for the protocol and TCP probes, from the default profile only. There is no per-session choice. The custom keepalive is not sent yet |
+| Color | Yes | Not yet implemented. Terminals take their colors from the app theme (see [Settings](settings.md#theme)) |
+| Highlight | Yes | Not yet implemented. Saved rules are tested in the editor but not applied to live terminals. See [Highlighting](highlighting.md) |
+
+## Quickstart: make a keepalive profile the default
+
+1. Choose **Profiles** in the toolbar. The dialog has one tab per kind
+2. Open the **Keepalive** tab and choose **New profile**
+3. Enter a name, tick **Protocol keepalive** and enter `30` seconds
+4. Choose **Save**, then **Set as default**
+
+New SSH and Telnet connections now send keepalive probes. Sessions already open keep what they started with
+
+## Work with profiles
+
+| Task | How |
+| --- | --- |
+| Create | **New profile** on the tab of the kind you want |
+| Edit and save | Pick the profile in the list, change it, **Save**. Names are required, at most 80 characters and unique within a kind |
+| Default | **Set as default** marks one profile of the kind. **Remove default** clears it. The default is listed as `name (default)`. The default is stored in `profiles/defaults.toml` |
+| Delete | **Delete**, then confirm. A profile that sessions still use cannot be deleted until you choose what they use instead (**Reassign and delete**) |
+| Unsaved changes | Closing or switching asks **Discard your changes?** |
+
+Each profile is one TOML file in the data folder under `profiles/color`, `profiles/highlight`, `profiles/keepalive` or `profiles/ssh-config`, with the same atomic writes and backups as [sessions](folders.md#where-sessions-are-stored)
+
+## SSH algorithm profiles
+
+An SSH algorithm profile fixes which key exchange, host key, cipher and MAC algorithms Transitus offers, in order of preference: the server uses the first one it supports. Compression is a switch. The lists only offer algorithms Transitus can actually negotiate
+
+New sessions use the built-in **Modern** set. Old network gear sometimes offers only weak algorithms. For those devices create a profile that adds them and turn on **Allow legacy algorithms**:
+
+- A legacy algorithm is flagged where it is listed, and the profile cannot be saved with one unless **Allow legacy algorithms** is on
+- While it is on, a banner says so, whether or not a legacy algorithm is currently listed
+- Sessions using the profile show a warning in their status bar while open, and again when a legacy algorithm is actually negotiated
+- Transitus never falls back from a strict profile to a weaker one. A connection that fails stays failed
+- Key exchange extension markers (`ext-info`, strict key exchange) are always added by Transitus and cannot be listed
+
+Pick a profile per session on the General tab (**Algorithm profile**), or leave **Use default**. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
+
+## Keepalive profiles
+
+Keepalive stops idle connections from being dropped by firewalls and NAT. A profile can combine three probes:
+
+| Probe | What it does | Range |
+| --- | --- | --- |
+| Protocol keepalive | The connection's own probe, for example SSH keepalive requests, every N seconds. Optional **Give up after missed probes** | 1 to 86,400 seconds, 1 to 100 probes |
+| TCP keepalive | The operating system's probe, starting after N idle seconds | 1 to 86,400 seconds |
+| Custom keepalive | Text or key names (up to 256 bytes of text, up to 16 keys, names made of letters, digits and `+ - _`) to send every N seconds once the connection has been idle for M seconds | Repeat 1 to 86,400 seconds, idle 0 to 86,400 seconds |
+
+SSH sessions use the protocol probe (`keepalive@openssh.com`) and the TCP probe, and give up when the server stops answering. Telnet sessions use the TCP probe and a Telnet NOP as the protocol probe. If the connection ends because the server stopped answering, the tab says so
+
+The custom keepalive can be edited and saved, but it is not yet implemented in connections: nothing sends the text or keys
+
+## Color profiles
+
+A color profile holds the 16 ANSI colors plus background, foreground and cursor. Type each as `#rrggbb`, or choose **Import** and give the path of a scheme file: iTerm2 `.itermcolors`, Windows Terminal JSON or base16 YAML, up to 256 KiB. The preview below the colors is a small terminal showing the result, and an import fills the fields but is only kept when you **Save**
+
+Color profiles are not applied to terminals yet (see [Status](#status))
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "Sessions still use that profile" | Deleting a profile that sessions reference | Choose the replacement under **Those sessions will use**, then **Reassign and delete** |
+| "A session file cannot be read, so it is not known whether a session uses that profile" | A damaged session file blocks the safety check | Repair or remove the file, then retry |
+| "Another profile already has that name" | Names are unique per kind | Rename |
+| Legacy algorithm cannot be saved | **Allow legacy algorithms** is off | Turn it on only for the equipment that needs it |

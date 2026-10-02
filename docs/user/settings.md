@@ -1,0 +1,84 @@
+# Settings and data folders
+
+Audience: end users who change Transitus settings or need to find, back up or move its files
+
+Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module and the local automation API. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
+
+## Settings screen
+
+| Setting | Choices | Default | Notes |
+| --- | --- | --- | --- |
+| Theme | Dark, Light, Follow system | Dark | Also drives the terminal colors. See [Theme](#theme) |
+| Window mode | Central, Session list | Central | See [Window modes](window-modes.md) |
+| Clipboard write (OSC 52) | Allow, Ask each time, Deny | Allow | Lets a program on the remote side set your clipboard. See [terminal security](sessions.md#what-the-remote-host-may-do-to-your-terminal) |
+| Clipboard read (OSC 52) | Denied | Fixed | Shown for information, not configurable |
+| Title report | Denied | Fixed | Shown for information |
+| Terminal replies (DECRQSS, color queries) | Validated replies only | Fixed | Shown for information |
+| Hyperlink activation (OSC 8) | Confirmation required | Fixed | Shown for information |
+| PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
+| Local automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
+
+If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored
+
+### Theme
+
+Transitus ships a dark and a light theme. Custom themes are TOML files in the `themes` folder of the config folder, in the shape of the built-in `themes/dark.toml`:
+
+```toml
+id = "solar"
+name = "Solar"
+
+[palette]
+background = "#1b1d23"
+text = "#d7dae0"
+primary = "#4f8cff"
+success = "#4caf78"
+warning = "#e0a030"
+danger = "#e05561"
+```
+
+Every palette key is required and colors are `#rrggbb`. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark` or `light` replaces that built-in theme. A theme with another id is loaded but cannot be selected yet, because the **Theme** choice only offers Dark, Light and Follow system. The font is the bundled JetBrains Mono
+
+### Settings that only exist in the file
+
+`settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
+
+## Where files live
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Config folder | `%APPDATA%\Transitus` | `$XDG_CONFIG_HOME/Transitus`, else `~/.config/Transitus` |
+| Data folder | `%LOCALAPPDATA%\Transitus` | `$XDG_DATA_HOME/Transitus`, else `~/.local/share/Transitus` |
+| Log folder | `logs` in the data folder | `logs` in the data folder |
+
+Portable mode: if an empty file named `portable` sits next to the program (the portable zip and tarball ship one), Transitus keeps everything in a `data` folder next to it, with `config`, `logs` and `backups` inside. Delete the marker file to use the standard folders instead
+
+| File or folder | What it holds |
+| --- | --- |
+| Config: `settings.toml` | Your settings |
+| Config: `panel-layout.toml`, `workspace-layout.toml` | Panel sizes and pins, and the saved tab layout |
+| Config: `command-panel.toml` | Send panel line ending, confirmation threshold and history |
+| Config: `themes/` | Custom themes |
+| Data: `sessions/`, `folders/` | One file per session and folder |
+| Data: `profiles/` | One file per profile in `color`, `highlight`, `keepalive` and `ssh-config`, plus `defaults.toml` |
+| Data: `button-bars/`, `button-bar-assignments.toml`, `broadcast-groups/` | Button bars, which bar each session shows, and send groups |
+| Data: `ssh/known_hosts`, `rdp/certificates`, `vnc/known_servers` | Trusted SSH host keys, RDP certificates and VNC identities |
+| Data: `scripts/` | The script library |
+| Data: `session-logs/` | Session transcripts, when logging is on |
+
+The folders are created for your user only: mode `0700` on Linux, and on Windows they inherit the protection of your profile folder. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
+
+To back up Transitus, copy the config and data folders while it is not running. A built-in [export and import](import-export.md) for moving sessions between installs is not yet reachable from the app
+
+## Administrator policy
+
+An administrator can fix settings for every user: in the registry key `HKLM\Software\Policies\Transitus` on Windows, or in `/etc/transitus/policy.d/*.toml` on Linux. A setting that policy sets overrides the user's file and is shown locked. The policy pages for administrators are: [local API](../admin/local-api-policy.md), [changed server identities](../admin/changed-identity-policy.md), [update checks](../admin/update-check-policy.md), [Kerberos](../admin/kerberos.md), [smart card on Linux](../admin/smartcard-linux.md) and [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md)
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "Settings could not be loaded, so editing is disabled: ..." | `settings.toml` is unreadable | Fix or remove the file; an earlier copy is in `.backups` |
+| "The change was not saved: ..." | The config folder is not writable | Check permissions |
+| "Theme file ... was not loaded: ..." | The custom theme is invalid | Fix the field the message names |
+| A setting shows **Locked** | An administrator manages it | Ask your administrator |

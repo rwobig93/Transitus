@@ -1,0 +1,161 @@
+# Build, test and package
+
+Audience: developers who build Transitus from source, run its checks, or produce packages
+
+Transitus is a Cargo workspace. Everything repeatable - formatting, lint, tests, license checks, packaging, versioning - lives in `cargo xtask`, so a developer and the CI pipeline run the same code. [`scripts/xtask.sh`](../../scripts/xtask.sh) and [`scripts/xtask.ps1`](../../scripts/xtask.ps1) are thin wrappers around it
+
+## Quickstart: build and run
+
+Prerequisites: Git, and the toolchain below for your system. Rust itself comes from [`rust-toolchain.toml`](../../rust-toolchain.toml), which pins channel `1.98.1` with `clippy` and `rustfmt`; `rustup` installs it on the first `cargo` call. The workspace uses edition 2024
+
+1. Clone the repository and open its folder
+2. Build everything
+
+   ```bash
+   cargo build --workspace
+   ```
+
+3. Start the app. The binary is named `transitus`, although its crate is `transitus-app`
+
+   ```bash
+   cargo run --bin transitus
+   ```
+
+   A window opens with the Sessions panel. The command-line client is `cargo run --bin transitus-cli -- run-script --help`
+
+4. Check that your tree is healthy, the same checks CI runs
+
+   ```bash
+   cargo xtask ci
+   ```
+
+   It prints the four stages in order and stops at the first failure
+
+The first build is slow: `transitus-script` compiles Luau (C++) and QuickJS-NG (C) from source
+
+To keep your settings out of the way while developing, put an empty file named `portable` next to the built executable: Transitus then stores everything in a `data` folder beside it (see [Settings](../user/settings.md#where-files-live))
+
+## Prerequisites by system
+
+### Windows
+
+- Rust through [rustup](https://rustup.rs/), with the MSVC target (the default)
+- Visual Studio Build Tools with the C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), for the C and C++ dependencies
+- Packaging only: the .NET SDK and WiX v5 (`dotnet tool install --global wix`) for the MSI, and `git-cliff` for release notes. [Windows runner setup](windows-runner.md) installs all of them and the pinned versions with one script, [`scripts/setup-windows-runner.ps1`](../../scripts/setup-windows-runner.ps1)
+
+### Linux
+
+The CI image is Ubuntu 22.04 on purpose, so packages link against an older glibc. Other distributions work if they provide the same development packages:
+
+| Package | Needed for |
+| --- | --- |
+| `build-essential`, `pkg-config`, `libssl-dev` | Compilers, and linking of sys crates |
+| `libxkbcommon-dev`, `libgtk-3-dev` | The iced GUI |
+| `libpcsclite-dev` | Smart cards (PC/SC) |
+| `libudev-dev` | FIDO security keys over HID |
+| `softhsm2` | The PKCS#11 tests (a software token) |
+
+The GUI loads Wayland, X11, Vulkan and GL at run time, so a working graphics stack is needed to run it, not to build it. Kerberos support loads the system GSSAPI library at run time
+
+The full list, with every pinned tool version and checksum, is [`ci/linux/Dockerfile`](../../ci/linux/Dockerfile)
+
+### Developer tools
+
+| Tool | Used by | Install |
+| --- | --- | --- |
+| `cargo-nextest` | `cargo xtask test` (it falls back to `cargo test` with a warning) | `cargo install --locked cargo-nextest` |
+| `cargo-deny` | `cargo xtask deny` | `cargo install --locked cargo-deny` |
+| `cargo-about` | `cargo xtask third-party-notices` and every `package` | `cargo install --locked cargo-about --features cli` |
+| `git-cliff` | `changelog` and `release-notes` | `cargo install --locked git-cliff` |
+| `cargo-deb`, WiX, `linuxdeploy`, `appimagetool` | The deb, MSI and AppImage packages | See the packaging section |
+| `lefthook` | The local commit message hook | See [Contributing](contributing.md) |
+
+Use the versions in `ci/linux/Dockerfile` when you want to match CI. Python 3.11 or newer is optional: the Python-backed tests skip with a `SKIPPED` line without it
+
+## The xtask commands
+
+Run them as `cargo xtask <command>`
+
+| Command | What it does |
+| --- | --- |
+| `ci` | `fmt-check`, `lint`, `test`, `deny`, in order, stopping at the first failure |
+| `fmt-check` | `cargo fmt --all -- --check` |
+| `lint` | Checks that dev-only features are not enabled outside `[dev-dependencies]`, then `cargo clippy --workspace --all-targets -- -D warnings` |
+| `test` | `cargo nextest run --workspace` |
+| `deny` | `cargo deny check`: advisories, bans, licenses and sources |
+| `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
+| `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball` |
+| `version next` | The next version from Conventional Commits |
+| `changelog` | Regenerates `CHANGELOG.md` |
+| `commit-lint` | Lints a commit message, a ref range or a merge request title |
+| `release-notes`, `release-manifest` | Release steps, see [Release process](release-process.md) |
+| `third-party-notices` | Writes the third-party license file |
+
+Always start xtask through the alias or the wrappers: they build it into `target/xtask`. Running it from `target/debug` fails on Windows, because the nested `cargo nextest run` rebuilds xtask while it is running
+
+## Testing
+
+`cargo xtask test` runs every unit and integration test. A few groups need something extra:
+
+| Tests | Needs | Notes |
+| --- | --- | --- |
+| PKCS#11 smart card | SoftHSM2 | Set `TRANSITUS_REQUIRE_SOFTHSM=1` to fail instead of skipping |
+| Python runner and CLI | Python 3.11 or newer | Point `TRANSITUS_PYTHON` at an interpreter; `TRANSITUS_REQUIRE_PYTHON=1` fails instead of skipping |
+| GPU pixel tests in `transitus-app` | A wgpu adapter (WARP works on Windows) | `#[ignore]`: `cargo test -p transitus-app -- --ignored gpu_render` |
+| Real-server interop | Docker | [`scripts/`](../../scripts/): `sftp-e2e.sh`, `scp-e2e.sh`, `kerberos-e2e.sh`, `rdp-e2e.sh`, `rdp-smartcard-e2e.sh`, `vnc-e2e.sh`. Not part of `cargo xtask ci` |
+| Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
+| Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
+
+To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
+
+To try the terminal widget without a connection, run the app with `TRANSITUS_DEV_TERMINAL_DEMO=1`. `TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1` opens a remote display demo panel
+
+Criterion benchmarks for the terminal engine are in [`crates/transitus-term/benches`](../../crates/transitus-term/benches); `cargo bench -p transitus-term` runs them
+
+## API documentation
+
+Rustdoc is the reference for crate internals. Build and open it with
+
+```bash
+cargo doc --workspace --no-deps --open
+```
+
+Module-level docs explain each crate's contract; the [architecture](architecture.md) page says where to start
+
+## Packages
+
+`cargo xtask package <kind>` builds one package into `target/package/dist`, named `transitus-<version>-<os>-<arch>.<ext>`:
+
+| Kind | Output | Builds on |
+| --- | --- | --- |
+| `msi` | Windows installer, per-user by default, per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""` | Windows, WiX v5 |
+| `zip` | Windows portable archive | Windows |
+| `deb` | Debian or Ubuntu package | Linux, `cargo-deb` |
+| `appimage` | AppImage | Linux, `linuxdeploy` and `appimagetool` |
+| `tarball` | Linux portable archive | Linux |
+
+The version is `--version`, else `CI_COMMIT_TAG` without its `v`, else `0.0.0-dev`. Each package is staged from the same layout: `transitus`, `transitus-cli`, the `LICENSE`, the third-party notices, the bundled Python runtime and the `transitus` Python client. The portable archives also carry the empty `portable` marker. Per-format notes are in [`packaging/`](../../packaging/)
+
+Packages are built natively, so build the Linux ones on Linux; on Windows use the CI image with Docker and a named volume for `target/`, because a bind mount is too slow for the Python runtime's thousands of files
+
+### Third-party notices
+
+Every package includes `THIRD-PARTY-NOTICES`. It is generated, not committed:
+
+```bash
+cargo xtask third-party-notices
+```
+
+It runs `cargo about` with [`about.toml`](../../about.toml) over the workspace, renders one section per license with the crates that use it, and appends the notice for the bundled Python runtime, which `cargo about` cannot see. The default output is `target/package/THIRD-PARTY-NOTICES`; `--output` changes it
+
+`about.toml` mirrors the license policy of [`deny.toml`](../../deny.toml): the same allowed licenses and the same platforms, without dev-dependencies. The one non-permissive license in the tree is MPL-2.0 for `serialport`, accepted as a weak, file-level copyleft that applies to modifications of its own files. When `cargo deny check licenses` or `cargo about` fails after a dependency change, update the lists in both files together. To check the result, open the generated file and confirm that every license of the tree has a section and that `serialport` appears under MPL-2.0
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `Access is denied` when xtask runs tests on Windows | xtask was started from `target/debug` | Use `cargo xtask ...` or the wrappers |
+| rustc crashes with "no resolution for an import", or an rlib is missing | Parallel builds ran out of memory | Re-run; if it persists, `cargo clean -p <crate>`, then `cargo clean` |
+| `cargo about generate` fails on a license | A new dependency has a license outside the allowed list, or the platform scope in `about.toml` and `deny.toml` differ | Decide whether the license is acceptable, then update both files |
+| `no such command: about` | `cargo-about` is not installed | `cargo install --locked cargo-about --features cli` |
+| Build is slow or fills the disk | Every worktree builds its own `target/`, 13 GB or more | Delete the `target/` of finished worktrees |

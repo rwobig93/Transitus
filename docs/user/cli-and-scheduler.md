@@ -1,0 +1,59 @@
+# Command line and scheduled runs
+
+Audience: end users who run Transitus scripts without the window, from a terminal, cron or Windows Task Scheduler
+
+`transitus-cli run-script` runs a Lua, JavaScript or Python [script](scripting.md) without opening the Transitus window. Transitus has no scheduler of its own: cron or Task Scheduler start the runs, and the CLI gives them exit codes and a log file to report back with. The full guide is [Run scripts from the command line and on a schedule](../cli-scheduling.md); this page is the short version
+
+## Quickstart
+
+1. Save `hello.lua`
+
+   ```lua
+   print("sessions: " .. #transitus.sessions.list())
+   ```
+
+2. Run it
+
+   ```bash
+   transitus-cli run-script hello.lua
+   ```
+
+3. Read the result. The output is what the script printed, and the exit code is `0` on success
+
+`transitus-cli` is installed next to `transitus`. The GUI program accepts the same command line, so `transitus --run-script hello.lua` does the same without opening a window
+
+## Where the script runs
+
+| Situation | What happens |
+| --- | --- |
+| Transitus is running and its local API is on | The script drives the running app over the local API, including its open tabs. Vault entries can be listed but no secret is read |
+| Transitus is not running, the local API is off, or you pass `--headless` or `--data-dir` | The script runs headless on your saved sessions, folders, profiles and button bars. No tab can be opened and the vault is not available |
+
+Headless runs apply the same administrator policy as the window, and take a lock on the store so that two headless runs never write at once. The vault is not available to headless runs yet, because the unattended unlock is not implemented, so a scheduled script cannot type a stored password
+
+## Options and exit codes
+
+| Option | What it does |
+| --- | --- |
+| `--arg KEY=VALUE` | Passes an argument to the script (`transitus.args.KEY`). Names that look like credentials are refused |
+| `--headless`, `--data-dir DIR` | Run headless, optionally on another store |
+| `--timeout SECONDS` | Stop the run after this long. Default 3600, at most 86400 |
+| `--lock-wait SECONDS` | Wait for another headless run to finish with the store |
+| `--log FILE` | Append the output, framed by one line per run, to a file |
+| `--detach` | Start in the background and return at once |
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | The script failed |
+| `2` | Usage error |
+| `3` | Timed out |
+| `4` | Store busy |
+| `5` | Connection to the running Transitus failed |
+| `6` | Refused by policy: a Python script while the local API is off |
+| `7` | Internal error |
+| `130` | Interrupted |
+
+## Schedule it
+
+The guide has copy-paste setups: [cron on Linux](../cli-scheduling.md#schedule-a-run-with-cron-linux) and [Task Scheduler on Windows](../cli-scheduling.md#schedule-a-run-with-windows-task-scheduler). Never put a password, token or other secret on the command line or in a task definition

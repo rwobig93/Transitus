@@ -1,0 +1,54 @@
+# Folders and the session tree
+
+Audience: end users who organise and find their saved sessions
+
+The Sessions panel, docked on the left, shows your saved sessions in nested folders. Every session lives in a folder, so create a folder before the first session. The panel also has a quick connect bar and a search box
+
+## Quickstart: organise sessions
+
+1. Choose **New folder** at the top of the panel. A folder named `New folder` appears with its name ready to edit
+2. Type a name and choose **OK**
+3. Right-click the folder and choose **New session here...**, then fill in the [session dialog](sessions.md#create-and-edit-a-session)
+4. Drag a session onto another folder to move it
+
+## Work with the tree
+
+| Task | How |
+| --- | --- |
+| Open a session | Double-click it, or right-click and choose **Connect** |
+| Open several sessions | Select them (Ctrl+click toggles one, Shift+click selects a range), then choose **Connect selected (N)**. Each session opens in order |
+| Open or close a folder | Double-click it, or use the arrow. **Expand all** and **Collapse all** act on the whole tree |
+| Search | Type in **Search name, host or tag**. Matching sessions are shown with the folders that hold them. **Clear** resets it |
+| Create | **New folder** and **New session** at the top create inside the selected folder (or the folder of the selected session), or at the top level when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
+| Edit | Right-click a session and choose **Edit...** |
+| Rename | Right-click and choose **Rename**, type the name, choose **OK** |
+| Duplicate | Right-click a session and choose **Duplicate**. The copy is named `name (copy)`, then `name (copy 2)` and so on |
+| Delete | Right-click and choose **Delete...**, then confirm. Deleting a folder deletes the sessions and subfolders in it |
+| Move | Drag onto a folder to move into it, or onto a session to move next to it. While you drag a folder, a **Drop here for the top level** strip appears below the list |
+
+The right-click menu opens as a row of actions above the list, because the toolkit cannot place a menu at the pointer
+
+Folders are listed first, then sessions, each sorted by name without regard to case. There is no manual ordering. A folder cannot be moved into itself or into one of its own subfolders
+
+Names have at most 128 characters and no control characters. The tree shows each session's protocol next to its name
+
+### Quick connect
+
+The bar at the bottom of the panel opens an ad hoc connection without saving anything. Choose SSH, Telnet, RDP or VNC, type `host` or `host:port` (IPv6 as `[2001:db8::1]:2222`), and choose **Connect**. The default ports are 22, 23, 3389 and 5900. A quick connect that you want to keep has to be recreated as a saved session
+
+### Changes from outside
+
+The tree reloads when sessions change on disk, for example when a [script](scripting.md) or another Transitus window edits them. If a session file cannot be read, the tree skips it and shows how many files were skipped. Folders whose parent is missing, and folder loops, are shown at the top level instead of failing
+
+## Where sessions are stored
+
+Each session and folder is one TOML file in the data folder: `sessions/<id>.toml` and `folders/<id>.toml`. Writes are atomic, and up to five earlier copies of each file are kept in a `.backups` folder next to it, so a damaged file falls back to the newest valid copy. Files hold no passwords: a session only refers to a vault credential by id. See [Settings](settings.md#where-files-live) for the folder locations
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "No sessions yet. Create a folder to start." | The tree is empty | Choose **New folder**, then create a session in it |
+| "The session store is not available" | The data folder cannot be opened | Check permissions on the data folder |
+| "N files could not be read and are not shown" | Hand-edited or damaged session files | Fix or remove the named files; backups are in the `.backups` folder |
+| "A session must be inside a folder" | You tried to drop a session on the top level | Drop it on a folder |

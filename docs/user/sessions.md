@@ -1,0 +1,146 @@
+# Sessions
+
+Audience: end users who save connections and open them as terminal tabs
+
+A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or VNC), the address and the protocol's options. Sessions live in folders in the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions and the terminal protocols; RDP and VNC are in [Remote desktop](remote-desktop.md)
+
+## Quickstart: connect over SSH
+
+1. In the Sessions panel on the left, choose **New folder**, then **New session** (a session always lives in a folder)
+2. Enter a name, a host and choose **SSH** as the protocol. The port starts at 22
+3. Choose **Save**
+4. Double-click the session in the tree. A tab opens and asks for your user name
+5. Accept the host key if it is the first connection to that host (see [Host keys](#host-keys)), then answer the password or passphrase prompt
+
+The tab shows the session's status bar with the connection state. The session is connected when it reads **Connected**
+
+For a one-off connection without saving anything, use the quick connect bar at the bottom of the Sessions panel: pick SSH, Telnet, RDP or VNC, type `host` or `host:port` and choose **Connect**. `[2001:db8::1]:2222` and a bare IPv6 address are accepted; `user@host` and URLs are refused
+
+## Create and edit a session
+
+Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Edit...** in a session's menu. The dialog has a **General** tab and one tab for the session's protocol. Fields that fail validation are marked, and **Save** is refused until they are fixed
+
+| Field | Applies to | Notes |
+| --- | --- | --- |
+| Name | all | Shown in the tree. At most 128 characters, no control characters |
+| Folder | all | The folder must exist |
+| Protocol | all | SSH, Telnet, Serial, RDP or VNC |
+| Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
+| Credential | all | A vault credential, or none. See [Vault](vault.md) |
+| Jump host | SSH, Telnet, RDP, VNC | Another saved session to connect through. A loop is refused. An RDP session with a jump host or proxy is not connected: RDP through a jump host is not available yet |
+| Authentication | SSH | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
+| Algorithm profile | SSH | **Use default** or a saved [SSH algorithm profile](profiles.md) |
+| Terminal type | Telnet | Defaults to `xterm` |
+| Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
+
+Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
+
+An administrator policy can lock the jump host field (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only
+
+## Open, reconnect and close
+
+- Double-click a session, choose **Connect** in its menu, or select several sessions and choose **Connect selected (N)**
+- Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
+- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab
+- SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
+- Closing a tab ends its connection and frees its scrollback
+
+When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal and RDP tabs, **Start fresh** discards it. VNC tabs come back as placeholders and are not reconnected
+
+## SSH
+
+### User name
+
+Saved sessions do not store a user name yet. Transitus asks for it when you connect and remembers it until you close Transitus. The same name is used for jump hosts on the way
+
+### Authentication
+
+Transitus first asks the server which methods it accepts, then tries the method the session names, then the others in this order: public key, Kerberos (`gssapi-with-mic`), keyboard interactive, password. Every source available on your machine is used:
+
+| Method | Sources, in order |
+| --- | --- |
+| Public key | SSH agent, the vault credential's key and the default key files `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, security keys (`~/.ssh/id_ed25519_sk`, `id_ecdsa_sk`), smart cards (Windows CNG, or PKCS#11 when a module path is set under [Settings](settings.md)) |
+| Kerberos | The system ticket (SSPI on Windows, the system GSSAPI library on Linux) |
+| Password | The vault credential's password, then a password prompt |
+
+Passphrases, PINs, security key touches and keyboard-interactive questions appear as dialogs over the window. Without an unlocked vault, saved credentials cannot be read and Transitus asks for the password instead (see [Vault](vault.md)). For the platform setup of Kerberos and smart cards see the admin pages [Kerberos](../admin/kerberos.md) and [Smart card on Linux](../admin/smartcard-linux.md)
+
+### Host keys
+
+Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) and also reads your OpenSSH `~/.ssh/known_hosts`, which it never writes to
+
+| Situation | What happens |
+| --- | --- |
+| Unknown host | A dialog shows the key type and SHA256 fingerprint. **Reject**, **Accept once** or **Accept and remember**. Compare the fingerprint with one from the server's administrator first |
+| Host certificate from a trusted `@cert-authority` | Accepted if the certificate is valid for the host |
+| Changed host key | The connection is refused. To trust the new key, verify it out of band and type its SHA256 fingerprint into the dialog. A host that now offers a key of a different type than before is treated as changed |
+| Revoked key (`@revoked`) | Refused, no override |
+
+An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md))
+
+### Algorithms and legacy equipment
+
+New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar
+
+### Warnings you may see
+
+The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), and a stopped session log. Agent forwarding, X11 forwarding and port forwarding are not enabled by sessions today (see [Forwarding](forwarding.md))
+
+### Keepalive
+
+Sessions use the default [keepalive profile](profiles.md) if one is set. There is no per-session keepalive choice yet
+
+### Jump hosts and proxies
+
+Choosing a **Jump host** connects through that saved session first, like OpenSSH `ProxyJump`. The jump host can itself have a jump host, so a chain can have several hops, and each hop verifies its own host key. A session can also carry an HTTP CONNECT or SOCKS proxy in its stored data; the dialog does not edit those and shows them as **Configured proxy (kept as is)**. A loop is detected before anything connects
+
+## Telnet
+
+Telnet sends everything, including passwords, unencrypted. A warning that cannot be dismissed stays in the status bar. Transitus negotiates echo, suppress-go-ahead, binary, window size and terminal type. The status bar shows whether the server echoes your input. Use Telnet only on trusted networks, or through a jump host
+
+## Serial
+
+Pick the device, baud rate and line settings. If the device is unplugged the tab shows **Reconnecting** and resumes when it returns
+
+## Terminal behaviour
+
+### Keys and clipboard
+
+| Action | Keys |
+| --- | --- |
+| Copy the selection | Ctrl+Shift+C or Ctrl+Insert |
+| Paste | Ctrl+Shift+V or Shift+Insert, or middle click |
+| Scroll history by page | Shift+PageUp and Shift+PageDown |
+| Select cells, a block, a word, a line | Drag, Alt+drag, double click, triple click |
+| Open a link | Ctrl+click, then confirm |
+| Cancel a running paste | Escape |
+
+Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off. A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+
+### What the remote host may do to your terminal
+
+Programs on the remote side can send escape sequences. Transitus gates the ones that touch your machine:
+
+| Action | Default | Configurable |
+| --- | --- | --- |
+| Write to your clipboard (OSC 52) | Allowed. Text that is not UTF-8 or holds control characters other than tab and line breaks asks first | Yes: Settings, Allow / Ask each time / Deny |
+| Read your clipboard (OSC 52) | Denied | No |
+| Report the window title (`CSI 20 t`, `CSI 21 t`) | Denied | No |
+| Replies to terminal queries (DECRQSS, color queries) | Only validated, length-limited replies | No |
+| Open a hyperlink (OSC 8) | Asks first, shows the real target, only `http`, `https` and `mailto` | No |
+
+Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set it to **Ask each time** or **Deny** under [Settings](settings.md). An administrator can lock this setting
+
+### Session logging
+
+Transcript logging is off by default and has no switch in the window yet. To turn it on set `session_logging_default = true` in `settings.toml` (see [Settings](settings.md)). Logs are written to `session-logs` in the data folder as plain text, one file per connection named `{host}_{session}_{date}_{time}.log`, rotated at 16 MiB. A transcript is not redacted: it contains everything the host printed, including anything echoed. An administrator can force logging off
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
+| "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
+| Password asked although a credential is chosen | No vault is unlocked, and the app has no unlock flow yet | Type the password. See [Vault](vault.md) |
+| "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |
+| Warning "does not support strict key exchange" | The server is vulnerable to Terrapin | Update the server's SSH software |

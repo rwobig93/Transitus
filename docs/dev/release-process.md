@@ -17,6 +17,18 @@ Which commits are releasable, and the pre-1.0 bump rule, is defined in [`xtask/s
 
 A Maintainer can also cut a release by pushing a `vX.Y.Z` tag by hand; the tag pipeline is identical
 
+## Versions
+
+Versions come from Conventional Commits, and only the header counts: a `!` before the colon is the one breaking-change signal, and a `BREAKING CHANGE:` footer without it is rejected by [commit lint](../../CONTRIBUTING.md#breaking-changes). While the major version is 0, which it is until the first deliberate 1.0.0:
+
+| Commit type | Next version |
+| --- | --- |
+| `!` (any type), `feat` | Minor bump, for example `0.3.1` to `0.4.0` |
+| `fix`, `perf`, `refactor`, `revert` | Patch bump |
+| `docs`, `chore`, `ci`, `test`, `build`, `style` | No release |
+
+With no `v*` tag yet, the first release is `0.1.0`. From 1.0 on, `!` bumps the major and `feat` the minor. Preview the next version with `cargo xtask version next`; its output is the version, or `<version> (no release)`. A built package takes its version from `--version`, else `CI_COMMIT_TAG`, else `0.0.0-dev`, so a local build is never mistaken for a release. `cargo xtask changelog` and `cargo xtask release-notes --tag vX.Y.Z` render the notes with git-cliff, using [`cliff.toml`](../../cliff.toml)
+
 ## Pipeline jobs
 
 Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`scripts/release/`](../../scripts/release/) so they can be run and tested locally
@@ -43,7 +55,9 @@ Every asset is uploaded to the Generic Package Registry as package `transitus`, 
 - `release-manifest.json` - schema version, name, version, tag, commit, and each asset's name, kind, OS, architecture, size and SHA-256
 - `release-manifest.json.minisig` - minisign signature by key `23E96C26D7128E8C`
 
-The manifest carries the version so the update client can refuse a version lower than or equal to the installed one
+The manifest carries the version so the update client can refuse a version lower than or equal to the installed one. The `transitus-update` crate finds the latest release, verifies this manifest against either embedded minisign key, checks each asset SHA256 and installs per install type, but the app does not call it yet. The user and admin pages for updates are [Updates](../user/updates.md) and [Update check policy](../admin/update-check-policy.md)
+
+Every package contains the `LICENSE` and a `THIRD-PARTY-NOTICES` file generated at build time, see [Third-party notices](build.md#third-party-notices)
 
 Verify a download by hand:
 

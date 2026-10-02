@@ -1,0 +1,59 @@
+# Tabs and tiles
+
+Audience: end users who work with several sessions side by side
+
+The workspace in the middle of the window holds your open sessions. It is divided into tiles, and each tile has its own tab bar and shows its active tab. One tile with several tabs behaves like a normal tabbed window; several tiles show several sessions at once
+
+## Quickstart: two sessions side by side
+
+1. Connect to a session. It opens in a tab in the only tile
+2. Press Ctrl+Shift+E to split the tile side by side, or use the **|** button in the tile's header
+3. Connect to a second session. It opens in the focused tile
+4. Drag the divider between the tiles to resize them
+5. Press Ctrl+Shift+X to maximize the focused tile, and again to restore the layout
+
+## Tabs
+
+| Task | How |
+| --- | --- |
+| New tab | **+** in the tile's tab bar, or Ctrl+Shift+T. It is an empty terminal named `Terminal N` that is not connected to anything |
+| Switch tab | Click it, or Ctrl+Tab and Ctrl+Shift+Tab for the next and previous tab of the focused tile |
+| Close tab | **x** on the tab, or Ctrl+Shift+W. Closing a tab ends its connection and frees its scrollback |
+| Reorder | Drag a tab onto another tab's slot |
+| Move to another tile | Drag it onto the middle of that tile |
+| Split it off | Drag it onto the edge of a tile: a new tile opens on that side |
+| Move to its own window | Drag it out of the window. See [Window modes](window-modes.md) |
+
+A tab is named after its session. Press Escape to cancel a drag
+
+## Tiles
+
+| Task | How |
+| --- | --- |
+| Split side by side | **\|** button, or Ctrl+Shift+E |
+| Split one above the other | **-** button, or Ctrl+Shift+O |
+| Resize | Drag the divider. Neither side can shrink below 5 percent |
+| Maximize or restore | **[]** and **][** buttons, or Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
+| Name a tile | **Aa** button, or Ctrl+Shift+L, then type a name. Without one, the tile shows its active tab's title |
+| Move focus | Click, or Alt+Shift+Arrow keys to the tile in that direction |
+| Close a tile | **X** button. This closes the tile and all its tabs |
+
+A split always makes two equal halves. A tile whose last tab closes is closed too, except the last remaining tile, so the workspace never disappears. Only the active tab of each tile is drawn; the others keep running
+
+RDP and VNC tabs sit in tiles like terminal tabs. [Multi-session send](broadcast.md) can target all tabs of a window, or the tab showing in each tile
+
+## Saved layout
+
+The layout of the main window is saved after every change to `workspace-layout.toml` in the config folder. The next time Transitus starts with a layout that holds something, it asks **Restore the previous layout (N tabs in M tiles)?** Choose **Restore** to reopen the tabs and reconnect them, or **Start fresh**. Saving pauses while the question is open. A damaged layout file falls back to an earlier copy, or to a fresh start. Layouts of extra windows are not saved
+
+## Known limits
+
+- The terminal does not reserve the workspace shortcuts, so the program on the remote side may also receive some of them, for example Alt+Shift+Arrow as an escape sequence
+- Buttons in the tab bar and tile headers can be used with the mouse. Keyboard focus traversal for those buttons is not implemented. Use the shortcuts above for the keyboard
+- There is no high-contrast theme. Transitus makes no claim of conformance to an accessibility standard
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "Content of type ... is not available in this version" | The saved layout holds a tab kind this version cannot show, for example a VNC tab | Close the tab and reconnect from the session tree |

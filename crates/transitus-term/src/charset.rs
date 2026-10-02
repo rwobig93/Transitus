@@ -111,6 +111,13 @@ impl CharsetState {
         }
     }
 
+    /// True when [`Self::map`] would return every character unchanged and
+    /// consume nothing: no pending single shift and US ASCII in GL.
+    #[inline(always)]
+    pub fn is_identity(&self) -> bool {
+        self.single_shift.is_none() && self.sets[self.gl] == Charset::Ascii
+    }
+
     /// Maps a printable character through the active set, consuming any
     /// single shift.
     pub fn map(&mut self, c: char) -> char {

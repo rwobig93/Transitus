@@ -20,9 +20,25 @@
 //! ```
 //!
 //! Plain ASCII measured slower than the mixed stream: every byte of it is a printed
-//! character, while part of the mixed stream is escape bytes that print nothing. This points
-//! at per-character grid work (not escape parsing) as the cost to look at first; it was not
-//! profiled here.
+//! character, while part of the mixed stream is escape bytes that print nothing. Profiled
+//! in 12-20 (Linux `perf`, then callgrind for instruction counts): the cost was spread over
+//! the per-character path (`print_char`, `Grid::print`, `Row::put`, a few reallocations per
+//! row), not one hot spot, and `vte` itself decodes 1 GB/s. The fix is structural. Printable
+//! ASCII is queued in a `PlainRun` and written to the cursor row in one go (see the parser's
+//! "Plain text runs" docs); scrolled rows reuse their allocation and the evicted history
+//! row's; grapheme segmentation is skipped between characters that cannot cluster (ASCII,
+//! kana, CJK, ...) and the `AttrTable` checks its last four values before hashing. After
+//! (2026-10-02, same host and command, quiet host, `-- parser/`):
+//!
+//! ```text
+//! parser/mixed_100mib        time: [1.8730 s 1.9069 s 1.9529 s]  thrpt: [53.694 MB/s 54.992 MB/s 55.987 MB/s]
+//! parser/plain_ascii_100mib  time: [778.71 ms 799.20 ms 821.22 ms]  thrpt: [127.69 MB/s 131.21 MB/s 134.66 MB/s]
+//! ```
+//!
+//! (The same command with the host loaded by parallel builds read 40.8-45.0 and 78.0-95.8
+//! MB/s; this host is shared, so compare runs taken back to back.) The per-chunk numbers of
+//! `perf_review` (`scripts/perf-review/run.sh term`, 64 MiB streams, median of 3 runs) went
+//! from 18.2 and 13.7 MB/s to 54-56 and 128-136 MB/s.
 //!
 //! `parser_costly` (12-1) feeds one 64 KiB chunk of sequences whose cost is out of proportion
 //! to their size on a 50x200 window: REP (`X` + `CSI 65535 b`), REP in insert mode with a

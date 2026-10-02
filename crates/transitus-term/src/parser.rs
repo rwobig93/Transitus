@@ -33,6 +33,23 @@
 //! the end, so input goes to it in slices of [`FEED_SLICE_BYTES`] to bound the
 //! overshoot. [`TermParser::feed_work`] reports what the last call spent.
 //!
+//! # Plain text runs
+//!
+//! Printable ASCII is nearly all of a busy terminal's input, so `print` queues
+//! it in an [`AsciiRun`] instead of walking the grid for every character: the
+//! run is written to the cursor row in one go by `Performer::flush_run`, which
+//! every other callback (controls, escape, CSI, OSC and DCS dispatch) and the
+//! end of [`TermParser::feed`] call first. A character only joins a run when
+//! printing it right away would be indistinguishable: US ASCII in GL, no insert
+//! mode, no open or remembered hyperlink, nothing before the cursor it could
+//! form a cluster with, no pending wrap, and room left on the row. Anything
+//! else flushes and takes the general path (`print_general`). The work each
+//! queued character owes (one unit) is charged at the flush and counted
+//! meanwhile by `Performer::work_exhausted`, so budget stops fall at the same
+//! byte as before. `tests` compare every observable (grid, history, cursor,
+//! `REP` character, text sink, work and bytes consumed per call) against a
+//! parser forced onto the general path.
+//!
 //! # Security
 //!
 //! Clipboard access, title and state reports, and hyperlink activation go
@@ -48,12 +65,12 @@ use vte::{Params, Perform};
 use crate::charset::{Charset, CharsetState};
 use crate::csi::{Modes, TabStops};
 use crate::gate::{ClipboardRead, ClipboardWrite, Query, SecurityGate, Verdict};
-use crate::grid::{Grapheme, Grid};
+use crate::grid::{AsciiRun, Grapheme, Grid};
 use crate::osc::{Hyperlink, HyperlinkStore, Palette, Titles};
 use crate::reflow::ReflowStatus;
 use crate::reply::ReplyChannel;
 use crate::scrollback::Scrollback;
-use crate::work::{Costs, WorkMeter};
+use crate::work::{Costs, LinkCost, WorkMeter};
 
 /// The OSC/DCS payload bound, owned by the security policy.
 pub use crate::security_gate::MAX_SEQUENCE_BYTES;
@@ -143,6 +160,11 @@ pub(crate) struct Performer {
     pending_reads: usize,
     pub(crate) rejected: u64,
     pub(crate) work: WorkMeter,
+    /// Printable ASCII queued for the grid, see [`Self::flush_run`].
+    run: AsciiRun,
+    /// Tests only: always take the general print path.
+    #[cfg(test)]
+    pub(crate) slow_print_only: bool,
 }
 
 impl Performer {
@@ -173,6 +195,9 @@ impl Performer {
             pending_reads: 0,
             rejected: 0,
             work: WorkMeter::default(),
+            run: AsciiRun::default(),
+            #[cfg(test)]
+            slow_print_only: false,
         }
     }
 
@@ -327,8 +352,82 @@ impl Performer {
         }
     }
 
-    /// Prints an already charset-mapped character.
+    /// Starts a run of queued printable ASCII for [`Self::flush_run`] with the
+    /// (charset-mapped) `c` when that is indistinguishable from printing it
+    /// now: US ASCII in GL, no insert mode, no hyperlink bookkeeping, nothing
+    /// before the cursor it could join and no pending wrap (see [`AsciiRun`]).
+    /// Returns false, changing nothing, otherwise. Those conditions only
+    /// change in methods that flush first, so they hold for the whole run and
+    /// [`AsciiRun::extend`] adds characters without looking at them again.
+    ///
+    /// Each queued character owes what the general path in
+    /// [`Self::print_general`] would charge: one unit, as there is no cluster
+    /// to re-read, no insert shift, no link upkeep and no scroll.
+    /// [`Self::flush_run`] charges it, and [`Self::work_exhausted`] counts it
+    /// meanwhile.
+    fn start_run(&mut self, c: char) -> bool {
+        #[cfg(test)]
+        if self.slow_print_only {
+            return false;
+        }
+        self.run.is_empty()
+            && self.charsets.is_identity()
+            && !self.modes.insert
+            && self.links.print_cost() == LinkCost::None
+            && self.run.start(&self.grid, c)
+    }
+
+    /// Whether this call has spent [`FEED_WORK_BUDGET`], counting the queued
+    /// characters not yet charged.
+    #[inline]
+    fn work_exhausted(&self) -> bool {
+        self.work.exhausted(self.run.len())
+    }
+
+    /// Writes the queued characters to the grid. Everything that reads or
+    /// changes the grid, cursor, modes or hyperlinks calls this first, so the
+    /// queue is empty whenever a [`Perform`] method other than `print` runs
+    /// and after every [`TermParser::feed`]. Also does the per-character
+    /// bookkeeping of the general path: the `REP` character and the text sink.
+    #[inline]
+    pub(crate) fn flush_run(&mut self) {
+        let Some(last) = self.run.last() else {
+            return;
+        };
+        self.last_char = Some(last);
+        self.work.charge(self.run.len());
+        if self.sink.is_some() {
+            self.text.extend(self.run.chars());
+        }
+        self.run.flush(&mut self.grid, &mut self.sb);
+    }
+
+    /// Prints an already charset-mapped character, queueing it if it is plain
+    /// ASCII (see [`Self::start_run`]).
     pub(crate) fn print_char(&mut self, c: char) {
+        if !self.run.extend(c) && !self.start_run(c) {
+            self.print_general(c);
+        }
+    }
+
+    /// Prints a character [`AsciiRun::extend`] did not take: maps it through
+    /// the character sets, then starts a run or prints it right away.
+    #[inline(never)]
+    fn print_slow(&mut self, c: char) {
+        #[cfg(test)]
+        let identity = self.charsets.is_identity() && !self.slow_print_only;
+        #[cfg(not(test))]
+        let identity = self.charsets.is_identity();
+        let c = if identity { c } else { self.charsets.map(c) };
+        if !self.start_run(c) {
+            self.print_general(c);
+        }
+    }
+
+    /// Prints an already charset-mapped character right away, whatever the
+    /// state: insert mode, hyperlinks, joins, wide characters and wrapping.
+    fn print_general(&mut self, c: char) {
+        self.flush_run();
         let insert = self.modes.insert.then(|| self.grid.cursor().col);
         let link = self.links.print_cost();
         let cost = self.costs().print(c, self.last_cluster_len(), insert, link);
@@ -351,12 +450,16 @@ impl Performer {
 }
 
 impl Perform for Performer {
+    #[inline(always)]
     fn print(&mut self, c: char) {
-        let c = self.charsets.map(c);
-        self.print_char(c);
+        // Continuing a run needs no other check: see `start_run`.
+        if !self.run.extend(c) {
+            self.print_slow(c);
+        }
     }
 
     fn execute(&mut self, byte: u8) {
+        self.flush_run();
         match byte {
             0x07 => self.push_event(TermEvent::Bell),
             0x08 => self.backspace(),
@@ -382,6 +485,7 @@ impl Perform for Performer {
     }
 
     fn hook(&mut self, _params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        self.flush_run();
         self.dcs = if !ignore && intermediates == b"$" && action == 'q' {
             Dcs::Decrqss {
                 request: Vec::new(),
@@ -403,6 +507,7 @@ impl Perform for Performer {
     }
 
     fn unhook(&mut self) {
+        self.flush_run();
         match std::mem::take(&mut self.dcs) {
             Dcs::Decrqss { overflow: true, .. } => self.rejected += 1,
             Dcs::Decrqss { request, .. } => self.decrqss(&request),
@@ -411,6 +516,7 @@ impl Perform for Performer {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        self.flush_run();
         // `vte` drops bytes past its buffer, so reaching the extra byte
         // means the host sent more than the limit.
         let len: usize = params.iter().map(|p| p.len()).sum();
@@ -422,16 +528,18 @@ impl Perform for Performer {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        self.flush_run();
         if !ignore {
             self.csi(params, intermediates, action);
         }
     }
 
     fn terminated(&self) -> bool {
-        self.work.exhausted()
+        self.work_exhausted()
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
+        self.flush_run();
         if ignore {
             return;
         }
@@ -498,12 +606,13 @@ impl TermParser {
         let n = bytes.len().min(FEED_CHUNK_BYTES);
         self.term.work.start();
         let mut done = 0;
-        while done < n && !self.term.work.exhausted() {
+        while done < n && !self.term.work_exhausted() {
             let end = n.min(done + FEED_SLICE_BYTES);
             done += self
                 .vte
                 .advance_until_terminated(&mut self.term, &bytes[done..end]);
         }
+        self.term.flush_run();
         self.term.flush_text();
         done
     }
@@ -894,5 +1003,154 @@ mod tests {
         assert_eq!(p.grid().scroll_region(), (0, 3));
         assert!(p.grid().visible_rows().all(|r| r.is_empty()));
         assert_eq!(p.scrollback().len(), history);
+    }
+
+    /// Everything observable about a parser after a feed call.
+    fn snapshot(p: &TermParser) -> String {
+        let mut out = format!(
+            "{:?} last={:?} work={} alt={}\n",
+            p.grid().cursor(),
+            p.term.last_char,
+            p.feed_work(),
+            p.grid().is_alt()
+        );
+        for row in p.grid().visible_rows() {
+            out.push_str(&format!(
+                "{:?} w={} p={}\n",
+                row.cells(),
+                row.is_wrapped(),
+                row.is_padded()
+            ));
+        }
+        for row in p.scrollback().iter() {
+            out.push_str(&format!("{:?} w={}\n", row.cells(), row.is_wrapped()));
+        }
+        out
+    }
+
+    /// The plain-ASCII fast path must be invisible: the same stream through a parser
+    /// that only uses the general path gives the same grid, history, cursor, `REP`
+    /// character and work accounting after every call, whatever mix of modes,
+    /// links, charsets and wide text the stream passes through.
+    #[test]
+    fn ascii_fast_path_is_equivalent_to_the_general_path() {
+        let fragments: &[&[u8]] = &[
+            b"\x1b(0 12ab \x1b(B",
+            b"\x1b(A#a\x1b(B",
+            b"\x1b)0\x0ex12q\x0f",
+            b"\x1b*0\x1bNq\x1bNa12",
+            b"\x1b#8",
+            b"\x1b[?6h",
+            b"\x1b[?6l",
+            b"\x1b[1;4r",
+            b"\x1b[2J",
+            b"\x1bM",
+            b"\x1b7",
+            b"\x1b8",
+            b"\x1b[2S",
+            b"\x1b[3X",
+            b"\x1bD",
+            b"\x1bE",
+            "\u{600}".as_bytes(),
+            "\u{1f469}\u{200d}\u{1f467}".as_bytes(),
+            b"hello world ",
+            b"x",
+            b"   ",
+            b"the quick brown fox jumps over the lazy dog 0123456789 ",
+            b"\r\n",
+            b"\r",
+            b"\n",
+            b"\t",
+            b"\x08",
+            b"\x1b[1;31m",
+            b"\x1b[0m",
+            b"\x1b[44m",
+            b"\x1b[3;7H",
+            b"\x1b[K",
+            b"\x1b[2K",
+            b"\x1b[3@",
+            b"\x1b[2P",
+            b"\x1b[4h",
+            b"\x1b[4l",
+            b"\x1b[7b",
+            b"\x1b[?7l",
+            b"\x1b[?7h",
+            b"\x1b]8;;http://a.example/\x07linked\x1b]8;;\x07",
+            b"\x1b(0lqqk\x1b(B",
+            "\u{4e2d}\u{6587}".as_bytes(),
+            "e\u{301}\u{200d}".as_bytes(),
+            b"\x1b[?1049h",
+            b"\x1b[?1049l",
+        ];
+        for seed in 1..=40 {
+            let mut rng = crate::grid::test_rng::Rng::new(seed);
+            let mut stream = Vec::new();
+            for _ in 0..300 {
+                stream.extend_from_slice(fragments[rng.below(fragments.len())]);
+            }
+            let (mut fast, mut slow) = (parser(5, 13), parser(5, 13));
+            slow.term.slow_print_only = true;
+            let (mut a, mut b) = (&stream[..], &stream[..]);
+            while !a.is_empty() {
+                // Odd slice sizes so sequences and characters straddle calls.
+                let take = (1 + rng.below(97)).min(a.len());
+                let (done_a, done_b) = (fast.feed(&a[..take]), slow.feed(&b[..take]));
+                assert_eq!(done_a, done_b, "seed {seed}: bytes consumed");
+                assert_eq!(snapshot(&fast), snapshot(&slow), "seed {seed}");
+                (a, b) = (&a[done_a..], &b[done_b..]);
+            }
+        }
+    }
+
+    /// Queued text is charged when it is written, but a call must stop exactly where
+    /// it would have if every character had been charged on arrival. Text under an
+    /// open link costs 9 units a character, so about 14 500 characters of it use up
+    /// the budget; RIS then drops the link ranges and a plain run (1 unit a
+    /// character, queued) follows, so for some lengths the budget runs out inside
+    /// the run, where the characters are not yet charged when `vte` asks.
+    #[test]
+    fn ascii_fast_path_hits_the_work_budget_at_the_same_byte() {
+        let mut cut_in_the_run = 0;
+        for linked in 14_440..14_540 {
+            let mut stream = b"\x1b]8;;http://e.example/\x07".to_vec();
+            stream.extend_from_slice("y".repeat(linked).as_bytes());
+            stream.extend_from_slice(b"\x1bc");
+            stream.extend_from_slice("x".repeat(300).as_bytes());
+            stream.extend_from_slice(b"\x1b[0m end of the run\r\nnext line\r\n");
+            // Wide enough that the linked text wraps rarely and never scrolls.
+            let (mut fast, mut slow) = (parser(24, 4096), parser(24, 4096));
+            slow.term.slow_print_only = true;
+            let (mut a, mut b) = (&stream[..], &stream[..]);
+            while !a.is_empty() {
+                let (done_a, done_b) = (fast.feed(a), slow.feed(b));
+                assert_eq!(done_a, done_b, "{linked}: bytes consumed");
+                assert_eq!(fast.feed_work(), slow.feed_work(), "{linked}: work spent");
+                cut_in_the_run += usize::from(done_a < a.len());
+                (a, b) = (&a[done_a..], &b[done_b..]);
+            }
+            assert_eq!(snapshot(&fast), snapshot(&slow), "{linked}");
+        }
+        assert!(cut_in_the_run > 50, "the budget must cut calls short");
+    }
+
+    #[test]
+    fn ascii_fast_path_text_sink_and_wrap_match() {
+        let sink = |p: &mut TermParser| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            p.set_text_sink(Some(Box::new(Collect(seen.clone()))));
+            seen
+        };
+        let text = b"abcdefghijklmnopqrstuvwxyz\r\n0123456789 end";
+        let (mut fast, mut slow) = (parser(3, 8), parser(3, 8));
+        slow.term.slow_print_only = true;
+        let (seen_fast, seen_slow) = (sink(&mut fast), sink(&mut slow));
+        feed_all(&mut fast, text);
+        feed_all(&mut slow, text);
+        assert_eq!(snapshot(&fast), snapshot(&slow));
+        assert_eq!(
+            *seen_fast.lock().expect("lock"),
+            *seen_slow.lock().expect("lock")
+        );
+        assert!(!seen_fast.lock().expect("lock").is_empty());
     }
 }

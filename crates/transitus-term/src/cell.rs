@@ -110,10 +110,17 @@ impl AttrId {
 pub struct AttrTable {
     entries: Vec<Attrs>,
     lookup: HashMap<Attrs, AttrId>,
+    /// The latest few interned values, checked before hashing: colored output
+    /// switches between a handful of attribute sets, and hashing one costs
+    /// more than comparing four.
+    recent: [(Attrs, AttrId); Self::RECENT],
+    /// Slot of `recent` the next new value replaces.
+    next_recent: usize,
 }
 
 impl AttrTable {
     pub const CAPACITY: usize = u16::MAX as usize + 1;
+    const RECENT: usize = 4;
 
     pub fn new() -> Self {
         let mut lookup = HashMap::new();
@@ -121,11 +128,27 @@ impl AttrTable {
         Self {
             entries: vec![Attrs::default()],
             lookup,
+            recent: [(Attrs::default(), AttrId::DEFAULT); Self::RECENT],
+            next_recent: 0,
         }
     }
 
     /// Returns the id for `attrs`, inserting it if unseen.
     pub fn intern(&mut self, attrs: Attrs) -> AttrId {
+        if let Some(&(_, id)) = self.recent.iter().find(|(seen, _)| *seen == attrs) {
+            return id;
+        }
+        let id = self.intern_hashed(attrs);
+        if id != AttrId::DEFAULT || attrs == Attrs::default() {
+            // A full table maps unknown values to the default, which is not
+            // their id: only real entries are remembered.
+            self.recent[self.next_recent] = (attrs, id);
+            self.next_recent = (self.next_recent + 1) % Self::RECENT;
+        }
+        id
+    }
+
+    fn intern_hashed(&mut self, attrs: Attrs) -> AttrId {
         if let Some(&id) = self.lookup.get(&attrs) {
             return id;
         }
@@ -285,6 +308,43 @@ mod tests {
         assert_eq!(table.intern(Attrs::default()), AttrId::DEFAULT);
         assert_eq!(table.get(a), bold);
         assert_eq!(table.len(), 2);
+    }
+
+    /// The recent-value shortcut must not change which id a value gets: ids are
+    /// handed out in order of first sight, and a repeat gets its first id.
+    #[test]
+    fn intern_ids_follow_first_sight_whatever_the_access_pattern() {
+        let value = |n: u8| Attrs {
+            fg: Color::Indexed(n),
+            bg: if n.is_multiple_of(3) {
+                Color::Rgb(n, 1, 2)
+            } else {
+                Color::Default
+            },
+            flags: AttrFlags::empty(),
+        };
+        let mut table = AttrTable::new();
+        let mut first_seen: Vec<u8> = Vec::new();
+        let mut state = 12345u32;
+        for step in 0..5000 {
+            // A few hot values with occasional new or old ones in between.
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = match (state >> 24) % 4 {
+                0 => ((state >> 8) % 40) as u8,
+                _ => ((state >> 8) % 6) as u8,
+            };
+            let expected = match first_seen.iter().position(|&seen| seen == n) {
+                Some(i) => i + 1,
+                None => {
+                    first_seen.push(n);
+                    first_seen.len()
+                }
+            };
+            let id = table.intern(value(n));
+            assert_eq!(id.index(), expected, "step {step}, value {n}");
+            assert_eq!(table.get(id), value(n));
+        }
+        assert_eq!(table.intern(Attrs::default()), AttrId::DEFAULT);
     }
 
     #[test]

@@ -35,8 +35,10 @@ impl WorkMeter {
         self.spent = self.spent.saturating_add(units);
     }
 
-    pub(crate) fn exhausted(&self) -> bool {
-        self.spent >= FEED_WORK_BUDGET
+    /// Whether the budget is spent, counting `pending` units owed but not yet
+    /// charged (queued plain text, see `AsciiRun`).
+    pub(crate) fn exhausted(&self, pending: usize) -> bool {
+        self.spent.saturating_add(pending) >= FEED_WORK_BUDGET
     }
 
     pub(crate) fn spent(&self) -> usize {
@@ -132,9 +134,10 @@ mod tests {
     fn meter_is_exhausted_at_the_budget_and_restarts() {
         let mut meter = WorkMeter::default();
         meter.charge(FEED_WORK_BUDGET - 1);
-        assert!(!meter.exhausted());
+        assert!(!meter.exhausted(0));
+        assert!(meter.exhausted(1), "owed units count");
         meter.charge(1);
-        assert!(meter.exhausted());
+        assert!(meter.exhausted(0));
         meter.charge(usize::MAX);
         assert_eq!(meter.spent(), usize::MAX, "saturates");
         meter.start();

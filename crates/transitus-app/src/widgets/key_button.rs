@@ -76,11 +76,42 @@ impl ActivationKey {
     /// The activation key for a key press, rejecting Ctrl, Alt and Logo chords (those belong to
     /// shortcuts; Shift+Enter and Shift+Space still activate).
     pub fn from_event(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<Self> {
-        if modifiers.control() || modifiers.alt() || modifiers.logo() {
+        if !is_plain(modifiers) {
             return None;
         }
         Self::from_key(key)
     }
+}
+
+/// Whether a key press carries no Ctrl, Alt or Logo modifier (those chords belong to shortcuts;
+/// Shift alone is still a plain press). Shared by [`KeyButton`] and the other keyboard widgets.
+pub fn is_plain(modifiers: keyboard::Modifiers) -> bool {
+    !(modifiers.control() || modifiers.alt() || modifiers.logo())
+}
+
+/// Whether an event is a pointer press (left mouse button or a touch) that moves focus.
+pub fn is_pointer_press(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+    )
+}
+
+/// Draws the focus ring around `bounds` in its own layer, so later siblings and a parent's
+/// padding cannot hide it.
+pub fn draw_focus_ring<Renderer: iced::advanced::Renderer>(
+    renderer: &mut Renderer,
+    bounds: Rectangle,
+    viewport: &Rectangle,
+    theme: &Theme,
+) {
+    renderer.with_layer(*viewport, |renderer| {
+        renderer.fill_quad(
+            focus_ring(bounds, theme),
+            Background::Color(Color::TRANSPARENT),
+        );
+    });
 }
 
 /// What a key event did to a [`KeyState`].
@@ -374,11 +405,7 @@ where
 
         // A left press focuses the button when it lands on it, and takes focus away from it
         // otherwise (a text input does the same), before the inner button captures the press.
-        if matches!(
-            event,
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                | Event::Touch(touch::Event::FingerPressed { .. })
-        ) {
+        if is_pointer_press(event) {
             let focus = enabled && !shell.is_event_captured() && cursor.is_over(layout.bounds());
             if tree.state.downcast_mut::<KeyState>().set_focused(focus) {
                 shell.request_redraw();
@@ -454,13 +481,7 @@ where
         );
 
         if self.on_press.is_some() && tree.state.downcast_ref::<KeyState>().is_focused() {
-            // Own layer: drawn after later siblings and not hidden by them.
-            renderer.with_layer(*viewport, |renderer| {
-                renderer.fill_quad(
-                    focus_ring(layout.bounds(), theme),
-                    Background::Color(Color::TRANSPARENT),
-                );
-            });
+            draw_focus_ring(renderer, layout.bounds(), viewport, theme);
         }
     }
 
@@ -499,15 +520,229 @@ where
     }
 }
 
+/// Widget-tree test helpers shared by the keyboard widgets (`key_button`, `key_check`,
+/// `key_select`): build a `UserInterface` on the null renderer, run focus operations the way the
+/// iced runtime does, send events and read back the focus order.
+#[cfg(test)]
+pub(super) mod test_support {
+    use iced::advanced::clipboard;
+    use iced::advanced::renderer::{self, Quad};
+    use iced::advanced::widget::operation::{Outcome, focusable};
+    use iced::advanced::widget::{Id, Operation};
+    use iced::keyboard::key::Named;
+    use iced::{Background, Element, Event, Point, Rectangle, Size, Theme, keyboard, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    pub type Ui<Message> = UserInterface<'static, Message, Theme, ()>;
+
+    /// Records every focusable it meets, in traversal order.
+    #[derive(Default)]
+    struct Probe {
+        seen: Vec<(Option<Id>, bool)>,
+    }
+
+    impl Operation for Probe {
+        fn focusable(
+            &mut self,
+            id: Option<&Id>,
+            _: Rectangle,
+            state: &mut dyn focusable::Focusable,
+        ) {
+            self.seen.push((id.cloned(), state.is_focused()));
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    pub fn build<Message>(view: Element<'static, Message, Theme, ()>) -> Ui<Message> {
+        UserInterface::build(view, Size::new(300.0, 300.0), Cache::default(), &mut ())
+    }
+
+    /// Runs an operation to completion the way the iced runtime does (following `Chain`).
+    pub fn run<Message>(ui: &mut Ui<Message>, mut op: Box<dyn Operation>) {
+        loop {
+            ui.operate(&(), op.as_mut());
+            match op.finish() {
+                Outcome::Chain(next) => op = next,
+                _ => break,
+            }
+        }
+    }
+
+    pub fn focus_next<Message>(ui: &mut Ui<Message>) {
+        run(ui, Box::new(focusable::focus_next::<()>()));
+    }
+
+    pub fn focus_previous<Message>(ui: &mut Ui<Message>) {
+        run(ui, Box::new(focusable::focus_previous::<()>()));
+    }
+
+    /// The ids of the focusables in traversal order and the id of the focused one.
+    pub fn snapshot<Message>(ui: &mut Ui<Message>) -> (Vec<String>, Option<String>) {
+        let mut probe = Probe::default();
+        ui.operate(&(), &mut probe);
+        let name = |id: &Option<Id>| format!("{:?}", id.as_ref().expect("every control has an id"));
+        let order = probe.seen.iter().map(|(id, _)| name(id)).collect();
+        let focused = probe.seen.iter().find(|(_, f)| *f).map(|(id, _)| name(id));
+        (order, focused)
+    }
+
+    pub fn named(id: &'static str) -> String {
+        format!("{:?}", Id::new(id))
+    }
+
+    pub fn key_event(pressed: bool, key: Named, repeat: bool) -> Event {
+        key_event_with(pressed, key, repeat, keyboard::Modifiers::empty())
+    }
+
+    pub fn key_event_with(
+        pressed: bool,
+        key: Named,
+        repeat: bool,
+        modifiers: keyboard::Modifiers,
+    ) -> Event {
+        let key = keyboard::Key::Named(key);
+        let physical_key =
+            keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified);
+        if pressed {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key,
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat,
+            })
+        } else {
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                key: key.clone(),
+                modified_key: key,
+                physical_key,
+                location: keyboard::Location::Standard,
+                modifiers,
+            })
+        }
+    }
+
+    /// A renderer that only records the quads it is asked to fill and counts layers; text is
+    /// measured as empty, like the null renderer.
+    #[derive(Default)]
+    pub struct Recorder {
+        pub quads: Vec<Quad>,
+        pub layers: usize,
+    }
+
+    impl iced::advanced::Renderer for Recorder {
+        fn start_layer(&mut self, _: Rectangle) {
+            self.layers += 1;
+        }
+        fn end_layer(&mut self) {}
+        fn start_transformation(&mut self, _: iced::Transformation) {}
+        fn end_transformation(&mut self) {}
+        fn fill_quad(&mut self, quad: Quad, _: impl Into<Background>) {
+            self.quads.push(quad);
+        }
+        fn reset(&mut self, _: Rectangle) {}
+        fn allocate_image(
+            &mut self,
+            _: &iced::advanced::image::Handle,
+            _: impl FnOnce(Result<iced::advanced::image::Allocation, iced::advanced::image::Error>)
+            + Send
+            + 'static,
+        ) {
+        }
+    }
+
+    impl iced::advanced::text::Renderer for Recorder {
+        type Font = iced::Font;
+        type Paragraph = ();
+        type Editor = ();
+
+        const ICON_FONT: iced::Font = iced::Font::DEFAULT;
+        const CHECKMARK_ICON: char = '0';
+        const ARROW_DOWN_ICON: char = '0';
+        const SCROLL_UP_ICON: char = '0';
+        const SCROLL_DOWN_ICON: char = '0';
+        const SCROLL_LEFT_ICON: char = '0';
+        const SCROLL_RIGHT_ICON: char = '0';
+        const ICED_LOGO: char = '0';
+
+        fn default_font(&self) -> iced::Font {
+            iced::Font::default()
+        }
+        fn default_size(&self) -> iced::Pixels {
+            iced::Pixels(16.0)
+        }
+        fn fill_paragraph(&mut self, _: &(), _: Point, _: iced::Color, _: Rectangle) {}
+        fn fill_editor(&mut self, _: &(), _: Point, _: iced::Color, _: Rectangle) {}
+        fn fill_text(&mut self, _: iced::advanced::Text, _: Point, _: iced::Color, _: Rectangle) {}
+    }
+
+    /// Draws `view` on a [`Recorder`], first running `focus_next` when `focus` is set, and
+    /// returns the filled quads and the number of layers started.
+    pub fn draw_quads<Message>(
+        view: Element<'static, Message, Theme, Recorder>,
+        focus: bool,
+        theme: &Theme,
+    ) -> (Vec<Quad>, usize) {
+        let mut renderer = Recorder::default();
+        let mut ui = UserInterface::build(
+            view,
+            Size::new(300.0, 300.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        if focus {
+            let mut op: Box<dyn Operation> = Box::new(focusable::focus_next::<()>());
+            loop {
+                ui.operate(&renderer, op.as_mut());
+                match op.finish() {
+                    Outcome::Chain(next) => op = next,
+                    _ => break,
+                }
+            }
+        }
+        ui.draw(
+            &mut renderer,
+            theme,
+            &renderer::Style::default(),
+            mouse::Cursor::Unavailable,
+        );
+        (renderer.quads, renderer.layers)
+    }
+
+    /// A press then release of `key`: a complete tap.
+    pub fn tap(key: Named) -> [Event; 2] {
+        [key_event(true, key, false), key_event(false, key, false)]
+    }
+
+    /// Feeds events to the interface with the cursor at `at` (unavailable when `None`) and
+    /// returns the messages they produced.
+    pub fn send<Message>(
+        ui: &mut Ui<Message>,
+        events: &[Event],
+        at: Option<Point>,
+    ) -> Vec<Message> {
+        let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+        let mut messages = Vec::new();
+        ui.update(events, cursor, &mut (), &mut clipboard::Null, &mut messages);
+        messages
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::{
+        Recorder, build, focus_next, focus_previous, key_event, named, send, snapshot,
+    };
     use super::*;
     use crate::theme::ThemeCatalog;
     use iced::Point;
-    use iced::advanced::clipboard;
-    use iced::advanced::widget::operation::{Outcome, focusable};
     use iced::widget::{Space, button, column, text_input};
-    use iced_runtime::user_interface::{Cache, UserInterface};
+    use iced_runtime::user_interface::UserInterface;
 
     use ActivationKey::{Enter, Space as SpaceKey};
     use KeyOutcome::{Activate, Captured, Ignored};
@@ -725,27 +960,6 @@ mod tests {
         Input(String),
     }
 
-    /// Records every focusable it meets, in traversal order.
-    #[derive(Default)]
-    struct Probe {
-        seen: Vec<(Option<Id>, bool)>,
-    }
-
-    impl Operation for Probe {
-        fn focusable(
-            &mut self,
-            id: Option<&Id>,
-            _: Rectangle,
-            state: &mut dyn focusable::Focusable,
-        ) {
-            self.seen.push((id.cloned(), state.is_focused()));
-        }
-
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-    }
-
     /// A column of KeyButton "first", a text input and KeyButton "second", ids set, with the
     /// buttons fixed-size so the layout is deterministic. `disable_first` leaves the first
     /// button without a message.
@@ -768,81 +982,6 @@ mod tests {
         .id("second")
         .on_press(Msg::Second);
         column![first, input, second].spacing(10.0).into()
-    }
-
-    fn build(view: Element<'static, Msg, Theme, ()>) -> UserInterface<'static, Msg, Theme, ()> {
-        UserInterface::build(view, Size::new(300.0, 300.0), Cache::default(), &mut ())
-    }
-
-    /// Runs an operation to completion the way the iced runtime does (following `Chain`).
-    fn run(ui: &mut UserInterface<'_, Msg, Theme, ()>, mut op: Box<dyn Operation>) {
-        loop {
-            ui.operate(&(), op.as_mut());
-            match op.finish() {
-                Outcome::Chain(next) => op = next,
-                _ => break,
-            }
-        }
-    }
-
-    fn focus_next(ui: &mut UserInterface<'_, Msg, Theme, ()>) {
-        run(ui, Box::new(focusable::focus_next::<()>()));
-    }
-
-    fn focus_previous(ui: &mut UserInterface<'_, Msg, Theme, ()>) {
-        run(ui, Box::new(focusable::focus_previous::<()>()));
-    }
-
-    /// The ids of the focusables in traversal order and the id of the focused one.
-    fn snapshot(ui: &mut UserInterface<'_, Msg, Theme, ()>) -> (Vec<String>, Option<String>) {
-        let mut probe = Probe::default();
-        ui.operate(&(), &mut probe);
-        let name = |id: &Option<Id>| format!("{:?}", id.as_ref().expect("every control has an id"));
-        let order = probe.seen.iter().map(|(id, _)| name(id)).collect();
-        let focused = probe.seen.iter().find(|(_, f)| *f).map(|(id, _)| name(id));
-        (order, focused)
-    }
-
-    fn named(id: &'static str) -> String {
-        format!("{:?}", Id::new(id))
-    }
-
-    fn key_event(pressed: bool, key: Named, repeat: bool) -> Event {
-        let key = keyboard::Key::Named(key);
-        if pressed {
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: key.clone(),
-                modified_key: key,
-                physical_key: keyboard::key::Physical::Unidentified(
-                    keyboard::key::NativeCode::Unidentified,
-                ),
-                location: keyboard::Location::Standard,
-                modifiers: keyboard::Modifiers::empty(),
-                text: None,
-                repeat,
-            })
-        } else {
-            Event::Keyboard(keyboard::Event::KeyReleased {
-                key: key.clone(),
-                modified_key: key,
-                physical_key: keyboard::key::Physical::Unidentified(
-                    keyboard::key::NativeCode::Unidentified,
-                ),
-                location: keyboard::Location::Standard,
-                modifiers: keyboard::Modifiers::empty(),
-            })
-        }
-    }
-
-    fn send(
-        ui: &mut UserInterface<'_, Msg, Theme, ()>,
-        events: &[Event],
-        at: Option<Point>,
-    ) -> Vec<Msg> {
-        let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
-        let mut messages = Vec::new();
-        ui.update(events, cursor, &mut (), &mut clipboard::Null, &mut messages);
-        messages
     }
 
     #[test]
@@ -1008,34 +1147,6 @@ mod tests {
 
     // ---- drawing ----
 
-    /// A renderer that only records the quads it is asked to fill.
-    #[derive(Default)]
-    struct Recorder {
-        quads: Vec<Quad>,
-        layers: usize,
-    }
-
-    impl iced::advanced::Renderer for Recorder {
-        fn start_layer(&mut self, _: Rectangle) {
-            self.layers += 1;
-        }
-        fn end_layer(&mut self) {}
-        fn start_transformation(&mut self, _: iced::Transformation) {}
-        fn end_transformation(&mut self) {}
-        fn fill_quad(&mut self, quad: Quad, _: impl Into<Background>) {
-            self.quads.push(quad);
-        }
-        fn reset(&mut self, _: Rectangle) {}
-        fn allocate_image(
-            &mut self,
-            _: &iced::advanced::image::Handle,
-            _: impl FnOnce(Result<iced::advanced::image::Allocation, iced::advanced::image::Error>)
-            + Send
-            + 'static,
-        ) {
-        }
-    }
-
     fn draw_quads(focus: bool, theme: &Theme) -> (Vec<Quad>, usize) {
         let view: Element<'static, Msg, Theme, Recorder> = key_button(
             Space::new()
@@ -1045,30 +1156,7 @@ mod tests {
         .on_press(Msg::First)
         .style(button::primary)
         .into();
-        let mut renderer = Recorder::default();
-        let mut ui = UserInterface::build(
-            view,
-            Size::new(300.0, 300.0),
-            Cache::default(),
-            &mut renderer,
-        );
-        if focus {
-            let mut op: Box<dyn Operation> = Box::new(focusable::focus_next::<()>());
-            loop {
-                ui.operate(&renderer, op.as_mut());
-                match op.finish() {
-                    Outcome::Chain(next) => op = next,
-                    _ => break,
-                }
-            }
-        }
-        ui.draw(
-            &mut renderer,
-            theme,
-            &renderer::Style::default(),
-            mouse::Cursor::Unavailable,
-        );
-        (renderer.quads, renderer.layers)
+        test_support::draw_quads(view, focus, theme)
     }
 
     #[test]

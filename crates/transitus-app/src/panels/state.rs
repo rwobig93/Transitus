@@ -69,6 +69,11 @@ impl Default for PanelPref {
 #[serde(default)]
 pub struct PanelLayout {
     pub schema_version: u32,
+    /// Draw each panel's title beside its icon on the left and right edge strips (12-56). Off by
+    /// default: those strips then show the icon alone, named by a tooltip and by a tip while the
+    /// tab has keyboard focus. The bottom strip always shows both. Declared before the tables
+    /// because TOML wants plain values first.
+    pub edge_labels: bool,
     pub left: SlotPref,
     pub right: SlotPref,
     pub bottom: SlotPref,
@@ -134,6 +139,7 @@ impl Default for PanelLayout {
                 visible: true,
                 size: Slot::Bottom.default_size(),
             },
+            edge_labels: false,
             panels: BTreeMap::new(),
         }
     }
@@ -212,6 +218,7 @@ mod tests {
         let mut layout = PanelLayout::default();
         layout.left.size = 300.0;
         layout.bottom.visible = false;
+        layout.edge_labels = true;
         *layout.panel_mut(&PanelId::new("tree")) = PanelPref {
             pinned: false,
             collapsed: true,
@@ -304,5 +311,9 @@ mod tests {
         assert_eq!(layout.left, PanelLayout::default().left);
         assert!(!layout.bottom.visible);
         assert_eq!(layout.bottom.size, Slot::Bottom.default_size());
+        assert!(
+            !layout.edge_labels,
+            "a file from before the option keeps the icon-only strips"
+        );
     }
 }

@@ -582,7 +582,8 @@ pub const WORKSPACE_NEW_TERMINAL: &str = "New terminal";
 pub const TILE_LABEL_PLACEHOLDER: &str = "Tile name";
 
 // Tab bar and tile controls: a short glyph for the button, a hint for its tooltip
-pub const TAB_CLOSE: &str = "x";
+pub const TAB_CLOSE_GLYPH: &str = "x";
+pub const TAB_CLOSE_HINT: &str = "Close tab";
 pub const TAB_NEW_GLYPH: &str = "+";
 pub const TAB_NEW_HINT: &str = "New tab (Ctrl+Shift+T)";
 pub const TILE_SPLIT_RIGHT_GLYPH: &str = "|";

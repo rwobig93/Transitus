@@ -16,15 +16,14 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
-use iced::widget::{
-    button, column, container, mouse_area, responsive, row, space, stack, text, tooltip,
-};
+use iced::widget::{button, column, container, mouse_area, responsive, row, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
 
 use super::Message;
 use super::content::{Tab, TabId};
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::strings;
+use crate::widgets::named_button::named_icon_button;
 use crate::widgets::terminal::TerminalTheme;
 
 pub use pane_grid::Pane;
@@ -518,17 +517,11 @@ fn icon_button<'a>(
     hint: &'static str,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    tooltip(
-        button(text(glyph).size(13))
-            .padding([2, 6])
-            .style(button::text)
-            .on_press_maybe(on_press),
-        container(text(hint).size(12))
-            .padding([2, 6])
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
-    .into()
+    named_icon_button(glyph, hint, on_press)
+        .size(13.0)
+        .padding([2.0, 6.0])
+        .style(button::text)
+        .into()
 }
 
 fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
@@ -1032,6 +1025,56 @@ mod tests {
         drop(view(&tiling, &ctx(Some(&drag), None)));
         tiling.toggle_maximize(second);
         drop(view(&tiling, &ctx(None, None)));
+    }
+
+    /// The `(glyph, name)` of every control of a tile's title bar, in order.
+    fn control_names(maximized: bool, multiple: bool) -> Vec<(String, String)> {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let pane = Tiling::new().focus();
+        collect::<ControlName, Message>(controls(pane, maximized, multiple))
+            .into_iter()
+            .map(|control| (control.glyph, control.name))
+            .collect()
+    }
+
+    fn pair(glyph: &str, name: &str) -> (String, String) {
+        (glyph.to_owned(), name.to_owned())
+    }
+
+    #[test]
+    fn every_tile_control_carries_a_name_that_is_not_its_glyph() {
+        let all = [
+            pair(strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
+            pair(
+                strings::TILE_SPLIT_RIGHT_GLYPH,
+                strings::TILE_SPLIT_RIGHT_HINT,
+            ),
+            pair(
+                strings::TILE_SPLIT_DOWN_GLYPH,
+                strings::TILE_SPLIT_DOWN_HINT,
+            ),
+            pair(strings::TILE_RENAME_GLYPH, strings::TILE_RENAME_HINT),
+        ];
+        let close = pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT);
+
+        let single = control_names(false, false);
+        assert_eq!(single, [all.to_vec(), vec![close.clone()]].concat());
+
+        let maximize = pair(strings::TILE_MAXIMIZE_GLYPH, strings::TILE_MAXIMIZE_HINT);
+        let restore = pair(strings::TILE_RESTORE_GLYPH, strings::TILE_RESTORE_HINT);
+        assert_eq!(
+            control_names(false, true),
+            [all.to_vec(), vec![maximize, close.clone()]].concat()
+        );
+        assert_eq!(
+            control_names(true, true),
+            [all.to_vec(), vec![restore, close]].concat()
+        );
+        for (glyph, name) in control_names(false, true) {
+            assert!(name.len() > glyph.len(), "{glyph:?} is named {name:?}");
+        }
     }
 
     #[test]

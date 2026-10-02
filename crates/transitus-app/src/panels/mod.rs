@@ -358,6 +358,17 @@ impl<M: Send + 'static> Panels<M> {
         host.downcast_mut()
     }
 
+    /// Shows or hides the titles beside the icons of the left and right edge tabs and saves the
+    /// choice (12-56). The saved layout file can also set it (`edge_labels`).
+    #[allow(
+        dead_code,
+        reason = "the toggle for a settings screen row; the layout file sets it today"
+    )]
+    pub fn set_edge_labels(&mut self, on: bool) {
+        self.dock.set_edge_labels(on);
+        self.persist();
+    }
+
     /// The dock state, for reading which panels are docked, collapsed, focused or overlaid.
     #[allow(dead_code, reason = "API for panels that read the dock state")]
     pub fn dock(&self) -> &Dock {

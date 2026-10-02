@@ -15,6 +15,7 @@ use iced::{Alignment, Border, Color, Element, Length, Point, Size, Theme, window
 use super::Message;
 use super::content::{Tab, TabId};
 use crate::strings;
+use crate::widgets::named_button::named_icon_button;
 use crate::widgets::selection_cue::{marked, underlined};
 
 /// Text size of tab titles and of the markers beside them.
@@ -382,10 +383,14 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
     for (index, tab) in tile.tabs().iter().enumerate() {
         let active = index == tile.active_index();
         let hovered = ctx.hover_slot == Some(index);
-        let close = button(text(strings::TAB_CLOSE).size(12))
-            .padding([0, 4])
-            .style(button::text)
-            .on_press(Message::CloseTab(tab.id()));
+        let close = named_icon_button(
+            strings::TAB_CLOSE_GLYPH,
+            strings::TAB_CLOSE_HINT,
+            Some(Message::CloseTab(tab.id())),
+        )
+        .size(12.0)
+        .padding([0.0, 4.0])
+        .style(button::text);
         let title = container(text(tab.title()).size(13).wrapping(text::Wrapping::None))
             .max_width(160)
             .clip(true);
@@ -491,6 +496,31 @@ mod tests {
                 (Marker, false),
             ]
         );
+    }
+
+    #[test]
+    fn every_tab_close_button_carries_a_name() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let tracker = LiveTracker::default();
+        let tile = tile_of(&tracker, &["a", "b"]);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+
+        let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
+
+        let close = ControlName {
+            glyph: strings::TAB_CLOSE_GLYPH.to_owned(),
+            name: strings::TAB_CLOSE_HINT.to_owned(),
+            labelled: false,
+        };
+        assert_eq!(names, [close.clone(), close]);
     }
 
     #[test]

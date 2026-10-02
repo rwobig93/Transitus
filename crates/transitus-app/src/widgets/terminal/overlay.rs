@@ -215,6 +215,7 @@ pub fn build(inputs: &OverlayInputs<'_>) -> Overlay {
                 ));
             }
         }
+        push_selection_outline(&mut top, frame, m, &selection, inputs.underlay);
     }
 
     if let Some(link) = inputs.hovered_link {
@@ -235,6 +236,93 @@ pub fn build(inputs: &OverlayInputs<'_>) -> Overlay {
             ..OverlayInstance::solid(0.0, 0.0, 0.0, 0.0, inputs.underlay)
         }],
         top,
+    }
+}
+
+/// The color of the selection outline: black or white, whichever contrasts more with the
+/// terminal background, so the selection stays visible where its translucent tint does not
+/// (a background close to the tint, or a monochrome rendering).
+pub fn selection_outline_color(underlay: [u8; 4]) -> [u8; 4] {
+    let channel = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * channel(underlay[0])
+        + 0.7152 * channel(underlay[1])
+        + 0.0722 * channel(underlay[2]);
+    // White wins when (1.05 / (l + 0.05)) beats ((l + 0.05) / 0.05), which is l < ~0.179.
+    if luminance < 0.179 {
+        [255, 255, 255, 255]
+    } else {
+        [0, 0, 0, 255]
+    }
+}
+
+/// A thin opaque outline around the selected cells, beside the tint: a vertical edge at each
+/// end of every selected row's range, a horizontal edge on the cells whose neighbor above or
+/// below is not selected. It is one underline thick (at least one pixel).
+fn push_selection_outline(
+    out: &mut Vec<OverlayInstance>,
+    frame: &CellFrame,
+    m: &CellMetrics,
+    selection: &SelectionRange,
+    underlay: [u8; 4],
+) {
+    let (cw, ch) = (f32::from(m.width), f32::from(m.height));
+    let t = f32::from(m.underline_thickness).max(1.0);
+    let color = selection_outline_color(underlay);
+    // By absolute row, so the rows just above and below the view still count as neighbors.
+    let abs_range = |abs: Option<u64>| abs.and_then(|abs| selection.columns(abs, frame.cols));
+    // The part of `cols` that `other` does not cover (at most two runs).
+    let uncovered = |cols: &Range<usize>, other: Option<Range<usize>>| -> Vec<Range<usize>> {
+        let Some(other) = other else {
+            return vec![cols.clone()];
+        };
+        let mut runs = Vec::new();
+        let left = cols.start..cols.end.min(other.start);
+        if !left.is_empty() {
+            runs.push(left);
+        }
+        let right = cols.start.max(other.end)..cols.end;
+        if !right.is_empty() {
+            runs.push(right);
+        }
+        runs
+    };
+    for r in 0..frame.rows {
+        let abs = frame.top_abs + r as u64;
+        let Some(cols) = abs_range(Some(abs)) else {
+            continue;
+        };
+        let y = r as f32 * ch;
+        let left = cols.start as f32 * cw;
+        let right = cols.end as f32 * cw;
+        out.push(OverlayInstance::solid(left, y, t, ch, color));
+        out.push(OverlayInstance::solid(right - t, y, t, ch, color));
+        for run in uncovered(&cols, abs_range(abs.checked_sub(1))) {
+            let x = run.start as f32 * cw;
+            out.push(OverlayInstance::solid(
+                x,
+                y,
+                run.len() as f32 * cw,
+                t,
+                color,
+            ));
+        }
+        for run in uncovered(&cols, abs_range(Some(abs + 1))) {
+            let x = run.start as f32 * cw;
+            out.push(OverlayInstance::solid(
+                x,
+                y + ch - t,
+                run.len() as f32 * cw,
+                t,
+                color,
+            ));
+        }
     }
 }
 
@@ -687,6 +775,121 @@ mod tests {
             5.0 * cw,
             "caret after the first glyph"
         );
+    }
+
+    fn selection_overlay(
+        frame: &CellFrame,
+        metrics: &CellMetrics,
+        selection: Option<SelectionRange>,
+        underlay: [u8; 4],
+    ) -> Overlay {
+        build(&OverlayInputs {
+            frame,
+            metrics,
+            underlay,
+            selection,
+            selection_color: [79, 140, 255, 96],
+            cursor: None,
+            hovered_link: None,
+            preedit: None,
+        })
+    }
+
+    #[test]
+    fn a_selection_is_outlined_as_well_as_tinted() {
+        let metrics = test_metrics(1.0);
+        let frame = frame_with(6, 3);
+        let (cw, ch) = (f32::from(metrics.width), f32::from(metrics.height));
+        let t = f32::from(metrics.underline_thickness).max(1.0);
+        let white = [255, 255, 255, 255];
+        // Row 0 cols 2..6, row 1 all, row 2 cols 0..3.
+        let selection = SelectionRange {
+            start: (0, 2),
+            end: (2, 3),
+            block: false,
+        };
+        let overlay = selection_overlay(&frame, &metrics, Some(selection), [0, 0, 0, 255]);
+        let tint = overlay.top.iter().filter(|q| q.color[3] == 96).count();
+        assert_eq!(tint, 3, "one tint quad per selected row");
+        let outline: Vec<_> = overlay
+            .top
+            .iter()
+            .filter(|q| q.color == white)
+            .map(|q| q.rect)
+            .collect();
+        let has = |rect: [f32; 4]| outline.contains(&rect);
+        // Vertical edges at both ends of every row.
+        for (row, from, to) in [(0, 2.0, 6.0), (1, 0.0, 6.0), (2, 0.0, 3.0)] {
+            let y = row as f32 * ch;
+            assert!(has([from * cw, y, t, ch]), "left edge of row {row}");
+            assert!(has([to * cw - t, y, t, ch]), "right edge of row {row}");
+        }
+        // Top of the selection and the notch where row 1 is wider than row 0.
+        assert!(has([2.0 * cw, 0.0, 4.0 * cw, t]));
+        assert!(has([0.0, ch, 2.0 * cw, t]));
+        // Bottom of row 1 where row 2 is shorter, and of the last row.
+        assert!(has([3.0 * cw, 2.0 * ch - t, 3.0 * cw, t]));
+        assert!(has([0.0, 3.0 * ch - t, 3.0 * cw, t]));
+        // No edge across the join of two selected rows.
+        assert!(!has([2.0 * cw, ch - t, 4.0 * cw, t]));
+        assert!(!has([2.0 * cw, ch, 4.0 * cw, t]));
+
+        let none = selection_overlay(&frame, &metrics, None, [0, 0, 0, 255]);
+        assert!(none.top.is_empty(), "no selection, no outline");
+    }
+
+    #[test]
+    fn a_selection_continuing_off_screen_has_no_edge_at_the_view_border() {
+        let metrics = test_metrics(1.0);
+        let mut frame = frame_with(4, 2);
+        frame.top_abs = 10;
+        let (cw, ch) = (f32::from(metrics.width), f32::from(metrics.height));
+        let t = f32::from(metrics.underline_thickness).max(1.0);
+        let selection = SelectionRange {
+            start: (5, 0),
+            end: (20, 4),
+            block: false,
+        };
+        let overlay = selection_overlay(&frame, &metrics, Some(selection), [0, 0, 0, 255]);
+        let rects: Vec<_> = overlay.top.iter().map(|q| q.rect).collect();
+        assert!(!rects.contains(&[0.0, 0.0, 4.0 * cw, t]), "no top edge");
+        assert!(
+            !rects.contains(&[0.0, 2.0 * ch - t, 4.0 * cw, t]),
+            "no bottom edge"
+        );
+    }
+
+    #[test]
+    fn the_outline_stays_visible_over_a_background_equal_to_the_tint() {
+        let contrast = |a: [u8; 4], b: [u8; 4]| {
+            let lum = |c: [u8; 4]| {
+                let f = |v: u8| {
+                    let v = f32::from(v) / 255.0;
+                    if v <= 0.04045 {
+                        v / 12.92
+                    } else {
+                        ((v + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+            };
+            let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+            (hi + 0.05) / (lo + 0.05)
+        };
+        // The tint colour itself, both built-in themes' backgrounds, and the extremes.
+        for underlay in [
+            [79, 140, 255, 255],
+            [0, 0, 0, 255],
+            [255, 255, 255, 255],
+            [30, 30, 30, 255],
+            [250, 250, 250, 255],
+            [128, 128, 128, 255],
+        ] {
+            let outline = selection_outline_color(underlay);
+            assert_eq!(outline[3], 255, "opaque");
+            let ratio = contrast(outline, underlay);
+            assert!(ratio >= 4.5, "{underlay:?}: outline contrast {ratio:.2}");
+        }
     }
 
     #[test]

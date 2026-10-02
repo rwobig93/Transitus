@@ -80,7 +80,7 @@ use transitus_core::model::{FolderId, SessionId};
 use self::keys::{Reach, Span, TreeKey};
 use self::model::{Change, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel};
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
-use super::{PanelHost, PanelId, Slot};
+use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::{strings, theme};
@@ -1395,13 +1395,25 @@ impl SessionTree {
             label
         };
 
+        // An accepted or refused drop says so in words, not only in the fill.
         let hint = self.drop_hint(DropTarget::Node(node));
-        let line_box = container(row![indent, arrow, label].align_y(Alignment::Center))
-            .height(ROW_HEIGHT)
-            .width(Length::Fill)
-            .align_y(Alignment::Center)
-            .clip(true)
-            .style(move |theme: &Theme| row_style(theme, selected, hint));
+        let label: Element<'_, Message> = match row_cues::drop_label(hint) {
+            Some(words) => row![label, text(words).size(SMALL_TEXT_SIZE)]
+                .align_y(Alignment::Center)
+                .into(),
+            None => label,
+        };
+        // A selected row also carries a bar at its left edge, not only the fill.
+        let line_box = container(
+            row![row_cues::selection_bar(selected), indent, arrow, label]
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        )
+        .height(ROW_HEIGHT)
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .clip(true)
+        .style(move |theme: &Theme| row_style(theme, selected, hint));
 
         let mut area = mouse_area(line_box)
             .on_press(Message::Pressed(node))
@@ -1433,12 +1445,18 @@ impl SessionTree {
     fn top_level_drop(&self) -> Element<'_, Message> {
         let hint = self.drop_hint(DropTarget::TopLevel);
         mouse_area(
-            container(text(strings::TREE_DROP_TOP_LEVEL).size(SMALL_TEXT_SIZE))
-                .height(ROW_HEIGHT)
-                .width(Length::Fill)
-                .align_y(Alignment::Center)
-                .padding([0.0, GAP])
-                .style(move |theme: &Theme| row_style(theme, false, hint)),
+            container(
+                row![
+                    text(strings::TREE_DROP_TOP_LEVEL).size(SMALL_TEXT_SIZE),
+                    text(row_cues::drop_label(hint).unwrap_or_default()).size(SMALL_TEXT_SIZE),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .height(ROW_HEIGHT)
+            .width(Length::Fill)
+            .align_y(Alignment::Center)
+            .padding([0.0, GAP])
+            .style(move |theme: &Theme| row_style(theme, false, hint)),
         )
         .on_enter(Message::Entered(DropTarget::TopLevel))
         .on_exit(Message::Exited(DropTarget::TopLevel))
@@ -3194,6 +3212,64 @@ mod tests {
             .expect("outside delete");
 
         assert!(h.tick_until(|h| h.tree.cut.is_none()));
+    }
+
+    // ---- row cues beyond color (12-53) ----
+
+    /// The row view of `node` drawn at 300 px wide, as pixels.
+    fn paint_row(
+        h: &Harness,
+        node: NodeId,
+        theme: &Theme,
+    ) -> crate::panels::row_cues::paint::Image {
+        let line = h
+            .tree
+            .rows
+            .iter()
+            .find(|r| r.node == node)
+            .expect("the row exists");
+        crate::panels::row_cues::paint::render(
+            h.tree.row_view(line),
+            theme,
+            iced::Size::new(300, ROW_HEIGHT as u32),
+            theme.palette().background,
+        )
+    }
+
+    #[test]
+    fn a_selected_row_carries_a_bar_at_its_left_edge_and_an_unselected_one_does_not() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let bar = crate::panels::row_cues::paint::rgb8(row_cues::selection_bar_color(&theme));
+            let selected = paint_row(&h, node_of(&a), &theme);
+            let other = paint_row(&h, node_of(&b), &theme);
+            for y in [2, ROW_HEIGHT as u32 / 2, ROW_HEIGHT as u32 - 2] {
+                assert_eq!(selected.rgb(1, y), bar, "{}: bar at y {y}", app_theme.id);
+                assert_ne!(other.rgb(1, y), bar, "{}: no bar at y {y}", app_theme.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_drop_over_a_row_is_marked_in_words_as_accepted_or_refused() {
+        let (mut h, lab, core, other, ..) = move_fixture();
+        let target = |folder: &Folder| DropTarget::Node(NodeId::Folder(folder.id));
+
+        // A folder dragged into its own subfolder is refused, onto a sibling it is accepted.
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::Entered(target(&core)));
+        let refused = row_cues::drop_label(h.tree.drop_hint(target(&core)));
+        assert_eq!(refused, Some(strings::TREE_DROP_REFUSE));
+
+        let _ = h.send(Message::Entered(target(&other)));
+        let accepted = row_cues::drop_label(h.tree.drop_hint(target(&other)));
+        assert_eq!(accepted, Some(strings::TREE_DROP_ACCEPT));
+        assert_ne!(accepted, refused);
+
+        // Rows the pointer is not over say nothing.
+        assert_eq!(row_cues::drop_label(h.tree.drop_hint(target(&core))), None);
     }
 
     #[test]

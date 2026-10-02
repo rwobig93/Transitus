@@ -16,6 +16,8 @@
 //!   (a gap and an outline around the button) is the cue, not only the color
 //! - a left click focuses the button; a click anywhere else, or the window losing focus,
 //!   disarms and (for clicks) unfocuses it
+//! - a strike line through a disabled button (12-53): iced only dims it, an alpha that is a
+//!   color-only cue, so [`disabled_strike`] adds a 1 px line across its middle in its own layer
 //!
 //! # Use
 //!
@@ -110,6 +112,47 @@ pub fn draw_focus_ring<Renderer: iced::advanced::Renderer>(
         renderer.fill_quad(
             focus_ring(bounds, theme),
             Background::Color(Color::TRANSPARENT),
+        );
+    });
+}
+
+/// Thickness of the line struck through a disabled button, in logical pixels.
+pub const DISABLED_STRIKE_WIDTH: f32 = 1.0;
+/// How far the strike stops short of the button's left and right edges.
+pub const DISABLED_STRIKE_INSET: f32 = 4.0;
+
+/// The line struck through the middle of a disabled button: the button's dimmed look alone is
+/// a color-only cue (the dimming is an alpha, and the disabled text is below 4.5:1), so a
+/// disabled button also reads as unavailable on a monochrome display.
+pub fn disabled_strike(bounds: Rectangle) -> Quad {
+    let inset = DISABLED_STRIKE_INSET.min(bounds.width / 4.0);
+    Quad {
+        bounds: Rectangle {
+            x: bounds.x + inset,
+            y: bounds.y + (bounds.height - DISABLED_STRIKE_WIDTH) / 2.0,
+            width: bounds.width - 2.0 * inset,
+            height: DISABLED_STRIKE_WIDTH,
+        },
+        ..Quad::default()
+    }
+}
+
+/// The color of the strike: the page's text color.
+pub fn disabled_strike_color(theme: &Theme) -> Color {
+    theme.extended_palette().background.base.text
+}
+
+/// Draws [`disabled_strike`] in its own layer, over the button's text.
+pub fn draw_disabled_strike<Renderer: iced::advanced::Renderer>(
+    renderer: &mut Renderer,
+    bounds: Rectangle,
+    viewport: &Rectangle,
+    theme: &Theme,
+) {
+    renderer.with_layer(*viewport, |renderer| {
+        renderer.fill_quad(
+            disabled_strike(bounds),
+            Background::Color(disabled_strike_color(theme)),
         );
     });
 }
@@ -480,7 +523,9 @@ where
             viewport,
         );
 
-        if self.on_press.is_some() && tree.state.downcast_ref::<KeyState>().is_focused() {
+        if self.on_press.is_none() {
+            draw_disabled_strike(renderer, layout.bounds(), viewport, theme);
+        } else if tree.state.downcast_ref::<KeyState>().is_focused() {
             draw_focus_ring(renderer, layout.bounds(), viewport, theme);
         }
     }
@@ -1283,6 +1328,54 @@ mod tests {
         .style(button::primary)
         .into();
         test_support::draw_quads(view, focus, theme)
+    }
+
+    #[test]
+    fn a_disabled_button_is_struck_through_and_an_enabled_one_is_not() {
+        let catalog = ThemeCatalog::builtin();
+        for app_theme in catalog.themes() {
+            let theme = app_theme.iced();
+            let view = |enabled: bool| -> Element<'static, Msg, Theme, Recorder> {
+                key_button(
+                    Space::new()
+                        .width(Length::Fixed(100.0))
+                        .height(Length::Fixed(20.0)),
+                )
+                .on_press_maybe(enabled.then_some(Msg::First))
+                .style(button::primary)
+                .into()
+            };
+
+            let (quads, layers) = test_support::draw_quads(view(true), false, &theme);
+            assert_eq!(quads.len(), 1, "{}: enabled has no strike", app_theme.id);
+            assert_eq!(layers, 0);
+
+            let (quads, layers) = test_support::draw_quads(view(false), false, &theme);
+            assert_eq!(quads.len(), 2, "{}: disabled adds the strike", app_theme.id);
+            assert_eq!(
+                layers, 1,
+                "the strike is drawn in its own layer, over the text"
+            );
+            let (button, strike) = (quads[0], quads[1]);
+            assert_eq!(strike, disabled_strike(button.bounds));
+            assert_eq!(strike.bounds.height, DISABLED_STRIKE_WIDTH);
+            // Through the middle, inside the button's width.
+            let middle = button.bounds.y + button.bounds.height / 2.0;
+            assert!(strike.bounds.y <= middle && middle <= strike.bounds.y + strike.bounds.height);
+            assert!(strike.bounds.x > button.bounds.x);
+            assert!(strike.bounds.x + strike.bounds.width < button.bounds.x + button.bounds.width);
+            let ratio = disabled_strike_color(&theme).relative_contrast(theme.palette().background);
+            assert!(ratio >= 4.5, "{}: strike contrast {ratio:.2}", app_theme.id);
+
+            // A focused-looking disabled button never also draws a ring.
+            let (quads, _) = test_support::draw_quads(view(false), true, &theme);
+            assert_eq!(
+                quads.len(),
+                2,
+                "{}: a disabled button has no ring",
+                app_theme.id
+            );
+        }
     }
 
     #[test]

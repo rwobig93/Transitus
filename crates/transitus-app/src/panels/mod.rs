@@ -70,6 +70,7 @@ pub mod state;
 pub mod command_panel;
 #[cfg(test)]
 pub(crate) mod focus_probe;
+pub(crate) mod row_cues;
 mod view;
 
 use std::any::Any;

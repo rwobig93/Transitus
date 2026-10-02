@@ -82,7 +82,7 @@ use transitus_ssh::transfer::{
 use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
 pub use self::browser::{Listing, Side};
 use self::pane_keys::{PaneCommand, pane_keys};
-use super::{PanelHost, PanelId, Panels, RegisterError, Slot};
+use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::{SelectMove, key_select};
 use crate::windows::FromWindow;
@@ -792,6 +792,20 @@ fn row_style(theme: &Theme, selected: bool) -> container::Style {
     }
 }
 
+/// The line under a pane's list. While `target` (a dragged entry would land here) it says so in
+/// words, so the drop target is not marked by its fill alone; otherwise it reports the load.
+fn status_words(pane: &Pane, target: bool) -> String {
+    if let Some(words) = row_cues::pane_drop_label(target) {
+        return words.to_owned();
+    }
+    match pane.load() {
+        Load::Loading => strings::SFTP_LOADING.to_owned(),
+        Load::Failed(reason) => reason.clone(),
+        Load::Idle if pane.entries().is_empty() => strings::SFTP_EMPTY_FOLDER.to_owned(),
+        Load::Idle => strings::sftp_item_count(pane.entries().len()),
+    }
+}
+
 fn pane_style(theme: &Theme, target: bool) -> container::Style {
     let palette = theme.extended_palette();
     let mut style = container::bordered_box(theme);
@@ -868,6 +882,12 @@ impl SftpPanel {
         widget::Id::from(format!("sftp-{part}-{side}-{}", self.id))
     }
 
+    /// Whether a drag is over `side` that started in the other pane.
+    fn is_drop_target(&self, side: Side) -> bool {
+        self.drag
+            .is_some_and(|drag| drag.hover == Some(side) && drag.from != side)
+    }
+
     fn pane_view(&self, side: Side) -> Element<'_, Message> {
         let pane = self.pane(side);
         let heading = match side {
@@ -903,7 +923,12 @@ impl SftpPanel {
                 .width(MODIFIED_WIDTH),
         ]
         .spacing(GAP)
-        .padding([0.0, GAP]);
+        // The rows start with the selection bar, so the headings start that far in too.
+        .padding(iced::Padding {
+            left: GAP + row_cues::SELECTION_BAR_WIDTH,
+            right: GAP,
+            ..iced::Padding::ZERO
+        });
 
         let shown = pane.entries().len().min(MAX_ROWS);
         let rows = pane.entries()[..shown]
@@ -919,24 +944,16 @@ impl SftpPanel {
             );
         }
 
-        let status: Element<'_, Message> = match pane.load() {
-            Load::Loading => text(strings::SFTP_LOADING)
-                .size(SMALL_TEXT_SIZE)
-                .style(theme::secondary_text)
-                .into(),
-            Load::Failed(reason) => text(reason.as_str())
-                .size(SMALL_TEXT_SIZE)
-                .style(text::danger)
-                .into(),
-            Load::Idle if pane.entries().is_empty() => text(strings::SFTP_EMPTY_FOLDER)
-                .size(SMALL_TEXT_SIZE)
-                .style(theme::secondary_text)
-                .into(),
-            Load::Idle => text(strings::sftp_item_count(pane.entries().len()))
-                .size(SMALL_TEXT_SIZE)
-                .style(theme::secondary_text)
-                .into(),
-        };
+        // The pane a dragged entry would land in says so in words, not only in the fill.
+        let target = self.is_drop_target(side);
+        let status: Element<'_, Message> = text(status_words(pane, target))
+            .size(SMALL_TEXT_SIZE)
+            .style(match pane.load() {
+                _ if target => text::base,
+                Load::Failed(_) => text::danger,
+                _ => theme::secondary_text,
+            })
+            .into();
 
         let list = pane_keys(
             scrollable(list)
@@ -965,9 +982,6 @@ impl SftpPanel {
             content = content.push(self.chmod_bar());
         }
 
-        let target = self
-            .drag
-            .is_some_and(|drag| drag.hover == Some(side) && drag.from != side);
         let framed = container(content)
             .padding(GAP)
             .width(Length::FillPortion(1))
@@ -1020,10 +1034,18 @@ impl SftpPanel {
         ]
         .spacing(GAP)
         .align_y(Alignment::Center);
+        // A selected row also carries a bar at its left edge, not only the fill.
+        let line = row![
+            row_cues::selection_bar(selected),
+            container(line)
+                .padding([0.0, GAP])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        ];
         mouse_area(
             container(line)
                 .height(ROW_HEIGHT)
-                .padding([0.0, GAP])
                 .width(Length::Fill)
                 .clip(true)
                 .style(move |theme: &Theme| row_style(theme, selected)),
@@ -1742,6 +1764,61 @@ mod tests {
         assert!(jobs(&rig).is_empty());
         rig.send(Message::DismissNotice).await;
         assert_eq!(rig.panel.notice(), None);
+    }
+
+    #[tokio::test]
+    async fn a_selected_row_carries_a_bar_at_its_left_edge_and_an_unselected_one_does_not() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.fs.add_file("/srv/b.txt", b"b");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let bar = row_cues::paint::rgb8(row_cues::selection_bar_color(&theme));
+            let paint = |name: &str| {
+                let entry = rig
+                    .panel
+                    .pane(Side::Remote)
+                    .entry(name)
+                    .expect("the entry is listed");
+                row_cues::paint::render(
+                    rig.panel.entry_row(Side::Remote, entry),
+                    &theme,
+                    iced::Size::new(400, ROW_HEIGHT as u32),
+                    theme.palette().background,
+                )
+            };
+            let (selected, other) = (paint("a.txt"), paint("b.txt"));
+            for y in [2, ROW_HEIGHT as u32 / 2, ROW_HEIGHT as u32 - 2] {
+                assert_eq!(selected.rgb(1, y), bar, "{}: bar at y {y}", app_theme.id);
+                assert_ne!(other.rgb(1, y), bar, "{}: no bar at y {y}", app_theme.id);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_pane_a_drag_would_land_in_says_so_in_words() {
+        let mut rig = Rig::new().await;
+        std::fs::write(rig.local_file("drag.txt"), b"dragged").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        let idle = status_words(rig.panel.pane(Side::Remote), false);
+        assert_ne!(idle, strings::SFTP_DROP_HERE, "no drag, the load status");
+
+        rig.send(Message::Pressed(Side::Local, "drag.txt".to_owned()))
+            .await;
+        assert!(!rig.panel.is_drop_target(Side::Remote), "not over it yet");
+        rig.panel.step(Message::DragEntered(Side::Remote));
+        assert!(rig.panel.is_drop_target(Side::Remote));
+        assert!(
+            !rig.panel.is_drop_target(Side::Local),
+            "the pane the drag started in is no target"
+        );
+        let words = status_words(rig.panel.pane(Side::Remote), true);
+        assert_eq!(words, strings::SFTP_DROP_HERE);
     }
 
     #[tokio::test]

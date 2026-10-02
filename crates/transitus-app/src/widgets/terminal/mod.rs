@@ -2045,18 +2045,27 @@ mod tests {
             ]
         );
         // The selection is one translucent quad over columns 3..10 of row 0, drawn after the
-        // (highlighted) cells; with the cursor hidden it is the only top quad.
-        let expected = overlay::OverlayInstance::solid(
-            3.0 * f32::from(m.width),
-            0.0,
-            7.0 * f32::from(m.width),
+        // (highlighted) cells, then its opaque outline (left, right, top and bottom edges, 12-53);
+        // with the cursor hidden these are the only top quads.
+        let (x, w) = (3.0 * f32::from(m.width), 7.0 * f32::from(m.width));
+        let (h, t) = (
             f32::from(m.height),
-            TerminalTheme::default().selection,
+            f32::from(m.underline_thickness).max(1.0),
         );
+        let outline = overlay::selection_outline_color([0, 0, 0, 255]);
+        let expected = [
+            overlay::OverlayInstance::solid(x, 0.0, w, h, TerminalTheme::default().selection),
+            overlay::OverlayInstance::solid(x, 0.0, t, h, outline),
+            overlay::OverlayInstance::solid(x + w - t, 0.0, t, h, outline),
+            overlay::OverlayInstance::solid(x, 0.0, w, t, outline),
+            overlay::OverlayInstance::solid(x, h - t, w, t, outline),
+        ];
         let mut packed = Vec::new();
-        expected.pack(&mut packed);
+        for quad in expected {
+            quad.pack(&mut packed);
+        }
         let underlay_bytes = overlay::OverlayInstance::STRIDE;
-        assert_eq!(primitive.overlay.top, 1);
+        assert_eq!(primitive.overlay.top, 5);
         assert_eq!(&primitive.overlay.bytes[underlay_bytes..], &packed[..]);
 
         // Neither overlay touched the grid.

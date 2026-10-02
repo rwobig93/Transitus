@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "name": "transitus",
+  "version": "1.2.3",
+  "tag": "v1.2.3",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "assets": [
+    {
+      "name": "transitus-1.2.3-linux-x86_64.AppImage",
+      "kind": "appimage",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 37,
+      "sha256": "ad5482b891aa11773bdcb94e6bcad02502dd9a995c93482e273ffb5a581eb89d"
+    },
+    {
+      "name": "transitus-1.2.3-linux-x86_64.deb",
+      "kind": "deb",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 32,
+      "sha256": "afef55ecbf461ae2067032da303e97dfa88f7cc7b11926fd397d140393f8ab68"
+    },
+    {
+      "name": "transitus-1.2.3-linux-x86_64.tar.gz",
+      "kind": "tarball",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 35,
+      "sha256": "7a11349b2169453f62138d354d5190d26808701097ae214e7f92ea6c496b4de5"
+    },
+    {
+      "name": "transitus-1.2.3-windows-x86_64.msi",
+      "kind": "msi",
+      "os": "windows",
+      "arch": "x86_64",
+      "size": 34,
+      "sha256": "78f680864d99411d3d28660fdbfc78d9e8bcb1239e75f79cb693eb72be9c931a"
+    },
+    {
+      "name": "transitus-1.2.3-windows-x86_64.zip",
+      "kind": "zip",
+      "os": "windows",
+      "arch": "x86_64",
+      "size": 34,
+      "sha256": "3ffcb7780b5a67362a89b416ebac4e0f6582152511e7bf5deb1eee8f854c22ff"
+    }
+  ]
+}

@@ -297,6 +297,9 @@ pub(crate) fn sha256_hex(reader: &mut dyn Read) -> io::Result<String> {
 }
 
 #[cfg(test)]
+mod contract_tests;
+
+#[cfg(test)]
 mod tests {
     use base64::Engine;
     use serde_json::json;

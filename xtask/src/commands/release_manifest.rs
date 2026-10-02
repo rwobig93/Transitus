@@ -556,3 +556,63 @@ mod tests {
         assert_eq!(value["assets"].as_array().unwrap().len(), 5);
     }
 }
+
+/// Contract with the update client: the committed fixtures under
+/// `crates/transitus-update/tests/fixtures/release-contract/` are the output of this builder, and
+/// `transitus-update` verifies and parses the very same bytes (signed by the real `minisign`).
+/// Neither crate depends on the other, so these byte-for-byte checks plus the client's tests over
+/// the fixtures are what stop the writer and the reader drifting apart. After an intended change
+/// run `scripts/release/regenerate-contract-fixtures.sh`.
+#[cfg(test)]
+mod client_contract_tests {
+    use super::*;
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    const KINDS: [(&str, &str); 5] = [
+        ("msi", "windows-x86_64.msi"),
+        ("zip", "windows-x86_64.zip"),
+        ("deb", "linux-x86_64.deb"),
+        ("appimage", "linux-x86_64.AppImage"),
+        ("tarball", "linux-x86_64.tar.gz"),
+    ];
+
+    /// Builds the manifest the way `scripts/release/regenerate-contract-fixtures.sh` does: every
+    /// asset's content is its own file name, with one `SHA256SUMS.<kind>` fragment per kind.
+    fn build_json(version: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, suffix) in KINDS {
+            let name = format!("transitus-{version}-{suffix}");
+            let path = dir.path().join(&name);
+            fs::write(&path, name.as_bytes()).unwrap();
+            sha256sums::write_kind_fragment(dir.path(), kind, std::slice::from_ref(&path)).unwrap();
+        }
+        ReleaseManifestBuilder::new(dir.path(), version)
+            .unwrap()
+            .build(Some(COMMIT.to_string()))
+            .unwrap()
+            .to_json()
+            .unwrap()
+    }
+
+    #[test]
+    fn builder_output_equals_the_committed_client_fixture() {
+        assert_eq!(
+            build_json("1.2.3"),
+            include_str!(
+                "../../../crates/transitus-update/tests/fixtures/release-contract/release-manifest-1.2.3.json"
+            ),
+            "release-manifest.json drifted from the update client's fixture; if the change is \
+             intended, run scripts/release/regenerate-contract-fixtures.sh and update transitus-update"
+        );
+    }
+
+    #[test]
+    fn builder_output_equals_the_committed_older_client_fixture() {
+        assert_eq!(
+            build_json("1.2.2"),
+            include_str!(
+                "../../../crates/transitus-update/tests/fixtures/release-contract/release-manifest-1.2.2.json"
+            ),
+        );
+    }
+}

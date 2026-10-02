@@ -30,8 +30,34 @@
 //! A paste is sent in chunks ([`PasteJob`]) paced by the widget's redraw timer and the sink's
 //! free room, so a large paste can be cancelled part-way; [`PasteJob::cancel`] returns what must
 //! still be sent to leave the host consistent (the end marker in bracketed mode).
+//!
+//! # Answering a prompt from the keyboard (12-50)
+//!
+//! A click on a button answers the prompt on screen. From the keyboard, Escape declines (at
+//! once, every press) and [`ACCEPT_CHORD`] (Ctrl+Shift+Enter) accepts, under the rules of
+//! [`PromptKeys`]:
+//!
+//! - the prompt has been drawn while its terminal and window had focus for at least
+//!   [`PROMPT_ARM_DELAY`]; each prompt starts its own delay, and losing focus restarts it
+//! - the accepting press is fresh: not a key repeat, and the first Enter press since Enter was
+//!   last released; an Enter press that comes too early, without the chord or as a repeat
+//!   blocks Enter until it is released
+//! - it accepts on the release of that press, once per prompt
+//!
+//! So a key that was already held, auto-repeat, a key typed just before the prompt appeared and
+//! keys arriving within the delay never accept, and Enter alone never does. The buttons are
+//! not reachable by Tab: Tab then Enter is ordinary typing in a shell (completion, then run).
+//!
+//! Why the remote side cannot press the chord: it only writes bytes into the parser
+//! (`Terminal::feed`); key events come from the OS through iced, and no escape sequence
+//! creates one. Local senders (the broadcast panel, automation and scripts, the local API) send
+//! bytes to the host through `Sessions::send`, `Terminal::send_input` or `Terminal::paste`,
+//! never iced events, and the terminal message kind that answers a prompt is private to the
+//! terminal widget. A same-user process that injects OS input (SendInput, XTest, uinput) is out
+//! of scope: it could click the button as well.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use iced::widget::{Column, button, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
@@ -316,34 +342,186 @@ impl Prompt {
 
 /// Pending prompts, oldest first, bounded by [`MAX_PENDING_PROMPTS`].
 #[derive(Clone, Debug, Default)]
-pub struct Prompts(VecDeque<Prompt>);
+pub struct Prompts {
+    queue: VecDeque<Prompt>,
+    /// Prompts taken so far: the queue position, since this terminal began, of the prompt on
+    /// screen.
+    taken: u64,
+}
 
 impl Prompts {
     /// Queues `prompt`; false (and dropped) when full.
     pub fn push(&mut self, prompt: Prompt) -> bool {
-        if self.0.len() >= MAX_PENDING_PROMPTS {
+        if self.queue.len() >= MAX_PENDING_PROMPTS {
             return false;
         }
-        self.0.push_back(prompt);
+        self.queue.push_back(prompt);
         true
     }
 
     /// The prompt on screen.
     pub fn current(&self) -> Option<&Prompt> {
-        self.0.front()
+        self.queue.front()
+    }
+
+    /// Identifies the prompt on screen among every prompt this queue ever held (prompts leave
+    /// in order, so it is the number taken before it), so keyboard state kept for one prompt
+    /// is never applied to the next.
+    pub fn serial(&self) -> Option<u64> {
+        (!self.queue.is_empty()).then_some(self.taken)
     }
 
     /// Removes the prompt on screen.
     pub fn take(&mut self) -> Option<Prompt> {
-        self.0.pop_front()
+        let prompt = self.queue.pop_front()?;
+        self.taken += 1;
+        Some(prompt)
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.queue.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.queue.is_empty()
+    }
+}
+
+/// How long a prompt must have been on screen, in a focused terminal, before the keyboard can
+/// accept it. Firefox uses the same 1 s for its download and add-on dialogs
+/// (`security.dialog_enable_delay`) against typing and clicking into a dialog that just opened.
+pub const PROMPT_ARM_DELAY: Duration = Duration::from_millis(1000);
+
+/// The keys that accept a prompt, as shown to the user.
+pub const ACCEPT_CHORD: &str = "Ctrl+Shift+Enter";
+
+/// The key that declines a prompt, as shown to the user.
+pub const DECLINE_KEY: &str = "Esc";
+
+/// One prompt in one terminal: [`PromptKeys`] state never carries over to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptId {
+    pub terminal: u64,
+    pub serial: u64,
+}
+
+/// A key that answers prompts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptKey {
+    /// Declines, with any modifiers.
+    Escape,
+    /// Enter (main or keypad); `chord` when exactly Ctrl and Shift are held ([`ACCEPT_CHORD`]).
+    Enter { chord: bool },
+}
+
+/// What a key did to [`PromptKeys`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptOutcome {
+    /// Not a prompt key: let the event travel on.
+    Ignored,
+    /// Consumed without answering.
+    Captured,
+    /// Answer the prompt on screen (`true` accepts).
+    Answer(bool),
+}
+
+/// The keyboard rules for answering the prompt on screen (see the module docs), free of iced
+/// types so they test directly. The widget calls [`follow`](Self::follow) on every event,
+/// [`shown`](Self::shown) on every frame drawn while its terminal and window have focus and
+/// [`restart`](Self::restart) while they do not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PromptKeys {
+    prompt: Option<PromptId>,
+    /// First frame that showed the prompt with focus (since the last restart).
+    shown_at: Option<Instant>,
+    /// A fresh accepting press is waiting for its release.
+    armed: bool,
+    /// An Enter press that may not accept was seen; no press arms until Enter is released.
+    enter_blocked: bool,
+    /// This prompt was answered from the keyboard; it stays on screen until the terminal takes
+    /// the answer, and no further key may answer it (or, by then, the prompt behind it).
+    answered: bool,
+}
+
+impl PromptKeys {
+    /// Starts over when the prompt on screen is another one (or none).
+    pub fn follow(&mut self, prompt: Option<PromptId>) {
+        if self.prompt != prompt {
+            *self = Self {
+                prompt,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// The terminal or its window lost focus: a pending accept is dropped and the delay
+    /// starts again from the next frame drawn with focus.
+    pub fn restart(&mut self) {
+        self.shown_at = None;
+        self.armed = false;
+        self.enter_blocked = false;
+    }
+
+    /// A frame drawn at `now` showed the prompt to a focused terminal.
+    pub fn shown(&mut self, now: Instant) {
+        if self.prompt.is_some() && self.shown_at.is_none() {
+            self.shown_at = Some(now);
+        }
+    }
+
+    /// A prompt is waiting for its first frame with focus (the widget asks for one).
+    pub fn needs_frame(&self) -> bool {
+        self.prompt.is_some() && self.shown_at.is_none()
+    }
+
+    /// Whether the delay is over, so a fresh chord press would arm.
+    pub fn is_ready(&self, now: Instant) -> bool {
+        self.shown_at
+            .is_some_and(|shown| now.saturating_duration_since(shown) >= PROMPT_ARM_DELAY)
+    }
+
+    /// A key went down at `now`.
+    pub fn pressed(&mut self, key: PromptKey, repeat: bool, now: Instant) -> PromptOutcome {
+        if self.prompt.is_none() {
+            return PromptOutcome::Ignored;
+        }
+        if self.answered {
+            return PromptOutcome::Captured;
+        }
+        match key {
+            PromptKey::Escape => self.answer(false),
+            PromptKey::Enter { .. } if self.armed => PromptOutcome::Captured,
+            PromptKey::Enter { chord } => {
+                if chord && !repeat && !self.enter_blocked && self.is_ready(now) {
+                    self.armed = true;
+                } else {
+                    self.enter_blocked = true;
+                }
+                PromptOutcome::Captured
+            }
+        }
+    }
+
+    /// A key went up. Only the release of an armed press accepts.
+    pub fn released(&mut self, key: PromptKey) -> PromptOutcome {
+        if self.prompt.is_none() || key == PromptKey::Escape {
+            return PromptOutcome::Ignored;
+        }
+        self.enter_blocked = false;
+        if !std::mem::take(&mut self.armed) {
+            // The key went down before the prompt, elsewhere or too early.
+            return PromptOutcome::Ignored;
+        }
+        if self.answered {
+            return PromptOutcome::Captured;
+        }
+        self.answer(true)
+    }
+
+    fn answer(&mut self, accept: bool) -> PromptOutcome {
+        self.answered = true;
+        self.armed = false;
+        PromptOutcome::Answer(accept)
     }
 }
 
@@ -424,6 +602,7 @@ pub fn prompt_view<'a>(
         buttons = buttons.push(body(strings::terminal_prompts_waiting(pending)));
     }
     items.push(buttons.align_y(Alignment::Center).into());
+    items.push(text(keys_hint(accept, decline)).size(12).into());
     let card = container(Column::with_children(items).spacing(10))
         .padding(14)
         .max_width(560.0)
@@ -434,6 +613,15 @@ pub fn prompt_view<'a>(
         .center(Length::Fill)
         .padding(12)
         .into()
+}
+
+/// The keyboard answers of a prompt, under its buttons: "Ctrl+Shift+Enter: Allow   Esc: Deny".
+/// Kept here while `strings` is being reworked; it moves there with the next strings pass.
+fn keys_hint(accept: Option<&str>, decline: &str) -> String {
+    match accept {
+        Some(accept) => format!("{ACCEPT_CHORD}: {accept}   {DECLINE_KEY}: {decline}"),
+        None => format!("{DECLINE_KEY}: {decline}"),
+    }
 }
 
 /// Progress of a paste in flight, with its cancel button, in the bottom-right corner.
@@ -625,5 +813,207 @@ mod tests {
         assert!(!prompts.push(Prompt::PasteTooLarge { bytes: 2 }));
         assert_eq!(prompts.len(), MAX_PENDING_PROMPTS);
         assert!(!prompts.current().expect("one").is_question());
+    }
+
+    #[test]
+    fn every_prompt_on_screen_has_its_own_serial() {
+        let mut prompts = Prompts::default();
+        assert_eq!(prompts.serial(), None);
+        prompts.push(Prompt::PasteTooLarge { bytes: 1 });
+        prompts.push(Prompt::PasteTooLarge { bytes: 2 });
+        assert_eq!(prompts.serial(), Some(0));
+        prompts.take();
+        assert_eq!(prompts.serial(), Some(1));
+        prompts.take();
+        assert_eq!(prompts.serial(), None);
+        prompts.push(Prompt::PasteTooLarge { bytes: 3 });
+        assert_eq!(prompts.serial(), Some(2), "never reused");
+    }
+
+    const CHORD: PromptKey = PromptKey::Enter { chord: true };
+    const ENTER: PromptKey = PromptKey::Enter { chord: false };
+    const PROMPT: PromptId = PromptId {
+        terminal: 1,
+        serial: 0,
+    };
+
+    /// Keys for a prompt first drawn at the returned instant.
+    fn shown_prompt() -> (PromptKeys, Instant) {
+        let mut keys = PromptKeys::default();
+        keys.follow(Some(PROMPT));
+        assert!(keys.needs_frame());
+        let shown = Instant::now();
+        keys.shown(shown);
+        assert!(!keys.needs_frame());
+        (keys, shown)
+    }
+
+    fn after(shown: Instant, millis: u64) -> Instant {
+        shown + Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn the_chord_accepts_only_after_the_arming_delay_and_on_its_release() {
+        let (mut keys, shown) = shown_prompt();
+        // Within the delay: swallowed, and its release does nothing.
+        assert_eq!(
+            keys.pressed(CHORD, false, after(shown, 999)),
+            PromptOutcome::Captured
+        );
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        // A fresh press once the delay is over arms; the release accepts.
+        let ready = after(shown, 1000);
+        assert!(keys.is_ready(ready));
+        assert_eq!(keys.pressed(CHORD, false, ready), PromptOutcome::Captured);
+        assert_eq!(
+            keys.pressed(CHORD, true, ready),
+            PromptOutcome::Captured,
+            "its repeats are swallowed"
+        );
+        assert_eq!(keys.released(CHORD), PromptOutcome::Answer(true));
+        // Once: the prompt behind it is never answered by the same keys.
+        assert_eq!(keys.pressed(CHORD, false, ready), PromptOutcome::Captured);
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        assert_eq!(
+            keys.pressed(PromptKey::Escape, false, ready),
+            PromptOutcome::Captured
+        );
+    }
+
+    #[test]
+    fn a_held_or_repeating_enter_never_accepts() {
+        let (mut keys, shown) = shown_prompt();
+        let late = after(shown, 5000);
+        // Held since before the prompt: only repeats arrive, then the release.
+        for _ in 0..50 {
+            assert_eq!(keys.pressed(CHORD, true, late), PromptOutcome::Captured);
+        }
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        // Held with key repeat off: nothing but the release.
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        // A platform that flags no repeats: the held key presses during the delay, which
+        // blocks Enter until a release, so a later "fresh" press of the same hold cannot arm.
+        let (mut keys, shown) = shown_prompt();
+        assert_eq!(
+            keys.pressed(CHORD, false, after(shown, 30)),
+            PromptOutcome::Captured
+        );
+        for millis in [1000, 2000, 3000] {
+            keys.pressed(CHORD, false, after(shown, millis));
+        }
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        // After a real release, a fresh press accepts.
+        keys.pressed(CHORD, false, after(shown, 4000));
+        assert_eq!(keys.released(CHORD), PromptOutcome::Answer(true));
+    }
+
+    #[test]
+    fn a_key_typed_before_the_prompt_was_drawn_never_accepts() {
+        let mut keys = PromptKeys::default();
+        keys.follow(Some(PROMPT));
+        let start = Instant::now();
+        // Queued keys reach the widget before the prompt's first frame.
+        assert_eq!(keys.pressed(CHORD, false, start), PromptOutcome::Captured);
+        assert!(!keys.is_ready(after(start, 60_000)), "not shown yet");
+        keys.shown(after(start, 16));
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        // Typing on into the prompt during the delay accepts nothing either.
+        for millis in [20, 200, 900] {
+            keys.pressed(CHORD, false, after(start, millis));
+            assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        }
+    }
+
+    #[test]
+    fn enter_without_exactly_the_chord_never_accepts() {
+        let (mut keys, shown) = shown_prompt();
+        let late = after(shown, 5000);
+        assert_eq!(keys.pressed(ENTER, false, late), PromptOutcome::Captured);
+        assert_eq!(keys.released(ENTER), PromptOutcome::Ignored);
+        assert_eq!(keys.prompt, Some(PROMPT), "still waiting");
+        // Adding the chord while Enter is still down does not make that press count.
+        keys.pressed(ENTER, false, late);
+        keys.pressed(CHORD, true, late);
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        keys.pressed(CHORD, false, late);
+        assert_eq!(keys.released(CHORD), PromptOutcome::Answer(true));
+    }
+
+    #[test]
+    fn escape_declines_at_once_and_only_once() {
+        let (mut keys, shown) = shown_prompt();
+        assert_eq!(
+            keys.pressed(PromptKey::Escape, false, shown),
+            PromptOutcome::Answer(false),
+            "no delay to decline"
+        );
+        assert_eq!(
+            keys.pressed(PromptKey::Escape, true, shown),
+            PromptOutcome::Captured
+        );
+        assert_eq!(keys.released(PromptKey::Escape), PromptOutcome::Ignored);
+        // An armed accept that is followed by Escape is declined, not accepted.
+        let (mut keys, shown) = shown_prompt();
+        keys.pressed(CHORD, false, after(shown, 1500));
+        assert_eq!(
+            keys.pressed(PromptKey::Escape, false, after(shown, 1600)),
+            PromptOutcome::Answer(false)
+        );
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+    }
+
+    #[test]
+    fn losing_focus_drops_an_armed_press_and_restarts_the_delay() {
+        let (mut keys, shown) = shown_prompt();
+        keys.pressed(CHORD, false, after(shown, 1500));
+        keys.restart();
+        assert!(keys.needs_frame());
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        // Back in focus: a new delay from the first frame.
+        let back = after(shown, 10_000);
+        keys.shown(back);
+        keys.pressed(CHORD, false, after(back, 500));
+        assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        keys.pressed(CHORD, false, after(back, 1000));
+        assert_eq!(keys.released(CHORD), PromptOutcome::Answer(true));
+    }
+
+    #[test]
+    fn the_next_prompt_or_terminal_starts_over() {
+        let (mut keys, shown) = shown_prompt();
+        keys.pressed(CHORD, false, after(shown, 1500));
+        assert_eq!(keys.released(CHORD), PromptOutcome::Answer(true));
+        let late = after(shown, 60_000);
+        for next in [
+            PromptId {
+                terminal: 1,
+                serial: 1,
+            },
+            // Another terminal reusing the widget slot, whose first prompt also has serial 0.
+            PromptId {
+                terminal: 2,
+                serial: 0,
+            },
+        ] {
+            keys.follow(Some(next));
+            assert!(keys.needs_frame() && !keys.is_ready(late));
+            keys.pressed(CHORD, false, late);
+            assert_eq!(keys.released(CHORD), PromptOutcome::Ignored);
+        }
+        keys.follow(None);
+        assert_eq!(keys.pressed(CHORD, false, late), PromptOutcome::Ignored);
+        assert_eq!(
+            keys.pressed(PromptKey::Escape, false, late),
+            PromptOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn the_card_names_its_keys() {
+        assert_eq!(
+            keys_hint(Some("Allow"), "Deny"),
+            "Ctrl+Shift+Enter: Allow   Esc: Deny"
+        );
+        assert_eq!(keys_hint(None, "OK"), "Esc: OK");
     }
 }

@@ -1,0 +1,1218 @@
+//! The install pipeline end to end against the in-process release server, with throwaway
+//! signing keys and a fake platform (no msiexec, no self_replace on the test binary).
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::zip_appimage::{extract_tar_gz, extract_zip};
+use super::*;
+use crate::check::{ReleaseSource, RetryPolicy, UpdateCheckResult, UpdateSettings};
+use crate::proxy::ProxyPlan;
+use crate::test_server::{MockResponse, MockServer};
+use crate::test_sign::TestKey;
+
+const RUNNING: &str = "1.0.0";
+const NEW: &str = "1.1.0";
+
+fn v(text: &str) -> Version {
+    Version::parse(text).expect("test version")
+}
+
+fn exe_name() -> String {
+    format!("transitus{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn cli_name() -> String {
+    format!("transitus-cli{}", std::env::consts::EXE_SUFFIX)
+}
+
+// ---- release server -------------------------------------------------------------------------
+
+struct ReleaseAsset {
+    name: String,
+    kind: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    bytes: Vec<u8>,
+}
+
+fn asset(kind: &'static str, os: &'static str, ext: &str, bytes: Vec<u8>) -> ReleaseAsset {
+    ReleaseAsset {
+        name: format!("transitus-{NEW}-{os}-x86_64.{ext}"),
+        kind,
+        os,
+        arch: "x86_64",
+        bytes,
+    }
+}
+
+/// What the release server publishes: signed manifest, signature, and the asset files (which
+/// a test may swap after signing to simulate tampering).
+struct Release {
+    version: String,
+    manifest: Vec<u8>,
+    signature: String,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Release {
+    fn signed(version: &str, assets: Vec<ReleaseAsset>, key: &TestKey) -> Self {
+        let manifest = manifest_for(version, &assets);
+        Self {
+            version: version.to_string(),
+            signature: key.sign(&manifest),
+            manifest,
+            files: assets.into_iter().map(|a| (a.name, a.bytes)).collect(),
+        }
+    }
+
+    fn serve(self) -> MockServer {
+        MockServer::start(move |request| {
+            let host = request.header("host").unwrap_or("missing-host").to_string();
+            let target = request.target.as_str();
+            if target.ends_with("/latest") {
+                let mut names = vec![
+                    MANIFEST_ASSET_NAME.to_string(),
+                    SIGNATURE_ASSET_NAME.to_string(),
+                ];
+                names.extend(self.files.keys().cloned());
+                let links: Vec<_> = names
+                    .iter()
+                    .map(|name| json!({"name": name, "url": format!("http://{host}/dl/{name}")}))
+                    .collect();
+                return MockResponse::json(
+                    &json!({"tag_name": format!("v{}", self.version), "assets": {"links": links}}),
+                );
+            }
+            let Some(name) = target.strip_prefix("/dl/") else {
+                return MockResponse::status(404);
+            };
+            let body = if name == MANIFEST_ASSET_NAME {
+                self.manifest.clone()
+            } else if name == SIGNATURE_ASSET_NAME {
+                self.signature.clone().into_bytes()
+            } else if let Some(bytes) = self.files.get(name) {
+                bytes.clone()
+            } else {
+                return MockResponse::status(404);
+            };
+            MockResponse {
+                status: 200,
+                headers: Vec::new(),
+                body,
+            }
+        })
+    }
+}
+
+use crate::manifest::{MANIFEST_ASSET_NAME, SIGNATURE_ASSET_NAME};
+
+fn manifest_for(version: &str, assets: &[ReleaseAsset]) -> Vec<u8> {
+    let assets: Vec<_> = assets
+        .iter()
+        .map(|a| {
+            json!({
+                "name": a.name, "kind": a.kind, "os": a.os, "arch": a.arch,
+                "size": a.bytes.len(),
+                "sha256": crate::verify::sha256_hex(&mut &a.bytes[..]).expect("hash"),
+            })
+        })
+        .collect();
+    json!({
+        "schema_version": 1, "name": "transitus", "version": version,
+        "tag": format!("v{version}"), "assets": assets,
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn checker(server: &MockServer, running: &str, enabled: bool) -> Arc<UpdateChecker> {
+    let settings = UpdateSettings {
+        enabled,
+        interval: Duration::from_secs(3600),
+        proxy: ProxyPlan::default(),
+    };
+    Arc::new(
+        UpdateChecker::new(v(running), settings)
+            .with_source(ReleaseSource::insecure_for_tests(&format!(
+                "{}/api/latest",
+                server.base_url()
+            )))
+            .with_retry_policy(RetryPolicy {
+                max_attempts: 1,
+                base_delay: Duration::from_millis(1),
+                max_delay: Duration::from_millis(1),
+            }),
+    )
+}
+
+fn available(checker: &UpdateChecker) -> AvailableUpdate {
+    match checker.check_now() {
+        UpdateCheckResult::Available(update) => *update,
+        other => panic!("expected an available update, got {other:?}"),
+    }
+}
+
+/// Asset downloads the server saw (anything under /dl/ but the manifest and signature).
+fn asset_requests(server: &MockServer) -> Vec<String> {
+    server
+        .requests()
+        .into_iter()
+        .map(|r| r.target)
+        .filter(|t| {
+            t.starts_with("/dl/") && !t.ends_with(MANIFEST_ASSET_NAME) && !t.ends_with(".minisig")
+        })
+        .collect()
+}
+
+// ---- fake platform --------------------------------------------------------------------------
+
+#[derive(Default)]
+struct FakePlatform {
+    exe: PathBuf,
+    env: HashMap<&'static str, OsString>,
+    msi: Vec<MsiRegistration>,
+    deb_installed: bool,
+    replace_error: Option<io::ErrorKind>,
+    launch_os_error: Option<i32>,
+    replaced: Mutex<Vec<(PathBuf, PathBuf)>>,
+    launched: Mutex<Vec<MsiLaunch>>,
+}
+
+impl InstallPlatform for FakePlatform {
+    fn current_exe(&self) -> io::Result<PathBuf> {
+        Ok(self.exe.clone())
+    }
+
+    fn env_var(&self, name: &str) -> Option<OsString> {
+        self.env.get(name).cloned()
+    }
+
+    fn msi_registrations(&self) -> Vec<MsiRegistration> {
+        self.msi.clone()
+    }
+
+    fn deb_package_installed(&self) -> bool {
+        self.deb_installed
+    }
+
+    /// Stands in for self_replace: the target is not running, so a plain copy is the same effect.
+    fn replace_running_exe(&self, current_exe: &Path, new_exe: &Path) -> io::Result<()> {
+        if let Some(kind) = self.replace_error {
+            return Err(io::Error::new(kind, "simulated swap failure"));
+        }
+        fs::copy(new_exe, current_exe)?;
+        self.replaced
+            .lock()
+            .expect("lock")
+            .push((current_exe.to_path_buf(), new_exe.to_path_buf()));
+        Ok(())
+    }
+
+    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<()> {
+        if let Some(code) = self.launch_os_error {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        self.launched.lock().expect("lock").push(launch.clone());
+        Ok(())
+    }
+}
+
+fn installer(
+    checker: Arc<UpdateChecker>,
+    downloads: &Path,
+    platform: Arc<FakePlatform>,
+    kind: InstallKind,
+    os: &'static str,
+    keys: (&TestKey, &TestKey),
+) -> UpdateInstaller {
+    let target = InstallTarget {
+        kind,
+        executable: platform.exe.clone(),
+        os,
+        arch: "x86_64",
+    };
+    UpdateInstaller::with_target(checker, downloads, platform, target).with_trusted_keys(
+        TrustedKeys::for_tests(&keys.0.public_key_file(), &keys.1.public_key_file()),
+    )
+}
+
+// ---- packages and install directories -------------------------------------------------------
+
+fn zip_package(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in files {
+        writer.start_file(*name, options).expect("zip entry");
+        writer.write_all(bytes).expect("zip write");
+    }
+    writer.finish().expect("zip finish").into_inner()
+}
+
+fn tar_gz_package(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    for (name, bytes) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_entry_type(tar::EntryType::Regular);
+        builder
+            .append_data(&mut header, format!("./{name}"), *bytes)
+            .expect("tar entry");
+    }
+    builder
+        .into_inner()
+        .and_then(|encoder| encoder.finish())
+        .expect("tar finish")
+}
+
+fn new_portable_files() -> Vec<(String, Vec<u8>)> {
+    vec![
+        (exe_name(), b"new gui".to_vec()),
+        (cli_name(), b"new cli".to_vec()),
+        ("portable".into(), Vec::new()),
+        ("LICENSE".into(), b"new license".to_vec()),
+        ("python-runtime/lib/site.py".into(), b"new runtime".to_vec()),
+    ]
+}
+
+fn as_refs(files: &[(String, Vec<u8>)]) -> Vec<(&str, &[u8])> {
+    files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect()
+}
+
+/// A portable install of the running version, with user data and a version marker file.
+fn portable_install(root: &Path) -> PathBuf {
+    let app = root.join("app");
+    fs::create_dir_all(app.join("data/config")).expect("dirs");
+    fs::create_dir_all(app.join("python-runtime/lib")).expect("dirs");
+    fs::write(app.join(exe_name()), b"old gui").expect("write");
+    fs::write(app.join(cli_name()), b"old cli").expect("write");
+    fs::write(app.join("portable"), b"").expect("write");
+    fs::write(app.join("LICENSE"), b"old license").expect("write");
+    fs::write(app.join("VERSION"), RUNNING).expect("write");
+    fs::write(app.join("python-runtime/lib/site.py"), b"old runtime").expect("write");
+    fs::write(app.join("data/config/settings.toml"), b"user settings").expect("write");
+    app.join(exe_name())
+}
+
+/// Every file and directory under `dir` with file contents, to compare before and after.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for entry in fs::read_dir(dir).expect("read dir").flatten() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root).expect("under root").to_path_buf();
+            if path.is_dir() {
+                out.insert(relative, None);
+                walk(root, &path, out);
+            } else {
+                out.insert(relative, Some(fs::read(&path).expect("read file")));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+struct Portable {
+    _temp: tempfile::TempDir,
+    exe: PathBuf,
+    app: PathBuf,
+    downloads: PathBuf,
+}
+
+fn portable_fixture() -> Portable {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let exe = portable_install(temp.path());
+    let app = exe.parent().expect("app dir").to_path_buf();
+    let downloads = temp.path().join("downloads");
+    Portable {
+        _temp: temp,
+        exe,
+        app,
+        downloads,
+    }
+}
+
+fn platform_for(exe: &Path) -> FakePlatform {
+    FakePlatform {
+        exe: exe.to_path_buf(),
+        ..FakePlatform::default()
+    }
+}
+
+// ---- the pipeline ---------------------------------------------------------------------------
+
+#[test]
+fn a_portable_zip_update_is_verified_downloaded_and_swapped_keeping_the_previous_version() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let server =
+        Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &primary).serve();
+    let fixture = portable_fixture();
+    let platform = Arc::new(platform_for(&fixture.exe));
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &fixture.downloads,
+        Arc::clone(&platform),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::Automatic)
+        .expect("installed");
+
+    let ApplyOutcome::RestartToFinish { version, previous } = outcome else {
+        panic!("expected swap-on-restart, got {outcome:?}");
+    };
+    assert_eq!(version, v(NEW));
+    let app = &fixture.app;
+    assert_eq!(fs::read(&fixture.exe).unwrap(), b"new gui");
+    assert_eq!(fs::read(app.join(cli_name())).unwrap(), b"new cli");
+    assert_eq!(fs::read(app.join("LICENSE")).unwrap(), b"new license");
+    assert_eq!(
+        fs::read(app.join("python-runtime/lib/site.py")).unwrap(),
+        b"new runtime"
+    );
+    assert_eq!(
+        fs::read(app.join("data/config/settings.toml")).unwrap(),
+        b"user settings",
+        "user data is never touched"
+    );
+
+    assert_eq!(
+        previous,
+        app.join(UPDATE_DIR_NAME)
+            .join(format!("rollback-{RUNNING}"))
+    );
+    assert_eq!(fs::read(previous.join(exe_name())).unwrap(), b"old gui");
+    assert_eq!(fs::read(previous.join(cli_name())).unwrap(), b"old cli");
+    assert_eq!(
+        fs::read(previous.join("python-runtime/lib/site.py")).unwrap(),
+        b"old runtime"
+    );
+    let work_entries: Vec<_> = fs::read_dir(app.join(UPDATE_DIR_NAME))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        work_entries,
+        vec![OsString::from(format!("rollback-{RUNNING}"))]
+    );
+    assert_eq!(platform.replaced.lock().unwrap().len(), 1);
+
+    assert!(installer.restart_pending());
+    assert_eq!(
+        installer.prepare(&available(&checker)).map(|_| ()),
+        Err(InstallError::RestartPending)
+    );
+}
+
+#[test]
+fn a_portable_tarball_update_is_applied_the_same_way() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = tar_gz_package(&as_refs(&new_portable_files()));
+    let server = Release::signed(
+        NEW,
+        vec![asset("tarball", "linux", "tar.gz", package)],
+        &primary,
+    )
+    .serve();
+    let fixture = portable_fixture();
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &fixture.downloads,
+        Arc::new(platform_for(&fixture.exe)),
+        InstallKind::PortableTarball,
+        "linux",
+        (&primary, &next),
+    );
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::Automatic)
+        .expect("installed");
+
+    assert!(matches!(outcome, ApplyOutcome::RestartToFinish { .. }));
+    assert_eq!(fs::read(&fixture.exe).unwrap(), b"new gui");
+    assert_eq!(fs::read(fixture.app.join(cli_name())).unwrap(), b"new cli");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(fixture.app.join(cli_name()))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "executables stay executable");
+    }
+}
+
+#[test]
+fn a_release_signed_only_with_the_next_key_installs() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let server = Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &next).serve();
+    let fixture = portable_fixture();
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &fixture.downloads,
+        Arc::new(platform_for(&fixture.exe)),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+
+    let prepared = installer.prepare(&available(&checker)).expect("prepared");
+    assert_eq!(prepared.manifest().key(), crate::verify::KeySlot::Next);
+}
+
+#[test]
+fn a_verification_failure_leaves_the_binary_and_version_marker_unchanged() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let stranger = TestKey::new(7);
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+
+    for signer in [&stranger, &primary] {
+        let mut release = Release::signed(
+            NEW,
+            vec![asset("zip", "windows", "zip", package.clone())],
+            signer,
+        );
+        if std::ptr::eq(signer, &primary) {
+            // A genuine signature over different bytes: the manifest was altered in transit.
+            release.signature = primary.sign(b"some other manifest");
+        }
+        let server = release.serve();
+        let platform = Arc::new(platform_for(&fixture.exe));
+        let checker = checker(&server, RUNNING, true);
+        let installer = installer(
+            Arc::clone(&checker),
+            &fixture.downloads,
+            Arc::clone(&platform),
+            InstallKind::PortableZip,
+            "windows",
+            (&primary, &next),
+        );
+
+        let result = installer.install(&available(&checker), ApplyTrigger::User);
+
+        assert!(
+            matches!(result, Err(InstallError::Untrusted(_))),
+            "{result:?}"
+        );
+        assert!(asset_requests(&server).is_empty(), "nothing downloaded");
+        assert!(platform.replaced.lock().unwrap().is_empty());
+        assert_eq!(
+            snapshot(&fixture.app),
+            before,
+            "install directory unchanged"
+        );
+        assert!(!installer.restart_pending());
+    }
+}
+
+#[test]
+fn a_tampered_package_is_rejected_deleted_and_never_applied() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let mut release = Release::signed(
+        NEW,
+        vec![asset("zip", "windows", "zip", package.clone())],
+        &primary,
+    );
+    let name = release.files.keys().next().unwrap().clone();
+    let mut tampered = package;
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xff;
+    release.files.insert(name.clone(), tampered);
+    let server = release.serve();
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+    let platform = Arc::new(platform_for(&fixture.exe));
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &fixture.downloads,
+        Arc::clone(&platform),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+
+    let result = installer.install(&available(&checker), ApplyTrigger::User);
+
+    assert_eq!(
+        result.map(|_| ()),
+        Err(InstallError::Integrity(AssetError::DigestMismatch))
+    );
+    assert!(
+        !fixture.downloads.join(&name).exists(),
+        "bad download removed"
+    );
+    assert!(!fixture.downloads.join(format!("{name}.part")).exists());
+    assert!(platform.replaced.lock().unwrap().is_empty());
+    assert_eq!(snapshot(&fixture.app), before);
+}
+
+#[test]
+fn an_oversized_package_download_is_cut_off() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let mut release = Release::signed(
+        NEW,
+        vec![asset("zip", "windows", "zip", package.clone())],
+        &primary,
+    );
+    let name = release.files.keys().next().unwrap().clone();
+    let mut longer = package;
+    longer.extend_from_slice(&[0u8; 4096]);
+    release.files.insert(name, longer);
+    let server = release.serve();
+    let fixture = portable_fixture();
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &fixture.downloads,
+        Arc::new(platform_for(&fixture.exe)),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+
+    assert_eq!(
+        installer.prepare(&available(&checker)).map(|_| ()),
+        Err(InstallError::Download(UpdateCheckError::ResponseTooLarge))
+    );
+}
+
+#[test]
+fn an_equal_or_lower_version_is_refused_before_any_download() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let server =
+        Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &primary).serve();
+    let fixture = portable_fixture();
+    // The check only reports newer releases, so the replayed candidates are built by hand.
+    let template = available(&checker(&server, RUNNING, true));
+    let requests_before = server.request_count();
+
+    for candidate in ["1.0.0", "0.9.0", "1.0.0+rebuild", "1.1.0-rc.1"] {
+        let checker = checker(&server, RUNNING, true);
+        let installer = installer(
+            Arc::clone(&checker),
+            &fixture.downloads,
+            Arc::new(platform_for(&fixture.exe)),
+            InstallKind::PortableZip,
+            "windows",
+            (&primary, &next),
+        );
+        let mut replayed = template.clone();
+        replayed.version = v(candidate);
+
+        let result = installer.install(&replayed, ApplyTrigger::User);
+
+        assert!(
+            matches!(
+                result,
+                Err(InstallError::Rollback(RollbackError::NotNewer { .. }))
+            ),
+            "{candidate}: {result:?}"
+        );
+    }
+    assert_eq!(
+        server.request_count(),
+        requests_before,
+        "no signature or package request"
+    );
+    assert!(!fixture.downloads.exists());
+}
+
+#[test]
+fn a_signed_manifest_older_than_the_running_version_is_refused_before_the_package_download() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    // A genuine old release, replayed under a newer-looking release tag.
+    let old = Release::signed(
+        "0.9.0",
+        vec![asset("zip", "windows", "zip", package)],
+        &primary,
+    );
+    let server = old.serve();
+    let mut replayed = available(&checker(&server, "0.5.0", true));
+    replayed.version = v("2.0.0");
+    let fixture = portable_fixture();
+    let installer = installer(
+        checker(&server, RUNNING, true),
+        &fixture.downloads,
+        Arc::new(platform_for(&fixture.exe)),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+
+    let result = installer.prepare(&replayed);
+
+    assert_eq!(
+        result.map(|_| ()),
+        Err(InstallError::Rollback(RollbackError::NotNewer {
+            running: v(RUNNING),
+            candidate: v("0.9.0"),
+        }))
+    );
+    assert!(asset_requests(&server).is_empty());
+}
+
+#[test]
+fn a_failed_swap_undoes_every_step() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let server =
+        Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &primary).serve();
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+    let platform = Arc::new(FakePlatform {
+        replace_error: Some(io::ErrorKind::PermissionDenied),
+        ..platform_for(&fixture.exe)
+    });
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &fixture.downloads,
+        platform,
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+
+    let result = installer.install(&available(&checker), ApplyTrigger::User);
+
+    assert!(
+        matches!(result, Err(InstallError::ApplyFailed(_))),
+        "{result:?}"
+    );
+    assert_eq!(snapshot(&fixture.app), before, "every moved entry is back");
+    assert!(!installer.restart_pending());
+}
+
+#[test]
+fn a_package_without_the_app_or_touching_user_data_is_refused_untouched() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let missing_exe: &[(&str, &[u8])] = &[("portable", b""), ("LICENSE", b"x")];
+    let exe = exe_name();
+    let data_entry: &[(&str, &[u8])] = &[
+        (exe.as_str(), b"new gui"),
+        ("portable", b""),
+        ("data/config/settings.toml", b"overwritten"),
+    ];
+    for files in [missing_exe, data_entry] {
+        let server = Release::signed(
+            NEW,
+            vec![asset("zip", "windows", "zip", zip_package(files))],
+            &primary,
+        )
+        .serve();
+        let fixture = portable_fixture();
+        let before = snapshot(&fixture.app);
+        let checker = checker(&server, RUNNING, true);
+        let installer = installer(
+            Arc::clone(&checker),
+            &fixture.downloads,
+            Arc::new(platform_for(&fixture.exe)),
+            InstallKind::PortableZip,
+            "windows",
+            (&primary, &next),
+        );
+
+        let result = installer.install(&available(&checker), ApplyTrigger::User);
+
+        assert!(
+            matches!(result, Err(InstallError::BadPackage(_))),
+            "{result:?}"
+        );
+        assert_eq!(snapshot(&fixture.app), before);
+    }
+}
+
+#[test]
+fn an_appimage_is_replaced_atomically_keeping_the_previous_file() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let server = Release::signed(
+        NEW,
+        vec![asset(
+            "appimage",
+            "linux",
+            "AppImage",
+            b"new appimage".to_vec(),
+        )],
+        &primary,
+    )
+    .serve();
+    let temp = tempfile::tempdir().unwrap();
+    let image = temp.path().join("Transitus.AppImage");
+    fs::write(&image, b"old appimage").unwrap();
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &temp.path().join("downloads"),
+        Arc::new(platform_for(Path::new("/tmp/.mount_x/usr/bin/transitus"))),
+        InstallKind::AppImage {
+            image: image.clone(),
+        },
+        "linux",
+        (&primary, &next),
+    );
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::Automatic)
+        .expect("installed");
+
+    let ApplyOutcome::RestartToFinish { previous, .. } = outcome else {
+        panic!("expected swap-on-restart, got {outcome:?}");
+    };
+    assert_eq!(fs::read(&image).unwrap(), b"new appimage");
+    assert_eq!(previous, temp.path().join("Transitus.AppImage.previous"));
+    assert_eq!(fs::read(&previous).unwrap(), b"old appimage");
+    assert!(!temp.path().join(".Transitus.AppImage.update.part").exists());
+}
+
+fn msi_installer(
+    scope: MsiScope,
+    platform: FakePlatform,
+) -> (
+    MockServer,
+    Arc<UpdateChecker>,
+    UpdateInstaller,
+    Arc<FakePlatform>,
+    tempfile::TempDir,
+) {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let server = Release::signed(
+        NEW,
+        vec![asset("msi", "windows", "msi", b"msi package".to_vec())],
+        &primary,
+    )
+    .serve();
+    let temp = tempfile::tempdir().unwrap();
+    let platform = Arc::new(platform);
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &temp.path().join("downloads"),
+        Arc::clone(&platform),
+        InstallKind::Msi { scope },
+        "windows",
+        (&primary, &next),
+    );
+    (server, checker, installer, platform, temp)
+}
+
+#[test]
+fn a_per_user_msi_is_handed_to_msiexec_without_elevation() {
+    let (_server, checker, installer, platform, temp) =
+        msi_installer(MsiScope::PerUser, FakePlatform::default());
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::Automatic)
+        .expect("launched");
+
+    let ApplyOutcome::InstallerLaunched { log, .. } = outcome else {
+        panic!("expected msiexec, got {outcome:?}");
+    };
+    let launched = platform.launched.lock().unwrap().clone();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].scope, MsiScope::PerUser);
+    assert!(!launched[0].elevate());
+    let msi = temp
+        .path()
+        .join("downloads")
+        .join(format!("transitus-{NEW}-windows-x86_64.msi"));
+    assert_eq!(launched[0].msi, msi);
+    assert_eq!(launched[0].log, log);
+    let arguments = launched[0].arguments().unwrap();
+    assert!(
+        arguments.contains("ALLUSERS=2 MSIINSTALLPERUSER=1"),
+        "{arguments}"
+    );
+}
+
+#[test]
+fn a_per_machine_msi_needs_a_user_started_install_and_then_elevates() {
+    let (_server, checker, installer, platform, _temp) =
+        msi_installer(MsiScope::PerMachine, FakePlatform::default());
+    let update = available(&checker);
+
+    assert_eq!(
+        installer
+            .install(&update, ApplyTrigger::Automatic)
+            .map(|_| ()),
+        Err(InstallError::ElevationNeedsUser)
+    );
+    assert!(platform.launched.lock().unwrap().is_empty(), "never silent");
+
+    installer
+        .install(&update, ApplyTrigger::User)
+        .expect("launched");
+    let launched = platform.launched.lock().unwrap().clone();
+    assert_eq!(launched.len(), 1);
+    assert!(launched[0].elevate());
+    assert!(
+        launched[0]
+            .arguments()
+            .unwrap()
+            .contains("ALLUSERS=1 MSIINSTALLPERUSER=\"\"")
+    );
+}
+
+#[test]
+fn a_declined_elevation_prompt_is_reported_as_such() {
+    let (_server, checker, installer, _platform, _temp) = msi_installer(
+        MsiScope::PerMachine,
+        FakePlatform {
+            launch_os_error: Some(1223),
+            ..FakePlatform::default()
+        },
+    );
+
+    assert_eq!(
+        installer
+            .install(&available(&checker), ApplyTrigger::User)
+            .map(|_| ()),
+        Err(InstallError::ElevationDeclined)
+    );
+    assert!(!installer.restart_pending());
+}
+
+#[test]
+fn a_deb_install_only_downloads_the_verified_package() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let server = Release::signed(
+        NEW,
+        vec![asset("deb", "linux", "deb", b"deb package".to_vec())],
+        &primary,
+    )
+    .serve();
+    let temp = tempfile::tempdir().unwrap();
+    let platform = Arc::new(platform_for(Path::new(DEB_EXECUTABLE)));
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &temp.path().join("downloads"),
+        Arc::clone(&platform),
+        InstallKind::Deb,
+        "linux",
+        (&primary, &next),
+    );
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::User)
+        .expect("downloaded");
+
+    let ApplyOutcome::ManualInstall { package, .. } = outcome else {
+        panic!("expected a manual install, got {outcome:?}");
+    };
+    assert_eq!(fs::read(&package).unwrap(), b"deb package");
+    assert!(platform.replaced.lock().unwrap().is_empty());
+    assert!(platform.launched.lock().unwrap().is_empty());
+    assert!(!installer.restart_pending());
+}
+
+#[test]
+fn unknown_installs_and_disabled_updates_make_no_request() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let server =
+        Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &primary).serve();
+    let update = available(&checker(&server, RUNNING, true));
+    let before = server.request_count();
+    let fixture = portable_fixture();
+
+    let unknown = installer(
+        checker(&server, RUNNING, true),
+        &fixture.downloads,
+        Arc::new(platform_for(&fixture.exe)),
+        InstallKind::Unknown,
+        "windows",
+        (&primary, &next),
+    );
+    assert!(matches!(
+        unknown.install(&update, ApplyTrigger::User),
+        Err(InstallError::NotInstallable(_))
+    ));
+
+    let disabled = installer(
+        checker(&server, RUNNING, false),
+        &fixture.downloads,
+        Arc::new(platform_for(&fixture.exe)),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+    assert_eq!(
+        disabled.install(&update, ApplyTrigger::User).map(|_| ()),
+        Err(InstallError::Disabled)
+    );
+    assert_eq!(server.request_count(), before);
+}
+
+#[test]
+fn a_matching_earlier_download_is_reused() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let server = Release::signed(
+        NEW,
+        vec![asset("deb", "linux", "deb", b"deb package".to_vec())],
+        &primary,
+    )
+    .serve();
+    let temp = tempfile::tempdir().unwrap();
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &temp.path().join("downloads"),
+        Arc::new(platform_for(Path::new(DEB_EXECUTABLE))),
+        InstallKind::Deb,
+        "linux",
+        (&primary, &next),
+    );
+    let update = available(&checker);
+
+    drop(installer.prepare(&update).expect("first"));
+    drop(installer.prepare(&update).expect("second"));
+
+    assert_eq!(asset_requests(&server).len(), 1);
+}
+
+// ---- detection ------------------------------------------------------------------------------
+
+#[test]
+fn the_portable_marker_makes_a_portable_install_and_wins_over_an_msi_registration() {
+    let fixture = portable_fixture();
+    let platform = FakePlatform {
+        msi: vec![MsiRegistration {
+            scope: MsiScope::PerUser,
+            install_location: None,
+        }],
+        ..platform_for(&fixture.exe)
+    };
+
+    let windows = InstallTarget::detect_for(&platform, "windows", "x86_64");
+    assert_eq!(windows.kind(), &InstallKind::PortableZip);
+    assert_eq!(windows.executable(), fixture.exe);
+    assert_eq!(
+        InstallTarget::detect_for(&platform, "linux", "x86_64").kind(),
+        &InstallKind::PortableTarball
+    );
+
+    fs::remove_file(fixture.app.join("portable")).unwrap();
+    assert_eq!(
+        InstallTarget::detect_for(&platform, "windows", "x86_64").kind(),
+        &InstallKind::Msi {
+            scope: MsiScope::PerUser
+        }
+    );
+}
+
+#[test]
+fn msi_detection_needs_one_unambiguous_registration() {
+    let temp = tempfile::tempdir().unwrap();
+    let install_dir = temp.path().join("Programs").join("Transitus");
+    fs::create_dir_all(&install_dir).unwrap();
+    let exe = install_dir.join("transitus.exe");
+    let detect = |msi: Vec<MsiRegistration>| {
+        let platform = FakePlatform {
+            msi,
+            ..platform_for(&exe)
+        };
+        InstallTarget::detect_for(&platform, "windows", "x86_64")
+            .kind()
+            .clone()
+    };
+    let registration = |scope, location: Option<&Path>| MsiRegistration {
+        scope,
+        install_location: location.map(Path::to_path_buf),
+    };
+
+    assert_eq!(detect(Vec::new()), InstallKind::Unknown);
+    assert_eq!(
+        detect(vec![registration(MsiScope::PerMachine, None)]),
+        InstallKind::Msi {
+            scope: MsiScope::PerMachine
+        }
+    );
+    assert_eq!(
+        detect(vec![
+            registration(MsiScope::PerUser, None),
+            registration(MsiScope::PerMachine, None),
+        ]),
+        InstallKind::Unknown,
+        "two installs and no location to tell them apart"
+    );
+    assert_eq!(
+        detect(vec![
+            registration(MsiScope::PerUser, Some(&install_dir)),
+            registration(MsiScope::PerMachine, Some(&temp.path().join("elsewhere"))),
+        ]),
+        InstallKind::Msi {
+            scope: MsiScope::PerUser
+        }
+    );
+    assert_eq!(
+        detect(vec![registration(
+            MsiScope::PerUser,
+            Some(&temp.path().join("elsewhere"))
+        )]),
+        InstallKind::Unknown,
+        "the running binary is not the installed one"
+    );
+    let on_linux = FakePlatform {
+        msi: vec![registration(MsiScope::PerUser, None)],
+        ..platform_for(&exe)
+    };
+    assert_eq!(
+        InstallTarget::detect_for(&on_linux, "linux", "x86_64").kind(),
+        &InstallKind::Unknown
+    );
+}
+
+#[test]
+fn appimage_detection_needs_the_image_file_and_the_exe_inside_the_mount() {
+    let temp = tempfile::tempdir().unwrap();
+    let image = temp.path().join("Transitus.AppImage");
+    fs::write(&image, b"appimage").unwrap();
+    let mount = temp.path().join(".mount_abc");
+    let inside = mount.join("usr/bin/transitus");
+    let detect = |exe: &Path, appimage: &Path| {
+        let platform = FakePlatform {
+            env: HashMap::from([
+                ("APPIMAGE", appimage.as_os_str().to_owned()),
+                ("APPDIR", mount.as_os_str().to_owned()),
+            ]),
+            ..platform_for(exe)
+        };
+        InstallTarget::detect_for(&platform, "linux", "x86_64")
+            .kind()
+            .clone()
+    };
+
+    assert_eq!(
+        detect(&inside, &image),
+        InstallKind::AppImage {
+            image: image.clone()
+        }
+    );
+    assert_eq!(
+        detect(&temp.path().join("other/transitus"), &image),
+        InstallKind::Unknown,
+        "an APPIMAGE inherited by an unrelated binary does not count"
+    );
+    assert_eq!(
+        detect(&inside, &temp.path().join("missing.AppImage")),
+        InstallKind::Unknown
+    );
+}
+
+#[test]
+fn deb_detection_needs_the_packaged_path_and_dpkg() {
+    let detect = |exe: &str, installed: bool| {
+        let platform = FakePlatform {
+            deb_installed: installed,
+            ..platform_for(Path::new(exe))
+        };
+        InstallTarget::detect_for(&platform, "linux", "x86_64")
+            .kind()
+            .clone()
+    };
+
+    assert_eq!(detect(DEB_EXECUTABLE, true), InstallKind::Deb);
+    assert_eq!(detect(DEB_EXECUTABLE, false), InstallKind::Unknown);
+    assert_eq!(
+        detect("/opt/transitus/transitus", true),
+        InstallKind::Unknown
+    );
+}
+
+#[test]
+fn the_upgrade_code_matches_the_wix_package() {
+    let wxs = include_str!("../../../../packaging/wix/main.wxs");
+    let declared = wxs
+        .split("UpgradeCode=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("main.wxs declares an UpgradeCode");
+    assert_eq!(
+        format!("{{{}}}", declared.to_ascii_uppercase()),
+        UPGRADE_CODE
+    );
+    assert!(wxs.contains("Scope=\"perUserOrMachine\""));
+}
+
+#[test]
+fn the_deb_executable_matches_the_package_metadata() {
+    let manifest = include_str!("../../../transitus-app/Cargo.toml");
+    assert!(manifest.contains("\"usr/bin/transitus\""));
+    assert_eq!(DEB_EXECUTABLE, "/usr/bin/transitus");
+}
+
+// ---- archive extraction -----------------------------------------------------------------------
+
+fn extract_err(format: &str, bytes: Vec<u8>) -> InstallError {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    fs::write(&archive, bytes).unwrap();
+    let dest = temp.path().join("out");
+    fs::create_dir(&dest).unwrap();
+    let mut file = File::open(&archive).unwrap();
+    let result = match format {
+        "zip" => extract_zip(&mut file, &dest),
+        _ => extract_tar_gz(&mut file, &dest),
+    };
+    let err = result.expect_err("must be refused");
+    assert!(
+        snapshot(&dest).keys().all(|p| !p.starts_with("..")),
+        "nothing written outside"
+    );
+    err
+}
+
+#[test]
+fn archives_with_escaping_paths_links_or_reserved_names_are_refused() {
+    assert!(matches!(
+        extract_err("zip", zip_package(&[("../escape", b"x")])),
+        InstallError::BadPackage(_)
+    ));
+    assert!(matches!(
+        extract_err("zip", zip_package(&[(".transitus-update/x", b"x")])),
+        InstallError::BadPackage(_)
+    ));
+    assert!(matches!(
+        extract_err("tar", tar_gz_package(&[("DATA/x", b"x")])),
+        InstallError::BadPackage(_)
+    ));
+
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    builder
+        .append_link(&mut header, "transitus", "/etc/passwd")
+        .unwrap();
+    let with_link = builder.into_inner().unwrap().finish().unwrap();
+    assert!(matches!(
+        extract_err("tar", with_link),
+        InstallError::BadPackage(_)
+    ));
+}

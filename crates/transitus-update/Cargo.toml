@@ -13,12 +13,28 @@ workspace = true
 # webpki-roots), like transitus-rdp and transitus-rfb; `socks-proxy` serves the SOCKS option of the
 # proxy setting and `win-system-proxy` the Windows system proxy.
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+flate2 = "1.1.10"
+minisign-verify = "0.3.0"
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
+self-replace = "1.5.0"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+sha2 = "0.11.0"
+tar = "0.4.46"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 ureq = { version = "3.4.2", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"] }
 url = "2.5.8"
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+base64 = "0.22.1"
+blake2 = "0.11.0"
+ed25519-dalek = "3.0.0"
+tempfile = "3.27.0"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

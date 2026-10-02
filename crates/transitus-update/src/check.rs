@@ -6,7 +6,9 @@
 //! signature, and every install action, belong to the install step. The only request data is a
 //! plain `User-Agent` of product and version - no identifiers, no telemetry.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,6 +33,8 @@ const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: u32 = 3;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Whole-transfer limit for a release asset (packages run to a few hundred MB).
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// What the app shell needs to know about update checking, taken from the effective settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +136,16 @@ pub struct AvailableUpdate {
     pub manifest_url: Url,
     /// Where the minisign signature of `manifest_bytes` lives.
     pub signature_url: Url,
+    /// Every release asset link that passed the same-origin https check, by asset name. Links
+    /// failing it are dropped, so an asset missing here cannot be downloaded.
+    pub asset_urls: BTreeMap<String, Url>,
+}
+
+impl AvailableUpdate {
+    /// The download link of the release asset called `name`, if the release offers one.
+    pub fn asset_url(&self, name: &str) -> Option<&Url> {
+        self.asset_urls.get(name)
+    }
 }
 
 /// Outcome of one update check.
@@ -163,6 +177,8 @@ pub enum UpdateCheckError {
     RateLimited { retry_after: Option<Duration> },
     #[error("the update server's response was larger than allowed")]
     ResponseTooLarge,
+    #[error("could not store the download: {0}")]
+    Storage(String),
     #[error("the release data is not valid: {0}")]
     InvalidRelease(String),
     #[error("the release tag `{0}` is not a version")]
@@ -248,6 +264,11 @@ impl UpdateChecker {
         &self.settings
     }
 
+    /// The running build's version every candidate is compared with.
+    pub fn current_version(&self) -> &Version {
+        &self.current
+    }
+
     /// Runs one check now, blocking while it talks to the server. Make no request when the admin
     /// policy disabled updates.
     pub fn check_now(&self) -> UpdateCheckResult {
@@ -264,7 +285,7 @@ impl UpdateChecker {
     }
 
     fn check(&self) -> Result<UpdateCheckResult, UpdateCheckError> {
-        let agent = self.build_agent()?;
+        let agent = self.build_agent(REQUEST_TIMEOUT)?;
 
         let response = self.get(
             &agent,
@@ -304,6 +325,16 @@ impl UpdateChecker {
             });
         }
 
+        let asset_urls = release
+            .assets
+            .links
+            .iter()
+            .filter_map(|link| {
+                let url = self.source.accept_asset_url(&link.url)?;
+                Some((link.name.clone(), url))
+            })
+            .collect();
+
         Ok(UpdateCheckResult::Available(Box::new(AvailableUpdate {
             version,
             tag,
@@ -311,6 +342,7 @@ impl UpdateChecker {
             manifest_bytes: response.body,
             manifest_url,
             signature_url,
+            asset_urls,
         })))
     }
 
@@ -329,7 +361,61 @@ impl UpdateChecker {
             .ok_or(UpdateCheckError::UntrustedAssetUrl(name))
     }
 
-    fn build_agent(&self) -> Result<ureq::Agent, UpdateCheckError> {
+    /// Fetches a small release file (the signature) on the check agent, refusing more than
+    /// `max_bytes`. Anything but 200 is an error.
+    pub(crate) fn fetch_small(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, UpdateCheckError> {
+        let agent = self.build_agent(REQUEST_TIMEOUT)?;
+        let response = self.get(&agent, url.as_str(), max_bytes)?;
+        match response.status {
+            200 => Ok(response.body),
+            status => Err(UpdateCheckError::HttpStatus(status)),
+        }
+    }
+
+    /// Streams a release asset into `sink` with the same TLS, proxy and retry handling as the
+    /// check, but a download-sized timeout. Fails with [`UpdateCheckError::ResponseTooLarge`] as
+    /// soon as more than `max_bytes` arrive; returns the byte count written.
+    pub(crate) fn download_to(
+        &self,
+        url: &Url,
+        max_bytes: u64,
+        sink: &mut dyn Write,
+    ) -> Result<u64, UpdateCheckError> {
+        let agent = self.build_agent(DOWNLOAD_TIMEOUT)?;
+        let response = self.send(&agent, url.as_str())?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(UpdateCheckError::HttpStatus(status));
+        }
+        // One byte over the limit is read so an oversized body is detected, not truncated.
+        let mut reader = response
+            .into_body()
+            .into_reader()
+            .take(max_bytes.saturating_add(1));
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut written = 0u64;
+        loop {
+            let read = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(UpdateCheckError::Network(err.to_string())),
+            };
+            written += read as u64;
+            if written > max_bytes {
+                return Err(UpdateCheckError::ResponseTooLarge);
+            }
+            sink.write_all(&buffer[..read])
+                .map_err(|err| UpdateCheckError::Storage(err.to_string()))?;
+        }
+        Ok(written)
+    }
+
+    fn build_agent(&self, timeout: Duration) -> Result<ureq::Agent, UpdateCheckError> {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             .root_certs(RootCerts::PlatformVerifier)
@@ -340,7 +426,7 @@ impl UpdateChecker {
             .http_status_as_error(false)
             .max_redirects(MAX_REDIRECTS)
             .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(REQUEST_TIMEOUT))
+            .timeout_global(Some(timeout))
             .user_agent(format!("Transitus/{}", self.current))
             .tls_config(tls);
         let builder = match self.settings.proxy.explicit_proxy()? {
@@ -352,14 +438,35 @@ impl UpdateChecker {
         Ok(builder.build().new_agent())
     }
 
-    /// GET with bounded retry on server pushback. Transport failures are not retried: they mean
-    /// the server is unreachable, and the next scheduled check tries again.
+    /// GET with bounded retry on server pushback, reading at most `max_body` bytes.
     fn get(
         &self,
         agent: &ureq::Agent,
         url: &str,
         max_body: usize,
     ) -> Result<Response, UpdateCheckError> {
+        let response = self.send(agent, url)?;
+        let status = response.status().as_u16();
+        let body = response
+            .into_body()
+            .with_config()
+            .limit(max_body as u64)
+            .read_to_vec()
+            .map_err(|err| match err {
+                ureq::Error::BodyExceedsLimit(_) => UpdateCheckError::ResponseTooLarge,
+                other => UpdateCheckError::Network(other.to_string()),
+            })?;
+        Ok(Response { status, body })
+    }
+
+    /// Sends a GET, retrying on server pushback, and returns the first other response.
+    /// Transport failures are not retried: they mean the server is unreachable, and the next
+    /// scheduled check tries again.
+    fn send(
+        &self,
+        agent: &ureq::Agent,
+        url: &str,
+    ) -> Result<ureq::http::Response<ureq::Body>, UpdateCheckError> {
         let max_attempts = self.retry.max_attempts.max(1);
         let mut attempt = 1;
         loop {
@@ -393,17 +500,7 @@ impl UpdateChecker {
                 attempt += 1;
                 continue;
             }
-
-            let body = response
-                .into_body()
-                .with_config()
-                .limit(max_body as u64)
-                .read_to_vec()
-                .map_err(|err| match err {
-                    ureq::Error::BodyExceedsLimit(_) => UpdateCheckError::ResponseTooLarge,
-                    other => UpdateCheckError::Network(other.to_string()),
-                })?;
-            return Ok(Response { status, body });
+            return Ok(response);
         }
     }
 }

@@ -35,7 +35,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use iced::theme::{Mode, Palette};
+use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
 use serde::Deserialize;
 use transitus_core::settings::ThemeChoice;
@@ -163,6 +163,91 @@ fn parse_color(field: &'static str, value: &str) -> Result<Color, ThemeError> {
     }
     let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid());
     Ok(Color::from_rgb8(channel(0)?, channel(2)?, channel(4)?))
+}
+
+/// Contrast floors (WCAG 2.1 ratios) the app holds its derived colors to; `crate::contrast`
+/// checks them for every built-in theme.
+pub mod floor {
+    /// Text that carries meaning: body, secondary, success, warning and danger text.
+    pub const TEXT: f32 = 4.5;
+    /// Fills that mark state, such as the selected row, against the page.
+    pub const SELECTION: f32 = 3.0;
+    /// Active against inactive tab fill (the active tab also has a non-color cue).
+    pub const TAB: f32 = 1.5;
+}
+
+/// Colors the app derives on top of iced's extended palette where iced's own derivation falls
+/// short of [`floor`]. Each search starts at iced's value and moves only as far as needed, so a
+/// palette that already clears its floor keeps iced's look.
+///
+/// iced derives `secondary`, `background.weak/strong` and `primary.weak` from the page color
+/// alone (`secondary.base` is also the fill of `button::secondary`), so the six palette colors
+/// cannot lift them independently.
+pub struct Derived;
+
+impl Derived {
+    /// Steps of the search from the start color to its target.
+    const STEPS: u8 = 50;
+    /// Headroom above a floor so rounding in the renderer cannot dip below it.
+    const MARGIN: f32 = 0.05;
+
+    /// The first color on the line from `start` to `target` that satisfies `ok`, else `target`.
+    fn toward(start: Color, target: Color, ok: impl Fn(Color) -> bool) -> Color {
+        (0..=Self::STEPS)
+            .map(|step| palette::mix(start, target, f32::from(step) / f32::from(Self::STEPS)))
+            .find(|&color| ok(color))
+            .unwrap_or(target)
+    }
+
+    /// Secondary text (hints, notes, column headings): `secondary.base` moved toward the body
+    /// text color until it reaches [`floor::TEXT`] on the page.
+    pub fn secondary_text(theme: &iced::Theme) -> Color {
+        let palette = theme.palette();
+        Self::toward(
+            theme.extended_palette().secondary.base.color,
+            palette.text,
+            |color| color.relative_contrast(palette.background) >= floor::TEXT + Self::MARGIN,
+        )
+    }
+
+    /// The fill of a selected list row: `primary.weak` moved toward `primary` until it reaches
+    /// [`floor::SELECTION`] on the page, paired with the body text color.
+    pub fn selected_row(theme: &iced::Theme) -> palette::Pair {
+        let palette = theme.palette();
+        let fill = Self::toward(
+            theme.extended_palette().primary.weak.color,
+            palette.primary,
+            |color| color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN,
+        );
+        palette::Pair::new(fill, palette.text)
+    }
+
+    /// The fill of a tab: `background.weak` when inactive, and when active `background.strong`
+    /// moved toward `background.strongest`, and on past it toward the text color, until it is
+    /// [`floor::TAB`] apart from the inactive fill.
+    pub fn tab_fill(theme: &iced::Theme, active: bool) -> palette::Pair {
+        let background = &theme.extended_palette().background;
+        if !active {
+            return background.weak;
+        }
+        let inactive = background.weak.color;
+        let apart = |color: Color| color.relative_contrast(inactive) >= floor::TAB + Self::MARGIN;
+        let strongest = background.strongest.color;
+        let fill = Self::toward(background.strong.color, strongest, apart);
+        let fill = if apart(fill) {
+            fill
+        } else {
+            Self::toward(strongest, theme.palette().text, apart)
+        };
+        palette::Pair::new(fill, background.strong.text)
+    }
+}
+
+/// `text::secondary` with the contrast floor applied; use it for every secondary text.
+pub fn secondary_text(theme: &iced::Theme) -> iced::widget::text::Style {
+    iced::widget::text::Style {
+        color: Some(Derived::secondary_text(theme)),
+    }
 }
 
 /// Every theme available to the app plus the user theme files that were rejected.

@@ -403,7 +403,7 @@ fn body<'a>(
 fn empty_tile<'a>(pane: Pane) -> Element<'a, Message> {
     container(
         column![
-            text(strings::WORKSPACE_EMPTY_TILE).style(text::secondary),
+            text(strings::WORKSPACE_EMPTY_TILE).style(crate::theme::secondary_text),
             button(text(strings::WORKSPACE_NEW_TERMINAL)).on_press(Message::NewTab(pane)),
         ]
         .spacing(8)

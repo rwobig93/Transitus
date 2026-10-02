@@ -5,6 +5,8 @@
 
 mod app;
 mod automation;
+#[cfg(test)]
+mod contrast;
 mod dialogs;
 mod layout;
 mod monitor_windows;

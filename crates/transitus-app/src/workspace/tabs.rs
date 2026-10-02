@@ -407,11 +407,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
 
 fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
     let palette = theme.extended_palette();
-    let pair = if active {
-        palette.background.strong
-    } else {
-        palette.background.weak
-    };
+    let pair = crate::theme::Derived::tab_fill(theme, active);
     let (color, width) = if drop_slot {
         (palette.primary.strong.color, 2.0)
     } else {
@@ -433,6 +429,25 @@ fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
 mod tests {
     use super::super::content::{Content, LiveTracker};
     use super::*;
+
+    #[test]
+    fn active_and_inactive_tabs_differ_by_the_contrast_floor_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let fill = |active| match tab_style(&theme, active, false).background {
+                Some(iced::Background::Color(color)) => color,
+                other => panic!("tab fill is a color, got {other:?}"),
+            };
+
+            let ratio = fill(true).relative_contrast(fill(false));
+
+            assert!(
+                ratio >= crate::theme::floor::TAB,
+                "{}: active vs inactive tab fill {ratio:.2}",
+                app_theme.id
+            );
+        }
+    }
 
     fn tab(tracker: &LiveTracker, title: &str) -> Tab {
         Tab::new(

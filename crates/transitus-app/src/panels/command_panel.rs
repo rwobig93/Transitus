@@ -540,7 +540,7 @@ impl CommandPanel {
             panel = panel.push(
                 text(notice.clone())
                     .size(SMALL_TEXT_SIZE)
-                    .style(text::secondary),
+                    .style(crate::theme::secondary_text),
             );
         }
         panel = panel.push(self.group_row()).push(self.tab_rows(&targets));
@@ -574,7 +574,7 @@ impl CommandPanel {
         if self.open.rows.is_empty() {
             return text(strings::COMMAND_NO_TABS)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(crate::theme::secondary_text)
                 .into();
         }
         column(self.open.rows.iter().map(|tab| {

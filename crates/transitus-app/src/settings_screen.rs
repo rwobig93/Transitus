@@ -31,7 +31,7 @@ use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
 
 use crate::strings;
-use crate::theme::ThemeCatalog;
+use crate::theme::{ThemeCatalog, secondary_text};
 
 /// `admin_strict` for [`EscapePolicy::from_settings`]: no admin strict-mode policy field exists
 /// yet, so it is always off.
@@ -441,7 +441,7 @@ impl SettingsModel {
 
         content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
         if themes.errors.is_empty() {
-            content = content.push(text(strings::NO_CUSTOM_THEMES).style(text::secondary));
+            content = content.push(text(strings::NO_CUSTOM_THEMES).style(secondary_text));
         }
         for failure in &themes.errors {
             content = content.push(
@@ -519,7 +519,7 @@ impl SettingsModel {
         }
         let mut cell = column![line].spacing(2);
         if let Some(note) = row.note {
-            cell = cell.push(text(note).size(12).style(text::secondary));
+            cell = cell.push(text(note).size(12).style(secondary_text));
         }
         cell.into()
     }

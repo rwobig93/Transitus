@@ -1009,6 +1009,7 @@ impl SessionTree {
             .into();
         }
 
+        let selected = self.selection.contains(node);
         let arrow: Element<'_, Message> = match node {
             NodeId::Folder(id) if line.has_children => button(
                 text(if line.expanded {
@@ -1045,13 +1046,13 @@ impl SessionTree {
                 Some(session) => row![
                     text(strings::protocol_label(&session.protocol))
                         .size(SMALL_TEXT_SIZE)
-                        .style(text::secondary),
+                        .style(move |theme: &Theme| secondary_in_row(theme, selected)),
                     text(session.name.as_str())
                         .size(TEXT_SIZE)
                         .wrapping(text::Wrapping::None),
                     text(model::host_of(session))
                         .size(SMALL_TEXT_SIZE)
-                        .style(text::secondary)
+                        .style(move |theme: &Theme| secondary_in_row(theme, selected))
                         .wrapping(text::Wrapping::None),
                 ]
                 .spacing(GAP)
@@ -1061,7 +1062,6 @@ impl SessionTree {
             },
         };
 
-        let selected = self.selection.contains(node);
         let hint = self.drop_hint(DropTarget::Node(node));
         let line_box = container(row![indent, arrow, label].align_y(Alignment::Center))
             .height(ROW_HEIGHT)
@@ -1202,12 +1202,24 @@ fn row_style(theme: &Theme, selected: bool, drop: Option<bool>) -> container::St
     let background = match drop {
         Some(true) => Some(palette.success.weak.color),
         Some(false) => Some(palette.danger.weak.color),
-        None if selected => Some(palette.primary.weak.color),
+        None if selected => Some(theme::Derived::selected_row(theme).color),
         None => None,
     };
     container::Style {
         background: background.map(iced::Background::Color),
         ..container::Style::default()
+    }
+}
+
+/// Secondary text inside a row. On a selected row it takes the row's own text color: the
+/// secondary color is derived for the page, and on the selection fill it would all but vanish.
+fn secondary_in_row(theme: &Theme, selected: bool) -> text::Style {
+    if selected {
+        text::Style {
+            color: Some(theme::Derived::selected_row(theme).text),
+        }
+    } else {
+        theme::secondary_text(theme)
     }
 }
 
@@ -1292,6 +1304,26 @@ mod tests {
     use super::test_support::{folder, session};
     use super::*;
     use crate::panels::Panels;
+
+    #[test]
+    fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let Some(iced::Background::Color(fill)) = row_style(&theme, true, None).background
+            else {
+                panic!("a selected row has a color fill");
+            };
+
+            let ratio = fill.relative_contrast(theme.palette().background);
+
+            assert!(
+                ratio >= crate::theme::floor::SELECTION,
+                "{}: selected row fill {ratio:.2}",
+                app_theme.id
+            );
+            assert!(row_style(&theme, false, None).background.is_none());
+        }
+    }
 
     /// A panel over a temp-dir store, loaded synchronously. Ticks are sent by the tests, in
     /// place of the subscription's timer.

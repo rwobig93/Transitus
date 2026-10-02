@@ -71,7 +71,7 @@ use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, format_mtime};
 pub use self::browser::{Listing, Side};
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot};
 use crate::windows::FromWindow;
-use crate::{app, strings};
+use crate::{app, strings, theme};
 
 /// Panels of every session share this prefix; the rest is the session's [`SftpKey`].
 const PANEL_ID_PREFIX: &str = "sftp:";
@@ -695,9 +695,10 @@ fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Messa
 }
 
 fn row_style(theme: &Theme, selected: bool) -> container::Style {
-    let palette = theme.extended_palette();
     container::Style {
-        background: selected.then_some(iced::Background::Color(palette.primary.weak.color)),
+        background: selected.then_some(iced::Background::Color(
+            theme::Derived::selected_row(theme).color,
+        )),
         ..container::Style::default()
     }
 }
@@ -797,14 +798,14 @@ impl SftpPanel {
             list = list.push(
                 text(strings::sftp_rows_hidden(pane.entries().len() - shown))
                     .size(SMALL_TEXT_SIZE)
-                    .style(text::secondary),
+                    .style(theme::secondary_text),
             );
         }
 
         let status: Element<'_, Message> = match pane.load() {
             Load::Loading => text(strings::SFTP_LOADING)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(theme::secondary_text)
                 .into(),
             Load::Failed(reason) => text(reason.as_str())
                 .size(SMALL_TEXT_SIZE)
@@ -812,16 +813,18 @@ impl SftpPanel {
                 .into(),
             Load::Idle if pane.entries().is_empty() => text(strings::SFTP_EMPTY_FOLDER)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(theme::secondary_text)
                 .into(),
             Load::Idle => text(strings::sftp_item_count(pane.entries().len()))
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(theme::secondary_text)
                 .into(),
         };
 
         let mut content = column![
-            text(heading).size(SMALL_TEXT_SIZE).style(text::secondary),
+            text(heading)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
             bar,
             header,
             scrollable(list).height(Length::Fill).width(Length::Fill),
@@ -924,7 +927,7 @@ impl SftpPanel {
                         .unwrap_or_default()
                 )
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary),
+                .style(theme::secondary_text),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center),
@@ -973,7 +976,7 @@ impl SftpPanel {
         let heading = row![
             text(strings::SFTP_QUEUE_HEADING)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(theme::secondary_text)
                 .width(Length::Fill),
             small_button(
                 strings::SFTP_CLEAR_FINISHED,
@@ -985,7 +988,7 @@ impl SftpPanel {
         let list: Element<'_, Message> = if jobs.is_empty() {
             text(strings::SFTP_QUEUE_EMPTY)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(theme::secondary_text)
                 .into()
         } else {
             scrollable(column(jobs.iter().map(job_row).collect::<Vec<_>>()).spacing(GAP))
@@ -1052,7 +1055,7 @@ fn job_row(job: &TransferJob) -> Element<'static, Message> {
             .size(SMALL_TEXT_SIZE)
             .style(match job.state {
                 TransferState::Failed(_) => text::danger,
-                _ => text::secondary,
+                _ => theme::secondary_text,
             }),
     ]
     .spacing(GAP)
@@ -1284,6 +1287,25 @@ mod tests {
 
     use super::*;
     use crate::panels;
+
+    #[test]
+    fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let Some(iced::Background::Color(fill)) = row_style(&theme, true).background else {
+                panic!("a selected row has a color fill");
+            };
+
+            let ratio = fill.relative_contrast(theme.palette().background);
+
+            assert!(
+                ratio >= crate::theme::floor::SELECTION,
+                "{}: selected row fill {ratio:.2}",
+                app_theme.id
+            );
+            assert!(row_style(&theme, false).background.is_none());
+        }
+    }
 
     /// A panel on an in-memory server and a scratch local folder, with helpers that run its
     /// effects the way iced's tasks would.

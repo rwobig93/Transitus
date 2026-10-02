@@ -896,25 +896,6 @@ mod tests {
 
     // ---- focus ring ----
 
-    fn luminance(color: Color) -> f32 {
-        let channel = |c: f32| {
-            if c <= 0.03928 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
-    }
-
-    fn contrast(a: Color, b: Color) -> f32 {
-        let (hi, lo) = (
-            luminance(a).max(luminance(b)),
-            luminance(a).min(luminance(b)),
-        );
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     #[test]
     fn the_ring_is_an_outline_with_a_gap_and_contrasts_in_both_built_in_themes() {
         let catalog = ThemeCatalog::builtin();
@@ -942,7 +923,10 @@ mod tests {
 
             // And the color is primary.strong, which is also 3:1 against the page background.
             assert_eq!(ring.border.color, palette.primary.strong.color);
-            let ratio = contrast(ring.border.color, palette.background.base.color);
+            let ratio = ring
+                .border
+                .color
+                .relative_contrast(palette.background.base.color);
             assert!(
                 ratio >= 3.0,
                 "{}: ring contrast {ratio:.2} < 3.0",

@@ -180,7 +180,7 @@ pub fn view_without_panels<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
 
 /// A labelled empty box standing in for a region nobody has filled yet.
 fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
-    container(text(strings::region_label(region)).style(text::secondary))
+    container(text(strings::region_label(region)).style(crate::theme::secondary_text))
         .center(Length::Fill)
         .style(container::bordered_box)
         .into()

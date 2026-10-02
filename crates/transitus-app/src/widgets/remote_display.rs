@@ -20,9 +20,21 @@
 //!
 //! # Focus
 //!
-//! The display takes the keyboard when clicked and loses it on a click elsewhere or when its
-//! window loses focus; either way the mapper releases what the remote side holds and re-syncs
-//! modifiers on return (see `transitus_display::input`).
+//! The display takes the keyboard when clicked or when the host claims it
+//! ([`RemoteDisplay::claim_message`], the Ctrl+Shift+K chord of the workspace, 12-49) and loses
+//! it on a click elsewhere, a focus change of its tile or panel, or when its window loses
+//! focus; either way the mapper releases what the remote side holds and re-syncs modifiers on
+//! return (see `transitus_display::input`). [`RemoteDisplay::has_keyboard`] is the captured
+//! state a tab's bar shows with [`cue`].
+//!
+//! While it holds the keyboard it sends every key to the remote side except the chords the app
+//! reserves for itself (`reserved_keys::Reserved`: the workspace, chrome and panel shortcuts,
+//! F6 and Ctrl+Tab among them) and Ctrl+Alt+Enter (full screen). Those act in the app exactly
+//! as with a terminal and are not sent, so the way out of the display (Ctrl+Shift+K, F6,
+//! Ctrl+Tab, Alt+Shift+Arrows) always works. The remote side still sees the chord's modifier
+//! keys, and key releases are always sent so nothing stays held. A display with no app around
+//! it (the per-monitor windows) opts out with [`RemoteDisplay::pass_app_chords`] and sends
+//! every key but Ctrl+Alt+Enter.
 //!
 //! # Scale factor
 //!
@@ -30,6 +42,7 @@
 //! redraw event compares it and the widget size with what the display last saw; on a change the
 //! widget publishes a sync message and the display asks for a matching remote size.
 
+pub mod cue;
 pub mod demo;
 mod keys;
 mod pipeline;
@@ -46,6 +59,8 @@ use transitus_display::{
 };
 
 use pipeline::{Area, CursorLayer, DisplayPrimitive, ObservedScale};
+
+use crate::reserved_keys::Reserved;
 
 /// Redraws requested while waiting for the renderer to report its scale factor.
 const SCALE_PROBES: u8 = 3;
@@ -69,6 +84,8 @@ pub struct RemoteDisplay {
     input: InputMapper,
     focused: bool,
     window_active: bool,
+    /// Whether the app's reserved chords stay out of the remote input (see the module docs).
+    reserve_app_chords: bool,
 }
 
 /// A widget message for the display with [`id`](Message::id).
@@ -131,11 +148,38 @@ impl RemoteDisplay {
             input: InputMapper::default(),
             focused: false,
             window_active: true,
+            reserve_app_chords: true,
         }
     }
 
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Sends the app's reserved chords to the remote side too: for a display whose window has
+    /// no workspace or panels to act on them (the per-monitor windows).
+    pub fn pass_app_chords(&mut self) {
+        self.reserve_app_chords = false;
+    }
+
+    /// Whether the app's reserved chords stay out of the remote input (the default).
+    pub fn reserves_app_chords(&self) -> bool {
+        self.reserve_app_chords
+    }
+
+    /// The message that gives the display the keyboard without a click (the workspace's
+    /// Ctrl+Shift+K): the same focus change a click makes, so the host takes the keyboard from
+    /// everything else (`Message::claims_keyboard`) and the tab's chrome hears
+    /// `keyboard_gained`. `modifiers` are the modifiers to press on the remote side at once;
+    /// pass none for a chord whose own modifiers must not reach it (the first modifier change
+    /// after the claim re-syncs the rest, as after a click).
+    pub fn claim_message(&self, modifiers: Modifiers) -> Message {
+        self.message(Kind::Focus {
+            focused: true,
+            window_active: self.window_active,
+            modifiers,
+            then: None,
+        })
     }
 
     /// The message a click into the display produces (tests of the hosts' focus handling).
@@ -371,8 +415,21 @@ impl RemoteDisplayWidget<'_> {
     }
 
     fn on_key(&self, event: &keyboard::Event) -> Option<shader::Action<Message>> {
+        let kind = self.key_kind(event)?;
+        if matches!(event, keyboard::Event::ModifiersChanged(_)) {
+            self.publish(kind)
+        } else {
+            self.capture(kind)
+        }
+    }
+
+    /// What a key event does while the display holds the keyboard: nothing for a press of a
+    /// chord the app reserves (it acts there and is not sent, see the module docs). Releases
+    /// are always sent, so a key pressed before its modifiers changed never stays held.
+    fn key_kind(&self, event: &keyboard::Event) -> Option<Kind> {
         match event {
             keyboard::Event::KeyPressed {
+                key,
                 modified_key,
                 physical_key,
                 modifiers,
@@ -381,20 +438,23 @@ impl RemoteDisplayWidget<'_> {
                 ..
             } => {
                 if modifiers.control() && modifiers.alt() && *physical_key == Code::Enter {
-                    return self.capture(Kind::ToggleFullscreen);
+                    return Some(Kind::ToggleFullscreen);
                 }
-                self.capture(Kind::Input(LocalInput::KeyPressed {
+                if self.display.reserves_app_chords() && Reserved::of(key, *modifiers).is_some() {
+                    return None;
+                }
+                Some(Kind::Input(LocalInput::KeyPressed {
                     scancode: keys::scancode(physical_key),
                     text: keys::text(modified_key, text.as_deref()),
                     repeat: *repeat,
                 }))
             }
             keyboard::Event::KeyReleased { physical_key, .. } => {
-                self.capture(Kind::Input(LocalInput::KeyReleased {
+                Some(Kind::Input(LocalInput::KeyReleased {
                     scancode: keys::scancode(physical_key),
                 }))
             }
-            keyboard::Event::ModifiersChanged(modifiers) => self.publish(Kind::Input(
+            keyboard::Event::ModifiersChanged(modifiers) => Some(Kind::Input(
                 LocalInput::Modifiers(keys::modifiers(*modifiers)),
             )),
         }
@@ -596,6 +656,251 @@ mod tests {
         );
         assert!(!display.has_keyboard());
         assert_eq!(display.release_keyboard(), None, "only once");
+    }
+
+    /// A key press as the widget sees it while the display holds the keyboard.
+    fn press(
+        key: keyboard::Key,
+        physical: Code,
+        modifiers: keyboard::Modifiers,
+        repeat: bool,
+    ) -> keyboard::Event {
+        keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Code(physical),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat,
+        }
+    }
+
+    fn character(text: &str) -> keyboard::Key {
+        keyboard::Key::Character(text.into())
+    }
+
+    /// What the widget makes of `event`: the input it sends, or `None` when it keeps the key.
+    fn sent(display: &RemoteDisplay, event: &keyboard::Event) -> Option<LocalInput> {
+        let widget = RemoteDisplayWidget { display };
+        match widget.key_kind(event)? {
+            Kind::Input(input) => Some(input),
+            other => panic!("not an input: {other:?}"),
+        }
+    }
+
+    /// 12-51 for displays: a chord the app acts on (it is also listened for by a subscription
+    /// that sees the same event) is not typed into the remote desktop, whichever family it
+    /// belongs to, and neither is its repeat. Every other key is sent.
+    #[test]
+    fn a_captured_display_keeps_the_apps_reserved_chords_to_itself() {
+        use keyboard::Modifiers as Mods;
+        use keyboard::key::Named;
+
+        let display = display(8, 8);
+        let ctrl_shift = Mods::CTRL | Mods::SHIFT;
+        let mut chords: Vec<(keyboard::Key, Code, Mods)> = [
+            ("t", Code::KeyT),
+            ("w", Code::KeyW),
+            ("e", Code::KeyE),
+            ("o", Code::KeyO),
+            ("x", Code::KeyX),
+            ("l", Code::KeyL),
+            ("p", Code::KeyP),
+            ("b", Code::KeyB),
+            ("a", Code::KeyA),
+            ("r", Code::KeyR),
+            ("d", Code::KeyD),
+            ("f", Code::KeyF),
+            // The chord that takes the keyboard and gives it back.
+            ("k", Code::KeyK),
+        ]
+        .into_iter()
+        .map(|(c, code)| (character(c), code, ctrl_shift))
+        .collect();
+        chords.extend([
+            (keyboard::Key::Named(Named::Tab), Code::Tab, Mods::CTRL),
+            (keyboard::Key::Named(Named::Tab), Code::Tab, ctrl_shift),
+            (keyboard::Key::Named(Named::F6), Code::F6, Mods::empty()),
+            (keyboard::Key::Named(Named::F6), Code::F6, Mods::SHIFT),
+            (
+                keyboard::Key::Named(Named::ArrowLeft),
+                Code::ArrowLeft,
+                Mods::ALT | Mods::SHIFT,
+            ),
+            (
+                keyboard::Key::Named(Named::ArrowDown),
+                Code::ArrowDown,
+                Mods::CTRL | Mods::ALT,
+            ),
+            (
+                keyboard::Key::Named(Named::ArrowRight),
+                Code::ArrowRight,
+                Mods::CTRL | Mods::ALT | Mods::SHIFT,
+            ),
+        ]);
+        for (key, code, modifiers) in chords {
+            for repeat in [false, true] {
+                assert_eq!(
+                    sent(&display, &press(key.clone(), code, modifiers, repeat)),
+                    None,
+                    "{key:?} with {modifiers:?} (repeat: {repeat}) must stay in the app"
+                );
+            }
+        }
+
+        // Keys the app does not reserve are typed into the remote desktop, Ctrl+C and the
+        // terminal's copy chord included (a display has no selection to copy).
+        for (key, code, modifiers) in [
+            (character("t"), Code::KeyT, Mods::empty()),
+            (character("t"), Code::KeyT, Mods::CTRL),
+            (character("c"), Code::KeyC, Mods::CTRL),
+            (character("c"), Code::KeyC, ctrl_shift),
+            (keyboard::Key::Named(Named::Tab), Code::Tab, Mods::empty()),
+            (
+                keyboard::Key::Named(Named::Escape),
+                Code::Escape,
+                Mods::empty(),
+            ),
+            (keyboard::Key::Named(Named::F5), Code::F5, Mods::empty()),
+        ] {
+            let sent = sent(&display, &press(key.clone(), code, modifiers, false));
+            assert!(
+                matches!(
+                    sent,
+                    Some(LocalInput::KeyPressed {
+                        scancode: Some(_),
+                        ..
+                    })
+                ),
+                "{key:?} with {modifiers:?} is sent, got {sent:?}"
+            );
+        }
+    }
+
+    /// Releases and modifier changes always reach the remote side, so the key of a dropped
+    /// chord (or a key pressed before the chord's modifiers) never stays held there.
+    #[test]
+    fn releases_and_modifier_changes_are_always_sent_and_the_fullscreen_chord_is_kept() {
+        let display = display(8, 8);
+        let release = keyboard::Event::KeyReleased {
+            key: character("t"),
+            modified_key: character("t"),
+            physical_key: keyboard::key::Physical::Code(Code::KeyT),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT,
+        };
+        assert!(matches!(
+            sent(&display, &release),
+            Some(LocalInput::KeyReleased { scancode: Some(_) })
+        ));
+        assert!(matches!(
+            sent(
+                &display,
+                &keyboard::Event::ModifiersChanged(keyboard::Modifiers::SHIFT)
+            ),
+            Some(LocalInput::Modifiers(m)) if m.shift && !m.control
+        ));
+
+        let fullscreen = press(
+            keyboard::Key::Named(keyboard::key::Named::Enter),
+            Code::Enter,
+            keyboard::Modifiers::CTRL | keyboard::Modifiers::ALT,
+            false,
+        );
+        assert!(matches!(
+            RemoteDisplayWidget { display: &display }.key_kind(&fullscreen),
+            Some(Kind::ToggleFullscreen)
+        ));
+    }
+
+    /// A display without a workspace around it (a per-monitor window) has nobody to act on
+    /// the chords, so it sends them.
+    #[test]
+    fn a_display_that_passes_app_chords_sends_them() {
+        let mut display = display(8, 8);
+        let chord = press(
+            character("t"),
+            Code::KeyT,
+            keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT,
+            false,
+        );
+        assert_eq!(sent(&display, &chord), None);
+        display.pass_app_chords();
+        assert!(matches!(
+            sent(&display, &chord),
+            Some(LocalInput::KeyPressed { .. })
+        ));
+    }
+
+    /// 12-49: the claim is the click's focus change without the click: it gives the keyboard,
+    /// re-syncs the modifiers it is given, sends nothing before it, and a release lets go of
+    /// whatever the remote side then holds.
+    #[test]
+    fn a_claim_gives_the_keyboard_resyncs_modifiers_and_sends_nothing_before_it() {
+        let mut display = display(8, 8);
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        // No keys reach the remote side before the claim.
+        assert_eq!(
+            display.update(key(&display, Scancode::ALT_LEFT, true)),
+            None
+        );
+        assert!(!display.has_keyboard());
+
+        let claim = display.claim_message(shift);
+        assert!(
+            claim.claims_keyboard(),
+            "the host takes it from everything else"
+        );
+        assert_eq!(
+            display.update(claim),
+            Some(Event::Input(vec![RemoteInputEvent::Key(KeyEvent {
+                scancode: Some(Scancode::SHIFT_LEFT),
+                text: None,
+                pressed: true
+            })])),
+            "the held modifiers are pressed on the remote side"
+        );
+        assert!(display.has_keyboard());
+
+        display.update(key(&display, Scancode::CONTROL_LEFT, true));
+        assert_eq!(
+            display.release_keyboard(),
+            Some(Event::Input(vec![
+                released(Scancode::CONTROL_LEFT),
+                released(Scancode::SHIFT_LEFT)
+            ])),
+            "everything held remotely is let go"
+        );
+        assert!(!display.has_keyboard());
+    }
+
+    /// The chord's own modifiers (Ctrl+Shift) stay local: a claim with none sends nothing, and
+    /// the first modifier report afterwards re-syncs what is still held.
+    #[test]
+    fn a_claim_without_modifiers_sends_nothing_and_the_next_report_resyncs() {
+        let mut display = display(8, 8);
+        assert_eq!(
+            display.update(display.claim_message(Modifiers::default())),
+            None
+        );
+        assert!(display.has_keyboard());
+        assert_eq!(
+            display.update(
+                display.message(Kind::Input(LocalInput::Modifiers(Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                })))
+            ),
+            Some(Event::Input(vec![RemoteInputEvent::Key(KeyEvent {
+                scancode: Some(Scancode::SHIFT_LEFT),
+                text: None,
+                pressed: true
+            })]))
+        );
     }
 
     #[test]

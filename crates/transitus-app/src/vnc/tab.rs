@@ -45,7 +45,7 @@ use crate::dialogs::ModalKeys;
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::widgets::key_button::key_button;
-use crate::widgets::remote_display::{self, RemoteDisplay};
+use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
 
 /// The name of a VNC tab in the saved layout; a restored one is a placeholder (no reconnect on
@@ -696,12 +696,7 @@ impl VncTab {
             )
             .center(Length::Fill)
             .into()
-        } else if self.info.is_some()
-            && matches!(
-                self.state,
-                TabState::Connected | TabState::Reconnecting { .. }
-            )
-        {
+        } else if self.shows_display() {
             display.view().map(workspace::Message::RemoteDisplay)
         } else if matches!(self.state, TabState::Closed { .. }) && self.recipe_needs_password() {
             self.password_view().map(wrap)
@@ -710,9 +705,28 @@ impl VncTab {
                 .center(Length::Fill)
                 .into()
         };
-        column![self.bar().map(wrap), body]
+        column![self.bar(self.keyboard_cue(display)).map(wrap), body]
             .height(Length::Fill)
             .into()
+    }
+
+    /// Whether the body is the remote display: connected (or reconnecting) with no question
+    /// open and the screens not in their own windows.
+    fn shows_display(&self) -> bool {
+        self.prompt.is_none()
+            && self.split_shown.is_none()
+            && self.info.is_some()
+            && matches!(
+                self.state,
+                TabState::Connected | TabState::Reconnecting { .. }
+            )
+    }
+
+    /// The keyboard cue of the bar (12-49): whether `display` holds the keyboard, shown while
+    /// the display is. `None` when the body is something else, where "click the display" would
+    /// mislead.
+    fn keyboard_cue(&self, display: &RemoteDisplay) -> Option<bool> {
+        self.shows_display().then(|| display.has_keyboard())
     }
 
     /// The multi-monitor buttons of the bar (7-6): split when connected, span and fit (when
@@ -769,14 +783,14 @@ impl VncTab {
         strings::vnc_summary(&state, &route, detail.as_deref())
     }
 
-    fn bar(&self) -> Element<'_, TabMessage> {
+    fn bar(&self, keyboard: Option<bool>) -> Element<'_, TabMessage> {
         let closed = matches!(self.state, TabState::Closed { .. } | TabState::Idle);
         let action = if closed {
-            button(text(strings::SESSION_RECONNECT).size(12))
+            key_button(text(strings::SESSION_RECONNECT).size(12))
                 .padding([1, 8])
                 .on_press(self.message(Action::Reconnect))
         } else {
-            button(text(strings::SESSION_DISCONNECT).size(12))
+            key_button(text(strings::SESSION_DISCONNECT).size(12))
                 .padding([1, 8])
                 .style(button::secondary)
                 .on_press(self.message(Action::Disconnect))
@@ -786,7 +800,7 @@ impl VncTab {
         } else {
             strings::VNC_VIEW_ONLY
         };
-        let toggle = button(text(mode).size(12))
+        let toggle = key_button(text(mode).size(12))
             .padding([1, 8])
             .style(button::secondary)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
@@ -795,7 +809,7 @@ impl VncTab {
             .align_y(Alignment::Center);
         for (label, request) in self.monitor_buttons() {
             summary = summary.push(
-                button(text(label).size(12))
+                key_button(text(label).size(12))
                     .padding([1, 8])
                     .style(button::secondary)
                     .on_press(self.message(Action::Monitors(request))),
@@ -803,6 +817,9 @@ impl VncTab {
         }
         let summary = summary.push(toggle).push(action);
         let mut lines = column![summary].spacing(2);
+        if let Some(captured) = keyboard {
+            lines = lines.push(cue::view(captured));
+        }
         for warning in self.warnings() {
             lines = lines.push(text(warning).size(13).style(text::danger));
         }
@@ -1431,5 +1448,69 @@ mod tests {
         let stale = tab_two.on_identity(9, presented(b"cert"), None, Reply::new(tx));
         assert_eq!(stale.units(), 0);
         assert!(tab_two.prompt.is_none(), "a stale question is dropped");
+    }
+
+    /// Tabs to every control of the bar and presses Enter on it; the actions that published.
+    fn press_every_bar_button(tab: &VncTab, keyboard: Option<bool>) -> Vec<String> {
+        let mut ui = Ui::new(tab.bar(keyboard));
+        let count = ui.focusables().len();
+        let mut pressed = Vec::new();
+        for _ in 0..count {
+            ui.tab();
+            pressed.extend(answers(&ui.tap(Named::Enter)));
+        }
+        pressed
+    }
+
+    /// 12-44: the bar's buttons take focus and answer Enter, so a keyboard-only user can
+    /// reconnect or disconnect without the chord, switch view only and split the screens.
+    #[test]
+    fn every_bar_button_is_reached_by_tab_and_pressed_by_enter() {
+        let (mut tab, _hub) = tab();
+        assert_eq!(
+            press_every_bar_button(&tab, None),
+            ["ViewOnly(true)", "Reconnect"],
+            "a closed tab offers Reconnect"
+        );
+
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        let pressed = press_every_bar_button(&tab, Some(false));
+        assert_eq!(pressed.len(), 3, "{pressed:?}");
+        assert!(pressed[0].starts_with("Monitors("), "{pressed:?}");
+        assert_eq!(pressed[1..], ["ViewOnly(true)", "Disconnect"]);
+    }
+
+    /// 12-49: the bar says whether the display holds the keyboard while the display is the tab
+    /// body, and says nothing where the display is not on screen.
+    #[test]
+    fn the_bar_shows_whether_the_display_holds_the_keyboard_only_while_it_shows_the_display() {
+        let (mut tab, _hub) = tab();
+        let mut display = RemoteDisplay::blank();
+        assert_eq!(tab.keyboard_cue(&display), None, "not connected yet");
+
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        assert_eq!(tab.keyboard_cue(&display), Some(false));
+        let _ = display.update(display.claim_message(transitus_display::Modifiers::default()));
+        assert_eq!(tab.keyboard_cue(&display), Some(true), "captured");
+        let _ = display.release_keyboard();
+        assert_eq!(tab.keyboard_cue(&display), Some(false), "released");
+
+        // The words are what the bar draws.
+        assert!(cue::text_for(true).contains("captured"));
+        drop(tab.view(&display));
+
+        tab.prompt = Some(question(None));
+        assert_eq!(
+            tab.keyboard_cue(&display),
+            None,
+            "a question replaces the display"
+        );
+        tab.prompt = None;
+        tab.split_shown = Some((SplitSource::ServerReported, 2));
+        assert_eq!(
+            tab.keyboard_cue(&display),
+            None,
+            "the screens are in their own windows"
+        );
     }
 }

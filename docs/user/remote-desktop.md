@@ -10,7 +10,19 @@ RDP and VNC sessions open as a tab that shows the remote desktop. They use the s
 2. Double-click the session. A dialog asks for the account in the form `user`, `DOMAIN\user` or `user@domain`, and the password
 3. Choose where the desktop goes: the tab (default), full screen on your monitors, or spanned across them. The choice is remembered for this run
 4. If the server's certificate is not trusted by your computer, compare its fingerprint with the one the server's administrator gives you, then choose **Trust and remember**
-5. The desktop appears in the tab. Click into it to give it the keyboard
+5. The desktop appears in the tab. Click into it, or press Ctrl+Shift+K while its tile has focus, to give it the keyboard
+
+## Keyboard
+
+A remote desktop only receives keys while it holds the keyboard. The status bar says which it is in words: **Keyboard captured: Ctrl+Shift+K releases it** or **Keyboard not captured: click the display or press Ctrl+Shift+K**
+
+- Take it: click into the desktop, or move to its tile with Alt+Shift+Arrow keys and press Ctrl+Shift+K
+- Give it back: press Ctrl+Shift+K again, press F6 to move to a panel, switch tile or tab (Alt+Shift+Arrow keys, Ctrl+Tab), or click outside the desktop. Keys the remote side holds are released
+- The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
+- The remote side still sees the Ctrl and Shift key presses of a shortcut, but not the letter
+- The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen
+
+After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the keyboard again
 
 ## RDP
 

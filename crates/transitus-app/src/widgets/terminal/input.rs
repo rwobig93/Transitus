@@ -2173,15 +2173,15 @@ mod tests {
                 }
             }
         }
-        // Six workspace letters in two cases, six chrome letters in two cases, two Tab chords,
+        // Seven workspace letters in two cases, six chrome letters in two cases, two Tab chords,
         // four focus arrows, four resize arrows, three slot arrows and two F6 chords.
-        assert!(reserved >= 12 * 2 + 2 + 4 + 4 + 3 + 2, "{reserved} chords");
+        assert!(reserved >= 13 * 2 + 2 + 4 + 4 + 3 + 2, "{reserved} chords");
     }
 
     #[test]
     fn every_named_chord_is_ignored_by_a_focused_terminal() {
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
-        let mut chords: Vec<(keyboard::Key, Modifiers)> = "twexolpbardf"
+        let mut chords: Vec<(keyboard::Key, Modifiers)> = "twexolpbardfk"
             .chars()
             .flat_map(|c| {
                 [

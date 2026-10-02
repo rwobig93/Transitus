@@ -12,7 +12,7 @@
 //!
 //! | Family | Predicate | Chords |
 //! |--------|-----------|--------|
-//! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/L, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
+//! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/L/K, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
 //! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F |
 //! | Panels | `panels::Chord::of` | Ctrl+Alt+Left/Right/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
 //!
@@ -26,6 +26,13 @@
 //! Shift+Insert, and Ctrl+Shift+Enter, the chord that accepts a clipboard prompt, which is
 //! only looked at while a prompt is open and before this list is asked. Escape that closes a
 //! panel overlay is not reserved: the terminal uses Escape.
+//!
+//! A remote display that holds the keyboard asks the same list (12-49,
+//! `widgets::remote_display`): it sends every key except these, so Ctrl+Shift+K, F6, Ctrl+Tab
+//! and the focus chords always get the user out of it. Unlike a terminal it does keep
+//! Ctrl+Shift+C and Ctrl+Shift+V for the remote side, which has no selection to copy.
+//! Ctrl+Alt+Enter (full screen) is the display's own and is never sent either. The per-monitor
+//! windows have no app to act on the chords and send them all but Ctrl+Alt+Enter.
 //!
 //! Chords that remote programs bind (tmux, vim: Ctrl+Tab, Ctrl+Shift+T) stay reserved on
 //! purpose; a user who needs them on the host has no way to type them there.
@@ -87,7 +94,7 @@ mod tests {
     fn the_known_chords_are_reserved() {
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
-        let mut chords: Vec<(Key, Modifiers)> = "twexolpbardf"
+        let mut chords: Vec<(Key, Modifiers)> = "twexolpbardfk"
             .chars()
             .map(|c| (Key::Character(c.to_string().as_str().into()), ctrl_shift))
             .collect();

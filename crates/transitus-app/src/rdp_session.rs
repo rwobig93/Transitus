@@ -1004,9 +1004,11 @@ impl RdpSessions {
 
     /// The status bar of `window`'s active tab when it is an RDP tab.
     pub fn bar(&self, windows: &WindowModes, window: window::Id) -> Option<Element<'_, Message>> {
-        let tab = windows.workspace(window)?.active_tab()?.id();
+        let workspace = windows.workspace(window)?;
+        let tab = workspace.active_tab()?.id();
         let entry = self.entries.get(&tab)?;
-        Some(bar_view(tab, entry))
+        let cue = entry.keyboard_cue(workspace.active_tab()?.content().display());
+        Some(bar_view(tab, entry, cue))
     }
 
     /// The actions the status bar of RDP tab `tab` offers (none when `tab` is not an RDP tab);
@@ -1086,6 +1088,14 @@ impl Entry {
         }
     }
 
+    /// The keyboard cue of the status bar (12-49): whether `display` holds the keyboard, shown
+    /// while the session is up and the desktop is the tab body (not on its monitor windows).
+    fn keyboard_cue(&self, display: Option<&RemoteDisplay>) -> Option<bool> {
+        let display = display?;
+        (self.connection.state().is_connected() && self.group.is_none())
+            .then(|| display.has_keyboard())
+    }
+
     /// The standing warnings, shown in every state for the life of the tab.
     fn warnings(&self) -> Vec<&'static str> {
         let mut warnings = Vec::new();
@@ -1114,8 +1124,9 @@ impl RdpSessions {
     }
 }
 
-/// The summary line, the action button, the standing warnings and the last reason.
-fn bar_view(tab: TabId, entry: &Entry) -> Element<'_, Message> {
+/// The summary line, the action button, the keyboard cue (`keyboard`: whether the display holds
+/// the keyboard, when it is shown), the standing warnings and the last reason.
+fn bar_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
     let state = entry.connection.state();
     let mut summary = row![text(entry.summary()).size(13), space::horizontal()]
         .spacing(8)
@@ -1128,6 +1139,9 @@ fn bar_view(tab: TabId, entry: &Entry) -> Element<'_, Message> {
         ));
     }
     let mut lines = column![summary].spacing(2);
+    if let Some(captured) = keyboard {
+        lines = lines.push(remote_display::cue::view(captured));
+    }
     for warning in entry.warnings() {
         lines = lines.push(text(warning).size(13).style(text::danger));
     }

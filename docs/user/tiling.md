@@ -36,6 +36,7 @@ A tab is named after its session. Press Escape to cancel a drag
 | Maximize or restore | **[]** and **][** buttons, or Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
 | Name a tile | **Aa** button, or Ctrl+Shift+L, then type a name. Without one, the tile shows its active tab's title |
 | Move focus | Click, or Alt+Shift+Arrow keys to the tile in that direction |
+| Type into a remote desktop | Click it, or press Ctrl+Shift+K while its tile has focus. Ctrl+Shift+K again gives the keyboard back. See [Remote desktop](remote-desktop.md#keyboard) |
 | Close a tile | **X** button. This closes the tile and all its tabs |
 
 A split always makes two equal halves. A tile whose last tab closes is closed too, except the last remaining tile, so the workspace never disappears. Only the active tab of each tile is drawn; the others keep running

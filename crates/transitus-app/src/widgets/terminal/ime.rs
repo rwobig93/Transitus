@@ -61,6 +61,7 @@
 //! logged and the dump key is an ordinary key.
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::ops::Range;
@@ -71,6 +72,8 @@ use std::time::{Duration, Instant};
 use iced::Rectangle;
 use iced::advanced::input_method;
 use iced::keyboard;
+use transitus_core::paths::{AppPaths, PathsError};
+use transitus_core::storage::ensure_private_dir;
 use transitus_term::cell::{cluster_width, is_single_grapheme};
 use transitus_term::grid::Grapheme;
 
@@ -289,6 +292,8 @@ pub struct PreeditOverlay<'a> {
 pub const TRACE_ENV_VAR: &str = "TRANSITUS_DEBUG_IME";
 /// The file a dump is appended to; [`ImeTrace::out_path`] has the default.
 pub const TRACE_OUT_ENV_VAR: &str = "TRANSITUS_DEBUG_IME_OUT";
+/// The default dump file, in the per-user log directory.
+pub const TRACE_FILE_NAME: &str = "transitus-ime-trace.txt";
 /// Entries kept between dumps; older ones are dropped and counted.
 pub const TRACE_CAPACITY: usize = 4096;
 
@@ -438,14 +443,25 @@ impl ImeTrace {
         }
     }
 
-    /// Where dumps go: [`TRACE_OUT_ENV_VAR`], else `transitus-ime-trace.txt` in the temp folder.
-    pub fn out_path() -> PathBuf {
-        std::env::var_os(TRACE_OUT_ENV_VAR)
-            .filter(|path| !path.is_empty())
-            .map_or_else(
-                || std::env::temp_dir().join("transitus-ime-trace.txt"),
-                PathBuf::from,
-            )
+    /// Where dumps go: [`TRACE_OUT_ENV_VAR`], else [`TRACE_FILE_NAME`] in the per-user log
+    /// directory (`AppPaths::log_dir`), never a shared temp folder where another local user
+    /// could pre-create the name as a link. Fails when that directory cannot be resolved.
+    pub fn out_path() -> Result<PathBuf, PathsError> {
+        Self::out_path_from(std::env::var_os(TRACE_OUT_ENV_VAR), || {
+            AppPaths::resolve().map(|paths| paths.log_dir().to_path_buf())
+        })
+    }
+
+    /// [`out_path`](Self::out_path) with the override and the log directory passed in; `log_dir`
+    /// is only called when there is no override.
+    fn out_path_from(
+        out_env: Option<OsString>,
+        log_dir: impl FnOnce() -> Result<PathBuf, PathsError>,
+    ) -> Result<PathBuf, PathsError> {
+        match out_env.filter(|path| !path.is_empty()) {
+            Some(path) => Ok(PathBuf::from(path)),
+            None => log_dir().map(|dir| dir.join(TRACE_FILE_NAME)),
+        }
     }
 
     /// Whether a key press is the dump key, Ctrl+Shift+F12.
@@ -529,7 +545,19 @@ impl ImeTrace {
         let Some(trace) = Self::global() else {
             return;
         };
-        let path = Self::out_path();
+        let path = match Self::out_path() {
+            Ok(path) => path,
+            Err(err) => {
+                tracing::error!(%err, "IME trace dump skipped: no per-user log directory");
+                return;
+            }
+        };
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty())
+            && let Err(err) = ensure_private_dir(dir)
+        {
+            tracing::warn!(%err, path = %path.display(), "IME trace dump failed");
+            return;
+        }
         let written = trace
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -745,6 +773,31 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("read");
         assert_eq!(text.matches("# dump ").count(), 2);
         assert!(text.contains("window-unfocused") && text.contains("window-focused"));
+    }
+
+    #[test]
+    fn the_default_dump_file_is_in_the_log_directory_never_the_temp_folder() {
+        let log_dir = PathBuf::from("log-dir-sentinel");
+        for out_env in [None, Some(OsString::new())] {
+            let path = ImeTrace::out_path_from(out_env, || Ok(log_dir.clone())).expect("path");
+            assert_eq!(path, log_dir.join(TRACE_FILE_NAME));
+            assert!(!path.starts_with(std::env::temp_dir()));
+        }
+    }
+
+    #[test]
+    fn the_out_env_var_overrides_the_default_without_resolving_the_log_directory() {
+        let path = ImeTrace::out_path_from(Some(OsString::from("custom.txt")), || {
+            panic!("the log directory is not needed")
+        })
+        .expect("path");
+        assert_eq!(path, PathBuf::from("custom.txt"));
+    }
+
+    #[test]
+    fn an_unresolvable_log_directory_is_an_error_not_a_temp_fallback() {
+        let result = ImeTrace::out_path_from(None, || Err(PathsError::NoUserDirectories));
+        assert!(matches!(result, Err(PathsError::NoUserDirectories)));
     }
 
     #[test]

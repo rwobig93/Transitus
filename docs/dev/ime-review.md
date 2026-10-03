@@ -68,7 +68,7 @@ The trace never contains text. Each line has the time in milliseconds since the 
 
 Window ids are not in the trace (the widget does not know its window); keep the review to one window.
 
-`TRANSITUS_DEBUG_IME_OUT` sets the dump file; the default is `transitus-ime-trace.txt` in the system temp folder.
+`TRANSITUS_DEBUG_IME_OUT` sets the dump file; the default is `transitus-ime-trace.txt` in the per-user Transitus log directory (the folder the app log is written to).
 
 ## Steps
 

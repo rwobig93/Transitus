@@ -89,9 +89,9 @@ semgrep-sast:
   # Registry and git checkouts only: target/ is not cached. The runner has no shared cache
   # server, so every concurrency slot kept a cache volume plus a build volume, each holding a
   # full target/, and restoring it cost minutes (215 s in pipeline 857 test:linux) for little
-  # compile time saved. Jobs pull only; lint:linux (first stage, `--all-targets`, so the whole
-  # dependency set) is the single job that pushes. A job that sets `cache:` and extends this
-  # template deep-merges it, so a per-job `policy:` override keeps this key and paths.
+  # compile time saved. Without a shared cache server each slot keeps its own local cache, so
+  # every job pushes (registry only, small): a slot that pulled an old archive with target/
+  # replaces it on its next run.
   cache:
     key:
       files:
@@ -99,7 +99,7 @@ semgrep-sast:
     paths:
       - .cargo/registry
       - .cargo/git
-    policy: pull
+    policy: pull-push
 
 # Windows runs on a persistent, shell-executor host (docs/dev/windows-runner.md): there is no
 # container to reset between jobs, so the Cargo registry survives on disk (under the SYSTEM
@@ -144,9 +144,6 @@ lint:linux:
     - .linux_job
     - .rules_mr_main
   stage: lint
-  # The one Linux job that uploads the registry cache (see .linux_job).
-  cache:
-    policy: pull-push
   script:
     - bash scripts/xtask.sh fmt-check
     - bash scripts/xtask.sh lint

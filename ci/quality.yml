@@ -102,18 +102,26 @@ semgrep-sast:
     policy: pull
 
 # Windows runs on a persistent, shell-executor host (docs/dev/windows-runner.md): there is no
-# container to reset between jobs, so the Cargo registry cache and target/ directory already
-# survive on disk between pipeline runs without a GitLab `cache:` upload/download round-trip -
-# intentionally no `cache:` block here, just relying on the host's persistent working
-# directory. Script lines are plain PowerShell with no PS7-only syntax (no `??`, no `&&`
-# pipeline chaining) so they run unchanged whether the runner is registered with
-# `--shell powershell` (Windows PowerShell 5.1, the documented default) or `--shell pwsh`.
+# container to reset between jobs, so the Cargo registry survives on disk (under the SYSTEM
+# profile's .cargo) without a GitLab `cache:` upload/download round-trip - intentionally no
+# `cache:` block here. target/ does NOT survive: GitLab's default GIT_CLEAN_FLAGS (-ffdx)
+# removes it when the next job fetches sources, and the last job's target/ would otherwise sit
+# on disk once per concurrent slot, so after_script removes it. GitLab uploads artifacts AFTER
+# after_script runs, so the cleanup keeps target/package/dist, the one directory Windows jobs
+# publish from (package:msi and package:zip in ci/package.yml); build:windows publishes
+# nothing. A new Windows job publishing from another target/ path must extend this cleanup.
+# Script lines are plain PowerShell with no PS7-only syntax (no `??`, no `&&` pipeline
+# chaining) so they run unchanged whether the runner is registered with `--shell powershell`
+# (Windows PowerShell 5.1, the documented default) or `--shell pwsh`.
 .windows_job:
   tags:
     - windows
   variables:
     # Same reason as .linux_job: one build per tree, so incremental artefacts are pure cost.
     CARGO_INCREMENTAL: "0"
+  after_script:
+    - if (Test-Path target) { Get-ChildItem target -Force | Where-Object { $_.Name -ne 'package' } | Remove-Item -Recurse -Force }
+    - if (Test-Path target/package) { Get-ChildItem target/package -Force | Where-Object { $_.Name -ne 'dist' } | Remove-Item -Recurse -Force }
 
 .rules_mr_main:
   rules:

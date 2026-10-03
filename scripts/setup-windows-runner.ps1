@@ -79,8 +79,7 @@ param(
 
 try {
 	$startTime = Get-Date
-	# $WhatIfPreference is a plain [bool] (SwitchParameter.IsPresent does not exist on it and
-	# would silently evaluate to $null, turning -WhatIf into a real run).
+	# $WhatIfPreference is a SwitchParameter when -WhatIf is passed and a plain bool otherwise; [bool] covers both.
 	$dryRun = [bool]$WhatIfPreference
 
 	if ([string]::IsNullOrWhiteSpace($RepoRoot)) {

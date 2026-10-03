@@ -115,8 +115,10 @@ RUN useradd -m -s /bin/bash "$RDP_USER" \
 COPY <<'ENTRYPOINT' /usr/local/bin/start-rdp.sh
 #!/bin/sh
 set -eu
-# NLA server: FreeRDP shadow on its own virtual display.
-Xvfb :5 -screen 0 1024x768x24 -ac -nolisten tcp &
+# NLA server: FreeRDP shadow on its own virtual display. -noreset: Xvfb otherwise resets when its
+# last client disconnects (xsetroot, or the shadow server's first probe connection), and a client
+# connecting during the reset is dropped, so the shadow server failed to open the display.
+Xvfb :5 -screen 0 1024x768x24 -ac -nolisten tcp -noreset &
 i=0
 until [ -S /tmp/.X11-unix/X5 ]; do
     i=$((i + 1))

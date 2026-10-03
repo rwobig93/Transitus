@@ -150,6 +150,44 @@ It runs `cargo about` with [`about.toml`](../../about.toml) over the workspace, 
 
 `about.toml` mirrors the license policy of [`deny.toml`](../../deny.toml): the same allowed licenses and the same platforms, without dev-dependencies. The one non-permissive license in the tree is MPL-2.0 for `serialport`, accepted as a weak, file-level copyleft that applies to modifications of its own files. When `cargo deny check licenses` or `cargo about` fails after a dependency change, update the lists in both files together. To check the result, open the generated file and confirm that every license of the tree has a section and that `serialport` appears under MPL-2.0
 
+## Reclaiming disk space
+
+Build output and the Docker objects of the test scripts are all regenerable, and they grow into tens of gigabytes: `target/` (cargo `incremental` caches alone reach 24 GB), the per-purpose `transitus-*-target` volumes, local test images and the Docker build cache. [`scripts/clean-storage.sh`](../../scripts/clean-storage.sh) lists them with sizes and removes them only with `--apply`:
+
+```bash
+scripts/clean-storage.sh                      # dry run: what would go, what is kept and why
+scripts/clean-storage.sh --apply              # remove the listed items
+scripts/clean-storage.sh --apply --all-target # also `cargo clean` the whole target/
+```
+
+| Object | Removed by default | Kept |
+| --- | --- | --- |
+| `target/*/incremental` | Yes | Everything else in `target/` unless `--all-target` |
+| Volumes `transitus-*` | Stale ones, such as a per-phase `transitus-p8-target` | The defaults the scripts use (`transitus-linux-target` and `-cargo`, `transitus-fuzz-*`, `transitus-krb5-target`, `transitus-scp-target`, `transitus-sftp-target`) unless `--include-defaults`; volumes a container uses |
+| Images `transitus-*:*` and `registry.gitlab.wobig.tech/applications/transitus/*` | Local `:local`, `:flake` and `-perf` tags and unpinned registry tags | Images pinned by digest in `.gitlab-ci.yml` or `ci/*.yml`; images a container uses |
+| Docker build cache | Yes | Left alone with `--only` |
+
+`--only GLOB` limits the Docker part to matching names, and `--repo DIR` cleans the `target/` of another checkout or worktree. The script never touches anything outside the repo `target/` and `transitus-*` Docker objects, and never stops or removes a container
+
+Deleting Docker data does not shrink Docker Desktop's disk image on Windows, so compact it afterwards. Quit Docker Desktop, then in an elevated PowerShell:
+
+```powershell
+wsl --shutdown
+diskpart
+```
+
+and in diskpart, with the path of your `docker_data.vhdx` (by default `%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx`):
+
+```text
+select vdisk file="C:\Users\<you>\AppData\Local\Docker\wsl\disk\docker_data.vhdx"
+attach vdisk readonly
+compact vdisk
+detach vdisk
+exit
+```
+
+Then start Docker Desktop again
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

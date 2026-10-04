@@ -13,7 +13,7 @@ pub struct ZipPackager;
 
 impl ZipPackager {
     pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("zip", TargetOs::Windows)?;
+        let layout = PackageLayout::stage("zip", version, TargetOs::Windows)?;
         layout.assert_binaries_present()?;
 
         layout.write_portable_marker()?;

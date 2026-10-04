@@ -1,6 +1,7 @@
 //! Core domain model shared across the Transitus workspace.
 
 pub mod broadcast;
+pub mod build_info;
 pub mod button_bar;
 pub mod logging;
 pub mod model;

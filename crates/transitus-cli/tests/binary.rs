@@ -89,7 +89,10 @@ fn help_lists_every_flag_and_version_works() {
         assert!(text(&help.stdout).contains(flag), "{flag}");
     }
     assert_eq!(version.status.code(), Some(0));
-    assert!(text(&version.stdout).starts_with("transitus-cli "));
+    assert_eq!(
+        text(&version.stdout).trim_end(),
+        transitus_core::build_info::version_line()
+    );
 }
 
 #[test]

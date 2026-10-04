@@ -19,7 +19,7 @@ pub struct AppImagePackager;
 
 impl AppImagePackager {
     pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("appimage", TargetOs::Linux)?;
+        let layout = PackageLayout::stage("appimage", version, TargetOs::Linux)?;
         layout.assert_binaries_present()?;
 
         let appdir = layout

@@ -17,7 +17,7 @@ pub struct MsiPackager;
 
 impl MsiPackager {
     pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("msi", TargetOs::Windows)?;
+        let layout = PackageLayout::stage("msi", version, TargetOs::Windows)?;
         layout.assert_binaries_present()?;
 
         let dist_dir = layout

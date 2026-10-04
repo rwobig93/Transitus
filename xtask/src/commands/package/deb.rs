@@ -21,7 +21,7 @@ impl DebPackager {
         // Staged into target/package/stage/deb/, the exact path
         // crates/transitus-app/Cargo.toml's `[package.metadata.deb].assets`
         // entries for THIRD-PARTY-NOTICES/python-runtime point at.
-        let layout = PackageLayout::stage("deb", TargetOs::Linux)?;
+        let layout = PackageLayout::stage("deb", version, TargetOs::Linux)?;
         layout.assert_binaries_present()?;
 
         let dist_dir = layout

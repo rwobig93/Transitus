@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
+use transitus_core::build_info::RELEASE_VERSION_TEXT;
 
 /// Run Transitus scripts from a terminal, cron or Windows Task Scheduler
 #[derive(Debug, Parser)]
-#[command(name = "transitus-cli", version)]
+#[command(name = "transitus-cli", version = RELEASE_VERSION_TEXT)]
 pub struct CommandLine {
     #[command(subcommand)]
     pub command: Command,

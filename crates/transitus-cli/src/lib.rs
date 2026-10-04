@@ -39,6 +39,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
+use transitus_core::build_info::VersionFlag;
 use transitus_core::storage::ensure_private_dir;
 use transitus_script::api::CancelToken;
 
@@ -59,6 +60,9 @@ pub struct Cli;
 impl Cli {
     /// `transitus-cli <args>`.
     pub fn main() -> ExitCode {
+        if VersionFlag::handle(std::env::args_os()) {
+            return ExitCode::SUCCESS;
+        }
         Self::run(Invocation::cli(), std::env::args_os().collect()).into()
     }
 

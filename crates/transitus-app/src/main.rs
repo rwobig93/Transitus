@@ -30,6 +30,7 @@ mod workspace;
 
 use std::process::ExitCode;
 
+use transitus_core::build_info::VersionFlag;
 use transitus_core::logging;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::LogLevel;
@@ -42,6 +43,9 @@ fn prepare_paths() -> Result<AppPaths, String> {
 }
 
 fn main() -> ExitCode {
+    if VersionFlag::handle(std::env::args_os()) {
+        return ExitCode::SUCCESS;
+    }
     if let Some(code) = run_script::requested() {
         return code;
     }

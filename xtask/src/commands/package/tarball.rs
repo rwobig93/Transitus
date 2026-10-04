@@ -10,7 +10,7 @@ pub struct TarballPackager;
 
 impl TarballPackager {
     pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("tarball", TargetOs::Linux)?;
+        let layout = PackageLayout::stage("tarball", version, TargetOs::Linux)?;
         layout.assert_binaries_present()?;
 
         layout.write_portable_marker()?;

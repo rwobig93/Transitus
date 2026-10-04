@@ -200,6 +200,13 @@ struct FakePlatform {
     launch_os_error: Option<i32>,
     replaced: Mutex<Vec<(PathBuf, PathBuf)>>,
     launched: Mutex<Vec<MsiLaunch>>,
+    /// The default MSI folder per scope; a scope not listed has none.
+    msi_folders: Vec<(MsiScope, PathBuf)>,
+    /// The process id a successful msiexec launch reports.
+    launch_pid: Option<u32>,
+    /// When set, each msiexec launch reads the install record here first, into `record_seen`.
+    record_at_launch: Option<PathBuf>,
+    record_seen: Mutex<Vec<Option<MsiInstallRecord>>>,
     /// Free bytes every volume reports; `None` asks the real file system.
     free_space: Option<u64>,
     /// Every writability probe fails; `false` runs the real probe.
@@ -236,12 +243,23 @@ impl InstallPlatform for FakePlatform {
         Ok(())
     }
 
-    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<()> {
+    fn msi_default_folder(&self, scope: MsiScope) -> Option<PathBuf> {
+        self.msi_folders
+            .iter()
+            .find(|(listed, _)| *listed == scope)
+            .map(|(_, dir)| dir.clone())
+    }
+
+    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<Option<u32>> {
+        if let Some(path) = &self.record_at_launch {
+            let record = MsiInstallRecord::load(path).expect("readable record");
+            self.record_seen.lock().expect("lock").push(record);
+        }
         if let Some(code) = self.launch_os_error {
             return Err(io::Error::from_raw_os_error(code));
         }
         self.launched.lock().expect("lock").push(launch.clone());
-        Ok(())
+        Ok(self.launch_pid)
     }
 
     fn available_space(&self, dir: &Path) -> io::Result<u64> {
@@ -869,6 +887,11 @@ fn msi_installer(
     )
     .serve();
     let temp = tempfile::tempdir().unwrap();
+    let mut platform = platform;
+    if platform.exe.as_os_str().is_empty() {
+        platform.exe = temp.path().join("Transitus").join(exe_name());
+    }
+    platform.record_at_launch = Some(MsiInstallRecord::path_in(&temp.path().join("downloads")));
     let platform = Arc::new(platform);
     let checker = checker(&server, RUNNING, true);
     let installer = installer(
@@ -880,6 +903,117 @@ fn msi_installer(
         (&primary, &next),
     );
     (server, checker, installer, platform, temp)
+}
+
+#[test]
+fn a_launched_msi_install_is_recorded_before_msiexec_and_carries_its_pid() {
+    let (_server, checker, installer, platform, temp) = msi_installer(
+        MsiScope::PerUser,
+        FakePlatform {
+            launch_pid: Some(4242),
+            ..FakePlatform::default()
+        },
+    );
+    let downloads = temp.path().join("downloads");
+    let record_path = downloads.join(MSI_PENDING_FILE);
+    let log = downloads.join(format!("transitus-{NEW}-windows-x86_64.msi.log"));
+    // A log left by an earlier attempt at the same version must not become this run's result.
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(
+        &log,
+        "MSI (c) (1:2) [0]: MainEngineThread is returning 0\r\n",
+    )
+    .unwrap();
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::Automatic)
+        .expect("launched");
+
+    let ApplyOutcome::InstallerLaunched {
+        version,
+        log: outcome_log,
+        record,
+        ..
+    } = outcome
+    else {
+        panic!("expected msiexec, got {outcome:?}");
+    };
+    assert_eq!(version, v(NEW));
+    assert_eq!(outcome_log, log);
+    assert_eq!(record.from, v(RUNNING));
+    assert_eq!(record.to, v(NEW));
+    assert_eq!(record.log, log);
+    assert_eq!(record.scope, MsiScope::PerUser);
+    assert_eq!(
+        record.installed_exe, platform.exe,
+        "the detected install exe"
+    );
+    assert_eq!(record.msiexec_pid, Some(4242));
+    assert!(
+        !log.exists(),
+        "the stale log was removed before msiexec started"
+    );
+
+    let at_launch = platform.record_seen.lock().unwrap().clone();
+    assert_eq!(
+        at_launch,
+        vec![Some(MsiInstallRecord {
+            msiexec_pid: None,
+            ..(*record).clone()
+        })],
+        "the record is on disk before msiexec starts"
+    );
+    assert_eq!(
+        MsiInstallRecord::load(&record_path).unwrap(),
+        Some((*record).clone()),
+        "and is rewritten with the pid after"
+    );
+
+    // The next start, still on the old version and with no log: failed, result unknown.
+    assert_eq!(
+        MsiInstallRecord::take_result(&record_path, &v(RUNNING)),
+        Some(MsiInstallResult::Failed {
+            version: v(NEW),
+            status: MsiExitStatus::Unknown,
+            log,
+        })
+    );
+    assert!(!record_path.exists(), "reported once");
+}
+
+#[test]
+fn an_msi_launch_without_a_known_pid_keeps_the_record_without_one() {
+    let (_server, checker, installer, _platform, temp) =
+        msi_installer(MsiScope::PerMachine, FakePlatform::default());
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::User)
+        .expect("launched");
+
+    let ApplyOutcome::InstallerLaunched { record, .. } = outcome else {
+        panic!("expected msiexec, got {outcome:?}");
+    };
+    assert_eq!(record.msiexec_pid, None);
+    assert_eq!(record.scope, MsiScope::PerMachine);
+    let path = MsiInstallRecord::path_in(&temp.path().join("downloads"));
+    assert_eq!(MsiInstallRecord::load(&path).unwrap(), Some(*record));
+}
+
+#[test]
+fn an_install_record_that_cannot_be_written_stops_the_launch() {
+    let (_server, checker, installer, platform, temp) =
+        msi_installer(MsiScope::PerUser, FakePlatform::default());
+    // A directory where the record goes: the record cannot be written.
+    fs::create_dir_all(temp.path().join("downloads").join(MSI_PENDING_FILE)).unwrap();
+
+    let result = installer.install(&available(&checker), ApplyTrigger::Automatic);
+
+    assert!(matches!(result, Err(InstallError::Io { .. })), "{result:?}");
+    assert!(
+        platform.launched.lock().unwrap().is_empty(),
+        "no record, no msiexec"
+    );
+    assert!(!installer.restart_pending());
 }
 
 #[test]
@@ -941,7 +1075,7 @@ fn a_per_machine_msi_needs_a_user_started_install_and_then_elevates() {
 
 #[test]
 fn a_declined_elevation_prompt_is_reported_as_such() {
-    let (_server, checker, installer, _platform, _temp) = msi_installer(
+    let (_server, checker, installer, platform, temp) = msi_installer(
         MsiScope::PerMachine,
         FakePlatform {
             launch_os_error: Some(1223),
@@ -956,6 +1090,11 @@ fn a_declined_elevation_prompt_is_reported_as_such() {
         Err(InstallError::ElevationDeclined)
     );
     assert!(!installer.restart_pending());
+    assert_eq!(platform.record_seen.lock().unwrap().len(), 1);
+    assert!(
+        !MsiInstallRecord::path_in(&temp.path().join("downloads")).exists(),
+        "nothing was installed, so nothing is reported on the next start"
+    );
 }
 
 #[test]
@@ -1065,7 +1204,7 @@ fn the_portable_marker_makes_a_portable_install_and_wins_over_an_msi_registratio
     let platform = FakePlatform {
         msi: vec![MsiRegistration {
             scope: MsiScope::PerUser,
-            install_location: None,
+            install_location: Some(fixture.app.clone()),
         }],
         ..platform_for(&fixture.exe)
     };
@@ -1087,66 +1226,274 @@ fn the_portable_marker_makes_a_portable_install_and_wins_over_an_msi_registratio
     );
 }
 
-#[test]
-fn msi_detection_needs_one_unambiguous_registration() {
-    let temp = tempfile::tempdir().unwrap();
-    let install_dir = temp.path().join("Programs").join("Transitus");
-    fs::create_dir_all(&install_dir).unwrap();
-    let exe = install_dir.join("transitus.exe");
-    let detect = |msi: Vec<MsiRegistration>| {
+/// A machine layout for MSI detection: the per-user and per-machine default folders, a custom
+/// install folder and a development build, each with a `transitus.exe` in it.
+struct MsiMachine {
+    _temp: tempfile::TempDir,
+    per_user: PathBuf,
+    per_machine: PathBuf,
+    custom: PathBuf,
+    dev_build: PathBuf,
+}
+
+impl MsiMachine {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let machine = Self {
+            per_user: root.join("LocalAppData/Programs").join(INSTALL_DIR_NAME),
+            per_machine: root.join("Program Files").join(INSTALL_DIR_NAME),
+            custom: root.join("Apps/Transitus"),
+            dev_build: root.join("src/transitus/target/debug"),
+            _temp: temp,
+        };
+        for dir in [
+            &machine.per_user,
+            &machine.per_machine,
+            &machine.custom,
+            &machine.dev_build,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(exe_name()), b"exe").unwrap();
+        }
+        machine
+    }
+
+    fn exe(dir: &Path) -> PathBuf {
+        dir.join(exe_name())
+    }
+
+    /// The kind detected for `exe` on Windows with these registrations and the default folders.
+    fn detect(&self, exe: &Path, msi: Vec<MsiRegistration>) -> InstallKind {
+        self.detect_with(exe, msi, true)
+    }
+
+    fn detect_with(
+        &self,
+        exe: &Path,
+        msi: Vec<MsiRegistration>,
+        default_folders: bool,
+    ) -> InstallKind {
         let platform = FakePlatform {
             msi,
-            ..platform_for(&exe)
+            msi_folders: if default_folders {
+                vec![
+                    (MsiScope::PerUser, self.per_user.clone()),
+                    (MsiScope::PerMachine, self.per_machine.clone()),
+                ]
+            } else {
+                Vec::new()
+            },
+            ..platform_for(exe)
         };
         InstallTarget::detect_for(&platform, "windows", "x86_64")
             .kind()
             .clone()
-    };
-    let registration = |scope, location: Option<&Path>| MsiRegistration {
+    }
+}
+
+fn registration(scope: MsiScope, location: Option<&Path>) -> MsiRegistration {
+    MsiRegistration {
         scope,
         install_location: location.map(Path::to_path_buf),
-    };
+    }
+}
 
-    assert_eq!(detect(Vec::new()), InstallKind::Unknown);
+const PER_USER_MSI: InstallKind = InstallKind::Msi {
+    scope: MsiScope::PerUser,
+};
+const PER_MACHINE_MSI: InstallKind = InstallKind::Msi {
+    scope: MsiScope::PerMachine,
+};
+
+#[test]
+fn msi_detection_by_install_location_needs_the_exe_in_that_folder() {
+    let m = MsiMachine::new();
+    let per_user = || registration(MsiScope::PerUser, Some(&m.per_user));
+    let per_machine = || registration(MsiScope::PerMachine, Some(&m.per_machine));
+
     assert_eq!(
-        detect(vec![registration(MsiScope::PerMachine, None)]),
-        InstallKind::Msi {
-            scope: MsiScope::PerMachine
-        }
+        m.detect(&MsiMachine::exe(&m.per_user), Vec::new()),
+        InstallKind::Unknown
     );
     assert_eq!(
-        detect(vec![
-            registration(MsiScope::PerUser, None),
-            registration(MsiScope::PerMachine, None),
-        ]),
+        m.detect(&MsiMachine::exe(&m.per_user), vec![per_user()]),
+        PER_USER_MSI
+    );
+    assert_eq!(
+        m.detect(&MsiMachine::exe(&m.per_machine), vec![per_machine()]),
+        PER_MACHINE_MSI
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_machine),
+            vec![per_user(), per_machine()]
+        ),
+        PER_MACHINE_MSI,
+        "the location tells two installs apart"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.custom),
+            vec![registration(MsiScope::PerMachine, Some(&m.custom))]
+        ),
+        PER_MACHINE_MSI,
+        "a custom install folder works through its recorded location"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.dev_build),
+            vec![per_user(), per_machine()]
+        ),
         InstallKind::Unknown,
-        "two installs and no location to tell them apart"
+        "a development build on a machine with the MSI installed never runs msiexec"
     );
     assert_eq!(
-        detect(vec![
-            registration(MsiScope::PerUser, Some(&install_dir)),
-            registration(MsiScope::PerMachine, Some(&temp.path().join("elsewhere"))),
-        ]),
-        InstallKind::Msi {
-            scope: MsiScope::PerUser
-        }
-    );
-    assert_eq!(
-        detect(vec![registration(
-            MsiScope::PerUser,
-            Some(&temp.path().join("elsewhere"))
-        )]),
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![registration(MsiScope::PerUser, Some(&m.custom))]
+        ),
         InstallKind::Unknown,
-        "the running binary is not the installed one"
+        "a recorded location elsewhere wins over the default folder"
+    );
+    let nested = m.per_user.join("target/debug");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join(exe_name()), b"exe").unwrap();
+    assert_eq!(
+        m.detect(&MsiMachine::exe(&nested), vec![per_user()]),
+        InstallKind::Unknown,
+        "the package installs the exe directly in its folder, not below it"
+    );
+    assert_eq!(
+        m.detect(
+            &m.per_user.join("missing").join(exe_name()),
+            vec![registration(
+                MsiScope::PerUser,
+                Some(&m.per_user.join("missing"))
+            )]
+        ),
+        InstallKind::Unknown,
+        "a path that does not resolve never matches"
     );
     let on_linux = FakePlatform {
-        msi: vec![registration(MsiScope::PerUser, None)],
-        ..platform_for(&exe)
+        msi: vec![per_user()],
+        ..platform_for(&MsiMachine::exe(&m.per_user))
     };
     assert_eq!(
         InstallTarget::detect_for(&on_linux, "linux", "x86_64").kind(),
         &InstallKind::Unknown
     );
+}
+
+#[test]
+fn msi_detection_without_a_location_needs_the_default_folder_of_the_scope() {
+    let m = MsiMachine::new();
+    let legacy = |scope| registration(scope, None);
+
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![legacy(MsiScope::PerUser)]
+        ),
+        PER_USER_MSI
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_machine),
+            vec![legacy(MsiScope::PerMachine)]
+        ),
+        PER_MACHINE_MSI
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![legacy(MsiScope::PerUser), legacy(MsiScope::PerMachine)]
+        ),
+        PER_USER_MSI,
+        "the default folders tell two older installs apart"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.dev_build),
+            vec![legacy(MsiScope::PerUser)]
+        ),
+        InstallKind::Unknown,
+        "a development build is not an older install"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.custom),
+            vec![legacy(MsiScope::PerMachine)]
+        ),
+        InstallKind::Unknown,
+        "an older install in a custom folder cannot be confirmed"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_machine),
+            vec![legacy(MsiScope::PerUser)]
+        ),
+        InstallKind::Unknown,
+        "the per-machine folder is not the default of a per-user install"
+    );
+    assert_eq!(
+        m.detect_with(
+            &MsiMachine::exe(&m.per_user),
+            vec![legacy(MsiScope::PerUser)],
+            false
+        ),
+        InstallKind::Unknown,
+        "no known default folder, no match"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![
+                legacy(MsiScope::PerUser),
+                registration(MsiScope::PerUser, Some(&m.per_user)),
+            ]
+        ),
+        InstallKind::Unknown,
+        "two registrations holding the exe are ambiguous"
+    );
+}
+
+/// Windows paths are case-insensitive; the comparison must follow the file system.
+#[cfg(windows)]
+#[test]
+fn msi_detection_ignores_the_case_of_the_recorded_location() {
+    let m = MsiMachine::new();
+    let shouted = PathBuf::from(m.per_user.to_string_lossy().to_uppercase());
+
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![registration(MsiScope::PerUser, Some(&shouted))]
+        ),
+        PER_USER_MSI
+    );
+}
+
+#[test]
+fn the_wix_package_registers_its_install_location_in_the_detected_folder() {
+    let wxs = include_str!("../../../../packaging/wix/main.wxs");
+    assert!(
+        wxs.contains(
+            r#"<SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />"#
+        ),
+        "main.wxs sets ARPINSTALLLOCATION from APPLICATIONFOLDER after CostFinalize"
+    );
+    let folder = wxs
+        .split(r#"<StandardDirectory Id="ProgramFiles6432Folder">"#)
+        .nth(1)
+        .expect("the install folder is under ProgramFiles6432Folder");
+    assert!(
+        folder.trim_start().starts_with(&format!(
+            r#"<Directory Id="APPLICATIONFOLDER" Name="{INSTALL_DIR_NAME}">"#
+        )),
+        "the default folder name matches main.wxs"
+    );
+    assert!(folder.contains(r#"<File Id="AppExe" Name="transitus.exe""#));
 }
 
 #[test]

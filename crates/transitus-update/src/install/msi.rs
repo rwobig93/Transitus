@@ -1,32 +1,60 @@
 //! MSI installs (D12/D13): detection through Windows Installer and the hand-off to `msiexec`.
 //!
 //! `packaging/wix/main.wxs` builds one `perUserOrMachine` package, per-user by default and
-//! per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""`. It authors no registry marker or install
-//! location, so detection asks Windows Installer for products under the package's UpgradeCode
-//! and reads each one's `AssignmentType` (0 per-user, 1 per-machine) - the documented way to
-//! learn the installed scope.
+//! per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""`. Detection asks Windows Installer for
+//! products under the package's UpgradeCode and reads each one's `AssignmentType` (0 per-user,
+//! 1 per-machine) - the documented way to learn the installed scope - and its `InstallLocation`
+//! (`ARPINSTALLLOCATION`, which the package sets to its install folder since 15-3). The running
+//! executable must sit directly in that folder; for a product registered by an older package
+//! without a location it must sit in the default folder for the product's scope, resolved
+//! through the Known Folder API. Anything else is not the installed copy, so it never starts
+//! `msiexec`.
 //!
 //! The update keeps the detected scope, so the major upgrade finds the installed product in the
 //! same context. A per-user update starts `msiexec` directly, without elevation; a per-machine
 //! update starts it through the `runas` verb, so Windows shows the UAC prompt - never silently,
-//! and only for an install the user started (enforced by the installer). The app then exits so
-//! Windows Installer can replace the running files; the MSI transaction rolls itself back on
-//! failure.
+//! and only for an install the user started (enforced by the installer). Before that the app
+//! writes an [`MsiInstallRecord`] so its next start can report how msiexec ended. The app then
+//! exits so Windows Installer can replace the running files; the MSI transaction rolls itself
+//! back on failure.
+
+mod record;
+#[cfg(test)]
+mod tests;
 
 use std::path::{Path, PathBuf};
 
-use super::{InstallError, InstallPlatform, MsiScope};
+use semver::Version;
+
+use super::{InstallError, InstallPlatform, MsiScope, remove_file_if_present};
 use crate::verify::VerifiedAsset;
+
+pub use record::{MSI_PENDING_FILE, MsiExitStatus, MsiInstallRecord, MsiInstallResult};
 
 /// UpgradeCode of `packaging/wix/main.wxs` (drift-tested against that file).
 pub const UPGRADE_CODE: &str = "{6F6E2F1A-6B0D-4F0E-9A7A-2F2F6E6F9C11}";
+
+/// Name of the package's install folder (`APPLICATIONFOLDER` in `packaging/wix/main.wxs`) under
+/// the per-user or per-machine program files folder (drift-tested against that file).
+pub const INSTALL_DIR_NAME: &str = "Transitus";
 
 /// One Windows Installer product registered under [`UPGRADE_CODE`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MsiRegistration {
     pub scope: MsiScope,
-    /// The product's `InstallLocation`, when the package records one (the current one does not).
+    /// The product's `InstallLocation`; `None` for products installed by packages built before
+    /// the package registered one.
     pub install_location: Option<PathBuf>,
+}
+
+/// `true` when `executable` sits directly in the folder `dir`, the way the package installs it.
+/// Both paths are resolved on disk first (case, short names, links), and a path that cannot be
+/// resolved never matches.
+pub(crate) fn runs_from(executable: &Path, dir: &Path) -> bool {
+    let (Ok(executable), Ok(dir)) = (executable.canonicalize(), dir.canonicalize()) else {
+        return false;
+    };
+    executable.parent() == Some(dir.as_path())
 }
 
 /// One `msiexec` run: install `msi` in `scope`, logging verbosely to `log`.
@@ -72,27 +100,76 @@ pub struct MsiHandoff {
     _package: VerifiedAsset,
 }
 
-pub(crate) fn launch(
-    platform: &dyn InstallPlatform,
-    scope: MsiScope,
-    asset: VerifiedAsset,
-    download_dir: &Path,
-) -> Result<(PathBuf, MsiHandoff), InstallError> {
-    let log = download_dir.join(format!("{}.log", asset.asset().name()));
-    let launch = MsiLaunch {
-        msi: asset.path().to_path_buf(),
-        scope,
-        log: log.clone(),
-    };
-    launch.arguments()?;
-    platform.launch_msiexec(&launch).map_err(|err| {
-        if is_cancelled(&err) {
-            InstallError::ElevationDeclined
-        } else {
-            InstallError::io("could not start msiexec", &err)
+/// One MSI update about to be handed to `msiexec`.
+pub(crate) struct MsiInstall<'a> {
+    pub platform: &'a dyn InstallPlatform,
+    pub scope: MsiScope,
+    /// The running version.
+    pub from: &'a Version,
+    /// The detected install's executable (never user input).
+    pub installed_exe: &'a Path,
+    pub download_dir: &'a Path,
+    /// Where the [`MsiInstallRecord`] goes (normally [`MsiInstallRecord::path_in`]).
+    pub record_path: &'a Path,
+}
+
+impl MsiInstall<'_> {
+    /// Starts `msiexec` on the verified package `asset` of version `to`.
+    ///
+    /// Order: a stale log of an earlier attempt is removed (so it can never be read as this
+    /// run's result), the record is written - no record, no launch - then msiexec starts and
+    /// the record is rewritten with its process id. If msiexec does not start, the record is
+    /// removed again.
+    pub fn launch(
+        &self,
+        to: &Version,
+        asset: VerifiedAsset,
+    ) -> Result<(MsiInstallRecord, MsiHandoff), InstallError> {
+        let log = self
+            .download_dir
+            .join(format!("{}.log", asset.asset().name()));
+        let launch = MsiLaunch {
+            msi: asset.path().to_path_buf(),
+            scope: self.scope,
+            log: log.clone(),
+        };
+        launch.arguments()?;
+        remove_file_if_present(&log)
+            .map_err(|err| InstallError::io("could not remove an earlier installer log", &err))?;
+
+        let mut record = MsiInstallRecord::starting(
+            self.from.clone(),
+            to.clone(),
+            log,
+            self.scope,
+            self.installed_exe.to_path_buf(),
+        );
+        record
+            .save(self.record_path)
+            .map_err(|err| InstallError::io("could not write the install record", &err))?;
+
+        let pid = match self.platform.launch_msiexec(&launch) {
+            Ok(pid) => pid,
+            Err(err) => {
+                if let Err(remove) = MsiInstallRecord::remove(self.record_path) {
+                    tracing::warn!(error = %remove, "could not remove the MSI install record");
+                }
+                return Err(if is_cancelled(&err) {
+                    InstallError::ElevationDeclined
+                } else {
+                    InstallError::io("could not start msiexec", &err)
+                });
+            }
+        };
+        record.msiexec_pid = pid;
+        if pid.is_some()
+            && let Err(err) = record.save(self.record_path)
+        {
+            // msiexec is running; the record without the pid still reports the result.
+            tracing::warn!(error = %err, "could not add the msiexec process id to the install record");
         }
-    })?;
-    Ok((log, MsiHandoff { _package: asset }))
+        Ok((record, MsiHandoff { _package: asset }))
+    }
 }
 
 /// `ERROR_CANCELLED`: the user declined the UAC prompt.
@@ -106,15 +183,20 @@ pub(crate) fn system_registrations() -> Vec<MsiRegistration> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn system_launch(_launch: &MsiLaunch) -> std::io::Result<()> {
+pub(crate) fn system_launch(_launch: &MsiLaunch) -> std::io::Result<Option<u32>> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "msiexec exists only on Windows",
     ))
 }
 
+#[cfg(not(windows))]
+pub(crate) fn system_default_folder(_scope: MsiScope) -> Option<PathBuf> {
+    None
+}
+
 #[cfg(windows)]
-pub(crate) use windows::{system_launch, system_registrations};
+pub(crate) use windows::{system_default_folder, system_launch, system_registrations};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -126,14 +208,19 @@ mod windows {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS};
     use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
         MsiEnumRelatedProductsW, MsiGetProductInfoW,
     };
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::System::Threading::GetProcessId;
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_ProgramFiles, FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY, SEE_MASK_NOASYNC,
+        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    use super::{MsiLaunch, MsiRegistration, UPGRADE_CODE};
+    use super::{INSTALL_DIR_NAME, MsiLaunch, MsiRegistration, UPGRADE_CODE};
     use crate::install::MsiScope;
 
     /// A product code is a braced GUID: 38 characters plus the terminator.
@@ -230,14 +317,54 @@ mod windows {
         Ok(PathBuf::from(std::ffi::OsString::from_wide(path)))
     }
 
-    pub(crate) fn system_launch(launch: &MsiLaunch) -> io::Result<()> {
+    /// The package's default install folder for `scope`: `INSTALL_DIR_NAME` under
+    /// `FOLDERID_UserProgramFiles` (`%LOCALAPPDATA%\Programs`, where Windows Installer redirects
+    /// a per-user install's program files folder) or `FOLDERID_ProgramFiles` (the 64-bit folder
+    /// for this 64-bit process). Read through the Known Folder API, never from environment
+    /// variables the user controls.
+    pub(crate) fn system_default_folder(scope: MsiScope) -> Option<PathBuf> {
+        let folder = match scope {
+            MsiScope::PerUser => &FOLDERID_UserProgramFiles,
+            MsiScope::PerMachine => &FOLDERID_ProgramFiles,
+        };
+        let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
+        // SAFETY: `folder` is a valid KNOWNFOLDERID, a null token means the current user, and
+        // `path` receives a CoTaskMemAlloc'ed string. KF_FLAG_DONT_VERIFY only skips the
+        // existence check (a folder that does not exist matches no executable anyway).
+        let status = unsafe {
+            SHGetKnownFolderPath(
+                folder,
+                KF_FLAG_DONT_VERIFY as u32,
+                std::ptr::null_mut(),
+                &mut path,
+            )
+        };
+        let resolved = (status >= 0 && !path.is_null()).then(|| {
+            use std::os::windows::ffi::OsStringExt;
+            // SAFETY: on success `path` is a NUL-terminated UTF-16 string.
+            let len = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
+            // SAFETY: `len` units before the terminator are readable.
+            let units = unsafe { std::slice::from_raw_parts(path, len) };
+            PathBuf::from(std::ffi::OsString::from_wide(units))
+        });
+        // SAFETY: the documented way to release the string, required on failure too; freeing
+        // null is a no-op.
+        unsafe { CoTaskMemFree(path.cast()) };
+        resolved
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(INSTALL_DIR_NAME))
+    }
+
+    /// Starts msiexec and returns its process id when Windows reports one.
+    pub(crate) fn system_launch(launch: &MsiLaunch) -> io::Result<Option<u32>> {
         let arguments = launch
             .arguments()
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
         if !launch.elevate() {
-            // Not waited for: the app exits so msiexec can replace its files.
-            Command::new(msiexec()?).raw_arg(&arguments).spawn()?;
-            return Ok(());
+            // Not waited for: the app exits so msiexec can replace its files. Dropping the
+            // `Child` only closes its handle.
+            let child = Command::new(msiexec()?).raw_arg(&arguments).spawn()?;
+            return Ok(Some(child.id()));
         }
 
         let verb = wide("runas");
@@ -246,7 +373,7 @@ mod windows {
         // SAFETY: an all-zero SHELLEXECUTEINFOW is the documented "no options" value.
         let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-        info.fMask = SEE_MASK_NOASYNC;
+        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
         info.lpParameters = parameters.as_ptr();
@@ -256,7 +383,16 @@ mod windows {
         if unsafe { ShellExecuteExW(&mut info) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(())
+        // SEE_MASK_NOCLOSEPROCESS: `hProcess` is ours to close; it is null when Windows started
+        // no new process.
+        if info.hProcess.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: `hProcess` is a valid process handle owned by this function.
+        let pid = unsafe { GetProcessId(info.hProcess) };
+        // SAFETY: closed exactly once; the handle is not used afterwards.
+        unsafe { CloseHandle(info.hProcess) };
+        Ok((pid != 0).then_some(pid))
     }
 
     #[cfg(test)]
@@ -304,6 +440,23 @@ mod windows {
                 "followed the spoofed %SystemRoot%: {reported}"
             );
             assert!(expected.is_file(), "{} exists", expected.display());
+        }
+
+        /// The default folders are where Windows Installer puts `ProgramFiles6432Folder` for
+        /// each scope: `%LOCALAPPDATA%\Programs` per-user, `Program Files` per-machine.
+        #[test]
+        fn the_default_install_folders_come_from_the_known_folder_api() {
+            let per_user = system_default_folder(MsiScope::PerUser).expect("per-user folder");
+            let per_machine =
+                system_default_folder(MsiScope::PerMachine).expect("per-machine folder");
+
+            let local_app_data = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("env"));
+            assert_eq!(
+                per_user,
+                local_app_data.join("Programs").join(INSTALL_DIR_NAME)
+            );
+            let program_files = PathBuf::from(std::env::var_os("ProgramW6432").expect("env"));
+            assert_eq!(per_machine, program_files.join(INSTALL_DIR_NAME));
         }
     }
 }

@@ -50,7 +50,10 @@ use crate::verify::{
 };
 
 pub use deb::DEB_EXECUTABLE;
-pub use msi::{MsiHandoff, MsiLaunch, MsiRegistration, UPGRADE_CODE};
+pub use msi::{
+    INSTALL_DIR_NAME, MSI_PENDING_FILE, MsiExitStatus, MsiHandoff, MsiInstallRecord,
+    MsiInstallResult, MsiLaunch, MsiRegistration, UPGRADE_CODE,
+};
 pub use zip_appimage::{APP_EXECUTABLE_STEM, SwapOnRestart, UPDATE_DIR_NAME};
 
 /// Every release asset name starts with this (`transitus-<version>-<os>-<arch>.<ext>`), and so
@@ -112,13 +115,19 @@ pub trait InstallPlatform: Send + Sync {
     fn env_var(&self, name: &str) -> Option<OsString>;
     /// Windows Installer products registered under [`UPGRADE_CODE`] for this user or machine.
     fn msi_registrations(&self) -> Vec<MsiRegistration>;
+    /// The folder the MSI installs into by default for `scope` (Known Folder API, never the
+    /// environment); detection uses it for products registered without an install location.
+    fn msi_default_folder(&self, scope: MsiScope) -> Option<PathBuf> {
+        msi::system_default_folder(scope)
+    }
     /// `true` when dpkg reports the `transitus` package as installed.
     fn deb_package_installed(&self) -> bool;
     /// Puts a copy of `new_exe` in place of the running executable `current_exe`; the new
     /// binary runs from the next start.
     fn replace_running_exe(&self, current_exe: &Path, new_exe: &Path) -> io::Result<()>;
     /// Starts `msiexec` as `launch` describes and returns once it runs, without waiting for it.
-    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<()>;
+    /// Returns msiexec's process id when it is known (best effort).
+    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<Option<u32>>;
     /// Bytes the current user may still write on the volume holding the existing directory
     /// `dir` (pre-flight before a download).
     fn available_space(&self, dir: &Path) -> io::Result<u64> {
@@ -166,7 +175,7 @@ impl InstallPlatform for SystemPlatform {
         self_replace::self_replace(new_exe)
     }
 
-    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<()> {
+    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<Option<u32>> {
         msi::system_launch(launch)
     }
 }
@@ -187,9 +196,10 @@ impl InstallTarget {
     ///   inside `$APPDIR` (an inherited `APPIMAGE` alone does not count);
     /// - portable zip/tarball: the `portable` marker next to the executable, read through
     ///   transitus-core's own portable-mode detection;
-    /// - MSI (Windows): a product registered under [`UPGRADE_CODE`]; when it records an install
-    ///   location the executable must be inside it, and two registrations without one are
-    ///   ambiguous;
+    /// - MSI (Windows): exactly one product registered under [`UPGRADE_CODE`] whose folder holds
+    ///   the executable directly - its recorded install location or, for a product registered
+    ///   without one, the default folder for its scope ([`InstallPlatform::msi_default_folder`]);
+    ///   a development build or a copy elsewhere is `Unknown`;
     /// - deb (Linux): the executable is [`DEB_EXECUTABLE`] and dpkg lists the package installed.
     pub fn detect(platform: &dyn InstallPlatform) -> Self {
         Self::detect_for(platform, std::env::consts::OS, std::env::consts::ARCH)
@@ -250,7 +260,7 @@ fn detect_kind(platform: &dyn InstallPlatform, executable: &Path, os: &str) -> I
         };
     }
     if os == "windows"
-        && let Some(scope) = msi_scope(&platform.msi_registrations(), executable)
+        && let Some(scope) = msi_scope(platform, executable)
     {
         return InstallKind::Msi { scope };
     }
@@ -267,18 +277,36 @@ fn appimage_file(platform: &dyn InstallPlatform, executable: &Path) -> Option<Pa
     (image.is_absolute() && image.is_file() && executable.starts_with(&mount)).then_some(image)
 }
 
-fn msi_scope(registrations: &[MsiRegistration], executable: &Path) -> Option<MsiScope> {
-    let located: Vec<_> = registrations
-        .iter()
-        .filter(|r| {
-            r.install_location
-                .as_deref()
-                .is_some_and(|dir| executable.starts_with(dir))
-        })
-        .collect();
-    match (located.as_slice(), registrations) {
-        ([one], _) => Some(one.scope),
-        ([], [only]) if only.install_location.is_none() => Some(only.scope),
+/// The scope of the one MSI registration the executable belongs to. Detection decides whether
+/// `msiexec` runs, so every doubt is `None` (updates are announced only): no registration holds
+/// the executable, or more than one does. A registration with an install location holds it only
+/// when it sits directly in that folder; one without (an older package) only when it sits
+/// directly in the default folder for the registration's scope.
+fn msi_scope(platform: &dyn InstallPlatform, executable: &Path) -> Option<MsiScope> {
+    let registrations = platform.msi_registrations();
+    let mut holding = registrations.iter().filter(|registration| {
+        let folder = match &registration.install_location {
+            Some(location) => Some(location.clone()),
+            None => platform.msi_default_folder(registration.scope),
+        };
+        folder.is_some_and(|dir| msi::runs_from(executable, &dir))
+    });
+    match (holding.next(), holding.next()) {
+        (Some(one), None) => Some(one.scope),
+        (None, _) if !registrations.is_empty() => {
+            tracing::info!(
+                executable = %executable.display(),
+                "Transitus is installed with Windows Installer, but this executable is not part of that install; updates are announced only"
+            );
+            None
+        }
+        (Some(_), Some(_)) => {
+            tracing::warn!(
+                executable = %executable.display(),
+                "more than one Windows Installer registration matches this executable; updates are announced only"
+            );
+            None
+        }
         _ => None,
     }
 }
@@ -399,10 +427,15 @@ pub enum ApplyOutcome {
     /// `msiexec` is running. The app should exit promptly so Windows Installer can replace its
     /// files, and keep `handoff` alive until then (it stops the package from being swapped
     /// between the hash check and `msiexec` reading it). `log` is msiexec's verbose log.
+    /// `record` is the install record saved in the download directory
+    /// ([`MsiInstallRecord::path_in`]): the detected install executable and msiexec's process id
+    /// (when known) for the relaunch after the installer; the next start reads it back with
+    /// [`MsiInstallRecord::take_result`].
     InstallerLaunched {
         version: Version,
         log: PathBuf,
         handoff: MsiHandoff,
+        record: Box<MsiInstallRecord>,
     },
     /// The verified package is saved at `package`; installing it needs root, so the user does
     /// it (for example `sudo apt install ./<file>.deb`).
@@ -758,12 +791,20 @@ impl UpdateInstaller {
                 if *scope == MsiScope::PerMachine && trigger != ApplyTrigger::User {
                     return Err(InstallError::ElevationNeedsUser);
                 }
-                let (log, handoff) =
-                    msi::launch(self.platform.as_ref(), *scope, asset, &self.download_dir)?;
+                let install = msi::MsiInstall {
+                    platform: self.platform.as_ref(),
+                    scope: *scope,
+                    from: self.guard.running(),
+                    installed_exe: &self.target.executable,
+                    download_dir: &self.download_dir,
+                    record_path: &MsiInstallRecord::path_in(&self.download_dir),
+                };
+                let (record, handoff) = install.launch(&version, asset)?;
                 Ok(ApplyOutcome::InstallerLaunched {
                     version,
-                    log,
+                    log: record.log.clone(),
                     handoff,
+                    record: Box::new(record),
                 })
             }
             InstallKind::Deb => Ok(ApplyOutcome::ManualInstall {

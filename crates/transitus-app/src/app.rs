@@ -79,6 +79,7 @@ use crate::session_lock::{self, SessionLock};
 use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
+use crate::updates::{self, Updates};
 use crate::widgets::terminal::TerminalTheme;
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
@@ -124,6 +125,8 @@ pub enum Message {
     Rdp(rdp_session::Message),
     /// Scripting (8-2): automation host calls, script runs and the scripts panel.
     Automation(automation::Message),
+    /// Self-update (15-6): service events, the healthy-start timer and "Restart now".
+    Updates(updates::Message),
     /// Tab or Shift+Tab pressed while a dialog, the settings screen or a panel owns the
     /// keyboard (12-40): moves focus between its fields.
     Focus(FocusMove),
@@ -164,6 +167,8 @@ pub struct App {
     rdp: RdpSessions,
     /// The automation host and script runs (8-2).
     automation: Automation,
+    /// The update service and what the app does with its outcomes (15-6).
+    updates: Updates,
 }
 
 impl App {
@@ -213,6 +218,10 @@ impl App {
             )
             .map(Message::Automation);
         app.sync_local_api();
+        let updates = app
+            .updates
+            .start(paths, app.settings.effective(), app.settings.locked())
+            .map(Message::Updates);
         // Read the OS light/dark mode once now; `subscription` reports later changes.
         let system_mode = system::theme().map(Message::SystemThemeMode);
         #[cfg(debug_assertions)]
@@ -233,6 +242,7 @@ impl App {
                 prompts,
                 rdp_prompts,
                 automation,
+                updates,
             ]),
         )
     }
@@ -283,6 +293,7 @@ impl App {
             vnc: crate::vnc::VncSessions::default(),
             rdp,
             automation: Automation::default(),
+            updates: Updates::default(),
         };
         (app, open.map(Message::Windows))
     }
@@ -291,7 +302,32 @@ impl App {
     /// may open or close a modal dialog (see the module docs).
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.route(message);
+        self.refresh_update_activity();
         Task::batch([task, self.sync_modal_keyboard()])
+    }
+
+    /// Tells the update service what is open now (15-6): any message may have opened or closed
+    /// a session, and the service must never see a stale count when the user installs.
+    fn refresh_update_activity(&mut self) {
+        let Self {
+            updates,
+            sessions,
+            rdp,
+            windows,
+            panels,
+            sftp,
+            ..
+        } = self;
+        updates.refresh_activity(|| {
+            updates::OpenWork {
+                sessions,
+                rdp,
+                windows,
+                panels,
+                sftp,
+            }
+            .activities()
+        });
     }
 
     /// Takes the keyboard from every workspace while a modal is open and gives it back when the
@@ -316,6 +352,8 @@ impl App {
                 }
                 self.escape_policy.set(self.settings.escape_policy());
                 self.refresh_system_contrast();
+                self.updates
+                    .settings_changed(self.settings.effective(), self.settings.locked());
                 if let Some(mode) = self.settings.take_window_mode_request() {
                     let decision = self.windows.request_mode(mode, &mut self.settings);
                     let changed = self.after_windows_changed();
@@ -445,6 +483,12 @@ impl App {
                     &mut self.windows,
                 );
                 return Task::batch([task, opened]);
+            }
+            Message::Updates(message) => {
+                return self
+                    .updates
+                    .update(message, &self.windows)
+                    .map(Message::Updates);
             }
         }
         Task::none()
@@ -1056,14 +1100,17 @@ pub fn run(paths: AppPaths, vault: Option<Vault>) -> iced::Result {
         App::update,
         App::view,
     );
-    theme::FONT_FILES
+    let result = theme::FONT_FILES
         .into_iter()
         .fold(daemon, |daemon, font| daemon.font(font))
         .default_font(theme::MONO_FONT)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
-        .run()
+        .run();
+    // 15-6: the loop is over; stop the update service and start the new version when asked.
+    updates::finish_exit();
+    result
 }
 
 #[cfg(test)]

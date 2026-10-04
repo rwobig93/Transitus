@@ -6694,6 +6694,7 @@ dependencies = [
  "iced_runtime",
  "rand 0.10.3",
  "russh-sftp",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

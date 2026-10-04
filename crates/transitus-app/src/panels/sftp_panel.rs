@@ -1302,6 +1302,16 @@ impl SftpHost {
         Some(panels.sync())
     }
 
+    /// How many sessions have a transfer queued, running or stopping (the update service counts
+    /// them as activity, 15-6).
+    pub fn transfers_in_progress(&self, panels: &Panels<app::Message>) -> usize {
+        self.panels
+            .iter()
+            .filter_map(|(_, id)| panels.host::<SftpPanel>(id))
+            .filter(|panel| panel.queue.has_unfinished())
+            .count()
+    }
+
     /// Routes an event to the panel(s) it is for.
     pub fn update(
         &mut self,

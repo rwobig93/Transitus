@@ -303,6 +303,9 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.route(message);
         self.refresh_update_activity();
+        if self.screen == Screen::Settings {
+            self.settings.sync_updates(&self.updates);
+        }
         Task::batch([task, self.sync_modal_keyboard()])
     }
 
@@ -354,6 +357,14 @@ impl App {
                 self.refresh_system_contrast();
                 self.updates
                     .settings_changed(self.settings.effective(), self.settings.locked());
+                // Check now: one request per press; the result reaches the Last check row
+                // through the service's events (see `App::update`).
+                if self.settings.take_check_request()
+                    && let Some(control) = self.updates.control()
+                {
+                    let outcome = control.check_now();
+                    tracing::debug!(?outcome, "check now requested");
+                }
                 if let Some(mode) = self.settings.take_window_mode_request() {
                     let decision = self.windows.request_mode(mode, &mut self.settings);
                     let changed = self.after_windows_changed();

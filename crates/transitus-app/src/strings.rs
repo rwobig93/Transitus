@@ -146,6 +146,83 @@ pub fn theme_error(error: &ThemeError) -> String {
     }
 }
 
+// Settings - updates (15-8)
+pub const SECTION_UPDATES: &str = "Updates";
+pub const LABEL_UPDATE_STATE: &str = "Status";
+pub const LABEL_UPDATE_VERSION: &str = "Version";
+pub const LABEL_UPDATE_CHECKS: &str = "Background checks";
+pub const UPDATE_CHECKS_ENABLE: &str = "Look for updates by itself";
+pub const LABEL_UPDATE_INSTALL_TYPE: &str = "Install type";
+pub const LABEL_UPDATE_MODE: &str = "Update mode";
+pub const LABEL_UPDATE_WINDOW_START: &str = "Install window starts";
+pub const LABEL_UPDATE_WINDOW_END: &str = "Install window ends";
+pub const LABEL_UPDATE_INTERVAL: &str = "Check interval";
+pub const LABEL_UPDATE_LAST_CHECK: &str = "Last check";
+pub const LABEL_UPDATE_CHECK_NOW: &str = "Check for updates";
+pub const BUTTON_UPDATE_CHECK_NOW: &str = "Check now";
+pub const UPDATES_OFF_BY_ADMIN: &str = "Updates are turned off by your administrator";
+pub const UPDATE_BACKGROUND_CHECKS_OFF: &str = "Background checks are off";
+pub const UPDATE_CHECK_BUSY: &str = "A check or an update is already in progress";
+pub const UPDATE_SERVICE_UNAVAILABLE: &str = "Updates are not available in this session";
+pub const UPDATE_NEVER_CHECKED: &str = "Never checked";
+pub const UPDATE_CHECK_RESULT_UNKNOWN: &str = "result not recorded";
+
+pub const fn update_install_kind_label(kind: &transitus_update::InstallKind) -> &'static str {
+    use transitus_update::{InstallKind, MsiScope};
+    match kind {
+        InstallKind::Msi {
+            scope: MsiScope::PerUser,
+        } => "Per-user MSI install",
+        InstallKind::Msi {
+            scope: MsiScope::PerMachine,
+        } => "Per-machine MSI install",
+        InstallKind::PortableZip | InstallKind::PortableTarball => "Portable",
+        InstallKind::AppImage { .. } => "AppImage",
+        InstallKind::Deb => "Debian package",
+        InstallKind::Unknown => "Not updatable",
+    }
+}
+
+pub const fn update_mode_label(automatic: bool) -> &'static str {
+    if automatic {
+        "Automatic: install in a daily window"
+    } else {
+        "Notify only"
+    }
+}
+
+pub fn update_interval_text(hours: u32) -> String {
+    match hours {
+        1 => "Every hour".to_owned(),
+        hours => format!("Every {hours} hours"),
+    }
+}
+
+pub fn update_last_check(when: &str, result: Option<&str>) -> String {
+    format!("{when} - {}", result.unwrap_or(UPDATE_CHECK_RESULT_UNKNOWN))
+}
+
+pub fn update_check_summary(summary: &transitus_update::CheckSummary) -> String {
+    use transitus_update::{CheckErrorClass, CheckSummary};
+    match summary {
+        CheckSummary::UpToDate => "up to date".to_owned(),
+        CheckSummary::Available { version } => format!("version {version} is available"),
+        CheckSummary::NoRelease => "no release published yet".to_owned(),
+        CheckSummary::Failed { error } => format!(
+            "failed ({})",
+            match error {
+                CheckErrorClass::Network => "network",
+                CheckErrorClass::Proxy => "proxy",
+                CheckErrorClass::RateLimited => "rate limited",
+                CheckErrorClass::Server => "server error",
+                CheckErrorClass::InvalidRelease => "unusable release data",
+                CheckErrorClass::Untrusted => "signature not trusted",
+                CheckErrorClass::Storage => "could not save",
+            }
+        ),
+    }
+}
+
 // Enum labels
 pub const fn theme_choice_label(choice: ThemeChoice) -> &'static str {
     match choice {

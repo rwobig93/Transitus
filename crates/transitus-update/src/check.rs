@@ -74,7 +74,7 @@ impl UpdateSettings {
             enabled: effective.updates_enabled,
             interval: Duration::from_secs(u64::from(hours) * 3600),
             proxy: ProxyPlan::from_settings(&effective.proxy, locked.proxy),
-            background_checks: true,
+            background_checks: effective.background_checks,
         }
     }
 }

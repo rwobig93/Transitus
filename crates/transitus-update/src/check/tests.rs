@@ -540,6 +540,31 @@ fn settings_carry_the_policy_interval_and_default_to_daily() {
 }
 
 #[test]
+fn settings_carry_the_background_checks_switch_and_the_policy_wins() {
+    let default = UserSettings::default();
+    let switch = |policy: Option<bool>, user: bool| {
+        let policy = AdminPolicy {
+            updates_enabled: policy,
+            ..AdminPolicy::default()
+        };
+        let user = UserSettings {
+            update_checks: user,
+            ..UserSettings::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+        UpdateSettings::from_effective(&effective, &locked)
+    };
+
+    let user_off = switch(None, false);
+    assert!(user_off.enabled, "a user's switch is not the kill switch");
+    assert!(!user_off.background_checks);
+    assert!(switch(None, true).background_checks);
+    assert!(switch(Some(true), false).background_checks, "policy wins");
+    let killed = switch(Some(false), true);
+    assert!(!killed.enabled && !killed.background_checks);
+}
+
+#[test]
 fn a_custom_proxy_carries_the_update_traffic() {
     let release = FakeRelease::new("1.2.3");
     let proxy = release_server(release);

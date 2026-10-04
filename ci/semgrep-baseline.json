@@ -12,8 +12,9 @@
       "disposition": "false positive",
       "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions",
       "files": {
+        "crates/transitus-app/src/main.rs": 1,
         "crates/transitus-app/src/run_script.rs": 1,
-        "crates/transitus-cli/src/lib.rs": 1
+        "crates/transitus-cli/src/lib.rs": 2
       }
     },
     "current-exe": {
@@ -78,6 +79,7 @@
         "crates/transitus-ssh/src/smartcard/windows_cng/native.rs": 20,
         "crates/transitus-term/benches/scrollback_memory.rs": 4,
         "crates/transitus-update/src/install/msi.rs": 5,
+        "crates/transitus-update/src/install/preflight.rs": 1,
         "scripts/perf-review/rust/perf_support.rs": 1
       }
     }

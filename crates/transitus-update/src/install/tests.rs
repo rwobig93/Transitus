@@ -149,6 +149,7 @@ fn checker(server: &MockServer, running: &str, enabled: bool) -> Arc<UpdateCheck
         enabled,
         interval: Duration::from_secs(3600),
         proxy: ProxyPlan::default(),
+        background_checks: true,
     };
     Arc::new(
         UpdateChecker::new(v(running), settings)
@@ -2164,6 +2165,7 @@ fn prune_downloads_keeps_the_package_its_log_and_foreign_files() {
             enabled: true,
             interval: Duration::from_secs(3600),
             proxy: ProxyPlan::default(),
+            background_checks: true,
         },
     ));
     let target = |kind| InstallTarget {

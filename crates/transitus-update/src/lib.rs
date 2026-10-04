@@ -48,3 +48,17 @@ pub use verify::{
     AssetError, KeySlot, MAX_SIGNATURE_BYTES, NEXT_KEY_ID, PRIMARY_KEY_ID, TrustedAsset,
     TrustedKeys, VerifiedAsset, VerifiedManifest, VerifyError,
 };
+
+mod service;
+mod state;
+
+pub use service::{
+    Activity, ActivityChange, ActivitySnapshot, CommandOutcome, DeferredUntil, InstallerHandoff,
+    LastCheck, LinkState, MAX_REMIND_DELAY, QUIET_CHECK_FAILURES, Refusal, STARTUP_CHECK_DELAY,
+    ServiceClock, SessionProtocol, SystemServiceClock, UpdateEvent, UpdateFailure, UpdateInfo,
+    UpdateService, UpdateServiceConfig, UpdateStatus,
+};
+pub use state::{
+    CheckErrorClass, CheckSummary, MAX_FAILED_VERSIONS, Reminder, STATE_FILE, UpdateState,
+    UpdateStateStore,
+};

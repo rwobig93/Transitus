@@ -58,6 +58,10 @@ pub struct UpdateSettings {
     /// Time between background checks.
     pub interval: Duration,
     pub proxy: ProxyPlan,
+    /// `false` when the user turned background checks off: no scheduled check runs, but a check
+    /// the user starts still does (only `enabled = false` blocks every request). 15-8 fills it
+    /// from the user setting.
+    pub background_checks: bool,
 }
 
 impl UpdateSettings {
@@ -70,6 +74,7 @@ impl UpdateSettings {
             enabled: effective.updates_enabled,
             interval: Duration::from_secs(u64::from(hours) * 3600),
             proxy: ProxyPlan::from_settings(&effective.proxy, locked.proxy),
+            background_checks: true,
         }
     }
 }

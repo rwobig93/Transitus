@@ -123,6 +123,7 @@ fn settings(proxy: ProxyPlan) -> UpdateSettings {
         enabled: true,
         interval: Duration::from_secs(3600),
         proxy,
+        background_checks: true,
     }
 }
 

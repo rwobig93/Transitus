@@ -3,29 +3,35 @@
 //! [`UpdateInstaller`] runs one fixed pipeline over an [`AvailableUpdate`] from the check:
 //!
 //! 1. rollback guard on the release version - before any download;
-//! 2. download the `.minisig` and verify the manifest bytes against the embedded release keys
+//! 2. pre-flight: free space for the package and, for portable and AppImage installs, a
+//!    writable install directory - before any request;
+//! 3. download the `.minisig` and verify the manifest bytes against the embedded release keys
 //!    (primary, then next), then the rollback guard again on the signed version;
-//! 3. select the asset for the detected [`InstallKind`], OS and architecture from the signed
+//! 4. select the asset for the detected [`InstallKind`], OS and architecture from the signed
 //!    manifest;
-//! 4. download it and check size and SHA-256 against the signed entry;
-//! 5. apply it for the install type: swap-on-restart for portable zip/tarball and AppImage
+//! 5. download it (resuming an earlier `.part`, with progress and cancel through a
+//!    [`DownloadObserver`]) and check size and SHA-256 of the whole file against the signed
+//!    entry;
+//! 6. apply it for the install type: swap-on-restart for portable zip/tarball and AppImage
 //!    (previous version kept), `msiexec` for MSI (elevation only for per-machine scope, and only
-//!    when the user started the install), notify plus download only for deb.
+//!    when the user started the install), notify plus download only for deb; then prune older
+//!    downloads.
 //!
 //! Any failure leaves the installed version untouched and is logged (no secrets: messages carry
 //! versions, asset names and local paths only). Platform side effects - `msiexec`, `self_replace`,
-//! the `dpkg` and Windows Installer queries - sit behind [`InstallPlatform`], so tests run the
-//! whole pipeline against a fake.
+//! the `dpkg` and Windows Installer queries, the free-space and writability probes - sit behind
+//! [`InstallPlatform`], so tests run the whole pipeline against a fake.
 
 mod deb;
 mod msi;
+mod preflight;
 mod zip_appimage;
 
 #[cfg(test)]
 mod tests;
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,7 +40,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use semver::Version;
 use transitus_core::paths::AppPaths;
 
-use crate::check::{AvailableUpdate, UpdateCheckError, UpdateChecker};
+use crate::check::{
+    AvailableUpdate, DownloadError, DownloadObserver, UpdateCheckError, UpdateChecker,
+};
 use crate::rollback::{RollbackError, RollbackGuard};
 use crate::verify::{
     AssetError, MAX_SIGNATURE_BYTES, TrustedAsset, TrustedKeys, VerifiedAsset, VerifiedManifest,
@@ -44,6 +52,10 @@ use crate::verify::{
 pub use deb::DEB_EXECUTABLE;
 pub use msi::{MsiHandoff, MsiLaunch, MsiRegistration, UPGRADE_CODE};
 pub use zip_appimage::{APP_EXECUTABLE_STEM, SwapOnRestart, UPDATE_DIR_NAME};
+
+/// Every release asset name starts with this (`transitus-<version>-<os>-<arch>.<ext>`), and so
+/// does every file [`UpdateInstaller`] writes into the download directory.
+const DOWNLOAD_NAME_PREFIX: &str = "transitus-";
 
 /// Install scope of an MSI install (D12/D13): per-user by default, per-machine on request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +119,16 @@ pub trait InstallPlatform: Send + Sync {
     fn replace_running_exe(&self, current_exe: &Path, new_exe: &Path) -> io::Result<()>;
     /// Starts `msiexec` as `launch` describes and returns once it runs, without waiting for it.
     fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<()>;
+    /// Bytes the current user may still write on the volume holding the existing directory
+    /// `dir` (pre-flight before a download).
+    fn available_space(&self, dir: &Path) -> io::Result<u64> {
+        preflight::available_space(dir)
+    }
+    /// Creates and deletes a probe file in `dir` (creating `dir` if needed and removing it again
+    /// if this created it); an error means updates cannot be written there.
+    fn probe_writable(&self, dir: &Path) -> io::Result<()> {
+        preflight::probe_writable(dir)
+    }
 }
 
 /// The real platform: `self_replace`, `msiexec` (elevated through the UAC prompt for
@@ -293,6 +315,23 @@ pub enum InstallError {
     },
     #[error("the release has no download link for `{0}`")]
     MissingAssetLink(String),
+    /// The download was cancelled through its [`DownloadObserver`]; the partial file is kept
+    /// so the next attempt resumes it.
+    #[error("the update download was cancelled")]
+    Cancelled,
+    /// Pre-flight: a directory the update has to write to cannot be written.
+    #[error("cannot write to {}: {message}", path.display())]
+    NotWritable { path: PathBuf, message: String },
+    /// Pre-flight: not enough free disk space for the download (or for staging the install).
+    #[error(
+        "not enough free disk space in {}: {needed} bytes needed, {available} available",
+        path.display()
+    )]
+    InsufficientSpace {
+        path: PathBuf,
+        needed: u64,
+        available: u64,
+    },
     #[error("the downloaded package is not the signed one: {0}")]
     Integrity(#[from] AssetError),
     #[error("the update package is unusable: {0}")]
@@ -446,7 +485,18 @@ impl UpdateInstaller {
     /// Verifies the update and downloads its package for this install, without touching the
     /// installed version. Blocks on the network; run it off the UI thread.
     pub fn prepare(&self, update: &AvailableUpdate) -> Result<PreparedUpdate, InstallError> {
-        self.prepare_inner(update).inspect_err(|err| {
+        self.prepare_with(update, &DownloadObserver::new())
+    }
+
+    /// [`Self::prepare`] reporting download progress to `observer` and stopping with
+    /// [`InstallError::Cancelled`] once it is cancelled (the partial download is kept and the
+    /// next call resumes it).
+    pub fn prepare_with(
+        &self,
+        update: &AvailableUpdate,
+        observer: &DownloadObserver,
+    ) -> Result<PreparedUpdate, InstallError> {
+        self.prepare_inner(update, observer).inspect_err(|err| {
             tracing::warn!(
                 error = %err,
                 candidate = %update.version,
@@ -456,6 +506,69 @@ impl UpdateInstaller {
         })
     }
 
+    /// The pre-flight checks [`Self::prepare`] runs before any request: free space for the
+    /// package on the download volume and, for portable and AppImage installs, a writable
+    /// install directory with room to stage the update. Uses the package size from the
+    /// manifest the check verified; the asset choice is the same as the download's.
+    pub fn preflight(&self, update: &AvailableUpdate) -> Result<(), InstallError> {
+        let kind = self.asset_kind()?;
+        let asset = update
+            .manifest
+            .select_asset(kind, self.target.os, self.target.arch)
+            .ok_or(InstallError::NoMatchingAsset {
+                kind,
+                os: self.target.os,
+                arch: self.target.arch,
+            })?;
+        preflight::Preflight {
+            platform: self.platform.as_ref(),
+            target: &self.target,
+            download_dir: &self.download_dir,
+        }
+        .check(asset.name(), asset.size())
+    }
+
+    /// Removes earlier downloads from the download directory: every file named like a release
+    /// asset (`transitus-*`, including `.part` files and msiexec logs) except `keep` and its
+    /// msiexec log `{keep}.log`. Other files there (update state the app keeps next to the
+    /// downloads) and directories are never touched. Failures only cost disk space; returns how
+    /// many files were removed.
+    pub fn prune_downloads(&self, keep: &str) -> usize {
+        let Ok(entries) = fs::read_dir(&self.download_dir) else {
+            return 0;
+        };
+        let keep_log = format!("{keep}.log");
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let is_download = name.starts_with(DOWNLOAD_NAME_PREFIX);
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            if !is_download || !is_file || name == keep || name == keep_log {
+                continue;
+            }
+            match fs::remove_file(entry.path()) {
+                Ok(()) => {
+                    removed += 1;
+                    tracing::info!(file = name, "removed an earlier update download");
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, file = name, "could not remove an old download");
+                }
+            }
+        }
+        removed
+    }
+
+    fn asset_kind(&self) -> Result<&'static str, InstallError> {
+        self.target
+            .kind
+            .asset_kind()
+            .ok_or(InstallError::NotInstallable(
+                "the install type is not recognised",
+            ))
+    }
+
     /// Applies a prepared update for the detected install type.
     pub fn apply(
         &self,
@@ -463,6 +576,7 @@ impl UpdateInstaller {
         trigger: ApplyTrigger,
     ) -> Result<ApplyOutcome, InstallError> {
         let version = prepared.version.clone();
+        let package = prepared.asset.asset().name().to_string();
         let result = self.apply_inner(prepared, trigger);
         match &result {
             Ok(outcome) => {
@@ -470,6 +584,8 @@ impl UpdateInstaller {
                     self.restart_pending.store(true, Ordering::SeqCst);
                 }
                 tracing::info!(%version, ?outcome, "update applied");
+                // The applied package stays (msiexec reads it, a deb is installed by hand).
+                self.prune_downloads(&package);
             }
             Err(err @ InstallError::RollbackIncomplete { .. }) => {
                 tracing::error!(error = %err, %version, "update failed and was not fully undone");
@@ -483,7 +599,11 @@ impl UpdateInstaller {
         result
     }
 
-    fn prepare_inner(&self, update: &AvailableUpdate) -> Result<PreparedUpdate, InstallError> {
+    fn prepare_inner(
+        &self,
+        update: &AvailableUpdate,
+        observer: &DownloadObserver,
+    ) -> Result<PreparedUpdate, InstallError> {
         if !self.checker.settings().enabled {
             return Err(InstallError::Disabled);
         }
@@ -491,14 +611,11 @@ impl UpdateInstaller {
             return Err(InstallError::RestartPending);
         }
         self.guard.check(&update.version)?;
-        let kind = self
-            .target
-            .kind
-            .asset_kind()
-            .ok_or(InstallError::NotInstallable(
-                "the install type is not recognised",
-            ))?;
+        let kind = self.asset_kind()?;
+        self.preflight(update)?;
 
+        // Verified again here, independently of the check (defense in depth): only this
+        // verification decides what is downloaded.
         let signature = self
             .checker
             .fetch_small(&update.signature_url, MAX_SIGNATURE_BYTES)?;
@@ -523,7 +640,7 @@ impl UpdateInstaller {
         let url = update
             .asset_url(asset.name())
             .ok_or_else(|| InstallError::MissingAssetLink(asset.name().to_string()))?;
-        let verified = self.download(url, &asset)?;
+        let verified = self.download(url, &asset, observer)?;
 
         Ok(PreparedUpdate {
             version: manifest.version().clone(),
@@ -534,10 +651,16 @@ impl UpdateInstaller {
 
     /// Downloads into `<download_dir>/<name>.part`, renames to `<name>` and checks it. A file
     /// already there that matches is reused; anything that does not match is deleted.
+    ///
+    /// An existing `.part` is resumed (see [`UpdateChecker::download_to`]); it is kept when the
+    /// transfer is cancelled or breaks off, and removed when it cannot be the signed file (more
+    /// bytes than signed) or could not be written. Resumed or not, the size and SHA-256 of the
+    /// whole file against the signed entry stay the only trust decision.
     fn download(
         &self,
         url: &url::Url,
         asset: &TrustedAsset,
+        observer: &DownloadObserver,
     ) -> Result<VerifiedAsset, InstallError> {
         fs::create_dir_all(&self.download_dir)
             .map_err(|err| InstallError::io("could not create the download directory", &err))?;
@@ -552,21 +675,41 @@ impl UpdateInstaller {
         }
 
         let partial = self.download_dir.join(format!("{}.part", asset.name()));
-        let downloaded = File::create(&partial)
-            .map_err(|err| InstallError::io("could not create the download file", &err))
-            .and_then(|mut file| {
-                self.checker.download_to(url, asset.size(), &mut file)?;
-                file.sync_all()
-                    .map_err(|err| InstallError::io("could not write the download", &err))
-            })
-            .and_then(|()| {
-                fs::rename(&partial, &path)
-                    .map_err(|err| InstallError::io("could not store the download", &err))
-            });
-        if let Err(err) = downloaded {
-            let _ = remove_file_if_present(&partial);
-            return Err(err);
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&partial)
+            .map_err(|err| InstallError::io("could not open the download file", &err))?;
+        let transferred = self
+            .checker
+            .download_to(url, &mut file, asset.size(), observer);
+        let synced = transferred.and_then(|()| {
+            file.sync_all()
+                .map_err(|err| DownloadError::Failed(UpdateCheckError::Storage(err.to_string())))
+        });
+        // Closed before any rename or removal (Windows refuses both on an open file).
+        drop(file);
+        match synced {
+            Ok(()) => {}
+            Err(DownloadError::Cancelled) => {
+                tracing::info!(
+                    asset = asset.name(),
+                    "update download cancelled; kept for resume"
+                );
+                return Err(InstallError::Cancelled);
+            }
+            Err(DownloadError::Interrupted(err)) => return Err(InstallError::Download(err)),
+            Err(DownloadError::Failed(err)) => {
+                let _ = remove_file_if_present(&partial);
+                return Err(InstallError::Download(err));
+            }
         }
+        fs::rename(&partial, &path).map_err(|err| {
+            let _ = remove_file_if_present(&partial);
+            InstallError::io("could not store the download", &err)
+        })?;
 
         VerifiedAsset::open(&path, asset).map_err(|err| {
             let _ = remove_file_if_present(&path);

@@ -1,16 +1,24 @@
 //! The update check: ask the release server for the latest stable release, compare it with the
-//! running version and, when it is newer, fetch the release manifest.
+//! running version and, when it is newer, fetch the release manifest and its minisign signature
+//! and verify them against the embedded release keys.
 //!
-//! Nothing here is a trust decision. The manifest comes back inside
-//! [`UpdateCheckResult::Available`] flagged only by its type as unverified; checking its minisign
-//! signature, and every install action, belong to the install step. The only request data is a
-//! plain `User-Agent` of product and version - no identifiers, no telemetry.
+//! A release whose signature does not verify is a check error, so the app never announces a
+//! version (or shows release notes) that was not signed. The install step verifies again on its
+//! own before downloading anything. The only request data is a plain `User-Agent` of product and
+//! version - no identifiers, no telemetry.
+//!
+//! [`UpdateChecker::download_to`] is the package transfer the install step uses: resumable with
+//! a `Range` request, capped at the signed size, with throttled progress reports and a cancel
+//! flag ([`DownloadObserver`]). Resumed bytes are untrusted until the install step's final size
+//! and SHA-256 check over the whole file.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use semver::{BuildMetadata, Version};
 use serde::Deserialize;
@@ -22,9 +30,10 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use url::Url;
 
 use crate::manifest::{
-    MANIFEST_ASSET_NAME, MAX_MANIFEST_BYTES, Manifest, ManifestError, SIGNATURE_ASSET_NAME,
+    MANIFEST_ASSET_NAME, MAX_MANIFEST_BYTES, ManifestError, SIGNATURE_ASSET_NAME,
 };
 use crate::proxy::{ProxyError, ProxyPlan};
+use crate::verify::{MAX_SIGNATURE_BYTES, TrustedKeys, VerifiedManifest, VerifyError};
 
 /// The release permalink of the official project (GitLab resolves `latest` to the newest release).
 const OFFICIAL_LATEST_RELEASE_URL: &str =
@@ -35,6 +44,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Whole-transfer limit for a release asset (packages run to a few hundred MB).
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// A progress report is due after this many new bytes or [`PROGRESS_INTERVAL`], whichever
+/// comes first.
+const PROGRESS_BYTES: u64 = 256 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const DOWNLOAD_BUFFER_BYTES: usize = 64 * 1024;
 
 /// What the app shell needs to know about update checking, taken from the effective settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,14 +137,15 @@ impl Default for RetryPolicy {
     }
 }
 
-/// A release newer than the running build, with its manifest. The manifest is UNVERIFIED: it is
-/// only for showing candidate release info and must not drive any download or install until its
-/// signature has been checked against the pinned release key.
+/// A release newer than the running build, with its manifest, whose minisign signature verified
+/// against an embedded release key during the check. The install step verifies the signature
+/// again itself before it downloads anything (defense in depth).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvailableUpdate {
     pub version: Version,
     pub tag: String,
-    pub manifest: Manifest,
+    /// The signed manifest; its version equals `version`.
+    pub manifest: VerifiedManifest,
     /// The exact bytes the signature covers.
     pub manifest_bytes: Vec<u8>,
     pub manifest_url: Url,
@@ -139,12 +154,22 @@ pub struct AvailableUpdate {
     /// Every release asset link that passed the same-origin https check, by asset name. Links
     /// failing it are dropped, so an asset missing here cannot be downloaded.
     pub asset_urls: BTreeMap<String, Url>,
+    /// The release's web page (`_links.self` of the release JSON), kept only when it is https
+    /// on the release API's origin. Unsigned display data: a link for the user, nothing more.
+    pub release_page: Option<Url>,
 }
 
 impl AvailableUpdate {
     /// The download link of the release asset called `name`, if the release offers one.
     pub fn asset_url(&self, name: &str) -> Option<&Url> {
         self.asset_urls.get(name)
+    }
+
+    /// The release notes from the signed manifest (never the unsigned GitLab release
+    /// description): plain text, cleaned and at most
+    /// [`crate::MAX_RELEASE_NOTES_BYTES`]. Show them as plain text only - not markup, not links.
+    pub fn release_notes(&self) -> Option<&str> {
+        self.manifest.manifest().release_notes.as_deref()
     }
 }
 
@@ -189,8 +214,232 @@ pub enum UpdateCheckError {
     UntrustedAssetUrl(&'static str),
     #[error(transparent)]
     InvalidManifest(#[from] ManifestError),
+    /// The manifest signature did not verify against an embedded release key.
+    #[error("the release is not trusted: {0}")]
+    Untrusted(VerifyError),
     #[error("the manifest is for {manifest} but the release is {release}")]
     ManifestVersionMismatch { release: Version, manifest: Version },
+    #[error("the download ended after {received} of {expected} bytes")]
+    Incomplete { received: u64, expected: u64 },
+}
+
+impl From<VerifyError> for UpdateCheckError {
+    /// A signed manifest that does not parse stays an invalid manifest; everything else about
+    /// the signature makes the release untrusted.
+    fn from(err: VerifyError) -> Self {
+        match err {
+            VerifyError::Manifest(err) => Self::InvalidManifest(err),
+            other => Self::Untrusted(other),
+        }
+    }
+}
+
+/// How far a package download has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DownloadProgress {
+    /// Bytes of the package on disk, including bytes kept from an earlier, resumed attempt.
+    pub done: u64,
+    /// The signed package size.
+    pub total: u64,
+}
+
+type ProgressCallback = dyn Fn(DownloadProgress) + Send + Sync;
+
+/// Progress reports and cancellation for a package download
+/// ([`crate::UpdateInstaller::prepare_with`]).
+///
+/// Clones share the callback and the cancel flag, so the thread running the download can hold
+/// one clone while another thread calls [`DownloadObserver::cancel`]. Progress is reported once
+/// the server's answer is accepted (with the resumed offset), then after every 256 KiB or 250 ms,
+/// whichever comes first, and at the end; within one download `done` never goes down. Cancel is
+/// seen between reads: the download stops with [`crate::InstallError::Cancelled`] and keeps its
+/// `.part` file for a later resume.
+#[derive(Clone, Default)]
+pub struct DownloadObserver {
+    progress: Option<Arc<ProgressCallback>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl DownloadObserver {
+    /// No progress callback and a fresh cancel flag.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Calls `callback` with each progress report, on the downloading thread; keep it short.
+    pub fn on_progress(
+        mut self,
+        callback: impl Fn(DownloadProgress) + Send + Sync + 'static,
+    ) -> Self {
+        self.progress = Some(Arc::new(callback));
+        self
+    }
+
+    /// Uses `flag` as the cancel flag, for callers that already own one.
+    pub fn with_cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = flag;
+        self
+    }
+
+    /// Asks the download to stop at its next read.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// The shared cancel flag (setting it is the same as [`Self::cancel`]).
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    fn report(&self, progress: DownloadProgress) {
+        if let Some(callback) = &self.progress {
+            callback(progress);
+        }
+    }
+
+    fn stop_if_cancelled(&self) -> Result<(), DownloadError> {
+        if self.is_cancelled() {
+            Err(DownloadError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl fmt::Debug for DownloadObserver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DownloadObserver")
+            .field("progress", &self.progress.is_some())
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
+}
+
+/// Rate-limits progress reports for one download: the first and the final report always go
+/// out, the ones between after [`PROGRESS_BYTES`] or [`PROGRESS_INTERVAL`].
+struct ProgressThrottle<'a> {
+    observer: &'a DownloadObserver,
+    total: u64,
+    reported: u64,
+    reported_at: Instant,
+}
+
+impl<'a> ProgressThrottle<'a> {
+    fn start(observer: &'a DownloadObserver, done: u64, total: u64) -> Self {
+        observer.report(DownloadProgress { done, total });
+        Self {
+            observer,
+            total,
+            reported: done,
+            reported_at: Instant::now(),
+        }
+    }
+
+    fn advance(&mut self, done: u64) {
+        let due = done == self.total
+            || done - self.reported >= PROGRESS_BYTES
+            || self.reported_at.elapsed() >= PROGRESS_INTERVAL;
+        if due && done > self.reported {
+            self.observer.report(DownloadProgress {
+                done,
+                total: self.total,
+            });
+            self.reported = done;
+            self.reported_at = Instant::now();
+        }
+    }
+}
+
+/// Why [`UpdateChecker::download_to`] stopped, and so what becomes of the partial file.
+#[derive(Debug)]
+pub(crate) enum DownloadError {
+    /// The observer's cancel flag was set; the bytes so far stay for a resume.
+    Cancelled,
+    /// The transfer broke off (network, server status, early end); the bytes so far stay for a
+    /// resume. They are never trusted on their own: only the final hash over the whole file is.
+    Interrupted(UpdateCheckError),
+    /// The partial file is unusable (more bytes than signed, or it could not be written) and
+    /// should be removed.
+    Failed(UpdateCheckError),
+}
+
+impl DownloadError {
+    fn interrupted(err: impl Into<UpdateCheckError>) -> Self {
+        Self::Interrupted(err.into())
+    }
+
+    fn storage(err: &io::Error) -> Self {
+        Self::Failed(UpdateCheckError::Storage(err.to_string()))
+    }
+}
+
+/// How to treat a download response, decided from its status and `Content-Range` before any
+/// body byte is written.
+#[derive(Debug, PartialEq, Eq)]
+enum BodyPlan {
+    /// `206` continuing exactly at the resume offset of the signed-size file: append.
+    Append,
+    /// `200`: the whole file follows; drop what is on disk and write from zero.
+    FromZero,
+    /// `416`, or a `206` that does not continue the file as signed: drop the partial file and
+    /// ask again without `Range`.
+    Restart,
+    Error(UpdateCheckError),
+}
+
+impl BodyPlan {
+    fn decide(status: u16, content_range: Option<&str>, offset: u64, total: u64) -> Self {
+        match status {
+            200 => Self::FromZero,
+            206 if offset > 0 => {
+                let continues = content_range.and_then(parse_content_range).is_some_and(
+                    |(first, last, size)| {
+                        first == offset && size == total && last.checked_add(1) == Some(total)
+                    },
+                );
+                if continues {
+                    Self::Append
+                } else {
+                    Self::Restart
+                }
+            }
+            416 if offset > 0 => Self::Restart,
+            other => Self::Error(UpdateCheckError::HttpStatus(other)),
+        }
+    }
+}
+
+/// `bytes FIRST-LAST/SIZE` (RFC 9110 14.4) as numbers; `None` for anything else, including an
+/// unknown (`*`) size.
+fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let range = value.trim().strip_prefix("bytes ")?;
+    let (span, size) = range.split_once('/')?;
+    let (first, last) = span.split_once('-')?;
+    let number = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    let (first, last, size) = (number(first)?, number(last)?, number(size)?);
+    (first <= last && last < size).then_some((first, last, size))
+}
+
+/// Bytes already in `file`, the resume point.
+fn file_len(file: &File) -> Result<u64, DownloadError> {
+    file.metadata()
+        .map(|metadata| metadata.len())
+        .map_err(|err| DownloadError::storage(&err))
+}
+
+/// Empties `file` for a download from zero.
+fn truncate(file: &mut File) -> Result<(), DownloadError> {
+    file.set_len(0)
+        .and_then(|()| file.seek(SeekFrom::Start(0)).map(|_| ()))
+        .map_err(|err| DownloadError::storage(&err))
 }
 
 /// `true` when `candidate` is a stable release newer than `current`. Pre-release candidates are
@@ -211,6 +460,15 @@ struct Release {
     upcoming_release: bool,
     #[serde(default)]
     assets: ReleaseAssets,
+    /// GitLab's `_links` object; only `self` (the release web page) is read, leniently.
+    #[serde(default, rename = "_links")]
+    links: Option<serde_json::Value>,
+}
+
+impl Release {
+    fn self_link(&self) -> Option<&str> {
+        self.links.as_ref()?.get("self")?.as_str()
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -236,16 +494,19 @@ pub struct UpdateChecker {
     settings: UpdateSettings,
     source: ReleaseSource,
     retry: RetryPolicy,
+    keys: TrustedKeys,
 }
 
 impl UpdateChecker {
-    /// `current` is the running build's version.
+    /// `current` is the running build's version. Manifests are verified against the release
+    /// keys embedded in this build.
     pub fn new(current: Version, settings: UpdateSettings) -> Self {
         Self {
             current,
             settings,
             source: ReleaseSource::official(),
             retry: RetryPolicy::default(),
+            keys: TrustedKeys::embedded(),
         }
     }
 
@@ -257,6 +518,13 @@ impl UpdateChecker {
     #[cfg(test)]
     pub(crate) fn with_source(mut self, source: ReleaseSource) -> Self {
         self.source = source;
+        self
+    }
+
+    /// Test seam: throwaway keys in place of the release keys. Production code cannot reach it.
+    #[cfg(test)]
+    pub(crate) fn with_trusted_keys(mut self, keys: TrustedKeys) -> Self {
+        self.keys = keys;
         self
     }
 
@@ -303,7 +571,7 @@ impl UpdateChecker {
             return Ok(UpdateCheckResult::NoRelease);
         }
 
-        let tag = release.tag_name;
+        let tag = release.tag_name.clone();
         let version = Version::parse(tag.strip_prefix('v').unwrap_or(&tag))
             .map_err(|_| UpdateCheckError::InvalidTag(tag.chars().take(64).collect()))?;
         if !is_newer_stable(&self.current, &version) {
@@ -317,13 +585,24 @@ impl UpdateChecker {
         if response.status != 200 {
             return Err(UpdateCheckError::HttpStatus(response.status));
         }
-        let manifest = Manifest::parse(&response.body)?;
-        if manifest.version != version {
+        let manifest_bytes = response.body;
+        let signature = self.get(&agent, signature_url.as_str(), MAX_SIGNATURE_BYTES)?;
+        if signature.status != 200 {
+            return Err(UpdateCheckError::HttpStatus(signature.status));
+        }
+        // The signature is checked before any manifest field is read.
+        let manifest = self
+            .keys
+            .verify_manifest(&manifest_bytes, &signature.body)?;
+        if manifest.version() != &version {
             return Err(UpdateCheckError::ManifestVersionMismatch {
                 release: version,
-                manifest: manifest.version,
+                manifest: manifest.version().clone(),
             });
         }
+        let release_page = release
+            .self_link()
+            .and_then(|link| self.source.accept_asset_url(link));
 
         let asset_urls = release
             .assets
@@ -339,10 +618,11 @@ impl UpdateChecker {
             version,
             tag,
             manifest,
-            manifest_bytes: response.body,
+            manifest_bytes,
             manifest_url,
             signature_url,
             asset_urls,
+            release_page,
         })))
     }
 
@@ -376,43 +656,123 @@ impl UpdateChecker {
         }
     }
 
-    /// Streams a release asset into `sink` with the same TLS, proxy and retry handling as the
-    /// check, but a download-sized timeout. Fails with [`UpdateCheckError::ResponseTooLarge`] as
-    /// soon as more than `max_bytes` arrive; returns the byte count written.
+    /// Downloads a release asset of the signed size `total` into `file` (the `.part` file),
+    /// with the same TLS, proxy and retry handling as the check but a download-sized timeout.
+    ///
+    /// Bytes already in `file` are resumed with `Range: bytes={len}-`; only a `206` whose
+    /// `Content-Range` starts at `len` and totals exactly `total` is appended. A `200` rewrites
+    /// the file from zero; a `416` or any other mismatch empties it and asks once more without
+    /// `Range`. A file already longer than `total` is emptied first; one exactly `total` long is
+    /// left for the caller's hash check without a request. More than `total` bytes in all fail
+    /// with [`UpdateCheckError::ResponseTooLarge`]. Nothing here is a trust decision: the
+    /// caller checks size and SHA-256 of the whole file afterwards.
     pub(crate) fn download_to(
         &self,
         url: &Url,
-        max_bytes: u64,
-        sink: &mut dyn Write,
-    ) -> Result<u64, UpdateCheckError> {
-        let agent = self.build_agent(DOWNLOAD_TIMEOUT)?;
-        let response = self.send(&agent, url.as_str())?;
-        let status = response.status().as_u16();
-        if status != 200 {
-            return Err(UpdateCheckError::HttpStatus(status));
+        file: &mut File,
+        total: u64,
+        observer: &DownloadObserver,
+    ) -> Result<(), DownloadError> {
+        let mut offset = file_len(file)?;
+        if offset > total {
+            truncate(file)?;
+            offset = 0;
         }
-        // One byte over the limit is read so an oversized body is detected, not truncated.
+        if offset == total && total > 0 {
+            return Ok(());
+        }
+        let agent = self
+            .build_agent(DOWNLOAD_TIMEOUT)
+            .map_err(DownloadError::interrupted)?;
+
+        let mut restarted = false;
+        loop {
+            observer.stop_if_cancelled()?;
+            let range = (offset > 0).then_some(offset);
+            let response = self
+                .send(&agent, url.as_str(), range)
+                .map_err(DownloadError::interrupted)?;
+            let status = response.status().as_u16();
+            let content_range = response
+                .headers()
+                .get("content-range")
+                .and_then(|value| value.to_str().ok());
+            match BodyPlan::decide(status, content_range, offset, total) {
+                BodyPlan::Append => {
+                    file.seek(SeekFrom::Start(offset))
+                        .map_err(|err| DownloadError::storage(&err))?;
+                }
+                BodyPlan::FromZero => {
+                    if offset > 0 {
+                        tracing::debug!(status, "the server ignored the range; downloading again");
+                    }
+                    truncate(file)?;
+                    offset = 0;
+                }
+                BodyPlan::Restart if !restarted => {
+                    tracing::debug!(
+                        status,
+                        "the partial download cannot be resumed; starting over"
+                    );
+                    truncate(file)?;
+                    offset = 0;
+                    restarted = true;
+                    continue;
+                }
+                BodyPlan::Restart => {
+                    return Err(DownloadError::Failed(UpdateCheckError::HttpStatus(status)));
+                }
+                BodyPlan::Error(err) => return Err(DownloadError::Interrupted(err)),
+            }
+            return Self::stream_body(response, file, offset, total, observer);
+        }
+    }
+
+    /// Appends the response body to `file` from `offset`, reading at most the bytes still
+    /// missing (plus one, so an oversized body is detected rather than cut), reporting progress
+    /// and stopping when cancelled.
+    fn stream_body(
+        response: ureq::http::Response<ureq::Body>,
+        file: &mut File,
+        offset: u64,
+        total: u64,
+        observer: &DownloadObserver,
+    ) -> Result<(), DownloadError> {
+        let remaining = total - offset;
         let mut reader = response
             .into_body()
             .into_reader()
-            .take(max_bytes.saturating_add(1));
-        let mut buffer = vec![0u8; 64 * 1024];
+            .take(remaining.saturating_add(1));
+        let mut buffer = vec![0u8; DOWNLOAD_BUFFER_BYTES];
         let mut written = 0u64;
+        let mut progress = ProgressThrottle::start(observer, offset, total);
         loop {
+            observer.stop_if_cancelled()?;
             let read = match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => read,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(UpdateCheckError::Network(err.to_string())),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    return Err(DownloadError::Interrupted(UpdateCheckError::Network(
+                        err.to_string(),
+                    )));
+                }
             };
             written += read as u64;
-            if written > max_bytes {
-                return Err(UpdateCheckError::ResponseTooLarge);
+            if written > remaining {
+                return Err(DownloadError::Failed(UpdateCheckError::ResponseTooLarge));
             }
-            sink.write_all(&buffer[..read])
-                .map_err(|err| UpdateCheckError::Storage(err.to_string()))?;
+            file.write_all(&buffer[..read])
+                .map_err(|err| DownloadError::storage(&err))?;
+            progress.advance(offset + written);
         }
-        Ok(written)
+        if written < remaining {
+            return Err(DownloadError::Interrupted(UpdateCheckError::Incomplete {
+                received: offset + written,
+                expected: total,
+            }));
+        }
+        Ok(())
     }
 
     fn build_agent(&self, timeout: Duration) -> Result<ureq::Agent, UpdateCheckError> {
@@ -445,7 +805,7 @@ impl UpdateChecker {
         url: &str,
         max_body: usize,
     ) -> Result<Response, UpdateCheckError> {
-        let response = self.send(agent, url)?;
+        let response = self.send(agent, url, None)?;
         let status = response.status().as_u16();
         let body = response
             .into_body()
@@ -459,19 +819,23 @@ impl UpdateChecker {
         Ok(Response { status, body })
     }
 
-    /// Sends a GET, retrying on server pushback, and returns the first other response.
-    /// Transport failures are not retried: they mean the server is unreachable, and the next
-    /// scheduled check tries again.
+    /// Sends a GET (from byte `range_from` on, when given), retrying on server pushback, and
+    /// returns the first other response. Transport failures are not retried: they mean the
+    /// server is unreachable, and the next scheduled check tries again.
     fn send(
         &self,
         agent: &ureq::Agent,
         url: &str,
+        range_from: Option<u64>,
     ) -> Result<ureq::http::Response<ureq::Body>, UpdateCheckError> {
         let max_attempts = self.retry.max_attempts.max(1);
         let mut attempt = 1;
         loop {
-            let response = agent
-                .get(url)
+            let mut request = agent.get(url);
+            if let Some(from) = range_from {
+                request = request.header("Range", format!("bytes={from}-"));
+            }
+            let response = request
                 .call()
                 .map_err(|err| UpdateCheckError::Network(err.to_string()))?;
             let status = response.status().as_u16();

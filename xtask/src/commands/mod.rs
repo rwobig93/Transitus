@@ -95,11 +95,13 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             version,
             commit,
             output_dir,
+            notes_file,
         } => Box::new(ReleaseManifestCommand {
             dist: dist.clone(),
             version: version.clone(),
             commit: commit.clone(),
             output_dir: output_dir.clone(),
+            notes_file: notes_file.clone(),
         }),
         Command::ThirdPartyNotices { output } => Box::new(ThirdPartyNoticesCommand {
             output: output.clone(),

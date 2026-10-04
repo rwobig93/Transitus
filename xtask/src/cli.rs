@@ -119,6 +119,11 @@ pub enum Command {
         /// Where to write `SHA256SUMS` and `release-manifest.json`.
         #[arg(long, default_value = "target/release")]
         output_dir: PathBuf,
+        /// Release notes to embed (and sign) as `release_notes`, cleaned and
+        /// capped at 16 KiB. Required in a tag pipeline (`CI_COMMIT_TAG`
+        /// set), optional otherwise.
+        #[arg(long)]
+        notes_file: Option<PathBuf>,
     },
     /// Generate `THIRD-PARTY-NOTICES` from the workspace dependency tree
     /// (via `cargo-about`) plus the bundled Python runtime's PSF notice.

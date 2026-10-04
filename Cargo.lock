@@ -6980,6 +6980,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "minisign-verify",
+ "rustix 1.1.5",
  "rustls",
  "self-replace",
  "semver",

@@ -33,10 +33,12 @@ mod rollback;
 mod test_sign;
 mod verify;
 
+pub use check::{DownloadObserver, DownloadProgress};
 pub use install::{
     ApplyOutcome, ApplyTrigger, InstallError, InstallKind, InstallTarget, MsiScope, PreparedUpdate,
     UpdateInstaller,
 };
+pub use manifest::{MAX_RELEASE_NOTES_BYTES, RELEASE_NOTES_TRUNCATION_MARK};
 pub use rollback::{RollbackError, RollbackGuard};
 pub use schedule::{
     AutoInstallGate, InstallDecision, InstallTrigger, LocalClock, SessionActivity,

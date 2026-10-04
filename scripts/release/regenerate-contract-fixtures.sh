@@ -5,7 +5,8 @@
 # Usage: scripts/release/regenerate-contract-fixtures.sh
 #
 # 1. Seeds a dist directory per version (file content = file name, plus the per-kind
-#    SHA256SUMS.<kind> fragments) and runs the real `xtask release-manifest` on it.
+#    SHA256SUMS.<kind> fragments) and runs the real `xtask release-manifest` on it. The
+#    NOTES_VERSION manifest also gets `--notes-file` with the seeded release notes.
 # 2. Signs the manifests with the real `minisign` CLI and three throwaway keys. The secret
 #    keys live only in a scratch directory that is removed on exit.
 #
@@ -20,7 +21,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 KINDS=(msi zip deb appimage tarball)
 ASSET_SUFFIXES=(windows-x86_64.msi windows-x86_64.zip linux-x86_64.deb linux-x86_64.AppImage linux-x86_64.tar.gz)
 COMMIT="0123456789abcdef0123456789abcdef01234567"
-VERSIONS=(1.2.3 1.2.2)
+VERSIONS=(1.2.3 1.2.2 1.2.4)
+# The one version built with release notes; the others have none, so their bytes stay those of
+# a manifest written before the field existed.
+NOTES_VERSION="1.2.4"
+
+# The seeded release notes. Byte-identical to NOTES_SEED in the `client_contract_tests` of
+# xtask/src/commands/release_manifest.rs: CRLF lines, blank space around them, a non-ASCII
+# character, a BEL (\a) the cleaning removes, a tab, quotes and backslashes.
+write_notes_seed() {
+    printf '  ## [1.2.4] - 2026-10-03\r\n\r\n### Features\r\n\r\n- Résumé downloads\a after a dropped connection\r\n- Signed notes:\t"quoted" and \\backslash\\\r\n\r\n' >"$1"
+}
 
 # Signs every manifest in the current directory; runs on the host or inside the container.
 sign_all() {
@@ -64,9 +75,15 @@ for version in "${VERSIONS[@]}"; do
         printf '%s' "$name" >"${dist}/${name}"
         printf '%s  %s\n' "$(sha256sum "${dist}/${name}" | cut -d' ' -f1)" "$name" >"${dist}/SHA256SUMS.${KINDS[$i]}"
     done
+    notes_args=()
+    if [ "$version" = "$NOTES_VERSION" ]; then
+        write_notes_seed "${work}/release-notes-${version}.md"
+        notes_args=(--notes-file "${work}/release-notes-${version}.md")
+    fi
     release_log "building manifest ${version} with xtask release-manifest"
-    (cd "$repo_root" && scripts/xtask.sh release-manifest --dist "$dist" --version "$version" \
-        --commit "$COMMIT" --output-dir "${work}/out-${version}")
+    (cd "$repo_root" && env -u CI_COMMIT_TAG scripts/xtask.sh release-manifest --dist "$dist" \
+        --version "$version" --commit "$COMMIT" --output-dir "${work}/out-${version}" \
+        "${notes_args[@]}")
     cp "${work}/out-${version}/release-manifest.json" "${fixtures}/release-manifest-${version}.json"
 done
 

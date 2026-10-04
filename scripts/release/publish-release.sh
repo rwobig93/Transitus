@@ -16,9 +16,13 @@
 # packaging/keys/transitus.pub), RELEASE_DRY_RUN=1 to verify and print the plan without
 # uploading or creating anything.
 #
-# Fails closed before any upload if an asset does not match SHA256SUMS or the manifest
-# signature does not verify against the committed public key. Uploads use CI_JOB_TOKEN
-# (JOB-TOKEN header, accepted by the Packages API); the release is created by glab with CI
+# Fails closed before any upload if an asset does not match SHA256SUMS, the manifest
+# signature does not verify against the committed public key, or the signed `release_notes`
+# in the manifest differ from release-notes.md. The update client shows only the signed
+# notes; the same text is still published as the GitLab release description for people
+# reading the release page (notes cut to 16 KiB in the manifest must be a prefix of it).
+# Uploads use CI_JOB_TOKEN (JOB-TOKEN header, accepted by the Packages API); the release is
+# created by glab with CI
 # auto-login, which sends CI_JOB_TOKEN as JOB-TOKEN to the Releases API. `--no-update`
 # makes a re-run fail instead of silently rewriting a published release.
 set +x
@@ -60,6 +64,31 @@ minisign -V -p "$public_key" -m "$manifest" >/dev/null ||
     release_fail "${signature} does not verify against ${public_key}"
 grep -q "\"version\": \"${version}\"" "$manifest" ||
     release_fail "${manifest} is not for version ${version}"
+
+# JSON string escaping as serde_json writes it for cleaned notes, which hold no control
+# characters other than tab and newline: backslash, quote, tab, newline.
+json_escape() {
+    local s="$1" bs='\' q='"'
+    s="${s//"$bs"/"$bs$bs"}"
+    s="${s//"$q"/"$bs$q"}"
+    s="${s//$'\t'/"${bs}t"}"
+    s="${s//$'\n'/"${bs}n"}"
+    printf '%s' "$s"
+}
+
+# Release-notes gate: the signed `release_notes` (the manifest's last line, as xtask writes
+# it) must be release-notes.md exactly, or its first 16 KiB followed by a `...` line. Notes
+# that needed cleaning (CR, control characters) fail here: compare, do not guess.
+signed_notes="$(sed -n 's/^  "release_notes": "\(.*\)"$/\1/p' "$manifest")"
+[ -n "$signed_notes" ] || release_fail "${manifest} carries no release_notes"
+published_notes="$(json_escape "$(cat "$notes")")"
+if [ "$signed_notes" != "$published_notes" ]; then
+    cut_notes="${signed_notes%\\n...}"
+    if [ "$cut_notes" = "$signed_notes" ] || [[ "$published_notes" != "$cut_notes"* ]]; then
+        release_fail "the release_notes in ${manifest} differ from ${notes}"
+    fi
+    release_log "the signed release notes are the first part of ${notes} (cut at 16 KiB)"
+fi
 
 # Upload list: every asset named in SHA256SUMS, then the integrity files themselves.
 uploads=()

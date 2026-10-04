@@ -49,6 +49,14 @@ fn main() -> ExitCode {
     if let Some(code) = run_script::requested() {
         return code;
     }
+    // 15-5: the MSI relaunch helper (internal, no window) and `--rollback-update`, both before
+    // the data directories are touched.
+    if let Some(code) = transitus_update::relaunch::installer_helper_requested() {
+        return ExitCode::from(code);
+    }
+    if let Some(code) = transitus_update::health::rollback_requested() {
+        return ExitCode::from(code);
+    }
     let paths = match prepare_paths() {
         Ok(paths) => paths,
         Err(err) => {
@@ -65,6 +73,14 @@ fn main() -> ExitCode {
             None
         }
     };
+
+    // 15-5: a portable or AppImage update that has not started healthily yet counts this start
+    // and, after the third failed one, asks (natively, before the GUI) whether to roll back.
+    if let transitus_update::health::StartupOutcome::Exit(code) =
+        transitus_update::health::on_startup(&paths)
+    {
+        return ExitCode::from(code);
+    }
 
     // No vault is opened at startup: the unlock flow does not exist yet, so the session lock
     // holds no vault until it does.

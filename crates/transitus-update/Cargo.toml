@@ -36,9 +36,19 @@ blake2 = "0.11.0"
 ed25519-dalek = "3.0.0"
 tempfile = "3.27.0"
 
+# 15-5 (relaunch.rs, rollback_prompt.rs): `Win32_Security` and `Win32_System_Threading` for the
+# token elevation query and the detached `CreateProcessW`, `Win32_System_RemoteDesktop` and
+# `Win32_System_StationsAndDesktops` for the "is there an interactive desktop" check before the
+# rollback question. The `windows` crate is only for the COM call that hands an unelevated
+# relaunch to the Explorer shell (`IShellDispatch2::ShellExecute`); windows-sys has no COM
+# interface wrappers. 0.62.2 is the version already in the tree (it pairs with windows-sys 0.61).
+# Renamed to `windows_com` because install/msi.rs has its own `mod windows`, and a `use windows::`
+# path would be ambiguous between that module and the crate.
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-com = { package = "windows", version = "0.62.2", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
-# statvfs for the free-space pre-flight check before a download (install/preflight.rs).
+# statvfs for the free-space pre-flight check before a download (install/preflight.rs);
+# `process` for `setsid` and the effective uid of the unelevated relaunch (relaunch.rs).
 [target."cfg(unix)".dependencies]
-rustix = { version = "1.1.5", features = ["fs"] }
+rustix = { version = "1.1.5", features = ["fs", "process"] }

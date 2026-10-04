@@ -14,10 +14,10 @@ Seeded from the 11-1 security review (117 findings, all accepted or false positi
 
 | Rule | Count | Disposition | Reason |
 |---|---|---|---|
-| `unsafe-usage` | 104 | Accept (informational) | 11 reviewed FFI files plus one bench and a perf helper (the Windows high-contrast query, 2 blocks; the update free-space query, 1 block); every block has a SAFETY comment; GSSAPI signatures checked against RFC 2744 |
-| `current-exe` | 7 | Accept | Portable-mode detection, updater and script launchers locate the running binary; same-user only, never a trust decision; one site is a unit test |
+| `unsafe-usage` | 131 | Accept (informational) | 11 reviewed FFI files plus one bench and a perf helper (the Windows high-contrast query, 2 blocks; the update free-space query, 1 block); the 15-5 update relaunch (token elevation, detached `CreateProcessW`, the Explorer `IShellDispatch2` handoff, the msiexec wait; 21 blocks) and rollback prompt (message box, desktop check; 6 blocks); every block has a SAFETY comment; GSSAPI signatures checked against RFC 2744 |
+| `current-exe` | 9 | Accept | Portable-mode detection, updater and script launchers locate the running binary; the MSI relaunch helper copies the running binary out of the install folder and finds its own directory; same-user only, never a trust decision; one site is a unit test |
 | `temp-dir` | 4 | Accept | Three unit tests, and the Python run directory (random name, 0700, create-new) |
-| `args-os` | 4 | False positive | Command-line parsing of the program's own arguments, including the `--version` flag |
+| `args-os` | 7 | False positive | Command-line parsing of the program's own arguments, including the `--version` flag and the updater's internal first-argument flags (`--rollback-update`, the MSI relaunch helper, whose values are re-validated) and the arguments passed on to a relaunch |
 | `insecure-hashes` | 1 | Accept | SHA-1 is mandated by the RA2 VNC security type |
 | `missing-user-entrypoint` | 3 | Accept | CI-only test-server images (xrdp, wayvnc, x11vnc), never shipped |
 | `arbitrary-sleep` | 1 | False positive | 20 ms retry while the Windows named pipe of the local API is busy, at most 50 times |

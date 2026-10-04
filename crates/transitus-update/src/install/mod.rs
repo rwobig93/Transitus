@@ -55,6 +55,10 @@ pub use msi::{
     MsiInstallResult, MsiLaunch, MsiRegistration, UPGRADE_CODE,
 };
 pub use zip_appimage::{APP_EXECUTABLE_STEM, SwapOnRestart, UPDATE_DIR_NAME};
+pub use zip_appimage::{
+    ExeState, RestoreError, executable_name, prune_failed_copies, restore_appimage,
+    restore_portable,
+};
 
 /// Every release asset name starts with this (`transitus-<version>-<os>-<arch>.<ext>`), and so
 /// does every file [`UpdateInstaller`] writes into the download directory.

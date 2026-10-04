@@ -48,6 +48,7 @@ use crate::check::{
     AvailableUpdate, DownloadObserver, UpdateCheckError, UpdateCheckResult, UpdateChecker,
     UpdateSettings,
 };
+use crate::health::{SwapLayout, UpdateHealth};
 use crate::install::{
     ApplyOutcome, ApplyTrigger, InstallError, InstallKind, InstallPlatform, InstallTarget,
     MsiExitStatus, MsiHandoff, MsiInstallRecord, MsiInstallResult, SystemPlatform, UpdateInstaller,
@@ -1625,8 +1626,18 @@ impl Worker {
         let shared = Arc::clone(&self.shared);
         let mut core = shared.lock();
         match outcome {
-            Ok(ApplyOutcome::RestartToFinish { version, .. }) => {
+            Ok(ApplyOutcome::RestartToFinish { version, previous }) => {
                 self.clear_intents();
+                // 15-5: the new version counts its starts against this marker until it reports
+                // a healthy start, and offers the rollback after the third failed one.
+                if let Some(layout) = SwapLayout::of_target(&self.factory.target) {
+                    let health = UpdateHealth::new(layout, &self.factory.download_dir);
+                    if let Err(err) =
+                        health.record_applied(&self.shared.running, &version, &previous)
+                    {
+                        tracing::warn!(error = %err, %version, "could not write the update marker; a failing start will not offer a rollback");
+                    }
+                }
                 let status = UpdateStatus::RestartRequired { version };
                 core.applied = Some(status.clone());
                 core.offered = None;

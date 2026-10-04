@@ -62,3 +62,12 @@ pub use state::{
     CheckErrorClass, CheckSummary, MAX_FAILED_VERSIONS, Reminder, STATE_FILE, UpdateState,
     UpdateStateStore,
 };
+
+pub mod health;
+pub mod relaunch;
+mod rollback_prompt;
+
+pub use rollback_prompt::{
+    Answer, DETAILS_LABEL, KEEP_TRYING_LABEL, NativePrompt, PROMPT_TITLE, Question,
+    ROLLBACK_COMMAND, RollbackPrompt, ScriptedPrompt,
+};

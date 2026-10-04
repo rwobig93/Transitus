@@ -944,6 +944,31 @@ fn a_user_install_downloads_applies_and_then_checks_only_report() {
     service.shutdown();
 }
 
+/// 15-5: a swap-on-restart install leaves the marker the new version counts its starts against.
+#[test]
+fn an_applied_portable_update_leaves_the_pending_start_marker() {
+    use crate::health::{PendingStart, SwapLayout};
+
+    let fx = Fixture::new(Kind::Portable);
+    fx.release.publish(NEW);
+    let (service, events) = fx.offered(UpdateMode::Notify);
+    assert_eq!(service.install(), CommandOutcome::Accepted);
+    events.until(restart_required);
+
+    let layout = SwapLayout::Portable {
+        install_dir: fx.platform.exe.parent().expect("app dir").to_path_buf(),
+    };
+    let pending = PendingStart::load(&layout.marker_path())
+        .expect("readable")
+        .expect("written");
+    assert_eq!(
+        pending,
+        PendingStart::new(v(RUNNING), v(NEW), layout.rollback_for(&v(RUNNING)))
+    );
+    assert!(pending.rollback.join(exe_name()).is_file());
+    service.shutdown();
+}
+
 #[test]
 fn install_without_an_offer_is_refused() {
     let fx = Fixture::new(Kind::Portable);

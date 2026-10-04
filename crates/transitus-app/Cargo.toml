@@ -88,6 +88,8 @@ transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
 transitus-telnet = { version = "0.1.0", path = "../transitus-telnet" }
 transitus-term = { version = "0.1.0", path = "../transitus-term" }
+# 15-5: startup health check, `--rollback-update` and the relaunch helper in main.rs; 15-6 wires the service.
+transitus-update = { version = "0.1.0", path = "../transitus-update" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
 # Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses.
 uuid = "1.26.1"

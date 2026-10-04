@@ -25,11 +25,13 @@
 //!
 //! Every prompt can be answered without a mouse (the contract is in `dialogs`). A new dialog
 //! starts with focus on its first input or, when it has none, on its safest button. Escape is
-//! the dialog's cancel, Enter its default, and neither is ever an accepting answer: on an
-//! unknown host key both are Reject, so accepting means Tab to "Accept once" or "Accept and
-//! store" and pressing it; on a changed host key Escape dismisses and Enter does nothing, and
-//! the fingerprint field has no Enter-to-submit, so replacing a stored key takes a deliberate
-//! press of the Override button (absent altogether under the 7-16 policy).
+//! the dialog's cancel; Enter presses the focused button, and neither is ever an accepting
+//! answer. On an unknown host key focus starts on Reject, Escape rejects from any focus, and
+//! Enter with nothing focused does nothing, so accepting means Tab to "Accept once" or "Accept
+//! and store" and pressing it. On a changed host key focus starts on Close, Escape dismisses,
+//! Tab reaches Override and the fingerprint field (Shift+Tab from Close) has no Enter-to-submit,
+//! so replacing a stored key takes a deliberate press of the Override button (absent altogether
+//! under the 7-16 policy).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -59,9 +61,11 @@ const MAX_PROMPT_TEXT: usize = 2000;
 /// The dialog's width.
 const DIALOG_WIDTH: f32 = 520.0;
 /// Id of the control a prompt starts with focus on: its first input, or for a prompt with none
-/// its safest button (Reject on a host key, Close, Cancel or OK elsewhere), never an accepting
-/// one. `Outcome::Focus` asks the owner to focus it.
+/// its safest button (Reject on a host key, Close on a changed one, Cancel or OK elsewhere),
+/// never an accepting one. `Outcome::Focus` asks the owner to focus it.
 pub const PROMPT_INPUT_ID: &str = "session-prompt-input";
+/// Id of the fingerprint field of the changed host key dialog; focus does not start there.
+const PROMPT_FINGERPRINT_ID: &str = "session-prompt-fingerprint";
 
 /// Identifies one prompt.
 pub type PromptId = u64;
@@ -612,9 +616,9 @@ impl PromptQueue {
 
     /// What Escape and Enter do on the dialog on screen. Escape backs out of every dialog and
     /// Enter does the dialog's default, but neither ever answers a trust question with
-    /// "accept": a host key is rejected, a changed host key is dismissed (its override needs the
-    /// typed fingerprint and a deliberate press of its own button), and Enter does nothing on
-    /// the changed-key dialog at all.
+    /// "accept": Escape rejects a host key or dismisses a changed one (its override needs the
+    /// typed fingerprint and a deliberate press of its own button), and the two trust dialogs
+    /// have no Enter default at all, so Enter there presses only the focused button.
     fn front_keys(&self) -> Option<ModalKeys<Message>> {
         let (_, front) = self.items.front()?;
         Some(match front {
@@ -626,9 +630,9 @@ impl PromptQueue {
                     keys.default_action(Message::Submit)
                 }
             }
-            Pending::HostKey { .. } => ModalKeys::new("host-key")
-                .cancel(Message::HostKey(HostKeyPromptResponse::Reject))
-                .default_action(Message::HostKey(HostKeyPromptResponse::Reject)),
+            Pending::HostKey { .. } => {
+                ModalKeys::new("host-key").cancel(Message::HostKey(HostKeyPromptResponse::Reject))
+            }
             Pending::Changed { .. } => ModalKeys::new("changed-host-key").cancel(Message::Dismiss),
             Pending::Username { .. } => ModalKeys::new("username")
                 .cancel(Message::Cancel)
@@ -723,8 +727,8 @@ fn host_key_view(request: &HostKeyPromptRequest) -> Element<'_, Message> {
         .push(
             row![
                 space::horizontal(),
-                // Reject is what has focus and what Enter and Escape answer; it is also the
-                // emphasised button. Accepting means moving focus to an accept button.
+                // Reject has focus and is what Escape answers; it is also the emphasised
+                // button. Accepting means moving focus to an accept button and pressing it.
                 key_button(text(strings::HOSTKEY_REJECT))
                     .id(PROMPT_INPUT_ID)
                     .style(button::primary)
@@ -788,7 +792,7 @@ fn changed_view<'a>(
     }
     content = content.push(text(strings::HOSTKEY_OVERRIDE_ADVICE).size(13));
     let mut input = text_input(strings::HOSTKEY_OVERRIDE_PLACEHOLDER, typed)
-        .id(PROMPT_INPUT_ID)
+        .id(PROMPT_FINGERPRINT_ID)
         .font(Font::MONOSPACE);
     if !busy {
         // No `on_submit`: Enter in this field must not replace a stored host key. Overriding
@@ -811,7 +815,9 @@ fn changed_view<'a>(
         .push(
             row![
                 space::horizontal(),
+                // Close has focus on open (not the field), so Enter can only dismiss.
                 key_button(text(strings::PROMPT_CLOSE))
+                    .id(PROMPT_INPUT_ID)
                     .style(button::secondary)
                     .on_press(Message::Dismiss),
                 override_button,
@@ -1149,11 +1155,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_host_key_is_rejected_by_enter_and_by_escape() {
+    async fn an_unknown_host_key_is_rejected_by_enter_on_the_focused_reject_and_by_escape() {
         // Focus starts on Reject (the id the app focuses), and Enter presses it.
         let (sent, decision) = ask_host_key(|ui| {
             ui.focus(PROMPT_INPUT_ID);
             assert_eq!(ui.focused(), Some(focus_id()));
+            assert_eq!(ui.focused_position(), Some(0), "Reject is the first button");
             ui.tap(Named::Enter)
         })
         .await;
@@ -1169,23 +1176,41 @@ mod tests {
         assert_eq!(sent, ["HostKey(Reject)"]);
         assert!(rejected(&decision));
 
-        // With nothing focused Enter is the dialog's default, which rejects.
-        let (sent, decision) = ask_host_key(|ui| ui.tap(Named::Enter)).await;
-        assert_eq!(sent, ["HostKey(Reject)"]);
-        assert!(rejected(&decision));
-
-        // Escape rejects whether or not the Reject button has focus.
-        for focus_first in [false, true] {
+        // Escape rejects with nothing focused and from every button.
+        for tabs in [None, Some(0), Some(1), Some(2)] {
             let (sent, decision) = ask_host_key(|ui| {
-                if focus_first {
+                if let Some(tabs) = tabs {
                     ui.focus(PROMPT_INPUT_ID);
+                    for _ in 0..tabs {
+                        ui.tab();
+                    }
+                    assert_eq!(ui.focused_position(), Some(tabs));
                 }
                 ui.send(&[press(Named::Escape, false)], None)
             })
             .await;
-            assert_eq!(sent, ["HostKey(Reject)"]);
+            assert_eq!(sent, ["HostKey(Reject)"], "Escape after {tabs:?} tabs");
             assert!(rejected(&decision));
         }
+    }
+
+    #[tokio::test]
+    async fn enter_with_nothing_focused_does_nothing_on_an_unknown_host_key() {
+        let (sent, decision) = ask_host_key(|ui| {
+            assert_eq!(ui.focused_position(), None, "nothing focused yet");
+            ui.tap(Named::Enter)
+        })
+        .await;
+        assert!(sent.is_empty(), "published {sent:?}");
+        assert_eq!(decision, None, "the question is still open");
+
+        // No Enter default exists to fall back on: only the focused button answers.
+        let (event, _decision) = unknown_key().await;
+        let mut queue = PromptQueue::default();
+        queue.on_hub(event);
+        let keys = queue.front_keys().expect("dialog shown");
+        assert!(keys.default_message().is_none());
+        assert!(keys.cancel_message().is_some(), "Escape still rejects");
     }
 
     #[tokio::test]
@@ -1215,26 +1240,28 @@ mod tests {
 
     #[tokio::test]
     async fn no_amount_of_enter_or_escape_accepts_an_unknown_host_key() {
-        // Enter from every starting point other than an accept button that was focused on
-        // purpose: still only rejections.
-        for start in [None, Some(PROMPT_INPUT_ID)] {
-            let (sent, decision) = ask_host_key(|ui| {
-                if let Some(id) = start {
-                    ui.focus(id);
-                }
-                let mut all = ui.tap(Named::Enter);
-                all.extend(ui.tap(Named::Enter));
-                all.extend(ui.send(&[press(Named::Escape, false)], None));
-                all
-            })
-            .await;
-            assert!(!sent.is_empty());
-            assert!(
-                sent.iter().all(|m| m == "HostKey(Reject)"),
-                "start {start:?}: {sent:?}"
-            );
-            assert!(rejected(&decision), "start {start:?}");
-        }
+        // Enter with nothing focused sends nothing at all.
+        let (sent, decision) = ask_host_key(|ui| {
+            let mut all = ui.tap(Named::Enter);
+            all.extend(ui.tap(Named::Enter));
+            all
+        })
+        .await;
+        assert!(sent.is_empty(), "published {sent:?}");
+        assert_eq!(decision, None);
+
+        // Enter on the initially focused button sends only Reject, and Escape after it too.
+        let (sent, decision) = ask_host_key(|ui| {
+            ui.focus(PROMPT_INPUT_ID);
+            let mut all = ui.tap(Named::Enter);
+            all.extend(ui.tap(Named::Enter));
+            all.extend(ui.send(&[press(Named::Escape, false)], None));
+            all
+        })
+        .await;
+        assert!(!sent.is_empty());
+        assert!(sent.iter().all(|m| m == "HostKey(Reject)"), "{sent:?}");
+        assert!(rejected(&decision));
     }
 
     #[tokio::test]
@@ -1341,39 +1368,129 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_changed_host_key_is_never_replaced_by_enter() {
+    fn fingerprint_id() -> String {
+        Ui::<Message>::named(PROMPT_FINGERPRINT_ID)
+    }
+
+    /// A queue showing a changed host key dialog with `typed` in the fingerprint field.
+    async fn changed_queue(typed: &str) -> PromptQueue {
         let mut queue = PromptQueue::default();
         assert_eq!(queue.on_hub(changed_key_event().await), Outcome::Focus);
-        queue.update(Message::Input(0, "SHA256:typed".into()));
+        queue.update(Message::Input(0, typed.into()));
+        queue
+    }
 
+    fn escape() -> Vec<iced::Event> {
+        vec![press(Named::Escape, false)]
+    }
+
+    #[tokio::test]
+    async fn a_changed_host_key_dialog_starts_on_close_not_in_the_fingerprint_field() {
+        let queue = changed_queue("SHA256:typed").await;
         let mut ui = Ui::new(queue.view().expect("dialog"));
-        // Enter with nothing focused, and Enter in the fingerprint field, do nothing.
-        assert!(ui.tap(Named::Enter).is_empty());
+        // The app's focus step asks for this id.
         ui.focus(PROMPT_INPUT_ID);
         assert_eq!(ui.focused(), Some(focus_id()));
-        assert!(
-            ui.tap(Named::Enter).is_empty(),
-            "the field has no Enter-to-submit"
-        );
-        // Escape dismisses.
+        assert_ne!(ui.focused(), Some(fingerprint_id()));
+        // Tab order is the field, Close, Override: Close is the second stop.
+        assert_eq!(ui.focused_position(), Some(1));
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Dismiss"]);
+    }
+
+    #[tokio::test]
+    async fn escape_dismisses_a_changed_host_key_from_every_focus() {
+        let queue = changed_queue("SHA256:typed").await;
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        assert_eq!(names(&ui.send(&escape(), None)), ["Dismiss"], "unfocused");
+        ui.focus(PROMPT_INPUT_ID);
+        assert_eq!(names(&ui.send(&escape(), None)), ["Dismiss"], "from Close");
+        ui.tab();
+        assert_eq!(ui.focused_position(), Some(2));
         assert_eq!(
-            names(&ui.send(&[press(Named::Escape, false)], None)),
-            ["Dismiss"]
+            names(&ui.send(&escape(), None)),
+            ["Dismiss"],
+            "from Override"
         );
-        // The override is Tab, Tab (past Close) and a press on its own button.
+        ui.focus(PROMPT_FINGERPRINT_ID);
+        assert_eq!(ui.focused(), Some(fingerprint_id()));
+        assert_eq!(names(&ui.send(&escape(), None)), ["Dismiss"], "from field");
+    }
+
+    #[tokio::test]
+    async fn tab_from_close_reaches_override_and_enter_there_overrides_only_with_a_fingerprint() {
+        let queue = changed_queue("SHA256:typed").await;
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        assert_eq!(ui.focusables().len(), 3, "field, Close and Override");
+        ui.focus(PROMPT_INPUT_ID);
         ui.tab();
-        assert_eq!(names(&ui.tap(Named::Enter)), ["Dismiss"], "Close first");
-        ui.tab();
+        assert_eq!(ui.focused_position(), Some(2), "Override follows Close");
         assert_eq!(names(&ui.tap(Named::Enter)), ["Override"]);
         drop(ui);
 
-        // And a Submit message, which only Enter used to send, starts nothing.
-        assert_eq!(queue.update(Message::Submit), Outcome::Nothing);
+        // An empty or whitespace-only field leaves Override without a press handler, so it is
+        // not a tab stop and Enter after the Tab publishes nothing (not even Dismiss).
+        for typed in ["", "   "] {
+            let queue = changed_queue(typed).await;
+            let mut ui = Ui::new(queue.view().expect("dialog"));
+            assert_eq!(
+                ui.focusables().len(),
+                2,
+                "only the field and Close take focus"
+            );
+            ui.focus(PROMPT_INPUT_ID);
+            ui.tab();
+            assert!(ui.tap(Named::Enter).is_empty(), "typed {typed:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn enter_on_override_does_nothing_while_the_override_runs() {
+        let mut queue = changed_queue("SHA256:typed").await;
         assert!(matches!(
             queue.update(Message::Override),
             Outcome::Override { .. }
         ));
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(PROMPT_INPUT_ID);
+        ui.tab();
+        assert!(ui.tap(Named::Enter).is_empty(), "busy");
+    }
+
+    #[tokio::test]
+    async fn shift_tab_from_close_reaches_the_field_where_enter_replaces_nothing() {
+        let mut queue = changed_queue("SHA256:typed").await;
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(PROMPT_INPUT_ID);
+        ui.shift_tab();
+        assert_eq!(ui.focused(), Some(fingerprint_id()));
+        assert!(
+            ui.tap(Named::Enter).is_empty(),
+            "the field has no Enter-to-submit"
+        );
+        // Typing still reaches the field.
+        let typed = ui.type_text("x");
+        assert_eq!(names(&typed), ["Input(0, <redacted>)"]);
+        drop(ui);
+        for message in typed {
+            queue.update(message);
+        }
+        let Some((_, Pending::Changed { typed, .. })) = queue.items.front() else {
+            panic!("the changed dialog is first");
+        };
+        assert_eq!(typed, "SHA256:typedx");
+
+        // A Submit (what an Enter-to-submit would send) starts no override.
+        assert_eq!(queue.update(Message::Submit), Outcome::Nothing);
+    }
+
+    #[tokio::test]
+    async fn enter_with_nothing_focused_does_nothing_on_a_changed_host_key() {
+        let queue = changed_queue("SHA256:typed").await;
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        assert_eq!(ui.focused_position(), None);
+        assert!(ui.tap(Named::Enter).is_empty());
+        let keys = queue.front_keys().expect("dialog shown");
+        assert!(keys.default_message().is_none());
     }
 
     #[tokio::test]

@@ -1,0 +1,57 @@
+# Vendored cryoglyph 0.1.0 (crates.io, MIT OR Apache-2.0 OR Zlib, iced-rs), patched in via
+# `[patch.crates-io]` in the root Cargo.toml (14-2). Temporary: remove this directory and the
+# patch entry once iced depends on a cryoglyph release that requires lru >= 0.18.2 (the iced
+# migration, or a cryoglyph 0.1.x release with the bump).
+#
+# Why: lru < 0.18.2 is affected by RUSTSEC-2026-0253 (LruCache::pop use-after-free when a key's
+# Drop panics). cryoglyph 0.1.0, the only lru user and the newest published release, requires
+# `lru = "0.16"`, and no 0.16.x contains the fix. A patch entry cannot change the semver line of
+# a dependency, so the fix goes into cryoglyph. iced_wgpu 0.14 (pinned, D24) needs cryoglyph 0.1.
+#
+# Changes against the published crate (everything else is the crates.io source as published;
+# src/, LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB and README.md are verbatim):
+#   - this file: lru "0.16" -> "0.18.2"; the [[example]], [[bench]] and [dev-dependencies]
+#     sections are dropped (their files are not vendored); this header replaces cargo's
+#     generated one
+#   - cryoglyph only uses LruCache::unbounded_with_hasher, peek_lru and pop_lru, all unchanged
+#     in lru 0.18, so no source change was needed
+# Cargo.lock, Cargo.toml.orig, .cargo_vcs_info.json, .github/, .gitignore, benches/, examples/
+# and samples/ of the package are omitted.
+
+[package]
+edition = "2024"
+name = "cryoglyph"
+version = "0.1.0"
+authors = ["Héctor Ramón Jiménez <hector@hecrj.dev>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Fast, simple 2D text rendering for wgpu. A fork of glyphon for iced."
+readme = "README.md"
+license = "MIT OR Apache-2.0 OR Zlib"
+repository = "https://github.com/iced-rs/cryoglyph"
+
+[lib]
+name = "cryoglyph"
+path = "src/lib.rs"
+
+[dependencies.cosmic-text]
+version = "0.15"
+
+[dependencies.etagere]
+version = "0.2"
+
+[dependencies.lru]
+version = "0.18.2"
+default-features = false
+
+[dependencies.rustc-hash]
+version = "2"
+
+[dependencies.wgpu]
+version = "27"
+features = ["wgsl"]
+default-features = false

@@ -21,9 +21,4 @@ ignore = [
     # Unmaintained notices are warnings only for a plain `cargo audit` (they do not fail the
     # job); listed to mirror deny.toml and keep the CI output free of iced 0.14 noise.
     "RUSTSEC-2026-0192",
-    # lru 0.16.4 is unsound only when a key's Drop panics inside LruCache::pop (fixed in
-    # lru >= 0.18.2). Its only user is cryoglyph 0.1 (iced_wgpu 0.14, pinned), keyed by
-    # cosmic-text's Copy CacheKey with no Drop, so the path is unreachable. Mirrors deny.toml
-    # (`unsound = "all"` there since 11-1); drop with the iced migration.
-    "RUSTSEC-2026-0253",
 ]

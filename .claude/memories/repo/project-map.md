@@ -9,6 +9,7 @@ No prose, no exhaustive file listings.
 - README.md - project pitch, features, quick start, license; links into docs/
 - Cargo.toml - workspace root; owns the `members` list (one path per line, append only)
 - vendor/ironrdp-connector - temporary patched IronRDP connector (sspi 0.22, decision N19); remove when upstream releases
+- vendor/cryoglyph - temporary cryoglyph 0.1.0 with lru 0.18.2 (14-2, RUSTSEC-2026-0253); remove when iced depends on a cryoglyph release requiring lru >= 0.18.2
 - rust-toolchain.toml, rustfmt.toml, .editorconfig, deny.toml - pinned toolchain, formatting and cargo-deny license/ban policy
 - crates/transitus-core - domain model (src/model/), TOML store with atomic writes/backups/lock/polling watcher (src/storage/), settings + admin policy overlay (src/settings/), tracing + redacting Secret<T> (src/logging/), AppPaths/portable mode (src/paths.rs); logging/init.rs caps ironrdp_rdpdr/ironrdp_rdpsnd at INFO
 - crates/transitus-core/src/broadcast.rs - SendTarget/TargetContext resolution, SendMode/LineEnding encoding, CommandHistory, BroadcastPrefs (shared by the 6-1 panel and 8-1)

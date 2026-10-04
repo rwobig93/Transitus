@@ -28,6 +28,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `packaging/` | Per-format package assets, the pinned Python runtime manifest, the minisign public keys |
 | `fuzz/` | cargo-fuzz targets. Its own workspace, outside `cargo xtask ci` |
 | `vendor/ironrdp-connector` | A patched IronRDP connector, until an upstream release carries the fix (see `Cargo.toml`) |
+| `vendor/cryoglyph` | cryoglyph 0.1.0 (iced's text renderer) with `lru` 0.18.2, to clear RUSTSEC-2026-0253, until iced depends on a release that has it (see `Cargo.toml`) |
 | `examples/` | Lua, JavaScript and Python examples and the pure-Python `transitus` client package |
 | `docs/` | User, admin and developer documentation |
 

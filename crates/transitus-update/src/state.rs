@@ -118,7 +118,8 @@ impl CheckErrorClass {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    /// The stable word for the class (state file, `transitus --check-for-updates`).
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Network => "network",
             Self::Proxy => "proxy",

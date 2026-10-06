@@ -19,6 +19,13 @@ workspace = true
 name = "transitus"
 path = "src/main.rs"
 
+# 15-9: a TEST build for the end-to-end update test (15-10): `--e2e-update`, `--e2e-crash-on-start`
+# and transitus-update's loopback release source and replaced test key. Never in a release
+# package - `xtask package` refuses it on tag pipelines and fails any other package whose
+# binaries carry the hook marker (see crates/transitus-update/src/e2e.rs).
+[features]
+e2e-update-hooks = ["transitus-update/e2e-test-hooks"]
+
 # Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
 # `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime/python-client
 # (produced by PackageLayout into target/package/stage/deb/, a fixed path

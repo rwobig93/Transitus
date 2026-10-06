@@ -1,5 +1,6 @@
 //! `ZipPackager`: the Windows portable zip (1-7 step 3).
 
+use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::{artifact_name, host_arch};
 use anyhow::{Context, Result};
@@ -12,8 +13,8 @@ use zip::write::SimpleFileOptions;
 pub struct ZipPackager;
 
 impl ZipPackager {
-    pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("zip", version, TargetOs::Windows)?;
+    pub fn build(version: &str, flavor: BuildFlavor) -> Result<PathBuf> {
+        let layout = PackageLayout::stage("zip", version, TargetOs::Windows, flavor)?;
         layout.assert_binaries_present()?;
 
         layout.write_portable_marker()?;

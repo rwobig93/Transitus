@@ -683,7 +683,7 @@ impl WindowModes {
                 });
                 strings::remote_monitor_window_title(title.as_deref(), tab.map_or(0, |d| d.1))
             }
-            Some(WindowRole::Main) | None => strings::APP_NAME.to_owned(),
+            Some(WindowRole::Main) | None => main_window_title(),
         }
     }
 
@@ -721,6 +721,18 @@ impl WindowModes {
             None => Task::none(),
         }
     }
+}
+
+/// The main window title.
+#[cfg(not(feature = "e2e-update-hooks"))]
+fn main_window_title() -> String {
+    strings::APP_NAME.to_owned()
+}
+
+/// The main window title of an e2e hooks build (15-9), which says it is a test build.
+#[cfg(feature = "e2e-update-hooks")]
+fn main_window_title() -> String {
+    crate::updates::headless::window_title(strings::APP_NAME)
 }
 
 #[cfg(test)]

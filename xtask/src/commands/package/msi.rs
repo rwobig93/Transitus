@@ -6,6 +6,7 @@
 //! two-crate, extra-staged-content installer like this one - not a WiX v5
 //! support gap in cargo-wix, which does support the modern toolset).
 
+use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::artifact_name;
 use anyhow::{Context, Result, bail};
@@ -16,8 +17,8 @@ use std::process::Command as Process;
 pub struct MsiPackager;
 
 impl MsiPackager {
-    pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("msi", version, TargetOs::Windows)?;
+    pub fn build(version: &str, flavor: BuildFlavor) -> Result<PathBuf> {
+        let layout = PackageLayout::stage("msi", version, TargetOs::Windows, flavor)?;
         layout.assert_binaries_present()?;
 
         let dist_dir = layout

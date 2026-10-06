@@ -13,8 +13,8 @@ mod check;
 mod manifest;
 mod proxy;
 mod schedule;
-#[cfg(test)]
-mod test_server;
+#[cfg(any(test, feature = "e2e-test-hooks"))]
+pub mod test_server;
 
 pub use check::{
     AvailableUpdate, ReleaseSource, RetryPolicy, UpdateCheckError, UpdateCheckResult,
@@ -29,9 +29,19 @@ pub use schedule::UpdateScheduler;
 
 pub mod install;
 mod rollback;
-#[cfg(test)]
-mod test_sign;
+#[cfg(any(test, feature = "e2e-test-hooks"))]
+pub mod test_sign;
 mod verify;
+
+// 15-9: the test-only hooks (feature `e2e-test-hooks`, never in a release package) and the
+// report of the shipped `transitus --check-for-updates` command.
+mod check_report;
+#[cfg(feature = "e2e-test-hooks")]
+pub mod e2e;
+#[cfg(test)]
+mod e2e_gate_tests;
+
+pub use check_report::{CheckReport, CheckStatus};
 
 pub use check::{DownloadObserver, DownloadProgress};
 pub use install::{

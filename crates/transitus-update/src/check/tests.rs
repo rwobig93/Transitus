@@ -646,6 +646,7 @@ fn production_sources_require_https() {
     let http_source = ReleaseSource {
         latest_release_url: Url::parse(&format!("{}{LATEST_PATH}", server.base_url())).unwrap(),
         allow_http: false,
+        direct: false,
     };
     let result = UpdateChecker::new(version("1.0.0"), settings(ProxyPlan::default()))
         .with_source(http_source)

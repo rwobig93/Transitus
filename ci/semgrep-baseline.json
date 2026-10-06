@@ -10,10 +10,12 @@
     },
     "args-os": {
       "disposition": "false positive",
-      "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions. The updater routes its internal first-argument flags (--rollback-update, the MSI relaunch helper) and passes the arguments on to a relaunch without its flags; the helper re-validates every value it is given (record location, record contents, Windows Installer registration)",
+      "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions. The updater routes its internal first-argument flags (--rollback-update, the MSI relaunch helper) and passes the arguments on to a relaunch without its flags; the helper re-validates every value it is given (record location, record contents, Windows Installer registration). --check-for-updates only accepts --json and only checks; the e2e flags (--e2e-update, --e2e-crash-on-start) exist only in test builds with the e2e-update-hooks feature, which xtask package keeps out of release packages",
       "files": {
         "crates/transitus-app/src/main.rs": 1,
         "crates/transitus-app/src/run_script.rs": 1,
+        "crates/transitus-app/src/updates/check_cli.rs": 1,
+        "crates/transitus-app/src/updates/headless.rs": 2,
         "crates/transitus-cli/src/lib.rs": 2,
         "crates/transitus-update/src/health.rs": 1,
         "crates/transitus-update/src/relaunch.rs": 2
@@ -21,9 +23,10 @@
     },
     "current-exe": {
       "disposition": "accept",
-      "reason": "portable-mode detection, the updater and the script launchers locate the running binary (one site is a unit test); the MSI relaunch helper copies the running binary out of the install folder and finds its own directory; same-user only, never a trust decision on the path",
+      "reason": "portable-mode detection, the updater and the script launchers locate the running binary (one site is a unit test); the MSI relaunch helper copies the running binary out of the install folder and finds its own directory; the e2e test build reports its own path in its headless JSON output; same-user only, never a trust decision on the path",
       "files": {
         "crates/transitus-app/src/automation/python.rs": 1,
+        "crates/transitus-app/src/updates/headless.rs": 1,
         "crates/transitus-cli/src/detach.rs": 1,
         "crates/transitus-cli/src/environment.rs": 1,
         "crates/transitus-core/src/paths.rs": 1,

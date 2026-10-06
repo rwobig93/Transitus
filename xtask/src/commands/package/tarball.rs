@@ -1,5 +1,6 @@
 //! `TarballPackager`: the portable Linux tarball (1-7 step 6).
 
+use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::{artifact_name, host_arch};
 use anyhow::{Context, Result};
@@ -9,8 +10,8 @@ use std::path::PathBuf;
 pub struct TarballPackager;
 
 impl TarballPackager {
-    pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("tarball", version, TargetOs::Linux)?;
+    pub fn build(version: &str, flavor: BuildFlavor) -> Result<PathBuf> {
+        let layout = PackageLayout::stage("tarball", version, TargetOs::Linux, flavor)?;
         layout.assert_binaries_present()?;
 
         layout.write_portable_marker()?;

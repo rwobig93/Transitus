@@ -5,6 +5,9 @@
 //! For downloads, [`MockResponse::file`] answers a `Range: bytes=N-` request the way a static
 //! file server does (`206` + `Content-Range`, or `416`), and [`MockResponse::cut_after`] makes
 //! the connection drop part way through the body while the headers still announce all of it.
+//!
+//! Also public with the `e2e-test-hooks` feature (15-9), for the release server of the
+//! end-to-end update test (15-10); never part of a release build.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

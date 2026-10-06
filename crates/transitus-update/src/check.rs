@@ -81,10 +81,15 @@ impl UpdateSettings {
 
 /// Where to look for releases. Production code can only reach [`ReleaseSource::official`]; the
 /// plain-http constructor exists for this crate's tests alone, so no setting can downgrade it.
+/// An e2e hooks build (feature `e2e-test-hooks`, 15-9) uses [`ReleaseSource::from_e2e_env`]
+/// instead and never the official source.
 #[derive(Clone, Debug)]
 pub struct ReleaseSource {
     latest_release_url: Url,
     allow_http: bool,
+    /// Connect without any proxy, whatever the settings say: only the loopback source of an e2e
+    /// hooks build.
+    direct: bool,
 }
 
 impl ReleaseSource {
@@ -93,7 +98,46 @@ impl ReleaseSource {
             latest_release_url: Url::parse(OFFICIAL_LATEST_RELEASE_URL)
                 .expect("the official release URL is valid"),
             allow_http: false,
+            direct: false,
         }
+    }
+
+    /// The source this build talks to: [`Self::official`], or in an e2e hooks build only the
+    /// loopback server of [`Self::from_e2e_env`] (an unreachable loopback address when the
+    /// variable is unusable - never the official server).
+    #[cfg(not(feature = "e2e-test-hooks"))]
+    pub(crate) fn for_build() -> Self {
+        Self::official()
+    }
+
+    #[cfg(feature = "e2e-test-hooks")]
+    pub(crate) fn for_build() -> Self {
+        Self::from_e2e_env().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "e2e hooks build without a usable release URL: checks fail");
+            Self {
+                latest_release_url: Url::parse(crate::e2e::UNCONFIGURED_URL)
+                    .expect("the unconfigured e2e URL is valid"),
+                allow_http: true,
+                direct: true,
+            }
+        })
+    }
+
+    /// e2e hooks build only (15-9): the release server named by `TRANSITUS_E2E_UPDATE_URL`,
+    /// accepted only as plain http to `127.0.0.1` or `[::1]` and always reached without a proxy.
+    /// See [`crate::e2e`].
+    #[cfg(feature = "e2e-test-hooks")]
+    pub fn from_e2e_env() -> Result<Self, crate::e2e::E2eHookError> {
+        Self::from_e2e(&crate::e2e::E2eEnv::from_process())
+    }
+
+    #[cfg(feature = "e2e-test-hooks")]
+    pub(crate) fn from_e2e(env: &crate::e2e::E2eEnv) -> Result<Self, crate::e2e::E2eHookError> {
+        Ok(Self {
+            latest_release_url: env.release_url()?,
+            allow_http: true,
+            direct: true,
+        })
     }
 
     #[cfg(test)]
@@ -101,6 +145,7 @@ impl ReleaseSource {
         Self {
             latest_release_url: Url::parse(latest_release_url).expect("test URL"),
             allow_http: true,
+            direct: false,
         }
     }
 
@@ -504,14 +549,15 @@ pub struct UpdateChecker {
 
 impl UpdateChecker {
     /// `current` is the running build's version. Manifests are verified against the release
-    /// keys embedded in this build.
+    /// keys embedded in this build (in an e2e hooks build: the release source and the test key
+    /// of 15-9 instead, see [`crate::e2e`]).
     pub fn new(current: Version, settings: UpdateSettings) -> Self {
         Self {
             current,
             settings,
-            source: ReleaseSource::official(),
+            source: ReleaseSource::for_build(),
             retry: RetryPolicy::default(),
-            keys: TrustedKeys::embedded(),
+            keys: TrustedKeys::for_build(),
         }
     }
 
@@ -794,11 +840,16 @@ impl UpdateChecker {
             .timeout_global(Some(timeout))
             .user_agent(format!("Transitus/{}", self.current))
             .tls_config(tls);
-        let builder = match self.settings.proxy.explicit_proxy()? {
-            Some(proxy) => builder.proxy(Some(proxy)),
-            // Only test sources are plain http; they must not depend on the machine's proxy.
-            None if self.source.allow_http => builder.proxy(None),
-            None => builder,
+        let builder = if self.source.direct {
+            // The loopback server of an e2e hooks build (15-9) is never reached through a proxy.
+            builder.proxy(None)
+        } else {
+            match self.settings.proxy.explicit_proxy()? {
+                Some(proxy) => builder.proxy(Some(proxy)),
+                // Only test sources are plain http; they must not depend on the machine's proxy.
+                None if self.source.allow_http => builder.proxy(None),
+                None => builder,
+            }
         };
         Ok(builder.build().new_agent())
     }

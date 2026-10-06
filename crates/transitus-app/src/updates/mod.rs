@@ -47,9 +47,12 @@
 //! UI. The app never builds its own installer path around the service.
 
 mod activity;
+pub mod check_cli;
 mod control;
 mod dialog;
 mod exit;
+#[cfg(feature = "e2e-update-hooks")]
+pub mod headless;
 mod opener;
 mod view;
 

@@ -15,6 +15,7 @@
 
 mod appimage;
 mod deb;
+mod hooks_guard;
 mod layout;
 mod msi;
 pub(super) mod naming;
@@ -27,12 +28,16 @@ mod zip;
 use super::XtaskCommand;
 use crate::cli::PackageKind;
 use anyhow::Result;
+use hooks_guard::BuildFlavor;
 use std::path::PathBuf;
 
 /// Builds a distributable package for the given [`PackageKind`].
 pub struct PackageCommand {
     pub kind: PackageKind,
     pub version: Option<String>,
+    /// `--e2e-update-hooks`: a TEST package for the e2e update test (15-9), refused on tag
+    /// pipelines; see [`hooks_guard`].
+    pub e2e_update_hooks: bool,
 }
 
 impl XtaskCommand for PackageCommand {
@@ -41,14 +46,16 @@ impl XtaskCommand for PackageCommand {
     }
 
     fn run(&self) -> Result<()> {
+        // First, so a refused hooks package builds nothing.
+        let flavor = BuildFlavor::resolve(self.e2e_update_hooks)?;
         let version = naming::resolve_version(self.version.as_deref());
 
         let artifact: PathBuf = match self.kind {
-            PackageKind::Msi => msi::MsiPackager::build(&version)?,
-            PackageKind::Zip => zip::ZipPackager::build(&version)?,
-            PackageKind::Deb => deb::DebPackager::build(&version)?,
-            PackageKind::AppImage => appimage::AppImagePackager::build(&version)?,
-            PackageKind::Tarball => tarball::TarballPackager::build(&version)?,
+            PackageKind::Msi => msi::MsiPackager::build(&version, flavor)?,
+            PackageKind::Zip => zip::ZipPackager::build(&version, flavor)?,
+            PackageKind::Deb => deb::DebPackager::build(&version, flavor)?,
+            PackageKind::AppImage => appimage::AppImagePackager::build(&version, flavor)?,
+            PackageKind::Tarball => tarball::TarballPackager::build(&version, flavor)?,
         };
 
         let dist_dir = artifact
@@ -80,8 +87,23 @@ mod tests {
         let command = dispatch(&Command::Package {
             kind: PackageKind::Deb,
             version: None,
+            e2e_update_hooks: false,
         });
         assert_eq!(command.name(), "package");
+    }
+
+    #[test]
+    fn the_hooks_flag_is_parsed_and_off_by_default() {
+        use clap::Parser;
+
+        let parse = |args: &[&str]| match crate::cli::Cli::try_parse_from(args).unwrap().command {
+            Command::Package {
+                e2e_update_hooks, ..
+            } => e2e_update_hooks,
+            other => panic!("{other:?}"),
+        };
+        assert!(!parse(&["xtask", "package", "zip"]));
+        assert!(parse(&["xtask", "package", "zip", "--e2e-update-hooks"]));
     }
 
     #[test]

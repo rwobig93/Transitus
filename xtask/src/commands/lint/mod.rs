@@ -3,12 +3,13 @@
 
 mod dev_only_features;
 
-use super::{XtaskCommand, run_streaming, workspace_root};
+use super::{FeaturePass, XtaskCommand, run_streaming, workspace_root};
 use anyhow::Result;
 use dev_only_features::DevOnlyFeatureCheck;
 
 /// Runs the dev-only-feature check, then
-/// `cargo clippy --workspace --all-targets -- -D warnings`.
+/// `cargo clippy --workspace --all-targets -- -D warnings`, then the same for each
+/// [`FeaturePass`] with its feature on.
 pub struct LintCommand;
 
 impl XtaskCommand for LintCommand {
@@ -20,17 +21,27 @@ impl XtaskCommand for LintCommand {
         let workspace_root = workspace_root();
         DevOnlyFeatureCheck::from_workspace(&workspace_root)?.check_workspace(&workspace_root)?;
 
+        const DENY_WARNINGS: [&str; 3] = ["--", "-D", "warnings"];
         run_streaming(
             "cargo",
             &[
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        )
+                &["clippy", "--workspace", "--all-targets"][..],
+                &DENY_WARNINGS,
+            ]
+            .concat(),
+        )?;
+        for pass in FeaturePass::ALL {
+            run_streaming(
+                "cargo",
+                &[
+                    &["clippy", "--all-targets"][..],
+                    &pass.cargo_args(),
+                    &DENY_WARNINGS,
+                ]
+                .concat(),
+            )?;
+        }
+        Ok(())
     }
 }
 

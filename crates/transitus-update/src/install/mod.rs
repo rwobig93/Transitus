@@ -484,7 +484,8 @@ impl UpdateInstaller {
         let guard = RollbackGuard::new(checker.current_version().clone());
         Self {
             checker,
-            keys: TrustedKeys::embedded(),
+            // The release keys, or the test key of an e2e hooks build (15-9).
+            keys: TrustedKeys::for_build(),
             guard,
             target,
             download_dir: download_dir.into(),

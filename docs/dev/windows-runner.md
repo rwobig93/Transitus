@@ -2,7 +2,7 @@
 
 Audience: developers/maintainers registering the `windows`-tagged GitLab Runner used by 1-4/1-7/1-8 for MSI packaging and Windows-target builds
 
-This runner uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX and git-cliff pre-installed once, ahead of time
+This runner uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
 
 ## Prerequisites
 
@@ -27,6 +27,7 @@ This installs (or repairs, if re-run):
 - the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --global wix` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
 - WiX v5 as a global `dotnet` tool
 - `git-cliff`, downloaded as a pinned, sha256-verified release binary
+- `cargo-about`, downloaded as a pinned, sha256-verified release binary (`cargo xtask package` runs `cargo about generate` for the third-party notices, so both `package:zip` and `package:msi` need it)
 - the weekly `Transitus CI target cleanup` scheduled task (see [Stale target cleanup](#5-stale-target-cleanup))
 
 The script is idempotent: re-running it after a partial or failed run only performs the steps still needed, and does not reinstall tools already at the pinned version
@@ -51,6 +52,7 @@ cl
 dotnet --list-sdks
 wix --version
 git-cliff --version
+cargo-about --version
 ```
 
 `rustc --version` must contain the channel pinned in `rust-toolchain.toml`. `cl` with no arguments prints the MSVC compiler banner if it resolved correctly

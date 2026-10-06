@@ -4,7 +4,7 @@ Idempotently provisions a Windows shell-executor GitLab Runner host for Transitu
 
 .DESCRIPTION
 Installs (or repairs) the Rust toolchain pinned by rust-toolchain.toml, the Visual Studio
-Build Tools C++ workload, the .NET SDK, WiX v5 and git-cliff, then reports what landed on
+Build Tools C++ workload, the .NET SDK, WiX v5, git-cliff and cargo-about, then reports what landed on
 PATH. Every step checks current state before acting, so re-running this script on an
 already provisioned host is a no-op except for version drift (in which case the drifted
 tool is brought back to the pinned version).
@@ -23,12 +23,21 @@ does not publish a checksum file for its Windows assets, so this hash is self-co
 the exact asset downloaded on 2026-09-28; re-verify against the release page if you bump
 GitCliffVersion.
 
+.PARAMETER CargoAboutVersion
+cargo-about version to install; `cargo xtask package` runs `cargo about generate` for the
+third-party notices. Kept in sync by hand with CARGO_ABOUT_VERSION in ci/linux/Dockerfile.
+
+.PARAMETER CargoAboutSha256
+sha256 of the pinned cargo-about x86_64-pc-windows-msvc.tar.gz release asset, self-computed
+from the exact asset downloaded on 2026-10-05 (it matches the digest GitHub lists for the
+asset); re-verify against the release page if you bump CargoAboutVersion.
+
 .PARAMETER WixVersion
 WiX .NET tool version to install. Pinned to the v5 branch (not v6+, which carries an Open
 Source Maintenance Fee above US$10k revenue - see temp/research/stack-validation.md).
 
 .PARAMETER ToolsRoot
-Directory this script installs its own downloaded tools (git-cliff and the stale target
+Directory this script installs its own downloaded tools (git-cliff, cargo-about and the stale target
 cleanup script) into.
 
 .PARAMETER BuildsRoot
@@ -66,6 +75,14 @@ param(
 
 	[Parameter(Mandatory = $false)]
 	[ValidateNotNullOrEmpty()]
+	[string]$CargoAboutVersion = "0.9.2",
+
+	[Parameter(Mandatory = $false)]
+	[ValidateNotNullOrEmpty()]
+	[string]$CargoAboutSha256 = "1c03e5890238562497c2d89a3b75b02560af349c1fc3e713d3284f532a5cd748",
+
+	[Parameter(Mandatory = $false)]
+	[ValidateNotNullOrEmpty()]
 	[string]$WixVersion = "5.0.2",
 
 	[Parameter(Mandatory = $false)]
@@ -92,7 +109,7 @@ try {
 	$rustChannel = [RustToolchain]::ReadChannel($toolchainPath)
 	[Logger]::Logger.LogDisplay("Pinned Rust channel (from $toolchainPath): $rustChannel", "Cyan")
 
-	$setup = [WindowsRunnerSetup]::new($RepoRoot, $rustChannel, $GitCliffVersion, $GitCliffSha256, $WixVersion, $ToolsRoot, $BuildsRoot, $dryRun)
+	$setup = [WindowsRunnerSetup]::new($RepoRoot, $rustChannel, $GitCliffVersion, $GitCliffSha256, $CargoAboutVersion, $CargoAboutSha256, $WixVersion, $ToolsRoot, $BuildsRoot, $dryRun)
 
 	$results = [ordered]@{
 		Rustup       = $setup.EnsureRustup()
@@ -100,6 +117,7 @@ try {
 		DotNetSdk    = $setup.EnsureDotNetSdk()
 		Wix          = $setup.EnsureWix()
 		GitCliff     = $setup.EnsureGitCliff()
+		CargoAbout   = $setup.EnsureCargoAbout()
 		CleanupTask  = $setup.EnsureCleanupTask()
 	}
 
@@ -358,6 +376,8 @@ class WindowsRunnerSetup {
 	[string]$RustChannel
 	[string]$GitCliffVersion
 	[string]$GitCliffSha256
+	[string]$CargoAboutVersion
+	[string]$CargoAboutSha256
 	[string]$WixVersion
 	[string]$ToolsRoot
 	[string]$BuildsRoot
@@ -368,11 +388,13 @@ class WindowsRunnerSetup {
 	static [int]$CleanupMaxAgeDays = 2
 	static [string]$CleanupStartTime = "03:00"
 
-	WindowsRunnerSetup([string]$RepoRoot, [string]$RustChannel, [string]$GitCliffVersion, [string]$GitCliffSha256, [string]$WixVersion, [string]$ToolsRoot, [string]$BuildsRoot, [bool]$DryRun) {
+	WindowsRunnerSetup([string]$RepoRoot, [string]$RustChannel, [string]$GitCliffVersion, [string]$GitCliffSha256, [string]$CargoAboutVersion, [string]$CargoAboutSha256, [string]$WixVersion, [string]$ToolsRoot, [string]$BuildsRoot, [bool]$DryRun) {
 		$this.RepoRoot = $RepoRoot
 		$this.RustChannel = $RustChannel
 		$this.GitCliffVersion = $GitCliffVersion
 		$this.GitCliffSha256 = $GitCliffSha256
+		$this.CargoAboutVersion = $CargoAboutVersion
+		$this.CargoAboutSha256 = $CargoAboutSha256
 		$this.WixVersion = $WixVersion
 		$this.ToolsRoot = $ToolsRoot
 		$this.BuildsRoot = $BuildsRoot
@@ -597,6 +619,64 @@ class WindowsRunnerSetup {
 		}
 	}
 
+	[bool] EnsureCargoAbout() {
+		try {
+			$existing = Get-Command "cargo-about" -ErrorAction SilentlyContinue
+			if ($existing) {
+				$versionOutput = & cargo-about --version
+				if ($versionOutput -match [regex]::Escape($this.CargoAboutVersion)) {
+					[Logger]::Logger.LogPause("cargo-about $($this.CargoAboutVersion) already installed")
+					return $true
+				}
+			}
+
+			$installDir = Join-Path $this.ToolsRoot "cargo-about"
+			[Logger]::Logger.LogLoading("Installing cargo-about $($this.CargoAboutVersion) into $installDir")
+
+			$assetName = "cargo-about-$($this.CargoAboutVersion)-x86_64-pc-windows-msvc"
+			if ($this.DryRun) {
+				[Logger]::Logger.LogDisplay("[WhatIf] Would download, sha256-verify and extract $assetName.tar.gz into $installDir", "DarkGray")
+				return [PathEnvironment]::EnsureOnPath($installDir, [System.EnvironmentVariableTarget]::Machine, $true)
+			}
+
+			New-Item -ItemType Directory -Path $this.ToolsRoot -Force | Out-Null
+			$archiveUrl = "https://github.com/EmbarkStudios/cargo-about/releases/download/$($this.CargoAboutVersion)/$assetName.tar.gz"
+			$archivePath = Join-Path $this.ToolsRoot "cargo-about-$($this.CargoAboutVersion).tar.gz"
+
+			Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath -UseBasicParsing
+
+			$actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash
+			if ($actualHash -ne $this.CargoAboutSha256.ToUpperInvariant()) {
+				throw "cargo-about download sha256 mismatch: expected $($this.CargoAboutSha256), got $actualHash"
+			}
+
+			$extractDir = Join-Path $this.ToolsRoot "cargo-about-extract"
+			if (Test-Path $extractDir) {
+				Remove-Item -Path $extractDir -Recurse -Force
+			}
+			New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+			# System32 tar.exe ships with Windows 10 and later (Git tar would read C: as a host); Expand-Archive only reads zip.
+			& (Join-Path $env:SystemRoot "System32\tar.exe") -xzf $archivePath -C $extractDir
+			if ($LASTEXITCODE -ne 0) {
+				throw "tar.exe extraction of $archivePath failed with exit code $LASTEXITCODE"
+			}
+
+			if (Test-Path $installDir) {
+				Remove-Item -Path $installDir -Recurse -Force
+			}
+			New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+			Copy-Item -Path (Join-Path $extractDir "$assetName\cargo-about.exe") -Destination $installDir -Force
+
+			Remove-Item -Path $archivePath -Force
+			Remove-Item -Path $extractDir -Recurse -Force
+
+			return [PathEnvironment]::EnsureOnPath($installDir, [System.EnvironmentVariableTarget]::Machine, $false)
+		} catch {
+			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
+			return $false
+		}
+	}
+
 	# Registers (or updates when it drifts) a weekly SYSTEM task that removes stale Transitus
 	# target directories under the builds root. Backstop for jobs cancelled or killed before
 	# their own after_script cleanup ran. The deletion path is built by the generated script
@@ -677,7 +757,7 @@ class WindowsRunnerSetup {
 
 	[void] ReportPath() {
 		[Logger]::Logger.LogDisplay("PATH resolution summary:", "Cyan")
-		foreach ($tool in @("rustup", "cargo", "rustc", "cl", "wix", "git-cliff")) {
+		foreach ($tool in @("rustup", "cargo", "rustc", "cl", "wix", "git-cliff", "cargo-about")) {
 			$resolved = Get-Command $tool -ErrorAction SilentlyContinue
 			if ($resolved) {
 				[Logger]::Logger.LogDisplay("  $tool -> $($resolved.Source)", "Green")

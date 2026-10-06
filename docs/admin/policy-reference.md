@@ -62,11 +62,9 @@ Strictness differs by setting, on purpose. `LocalApiEnabled`, `ForbidChangedIden
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
 | Changed server identities | `1` removes "accept the changed identity" from VNC, RDP and SSH host key prompts and refuses it in the protocol layers. See [changed-identity-policy.md](changed-identity-policy.md) | Yes |
-| Update checks | `0` makes no request to the update server at all and refuses installs. `1` keeps checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Engine only: in-app update checks are not active in this build |
-| Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Engine only |
-| Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window, see below | Engine only |
-
-"Engine only" means the policy is parsed, validated and enforced by the update engine (`crates/transitus-update`), but no part of the app calls that engine yet, so setting these keys changes nothing a user can see today. Setting them now means they apply as soon as in-app updates are switched on
+| Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
+| Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
+| Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window, see below | Yes |
 
 ### Proxy values
 

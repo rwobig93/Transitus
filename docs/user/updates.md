@@ -2,11 +2,109 @@
 
 Audience: people who use Transitus and want to know how it is updated
 
-## Status in this build
+Transitus looks for new stable releases by itself, shows a notice in the status bar when one exists and installs it when you say so. Every update is checked against the project's signature before anything is installed, and your sessions and settings stay where they are. An administrator can turn updates off or set the schedule ([admin policy](../admin/update-check-policy.md))
 
-In-app update checks and installs are not active in this build. Transitus does not look for new versions, shows no update notice and installs nothing on its own. The update engine (`crates/transitus-update`) is built and tested, but no part of the app calls it yet, and there is no update setting in the Settings screen
+## Install an update
 
-Until that changes, update by hand:
+1. When a new version exists, the status bar shows `Update 1.2.0 available`. Choose it to open **Update available**, which lists the versions, the download size, what installing does for your install type and the release notes (plain text)
+2. Choose **Install now** (**Download now** for a Debian package). Transitus downloads the package, shows the progress and verifies it. **Close** hides the dialog and the download goes on. **Cancel download** stops it, and **Resume** continues where it left off
+3. If sessions are open, Transitus asks first: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
+4. Finish as your install type needs, see [what happens per install type](#what-happens-per-install-type)
+
+The check itself only finds out that a newer version exists. Nothing is downloaded until you choose to install
+
+## What the status bar says
+
+| Status bar | Meaning | Choose it to |
+| --- | --- | --- |
+| `Update X available` | A newer version exists | See the details and install |
+| `Downloading update N percent` | The package is coming in | See progress, cancel |
+| `Download paused` | The download was stopped | Resume |
+| `Installing update` | The update is being applied | Wait |
+| `Restart to finish the update` | Installed, takes effect on restart | **Restart now** or **Later** |
+| `Update X downloaded` | A Debian package was downloaded and verified | Copy the install command |
+| `Update X installs on next start` | You chose **Install on next start** | Install now instead |
+| `Update X installs when sessions close` | Automatic mode waits for your last session to close | Install now instead |
+| `Update failed` or `Update check failed` | See the sentence in the dialog | **Retry** where offered |
+| `Update X installed` or `Update X was not installed` | Result of a Windows Installer run, shown once on the next start | Read what to do next |
+
+A check that fails in the background stays quiet until the third one in a row. A check you start yourself always reports its result
+
+## What each button does
+
+| Button | Effect |
+| --- | --- |
+| **Install now** | Starts the install. **Download now** for a Debian package, which only downloads |
+| **Remind me tomorrow** | Hides this version from background checks for 24 hours |
+| **Skip this version** | Hides this version from background checks until a newer one is released. **Check now** in Settings still shows it |
+| **Release page** | Opens the release page in your browser (only an https page on the release server opens) |
+| **Close** | Closes the dialog and changes nothing |
+| **Open log folder** | Shows the log folder, or the installer log folder after a failed Windows Installer run |
+| **Copy command** | Copies the `sudo apt install` command of a downloaded Debian package |
+| **Restart now** / **Later** | Restarts into the new version now, or keeps working in the old one |
+
+## What happens per install type
+
+Settings shows your install type under **Updates** ([Settings](settings.md#updates))
+
+| Install type | When you choose Install now | In automatic mode |
+| --- | --- | --- |
+| Windows MSI, per-user | Transitus asks to close, Windows Installer installs the update with only a progress window and Transitus starts again. No approval prompt | The same, inside the install window |
+| Windows MSI, per-machine | Transitus asks to close, Windows asks for administrator approval (the UAC prompt), then Transitus closes while Windows Installer installs. Declining the prompt changes nothing | Never installs on its own: notify only |
+| Windows portable zip, Linux tarball | The update is installed at once and takes effect when you restart. The previous version stays in `.transitus-update/rollback-<version>` next to the program, and your `data` folder is not touched | The same, inside the install window |
+| AppImage | The `.AppImage` file is replaced and takes effect when you restart. The previous file stays next to it as `<file>.previous` | The same, inside the install window |
+| Debian package | Transitus downloads and verifies the package, then shows the command to install it with root rights: `sudo apt install <file>.deb`. It never runs `sudo` itself | Never installs on its own |
+| Anything else (a development build, a moved program) | Not possible. The dialog offers the release page | Notify only |
+
+If an install fails part way, Transitus undoes the change. If it cannot fully undo it, the message names the folder that holds the previous files
+
+## Notify or automatic
+
+The default is notify: Transitus tells you about a new version and installs nothing until you say so. In **Settings**, **Update mode** can be set to **Automatic: install in a daily window** (default 02:00 to 04:00, local time, the same window every day), unless an administrator manages it. In automatic mode Transitus installs only
+
+- inside the daily window, and
+- while no session is open. If an update comes due while you are connected, it waits until you close your last session, even if the window has ended by then, or until the next start
+
+Versions you skipped or postponed, and versions that failed to start before, are never installed unattended
+
+## If the new version does not start
+
+After a portable or AppImage update, Transitus counts the starts of the new version until its main window has stayed up for 30 seconds. On the third start without that, a dialog asks whether to go back to the previous version. **Roll back to X** restores it and starts it. The failed version is still announced later, but never installed by itself. **Keep trying** asks again after three more starts. Nothing is reverted without your answer
+
+If no dialog can be shown (no desktop, no dialog tool), Transitus prints the command and starts anyway. Run it from a terminal, with the installed `transitus` program, to go back
+
+```bash
+transitus --rollback-update
+```
+
+It prints `transitus: rolled back from <new> to <old>; start Transitus again` and exits 0, or exits 2 when no update is waiting for a healthy start, or 3 when the files could not be moved back. The Windows MSI and the Debian package have no rollback copy: see below
+
+## Go back to an older version by hand
+
+Your sessions and settings stay where they are
+
+- Windows MSI: uninstall the newer version first, then run the older MSI. Windows Installer refuses to install an older version over a newer one
+- Windows portable zip, Linux tarball: close Transitus, move the contents of `.transitus-update/rollback-<version>` back into the install folder and keep `data`. The replaced files of the newer version are in `.transitus-update/failed-<version>`
+- AppImage: close Transitus and rename `<file>.previous` to `<file>`
+- Other cases: download the older release from the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases) and install it as for a first install
+
+## Check from the command line
+
+`transitus --check-for-updates` runs one check and prints one line. It downloads and installs nothing, opens no window and is safe while Transitus runs. It follows the same admin policy and proxy as the app
+
+```bash
+transitus --check-for-updates
+```
+
+```text
+transitus 0.90.0: update available 0.91.0 (portable)
+```
+
+Add `--json` for one JSON line with `status`, `current_version`, `latest_version`, `install_kind` and `error_class`. The exit code tells the result and is not the `transitus-cli` code. See [update check policy](../admin/update-check-policy.md#check-from-a-script) for the table
+
+## Update by hand
+
+For a copy Transitus cannot update itself, or when updates are turned off
 
 1. Open the releases page at <https://gitlab.wobig.tech/applications/transitus/-/releases>
 2. Download the package that matches how you installed Transitus (the table below)
@@ -22,37 +120,10 @@ Until that changes, update by hand:
 | AppImage | `transitus-<version>-linux-x86_64.AppImage` | Replacing the old file |
 | Linux portable tarball | `transitus-<version>-linux-x86_64.tar.gz` | Extracting it over the old folder, keeping the `data` folder |
 
-Your sessions and settings stay where they are. To go back to an older version on Windows with an MSI, uninstall the newer one first: Windows Installer refuses to install an older version over a newer one
+## What Transitus checks and sends
 
-## What the update engine does
-
-This describes what the finished feature will do, as the engine is written today. It is not available yet
-
-- It checks for a new stable release every 24 hours (an administrator can change the interval). It asks the project's release server over https for the latest release and sends nothing but a `User-Agent` of `Transitus/<version>`. Pre-releases are ignored
-- A check only finds out that a newer version exists. Nothing is downloaded until an install is started
-- Before installing, it verifies the release manifest's signature against keys built into Transitus, refuses any version that is not newer than the one running, and checks the package's size and SHA-256 against the signed manifest. If anything fails, your installed version is left alone
-- It follows your system proxy settings unless a proxy is configured in Transitus, and an administrator's proxy policy wins over both
-
-### Notify or automatic
-
-The default is notify: Transitus tells you about a new version and installs nothing until you say so. Automatic mode is for administrators and power users (a setting in the settings file or an admin policy). In automatic mode Transitus installs only
-
-- inside a daily time window (local time, the same window every day, no day-of-week choice), and
-- while no session is open. If an update comes due while you are connected, it waits until you close your last session, even if the window has ended by then, or until the next start
-
-### What happens per install type
-
-| Install type | Automatic mode | When you start the install yourself |
-| --- | --- | --- |
-| Windows MSI, per-user | Installs with only a progress window and no approval prompt, then Transitus exits so Windows Installer can replace its files | Same |
-| Windows MSI, per-machine | Never installs on its own: notify only | Windows asks for administrator approval (the UAC prompt) |
-| Windows portable zip, Linux tarball | Installed from the downloaded archive and takes effect when you restart. The previous version stays in `.transitus-update/rollback-<version>` next to the program, and your `data` folder is not touched | Same |
-| AppImage | Replaces the `.AppImage` file and takes effect when you restart. The previous file stays next to it as `<file>.previous` | Same |
-| Debian package | Never installs on its own: Transitus downloads and verifies the package, and you install it with root rights (`sudo apt install ./<file>.deb`) | Same |
-| Anything else (a development build, a moved program) | Notify only | Not possible |
-
-Transitus asks for administrator approval only for a per-machine MSI that you started yourself, and it never runs `sudo` or otherwise escalates on Linux. If an install fails part way, it undoes the change; if it cannot fully undo it, it tells you where the previous files are
-
-## For administrators
-
-An administrator can turn update checks off completely or set the interval and the mode with admin policy ([update policy](../admin/update-check-policy.md), [all policy settings](../admin/policy-reference.md)). Those settings are read and checked today, and take effect once in-app updates are switched on
+- A check asks the project's release server over https for the latest stable release and sends nothing but a `User-Agent` of `Transitus/<version>`. Pre-releases are ignored. The default interval is 24 hours
+- Before installing, Transitus verifies the release manifest's signature against keys built into it, refuses any version that is not newer than the one running, and checks the package's size and SHA-256 against the signed manifest. If anything fails, your installed version is left alone
+- Release notes come from the signed manifest and are shown as plain text
+- Updates follow your system proxy settings unless a proxy is set in Transitus, and an administrator's proxy policy wins over both
+- Downloads, the update state and Windows Installer logs are in the `updates` folder of the data folder ([where files live](settings.md#where-files-live)). Transitus logs are in `logs`

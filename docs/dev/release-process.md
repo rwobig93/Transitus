@@ -38,9 +38,9 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
 | `package:*` | tag | none | builds MSI, zip, deb, AppImage and tarball ([`ci/package.yml`](../../ci/package.yml)) |
-| `merge-sha256sums` | tag | none | `xtask release-manifest` -> canonical `SHA256SUMS` + `release-manifest.json` |
+| `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.md` -> canonical `SHA256SUMS` + `release-manifest.json` with the notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | `xtask release-notes` -> `release-notes.md` for this tag only |
-| `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig` |
+| `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
 | `publish-release` | tag | `CI_JOB_TOKEN` only | [`publish-release.sh`](../../scripts/release/publish-release.sh): verify, upload, `glab release create` |
 
 Release jobs only run on protected refs: `main` push pipelines, and tags matching `^v[0-9]+\.[0-9]+\.[0-9]+$` with `CI_COMMIT_REF_PROTECTED == "true"`
@@ -52,10 +52,18 @@ Every asset is uploaded to the Generic Package Registry as package `transitus`, 
 - `transitus-X.Y.Z-windows-x86_64.msi`, `transitus-X.Y.Z-windows-x86_64.zip`
 - `transitus-X.Y.Z-linux-x86_64.deb`, `transitus-X.Y.Z-linux-x86_64.AppImage`, `transitus-X.Y.Z-linux-x86_64.tar.gz`
 - `SHA256SUMS` - `sha256sum -c` format, one line per package
-- `release-manifest.json` - schema version, name, version, tag, commit, and each asset's name, kind, OS, architecture, size and SHA-256
+- `release-manifest.json` - schema version, name, version, tag, commit, each asset's name, kind, OS, architecture, size and SHA-256, and the `release_notes`
 - `release-manifest.json.minisig` - minisign signature by key `23E96C26D7128E8C`
 
-The manifest carries the version so the update client can refuse a version lower than or equal to the installed one. The `transitus-update` crate finds the latest release, verifies this manifest against either embedded minisign key, checks each asset SHA256 and installs per install type, but the app does not call it yet. The user and admin pages for updates are [Updates](../user/updates.md) and [Update check policy](../admin/update-check-policy.md)
+The manifest carries the version so the update client can refuse a version lower than or equal to the installed one. The app calls the `transitus-update` crate, which finds the latest release, verifies this manifest against either embedded minisign key when it checks (a bad signature is never announced), verifies it again before installing, checks the asset size and SHA256 and installs per install type. The user and admin pages for updates are [Updates](../user/updates.md) and [Update check policy](../admin/update-check-policy.md)
+
+#### Signed release notes
+
+The notes the update dialog shows come from the signed manifest, not from the unsigned GitLab release description, so they are as trustworthy as the version and the hashes. They are shown as plain text
+
+- `xtask release-manifest --notes-file <file>` reads `release-notes.md`, turns CRLF into LF, drops control characters other than newline and tab, trims it and cuts it to 16 KiB at a character boundary, ending a cut text with a `...` line. The result is the `release_notes` string of the manifest, which stays schema version 1 (an optional, additive field, so older clients ignore it). In a tag pipeline (`CI_COMMIT_TAG` set) a missing flag, a missing file or empty notes fail the command. Elsewhere the field is left out with a warning
+- `sign-manifest.sh` signs the whole file, so the notes are covered. In a tag pipeline it refuses a manifest without non-empty `release_notes`, before any secret is read
+- `publish-release.sh` fails unless the signed notes equal `release-notes.md`, or are its first 16 KiB followed by the `...` line. The same text is still published as the release description for people on the release page. Notes that needed cleaning (a CR or a control character) fail the check, so keep `release-notes.md` clean
 
 Every package contains the `LICENSE` and a `THIRD-PARTY-NOTICES` file generated at build time, see [Third-party notices](build.md#third-party-notices)
 
@@ -83,7 +91,7 @@ Both secret keys are held offline by the maintainer. `sign-manifest` refuses to 
 - **Tag creation** uses `RELEASE_TOKEN`, a project access token, because `CI_JOB_TOKEN` cannot push tags. The token is passed to git through a credential helper that reads it from the environment, so it never appears in a URL, argument or config file
 - **No secret during compilation** - protected variables reach every job on a protected ref, including `package:*`, which compiles third-party crates. Each secret is therefore also limited to a GitLab environment scope, and only the job that needs it declares that environment with `action: prepare` (grants the environment's variables without recording a deployment). Those jobs build nothing: the version and manifest are computed by secret-free jobs first
 - **Signing key handling** - `sign-manifest.sh` forces `set +x`, fails closed if either variable is missing or empty, decodes the key into a `0700` directory on `/dev/shm` (tmpfs, never inside the project directory), pipes the password to minisign on stdin, runs minisign with both variables removed from its environment, and deletes the key in an `EXIT` trap that also fires on `INT`/`TERM`/`HUP`. The job's `after_script` removes the same temp pattern again if the shell was killed outright
-- **Publish gates** - `publish-release.sh` refuses to upload anything unless every asset matches `SHA256SUMS`, the manifest signature verifies against the committed public key, and the manifest version matches the tag. `glab release create --no-update` makes a re-run fail instead of rewriting a published release
+- **Publish gates** - `publish-release.sh` refuses to upload anything unless every asset matches `SHA256SUMS`, the manifest signature verifies against the committed public key, the manifest version matches the tag, and the signed release notes match `release-notes.md`. `glab release create --no-update` makes a re-run fail instead of rewriting a published release
 - **No re-tag loop** - `tag-release` only matches branch push pipelines, `tag-release.sh` refuses to run when `CI_COMMIT_TAG` is set, and a tag push adds no commit to `main`
 - **Races** - `tag-release` uses `resource_group: release-tagging`, skips when the tag already exists on the remote, and skips when its commit is no longer the tip of `main` (the newer pipeline tags instead)
 - Do not enable `CI_DEBUG_TRACE` on release pipelines: it dumps job variables into the log
@@ -139,11 +147,13 @@ Release notes for an existing tag:
 cargo xtask release-notes --tag v0.1.0
 ```
 
-Canonical `SHA256SUMS` and manifest from a directory of built packages (fails unless every package kind is present):
+Canonical `SHA256SUMS` and manifest from a directory of built packages (fails unless every package kind is present). `--notes-file` embeds the notes and is optional outside a tag pipeline, where the command warns and writes the manifest without them:
 
 ```bash
-cargo xtask release-manifest --dist target/package/dist --version 0.1.0 --output-dir target/release
+cargo xtask release-manifest --dist target/package/dist --version 0.1.0 --output-dir target/release --notes-file target/release/release-notes.md
 ```
+
+To try the updater against two real builds without a release, run the [update end-to-end test](build.md#update-end-to-end-test)
 
 Check the publish plan without uploading (needs the signed manifest and release notes in `target/release/`):
 

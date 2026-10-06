@@ -28,7 +28,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Import and export](user/import-export.md) | The engine, its formats and its status |
 | [Credential vault](user/vault.md) | How secrets are protected, and what works today |
 | [Settings and data folders](user/settings.md) | The settings screen, themes, where files live, backups |
-| [Updates](user/updates.md) | Update checks and installation (page to be added with update installation) |
+| [Updates](user/updates.md) | The update notice, what each button does, install types, automatic mode, going back, `transitus --check-for-updates` |
 
 ## Administrators
 
@@ -36,7 +36,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | --- | --- |
 | [Local automation API policy](admin/local-api-policy.md) | Turn the local API off |
 | [Changed server identities policy](admin/changed-identity-policy.md) | Forbid accepting a changed host key, certificate or VNC identity |
-| [Update check policy](admin/update-check-policy.md) | Control update checks |
+| [Update check policy](admin/update-check-policy.md) | Turn update checks off or set their schedule, proxy and firewall needs, `transitus --check-for-updates` for scripts |
 | [Kerberos](admin/kerberos.md) | Single sign-on for SSH |
 | [Smart cards on Linux](admin/smartcard-linux.md) | pcscd and polkit setup |
 | [RDP smart card sign-in](admin/rdp-smartcard-sign-in.md) | Signing in to RDP servers with a card |
@@ -50,9 +50,10 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Build, test and package](dev/build.md) | Toolchain, prerequisites, xtask, tests, packages, third-party notices |
 | [Architecture](dev/architecture.md) | Crates, layers, security and extension seams, the strings catalog |
 | [Contributing](dev/contributing.md), [CONTRIBUTING.md](../CONTRIBUTING.md) | Workflow, checks, conventions, commit messages |
-| [Release process](dev/release-process.md) | Versioning, tagging, signing, publishing |
+| [Release process](dev/release-process.md) | Versioning, tagging, signing, publishing, the signed release notes |
 | [CI security](dev/ci-security.md) | Audit of the pipeline's security posture |
 | [Windows runner](dev/windows-runner.md) | Setting up the Windows GitLab runner |
+| [Update end-to-end test](../scripts/update-e2e/README.md) | Two real builds, a loopback release server, every install type and the failure cases |
 | [Linux runner](dev/linux-runner.md) | Pruning this project's stale volumes on the shared Linux docker runner |
 | [Smart card SSH manual checks](dev/smartcard-ssh-manual-checks.md) | Hardware verification steps |
 | [IME review](dev/ime-review.md) | CJK input method checks per platform, with the IME trace |
@@ -66,7 +67,6 @@ These parts exist in the code but are not available from the app yet, or are onl
 | --- | --- |
 | Credential vault | The vault library is complete. The app has no create or unlock flow, so it runs without a vault and asks for passwords when connecting ([Vault](user/vault.md)) |
 | Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
-| Updates | The update library checks, verifies (minisign, SHA256, version guard) and installs updates, but the app does not call it yet |
 | Color and highlight profiles | Editable, with a preview and a test box, but not applied to terminals. Terminal colors follow the app theme ([Profiles](user/profiles.md)) |
 | Keepalive | Protocol and TCP probes use the default profile. The custom text or key keepalive is saved but not sent |
 | Forwarding | Port, X11 and agent forwarding are implemented in the SSH engine. No session setting, panel or script call enables them ([Forwarding](user/forwarding.md)) |

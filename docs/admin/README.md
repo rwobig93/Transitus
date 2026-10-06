@@ -17,7 +17,7 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 
 | Page | Policy |
 | --- | --- |
-| [update-check-policy.md](update-check-policy.md) | `UpdatesEnabled`, `UpdateCheckIntervalHours` |
+| [update-check-policy.md](update-check-policy.md) | `UpdatesEnabled`, `UpdateCheckIntervalHours`, `UpdateMode` (and `transitus --check-for-updates`, proxy and firewall needs of updates) |
 | [local-api-policy.md](local-api-policy.md) | `LocalApiEnabled` |
 | [changed-identity-policy.md](changed-identity-policy.md) | `ForbidChangedIdentityUpdate` |
 | [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | `RdpSmartCardNlaFallback` (and how smart card sign-in to RDP works) |
@@ -38,7 +38,6 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 
 ## Known gaps
 
-- In-app update checks and installs are not active in this build. The update policy keys are accepted and take effect once the app uses the update engine
 - No policy key exists for legacy SSH algorithms, SSH port forwarding or turning diagnostic logging off, and `LogLevel` is accepted but not yet applied
 - The Group Policy template has not been loaded into the Group Policy editor yet, and there is no Intune or MDM mapping
 - The Windows binaries are not Authenticode-signed

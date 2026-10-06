@@ -748,6 +748,7 @@ impl App {
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
+                let main = self.updates.overlay(main, Message::Updates);
                 let main = self.rdp.overlay(main, Message::Rdp);
                 self.sessions.overlay(main, Message::Session)
             }
@@ -828,7 +829,10 @@ impl App {
         let mut slots = layout::Slots {
             toolbar: Some(toolbar.into()),
             workspace,
-            status: Some(layout::status_bar(status)),
+            status: Some(
+                self.updates
+                    .status_line(layout::status_bar(status), Message::Updates),
+            ),
             ..layout::Slots::default()
         };
         let base = if session_list {
@@ -917,6 +921,7 @@ impl App {
             || self.profile_editors.is_open()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
+            || self.updates.is_modal()
     }
 
     /// Who receives the keyboard: decides whether Tab moves focus here or goes to the

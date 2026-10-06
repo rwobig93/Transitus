@@ -2078,6 +2078,255 @@ pub fn local_api_failed(reason: &str) -> String {
     format!("The local automation API could not start: {reason}")
 }
 
+// Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
+/// Marks in front of the status line indicator, so its state never rests on color alone.
+pub const UPDATE_MARK_AVAILABLE: &str = "[^]";
+pub const UPDATE_MARK_PROGRESS: &str = "[v]";
+pub const UPDATE_MARK_RESTART: &str = "[>]";
+pub const UPDATE_MARK_WAITING: &str = "[~]";
+pub const UPDATE_MARK_FAILED: &str = "[!]";
+pub const UPDATE_MARK_DONE: &str = "[ok]";
+
+pub fn update_available_indicator(version: impl Display) -> String {
+    format!("Update {version} available")
+}
+
+pub fn update_downloading_indicator(percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => format!("Downloading update {percent} percent"),
+        None => "Downloading update".to_owned(),
+    }
+}
+
+pub const UPDATE_INSTALLING_INDICATOR: &str = "Installing update";
+pub const UPDATE_RESTART_INDICATOR: &str = "Restart to finish the update";
+pub const UPDATE_FAILED_INDICATOR: &str = "Update failed";
+pub const UPDATE_CHECK_FAILED_INDICATOR: &str = "Update check failed";
+pub const UPDATE_PAUSED_INDICATOR: &str = "Download paused";
+
+pub fn update_downloaded_indicator(version: impl Display) -> String {
+    format!("Update {version} downloaded")
+}
+
+pub fn update_waiting_indicator(version: impl Display, at_next_start: bool) -> String {
+    if at_next_start {
+        format!("Update {version} installs on next start")
+    } else {
+        format!("Update {version} installs when sessions close")
+    }
+}
+
+pub fn update_notice_installed_indicator(version: impl Display) -> String {
+    format!("Update {version} installed")
+}
+
+pub fn update_notice_failed_indicator(version: impl Display) -> String {
+    format!("Update {version} was not installed")
+}
+
+// Update dialogs: buttons
+pub const UPDATE_INSTALL_NOW: &str = "Install now";
+pub const UPDATE_DOWNLOAD_NOW: &str = "Download now";
+pub const UPDATE_REMIND_TOMORROW: &str = "Remind me tomorrow";
+pub const UPDATE_SKIP_VERSION: &str = "Skip this version";
+pub const UPDATE_CLOSE: &str = "Close";
+pub const UPDATE_RELEASE_PAGE: &str = "Release page";
+pub const UPDATE_CANCEL_DOWNLOAD: &str = "Cancel download";
+pub const UPDATE_RESUME: &str = "Resume";
+pub const UPDATE_RETRY: &str = "Retry";
+pub const UPDATE_OPEN_LOG_FOLDER: &str = "Open log folder";
+pub const UPDATE_COPY_COMMAND: &str = "Copy command";
+pub const UPDATE_RESTART_NOW: &str = "Restart now";
+pub const UPDATE_RESTART_LATER: &str = "Later";
+pub const UPDATE_CONFIRM_CANCEL: &str = "Cancel";
+pub const UPDATE_INSTALL_NEXT_START: &str = "Install on next start";
+pub const UPDATE_CLOSE_AND_INSTALL: &str = "Close Transitus and install";
+
+pub fn update_close_sessions_and_install(sessions: usize) -> String {
+    format!("Close {} and install", count_noun(sessions, "session"))
+}
+
+// Update dialogs: details
+pub const UPDATE_DETAILS_TITLE: &str = "Update available";
+pub const UPDATE_NOTES_HEADING: &str = "What is new";
+pub const UPDATE_NO_NOTES: &str = "No release notes were published for this version";
+
+pub fn update_versions_line(running: impl Display, new: impl Display) -> String {
+    format!("You are running {running}. The new version is {new}")
+}
+
+pub fn update_size_line(bytes: u64) -> String {
+    format!("Download size: {}", update_bytes(bytes))
+}
+
+fn update_bytes(bytes: u64) -> String {
+    byte_size(usize::try_from(bytes).unwrap_or(usize::MAX))
+}
+
+pub const UPDATE_KIND_MSI_USER: &str = "Transitus closes, Windows Installer installs the update and Transitus starts again. No administrator approval is needed";
+pub const UPDATE_KIND_MSI_MACHINE: &str = "Windows asks for administrator approval, then Transitus closes while Windows Installer installs the update";
+pub const UPDATE_KIND_SWAP: &str = "The update is installed now and takes effect when you restart Transitus. The previous version is kept so it can be restored";
+pub const UPDATE_KIND_DEB: &str = "Transitus downloads and verifies the package. You install it with administrator rights using the command shown afterwards";
+pub const UPDATE_KIND_UNKNOWN: &str =
+    "This copy of Transitus cannot update itself. Download the new version from the release page";
+
+// Update dialogs: confirmations
+pub const UPDATE_CONFIRM_TITLE: &str = "Install the update?";
+pub const UPDATE_CONFIRM_MSI: &str =
+    "Transitus will close to install the update and starts again when it is done";
+pub const UPDATE_CONFIRM_NEXT_START: &str =
+    "If you do not close them now, the update installs the next time Transitus starts";
+pub const UPDATE_CONFIRM_NO_NEXT_START: &str =
+    "This update cannot install by itself, so it waits until you start it";
+
+pub fn update_confirm_sessions(sessions: usize) -> String {
+    let verb = if sessions == 1 { "is" } else { "are" };
+    format!("{} {verb} open", count_noun(sessions, "session"))
+}
+
+pub const UPDATE_RESTART_TITLE: &str = "Restart to finish the update";
+
+pub fn update_restart_line(version: impl Display) -> String {
+    format!("Transitus {version} is installed. Restart to start using it")
+}
+
+pub fn update_restart_sessions(sessions: usize) -> String {
+    let them = if sessions == 1 { "it" } else { "them" };
+    format!(
+        "{} open. Restarting closes {them}",
+        count_noun(sessions, "session")
+    )
+}
+
+// Update dialogs: progress
+pub const UPDATE_DOWNLOADING_TITLE: &str = "Downloading update";
+pub const UPDATE_DOWNLOAD_CONTINUES: &str = "The download continues if you close this window";
+pub const UPDATE_PAUSED_TITLE: &str = "Download paused";
+pub const UPDATE_PAUSED_LINE: &str = "The download was stopped. Resume continues where it left off";
+pub const UPDATE_INSTALLING_TITLE: &str = "Installing update";
+pub const UPDATE_INSTALLING_LINE: &str = "This takes a moment";
+pub const UPDATE_LAUNCHED_LINE: &str =
+    "Transitus is closing so Windows Installer can finish. It starts again when it is done";
+
+pub fn update_progress_line(done: u64, total: u64, percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => format!(
+            "{} of {} ({percent} percent)",
+            update_bytes(done),
+            update_bytes(total)
+        ),
+        None => update_bytes(done),
+    }
+}
+
+// Update dialogs: the deb download
+pub const UPDATE_MANUAL_TITLE: &str = "Update downloaded";
+pub const UPDATE_MANUAL_RUN: &str = "Install it with administrator rights";
+/// The command prefix shown for a downloaded `.deb`; the package path follows, quoted for a shell.
+pub const UPDATE_DEB_INSTALL_COMMAND: &str = "sudo apt install";
+
+pub fn update_manual_line(version: impl Display, package: &Path) -> String {
+    format!(
+        "Version {version} was downloaded and verified: {}",
+        package.display()
+    )
+}
+
+// Update dialogs: waiting installs
+pub fn update_waiting_title(version: impl Display) -> String {
+    format!("Update {version} is waiting")
+}
+
+pub const UPDATE_WAITING_NEXT_START: &str = "It installs the next time Transitus starts";
+pub const UPDATE_WAITING_SESSIONS: &str =
+    "It installs when your last session closes, or the next time Transitus starts";
+
+// Update dialogs: errors (a short sentence per class; nothing from the server is shown)
+pub const UPDATE_FAILED_TITLE: &str = "Update failed";
+pub const UPDATE_CHECK_FAILED_TITLE: &str = "Update check failed";
+pub const UPDATE_FAIL_NETWORK: &str =
+    "Transitus could not reach the update server. Check your connection and try again";
+pub const UPDATE_FAIL_SERVER: &str = "The update server is busy or not answering. Try again later";
+pub const UPDATE_FAIL_PROXY: &str =
+    "The proxy setting for updates cannot be used. Check it in the settings";
+pub const UPDATE_FAIL_REJECTED: &str =
+    "The download was rejected because it could not be verified. Nothing was changed";
+pub const UPDATE_FAIL_INVALID_RELEASE: &str =
+    "The release information is not usable. Nothing was changed";
+pub const UPDATE_FAIL_STORAGE: &str = "The update could not be saved to disk. Nothing was changed";
+pub const UPDATE_FAIL_POLICY: &str = "Updates are turned off by your administrator";
+pub const UPDATE_FAIL_NOT_NEWER: &str =
+    "The release is not newer than the version you run. Nothing was changed";
+pub const UPDATE_FAIL_UNSUPPORTED: &str =
+    "This copy of Transitus cannot update itself. Nothing was changed";
+pub const UPDATE_FAIL_NO_PACKAGE: &str =
+    "The release has no package for this installation. Nothing was changed";
+pub const UPDATE_FAIL_ELEVATION: &str = "Administrator approval was declined. Nothing was changed";
+pub const UPDATE_FAIL_RESTART_PENDING: &str =
+    "An update is already installed. Restart Transitus to finish it";
+pub const UPDATE_FAIL_APPLY: &str =
+    "The update could not be applied and was undone. Your installed version is unchanged";
+
+pub fn update_fail_not_writable(path: &Path) -> String {
+    format!(
+        "Transitus cannot write to {}. Nothing was changed",
+        path.display()
+    )
+}
+
+pub fn update_fail_no_space(path: &Path, needed: u64, available: u64) -> String {
+    format!(
+        "There is not enough free disk space in {}: {} needed, {} available. Nothing was changed",
+        path.display(),
+        update_bytes(needed),
+        update_bytes(available)
+    )
+}
+
+pub fn update_fail_rollback_incomplete(path: &Path) -> String {
+    format!(
+        "The update failed and could not be fully undone. The previous files are in {}",
+        path.display()
+    )
+}
+
+// Update dialogs: the result of an installer run, shown once on the next start
+pub fn update_notice_installed_title(version: impl Display) -> String {
+    format!("Transitus updated to {version}")
+}
+
+pub const UPDATE_NOTICE_INSTALLED_LINE: &str = "The update was installed and Transitus restarted";
+
+pub fn update_notice_failed_title(version: impl Display) -> String {
+    format!("Update {version} was not installed")
+}
+
+pub const UPDATE_NOTICE_NEXT_REBOOT: &str =
+    "Restart Windows to finish the update. Transitus keeps working until then";
+pub const UPDATE_NOTICE_NEXT_CANCELLED: &str = "The installation was cancelled. Install the update again from the update notice when you are ready";
+pub const UPDATE_NOTICE_NEXT_ROLLED_BACK: &str = "Windows Installer undid the change, so Transitus is unchanged. The installer log has the details";
+pub const UPDATE_NOTICE_NEXT_BUSY: &str =
+    "Another installation was running. Install the update again when it has finished";
+pub const UPDATE_NOTICE_NEXT_UNKNOWN: &str =
+    "The installer did not report a result. The installer log has the details";
+
+pub fn update_notice_log_line(log: &Path) -> String {
+    format!("Installer log: {}", log.display())
+}
+
+// Update dialogs: answers to a command the service did not take
+pub const UPDATE_FEEDBACK_BUSY: &str =
+    "Another update step is still running. Try again in a moment";
+pub const UPDATE_FEEDBACK_DISABLED: &str = "Updates are turned off by your administrator";
+pub const UPDATE_FEEDBACK_NO_UPDATE: &str = "That update is not on offer any more";
+pub const UPDATE_FEEDBACK_RESTART_PENDING: &str =
+    "An update is already installed. Restart Transitus to finish it";
+pub const UPDATE_FEEDBACK_NOT_AUTOMATIC: &str =
+    "This update cannot install by itself, so it waits until you start it";
+pub const UPDATE_FEEDBACK_NOTHING_TO_CANCEL: &str = "There is nothing to cancel";
+pub const UPDATE_FEEDBACK_SHUT_DOWN: &str = "Updates are shutting down";
+pub const UPDATE_FEEDBACK_OPEN_FAILED: &str = "Transitus could not open that";
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

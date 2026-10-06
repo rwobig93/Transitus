@@ -29,9 +29,12 @@
 //!
 //! # Seams for the other items
 //!
-//! - 15-7 (UI): read [`Updates::status`] in `view`, send commands through [`Updates::control`]
-//!   from new [`Message`] variants handled in [`Updates::update`], show and clear the one-time
-//!   [`Updates::take_msi_result`] notice, send [`Message::RestartNow`].
+//! - 15-7 (UI, done): `view.rs` turns the status into the status line indicator, `dialog.rs` is
+//!   the modal dialog (details, confirmations, progress, errors, restart) whose buttons are the
+//!   user-action [`Message`] variants; `App::view` draws [`Updates::status_line`] and
+//!   [`Updates::overlay`], `App::modal_open` asks [`Updates::is_modal`]. The one-time
+//!   [`Updates::take_msi_result`] notice is shown and dismissed there, and "Restart now" sends
+//!   [`Message::RestartNow`].
 //! - 15-8 (settings): `Check now`, the running version, install kind and last check come from
 //!   [`Updates::control`]; a saved setting reaches the service through the `Message::Settings`
 //!   route arm, which already calls [`Updates::settings_changed`].
@@ -45,12 +48,16 @@
 
 mod activity;
 mod control;
+mod dialog;
 mod exit;
+mod opener;
+mod view;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iced::advanced::widget::Id;
 use iced::{Task, window};
 use tokio::sync::mpsc;
 use transitus_core::paths::AppPaths;
@@ -63,6 +70,7 @@ use transitus_update::{
 
 pub use activity::OpenWork;
 pub use control::UpdateControl;
+use dialog::UpdateUi;
 use exit::ExitSlot;
 pub use exit::finish_exit;
 
@@ -72,15 +80,41 @@ use crate::window_modes::WindowModes;
 const HEALTHY_AFTER: Duration = Duration::from_secs(30);
 
 /// Every event the update wiring reacts to. See the module docs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// The service reported something (delivered in order, starting with its current status).
     Event(UpdateEvent),
     /// The app has been up for [`HEALTHY_AFTER`]: confirm a freshly updated version started well.
     HealthTimer,
     /// The user chose "Restart now" after an update that takes effect on restart.
-    #[allow(dead_code, reason = "15-7's restart question sends it")]
     RestartNow,
+
+    // ---- the update dialog (15-7, see `dialog`) ----
+    /// The status line indicator was pressed: open the dialog.
+    Open,
+    /// Answer of `FocusRestore::capture` when the dialog opened.
+    Remembered(Id),
+    /// Close the dialog (Close, Later, Escape).
+    Close,
+    /// Leave a confirmation for the details (Cancel, Escape).
+    Back,
+    /// Install now, Download now, Resume: ask the service to install.
+    Install,
+    /// The confirmation's primary button: close sessions or Transitus and install.
+    Proceed,
+    /// Install when Transitus next starts instead of closing sessions now.
+    InstallNextStart,
+    RemindTomorrow,
+    Skip,
+    CancelDownload,
+    /// Try the failed check or install again.
+    Retry,
+    ReleasePage,
+    OpenLogFolder,
+    /// Copy the `sudo apt install` command of a downloaded deb.
+    CopyCommand,
+    /// Dismiss the one-time installer result.
+    DismissNotice,
 }
 
 impl From<UpdateEvent> for Message {
@@ -119,7 +153,7 @@ pub struct Updates {
     activity: ActivitySnapshot,
     /// The latest status the service reported.
     status: UpdateStatus,
-    /// How the MSI install of the previous run ended, until 15-7 has shown it.
+    /// How the MSI install of the previous run ended, until the user dismisses the notice.
     msi_result: Option<MsiInstallResult>,
     /// The settings the service was last given, to forward only changes.
     sent: Option<(UpdateSettings, UpdateMode)>,
@@ -128,6 +162,8 @@ pub struct Updates {
     health: HealthGate,
     /// The app is closing for an update; no second exit is started.
     leaving: bool,
+    /// What the update dialog remembers (15-7).
+    ui: UpdateUi,
 }
 
 impl Default for Updates {
@@ -142,6 +178,7 @@ impl Default for Updates {
             exit: ExitSlot::default(),
             health: HealthGate::new(health::mark_healthy),
             leaving: false,
+            ui: UpdateUi::default(),
         }
     }
 }
@@ -183,6 +220,7 @@ impl Updates {
     /// Uses `control` as the service; `exit` is where the end of the GUI loop finds it.
     fn attach(&mut self, control: Arc<dyn UpdateControl>, paths: AppPaths, exit: ExitSlot) {
         self.status = control.status();
+        self.ui.observe(&self.status);
         exit.attach(Arc::clone(&control));
         self.control = Some(control);
         self.paths = Some(paths);
@@ -205,6 +243,22 @@ impl Updates {
                 Task::none()
             }
             Message::RestartNow => self.restart_now(windows),
+            // The update dialog's buttons (15-7, `dialog`).
+            ui @ (Message::Open
+            | Message::Remembered(_)
+            | Message::Close
+            | Message::Back
+            | Message::Install
+            | Message::Proceed
+            | Message::InstallNextStart
+            | Message::RemindTomorrow
+            | Message::Skip
+            | Message::CancelDownload
+            | Message::Retry
+            | Message::ReleasePage
+            | Message::OpenLogFolder
+            | Message::CopyCommand
+            | Message::DismissNotice) => self.ui_update(ui),
         }
     }
 
@@ -265,11 +319,13 @@ impl Updates {
 
     fn status_changed(&mut self, status: UpdateStatus, windows: &WindowModes) -> Task<Message> {
         let launched = matches!(status, UpdateStatus::InstallerLaunched { .. });
+        let focus = self.focus_target();
         self.status = status;
+        let ui = self.ui_status_changed(focus);
         if launched {
-            self.leave_for_installer(windows)
+            Task::batch([ui, self.leave_for_installer(windows)])
         } else {
-            Task::none()
+            ui
         }
     }
 

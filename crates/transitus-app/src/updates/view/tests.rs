@@ -1,0 +1,411 @@
+//! Tests of the plain values behind the update UI: which status shows which indicator, the plain
+//! text of release notes and the sentence for each class of failure.
+
+use std::path::PathBuf;
+
+use iced::keyboard::key::Named;
+use semver::Version;
+use transitus_update::install::MsiExitStatus;
+use transitus_update::{
+    DeferredUntil, InstallDecision, InstallError, UpdateCheckError, UpdateFailure, UpdateInfo,
+};
+
+use super::*;
+use crate::dialogs::keys::harness::Ui;
+
+fn v(major: u64, minor: u64) -> Version {
+    Version::new(major, minor, 0)
+}
+
+fn available() -> UpdateStatus {
+    UpdateStatus::Available {
+        info: Box::new(UpdateInfo {
+            version: v(1, 2),
+            running: v(1, 1),
+            download_size: Some(1024),
+            release_notes: None,
+            release_page: None,
+        }),
+        decision: InstallDecision::NotifyOnly,
+    }
+}
+
+fn failed_install(error: InstallError) -> UpdateStatus {
+    UpdateStatus::Failed {
+        error: UpdateFailure::Install(error),
+        retryable: false,
+    }
+}
+
+// ---- the indicator per status --------------------------------------------------------------------
+
+#[test]
+fn statuses_with_nothing_to_say_show_no_indicator() {
+    for status in [
+        UpdateStatus::Disabled,
+        UpdateStatus::Idle { last_check: None },
+        UpdateStatus::Checking,
+        UpdateStatus::UpToDate,
+    ] {
+        assert_eq!(Indicator::of_status(&status), None, "{status:?}");
+    }
+}
+
+#[test]
+fn each_status_with_news_shows_its_own_text_and_a_mark() {
+    let cases = [
+        (
+            available(),
+            strings::UPDATE_MARK_AVAILABLE,
+            "Update 1.2.0 available",
+        ),
+        (
+            UpdateStatus::Downloading {
+                done: 42,
+                total: 100,
+            },
+            strings::UPDATE_MARK_PROGRESS,
+            "Downloading update 42 percent",
+        ),
+        (
+            UpdateStatus::Downloading { done: 5, total: 0 },
+            strings::UPDATE_MARK_PROGRESS,
+            "Downloading update",
+        ),
+        (
+            UpdateStatus::Ready,
+            strings::UPDATE_MARK_PROGRESS,
+            "Installing update",
+        ),
+        (
+            UpdateStatus::Applying,
+            strings::UPDATE_MARK_PROGRESS,
+            "Installing update",
+        ),
+        (
+            UpdateStatus::InstallerLaunched { version: v(1, 2) },
+            strings::UPDATE_MARK_PROGRESS,
+            "Installing update",
+        ),
+        (
+            UpdateStatus::RestartRequired { version: v(1, 2) },
+            strings::UPDATE_MARK_RESTART,
+            "Restart to finish the update",
+        ),
+        (
+            UpdateStatus::ManualInstall {
+                version: v(1, 2),
+                package: PathBuf::from("transitus.deb"),
+            },
+            strings::UPDATE_MARK_AVAILABLE,
+            "Update 1.2.0 downloaded",
+        ),
+        (
+            UpdateStatus::Deferred {
+                version: v(1, 2),
+                until: DeferredUntil::NextStart,
+            },
+            strings::UPDATE_MARK_WAITING,
+            "Update 1.2.0 installs on next start",
+        ),
+        (
+            UpdateStatus::Deferred {
+                version: v(1, 2),
+                until: DeferredUntil::SessionsClose,
+            },
+            strings::UPDATE_MARK_WAITING,
+            "Update 1.2.0 installs when sessions close",
+        ),
+    ];
+    for (status, mark, text) in cases {
+        let indicator = Indicator::of_status(&status).unwrap_or_else(|| panic!("{status:?}"));
+        assert_eq!(indicator.text, text, "{status:?}");
+        assert_eq!(indicator.mark, mark, "{status:?}");
+        assert!(
+            !indicator.mark.is_empty(),
+            "never color alone: {status:?} has a mark"
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_download_reads_as_paused_and_other_failures_as_failed() {
+    let paused = Indicator::of_status(&failed_install(InstallError::Cancelled)).expect("paused");
+    assert_eq!(paused.text, "Download paused");
+
+    let failed = Indicator::of_status(&failed_install(InstallError::BadPackage("x".to_owned())))
+        .expect("failed");
+    assert_eq!(failed.text, "Update failed");
+    assert_eq!(failed.mark, strings::UPDATE_MARK_FAILED);
+
+    let check = Indicator::of_status(&UpdateStatus::Failed {
+        error: UpdateFailure::Check(UpdateCheckError::Network("down".to_owned())),
+        retryable: true,
+    })
+    .expect("check failed");
+    assert_eq!(check.text, "Update check failed");
+}
+
+#[test]
+fn the_installer_result_notice_names_the_version_and_the_outcome() {
+    let done = Indicator::of_notice(&MsiInstallResult::Succeeded { version: v(1, 2) });
+    assert_eq!(done.text, "Update 1.2.0 installed");
+    assert_eq!(done.mark, strings::UPDATE_MARK_DONE);
+
+    let failed = Indicator::of_notice(&MsiInstallResult::Failed {
+        version: v(1, 2),
+        status: MsiExitStatus::Failure,
+        log: PathBuf::from("msi.log"),
+    });
+    assert_eq!(failed.text, "Update 1.2.0 was not installed");
+    assert_eq!(failed.mark, strings::UPDATE_MARK_FAILED);
+}
+
+#[test]
+fn download_percent_is_bounded_and_unknown_without_a_total() {
+    assert_eq!(percent(0, 0), None);
+    assert_eq!(percent(0, 200), Some(0));
+    assert_eq!(percent(50, 200), Some(25));
+    assert_eq!(percent(200, 200), Some(100));
+    assert_eq!(percent(500, 200), Some(100), "never above 100");
+    assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
+}
+
+#[test]
+fn the_indicator_is_a_focusable_button_that_opens_the_dialog() {
+    let indicator = Indicator::of_status(&available()).expect("indicator");
+    let mut ui = Ui::new(indicator.view());
+    assert_eq!(ui.focusables().len(), 1, "one tab stop");
+    ui.tab();
+    assert_eq!(ui.focused(), Some(Ui::<Message>::named(INDICATOR_ID)));
+    assert_eq!(ui.tap(Named::Enter), vec![Message::Open]);
+    assert_eq!(ui.tap(Named::Space), vec![Message::Open]);
+}
+
+// ---- release notes as plain text -----------------------------------------------------------------
+
+#[test]
+fn notes_lose_control_characters_and_keep_their_lines() {
+    let raw = "Fixes\r\n- one\r- two\n\ttabbed\x1b[31m red\x07\x00 end";
+    let clean = PlainText::clean(raw);
+    assert_eq!(clean, "Fixes\n- one\n- two\n    tabbed[31m red end");
+    assert!(!clean.chars().any(|c| c.is_control() && c != '\n'));
+}
+
+#[test]
+fn notes_lose_characters_that_reorder_text() {
+    let clean = PlainText::clean("safe \u{202e}gnp.exe\u{202c} \u{2066}x\u{2069}\u{200b}\u{feff}");
+    assert_eq!(clean, "safe gnp.exe x");
+}
+
+#[test]
+fn markup_and_links_stay_literal_text() {
+    let raw = "<b>bold</b> [click](https://evil.example) <a href=\"x\">y</a>";
+    assert_eq!(
+        PlainText::clean(raw),
+        raw,
+        "no markup is interpreted or removed"
+    );
+}
+
+#[test]
+fn notes_are_cut_at_the_size_bound_on_a_character_boundary() {
+    let long = "\u{20ac}".repeat(MAX_RELEASE_NOTES_BYTES);
+    let clean = PlainText::clean(&long);
+    assert!(clean.len() <= MAX_RELEASE_NOTES_BYTES, "{}", clean.len());
+    assert!(clean.len() > MAX_RELEASE_NOTES_BYTES - 4);
+    assert!(clean.chars().all(|c| c == '\u{20ac}'));
+
+    let exact = "a".repeat(MAX_RELEASE_NOTES_BYTES);
+    assert_eq!(PlainText::clean(&exact), exact);
+    assert_eq!(
+        PlainText::clean(&format!("{exact}b")).len(),
+        MAX_RELEASE_NOTES_BYTES
+    );
+}
+
+#[test]
+fn notes_of_only_control_characters_are_empty() {
+    assert_eq!(PlainText::clean("\x1b\x00\x07 \n\t"), "");
+}
+
+// ---- the sentence per class of failure -----------------------------------------------------------
+
+fn class_of(error: UpdateFailure) -> FailureClass {
+    FailureClass::of(&error)
+}
+
+#[test]
+fn every_error_class_has_a_short_sentence_and_actions() {
+    let path = PathBuf::from("updates");
+    let cases = [
+        (
+            UpdateFailure::Check(UpdateCheckError::Network("x".to_owned())),
+            FailureClass::Network,
+        ),
+        (
+            UpdateFailure::Check(UpdateCheckError::Incomplete {
+                received: 1,
+                expected: 2,
+            }),
+            FailureClass::Network,
+        ),
+        (
+            UpdateFailure::Check(UpdateCheckError::HttpStatus(503)),
+            FailureClass::Server,
+        ),
+        (
+            UpdateFailure::Check(UpdateCheckError::RateLimited { retry_after: None }),
+            FailureClass::Server,
+        ),
+        (
+            UpdateFailure::Check(UpdateCheckError::InvalidTag("x".to_owned())),
+            FailureClass::InvalidRelease,
+        ),
+        (
+            UpdateFailure::Check(UpdateCheckError::ManifestVersionMismatch {
+                release: v(1, 2),
+                manifest: v(1, 3),
+            }),
+            FailureClass::Rejected,
+        ),
+        (
+            UpdateFailure::Install(InstallError::Download(UpdateCheckError::Network(
+                "x".to_owned(),
+            ))),
+            FailureClass::Network,
+        ),
+        (
+            UpdateFailure::Install(InstallError::BadPackage("x".to_owned())),
+            FailureClass::Rejected,
+        ),
+        (
+            UpdateFailure::Install(InstallError::VersionMismatch {
+                release: v(1, 2),
+                manifest: v(1, 3),
+            }),
+            FailureClass::Rejected,
+        ),
+        (
+            UpdateFailure::Install(InstallError::Disabled),
+            FailureClass::Policy,
+        ),
+        (
+            UpdateFailure::Install(InstallError::NotInstallable("dev")),
+            FailureClass::Unsupported,
+        ),
+        (
+            UpdateFailure::Install(InstallError::NoMatchingAsset {
+                kind: "deb",
+                os: "linux",
+                arch: "x86_64",
+            }),
+            FailureClass::NoPackage,
+        ),
+        (
+            UpdateFailure::Install(InstallError::Cancelled),
+            FailureClass::Paused,
+        ),
+        (
+            UpdateFailure::Install(InstallError::NotWritable {
+                path: path.clone(),
+                message: "denied".to_owned(),
+            }),
+            FailureClass::NotWritable(path.clone()),
+        ),
+        (
+            UpdateFailure::Install(InstallError::InsufficientSpace {
+                path: path.clone(),
+                needed: 10,
+                available: 1,
+            }),
+            FailureClass::NoSpace {
+                path: path.clone(),
+                needed: 10,
+                available: 1,
+            },
+        ),
+        (
+            UpdateFailure::Install(InstallError::ElevationDeclined),
+            FailureClass::Elevation,
+        ),
+        (
+            UpdateFailure::Install(InstallError::RestartPending),
+            FailureClass::RestartPending,
+        ),
+        (
+            UpdateFailure::Install(InstallError::ApplyFailed("x".to_owned())),
+            FailureClass::Apply,
+        ),
+        (
+            UpdateFailure::Install(InstallError::RollbackIncomplete {
+                rollback: path.clone(),
+                message: "x".to_owned(),
+            }),
+            FailureClass::RollbackIncomplete(path),
+        ),
+    ];
+    for (error, class) in cases {
+        assert_eq!(class_of(error.clone()), class, "{error:?}");
+        let sentence = class.sentence();
+        assert!(!sentence.is_empty(), "{class:?}");
+        assert!(sentence.len() < 200, "short: {sentence}");
+    }
+}
+
+#[test]
+fn the_sentences_never_echo_what_the_server_or_the_error_said() {
+    let class = class_of(UpdateFailure::Install(InstallError::BadPackage(
+        "SECRET-DETAIL".to_owned(),
+    )));
+    assert!(!class.sentence().contains("SECRET-DETAIL"));
+    let class = class_of(UpdateFailure::Check(UpdateCheckError::Network(
+        "SECRET-DETAIL".to_owned(),
+    )));
+    assert!(!class.sentence().contains("SECRET-DETAIL"));
+}
+
+#[test]
+fn integrity_and_signature_failures_say_rejected_and_nothing_changed() {
+    let sentence = FailureClass::Rejected.sentence();
+    assert!(sentence.contains("rejected"), "{sentence}");
+    assert!(sentence.contains("Nothing was changed"), "{sentence}");
+    assert!(FailureClass::Rejected.is_rejection());
+    assert!(!FailureClass::Network.is_rejection());
+}
+
+#[test]
+fn an_incomplete_rollback_names_where_the_previous_files_are() {
+    let class = FailureClass::RollbackIncomplete(PathBuf::from("C:/Apps/Transitus/previous"));
+    assert!(class.sentence().contains("previous"));
+    assert!(class.sentence().contains("Apps"));
+}
+
+#[test]
+fn installer_failures_say_what_to_do_next() {
+    for status in [
+        MsiExitStatus::RebootRequired,
+        MsiExitStatus::Cancelled,
+        MsiExitStatus::Failure,
+        MsiExitStatus::AnotherInstallInProgress,
+        MsiExitStatus::Other(1),
+        MsiExitStatus::Unknown,
+    ] {
+        assert!(!installer_next_step(status).is_empty(), "{status:?}");
+    }
+    assert!(installer_next_step(MsiExitStatus::RebootRequired).contains("Restart Windows"));
+}
+
+#[test]
+fn the_installer_log_folder_is_the_parent_of_its_log() {
+    let failed = MsiInstallResult::Failed {
+        version: v(1, 2),
+        status: MsiExitStatus::Failure,
+        log: PathBuf::from("updates").join("msi.log"),
+    };
+    assert_eq!(installer_log_dir(&failed), Some(Path::new("updates")));
+    assert_eq!(
+        installer_log_dir(&MsiInstallResult::Succeeded { version: v(1, 2) }),
+        None
+    );
+}

@@ -1,0 +1,394 @@
+//! What the update UI says, as plain values (15-7): the status line indicator, the plain-text
+//! release notes and the short sentence for each kind of failure.
+//!
+//! Everything here is derived from the service's [`UpdateStatus`] and holds no state, so each
+//! rendering is tested without a window. The dialogs built from these values are in
+//! `dialog.rs`; the words are in `strings.rs`.
+//!
+//! # The indicator
+//!
+//! | Status | Indicator |
+//! |---|---|
+//! | `Disabled`, `Idle`, `Checking`, `UpToDate` | none |
+//! | `Available` | "Update 1.2.0 available" |
+//! | `Downloading` | "Downloading update 42 percent" |
+//! | `Ready`, `Applying`, `InstallerLaunched` | "Installing update" |
+//! | `RestartRequired` | "Restart to finish the update" |
+//! | `ManualInstall` | "Update 1.2.0 downloaded" |
+//! | `Deferred` | "Update 1.2.0 installs on next start" / "... when sessions close" |
+//! | `Failed` (cancelled download) | "Download paused" |
+//! | `Failed` (anything else) | "Update failed" ("Update check failed" for a check) |
+//!
+//! Every indicator starts with a mark (`[^]`, `[v]`, `[!]`), so no state rests on color alone.
+//! The service itself holds back failed background checks until the third in a row, so a
+//! `Failed` check that reaches here is one worth showing.
+//!
+//! # Release notes
+//!
+//! The notes are plain text from the signed manifest. They are cleaned once more here
+//! ([`PlainText`]) and drawn as a single text widget: no markup, no links, nothing clickable.
+
+use std::path::Path;
+
+use iced::widget::{button, row, text};
+use iced::{Alignment, Element};
+use transitus_update::install::{MsiExitStatus, MsiInstallResult};
+use transitus_update::{
+    InstallError, MAX_RELEASE_NOTES_BYTES, UpdateCheckError, UpdateFailure, UpdateStatus,
+};
+
+use super::Message;
+use crate::strings;
+use crate::widgets::key_button::key_button;
+
+/// Id of the indicator button, so closing a dialog can give it focus back.
+pub const INDICATOR_ID: &str = "update-indicator";
+
+/// Text size of the indicator, like the status line it sits in.
+const INDICATOR_SIZE: f32 = 13.0;
+
+/// The segment of the status line that opens the update dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Indicator {
+    /// The mark in front of the text.
+    pub mark: &'static str,
+    pub text: String,
+}
+
+impl Indicator {
+    fn new(mark: &'static str, text: String) -> Self {
+        Self { mark, text }
+    }
+
+    /// The indicator for `status`, `None` when there is nothing to say.
+    pub fn of_status(status: &UpdateStatus) -> Option<Self> {
+        Some(match status {
+            UpdateStatus::Disabled
+            | UpdateStatus::Idle { .. }
+            | UpdateStatus::Checking
+            | UpdateStatus::UpToDate => return None,
+            UpdateStatus::Available { info, .. } => Self::new(
+                strings::UPDATE_MARK_AVAILABLE,
+                strings::update_available_indicator(&info.version),
+            ),
+            UpdateStatus::Downloading { done, total } => Self::new(
+                strings::UPDATE_MARK_PROGRESS,
+                strings::update_downloading_indicator(percent(*done, *total)),
+            ),
+            UpdateStatus::Ready
+            | UpdateStatus::Applying
+            | UpdateStatus::InstallerLaunched { .. } => Self::new(
+                strings::UPDATE_MARK_PROGRESS,
+                strings::UPDATE_INSTALLING_INDICATOR.to_owned(),
+            ),
+            UpdateStatus::RestartRequired { .. } => Self::new(
+                strings::UPDATE_MARK_RESTART,
+                strings::UPDATE_RESTART_INDICATOR.to_owned(),
+            ),
+            UpdateStatus::ManualInstall { version, .. } => Self::new(
+                strings::UPDATE_MARK_AVAILABLE,
+                strings::update_downloaded_indicator(version),
+            ),
+            UpdateStatus::Deferred { version, until } => Self::new(
+                strings::UPDATE_MARK_WAITING,
+                strings::update_waiting_indicator(
+                    version,
+                    matches!(until, transitus_update::DeferredUntil::NextStart),
+                ),
+            ),
+            UpdateStatus::Failed { error, .. } => match error {
+                UpdateFailure::Install(InstallError::Cancelled) => Self::new(
+                    strings::UPDATE_MARK_WAITING,
+                    strings::UPDATE_PAUSED_INDICATOR.to_owned(),
+                ),
+                UpdateFailure::Check(_) => Self::new(
+                    strings::UPDATE_MARK_FAILED,
+                    strings::UPDATE_CHECK_FAILED_INDICATOR.to_owned(),
+                ),
+                UpdateFailure::Install(_) => Self::new(
+                    strings::UPDATE_MARK_FAILED,
+                    strings::UPDATE_FAILED_INDICATOR.to_owned(),
+                ),
+            },
+        })
+    }
+
+    /// The one-time notice of how the installer run before this start ended.
+    pub fn of_notice(result: &MsiInstallResult) -> Self {
+        match result {
+            MsiInstallResult::Succeeded { version } => Self::new(
+                strings::UPDATE_MARK_DONE,
+                strings::update_notice_installed_indicator(version),
+            ),
+            MsiInstallResult::Failed { version, .. } => Self::new(
+                strings::UPDATE_MARK_FAILED,
+                strings::update_notice_failed_indicator(version),
+            ),
+        }
+    }
+
+    /// The focusable status line button: mark and text, opening the dialog.
+    pub fn view<'a>(&self) -> Element<'a, Message> {
+        key_button(
+            row![
+                text(self.mark).size(INDICATOR_SIZE),
+                text(self.text.clone()).size(INDICATOR_SIZE)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .id(INDICATOR_ID)
+        .padding([0.0, 8.0])
+        .style(button::text)
+        .on_press(Message::Open)
+        .into()
+    }
+}
+
+/// How far a download is, 0 to 100; `None` while the total is not known.
+pub fn percent(done: u64, total: u64) -> Option<u8> {
+    if total == 0 {
+        return None;
+    }
+    let done = u128::from(done.min(total));
+    let percent = done * 100 / u128::from(total);
+    Some(u8::try_from(percent).unwrap_or(100))
+}
+
+/// Text from outside, made safe to draw as it is: line breaks kept, tabs widened, every other
+/// control character and every character that reorders text (bidirectional controls) dropped,
+/// and cut to the size the release engine allows.
+pub struct PlainText;
+
+impl PlainText {
+    /// Spaces a tab becomes.
+    const TAB: &'static str = "    ";
+
+    /// `raw` as plain text, at most [`MAX_RELEASE_NOTES_BYTES`] bytes.
+    pub fn clean(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len().min(MAX_RELEASE_NOTES_BYTES));
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            let piece = match c {
+                '\r' if chars.peek() == Some(&'\n') => continue,
+                '\r' | '\n' => "\n",
+                '\t' => Self::TAB,
+                c if c.is_control() || Self::reorders(c) => continue,
+                _ => {
+                    if out.len() + c.len_utf8() > MAX_RELEASE_NOTES_BYTES {
+                        break;
+                    }
+                    out.push(c);
+                    continue;
+                }
+            };
+            if out.len() + piece.len() > MAX_RELEASE_NOTES_BYTES {
+                break;
+            }
+            out.push_str(piece);
+        }
+        out.trim().to_owned()
+    }
+
+    /// Characters that change how the text around them is ordered or joined.
+    fn reorders(c: char) -> bool {
+        matches!(
+            c,
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+    }
+}
+
+/// The class of a failure, which decides its sentence and the actions offered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailureClass {
+    /// The server could not be reached or a transfer broke off.
+    Network,
+    /// The server answered with an error or asked to slow down.
+    Server,
+    /// The proxy setting cannot be used.
+    Proxy,
+    /// The signature, hash or package did not check out: the download is rejected.
+    Rejected,
+    /// The release data is not usable.
+    InvalidRelease,
+    /// The package or state could not be written (disk, permissions, space).
+    Storage,
+    /// A folder the update needs cannot be written.
+    NotWritable(std::path::PathBuf),
+    /// Not enough free disk space.
+    NoSpace {
+        path: std::path::PathBuf,
+        needed: u64,
+        available: u64,
+    },
+    /// Updates are off by policy.
+    Policy,
+    /// The release is not newer than the running version.
+    NotNewer,
+    /// This installation cannot update itself.
+    Unsupported,
+    /// The release has no package for this installation.
+    NoPackage,
+    /// The administrator approval prompt was declined.
+    Elevation,
+    /// An update is already installed and waits for a restart.
+    RestartPending,
+    /// The update could not be applied and was undone.
+    Apply,
+    /// The update failed and could not be fully undone; the previous files are in the path.
+    RollbackIncomplete(std::path::PathBuf),
+    /// A stopped download.
+    Paused,
+}
+
+impl FailureClass {
+    /// Classifies `failure`.
+    pub fn of(failure: &UpdateFailure) -> Self {
+        match failure {
+            UpdateFailure::Check(error) | UpdateFailure::Install(InstallError::Download(error)) => {
+                Self::of_check(error)
+            }
+            UpdateFailure::Install(error) => Self::of_install(error),
+        }
+    }
+
+    fn of_check(error: &UpdateCheckError) -> Self {
+        match error {
+            UpdateCheckError::Proxy(_) => Self::Proxy,
+            UpdateCheckError::Network(_) | UpdateCheckError::Incomplete { .. } => Self::Network,
+            UpdateCheckError::HttpStatus(_) | UpdateCheckError::RateLimited { .. } => Self::Server,
+            UpdateCheckError::Storage(_) => Self::Storage,
+            UpdateCheckError::Untrusted(_)
+            | UpdateCheckError::InvalidManifest(_)
+            | UpdateCheckError::ManifestVersionMismatch { .. } => Self::Rejected,
+            UpdateCheckError::ResponseTooLarge
+            | UpdateCheckError::InvalidRelease(_)
+            | UpdateCheckError::InvalidTag(_)
+            | UpdateCheckError::MissingAsset(_)
+            | UpdateCheckError::UntrustedAssetUrl(_) => Self::InvalidRelease,
+        }
+    }
+
+    fn of_install(error: &InstallError) -> Self {
+        match error {
+            InstallError::Disabled => Self::Policy,
+            InstallError::Rollback(_) => Self::NotNewer,
+            InstallError::NotInstallable(_) => Self::Unsupported,
+            InstallError::Download(error) => Self::of_check(error),
+            InstallError::Untrusted(_)
+            | InstallError::VersionMismatch { .. }
+            | InstallError::Integrity(_)
+            | InstallError::BadPackage(_) => Self::Rejected,
+            InstallError::NoMatchingAsset { .. } | InstallError::MissingAssetLink(_) => {
+                Self::NoPackage
+            }
+            InstallError::Cancelled => Self::Paused,
+            InstallError::NotWritable { path, .. } => Self::NotWritable(path.clone()),
+            InstallError::InsufficientSpace {
+                path,
+                needed,
+                available,
+            } => Self::NoSpace {
+                path: path.clone(),
+                needed: *needed,
+                available: *available,
+            },
+            InstallError::Io { .. } => Self::Storage,
+            InstallError::ElevationNeedsUser | InstallError::ElevationDeclined => Self::Elevation,
+            InstallError::RestartPending => Self::RestartPending,
+            InstallError::ApplyFailed(_) => Self::Apply,
+            InstallError::RollbackIncomplete { rollback, .. } => {
+                Self::RollbackIncomplete(rollback.clone())
+            }
+        }
+    }
+
+    /// The short sentence shown for this class.
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Network => strings::UPDATE_FAIL_NETWORK.to_owned(),
+            Self::Server => strings::UPDATE_FAIL_SERVER.to_owned(),
+            Self::Proxy => strings::UPDATE_FAIL_PROXY.to_owned(),
+            Self::Rejected => strings::UPDATE_FAIL_REJECTED.to_owned(),
+            Self::InvalidRelease => strings::UPDATE_FAIL_INVALID_RELEASE.to_owned(),
+            Self::Storage => strings::UPDATE_FAIL_STORAGE.to_owned(),
+            Self::NotWritable(path) => strings::update_fail_not_writable(path),
+            Self::NoSpace {
+                path,
+                needed,
+                available,
+            } => strings::update_fail_no_space(path, *needed, *available),
+            Self::Policy => strings::UPDATE_FAIL_POLICY.to_owned(),
+            Self::NotNewer => strings::UPDATE_FAIL_NOT_NEWER.to_owned(),
+            Self::Unsupported => strings::UPDATE_FAIL_UNSUPPORTED.to_owned(),
+            Self::NoPackage => strings::UPDATE_FAIL_NO_PACKAGE.to_owned(),
+            Self::Elevation => strings::UPDATE_FAIL_ELEVATION.to_owned(),
+            Self::RestartPending => strings::UPDATE_FAIL_RESTART_PENDING.to_owned(),
+            Self::Apply => strings::UPDATE_FAIL_APPLY.to_owned(),
+            Self::RollbackIncomplete(path) => strings::update_fail_rollback_incomplete(path),
+            Self::Paused => strings::UPDATE_PAUSED_LINE.to_owned(),
+        }
+    }
+
+    /// Whether the signature or hash failed: the download is rejected, and only one manual retry
+    /// is offered (a second identical failure is not a transient one).
+    pub fn is_rejection(&self) -> bool {
+        matches!(self, Self::Rejected)
+    }
+
+    /// Whether the log folder helps with this failure.
+    pub fn offers_log(&self) -> bool {
+        matches!(
+            self,
+            Self::Storage
+                | Self::NotWritable(_)
+                | Self::NoSpace { .. }
+                | Self::Apply
+                | Self::RollbackIncomplete(_)
+        )
+    }
+
+    /// Whether the release page is the way forward (download by hand).
+    pub fn offers_release_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Rejected
+                | Self::InvalidRelease
+                | Self::Unsupported
+                | Self::NoPackage
+                | Self::NotNewer
+                | Self::RollbackIncomplete(_)
+                | Self::Apply
+        )
+    }
+}
+
+/// What to do next after an installer run that did not finish the update.
+pub fn installer_next_step(status: MsiExitStatus) -> &'static str {
+    match status {
+        MsiExitStatus::RebootRequired => strings::UPDATE_NOTICE_NEXT_REBOOT,
+        MsiExitStatus::Cancelled => strings::UPDATE_NOTICE_NEXT_CANCELLED,
+        MsiExitStatus::Failure => strings::UPDATE_NOTICE_NEXT_ROLLED_BACK,
+        MsiExitStatus::AnotherInstallInProgress => strings::UPDATE_NOTICE_NEXT_BUSY,
+        MsiExitStatus::Success | MsiExitStatus::Other(_) | MsiExitStatus::Unknown => {
+            strings::UPDATE_NOTICE_NEXT_UNKNOWN
+        }
+    }
+}
+
+/// The directory of the installer log in `result`, where the user finds it.
+pub fn installer_log_dir(result: &MsiInstallResult) -> Option<&Path> {
+    match result {
+        MsiInstallResult::Failed { log, .. } => log.parent(),
+        MsiInstallResult::Succeeded { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

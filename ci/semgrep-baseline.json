@@ -8,6 +8,13 @@
         "examples/python/transitus/_transport.py": 1
       }
     },
+    "args": {
+      "disposition": "false positive",
+      "reason": "command-line parsing of the 15-10 test release server's own flags (--dist, --manifest, --version, --key-dir, --fault, ...); a test tool that only builds with the transitus-update e2e-test-hooks feature, listens on loopback only and is never packaged. Every value is checked before use: plain asset names, a key directory outside packaging/keys, a version parsed as SemVer",
+      "files": {
+        "crates/transitus-update/src/bin/update-e2e-server.rs": 1
+      }
+    },
     "args-os": {
       "disposition": "false positive",
       "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions. The updater routes its internal first-argument flags (--rollback-update, the MSI relaunch helper) and passes the arguments on to a relaunch without its flags; the helper re-validates every value it is given (record location, record contents, Windows Installer registration). --check-for-updates only accepts --json and only checks; the e2e flags (--e2e-update, --e2e-crash-on-start) exist only in test builds with the e2e-update-hooks feature, which xtask package keeps out of release packages",

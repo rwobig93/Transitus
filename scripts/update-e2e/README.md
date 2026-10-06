@@ -1,0 +1,65 @@
+# Update end-to-end test between two real builds
+
+Audience: developers and maintainers checking that the self-updater works from one real build to the next, per install type
+
+`run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the MSI) build an old and a new version of Transitus with the e2e update hooks, publish the new one as a locally signed release on a loopback mock GitLab server and update the old install through the real updater code
+
+## What a run does
+
+1. Builds `update-e2e-server` (`crates/transitus-update/src/bin/update-e2e-server.rs`, feature `e2e-test-hooks`)
+2. Builds the old (default `0.90.0`) and new (`0.91.0`) packages with `cargo xtask package <kind> --version <v> --e2e-update-hooks`
+3. Writes the real `release-manifest.json` for the new version with `cargo xtask release-manifest`; kinds the host does not build are placeholder files, because the manifest needs every kind and a client only downloads its own
+4. Per install type, starts the server (a fresh test key every time), installs the old package in a temp folder, runs the cases below and asserts `--version`, the rollback copy and that `data/` is unchanged
+
+| Kind | Where | Update |
+|------|-------|--------|
+| tarball | Linux | extract, `transitus --e2e-update install`, restart; rollback copy `.transitus-update/rollback-<old>/` |
+| AppImage | Linux | the same; rollback copy `<file>.previous`; runs with `APPIMAGE_EXTRACT_AND_RUN=1` and asserts the runtime still sets `APPIMAGE`/`APPDIR` (the install type must be `appimage`) |
+| deb | Linux | `apt install` of the old deb in a container; the update is download only (`manual_install`), its file is compared with the published hash, then `apt install` of it |
+| zip | Windows (Git Bash) | the tarball flow with `transitus.exe` |
+| MSI | Windows, `run.ps1 -Msi` | per-user install with `msiexec /i old.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`, update through msiexec and the relaunch helper, always uninstalled |
+
+Negative cases run on the portable archive (tarball on Linux, zip on Windows), each asserting the old version still runs and its files are unchanged:
+
+- `tamper-asset`: a package that does not match the signed hash is refused
+- `rogue-key`: a manifest signed by a key the client does not trust is refused before any package is downloaded
+- `older-version`: an older release is not offered (`--check-for-updates` reports `up_to_date`)
+- `drop-mid-download`: the first download is cut half way and fails, the second resumes with a `Range` request; with `no-range` the server ignores `Range` and the retry downloads the whole file again
+- failed start: `--e2e-crash-on-start` after an update; the new files stay in place (nothing is reverted without an answer), the third start prints `transitus --rollback-update` when no dialog is possible, and `--rollback-update` restores the old version
+
+Every run also checks `transitus --check-for-updates --json`: `available` (exit 10) before the update and `up_to_date` (exit 0) after
+
+## Running it
+
+```bash
+scripts/update-e2e/run.sh                         # Linux: tarball, AppImage, deb (deb in a Docker container)
+scripts/update-e2e/run.sh --kinds tarball         # one kind (and the negative cases)
+scripts/update-e2e/run.sh --deb-mode local        # deb with apt on THIS machine: only in a disposable container, as root
+scripts/update-e2e/run.sh --kinds zip             # Windows, in Git Bash
+```
+
+```powershell
+scripts\update-e2e\run.ps1                        # Windows: the portable zip (through Git Bash)
+scripts\update-e2e\run.ps1 -Msi                   # also installs and uninstalls a per-user MSI
+```
+
+Options of both scripts: `--old/--new` (`-OldVersion/-NewVersion`), `--log-dir` (`-LogDir`), `--keep` (`-Keep`); `run.sh` also has `--old-dist`/`--new-dist` to reuse built packages, `--with-tests` (the hooks unit tests and the release guard test of `transitus-app`) and `--deb-image`. The first full run builds two release versions and takes a long time; the packages land in `target/package/dist` and the copies of this run are removed from there again
+
+The logs are the command log (`commands.log`: every app run with exit code, stdout and stderr) and one request log per server (`server-N.log`, one line per request with the `Range` header, the status and any fault)
+
+## Safety
+
+- Only e2e hooks builds take part: they talk to `127.0.0.1` only (never through a proxy) and trust only the one test key of the run, replacing the release keys (`crates/transitus-update/src/e2e.rs`). The server writes only the public key, to the run's temp folder, never to the repository or `packaging/keys/`
+- Every run lives in one temp folder (and, for the deb, a container) that is removed at exit, also on failure; servers are stopped in a trap
+- The MSI case installs per user into the profile of the account that runs it, refuses to start when any Transitus MSI is installed, uninstalls in a `finally` block and never installs per machine. Do not run it on a machine whose own Transitus you care about; the app under test runs with `APPDATA`/`LOCALAPPDATA` in the temp folder, so the account's settings are not read
+- `xtask package --e2e-update-hooks` is refused on tag pipelines, so these packages can never become a release
+
+## CI
+
+`ci/update-e2e.yml`: `update-e2e:linux` and `update-e2e:windows` run on scheduled pipelines and are manual elsewhere; `update-e2e:windows-msi` is manual only. None of them blocks a merge request. Logs are kept as job artifacts
+
+## Notes
+
+- The Windows portable flow runs the Linux script through Git Bash, so there is one implementation of the cases. `run.ps1` adds the MSI case, which needs Windows Installer
+- On a desktop the third failed start of the rollback case would show a native dialog, so it is skipped there (`UPDATE_E2E_THIRD_START=0`, the default in Git Bash on a desktop); the CI jobs run it (no dialog is possible there, the command is printed)
+- The test keys come from `transitus_update::test_sign::TestKey`, whose seed is one byte: they are throwaway keys for a loopback server that only a hooks build talks to

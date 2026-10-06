@@ -1,0 +1,90 @@
+# End-to-end update test between two real builds (15-10). The logic lives in
+# scripts/update-e2e/run.sh and run.ps1 (see scripts/update-e2e/README.md); these jobs only run
+# them, on the runner each one needs, and keep the logs.
+#
+# What a run does: builds an OLD (0.90.0) and a NEW (0.91.0) package of each kind with the e2e
+# update hooks, publishes the NEW ones on a loopback mock GitLab server with a test key generated
+# for the run, installs the OLD one and updates it through the real updater, plus the negative
+# cases (tampered package, untrusted key, older release, dropped and resumed download, a new
+# version that never starts and `--rollback-update`). The hooks builds only talk to loopback and
+# trust only that key; `xtask package --e2e-update-hooks` is refused on tag pipelines.
+#
+# --- When the jobs run -------------------------------------------------------------------------
+# Never automatically on a merge request (two release builds per platform): scheduled pipelines
+# run them, and anywhere else (merge request, default branch) they are manual and optional, so
+# they never block a pipeline. Tag pipelines (releases) never run them. They sit in the
+# `.post` stage with `needs: []`: they start at once in a scheduled pipeline and a failure does
+# not hold back the other scheduled jobs (cargo-deny, cargo-audit, fuzzing). To keep them off a
+# schedule, set the schedule variable UPDATE_E2E to `off`.
+#
+#   update-e2e:linux          `general` runner, CI Linux image: tarball, AppImage and deb (the deb
+#                             is installed with apt in the disposable job container), plus the
+#                             hooks unit tests and the release guard test
+#   update-e2e:windows        `windows` runner (shell executor): the portable zip
+#   update-e2e:windows-msi    `windows` runner, manual only: also the per-user MSI. It installs and
+#                             uninstalls a per-user Transitus product in the runner user's profile
+#                             (the SYSTEM account's, builds in C:\GitLab-Runner\builds), approved
+#                             by the owner on 2026-10-03; it uninstalls in a finally block even on
+#                             failure and refuses to run when any Transitus MSI is installed, so
+#                             it never touches a per-machine install
+#
+# Artifacts: the logs (`update-e2e-logs/`: the command log of every app run, the request log of
+# every release server, msiexec logs), also when the job fails.
+
+.rules_update_e2e:
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $UPDATE_E2E == "off"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - when: manual
+      allow_failure: true
+
+update-e2e:linux:
+  extends:
+    - .linux_job
+    - .rules_update_e2e
+  stage: .post
+  needs: []
+  timeout: 2h
+  script:
+    - bash scripts/update-e2e/run.sh --deb-mode local --with-tests --log-dir update-e2e-logs
+  artifacts:
+    when: always
+    paths:
+      - update-e2e-logs/
+    expire_in: 14 days
+
+update-e2e:windows:
+  extends:
+    - .windows_job
+    - .rules_update_e2e
+  stage: .post
+  needs: []
+  timeout: 2h
+  script:
+    - .\scripts\update-e2e\run.ps1 -LogDir update-e2e-logs
+  artifacts:
+    when: always
+    paths:
+      - update-e2e-logs/
+    expire_in: 14 days
+
+update-e2e:windows-msi:
+  extends: .windows_job
+  stage: .post
+  needs: []
+  timeout: 2h
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: manual
+      allow_failure: true
+  script:
+    - .\scripts\update-e2e\run.ps1 -Msi -LogDir update-e2e-logs
+  artifacts:
+    when: always
+    paths:
+      - update-e2e-logs/
+    expire_in: 14 days

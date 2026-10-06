@@ -17,6 +17,13 @@ workspace = true
 [features]
 e2e-test-hooks = ["dep:base64", "dep:blake2", "dep:ed25519-dalek"]
 
+# 15-10: the loopback GitLab release server of the end-to-end update test (scripts/update-e2e/).
+# A test tool: it only builds with the feature above and is never part of a package.
+[[bin]]
+name = "update-e2e-server"
+path = "src/bin/update-e2e-server.rs"
+required-features = ["e2e-test-hooks"]
+
 # ureq is blocking (the app runs checks on a worker thread). Its TLS uses rustls on the ring provider
 # with the OS trust store (rustls-no-provider: the provider is passed in explicitly, and no bundled
 # webpki-roots), like transitus-rdp and transitus-rfb; `socks-proxy` serves the SOCKS option of the

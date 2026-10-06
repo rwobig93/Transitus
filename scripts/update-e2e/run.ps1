@@ -260,13 +260,11 @@ class PortableFlow {
 		$env:UPDATE_E2E_THIRD_START = $third
 		[Logger]::Log("portable zip: $bash scripts/update-e2e/run.sh --kinds $kinds", "Cyan")
 		# cargo and the script write progress to stderr; Windows PowerShell 5.1 must not turn
-		# those lines into errors.
-		$previous = $global:ErrorActionPreference
-		$global:ErrorActionPreference = "Continue"
+		# those lines into errors (a method-local preference, the script sets Stop).
+		$ErrorActionPreference = "Continue"
 		# A class method drops unreturned output, so stream run.sh to the job log.
 		& $bash "scripts/update-e2e/run.sh" --kinds $kinds --old $this.OldVersion --new $this.NewVersion --work-dir $this.Work --log-dir $this.LogDir 2>&1 | ForEach-Object { Write-Host "$_" }
 		$exitCode = $LASTEXITCODE
-		$global:ErrorActionPreference = $previous
 		return ($exitCode -eq 0)
 	}
 }

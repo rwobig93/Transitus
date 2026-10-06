@@ -263,7 +263,7 @@ class PortableFlow {
 		# those lines into errors (a method-local preference, the script sets Stop).
 		$ErrorActionPreference = "Continue"
 		# A class method drops unreturned output, so stream run.sh to the job log.
-		& $bash "scripts/update-e2e/run.sh" --kinds $kinds --old $this.OldVersion --new $this.NewVersion --work-dir $this.Work --log-dir $this.LogDir 2>&1 | ForEach-Object { Write-Host "$_" }
+		& $bash "scripts/update-e2e/run.sh" --kinds $kinds --old $this.OldVersion --new $this.NewVersion --work-dir $this.Work --log-dir $this.LogDir 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message } else { Write-Host "$_" } }
 		$exitCode = $LASTEXITCODE
 		return ($exitCode -eq 0)
 	}

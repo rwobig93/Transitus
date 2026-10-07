@@ -26,6 +26,11 @@ const NEXT_SIG: &[u8] = fixture!("release-manifest-1.2.3.json.next.minisig");
 const ROGUE_SIG: &[u8] = fixture!("release-manifest-1.2.3.json.rogue.minisig");
 const LEGACY_SIG: &[u8] = fixture!("release-manifest-1.2.3.json.legacy.minisig");
 const OLDER_SIG: &[u8] = fixture!("release-manifest-1.2.2.json.primary.minisig");
+/// Built with `--notes-file` from the seeded notes (see the README and `NOTES_SEED` in xtask).
+const NOTES_MANIFEST: &[u8] = fixture!("release-manifest-1.2.4.json");
+const NOTES_SIG: &[u8] = fixture!("release-manifest-1.2.4.json.primary.minisig");
+/// The seeded notes after the writer's cleaning: LF only, the BEL gone, trimmed.
+const EXPECTED_NOTES: &str = "## [1.2.4] - 2026-10-03\n\n### Features\n\n- R\u{e9}sum\u{e9} downloads after a dropped connection\n- Signed notes:\t\"quoted\" and \\backslash\\";
 
 fn trusted() -> TrustedKeys {
     let pub_file = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).expect("utf-8 public key");
@@ -207,4 +212,49 @@ fn every_asset_matches_its_hash_and_size_and_a_one_bit_change_is_refused() {
             asset.name()
         );
     }
+}
+
+#[test]
+fn the_xtask_manifest_with_notes_verifies_and_yields_exactly_the_seeded_notes() {
+    let verified = trusted()
+        .verify_manifest(NOTES_MANIFEST, NOTES_SIG)
+        .expect("the notes fixture verifies");
+
+    assert_eq!(verified.version(), &Version::new(1, 2, 4));
+    assert_eq!(verified.manifest().schema_version, 1, "an additive field");
+    assert_eq!(
+        verified.manifest().release_notes.as_deref(),
+        Some(EXPECTED_NOTES)
+    );
+    assert_eq!(verified.manifest().assets.len(), 5);
+}
+
+#[test]
+fn a_manifest_without_notes_yields_none() {
+    assert_eq!(verified().manifest().release_notes, None);
+    assert!(!String::from_utf8_lossy(MANIFEST).contains("release_notes"));
+}
+
+#[test]
+fn one_changed_byte_in_the_signed_notes_fails_verification() {
+    let at = NOTES_MANIFEST
+        .windows(b"Features".len())
+        .position(|w| w == b"Features")
+        .expect("the notes text");
+    for (offset, replacement) in [(0, b'f'), (3, b'X')] {
+        let mut tampered = NOTES_MANIFEST.to_vec();
+        tampered[at + offset] = replacement;
+        assert_eq!(
+            trusted().verify_manifest(&tampered, NOTES_SIG),
+            Err(VerifyError::BadSignature)
+        );
+    }
+    // Other notes of the same length do not verify either.
+    let text = String::from_utf8(NOTES_MANIFEST.to_vec()).unwrap();
+    let swapped = text.replace("dropped connection", "visit evil.example");
+    assert_ne!(swapped, text);
+    assert_eq!(
+        trusted().verify_manifest(swapped.as_bytes(), NOTES_SIG),
+        Err(VerifyError::BadSignature)
+    );
 }

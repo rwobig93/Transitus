@@ -13,9 +13,10 @@
 //!   armed by a fresh press and fires on release, so a press that started before the dialog
 //!   existed (Enter in the previous dialog) and key repeat can never fire it.
 //!
-//! The wrapper never decides what the messages are. Each dialog names them, and a decision
-//! dialog (a host key, a certificate) must name its rejecting answer for both: Enter and Escape
-//! never accept (see the security notes in `session::prompt` and `rdp_session::prompt`).
+//! The wrapper never decides what the messages are. Each dialog names them. A decision dialog
+//! (a host key, a certificate) names its rejecting answer for Escape only and sets no Enter
+//! default: Enter presses the focused button and does nothing with nothing focused, so neither
+//! key ever accepts (see the security notes in `session::prompt` and `rdp_session::prompt`).
 //!
 //! # Fresh state per dialog
 //!
@@ -167,8 +168,8 @@ impl<M> ModalKeys<M> {
         self
     }
 
-    /// What Enter sends when nothing in the dialog took it. For a decision dialog this is the
-    /// rejecting answer, never an accepting one.
+    /// What Enter sends when nothing in the dialog took it. A decision dialog (a host key, a
+    /// certificate) sets none: with nothing focused Enter does nothing.
     #[must_use]
     pub fn default_action(mut self, message: M) -> Self {
         self.default = Some(message);
@@ -561,6 +562,31 @@ pub(crate) mod harness {
         /// Tab: the same operation the app runs.
         pub fn tab(&mut self) {
             self.run(Box::new(focusable::focus_next::<()>()));
+        }
+
+        /// Shift+Tab: the same operation the app runs.
+        pub fn shift_tab(&mut self) {
+            self.run(Box::new(focusable::focus_previous::<()>()));
+        }
+
+        /// Types `text` into the focused text field, one character at a time, and returns what
+        /// the dialog published.
+        pub fn type_text(&mut self, text: &str) -> Vec<M> {
+            let mut messages = Vec::new();
+            for character in text.chars() {
+                let key = keyboard::Key::Character(character.to_string().into());
+                let event = Event::Keyboard(keyboard::Event::KeyPressed {
+                    modified_key: key.clone(),
+                    key,
+                    physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+                    location: Location::Standard,
+                    modifiers: Modifiers::empty(),
+                    text: Some(character.to_string().into()),
+                    repeat: false,
+                });
+                messages.extend(self.send(&[event], None));
+            }
+            messages
         }
 
         /// The ids of the focusable widgets in traversal order, and which has focus.

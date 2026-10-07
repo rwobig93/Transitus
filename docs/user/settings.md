@@ -2,7 +2,7 @@
 
 Audience: end users who change Transitus settings or need to find, back up or move its files
 
-Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module and the local automation API. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
+Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API and how Transitus updates itself. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
 
 ## Settings screen
 
@@ -47,6 +47,23 @@ danger = "#e05561"
 
 Every palette key is required and colors are `#rrggbb`. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is loaded but cannot be selected yet, because the **Theme** choice only offers the built-in themes. The font is the bundled JetBrains Mono
 
+### Updates
+
+The **Updates** section shows how Transitus keeps itself up to date. What the notices and buttons do is in [Updates](updates.md)
+
+| Row | Choices | Default | Notes |
+| --- | --- | --- | --- |
+| Version | The running version | | Shown for information |
+| Background checks | On, Off (**Look for updates by itself**) | On | Stored as `update_checks` in `settings.toml`. Off stops the schedule only, **Check now** still works |
+| Install type | Per-user MSI install, Per-machine MSI install, Portable, AppImage, Debian package, Not updatable | | Detected, not a choice |
+| Update mode | Notify only, Automatic: install in a daily window | Notify only | Disabled while background checks are off |
+| Install window starts, ends | Times in 30 minute steps | 02:00 and 04:00 | Shown only in Automatic mode |
+| Check interval | Every N hours | Every 24 hours | Set by an administrator only, shown for information |
+| Last check | The time (UTC) and the result, or **Never checked** | | Shown for information |
+| Check for updates | **Check now** | | Runs one check now and records the result under Last check. Disabled while a check or update is already in progress |
+
+With background checks off, the mode and window rows say **Background checks are off**. If an administrator turned updates off, the section shows only **Status: Updates are turned off by your administrator**, and **Check now** is not available. An administrator who keeps updates on locks **Background checks** on
+
 ### Settings that only exist in the file
 
 `settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
@@ -73,6 +90,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 | Data: `ssh/known_hosts`, `rdp/certificates`, `vnc/known_servers` | Trusted SSH host keys, RDP certificates and VNC identities |
 | Data: `scripts/` | The script library |
 | Data: `session-logs/` | Session transcripts, when logging is on |
+| Data: `updates/` | Downloaded update packages, the update state (`state.toml`) and Windows Installer logs |
 
 The folders are created for your user only: mode `0700` on Linux, and on Windows they inherit the protection of your profile folder. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
 

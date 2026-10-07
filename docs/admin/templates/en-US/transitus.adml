@@ -132,25 +132,19 @@ If you enable or do not configure this setting, each session decides.</string>
       <string id="UpdatesEnabled">Update checks</string>
       <string id="UpdatesEnabled_Help">Controls whether Transitus looks for new releases.
 
-Note: in-app update checks are not active in this build. The setting is parsed and enforced by the update engine and takes effect once the app uses it.
+If you disable this setting, Transitus makes no request to the update server (a manual check included) and refuses to install updates. The Updates section of the Settings screen only says that updates are turned off by the administrator. Use this when you deploy new versions with your own software distribution.
 
-If you disable this setting, Transitus makes no request to the update server and refuses to install updates.
+If you enable this setting, background checks stay on and users cannot turn them off.
 
-If you enable this setting, checks stay on and users cannot turn them off.
-
-If you do not configure this setting, checks are on.</string>
+If you do not configure this setting, background checks are on and users may turn them off.</string>
 
       <string id="UpdateCheckIntervalHours">Update check interval</string>
       <string id="UpdateCheckIntervalHours_Help">Sets the number of hours between background update checks, from 1 to 720. The default is 24.
-
-Note: in-app update checks are not active in this build; the setting takes effect once the app uses it.
 
 If you do not configure or disable this setting, Transitus checks every 24 hours.</string>
 
       <string id="UpdateMode">Update mode</string>
       <string id="UpdateMode_Help">Sets whether updates are only announced or are also installed automatically.
-
-Note: in-app updates are not active in this build; the setting takes effect once the app uses it.
 
 If you enable this setting and choose Notify, Transitus only announces new releases. If you choose Auto, Transitus also installs an update inside the daily install window (local time, every day, may cross midnight; the same start and end time means the whole day) and only while no session is open. A per-machine MSI install and a Debian package are never installed without a person: the first needs an elevation prompt, the second needs root. The four window values are used only for Auto.
 

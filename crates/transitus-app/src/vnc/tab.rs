@@ -12,10 +12,11 @@
 //! # Keyboard
 //!
 //! The identity question can be answered without a mouse (the contract is in `dialogs`):
-//! Reject (Close for a changed identity) has focus when the question appears, Escape and Enter
-//! both answer it, and Tab moves between the buttons, so accepting means focusing an accept
-//! button and pressing it. The question is a tab body, not a modal, so the app gives Tab to the
-//! remote display; [`ModalKeys::with_tab_traversal`] moves focus inside the question instead.
+//! Reject (Close for a changed identity) has focus when the question appears, Escape answers it
+//! from any focus, Enter presses only the focused button (nothing focused, nothing happens) and
+//! Tab moves between the buttons, so accepting means focusing an accept button and pressing it.
+//! The question is a tab body, not a modal, so the app gives Tab to the remote display;
+//! [`ModalKeys::with_tab_traversal`] moves focus inside the question instead.
 
 use std::sync::Arc;
 
@@ -104,7 +105,7 @@ struct IdentityPrompt {
 }
 
 /// The buttons of the changed-identity prompt, in display order and with what each answers.
-/// Close comes first, is the primary button and has focus (Enter and Escape answer it too);
+/// Close comes first, is the primary button and has focus (Enter presses it, Escape answers it);
 /// accepting is never the default and there is no trust-once for a changed identity.
 const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
     (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
@@ -884,20 +885,19 @@ impl VncTab {
         container(lines).center(Length::Fill).into()
     }
 
-    /// The identity question with its keyboard: Escape and Enter both answer Reject (Close on a
-    /// changed identity), so accepting needs focus on an accept button and a deliberate press.
-    /// The question is a tab body, not a modal, so the app leaves Tab to the display: the
-    /// wrapper moves focus between the question's buttons itself.
+    /// The identity question with its keyboard: Escape answers Reject (Close on a changed
+    /// identity) from any focus and Enter presses only the focused button, with no default, so
+    /// accepting needs focus on an accept button and a deliberate press. The question is a tab
+    /// body, not a modal, so the app leaves Tab to the display: the wrapper moves focus between
+    /// the question's buttons itself.
     fn identity_view<'a>(&'a self, prompt: &'a IdentityPrompt) -> Element<'a, TabMessage> {
         let scope = if prompt.previous.is_some() {
             "vnc-changed-identity"
         } else {
             "vnc-identity"
         };
-        let reject = self.message(Action::Trust(TrustDecision::Reject));
         ModalKeys::new(scope)
-            .cancel(reject.clone())
-            .default_action(reject)
+            .cancel(self.message(Action::Trust(TrustDecision::Reject)))
             .with_tab_traversal()
             .wrap(self.identity_question(prompt))
     }
@@ -921,8 +921,8 @@ impl VncTab {
             lines = lines.push(text(strings::vnc_identity_chain_error(error)).size(13));
         }
         lines = lines.push(text(strings::VNC_IDENTITY_CHECK).size(13));
-        // Reject first: it is what has focus and what Enter and Escape answer. The accepting
-        // buttons are plain secondary ones, reached with Tab.
+        // Reject first: it has focus and is what Escape answers. The accepting buttons are
+        // plain secondary ones, reached with Tab and pressed on purpose.
         let buttons = row![
             key_button(text(strings::VNC_TRUST_REJECT))
                 .id(REJECT_ID)
@@ -1343,13 +1343,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_identity_is_rejected_by_enter_and_by_escape_and_starts_on_reject() {
+    fn an_unknown_identity_is_rejected_by_enter_on_the_focused_reject_and_by_escape() {
         let (tab, _hub) = tab();
         let prompt = question(None);
         for (focused, keys) in [
             (true, "enter"),
             (true, "space"),
-            (false, "enter"),
             (true, "escape"),
             (false, "escape"),
         ] {
@@ -1368,6 +1367,36 @@ mod tests {
                 ["Trust(Reject)"],
                 "{keys}, focused {focused}"
             );
+        }
+    }
+
+    #[test]
+    fn escape_rejects_an_identity_from_every_focus() {
+        let (tab, _hub) = tab();
+        for previous in [None, Some(Fingerprint::of(b"old"))] {
+            let prompt = question(previous);
+            for tabs in [None, Some(0), Some(1), Some(2)] {
+                let mut ui = Ui::new(tab.identity_view(&prompt));
+                if let Some(tabs) = tabs {
+                    ui.focus(REJECT_ID);
+                    for _ in 0..tabs {
+                        ui.send(&[tab_key()], None);
+                    }
+                }
+                let sent = ui.send(&[press(Named::Escape, false)], None);
+                assert_eq!(answers(&sent), ["Trust(Reject)"], "after {tabs:?} tabs");
+            }
+        }
+    }
+
+    #[test]
+    fn enter_with_nothing_focused_does_nothing_on_an_identity_question() {
+        let (tab, _hub) = tab();
+        for previous in [None, Some(Fingerprint::of(b"old"))] {
+            let prompt = question(previous);
+            let mut ui = Ui::new(tab.identity_view(&prompt));
+            assert_eq!(ui.focused_position(), None, "nothing focused yet");
+            assert!(ui.tap(Named::Enter).is_empty());
         }
     }
 
@@ -1393,8 +1422,10 @@ mod tests {
         for previous in [None, Some(Fingerprint::of(b"old"))] {
             let prompt = question(previous);
             let mut ui = Ui::new(tab.identity_view(&prompt));
-            let mut all = ui.tap(Named::Enter);
+            // Nothing focused: Enter sends nothing. On the focused Reject: only Reject.
+            assert!(ui.tap(Named::Enter).is_empty());
             ui.focus(REJECT_ID);
+            let mut all = ui.tap(Named::Enter);
             all.extend(ui.tap(Named::Enter));
             all.extend(ui.tap(Named::Enter));
             all.extend(ui.send(&[press(Named::Escape, false)], None));

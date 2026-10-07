@@ -74,6 +74,40 @@ impl TrustedKeys {
         }
     }
 
+    /// The keys this build verifies with: the embedded release keys, or in an e2e hooks build
+    /// (15-9) only the test key of [`Self::from_e2e_env`] - never the release keys, and no key at
+    /// all when the variable is unusable (fail closed).
+    #[cfg(not(feature = "e2e-test-hooks"))]
+    pub(crate) fn for_build() -> Self {
+        Self::embedded()
+    }
+
+    #[cfg(feature = "e2e-test-hooks")]
+    pub(crate) fn for_build() -> Self {
+        Self::from_e2e_env().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "e2e hooks build without a usable test key: no update is trusted");
+            Self { keys: Vec::new() }
+        })
+    }
+
+    /// e2e hooks build only (15-9): the one minisign public key in the file named by
+    /// `TRANSITUS_E2E_UPDATE_PUBKEY`, in place of (not next to) the release keys. A file holding
+    /// a release key is refused. See [`crate::e2e`].
+    #[cfg(feature = "e2e-test-hooks")]
+    pub fn from_e2e_env() -> Result<Self, crate::e2e::E2eHookError> {
+        Self::from_e2e(&crate::e2e::E2eEnv::from_process())
+    }
+
+    #[cfg(feature = "e2e-test-hooks")]
+    pub(crate) fn from_e2e(env: &crate::e2e::E2eEnv) -> Result<Self, crate::e2e::E2eHookError> {
+        let file = env.public_key(&[PRIMARY_PUBLIC_KEY, NEXT_PUBLIC_KEY])?;
+        let key =
+            PublicKey::decode(file.text()).map_err(|_| crate::e2e::E2eHookError::InvalidPubkey)?;
+        Ok(Self {
+            keys: vec![(KeySlot::Primary, key)],
+        })
+    }
+
     /// Test seam: throwaway keys in place of the release keys. Production code cannot reach it.
     #[cfg(test)]
     pub(crate) fn for_tests(primary_pub_file: &str, next_pub_file: &str) -> Self {

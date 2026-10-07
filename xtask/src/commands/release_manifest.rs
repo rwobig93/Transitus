@@ -42,6 +42,19 @@
 //! `sign-manifest` job down to decoding the key and running `minisign`, so the
 //! signing key is never in scope while Rust dependency code (build scripts,
 //! proc macros) is compiled or executed.
+//!
+//! ## Signed release notes
+//!
+//! `--notes-file` (the `release-notes` job's `release-notes.md`) is embedded
+//! as `release_notes`, so the notes the update client shows are covered by
+//! the manifest signature like the version and hashes. The text is cleaned
+//! ([`ReleaseNotes::clean`]: CRLF to LF, control characters other than newline
+//! and tab removed, trimmed, cut to 16 KiB with a `...` line) by the same
+//! rules `transitus-update` applies when reading. In a tag pipeline
+//! (`CI_COMMIT_TAG` set) missing or empty notes fail the command; elsewhere
+//! they are optional, and without them the field is omitted, so the manifest
+//! bytes are exactly those of a release before the field existed (schema
+//! version 1 either way: the field is optional and additive).
 
 use super::XtaskCommand;
 use super::package::{naming, sha256sums};
@@ -77,6 +90,103 @@ pub struct ReleaseManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     pub assets: Vec<ManifestAsset>,
+    /// Plain-text release notes, cleaned by [`ReleaseNotes::clean`]; last, so
+    /// `scripts/release/publish-release.sh` can read it as the final line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
+}
+
+/// Longest release notes embedded, in UTF-8 bytes (`MAX_RELEASE_NOTES_BYTES`
+/// in `transitus-update`'s `manifest.rs`).
+pub const MAX_RELEASE_NOTES_BYTES: usize = 16 * 1024;
+/// The last line of truncated notes.
+const TRUNCATION_MARK: &str = "\n...";
+
+/// Release notes cleaned for the manifest. Only [`ReleaseNotes::clean`]
+/// makes one, so the builder can never embed raw text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseNotes {
+    text: String,
+    truncated: bool,
+}
+
+impl ReleaseNotes {
+    /// CRLF to LF, control characters other than `\n` and `\t` removed,
+    /// trimmed, and cut to [`MAX_RELEASE_NOTES_BYTES`] at a character
+    /// boundary with a final `...` line. Mirrors `clean_release_notes` in
+    /// `transitus-update` (pinned by the `release-manifest-1.2.4.json` contract
+    /// fixture). `None` when nothing is left.
+    pub fn clean(raw: &str) -> Option<Self> {
+        let kept: String = raw
+            .replace("\r\n", "\n")
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        let text = kept.trim();
+        if text.is_empty() {
+            return None;
+        }
+        if text.len() <= MAX_RELEASE_NOTES_BYTES {
+            return Some(Self {
+                text: text.to_string(),
+                truncated: false,
+            });
+        }
+        let mut cut = MAX_RELEASE_NOTES_BYTES - TRUNCATION_MARK.len();
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        Some(Self {
+            text: format!("{}{TRUNCATION_MARK}", text[..cut].trim_end()),
+            truncated: true,
+        })
+    }
+
+    /// Reads and cleans `--notes-file`. With `ci_commit_tag` set (a tag
+    /// pipeline) the notes are required: no flag, a missing file or notes
+    /// that clean to nothing fail. Otherwise each of those only warns and
+    /// yields `None`. A file that is not UTF-8 always fails.
+    pub fn load(path: Option<&Path>, ci_commit_tag: Option<&str>) -> Result<Option<Self>> {
+        let tag = ci_commit_tag.map(str::trim).filter(|tag| !tag.is_empty());
+        let missing = |why: String| -> Result<Option<Self>> {
+            match tag {
+                Some(tag) => bail!(
+                    "{why}; a release ({tag}) must carry signed release notes \
+                     (pass --notes-file target/release/release-notes.md)"
+                ),
+                None => {
+                    eprintln!(
+                        "release-manifest: warning: {why}; writing the manifest without release notes"
+                    );
+                    Ok(None)
+                }
+            }
+        };
+        let Some(path) = path else {
+            return missing("no --notes-file given".to_string());
+        };
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return missing(format!("`{}` does not exist", path.display()));
+            }
+            Err(err) => {
+                return Err(err).with_context(|| format!("failed to read `{}`", path.display()));
+            }
+        };
+        let raw = String::from_utf8(bytes)
+            .with_context(|| format!("`{}` is not UTF-8", path.display()))?;
+        let Some(notes) = Self::clean(&raw) else {
+            return missing(format!("`{}` holds no release notes", path.display()));
+        };
+        if notes.truncated {
+            eprintln!(
+                "release-manifest: warning: release notes from `{}` exceed {MAX_RELEASE_NOTES_BYTES} bytes; truncated with a `...` line",
+                path.display()
+            );
+        }
+        Ok(Some(notes))
+    }
 }
 
 /// One release asset in the manifest.
@@ -262,8 +372,13 @@ impl ReleaseManifestBuilder {
     }
 
     /// Builds the manifest, failing closed on any missing kind, missing
-    /// fragment, conflicting fragment or fragment/artifact mismatch.
-    pub fn build(&self, commit: Option<String>) -> Result<ReleaseManifest> {
+    /// fragment, conflicting fragment or fragment/artifact mismatch. `notes`
+    /// become `release_notes`; without them the field is left out.
+    pub fn build(
+        &self,
+        commit: Option<String>,
+        notes: Option<ReleaseNotes>,
+    ) -> Result<ReleaseManifest> {
         let assets = self.collect_assets()?;
         self.require_all_kinds(&assets)?;
         let checked = self.merge_fragments(&assets)?;
@@ -279,6 +394,7 @@ impl ReleaseManifestBuilder {
             tag: format!("v{}", self.version),
             commit,
             assets,
+            release_notes: notes.map(|notes| notes.text),
         })
     }
 }
@@ -317,6 +433,7 @@ pub struct ReleaseManifestCommand {
     pub version: Option<String>,
     pub commit: Option<String>,
     pub output_dir: PathBuf,
+    pub notes_file: Option<PathBuf>,
 }
 
 impl XtaskCommand for ReleaseManifestCommand {
@@ -332,7 +449,9 @@ impl XtaskCommand for ReleaseManifestCommand {
             .or_else(|| std::env::var("CI_COMMIT_SHA").ok())
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty());
-        let manifest = ReleaseManifestBuilder::new(&self.dist, version)?.build(commit)?;
+        let ci_commit_tag = std::env::var("CI_COMMIT_TAG").ok();
+        let notes = ReleaseNotes::load(self.notes_file.as_deref(), ci_commit_tag.as_deref())?;
+        let manifest = ReleaseManifestBuilder::new(&self.dist, version)?.build(commit, notes)?;
         let (sums, manifest_path) = manifest.write(&self.output_dir)?;
         println!("wrote {}", sums.display());
         println!("wrote {}", manifest_path.display());
@@ -381,6 +500,7 @@ mod tests {
             version: None,
             commit: None,
             output_dir: PathBuf::from("o"),
+            notes_file: None,
         });
         assert_eq!(command.name(), "release-manifest");
     }
@@ -411,7 +531,7 @@ mod tests {
         seed_fragments(dir.path());
         let manifest = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
             .unwrap()
-            .build(Some("abc123".to_string()))
+            .build(Some("abc123".to_string()), None)
             .unwrap();
 
         let names: Vec<&str> = manifest.assets.iter().map(|a| a.name.as_str()).collect();
@@ -441,7 +561,7 @@ mod tests {
         seed(dir.path(), &ALL_KINDS[..4]);
         let error = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
             .unwrap()
-            .build(None)
+            .build(None, None)
             .unwrap_err();
         assert!(error.to_string().contains("tarball"), "{error}");
     }
@@ -465,12 +585,12 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(builder.build(None).is_ok());
+        assert!(builder.build(None, None).is_ok());
 
         fs::write(&msi_fragment, format!("{stale}  {}\n", ALL_KINDS[0])).unwrap();
         assert!(
             builder
-                .build(None)
+                .build(None, None)
                 .unwrap_err()
                 .to_string()
                 .contains("mismatch")
@@ -483,7 +603,7 @@ mod tests {
         .unwrap();
         assert!(
             builder
-                .build(None)
+                .build(None, None)
                 .unwrap_err()
                 .to_string()
                 .contains("not in")
@@ -503,7 +623,7 @@ mod tests {
 
         let error = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
             .unwrap()
-            .build(None)
+            .build(None, None)
             .unwrap_err();
         assert!(error.to_string().contains("SHA256SUMS.tarball"), "{error}");
     }
@@ -524,7 +644,7 @@ mod tests {
 
         let error = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
             .unwrap()
-            .build(None)
+            .build(None, None)
             .unwrap_err();
         assert!(error.to_string().contains("hashes differently"), "{error}");
     }
@@ -537,7 +657,7 @@ mod tests {
         seed_fragments(dir.path());
         let manifest = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
             .unwrap()
-            .build(None)
+            .build(None, None)
             .unwrap();
         let (sums, json) = manifest.write(&out).unwrap();
 
@@ -554,6 +674,105 @@ mod tests {
         assert_eq!(value["version"], "1.2.3");
         assert!(value.get("commit").is_none());
         assert_eq!(value["assets"].as_array().unwrap().len(), 5);
+    }
+
+    fn cleaned(raw: &str) -> Option<String> {
+        ReleaseNotes::clean(raw).map(|notes| notes.text)
+    }
+
+    #[test]
+    fn release_notes_fold_crlf_drop_control_characters_and_trim() {
+        assert_eq!(
+            cleaned("\r\n  ## 1.2.3\r\n\r\n- caf\u{e9}\u{7} \u{1b}[1mbold\u{7f}\u{85}\u{0}\r\n\t- tab\there\r\n\r\n")
+                .as_deref(),
+            Some("## 1.2.3\n\n- caf\u{e9} [1mbold\n\t- tab\there")
+        );
+        assert_eq!(
+            cleaned("a\rb").as_deref(),
+            Some("ab"),
+            "a lone CR is dropped"
+        );
+        assert_eq!(cleaned(" \r\n\t\u{7} "), None);
+        assert_eq!(cleaned(""), None);
+    }
+
+    #[test]
+    fn long_release_notes_are_cut_at_a_char_boundary_ending_in_a_marker_line() {
+        let exact = "a".repeat(MAX_RELEASE_NOTES_BYTES);
+        let notes = ReleaseNotes::clean(&exact).unwrap();
+        assert_eq!(
+            (notes.text.as_str(), notes.truncated),
+            (exact.as_str(), false)
+        );
+
+        // Two-byte characters with an odd budget: the cut falls inside one.
+        let long = "\u{e9}".repeat(MAX_RELEASE_NOTES_BYTES);
+        let notes = ReleaseNotes::clean(&long).unwrap();
+        assert!(notes.truncated);
+        assert!(notes.text.len() <= MAX_RELEASE_NOTES_BYTES);
+        assert!(notes.text.ends_with("\u{e9}\n..."));
+        assert_eq!(
+            ReleaseNotes::clean(&notes.text).map(|again| again.text),
+            Some(notes.text.clone()),
+            "cleaning is idempotent, so the client reads back exactly what was written"
+        );
+    }
+
+    #[test]
+    fn release_notes_are_required_in_a_tag_pipeline_and_optional_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.md");
+        let empty = dir.path().join("empty.md");
+        fs::write(&empty, " \r\n").unwrap();
+        let good = dir.path().join("notes.md");
+        fs::write(&good, "## 1.2.3\n").unwrap();
+        let tag = Some("v1.2.3");
+
+        for path in [None, Some(missing.as_path()), Some(empty.as_path())] {
+            let error = ReleaseNotes::load(path, tag).unwrap_err();
+            assert!(
+                error.to_string().contains("signed release notes"),
+                "{error}"
+            );
+            assert_eq!(ReleaseNotes::load(path, None).unwrap(), None);
+            assert_eq!(
+                ReleaseNotes::load(path, Some(" ")).unwrap(),
+                None,
+                "blank tag"
+            );
+        }
+        assert_eq!(
+            ReleaseNotes::load(Some(&good), tag)
+                .unwrap()
+                .map(|n| n.text),
+            Some("## 1.2.3".to_string())
+        );
+
+        let not_utf8 = dir.path().join("latin1.md");
+        fs::write(&not_utf8, b"caf\xe9").unwrap();
+        assert!(ReleaseNotes::load(Some(&not_utf8), None).is_err());
+    }
+
+    #[test]
+    fn notes_are_written_last_and_omitted_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path(), &ALL_KINDS);
+        seed_fragments(dir.path());
+        let builder = ReleaseManifestBuilder::new(dir.path(), "1.2.3").unwrap();
+
+        let without = builder.build(None, None).unwrap().to_json().unwrap();
+        assert!(!without.contains("release_notes"));
+
+        let notes = ReleaseNotes::clean("## 1.2.3\r\n\r\n- \"x\"\t\\y").unwrap();
+        let with = builder.build(None, Some(notes)).unwrap().to_json().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&with).unwrap();
+        assert_eq!(value["release_notes"], "## 1.2.3\n\n- \"x\"\t\\y");
+        assert_eq!(value["schema_version"], 1);
+        let last_field = with.trim_end().lines().rev().nth(1).unwrap();
+        assert_eq!(
+            last_field,
+            r###"  "release_notes": "## 1.2.3\n\n- \"x\"\t\\y""###
+        );
     }
 }
 
@@ -576,9 +795,15 @@ mod client_contract_tests {
         ("tarball", "linux-x86_64.tar.gz"),
     ];
 
+    /// The release notes `scripts/release/regenerate-contract-fixtures.sh` seeds the 1.2.4
+    /// fixture with (keep the two byte-identical): CRLF lines, surrounding blank space, a
+    /// non-ASCII character, a BEL control character that cleaning drops, a tab, quotes and
+    /// backslashes for the JSON escaping.
+    const NOTES_SEED: &str = "  ## [1.2.4] - 2026-10-03\r\n\r\n### Features\r\n\r\n- R\u{e9}sum\u{e9} downloads\u{7} after a dropped connection\r\n- Signed notes:\t\"quoted\" and \\backslash\\\r\n\r\n";
+
     /// Builds the manifest the way `scripts/release/regenerate-contract-fixtures.sh` does: every
     /// asset's content is its own file name, with one `SHA256SUMS.<kind>` fragment per kind.
-    fn build_json(version: &str) -> String {
+    fn build_json(version: &str, notes: Option<&str>) -> String {
         let dir = tempfile::tempdir().unwrap();
         for (kind, suffix) in KINDS {
             let name = format!("transitus-{version}-{suffix}");
@@ -586,18 +811,32 @@ mod client_contract_tests {
             fs::write(&path, name.as_bytes()).unwrap();
             sha256sums::write_kind_fragment(dir.path(), kind, std::slice::from_ref(&path)).unwrap();
         }
+        let notes = notes.map(|text| {
+            let file = dir.path().join("release-notes.md");
+            fs::write(&file, text).unwrap();
+            ReleaseNotes::load(Some(&file), None).unwrap().unwrap()
+        });
         ReleaseManifestBuilder::new(dir.path(), version)
             .unwrap()
-            .build(Some(COMMIT.to_string()))
+            .build(Some(COMMIT.to_string()), notes)
             .unwrap()
             .to_json()
             .unwrap()
     }
 
     #[test]
+    fn builder_output_without_notes_has_no_release_notes_key() {
+        let json = build_json("1.2.3", None);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("release_notes").is_none());
+        assert!(!json.contains("release_notes"));
+        assert_eq!(value["schema_version"], 1);
+    }
+
+    #[test]
     fn builder_output_equals_the_committed_client_fixture() {
         assert_eq!(
-            build_json("1.2.3"),
+            build_json("1.2.3", None),
             include_str!(
                 "../../../crates/transitus-update/tests/fixtures/release-contract/release-manifest-1.2.3.json"
             ),
@@ -609,10 +848,31 @@ mod client_contract_tests {
     #[test]
     fn builder_output_equals_the_committed_older_client_fixture() {
         assert_eq!(
-            build_json("1.2.2"),
+            build_json("1.2.2", None),
             include_str!(
                 "../../../crates/transitus-update/tests/fixtures/release-contract/release-manifest-1.2.2.json"
             ),
+        );
+    }
+
+    #[test]
+    fn builder_output_with_notes_equals_the_committed_client_fixture() {
+        let json = build_json("1.2.4", Some(NOTES_SEED));
+        assert_eq!(
+            json,
+            include_str!(
+                "../../../crates/transitus-update/tests/fixtures/release-contract/release-manifest-1.2.4.json"
+            ),
+            "the manifest with release notes drifted from the update client's fixture"
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["release_notes"],
+            "## [1.2.4] - 2026-10-03\n\n### Features\n\n- R\u{e9}sum\u{e9} downloads after a dropped connection\n- Signed notes:\t\"quoted\" and \\backslash\\"
+        );
+        assert!(
+            json.trim_end().ends_with("\"\n}") && json.contains("\n  \"release_notes\": \""),
+            "release_notes is the last top-level line (publish-release.sh reads it there)"
         );
     }
 }

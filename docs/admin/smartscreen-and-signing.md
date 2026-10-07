@@ -36,7 +36,7 @@ Nothing in Transitus enrolls it with SmartScreen, AppLocker or WDAC. These are t
 - If you use AppLocker or WDAC, there is no publisher to trust, so allow by file hash (one rule per executable per release: `transitus.exe`, `transitus-cli.exe` and any executable in the bundled `python-runtime` folder your rule set covers) or by path. A path rule on a per-machine install under Program Files is reasonable. A path rule on a folder users can write to lets any user-placed program run, so avoid it. A per-user MSI install lives under the user's own profile, which is such a folder
 - Do not advise users to switch SmartScreen off. A blanket exception costs more protection than one allowed application
 
-Every update changes the file hashes, so hash rules need refreshing with each release. Plan that into your release intake. Updates from inside the app are not active in this build ([updates](../user/updates.md))
+Every update changes the file hashes, so hash rules need refreshing with each release. Plan that into your release intake. Updates from inside the app change the hashes too ([updates](../user/updates.md)), unless you turn them off ([update check policy](update-check-policy.md))
 
 ## What the signatures you do get cover
 

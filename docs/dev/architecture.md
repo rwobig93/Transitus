@@ -20,7 +20,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `crates/transitus-rfb` | Own RFB (VNC) client: handshake, security types, decoders, pseudo-encodings, screen layouts |
 | `crates/transitus-script` | Automation API model, script host with Lua (Luau) and JavaScript (QuickJS) engines, out-of-process Python runner, local JSON-RPC server |
 | `crates/transitus-import` | Native encrypted export and import, and the SecureCRT, PuTTY and Remmina importers |
-| `crates/transitus-update` | Update check: release feed client, manifest parser, proxy plan, scheduler. No signature check or install yet |
+| `crates/transitus-update` | Self-update: release feed client, signed manifest and minisign verification, resumable download, per install type install (MSI, portable, AppImage, deb download), rollback and health, `UpdateService` and its persisted state |
 | `crates/transitus-app` | The `transitus` GUI binary |
 | `crates/transitus-cli` | The `transitus-cli` binary and library: headless `run-script` |
 | `xtask/`, `scripts/` | Build, test, package, version and release logic, and thin shell wrappers |
@@ -28,10 +28,11 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `packaging/` | Per-format package assets, the pinned Python runtime manifest, the minisign public keys |
 | `fuzz/` | cargo-fuzz targets. Its own workspace, outside `cargo xtask ci` |
 | `vendor/ironrdp-connector` | A patched IronRDP connector, until an upstream release carries the fix (see `Cargo.toml`) |
+| `vendor/cryoglyph` | cryoglyph 0.1.0 (iced's text renderer) with `lru` 0.18.2, to clear RUSTSEC-2026-0253, until iced depends on a release that has it (see `Cargo.toml`) |
 | `examples/` | Lua, JavaScript and Python examples and the pure-Python `transitus` client package |
 | `docs/` | User, admin and developer documentation |
 
-`transitus-import`, `transitus-update` and `transitus-smartcard` are not dependencies of `transitus-app` itself: import and update are libraries that no part of the app calls yet, and smart cards reach the app through `transitus-ssh` and `transitus-rdp`
+`transitus-import` and `transitus-smartcard` are not dependencies of `transitus-app` itself: import is a library that no part of the app calls yet, and smart cards reach the app through `transitus-ssh` and `transitus-rdp`
 
 Each crate's `lib.rs` and module docs describe its contract and internals; start there. `cargo doc --workspace --no-deps --open` renders them
 
@@ -71,6 +72,10 @@ A connection is a `Transport` (`transitus-proto`) driven by a `ConnectionLifecyc
 
 The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispatcher and a `Host` trait for what only the live GUI can answer (tabs, connecting). The GUI implements `Host` with `GuiHost`; the CLI implements an `ApiBackend` that is either local (headless stores) or a forward to a running GUI over the local JSON-RPC server. Lua and JavaScript engines run in process under limits and a capability manifest; Python runs out of process with a scoped token. The schema, editor typings and Python stubs are generated from the model
 
+### Updates
+
+`transitus-update` owns the update lifecycle in one `UpdateService`: a worker thread runs checks, downloads and installs in turn, and the app only renders its `UpdateStatus` and forwards user actions as commands. [`crates/transitus-app/src/updates/`](../../crates/transitus-app/src/updates/) is the app side. It starts the service, tells it what is open (sessions, RDP, VNC, scripts, transfers) so that an install waits for the last session, draws the status bar indicator and the update dialog, and carries out a restart after the GUI loop ends. Policy is enforced in the service, never by hiding UI. A check verifies the manifest signature, so an unsigned version is never announced, and the asset hash in the signed manifest is the only thing that decides what is installed. A portable or AppImage update is swapped in place with a rollback copy and a start marker (`health.rs`) that asks to roll back after three failed starts. An MSI is handed to `msiexec` and a helper relaunches the app unelevated. `transitus --check-for-updates` and `transitus --rollback-update` run in `main.rs` before the GUI starts. The user and admin pages are [Updates](../user/updates.md) and [Update check policy](../admin/update-check-policy.md), and the two-build test is [`scripts/update-e2e/`](../../scripts/update-e2e/README.md)
+
 ### Threads
 
 The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and each script run have a thread of their own, and report back through channels as messages. Long operations such as store loads and connects run as iced `Task`s so that `update` does not block
@@ -85,6 +90,7 @@ The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and e
 | `HostKeyVerifier`, certificate and identity pins | `transitus-ssh`, `transitus-rdp`, `transitus-rfb` | Nothing is trusted silently; a changed identity is refused unless the user verifies it, and an admin can remove that option |
 | Capability manifest and scoped tokens | `transitus-script` | A script gets only what it lists; the local API checks a token on every connection |
 | Untrusted-input parsers | SCP wire codec, importers, SOCKS and proxy replies, known_hosts, X11 setup, transfer names, Telnet, RDP smart card IOCTLs, VT parser, RFB decoders | Bounded, fail closed, fuzzed |
+| E2E update hooks | `transitus-update/src/e2e.rs`, `xtask/src/commands/package/hooks_guard.rs` | The test hooks exist only behind a cargo feature, talk to a loopback server only and trust one test key that replaces the release keys. `xtask package --e2e-update-hooks` is refused on a tag pipeline, and any package built without the flag fails when its binaries carry the hooks marker |
 
 ### Secret copies we cannot wipe
 

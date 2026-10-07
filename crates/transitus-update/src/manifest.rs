@@ -1,15 +1,20 @@
 //! The release manifest as published next to each release.
 //!
 //! The shape is the one `xtask release-manifest` writes and `scripts/release/sign-manifest.sh`
-//! signs (`release-manifest.json` plus `release-manifest.json.minisig`). Everything parsed here
-//! is UNTRUSTED: nothing in this crate verifies the minisign signature (that is the install
-//! step's job), so a [`Manifest`] may only be shown to the user as candidate release info and
-//! must never drive a download or install.
+//! signs (`release-manifest.json` plus `release-manifest.json.minisig`). Parsing here is
+//! structural only: a [`Manifest`] is trusted once it comes out of
+//! [`crate::TrustedKeys::verify_manifest`] as a [`crate::VerifiedManifest`], never on its own.
+//!
+//! The optional `release_notes` field is plain text written by `xtask release-manifest` and
+//! covered by the manifest signature like every other field. It is cleaned and bounded here
+//! again (the same rules as the writer), never fails a manifest, and must be shown as plain
+//! text only: it is never markup and never a link target.
 
 use std::collections::HashSet;
 
 use semver::Version;
 use serde::Deserialize;
+use serde_json::Value;
 
 /// Name of the manifest asset in a release.
 pub const MANIFEST_ASSET_NAME: &str = "release-manifest.json";
@@ -23,6 +28,11 @@ pub const SUPPORTED_SCHEMA_VERSION: u32 = 1;
 pub const PRODUCT_NAME: &str = "transitus";
 /// Largest manifest accepted (a release lists a handful of assets; this is generous).
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+/// Longest release notes kept, in UTF-8 bytes; longer notes are cut at a character boundary
+/// and end with a [`RELEASE_NOTES_TRUNCATION_MARK`] line (`xtask release-manifest` mirrors this).
+pub const MAX_RELEASE_NOTES_BYTES: usize = 16 * 1024;
+/// What truncated release notes end with: a last line of `...`.
+pub const RELEASE_NOTES_TRUNCATION_MARK: &str = "\n...";
 const MAX_ASSETS: usize = 64;
 const MAX_FIELD_LEN: usize = 64;
 
@@ -73,6 +83,10 @@ pub struct Manifest {
     pub tag: String,
     pub commit: Option<String>,
     pub assets: Vec<ManifestAsset>,
+    /// Plain-text release notes: CRLF folded to LF, control characters other than newline and
+    /// tab removed, trimmed and at most [`MAX_RELEASE_NOTES_BYTES`]. `None` when the manifest
+    /// has none (releases before the field existed), they are empty, or not a string.
+    pub release_notes: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +98,10 @@ struct RawManifest {
     #[serde(default)]
     commit: Option<String>,
     assets: Vec<RawAsset>,
+    /// Read as any JSON value so a malformed notes field can only cost the notes, never the
+    /// manifest.
+    #[serde(default)]
+    release_notes: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +180,15 @@ impl Manifest {
             });
         }
 
+        let release_notes = match raw.release_notes {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => clean_release_notes(&text),
+            Some(_) => {
+                tracing::debug!("manifest release_notes is not a string; ignoring the notes");
+                None
+            }
+        };
+
         Ok(Self {
             schema_version: raw.schema_version,
             name: raw.name,
@@ -169,8 +196,37 @@ impl Manifest {
             tag: raw.tag,
             commit: raw.commit,
             assets,
+            release_notes,
         })
     }
+}
+
+/// The release-notes rules `xtask release-manifest` applies when writing (kept in step with
+/// `ReleaseNotes::clean` there; the 12-7 contract fixture with notes pins both): CRLF to LF,
+/// control characters other than `\n` and `\t` removed, trimmed, and cut to
+/// [`MAX_RELEASE_NOTES_BYTES`] at a character boundary ending with a `...` line. Idempotent, so
+/// notes the writer already cleaned come back unchanged. `None` when nothing is left.
+pub(crate) fn clean_release_notes(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    let text = kept.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.len() <= MAX_RELEASE_NOTES_BYTES {
+        return Some(text.to_string());
+    }
+    let mut cut = MAX_RELEASE_NOTES_BYTES - RELEASE_NOTES_TRUNCATION_MARK.len();
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Some(format!(
+        "{}{RELEASE_NOTES_TRUNCATION_MARK}",
+        text[..cut].trim_end()
+    ))
 }
 
 /// Parses a plain `MAJOR.MINOR.PATCH` release version (what release tags and manifests carry):
@@ -349,5 +405,76 @@ mod tests {
         }
         let huge = vec![b' '; MAX_MANIFEST_BYTES + 1];
         assert_eq!(Manifest::parse(&huge), Err(ManifestError::TooLarge));
+    }
+
+    fn notes_of(notes: Value) -> Option<String> {
+        let mut value = fixture();
+        value["release_notes"] = notes;
+        parse(&value)
+            .expect("notes never fail a manifest")
+            .release_notes
+    }
+
+    #[test]
+    fn release_notes_are_absent_by_default_and_read_when_present() {
+        assert_eq!(parse(&fixture()).unwrap().release_notes, None);
+        assert_eq!(
+            notes_of(json!("## 1.2.3\n\n- Fixed\tthings")).as_deref(),
+            Some("## 1.2.3\n\n- Fixed\tthings")
+        );
+    }
+
+    #[test]
+    fn release_notes_are_cleaned_like_the_writer_cleans_them() {
+        assert_eq!(
+            notes_of(json!(
+                "  \r\n## 1.2.3\r\n\r\n- caf\u{e9}\u{7} \u{1b}[31mred\u{9b}\u{0}\r\n\t"
+            ))
+            .as_deref(),
+            Some("## 1.2.3\n\n- caf\u{e9} [31mred"),
+            "CRLF folded, control characters (C0, ESC, DEL range, C1) removed, trimmed"
+        );
+        assert_eq!(notes_of(json!("a\rb")).as_deref(), Some("ab"), "a lone CR");
+        for empty in [json!(""), json!(" \r\n\t "), json!("\u{7}\u{0}")] {
+            assert_eq!(notes_of(empty.clone()), None, "{empty}");
+        }
+    }
+
+    #[test]
+    fn malformed_release_notes_cost_the_notes_not_the_manifest() {
+        for odd in [json!(null), json!(42), json!(["a"]), json!({"text": "a"})] {
+            assert_eq!(notes_of(odd.clone()), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn long_release_notes_are_cut_at_a_char_boundary_with_a_marker_line() {
+        let exact = "a".repeat(MAX_RELEASE_NOTES_BYTES);
+        assert_eq!(notes_of(json!(exact)).as_deref(), Some(exact.as_str()));
+
+        // Three-byte characters, so the cut point falls inside one.
+        let long = "\u{20ac}".repeat(MAX_RELEASE_NOTES_BYTES);
+        let notes = notes_of(json!(long)).expect("notes");
+        assert!(notes.len() <= MAX_RELEASE_NOTES_BYTES, "{}", notes.len());
+        assert!(notes.ends_with("\u{20ac}\n..."));
+        let body = notes.strip_suffix(RELEASE_NOTES_TRUNCATION_MARK).unwrap();
+        assert!(body.chars().all(|c| c == '\u{20ac}'));
+        assert_eq!(
+            clean_release_notes(&notes).as_deref(),
+            Some(notes.as_str()),
+            "cleaning is idempotent, so writer output comes back unchanged"
+        );
+
+        // Whitespace before the cut is not left dangling above the marker line.
+        let spaced = format!(
+            "{}   {}",
+            "b".repeat(MAX_RELEASE_NOTES_BYTES - 6),
+            "c".repeat(100)
+        );
+        let notes = clean_release_notes(&spaced).unwrap();
+        assert_eq!(
+            notes,
+            format!("{}\n...", "b".repeat(MAX_RELEASE_NOTES_BYTES - 6))
+        );
     }
 }

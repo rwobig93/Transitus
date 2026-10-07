@@ -10,14 +10,15 @@
 //! | Open | Focus lands on the first field; a dialog without a field focuses its safest button (Reject, Cancel or Close, never an accepting one) |
 //! | Tab, Shift+Tab | Move between the focusable widgets (text fields, `key_button`s); [`modal`] keeps them off what the dialog covers (see [`focus`]) |
 //! | Escape | Sends the dialog's cancel message: a dirty editor asks before it discards, a question dialog answers "no" (see [`keys`]) |
-//! | Enter | Presses the focused button, submits a field that has `on_submit`, inserts a line break in a multi-line editor; otherwise runs the dialog's default message |
+//! | Enter | Presses the focused button, submits a field that has `on_submit`, inserts a line break in a multi-line editor; otherwise runs the dialog's default message, which a trust dialog does not have (nothing focused, nothing happens) |
 //! | Close | Focus goes back to the widget that had it when the dialog opened ([`FocusRestore`]) |
 //!
-//! The default of a dialog that asks for trust (a host key, a certificate, a changed identity,
-//! the discard question) is its rejecting answer. Accepting needs focus on the accept button and
-//! a deliberate Enter or Space on it; neither Enter nor Escape ever accepts, and an Enter that
-//! was held down before the dialog appeared cannot press anything (see [`keys::KeyGate`] and
-//! `widgets::key_button`).
+//! A dialog that asks for trust (a host key, a certificate, a changed identity) starts with focus
+//! on its rejecting button and has no Enter default: Enter presses only the focused button, so
+//! accepting needs Tab to the accept button and a deliberate Enter or Space on it, and Escape
+//! rejects from any focus. Enter with nothing focused does nothing, and an Enter that was held
+//! down before the dialog appeared cannot press anything (see [`keys::KeyGate`] and
+//! `widgets::key_button`). The discard question keeps "keep editing" as its Enter default.
 //!
 //! # How a dialog adopts the contract
 //!

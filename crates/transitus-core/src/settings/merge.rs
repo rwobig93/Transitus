@@ -53,6 +53,10 @@ pub struct EffectiveSettings {
 
     /// Update checks are allowed (10-1); `false` only when the admin policy turned them off.
     pub updates_enabled: bool,
+    /// Update checks run by themselves on a schedule (15-8): the policy `updates_enabled` value
+    /// when set (it wins either way), else the user's `update_checks`. A manual check does not
+    /// depend on it; only `updates_enabled` stops that.
+    pub background_checks: bool,
     /// Hours between background update checks (10-1): the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
@@ -86,6 +90,8 @@ pub struct LockedFields {
 
     /// The admin policy manages `updates_enabled` (10-1).
     pub updates_enabled: bool,
+    /// The admin policy sets whether background checks run (15-8): its `updates_enabled` value.
+    pub background_checks: bool,
     /// The admin policy manages `update_check_interval_hours` (10-1).
     pub update_check_interval_hours: bool,
 }
@@ -161,6 +167,13 @@ pub fn resolve_settings(
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
 
+    // 15-8: a policy `updates_enabled` value decides background checks too, true or false; with
+    // none the user's switch does.
+    let (background_checks, background_checks_locked) = resolve_field(
+        policy.updates_enabled.as_ref(),
+        user.map(|u| &u.update_checks),
+        &default.update_checks,
+    );
     // 10-1: not a user setting; only an explicit `false` stops checks.
     let updates_enabled = policy.updates_enabled != Some(false);
     let update_check_interval_hours = policy
@@ -182,6 +195,7 @@ pub fn resolve_settings(
 
             forbid_changed_identity_update,
             updates_enabled,
+            background_checks,
             update_check_interval_hours,
         },
         LockedFields {
@@ -201,6 +215,7 @@ pub fn resolve_settings(
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
             updates_enabled: policy.updates_enabled.is_some(),
+            background_checks: background_checks_locked,
             update_check_interval_hours: policy.update_check_interval_hours.is_some(),
         },
     )
@@ -216,6 +231,7 @@ mod tests {
             theme: ThemeChoice::Light,
             window_mode: WindowMode::SessionList,
             update_mode: UpdateMode::Notify,
+            update_checks: false,
             session_logging_default: true,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
@@ -414,6 +430,49 @@ mod tests {
         let (effective, locked) = resolve_settings(&policy, None, &default);
         assert!(effective.updates_enabled);
         assert!(locked.updates_enabled);
+    }
+
+    /// 15-8: the full precedence table of background checks. A policy `updates_enabled` value
+    /// wins over the user's switch and locks it, true or false; with none, the user decides (or
+    /// the default, on, when there is no settings file). The kill switch itself is separate.
+    #[test]
+    fn background_checks_follow_policy_over_the_user_switch() {
+        let default = UserSettings::default();
+        // (policy, user switch, effective, locked)
+        let table = [
+            (None, Some(true), true, false),
+            (None, Some(false), false, false),
+            (None, None, true, false),
+            (Some(true), Some(true), true, true),
+            (Some(true), Some(false), true, true),
+            (Some(true), None, true, true),
+            (Some(false), Some(true), false, true),
+            (Some(false), Some(false), false, true),
+            (Some(false), None, false, true),
+        ];
+        for (policy_value, user_value, background, locked_expected) in table {
+            let policy = AdminPolicy {
+                updates_enabled: policy_value,
+                ..AdminPolicy::default()
+            };
+            let user = user_value.map(|update_checks| UserSettings {
+                update_checks,
+                ..UserSettings::default()
+            });
+
+            let (effective, locked) = resolve_settings(&policy, user.as_ref(), &default);
+
+            let case = format!("policy {policy_value:?}, user {user_value:?}");
+            assert_eq!(effective.background_checks, background, "{case}");
+            assert_eq!(locked.background_checks, locked_expected, "{case}");
+            // The kill switch keeps its own meaning: only an explicit policy `false` stops checks.
+            assert_eq!(
+                effective.updates_enabled,
+                policy_value != Some(false),
+                "{case}"
+            );
+            assert_eq!(locked.updates_enabled, policy_value.is_some(), "{case}");
+        }
     }
 
     /// Acceptance criterion: an admin policy `Osc52Policy::Deny` overrides

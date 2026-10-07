@@ -1,0 +1,42 @@
+//! 15-9 release guard on a real `cargo build` output: the `transitus` binary carries the e2e
+//! update hook marker exactly when it was built with the `e2e-update-hooks` feature, and the
+//! shipped `--check-for-updates` command exists in every build. `xtask package` runs the same
+//! marker scan on every package it builds.
+
+use std::process::Command;
+
+/// The marker `transitus_update::e2e::MARKER` embeds (spelled out here so a test build without
+/// the feature still knows what to look for).
+const MARKER: &[u8] = b"TRANSITUS-E2E-UPDATE-HOOKS-ENABLED";
+
+fn contains_marker(bytes: &[u8]) -> bool {
+    bytes.windows(MARKER.len()).any(|window| window == MARKER)
+}
+
+#[test]
+fn the_gui_binary_carries_the_hook_marker_only_in_a_hooks_build() {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_transitus")).expect("the built binary");
+
+    assert_eq!(
+        contains_marker(&binary),
+        cfg!(feature = "e2e-update-hooks"),
+        "a default build must not contain the e2e hook marker"
+    );
+}
+
+#[test]
+fn check_for_updates_exists_in_every_build_and_rejects_unknown_flags() {
+    // A usage error exits before any settings, network or window are touched.
+    let output = Command::new(env!("CARGO_BIN_EXE_transitus"))
+        .args(["--check-for-updates", "--no-such-flag"])
+        .output()
+        .expect("run transitus");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "nothing on stdout");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("usage: transitus --check-for-updates [--json]"),
+        "{stderr}"
+    );
+}

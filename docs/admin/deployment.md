@@ -64,6 +64,8 @@ Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD
 
 Installing a newer MSI replaces the installed version (a major upgrade that removes the old product first). Installing an older version over a newer one stops with "A newer version of Transitus is already installed", so uninstall first to go back
 
+The in-app updater uses the same MSI and keeps the scope it was installed with. A per-user install updates without an approval prompt, and a per-machine install asks for administrator approval and is never updated without a person starting it. If you deploy the MSI centrally, turn the updater off ([update-check-policy.md](update-check-policy.md#keep-updates-off-on-centrally-managed-machines)). It records the Windows Installer result and tells the user once on the next start
+
 ## Windows portable zip
 
 Extract the zip anywhere writable and run `transitus.exe`. The empty `portable` file next to the executable keeps settings and data under the extracted folder instead of the user profile. Policy is still read from `HKLM`, so a machine-wide policy applies to portable copies too
@@ -84,7 +86,7 @@ The package declares its shared-library dependencies automatically (cargo-deb `$
 | Kerberos single sign-on | `libgssapi-krb5-2` (Debian and Ubuntu) or `krb5-libs` (Fedora). Without it the method is skipped, nothing else changes |
 | FIDO keys | access to `/dev/hidraw*` (systemd 244 and later grants it to the signed-in user) |
 
-A deb install never updates itself: when update checks are active, a new version is announced and its package is downloaded and verified, and a person installs it with root rights ([updates](../user/updates.md))
+A deb install never updates itself: a new version is announced, its package is downloaded and verified, and a person installs it with root rights ([updates](../user/updates.md)). To manage deb updates through your own tooling, turn the in-app checks off ([update-check-policy.md](update-check-policy.md#keep-updates-off-on-centrally-managed-machines))
 
 ## AppImage and Linux tarball
 
@@ -97,7 +99,7 @@ The tarball is extracted and run in place, with the same `portable` marker as th
 
 ## Apply policy and check it
 
-The steps below turn update checks off and confirm that Transitus accepted the policy. In-app update checks are not active in this build, so `UpdatesEnabled` has no visible effect yet: it is parsed and takes effect once the app uses the update engine. To prove the policy file is being read, the steps pair it with `Theme`, which shows as locked in the Settings screen
+The steps below turn update checks off and confirm that Transitus accepted the policy. With `UpdatesEnabled` = 0 the Updates section of the Settings screen shows only "Updates are turned off by your administrator". To prove the policy file is being read, the steps pair it with `Theme`, which shows as locked in the Settings screen
 
 ### Windows
 
@@ -165,7 +167,7 @@ Which proxy Transitus uses is decided in this order, first match wins
 | SSH, Telnet, VNC and RDP sessions | Connect directly, no proxy | Route through the configured HTTP or SOCKS proxy unless the session has its own jump host or proxy |
 | Update checks and downloads | The operating system proxy: environment variables and, on Windows, the Internet Settings registry | The configured proxy (SOCKS resolves names at the proxy) |
 
-When policy manages the proxy, the per-session jump host field is locked in the session editor and for scripts using the local API, because it could route around the proxy. Proxy credentials are never part of a policy proxy, and update checks do not use proxy credentials at all
+When policy manages the proxy, the per-session jump host field is locked in the session editor and for scripts using the local API, because it could route around the proxy. Proxy credentials are never part of a policy proxy, and update checks do not use proxy credentials at all. Update traffic has no PAC or WPAD support and needs outbound https to `gitlab.wobig.tech`, see [Proxy and firewall](update-check-policy.md#proxy-and-firewall)
 
 ```powershell
 $key = "HKLM:\Software\Policies\Transitus"

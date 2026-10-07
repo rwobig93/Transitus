@@ -1,6 +1,13 @@
 //! A tiny in-process HTTP/1.1 server for the tests: records every request and answers from a
 //! handler. A `CONNECT` request is answered with 200 and the request tunnelled after it is served
 //! by the same handler, which lets one server stand in for a forward proxy as well.
+//!
+//! For downloads, [`MockResponse::file`] answers a `Range: bytes=N-` request the way a static
+//! file server does (`206` + `Content-Range`, or `416`), and [`MockResponse::cut_after`] makes
+//! the connection drop part way through the body while the headers still announce all of it.
+//!
+//! Also public with the `e2e-test-hooks` feature (15-9), for the release server of the
+//! end-to-end update test (15-10); never part of a release build.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -29,22 +36,62 @@ pub struct MockResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// When set, only this many body bytes are sent before the connection is closed, while
+    /// `Content-Length` still announces the whole body: a transfer interrupted mid-way.
+    pub cut_after: Option<usize>,
 }
 
 impl MockResponse {
-    pub fn json(body: &serde_json::Value) -> Self {
+    /// A `200` with `body`.
+    pub fn bytes(body: Vec<u8>) -> Self {
         Self {
             status: 200,
-            headers: vec![("Content-Type".into(), "application/json".into())],
-            body: body.to_string().into_bytes(),
+            headers: Vec::new(),
+            body,
+            cut_after: None,
         }
+    }
+
+    /// Serves `content` like a static file server: a `Range: bytes=N-` request gets `206` with
+    /// the bytes from `N` and a `Content-Range`, or `416` when `N` is past the end; anything
+    /// else gets a `200` with all of it.
+    pub fn file(request: &RecordedRequest, content: &[u8]) -> Self {
+        let total = content.len();
+        let Some(from) = request
+            .header("range")
+            .and_then(|range| range.strip_prefix("bytes="))
+            .and_then(|range| range.strip_suffix('-'))
+            .and_then(|from| from.parse::<usize>().ok())
+        else {
+            return Self::bytes(content.to_vec());
+        };
+        if from >= total {
+            return Self::status(416).with_header("Content-Range", &format!("bytes */{total}"));
+        }
+        Self {
+            status: 206,
+            ..Self::bytes(content[from..].to_vec())
+        }
+        .with_header(
+            "Content-Range",
+            &format!("bytes {from}-{}/{total}", total - 1),
+        )
+    }
+
+    /// Drops the connection after `bytes` body bytes.
+    pub fn cut_after(mut self, bytes: usize) -> Self {
+        self.cut_after = Some(bytes);
+        self
+    }
+
+    pub fn json(body: &serde_json::Value) -> Self {
+        Self::bytes(body.to_string().into_bytes()).with_header("Content-Type", "application/json")
     }
 
     pub fn status(status: u16) -> Self {
         Self {
             status,
-            headers: Vec::new(),
-            body: Vec::new(),
+            ..Self::bytes(Vec::new())
         }
     }
 
@@ -169,8 +216,15 @@ fn serve(stream: TcpStream, requests: &Mutex<Vec<RecordedRequest>>, handler: &Ha
     }
     head.push_str("\r\n");
     let _ = writer.write_all(head.as_bytes());
-    let _ = writer.write_all(&response.body);
+    let sent = response
+        .cut_after
+        .map_or(response.body.len(), |cut| cut.min(response.body.len()));
+    let _ = writer.write_all(&response.body[..sent]);
     let _ = writer.flush();
+    if sent < response.body.len() {
+        // FIN after the bytes so far: the client sees the body end early, not a hang.
+        let _ = writer.shutdown(std::net::Shutdown::Write);
+    }
 }
 
 fn read_request(reader: &mut BufReader<TcpStream>) -> Option<RecordedRequest> {

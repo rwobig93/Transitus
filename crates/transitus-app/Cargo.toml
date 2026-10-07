@@ -19,6 +19,13 @@ workspace = true
 name = "transitus"
 path = "src/main.rs"
 
+# 15-9: a TEST build for the end-to-end update test (15-10): `--e2e-update`, `--e2e-crash-on-start`
+# and transitus-update's loopback release source and replaced test key. Never in a release
+# package - `xtask package` refuses it on tag pipelines and fails any other package whose
+# binaries carry the hook marker (see crates/transitus-update/src/e2e.rs).
+[features]
+e2e-update-hooks = ["transitus-update/e2e-test-hooks"]
+
 # Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
 # `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime/python-client
 # (produced by PackageLayout into target/package/stage/deb/, a fixed path
@@ -62,6 +69,8 @@ fontdb = "0.23.0"
 # iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
 iced = { version = "0.14.0", features = ["advanced", "tokio"] }
+# 15-6: the update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
+semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 # Reads Windows Terminal color scheme files (profile editors, color import); already in the tree via transitus-core.
 serde_json = "1.0.151"
@@ -88,6 +97,8 @@ transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
 transitus-telnet = { version = "0.1.0", path = "../transitus-telnet" }
 transitus-term = { version = "0.1.0", path = "../transitus-term" }
+# 15-5: startup health check, `--rollback-update` and the relaunch helper in main.rs; 15-6 wires the service.
+transitus-update = { version = "0.1.0", path = "../transitus-update" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
 # Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses.
 uuid = "1.26.1"

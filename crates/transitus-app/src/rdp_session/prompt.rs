@@ -15,9 +15,10 @@
 //!
 //! Every dialog can be answered without a mouse (the contract is in `dialogs`). The account
 //! dialog starts with focus on the user name, a certificate question on Reject (Close for a
-//! changed certificate). Escape and Enter on a certificate question both reject, so accepting
-//! means moving focus to an accept button and pressing it; the account dialog's Enter connects
-//! and Escape cancels.
+//! changed certificate). On a certificate question Escape rejects from any focus and Enter
+//! presses only the focused button (nothing focused, nothing happens), so accepting means moving
+//! focus to an accept button and pressing it; the account dialog's Enter connects and Escape
+//! cancels.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -294,8 +295,9 @@ impl PromptQueue {
 
     /// What Escape and Enter do on the dialog on screen. Escape backs out of every dialog and
     /// Enter does the dialog's default, but neither ever answers a certificate question with
-    /// "accept": both reject (Close on a changed certificate is a rejection too), so accepting
-    /// means Tab to an accept button and pressing it.
+    /// "accept": Escape rejects (Close on a changed certificate is a rejection too) and a
+    /// certificate question has no Enter default, so Enter presses only the focused button and
+    /// accepting means Tab to an accept button and pressing it.
     fn front_keys(&self) -> Option<ModalKeys<Message>> {
         Some(match self.items.front()? {
             Pending::Account { .. } => ModalKeys::new("account")
@@ -306,9 +308,7 @@ impl PromptQueue {
                     TrustProblem::Unknown { .. } => "certificate",
                     TrustProblem::Changed { .. } => "changed-certificate",
                 };
-                ModalKeys::new(scope)
-                    .cancel(Message::Trust(TrustDecision::Reject))
-                    .default_action(Message::Trust(TrustDecision::Reject))
+                ModalKeys::new(scope).cancel(Message::Trust(TrustDecision::Reject))
             }
             Pending::Notice(_) => ModalKeys::new("notice")
                 .cancel(Message::Dismiss)
@@ -402,7 +402,7 @@ fn account_view<'a>(
 }
 
 /// The buttons of the changed-certificate prompt, in display order and with what each answers.
-/// Close comes first, is the primary button and has focus (Enter and Escape answer it too);
+/// Close comes first, is the primary button and has focus (Enter presses it, Escape answers it);
 /// updating is never the default and there is no trust-once for a changed certificate.
 const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
     (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
@@ -486,8 +486,8 @@ fn trust_view(certificate: &UntrustedCertificate, forbidden: bool) -> Element<'_
         text(strings::RDP_CERT_VERIFY_ADVICE).size(13),
         row![
             space::horizontal(),
-            // Reject is what has focus and what Enter and Escape answer; it is also the
-            // emphasised button. Accepting means moving focus to an accept button.
+            // Reject has focus and is what Escape answers; it is also the emphasised button.
+            // Accepting means moving focus to an accept button and pressing it.
             key_button(text(strings::RDP_CERT_REJECT))
                 .id(INPUT_ID)
                 .style(button::primary)
@@ -903,11 +903,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_certificate_is_rejected_by_enter_and_by_escape_and_starts_on_reject() {
+    fn an_unknown_certificate_is_rejected_by_enter_on_the_focused_reject_and_by_escape() {
         for (focused, keys) in [
             (true, "enter"),
             (true, "space"),
-            (false, "enter"),
             (true, "escape"),
             (false, "escape"),
         ] {
@@ -929,6 +928,47 @@ mod tests {
                 queue.update(message);
             }
             assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
+        }
+    }
+
+    #[test]
+    fn escape_rejects_a_certificate_from_every_focus() {
+        for problem in [unknown(), changed()] {
+            for tabs in [None, Some(0), Some(1), Some(2)] {
+                let (mut queue, mut rx) = trust_queue(problem.clone(), false);
+                let sent = {
+                    let mut ui = Ui::new(queue.view().expect("dialog"));
+                    if let Some(tabs) = tabs {
+                        ui.focus(INPUT_ID);
+                        for _ in 0..tabs {
+                            ui.tab();
+                        }
+                    }
+                    ui.send(&[escape()], None)
+                };
+                assert_eq!(names(&sent), ["Trust(Reject)"], "after {tabs:?} tabs");
+                for message in sent {
+                    queue.update(message);
+                }
+                assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
+            }
+        }
+    }
+
+    #[test]
+    fn enter_with_nothing_focused_does_nothing_on_a_certificate_question() {
+        for problem in [unknown(), changed()] {
+            let (queue, mut rx) = trust_queue(problem, false);
+            let mut ui = Ui::new(queue.view().expect("dialog"));
+            assert_eq!(ui.focused_position(), None, "nothing focused yet");
+            assert!(ui.tap(Named::Enter).is_empty());
+            drop(ui);
+            assert!(rx.try_recv().is_err(), "the question is still open");
+
+            // No Enter default exists to fall back on; Escape still rejects.
+            let keys = queue.front_keys().expect("dialog shown");
+            assert!(keys.default_message().is_none());
+            assert!(keys.cancel_message().is_some());
         }
     }
 
@@ -965,9 +1005,10 @@ mod tests {
         for problem in [unknown(), changed()] {
             let (queue, mut rx) = trust_queue(problem, false);
             let mut ui = Ui::new(queue.view().expect("dialog"));
-            let mut all = ui.tap(Named::Enter);
+            // Nothing focused: Enter sends nothing. On the focused Reject: only Reject.
+            assert!(ui.tap(Named::Enter).is_empty());
             ui.focus(INPUT_ID);
-            all.extend(ui.tap(Named::Enter));
+            let mut all = ui.tap(Named::Enter);
             all.extend(ui.tap(Named::Enter));
             all.extend(ui.send(&[escape()], None));
             assert!(!all.is_empty());

@@ -6,6 +6,7 @@
 //! no FUSE (per `temp/research/stack-validation.md`'s "CI, packaging,
 //! release" table).
 
+use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::{artifact_name, host_arch};
 use anyhow::{Context, Result, bail};
@@ -18,8 +19,8 @@ use walkdir::WalkDir;
 pub struct AppImagePackager;
 
 impl AppImagePackager {
-    pub fn build(version: &str) -> Result<PathBuf> {
-        let layout = PackageLayout::stage("appimage", TargetOs::Linux)?;
+    pub fn build(version: &str, flavor: BuildFlavor) -> Result<PathBuf> {
+        let layout = PackageLayout::stage("appimage", version, TargetOs::Linux, flavor)?;
         layout.assert_binaries_present()?;
 
         let appdir = layout

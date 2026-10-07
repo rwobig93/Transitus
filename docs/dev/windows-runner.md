@@ -2,7 +2,7 @@
 
 Audience: developers/maintainers registering the `windows`-tagged GitLab Runner used by 1-4/1-7/1-8 for MSI packaging and Windows-target builds
 
-This runner uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX and git-cliff pre-installed once, ahead of time
+This runner uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
 
 ## Prerequisites
 
@@ -10,6 +10,7 @@ This runner uses GitLab's shell executor (not Docker): jobs run directly on the 
 - [winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/) available (bundled with current Windows, or install "App Installer" from the Microsoft Store)
 - A checkout of this repository, so the setup script can read `rust-toolchain.toml`
 - [GitLab Runner](https://docs.gitlab.com/runner/install/windows.html) installed as a Windows service
+- [Git for Windows](https://gitforwindows.org/) with its bash (`bash.exe` next to `git.exe` or under `%ProgramFiles%\Git\bin`). The setup script does not install it. The update end-to-end jobs (`update-e2e:windows`, `update-e2e:windows-msi`) run the portable zip flow of `scripts/update-e2e/run.sh` through it, and `run.ps1` stops with "Git Bash was not found" without it. The WSL `bash.exe` in `System32` is not used. `update-e2e:windows-msi` also installs and uninstalls a per-user MSI in the runner account's profile, see [the test README](../../scripts/update-e2e/README.md#safety)
 
 ## 1. Run the host setup script
 
@@ -23,9 +24,10 @@ This installs (or repairs, if re-run):
 
 - `rustup` and the Rust channel pinned in `rust-toolchain.toml`, plus its `clippy`/`rustfmt` components
 - the Visual Studio Build Tools C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), and adds the resolved MSVC toolset's `bin\Hostx64\x64` directory to the machine `PATH` so `cl.exe` is directly resolvable without a Developer Command Prompt
-- the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --global wix` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
-- WiX v5 as a global `dotnet` tool
+- the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --tool-path` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
+- WiX v5 as a `dotnet` tool installed with `--tool-path` into the machine tools folder (`C:\ProgramData\transitus-ci\tools\wix`), which is added to the machine `PATH` so the runner service (running as `NT AUTHORITY\SYSTEM`) can resolve `wix`; an existing `--global` install in a user profile is left alone
 - `git-cliff`, downloaded as a pinned, sha256-verified release binary
+- `cargo-about`, downloaded as a pinned, sha256-verified release binary (`cargo xtask package` runs `cargo about generate` for the third-party notices, so both `package:zip` and `package:msi` need it)
 - the weekly `Transitus CI target cleanup` scheduled task (see [Stale target cleanup](#5-stale-target-cleanup))
 
 The script is idempotent: re-running it after a partial or failed run only performs the steps still needed, and does not reinstall tools already at the pinned version
@@ -50,6 +52,7 @@ cl
 dotnet --list-sdks
 wix --version
 git-cliff --version
+cargo-about --version
 ```
 
 `rustc --version` must contain the channel pinned in `rust-toolchain.toml`. `cl` with no arguments prints the MSVC compiler banner if it resolved correctly
@@ -117,7 +120,7 @@ Remove-Item C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1, C:\Prog
 | Symptom | Cause | Fix |
 |---|---|---|
 | `cl` not found after setup | New MSVC PATH entry not yet picked up by the current shell/service | Open a new shell, or restart the `gitlab-runner` service |
-| `wix` not found after setup | `dotnet` tools directory not yet on the current shell's `PATH` | Open a new shell; the script adds it to the user `PATH` permanently |
+| `wix` not found after setup, or the MSI job fails with "failed to spawn `wix`" | The machine tools folder `...\transitus-ci\tools\wix` is not yet on the current shell's or service's `PATH`, or WiX was only installed with `--global` in a user profile, which the SYSTEM service cannot see | Re-run the setup script, then open a new shell and restart the `gitlab-runner` service; the script adds the folder to the machine `PATH` permanently |
 | `winget install` fails with a source/agreement prompt | First-ever `winget` run on the host needs the source agreements accepted interactively once | Run any `winget install` command manually once, accept the prompt, then re-run the setup script |
 | Setup script reports a Rust channel mismatch after a `rust-toolchain.toml` bump | The runner host has a stale toolchain | Re-run `scripts\setup-windows-runner.ps1`; it calls `rustup show` from the repo root, which installs whatever channel the checked-out `rust-toolchain.toml` currently pins |
 | Cleanup task registration fails with access denied | The setup script was not run from an elevated session | Re-run `scripts\setup-windows-runner.ps1` in an elevated PowerShell |

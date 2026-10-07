@@ -7,12 +7,16 @@
 //! [`PackageLayout`] rather than re-implementing this staging step (1-7
 //! step 1).
 
+use super::hooks_guard::BuildFlavor;
 use super::{python_client, python_runtime, sha256sums::hash_file};
 use crate::commands::ThirdPartyNoticesCommand;
-use crate::commands::run_streaming;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+
+/// The variable transitus-core's `build.rs` reads the release version from.
+const RELEASE_VERSION_ENV: &str = "TRANSITUS_RELEASE_VERSION";
 
 /// The OS half of a package's `<os>-<arch>` naming component, and which
 /// binary/interpreter assets to stage (1-7 step 9's naming convention;
@@ -71,6 +75,27 @@ impl PackageLayout {
         format!("transitus-cli{}", os.exe_suffix())
     }
 
+    /// The release build of both binaries, stamped with `version` (the string used for artifact
+    /// names, the WiX `Version` and the deb version) so the binaries report what they ship as.
+    /// An e2e hooks package (15-9) adds the hooks feature and nothing else.
+    fn build_command(version: &str, flavor: BuildFlavor) -> Process {
+        let mut command = Process::new("cargo");
+        command
+            .args([
+                "build",
+                "--release",
+                "-p",
+                "transitus-app",
+                "-p",
+                "transitus-cli",
+            ])
+            .env(RELEASE_VERSION_ENV, version);
+        if let Some(features) = flavor.cargo_features() {
+            command.args(["--features", features]);
+        }
+        command
+    }
+
     /// Builds `transitus`/`transitus-cli` in release mode, then stages both
     /// binaries, `LICENSE`, a freshly generated `THIRD-PARTY-NOTICES`, and
     /// the pinned python-build-standalone runtime and the `transitus` Python
@@ -79,7 +104,15 @@ impl PackageLayout {
     /// that directory. `kind_name` is a short, stable label (e.g. `"zip"`,
     /// `"deb"`) used only to keep concurrently-tested package kinds' staging
     /// directories from colliding with each other.
-    pub fn stage(kind_name: &str, os: TargetOs) -> Result<Self> {
+    ///
+    /// The staged binaries then pass [`BuildFlavor::check_binaries`]: a release package fails
+    /// when either carries the e2e update hook marker (15-9).
+    pub fn stage(
+        kind_name: &str,
+        version: &str,
+        os: TargetOs,
+        flavor: BuildFlavor,
+    ) -> Result<Self> {
         let workspace_root = crate::commands::workspace_root();
         let dir = workspace_root
             .join("target")
@@ -93,18 +126,12 @@ impl PackageLayout {
         fs::create_dir_all(&dir)
             .with_context(|| format!("failed to create `{}`", dir.display()))?;
 
-        run_streaming(
-            "cargo",
-            &[
-                "build",
-                "--release",
-                "-p",
-                "transitus-app",
-                "-p",
-                "transitus-cli",
-            ],
-        )
-        .context("failed to build transitus-app/transitus-cli in release mode")?;
+        let status = Self::build_command(version, flavor)
+            .status()
+            .context("failed to spawn `cargo build` for transitus-app/transitus-cli")?;
+        if !status.success() {
+            bail!("building transitus-app/transitus-cli in release mode exited with {status}");
+        }
 
         let target_release_dir = std::env::var("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -115,6 +142,7 @@ impl PackageLayout {
         let cli_name = Self::cli_binary_name(os);
         copy_built_binary(&target_release_dir, &app_name, &dir)?;
         copy_built_binary(&target_release_dir, &cli_name, &dir)?;
+        flavor.check_binaries(&dir.join(&app_name), &dir.join(&cli_name))?;
 
         let license_src = workspace_root.join("LICENSE");
         fs::copy(&license_src, dir.join("LICENSE"))
@@ -208,6 +236,63 @@ fn copy_built_binary(target_release_dir: &Path, name: &str, staging_dir: &Path) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_release_build_is_stamped_with_the_package_version() {
+        let command = PackageLayout::build_command("0.42.0", BuildFlavor::Release);
+
+        assert_eq!(command.get_program(), "cargo");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "build",
+                "--release",
+                "-p",
+                "transitus-app",
+                "-p",
+                "transitus-cli"
+            ]
+        );
+        let stamped: Vec<_> = command
+            .get_envs()
+            .filter(|(key, _)| *key == RELEASE_VERSION_ENV)
+            .collect();
+        assert_eq!(stamped.len(), 1);
+        assert_eq!(stamped[0].1, Some(std::ffi::OsStr::new("0.42.0")));
+    }
+
+    #[test]
+    fn an_e2e_hooks_build_only_adds_the_hooks_feature() {
+        let command = PackageLayout::build_command("0.90.0", BuildFlavor::E2eUpdateHooks);
+
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "build",
+                "--release",
+                "-p",
+                "transitus-app",
+                "-p",
+                "transitus-cli",
+                "--features",
+                "transitus-app/e2e-update-hooks"
+            ]
+        );
+        // The version stays plain (no suffix), so the manifest parser accepts it.
+        let stamped: Vec<_> = command
+            .get_envs()
+            .filter(|(key, _)| *key == RELEASE_VERSION_ENV)
+            .collect();
+        assert_eq!(
+            stamped,
+            [(
+                std::ffi::OsStr::new(RELEASE_VERSION_ENV),
+                Some(std::ffi::OsStr::new("0.90.0"))
+            )]
+        );
+    }
 
     #[test]
     fn write_portable_marker_writes_a_zero_byte_file_next_to_the_binaries() {

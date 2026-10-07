@@ -78,7 +78,7 @@ Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) 
 
 An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md))
 
-The host key dialog works from the keyboard. **Reject** has focus when it opens, and Enter and Escape both reject. To accept, press Tab to **Accept once** or **Accept and remember** and press Enter or Space on it. On a changed host key Enter does nothing and Escape closes the dialog. Replacing the stored key takes Tab to the **Override** button and a press on it. The same keys work in the other dialogs: Escape cancels (a session or profile editor with unsaved changes asks first), Enter runs the default action such as Save or Connect, and Tab and Shift+Tab move between fields and buttons
+The host key dialog works from the keyboard. **Reject** has focus when it opens, Enter presses whichever button has focus, and Escape rejects from anywhere. Enter does nothing while no button has focus. To accept, press Tab to **Accept once** or **Accept and remember** and press Enter or Space on it. On a changed host key **Close** has focus when it opens, Escape closes the dialog, and Tab moves to **Override** (Shift+Tab to the fingerprint field, where Enter does nothing). Replacing the stored key takes typing the new fingerprint, Tab to the **Override** button and a press on it. The same keys work in the other dialogs: Escape cancels (a session or profile editor with unsaved changes asks first), Enter runs the default action such as Save or Connect, and Tab and Shift+Tab move between fields and buttons
 
 ### Algorithms and legacy equipment
 

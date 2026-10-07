@@ -8,12 +8,33 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# 15-9: test-only hooks for the end-to-end update test between two real builds (15-10):
+# `ReleaseSource::from_e2e_env` (a loopback-only plain-http release server, never proxied),
+# `TrustedKeys::from_e2e_env` (one test key that REPLACES the release keys), the test signer
+# (`test_sign`) and the mock server (`test_server`). Never in a release package: `xtask package`
+# refuses `--e2e-update-hooks` on tag pipelines and fails any other package whose binaries carry
+# the marker string `src/e2e.rs` embeds. See the `e2e` module docs.
+[features]
+e2e-test-hooks = ["dep:base64", "dep:blake2", "dep:ed25519-dalek"]
+
+# 15-10: the loopback GitLab release server of the end-to-end update test (scripts/update-e2e/).
+# A test tool: it only builds with the feature above and is never part of a package.
+[[bin]]
+name = "update-e2e-server"
+path = "src/bin/update-e2e-server.rs"
+required-features = ["e2e-test-hooks"]
+
 # ureq is blocking (the app runs checks on a worker thread). Its TLS uses rustls on the ring provider
 # with the OS trust store (rustls-no-provider: the provider is passed in explicitly, and no bundled
 # webpki-roots), like transitus-rdp and transitus-rfb; `socks-proxy` serves the SOCKS option of the
 # proxy setting and `win-system-proxy` the Windows system proxy.
 [dependencies]
+# base64, blake2 and ed25519-dalek are optional, for the `e2e-test-hooks` feature only (the test
+# signer and the release-key refusal in e2e.rs); the same versions as the dev-dependencies below.
+base64 = { version = "0.22.1", optional = true }
+blake2 = { version = "0.11.0", optional = true }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+ed25519-dalek = { version = "3.0.0", optional = true }
 flate2 = "1.1.10"
 minisign-verify = "0.3.0"
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
@@ -36,5 +57,19 @@ blake2 = "0.11.0"
 ed25519-dalek = "3.0.0"
 tempfile = "3.27.0"
 
+# 15-5 (relaunch.rs, rollback_prompt.rs): `Win32_Security` and `Win32_System_Threading` for the
+# token elevation query and the detached `CreateProcessW`, `Win32_System_RemoteDesktop` and
+# `Win32_System_StationsAndDesktops` for the "is there an interactive desktop" check before the
+# rollback question. The `windows` crate is only for the COM call that hands an unelevated
+# relaunch to the Explorer shell (`IShellDispatch2::ShellExecute`); windows-sys has no COM
+# interface wrappers. 0.62.2 is the version already in the tree (it pairs with windows-sys 0.61).
+# Renamed to `windows_com` because install/msi.rs has its own `mod windows`, and a `use windows::`
+# path would be ambiguous between that module and the crate.
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-com = { package = "windows", version = "0.62.2", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# statvfs for the free-space pre-flight check before a download (install/preflight.rs);
+# `process` for `setsid` and the effective uid of the unelevated relaunch (relaunch.rs).
+[target."cfg(unix)".dependencies]
+rustix = { version = "1.1.5", features = ["fs", "process"] }

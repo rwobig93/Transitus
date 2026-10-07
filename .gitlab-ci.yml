@@ -55,3 +55,4 @@ include:
   - local: ci/script-examples.yml
   - local: ci/semgrep.yml
   - local: ci/fuzz-protocols.yml
+  - local: ci/update-e2e.yml

@@ -10,9 +10,13 @@
 #   MINISIGN_KEY_PASSWORD    required - the secret key's password (protected+masked)
 #   MINISIGN_PUBLIC_KEY      optional - public key the signature must verify against after
 #                            signing; defaults to packaging/keys/transitus.pub
-#   CI_COMMIT_TAG            optional - recorded in the signature's trusted comment
+#   CI_COMMIT_TAG            optional - recorded in the signature's trusted comment; when set
+#                            (a tag pipeline) the manifest must carry non-empty release notes
 #
-# Produces <manifest-path>.minisig next to the manifest.
+# Produces <manifest-path>.minisig next to the manifest. The whole file is signed, so its
+# `release_notes` (embedded by `xtask release-manifest --notes-file`) are covered too. In a tag
+# pipeline a manifest without them is refused before any secret is touched: the update client
+# shows only signed notes, so a release must never go out without them.
 #
 # Secret handling, in order of what could go wrong:
 # - Never traced: `set +x` is forced below; do not add `set -x` or `bash -x` anywhere.
@@ -37,9 +41,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 manifest="${1:-target/release/release-manifest.json}"
 public_key="${MINISIGN_PUBLIC_KEY:-packaging/keys/transitus.pub}"
 
+[ -f "$manifest" ] || release_fail "manifest '${manifest}' does not exist"
+# xtask writes pretty JSON with `release_notes` as a top-level string; a value starting with
+# anything but the closing quote is non-empty.
+if [ -n "${CI_COMMIT_TAG:-}" ] && ! grep -Eq '^  "release_notes": "[^"]' "$manifest"; then
+    release_fail "${manifest} has no release_notes; run xtask release-manifest with --notes-file"
+fi
+
 release_require_env MINISIGN_SECRET_KEY_B64 MINISIGN_KEY_PASSWORD
 release_require_cmd minisign base64 mktemp
-[ -f "$manifest" ] || release_fail "manifest '${manifest}' does not exist"
 [ -f "$public_key" ] || release_fail "public key '${public_key}' does not exist"
 
 key_dir=""

@@ -41,7 +41,7 @@ The desktop resolution follows the size of the tab or window. The user name you 
 
 ### Server certificates
 
-Transitus checks the server certificate against your operating system's trust store first, then against certificates you chose to trust before (`rdp/certificates` in the data folder, one SHA-256 fingerprint per server). RDP servers usually present a self-signed certificate, so the first connection asks. The dialog shows who it was issued to and by, its expiry and its SHA-256 fingerprint. **Reject** does not connect. **Trust for this session** accepts it once. **Trust and remember** pins it
+Transitus checks the server certificate against your operating system's trust store first, then against certificates you chose to trust before (`rdp/certificates` in the data folder, one SHA-256 fingerprint per server). RDP servers usually present a self-signed certificate, so the first connection asks. The dialog shows who it was issued to and by, its expiry and its SHA-256 fingerprint. **Reject** does not connect. **Trust for this session** accepts it once. **Trust and remember** pins it. **Reject** has focus when the dialog opens: Enter presses the focused button, Escape rejects from anywhere, and Enter does nothing while no button has focus, so trusting takes Tab to a trust button and Enter or Space on it
 
 If a pinned server presents a different certificate later, you get a changed-certificate prompt with both fingerprints. An administrator can remove the option to accept a changed identity ([policy](../admin/changed-identity-policy.md))
 
@@ -85,7 +85,7 @@ The tab's bar shows the connection state, the negotiated security and a **View o
 
 ### Server identities
 
-Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a prompt with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the prompt keeps the old pin and does not reconnect. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md))
+Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a prompt with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the prompt keeps the old pin and does not reconnect. The prompt starts with focus on **Reject** (**Close** for a changed identity): Enter presses the focused button, Escape rejects from anywhere, and trusting takes Tab to a trust button and Enter or Space on it. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md))
 
 ### Several screens
 

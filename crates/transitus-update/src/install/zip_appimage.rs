@@ -440,3 +440,278 @@ impl AppImageApplier<'_> {
         Ok(())
     }
 }
+
+// ---- restore (15-5) ----------------------------------------------------------------------------
+
+/// How a restore puts the previous executable back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExeState {
+    /// This process runs from the live executable (the new version at its own start): it is
+    /// swapped through [`InstallPlatform::replace_running_exe`] (`self_replace`).
+    Running,
+    /// Nothing runs from the live executable (the previous version supervising a restart into
+    /// the new one, after the new one exited): plain copies and a rename.
+    Stopped,
+}
+
+/// Why a restore of the previous version did not happen or did not finish.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreError {
+    /// The rollback copy is not one this updater made or is incomplete; nothing was moved.
+    #[error("the previous version cannot be restored: {0}")]
+    Refused(String),
+    /// A step failed and every move was undone: the current version is installed as before.
+    #[error("the previous version could not be restored, the current version is unchanged: {0}")]
+    Undone(String),
+    /// A step failed and could not be fully undone. The previous files that were not moved back
+    /// are still in `rollback`; the replaced current files are in `failed`.
+    #[error(
+        "the previous version could not be fully restored; its files are in {} and the replaced ones in {}: {message}",
+        rollback.display(),
+        failed.display()
+    )]
+    Incomplete {
+        rollback: PathBuf,
+        failed: PathBuf,
+        message: String,
+    },
+}
+
+impl RestoreError {
+    /// `true` when files were left half moved, so the install may not start at all.
+    pub fn left_install_changed(&self) -> bool {
+        matches!(self, Self::Incomplete { .. })
+    }
+}
+
+/// Renames done by a restore, undone in reverse on failure. Unlike the apply [`Journal`] no
+/// step deletes anything: an undo only renames back.
+#[derive(Default)]
+struct MoveJournal {
+    moves: Vec<(PathBuf, PathBuf)>,
+}
+
+impl MoveJournal {
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)?;
+        self.moves.push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    fn undo(self, rollback: &Path, failed: &Path, cause: &io::Error) -> RestoreError {
+        let mut failures = Vec::new();
+        for (from, to) in self.moves.into_iter().rev() {
+            if let Err(err) = fs::rename(&to, &from) {
+                failures.push(format!("{}: {err}", to.display()));
+            }
+        }
+        if failures.is_empty() {
+            // Empty again after a full undo; this only removes the directory if it is.
+            let _ = fs::remove_dir(failed);
+            RestoreError::Undone(cause.to_string())
+        } else {
+            RestoreError::Incomplete {
+                rollback: rollback.to_path_buf(),
+                failed: failed.to_path_buf(),
+                message: format!("{cause}; undo failed: {}", failures.join("; ")),
+            }
+        }
+    }
+}
+
+/// Puts the previous version of a portable install back from `rollback`
+/// (`{install}/.transitus-update/rollback-{previous}/`, as [`PortableApplier::apply`] left it).
+///
+/// Each entry of the rollback directory moves back into the install directory, the current
+/// entry of the same name moving to `.transitus-update/failed-{failed}/` first; the executable
+/// goes last (see [`ExeState`]) and its bytes are compared with the rollback copy before that
+/// copy is removed. `data/` is never touched, and entries the failed version added are left
+/// where they are. Returns the directory holding the replaced files.
+///
+/// Before anything moves, `rollback` must be a real directory directly inside the install's
+/// `.transitus-update` with a `rollback-` name and must hold the executable and the portable
+/// marker; otherwise [`RestoreError::Refused`]. A failing step undoes the moves made so far
+/// ([`RestoreError::Undone`]); an undo that fails leaves the rest in `rollback`
+/// ([`RestoreError::Incomplete`]). The rollback copy is never deleted unless the restore was
+/// verified.
+pub fn restore_portable(
+    platform: &dyn InstallPlatform,
+    executable: &Path,
+    rollback: &Path,
+    failed: &Version,
+    exe_state: ExeState,
+) -> Result<PathBuf, RestoreError> {
+    let exe_name = app_executable_name();
+    let refused = |why: &str| RestoreError::Refused(why.to_string());
+    if executable.file_name() != Some(exe_name.as_ref()) {
+        return Err(refused("the executable was renamed"));
+    }
+    let install_dir = executable
+        .parent()
+        .ok_or_else(|| refused("the executable has no directory"))?;
+    let work = install_dir.join(UPDATE_DIR_NAME);
+    let is_rollback_name = rollback
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("rollback-"));
+    if rollback.parent() != Some(work.as_path()) || !is_rollback_name {
+        return Err(refused(
+            "the rollback copy is not in the install's update directory",
+        ));
+    }
+    if !fs::symlink_metadata(rollback).is_ok_and(|meta| meta.is_dir()) {
+        return Err(refused("the rollback copy is missing"));
+    }
+    for required in [exe_name.as_str(), PORTABLE_MARKER] {
+        if !fs::symlink_metadata(rollback.join(required)).is_ok_and(|meta| meta.is_file()) {
+            return Err(RestoreError::Refused(format!(
+                "the rollback copy has no `{required}`"
+            )));
+        }
+    }
+    let mut names: Vec<_> = fs::read_dir(rollback)
+        .and_then(|dir| dir.map(|entry| entry.map(|e| e.file_name())).collect())
+        .map_err(|err| RestoreError::Refused(format!("cannot read the rollback copy: {err}")))?;
+    names.sort();
+    names.retain(|name| name.as_os_str() != exe_name.as_str());
+    let reserved = names.iter().any(|name| {
+        RESERVED_TOP_LEVEL.contains(&name.to_string_lossy().to_ascii_lowercase().as_str())
+    });
+    if reserved {
+        return Err(refused("the rollback copy contains a reserved entry"));
+    }
+
+    let failed_dir = work.join(format!("failed-{failed}"));
+    fresh_dir(&failed_dir).map_err(|err| {
+        RestoreError::Refused(format!("cannot create {}: {err}", failed_dir.display()))
+    })?;
+
+    let mut journal = MoveJournal::default();
+    for name in &names {
+        let live = install_dir.join(name);
+        let step = (|| -> io::Result<()> {
+            if fs::symlink_metadata(&live).is_ok() {
+                journal.rename(&live, &failed_dir.join(name))?;
+            }
+            journal.rename(&rollback.join(name), &live)
+        })();
+        if let Err(err) = step {
+            return Err(journal.undo(rollback, &failed_dir, &err));
+        }
+    }
+
+    let previous_exe = rollback.join(&exe_name);
+    let kept_exe = failed_dir.join(&exe_name);
+    let swapped = match exe_state {
+        ExeState::Running => {
+            SwapOnRestart::new(platform).swap(executable, &previous_exe, &kept_exe)
+        }
+        ExeState::Stopped => put_back_stopped_exe(executable, &previous_exe, &kept_exe),
+    };
+    if let Err(err) = swapped {
+        return Err(journal.undo(rollback, &failed_dir, &err));
+    }
+
+    let unverified = |message: String| RestoreError::Incomplete {
+        rollback: rollback.to_path_buf(),
+        failed: failed_dir.clone(),
+        message,
+    };
+    match same_contents(executable, &previous_exe) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(unverified(
+                "the restored executable does not match the rollback copy".into(),
+            ));
+        }
+        Err(err) => {
+            return Err(unverified(format!(
+                "the restored executable could not be checked: {err}"
+            )));
+        }
+    }
+    // Verified: every other entry moved back, and the executable copy is live now.
+    if let Err(err) = fs::remove_dir_all(rollback) {
+        tracing::debug!(error = %err, "could not remove the emptied rollback directory");
+    }
+    Ok(failed_dir)
+}
+
+/// Copies the live (not running) executable to `keep_as`, then puts `previous` in its place
+/// through a temporary file and a rename. Undoes the copy on failure.
+fn put_back_stopped_exe(live: &Path, previous: &Path, keep_as: &Path) -> io::Result<()> {
+    fs::copy(live, keep_as)?;
+    let mut temporary = live.as_os_str().to_owned();
+    temporary.push(".restore");
+    let temporary = PathBuf::from(temporary);
+    let result = fs::copy(previous, &temporary).and_then(|_| fs::rename(&temporary, live));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(keep_as);
+    }
+    result
+}
+
+/// Compares two files byte for byte.
+fn same_contents(left: &Path, right: &Path) -> io::Result<bool> {
+    let (mut left, mut right) = (File::open(left)?, File::open(right)?);
+    if left.metadata()?.len() != right.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let read = left.read(&mut a)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        right.read_exact(&mut b[..read])?;
+        if a[..read] != b[..read] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Puts the previous AppImage back: `previous` must be exactly `{image}.previous` (what
+/// [`AppImageApplier::apply`] keeps) and a non-empty regular file; it then replaces `image` in
+/// one atomic rename, so a failure leaves the current image as it was.
+pub fn restore_appimage(image: &Path, previous: &Path) -> Result<(), RestoreError> {
+    let (Some(dir), Some(name)) = (image.parent(), image.file_name()) else {
+        return Err(RestoreError::Refused(
+            "the AppImage path has no directory".into(),
+        ));
+    };
+    let expected = dir.join(format!("{}.previous", name.to_string_lossy()));
+    if previous != expected {
+        return Err(RestoreError::Refused(
+            "the previous AppImage is not the one this updater kept".into(),
+        ));
+    }
+    let usable = fs::symlink_metadata(previous).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    if !usable {
+        return Err(RestoreError::Refused(
+            "the previous AppImage is missing or empty".into(),
+        ));
+    }
+    fs::rename(previous, image).map_err(|err| RestoreError::Undone(err.to_string()))
+}
+
+/// Removes the `failed-*` directories earlier restores left in the update directory of the
+/// portable install at `install_dir`; failures only cost disk space. Returns how many went.
+pub fn prune_failed_copies(install_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(install_dir.join(UPDATE_DIR_NAME)) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let is_failed = entry.file_name().to_string_lossy().starts_with("failed-");
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_failed && is_dir && fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// The executable file name of every package (`transitus` / `transitus.exe`).
+pub fn executable_name() -> String {
+    app_executable_name()
+}

@@ -30,8 +30,8 @@
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v/
 
-# --- Windows (MSI needs the WiX v5 dotnet tool from scripts/setup-windows-runner.ps1; zip
-# needs nothing beyond the Rust toolchain already provisioned on that host) --------------------
+# --- Windows (both kinds need cargo-about from scripts/setup-windows-runner.ps1; MSI also
+# needs the WiX v5 dotnet tool from that script) -----------------------------------------------
 
 package:msi:
   extends:

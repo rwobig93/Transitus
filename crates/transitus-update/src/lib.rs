@@ -13,8 +13,8 @@ mod check;
 mod manifest;
 mod proxy;
 mod schedule;
-#[cfg(test)]
-mod test_server;
+#[cfg(any(test, feature = "e2e-test-hooks"))]
+pub mod test_server;
 
 pub use check::{
     AvailableUpdate, ReleaseSource, RetryPolicy, UpdateCheckError, UpdateCheckResult,
@@ -29,14 +29,26 @@ pub use schedule::UpdateScheduler;
 
 pub mod install;
 mod rollback;
-#[cfg(test)]
-mod test_sign;
+#[cfg(any(test, feature = "e2e-test-hooks"))]
+pub mod test_sign;
 mod verify;
 
+// 15-9: the test-only hooks (feature `e2e-test-hooks`, never in a release package) and the
+// report of the shipped `transitus --check-for-updates` command.
+mod check_report;
+#[cfg(feature = "e2e-test-hooks")]
+pub mod e2e;
+#[cfg(test)]
+mod e2e_gate_tests;
+
+pub use check_report::{CheckReport, CheckStatus};
+
+pub use check::{DownloadObserver, DownloadProgress};
 pub use install::{
     ApplyOutcome, ApplyTrigger, InstallError, InstallKind, InstallTarget, MsiScope, PreparedUpdate,
     UpdateInstaller,
 };
+pub use manifest::{MAX_RELEASE_NOTES_BYTES, RELEASE_NOTES_TRUNCATION_MARK};
 pub use rollback::{RollbackError, RollbackGuard};
 pub use schedule::{
     AutoInstallGate, InstallDecision, InstallTrigger, LocalClock, SessionActivity,
@@ -45,4 +57,27 @@ pub use schedule::{
 pub use verify::{
     AssetError, KeySlot, MAX_SIGNATURE_BYTES, NEXT_KEY_ID, PRIMARY_KEY_ID, TrustedAsset,
     TrustedKeys, VerifiedAsset, VerifiedManifest, VerifyError,
+};
+
+mod service;
+mod state;
+
+pub use service::{
+    Activity, ActivityChange, ActivitySnapshot, CommandOutcome, DeferredUntil, InstallerHandoff,
+    LastCheck, LinkState, MAX_REMIND_DELAY, QUIET_CHECK_FAILURES, Refusal, STARTUP_CHECK_DELAY,
+    ServiceClock, SessionProtocol, SystemServiceClock, UpdateEvent, UpdateFailure, UpdateInfo,
+    UpdateService, UpdateServiceConfig, UpdateStatus,
+};
+pub use state::{
+    CheckErrorClass, CheckSummary, MAX_FAILED_VERSIONS, Reminder, STATE_FILE, UpdateState,
+    UpdateStateStore,
+};
+
+pub mod health;
+pub mod relaunch;
+mod rollback_prompt;
+
+pub use rollback_prompt::{
+    Answer, DETAILS_LABEL, KEEP_TRYING_LABEL, NativePrompt, PROMPT_TITLE, Question,
+    ROLLBACK_COMMAND, RollbackPrompt, ScriptedPrompt,
 };

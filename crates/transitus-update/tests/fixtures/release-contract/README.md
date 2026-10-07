@@ -10,10 +10,18 @@ public keys whose secret keys were deleted right after signing; they are unrelat
   `xtask release-manifest` from a seeded dist directory (each asset's content is its own file
   name, commit `0123456789abcdef0123456789abcdef01234567`). `xtask` has a test
   (`client_contract_tests` in `xtask/src/commands/release_manifest.rs`) that rebuilds both and
-  asserts they equal these files byte for byte.
+  asserts they equal these files byte for byte. They carry no `release_notes`, so they are
+  exactly what a builder without `--notes-file` writes (and what releases before the field
+  existed published).
+- `release-manifest-1.2.4.json` - the same, built with `--notes-file` from seeded release notes
+  (`write_notes_seed` in the script, `NOTES_SEED` in the xtask test: CRLF lines, surrounding
+  blank space, a non-ASCII character, a BEL control character, a tab, quotes and backslashes).
+  The `release_notes` field holds them after cleaning (LF only, BEL removed, trimmed). The
+  client tests check it verifies, yields exactly those notes, and that one changed byte of the
+  notes fails the signature.
 - `*.minisig` - made by the real `minisign` 0.11 CLI (Debian bookworm), trusted comment
   `timestamp:1700000000 file:release-manifest.json tag:v<version>`:
-  - `*.primary.minisig` - key `test-primary` (1.2.3 and 1.2.2)
+  - `*.primary.minisig` - key `test-primary` (1.2.3, 1.2.2 and 1.2.4)
   - `*.next.minisig` - key `test-next`
   - `*.rogue.minisig` - key `test-rogue`, which the client does not trust
   - `*.legacy.minisig` - `test-primary` with `minisign -S -l` (legacy whole-message mode)

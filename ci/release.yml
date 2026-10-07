@@ -8,10 +8,13 @@
 #
 # Protected vX.Y.Z tag pipeline (the tag push above, or a Maintainer's manual tag):
 #   package:*         ci/package.yml, unchanged (build stage, both runners)
-#   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json
 #   release-notes     xtask release-notes -> release-notes.md (git-cliff, this tag only)
-#   sign-manifest     minisign signature -> release-manifest.json.minisig
-#   publish-release   Generic Package Registry upload (CI_JOB_TOKEN) + glab release create
+#   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json,
+#                     with release-notes.md embedded as `release_notes` (so it is signed too)
+#   sign-manifest     minisign signature -> release-manifest.json.minisig; refuses a manifest
+#                     without release notes
+#   publish-release   Generic Package Registry upload (CI_JOB_TOKEN) + glab release create; the
+#                     manifest notes must equal release-notes.md (the release page description)
 #
 # Secret scoping. Protected variables reach *every* job on a protected ref, including the
 # package:* jobs that compile third-party crates. So each secret is additionally limited to
@@ -105,8 +108,11 @@ merge-sha256sums:
       artifacts: true
     - job: "package:tarball"
       artifacts: true
+    # The notes are embedded in the manifest, so the update client shows signed text only.
+    - job: release-notes
+      artifacts: true
   script:
-    - bash scripts/xtask.sh release-manifest --dist target/package/dist --output-dir target/release
+    - bash scripts/xtask.sh release-manifest --dist target/package/dist --output-dir target/release --notes-file target/release/release-notes.md
     - cat target/release/SHA256SUMS
   artifacts:
     paths:

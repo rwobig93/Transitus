@@ -22,6 +22,7 @@ mod session_lock;
 mod settings_screen;
 mod strings;
 mod theme;
+mod updates;
 mod vnc;
 mod widgets;
 mod window_modes;
@@ -30,6 +31,7 @@ mod workspace;
 
 use std::process::ExitCode;
 
+use transitus_core::build_info::VersionFlag;
 use transitus_core::logging;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::LogLevel;
@@ -42,8 +44,23 @@ fn prepare_paths() -> Result<AppPaths, String> {
 }
 
 fn main() -> ExitCode {
+    if VersionFlag::handle(std::env::args_os()) {
+        return ExitCode::SUCCESS;
+    }
     if let Some(code) = run_script::requested() {
         return code;
+    }
+    // 15-9: `--check-for-updates [--json]`, one check for admins and scripts (every build).
+    if let Some(code) = updates::check_cli::requested() {
+        return code;
+    }
+    // 15-5: the MSI relaunch helper (internal, no window) and `--rollback-update`, both before
+    // the data directories are touched.
+    if let Some(code) = transitus_update::relaunch::installer_helper_requested() {
+        return ExitCode::from(code);
+    }
+    if let Some(code) = transitus_update::health::rollback_requested() {
+        return ExitCode::from(code);
     }
     let paths = match prepare_paths() {
         Ok(paths) => paths,
@@ -61,6 +78,29 @@ fn main() -> ExitCode {
             None
         }
     };
+
+    // 15-9: an e2e hooks build (never a release package) warns at every start and offers the
+    // headless update driver, which runs before this start is counted for a pending update.
+    #[cfg(feature = "e2e-update-hooks")]
+    updates::headless::announce();
+    #[cfg(feature = "e2e-update-hooks")]
+    if let Some(code) = updates::headless::requested(&paths) {
+        return code;
+    }
+
+    // 15-5: a portable or AppImage update that has not started healthily yet counts this start
+    // and, after the third failed one, asks (natively, before the GUI) whether to roll back.
+    if let transitus_update::health::StartupOutcome::Exit(code) =
+        transitus_update::health::on_startup(&paths)
+    {
+        return ExitCode::from(code);
+    }
+
+    // 15-9: a failed start on purpose (e2e hooks build only), after 15-5 counted it.
+    #[cfg(feature = "e2e-update-hooks")]
+    if updates::headless::crash_on_start_requested() {
+        return ExitCode::from(updates::headless::CRASH_EXIT);
+    }
 
     // No vault is opened at startup: the unlock flow does not exist yet, so the session lock
     // holds no vault until it does.

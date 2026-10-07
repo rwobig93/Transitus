@@ -211,6 +211,12 @@ pub struct UserSettings {
     pub theme: ThemeChoice,
     pub window_mode: WindowMode,
     pub update_mode: UpdateMode,
+    /// Whether the app looks for updates by itself, on a schedule (15-8); on by default. A manual
+    /// "Check now" does not depend on it. An admin policy `updates_enabled` value wins and locks it
+    /// (see [`crate::settings::EffectiveSettings::background_checks`]). A file written before this
+    /// setting existed loads as on.
+    #[serde(default = "default_update_checks")]
+    pub update_checks: bool,
     /// Default value of the per-session "log this session's transcript"
     /// toggle (consumed by 3-6); `false` per the security research default
     /// of session logging being opt-in.
@@ -227,6 +233,11 @@ pub struct UserSettings {
     pub schema_version: u32,
 }
 
+/// The serde default of [`UserSettings::update_checks`].
+fn default_update_checks() -> bool {
+    true
+}
+
 impl UserSettings {
     /// Current schema version for [`UserSettings`], consumed by storage
     /// migrations (2-2).
@@ -239,6 +250,7 @@ impl Default for UserSettings {
             theme: ThemeChoice::default(),
             window_mode: WindowMode::default(),
             update_mode: UpdateMode::default(),
+            update_checks: default_update_checks(),
             session_logging_default: false,
             osc52_policy: Osc52Policy::default(),
             local_api_enabled: true,
@@ -404,6 +416,46 @@ mod tests {
         );
     }
 
+    /// 15-8: background update checks are on by default.
+    #[test]
+    fn update_checks_are_on_by_default() {
+        assert!(UserSettings::default().update_checks);
+    }
+
+    /// 15-8: a settings file written before `update_checks` existed still loads, with checks on,
+    /// and keeps its other values; an explicit `false` is kept.
+    #[test]
+    fn a_settings_file_without_update_checks_loads_with_checks_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                update_checks: false,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("update_checks = false"), "{text}");
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.starts_with("update_checks"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("update_checks"), "{old}");
+        std::fs::write(&path, old).expect("write");
+
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert!(loaded.update_checks);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+
+        std::fs::write(&path, text).expect("write");
+        assert!(!store.load().expect("load").into_value().update_checks);
+    }
+
     #[test]
     fn round_trips_through_json() {
         let original = UserSettings {
@@ -417,6 +469,7 @@ mod tests {
                     end_minute: 0,
                 },
             },
+            update_checks: false,
             session_logging_default: true,
             osc52_policy: Osc52Policy::Prompt,
             local_api_enabled: true,
@@ -458,6 +511,7 @@ mod tests {
                     end_minute: 15,
                 },
             },
+            update_checks: false,
             session_logging_default: true,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,

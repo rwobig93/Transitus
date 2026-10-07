@@ -1,0 +1,419 @@
+//! The app side of self-update: starts the [`UpdateService`], feeds it, and acts on its outcomes.
+//!
+//! The service (`transitus-update`) owns the whole lifecycle - checks, downloads, installs,
+//! policy. This module only wires it into the iced app; it renders nothing (15-7 and 15-8 add
+//! the notification, dialogs and settings rows on top of the seams below).
+//!
+//! # Wiring (the "How to add a feature" pattern of `app.rs`)
+//!
+//! - `Message::Updates(updates::Message)` is routed to [`Updates::update`].
+//! - `App::boot` calls [`Updates::start`] with the effective settings; the returned task delivers
+//!   the service's [`UpdateEvent`]s as [`Message::Event`] and fires [`Message::HealthTimer`].
+//! - After every message `App::update` calls [`Updates::refresh_activity`] with what is open
+//!   ([`OpenWork`]); the last active session ending calls `sessions_changed` on the service.
+//! - After a settings message `App::route` calls [`Updates::settings_changed`], which forwards
+//!   only a real change of the update settings.
+//! - `app::run` calls [`finish_exit`] when the GUI loop ends: it shuts the service down and
+//!   carries out a requested restart.
+//!
+//! # Outcomes that end the process
+//!
+//! - `InstallerLaunched` (an MSI is installing): the 15-5 relaunch helper is started
+//!   (`relaunch::after_installer`, which relaunches Transitus unelevated once msiexec exits),
+//!   the package handoff is kept alive until the process ends, and every window is closed. The
+//!   existing main-window close path then tears the sessions down and exits.
+//! - `RestartRequired` and [`Message::RestartNow`] (15-7's "Restart now"): every window is closed
+//!   and, once the loop is over, [`finish_exit`] starts the new version
+//!   (`relaunch::restart_into_new`, never elevated). The message is ignored unless the service
+//!   really is in `RestartRequired`.
+//!
+//! # Seams for the other items
+//!
+//! - 15-7 (UI, done): `view.rs` turns the status into the status line indicator, `dialog.rs` is
+//!   the modal dialog (details, confirmations, progress, errors, restart) whose buttons are the
+//!   user-action [`Message`] variants; `App::view` draws [`Updates::status_line`] and
+//!   [`Updates::overlay`], `App::modal_open` asks [`Updates::is_modal`]. The one-time
+//!   [`Updates::take_msi_result`] notice is shown and dismissed there, and "Restart now" sends
+//!   [`Message::RestartNow`].
+//! - 15-8 (settings): `Check now`, the running version, install kind and last check come from
+//!   [`Updates::control`]; a saved setting reaches the service through the `Message::Settings`
+//!   route arm, which already calls [`Updates::settings_changed`].
+//! - 15-9 (e2e hooks): the headless entry point uses [`UpdateControl`] and `UpdateService`
+//!   directly, without iced.
+//!
+//! # Security
+//!
+//! Policy is enforced in the service (`UpdateSettings.enabled`, `LockedFields`), never by hiding
+//! UI. The app never builds its own installer path around the service.
+
+mod activity;
+pub mod check_cli;
+mod control;
+mod dialog;
+mod exit;
+#[cfg(feature = "e2e-update-hooks")]
+pub mod headless;
+mod opener;
+mod view;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::advanced::widget::Id;
+use iced::{Task, window};
+use tokio::sync::mpsc;
+use transitus_core::paths::AppPaths;
+use transitus_core::settings::{EffectiveSettings, LockedFields, UpdateMode};
+use transitus_update::install::MsiInstallResult;
+use transitus_update::{
+    Activity, ActivitySnapshot, InstallerHandoff, UpdateEvent, UpdateService, UpdateServiceConfig,
+    UpdateSettings, UpdateStatus, health, relaunch,
+};
+
+pub use activity::OpenWork;
+pub use control::UpdateControl;
+use dialog::UpdateUi;
+use exit::ExitSlot;
+pub use exit::finish_exit;
+
+use crate::window_modes::WindowModes;
+
+/// How long the main window must have been up before the start counts as healthy (15-5).
+const HEALTHY_AFTER: Duration = Duration::from_secs(30);
+
+/// Every event the update wiring reacts to. See the module docs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// The service reported something (delivered in order, starting with its current status).
+    Event(UpdateEvent),
+    /// The app has been up for [`HEALTHY_AFTER`]: confirm a freshly updated version started well.
+    HealthTimer,
+    /// The user chose "Restart now" after an update that takes effect on restart.
+    RestartNow,
+
+    // ---- the update dialog (15-7, see `dialog`) ----
+    /// The status line indicator was pressed: open the dialog.
+    Open,
+    /// Answer of `FocusRestore::capture` when the dialog opened.
+    Remembered(Id),
+    /// Close the dialog (Close, Later, Escape).
+    Close,
+    /// Leave a confirmation for the details (Cancel, Escape).
+    Back,
+    /// Install now, Download now, Resume: ask the service to install.
+    Install,
+    /// The confirmation's primary button: close sessions or Transitus and install.
+    Proceed,
+    /// Install when Transitus next starts instead of closing sessions now.
+    InstallNextStart,
+    RemindTomorrow,
+    Skip,
+    CancelDownload,
+    /// Try the failed check or install again.
+    Retry,
+    ReleasePage,
+    OpenLogFolder,
+    /// Copy the `sudo apt install` command of a downloaded deb.
+    CopyCommand,
+    /// Dismiss the one-time installer result.
+    DismissNotice,
+}
+
+impl From<UpdateEvent> for Message {
+    fn from(event: UpdateEvent) -> Self {
+        Self::Event(event)
+    }
+}
+
+/// Confirms a healthy start to 15-5 once, however often the timer message arrives.
+struct HealthGate {
+    mark: Box<dyn FnMut() -> bool>,
+    done: bool,
+}
+
+impl HealthGate {
+    fn new(mark: impl FnMut() -> bool + 'static) -> Self {
+        Self {
+            mark: Box::new(mark),
+            done: false,
+        }
+    }
+
+    fn mark_once(&mut self) {
+        if !std::mem::replace(&mut self.done, true) {
+            (self.mark)();
+        }
+    }
+}
+
+/// The update state of the app. See the module docs.
+pub struct Updates {
+    /// `None` until [`Updates::start`] (and in tests of other modules): every method is then a
+    /// no-op.
+    control: Option<Arc<dyn UpdateControl>>,
+    /// The count of active sessions the service reads, refreshed by [`Updates::refresh_activity`].
+    activity: ActivitySnapshot,
+    /// The latest status the service reported.
+    status: UpdateStatus,
+    /// How the MSI install of the previous run ended, until the user dismisses the notice.
+    msi_result: Option<MsiInstallResult>,
+    /// The settings the service was last given, to forward only changes.
+    sent: Option<(UpdateSettings, UpdateMode)>,
+    paths: Option<AppPaths>,
+    exit: ExitSlot,
+    health: HealthGate,
+    /// The app is closing for an update; no second exit is started.
+    leaving: bool,
+    /// What the update dialog remembers (15-7).
+    ui: UpdateUi,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            control: None,
+            activity: ActivitySnapshot::new(),
+            status: UpdateStatus::Idle { last_check: None },
+            msi_result: None,
+            sent: None,
+            paths: None,
+            exit: ExitSlot::default(),
+            health: HealthGate::new(health::mark_healthy),
+            leaving: false,
+            ui: UpdateUi::default(),
+        }
+    }
+}
+
+impl Updates {
+    /// Starts the service with the effective settings and returns the task that delivers its
+    /// events and the healthy-start timer.
+    pub fn start(
+        &mut self,
+        paths: &AppPaths,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Task<Message> {
+        let settings = UpdateSettings::from_effective(effective, locked);
+        let mode = effective.update_mode.clone();
+        tracing::info!(
+            enabled = settings.enabled,
+            background_checks = settings.background_checks,
+            interval_hours = settings.interval.as_secs() / 3600,
+            mode = ?mode,
+            proxy_source = ?settings.proxy.source(),
+            "update checks configured"
+        );
+        let config = UpdateServiceConfig::new(
+            settings.clone(),
+            mode.clone(),
+            transitus_core::build_info::release_version(),
+            download_dir(paths),
+        );
+        let (service, events) = launch(config, self.activity.clone());
+        self.attach(service, paths.clone(), ExitSlot::process());
+        self.sent = Some((settings, mode));
+        Task::batch([
+            Task::run(receiver_stream(events), Message::from),
+            Task::perform(healthy_wait(), |()| Message::HealthTimer),
+        ])
+    }
+
+    /// Uses `control` as the service; `exit` is where the end of the GUI loop finds it.
+    fn attach(&mut self, control: Arc<dyn UpdateControl>, paths: AppPaths, exit: ExitSlot) {
+        self.status = control.status();
+        self.ui.observe(&self.status);
+        exit.attach(Arc::clone(&control));
+        self.control = Some(control);
+        self.paths = Some(paths);
+        self.exit = exit;
+    }
+
+    /// Applies a message; returns the task that closes the windows when the update asks the app
+    /// to end.
+    pub fn update(&mut self, message: Message, windows: &WindowModes) -> Task<Message> {
+        match message {
+            Message::Event(UpdateEvent::StateChanged(status)) => {
+                self.status_changed(status, windows)
+            }
+            Message::Event(UpdateEvent::MsiInstallResult(result)) => {
+                self.msi_result = Some(result);
+                Task::none()
+            }
+            Message::HealthTimer => {
+                self.health.mark_once();
+                Task::none()
+            }
+            Message::RestartNow => self.restart_now(windows),
+            // The update dialog's buttons (15-7, `dialog`).
+            ui @ (Message::Open
+            | Message::Remembered(_)
+            | Message::Close
+            | Message::Back
+            | Message::Install
+            | Message::Proceed
+            | Message::InstallNextStart
+            | Message::RemindTomorrow
+            | Message::Skip
+            | Message::CancelDownload
+            | Message::Retry
+            | Message::ReleasePage
+            | Message::OpenLogFolder
+            | Message::CopyCommand
+            | Message::DismissNotice) => self.ui_update(ui),
+        }
+    }
+
+    // ---- Seams for the UI items ----
+
+    /// The service, for commands (`install`, `check_now`, `cancel`, ...) and queries (install
+    /// type, last check). `None` before [`Updates::start`].
+    #[allow(
+        dead_code,
+        reason = "the UI items 15-7 and 15-8 send commands through it"
+    )]
+    pub fn control(&self) -> Option<&dyn UpdateControl> {
+        self.control.as_deref()
+    }
+
+    /// The latest status the service reported.
+    #[allow(dead_code, reason = "the UI items 15-7 and 15-8 render it")]
+    pub fn status(&self) -> &UpdateStatus {
+        &self.status
+    }
+
+    /// How the MSI install started by the previous run ended; handed out once.
+    #[allow(dead_code, reason = "15-7 shows it as a one-time notice")]
+    pub fn take_msi_result(&mut self) -> Option<MsiInstallResult> {
+        self.msi_result.take()
+    }
+
+    // ---- Feeding the service ----
+
+    /// Recounts what is open (`open` is only called when there is a service) and tells the
+    /// service when the last active session just ended.
+    pub fn refresh_activity(&mut self, open: impl FnOnce() -> Vec<Activity>) {
+        let Some(control) = &self.control else {
+            return;
+        };
+        if self.activity.refresh(open()).became_idle() {
+            control.sessions_changed();
+        }
+    }
+
+    /// New effective settings: forwarded to the service when the update settings changed.
+    pub fn settings_changed(&mut self, effective: &EffectiveSettings, locked: &LockedFields) {
+        let Some(control) = &self.control else {
+            return;
+        };
+        let next = (
+            UpdateSettings::from_effective(effective, locked),
+            effective.update_mode.clone(),
+        );
+        if self.sent.as_ref() == Some(&next) {
+            return;
+        }
+        control.settings_changed(next.0.clone(), next.1.clone());
+        self.sent = Some(next);
+    }
+
+    // ---- Outcomes ----
+
+    fn status_changed(&mut self, status: UpdateStatus, windows: &WindowModes) -> Task<Message> {
+        let launched = matches!(status, UpdateStatus::InstallerLaunched { .. });
+        let focus = self.focus_target();
+        self.status = status;
+        let ui = self.ui_status_changed(focus);
+        if launched {
+            Task::batch([ui, self.leave_for_installer(windows)])
+        } else {
+            ui
+        }
+    }
+
+    /// msiexec is installing: start the helper that relaunches Transitus afterwards, keep the
+    /// package open until the process ends and close every window.
+    fn leave_for_installer(&mut self, windows: &WindowModes) -> Task<Message> {
+        if std::mem::replace(&mut self.leaving, true) {
+            return Task::none();
+        }
+        let handoff = self
+            .control
+            .as_ref()
+            .and_then(|control| control.take_installer_handoff());
+        match (handoff, &self.paths) {
+            (Some(InstallerHandoff { record, handoff }), Some(paths)) => {
+                match relaunch::after_installer(&record, &download_dir(paths)) {
+                    Ok(helper) => {
+                        tracing::info!(?helper, "Transitus relaunches after the installer")
+                    }
+                    Err(err) => tracing::error!(
+                        error = %err,
+                        "Transitus will not start again by itself after the installer"
+                    ),
+                }
+                self.exit.keep_installer(handoff);
+            }
+            _ => tracing::warn!("the installer started but its handoff is gone; closing anyway"),
+        }
+        tracing::info!("closing Transitus for the installer");
+        close_all(windows)
+    }
+
+    /// "Restart now": close the windows; [`finish_exit`] starts the new version afterwards.
+    fn restart_now(&mut self, windows: &WindowModes) -> Task<Message> {
+        if self.leaving || !matches!(self.status, UpdateStatus::RestartRequired { .. }) {
+            tracing::debug!("restart ignored: no update is waiting for one");
+            return Task::none();
+        }
+        let Some(paths) = self.paths.clone() else {
+            return Task::none();
+        };
+        self.leaving = true;
+        self.exit.request_restart(paths);
+        tracing::info!("closing Transitus to restart into the update");
+        close_all(windows)
+    }
+}
+
+/// Completes [`HEALTHY_AFTER`] after it is first polled (an `async fn` creates nothing until then,
+/// so building the task needs no runtime).
+async fn healthy_wait() {
+    tokio::time::sleep(HEALTHY_AFTER).await;
+}
+
+/// `{data}/updates`: downloads, the state file and the MSI install record.
+fn download_dir(paths: &AppPaths) -> PathBuf {
+    paths.data_dir().join("updates")
+}
+
+/// Closes every window; closing the main one ends the app through its normal path.
+fn close_all(windows: &WindowModes) -> Task<Message> {
+    Task::batch(windows.registry().ids().map(window::close))
+}
+
+/// Starts the service; its events arrive on the returned receiver, in order.
+fn launch(
+    config: UpdateServiceConfig,
+    activity: ActivitySnapshot,
+) -> (Arc<UpdateService>, mpsc::UnboundedReceiver<UpdateEvent>) {
+    let (events, receiver) = mpsc::unbounded_channel();
+    let service = UpdateService::start(config, activity, move |event| {
+        let _ = events.send(event);
+    });
+    (Arc::new(service), receiver)
+}
+
+/// A tokio receiver as a stream (iced tasks run streams).
+fn receiver_stream(
+    rx: mpsc::UnboundedReceiver<UpdateEvent>,
+) -> impl iced::futures::Stream<Item = UpdateEvent> + Send + 'static {
+    iced::futures::stream::unfold(rx, |mut rx| async move {
+        let event = rx.recv().await?;
+        Some((event, rx))
+    })
+}
+
+#[cfg(test)]
+mod tests;

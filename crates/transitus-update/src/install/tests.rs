@@ -2,6 +2,7 @@
 //! signing keys and a fake platform (no msiexec, no self_replace on the test binary).
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -50,13 +51,19 @@ fn asset(kind: &'static str, os: &'static str, ext: &str, bytes: Vec<u8>) -> Rel
     }
 }
 
+/// How the server answers an asset download, given the request, the file and how many asset
+/// requests came before this one.
+type AssetResponder = dyn Fn(&RecordedRequest, &[u8], usize) -> MockResponse + Send + Sync;
+
 /// What the release server publishes: signed manifest, signature, and the asset files (which
-/// a test may swap after signing to simulate tampering).
+/// a test may swap after signing to simulate tampering). Assets are served like a static file
+/// server (honoring `Range`) unless `assets` says otherwise.
 struct Release {
     version: String,
     manifest: Vec<u8>,
     signature: String,
     files: BTreeMap<String, Vec<u8>>,
+    assets: Arc<AssetResponder>,
 }
 
 impl Release {
@@ -67,10 +74,20 @@ impl Release {
             signature: key.sign(&manifest),
             manifest,
             files: assets.into_iter().map(|a| (a.name, a.bytes)).collect(),
+            assets: Arc::new(|request, bytes, _| MockResponse::file(request, bytes)),
         }
     }
 
+    fn with_assets(
+        mut self,
+        responder: impl Fn(&RecordedRequest, &[u8], usize) -> MockResponse + Send + Sync + 'static,
+    ) -> Self {
+        self.assets = Arc::new(responder);
+        self
+    }
+
     fn serve(self) -> MockServer {
+        let asset_calls = std::sync::atomic::AtomicUsize::new(0);
         MockServer::start(move |request| {
             let host = request.header("host").unwrap_or("missing-host").to_string();
             let target = request.target.as_str();
@@ -91,25 +108,22 @@ impl Release {
             let Some(name) = target.strip_prefix("/dl/") else {
                 return MockResponse::status(404);
             };
-            let body = if name == MANIFEST_ASSET_NAME {
-                self.manifest.clone()
+            if name == MANIFEST_ASSET_NAME {
+                MockResponse::bytes(self.manifest.clone())
             } else if name == SIGNATURE_ASSET_NAME {
-                self.signature.clone().into_bytes()
+                MockResponse::bytes(self.signature.clone().into_bytes())
             } else if let Some(bytes) = self.files.get(name) {
-                bytes.clone()
+                let call = asset_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (self.assets)(request, bytes, call)
             } else {
-                return MockResponse::status(404);
-            };
-            MockResponse {
-                status: 200,
-                headers: Vec::new(),
-                body,
+                MockResponse::status(404)
             }
         })
     }
 }
 
 use crate::manifest::{MANIFEST_ASSET_NAME, SIGNATURE_ASSET_NAME};
+use crate::test_server::RecordedRequest;
 
 fn manifest_for(version: &str, assets: &[ReleaseAsset]) -> Vec<u8> {
     let assets: Vec<_> = assets
@@ -135,6 +149,7 @@ fn checker(server: &MockServer, running: &str, enabled: bool) -> Arc<UpdateCheck
         enabled,
         interval: Duration::from_secs(3600),
         proxy: ProxyPlan::default(),
+        background_checks: true,
     };
     Arc::new(
         UpdateChecker::new(v(running), settings)
@@ -146,7 +161,12 @@ fn checker(server: &MockServer, running: &str, enabled: bool) -> Arc<UpdateCheck
                 max_attempts: 1,
                 base_delay: Duration::from_millis(1),
                 max_delay: Duration::from_millis(1),
-            }),
+            })
+            // The same throwaway keys the installers below trust (TestKey 1 and 2).
+            .with_trusted_keys(TrustedKeys::for_tests(
+                &TestKey::new(1).public_key_file(),
+                &TestKey::new(2).public_key_file(),
+            )),
     )
 }
 
@@ -181,6 +201,17 @@ struct FakePlatform {
     launch_os_error: Option<i32>,
     replaced: Mutex<Vec<(PathBuf, PathBuf)>>,
     launched: Mutex<Vec<MsiLaunch>>,
+    /// The default MSI folder per scope; a scope not listed has none.
+    msi_folders: Vec<(MsiScope, PathBuf)>,
+    /// The process id a successful msiexec launch reports.
+    launch_pid: Option<u32>,
+    /// When set, each msiexec launch reads the install record here first, into `record_seen`.
+    record_at_launch: Option<PathBuf>,
+    record_seen: Mutex<Vec<Option<MsiInstallRecord>>>,
+    /// Free bytes every volume reports; `None` asks the real file system.
+    free_space: Option<u64>,
+    /// Every writability probe fails; `false` runs the real probe.
+    unwritable: bool,
 }
 
 impl InstallPlatform for FakePlatform {
@@ -213,12 +244,40 @@ impl InstallPlatform for FakePlatform {
         Ok(())
     }
 
-    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<()> {
+    fn msi_default_folder(&self, scope: MsiScope) -> Option<PathBuf> {
+        self.msi_folders
+            .iter()
+            .find(|(listed, _)| *listed == scope)
+            .map(|(_, dir)| dir.clone())
+    }
+
+    fn launch_msiexec(&self, launch: &MsiLaunch) -> io::Result<Option<u32>> {
+        if let Some(path) = &self.record_at_launch {
+            let record = MsiInstallRecord::load(path).expect("readable record");
+            self.record_seen.lock().expect("lock").push(record);
+        }
         if let Some(code) = self.launch_os_error {
             return Err(io::Error::from_raw_os_error(code));
         }
         self.launched.lock().expect("lock").push(launch.clone());
-        Ok(())
+        Ok(self.launch_pid)
+    }
+
+    fn available_space(&self, dir: &Path) -> io::Result<u64> {
+        match self.free_space {
+            Some(free) => Ok(free),
+            None => preflight::available_space(dir),
+        }
+    }
+
+    fn probe_writable(&self, dir: &Path) -> io::Result<()> {
+        if self.unwritable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "simulated read-only directory",
+            ));
+        }
+        preflight::probe_writable(dir)
     }
 }
 
@@ -485,6 +544,15 @@ fn a_verification_failure_leaves_the_binary_and_version_marker_unchanged() {
     let package = zip_package(&as_refs(&new_portable_files()));
     let fixture = portable_fixture();
     let before = snapshot(&fixture.app);
+    // The check already refuses such releases, so the update comes from a genuine release and
+    // only the signature `prepare` fetches is bad: `prepare` must verify on its own.
+    let genuine = Release::signed(
+        NEW,
+        vec![asset("zip", "windows", "zip", package.clone())],
+        &primary,
+    )
+    .serve();
+    let update = available(&checker(&genuine, RUNNING, true));
 
     for signer in [&stranger, &primary] {
         let mut release = Release::signed(
@@ -497,10 +565,18 @@ fn a_verification_failure_leaves_the_binary_and_version_marker_unchanged() {
             release.signature = primary.sign(b"some other manifest");
         }
         let server = release.serve();
+        let mut update = update.clone();
+        update.signature_url = format!("{}/dl/{SIGNATURE_ASSET_NAME}", server.base_url())
+            .parse()
+            .unwrap();
+        for url in update.asset_urls.values_mut() {
+            *url = format!("{}{}", server.base_url(), url.path())
+                .parse()
+                .unwrap();
+        }
         let platform = Arc::new(platform_for(&fixture.exe));
-        let checker = checker(&server, RUNNING, true);
         let installer = installer(
-            Arc::clone(&checker),
+            checker(&server, RUNNING, true),
             &fixture.downloads,
             Arc::clone(&platform),
             InstallKind::PortableZip,
@@ -508,13 +584,18 @@ fn a_verification_failure_leaves_the_binary_and_version_marker_unchanged() {
             (&primary, &next),
         );
 
-        let result = installer.install(&available(&checker), ApplyTrigger::User);
+        let result = installer.install(&update, ApplyTrigger::User);
 
         assert!(
             matches!(result, Err(InstallError::Untrusted(_))),
             "{result:?}"
         );
-        assert!(asset_requests(&server).is_empty(), "nothing downloaded");
+        assert_eq!(
+            server.requests().len(),
+            1,
+            "only the signature was fetched, nothing downloaded"
+        );
+        assert!(asset_requests(&genuine).is_empty(), "nothing downloaded");
         assert!(platform.replaced.lock().unwrap().is_empty());
         assert_eq!(
             snapshot(&fixture.app),
@@ -807,6 +888,11 @@ fn msi_installer(
     )
     .serve();
     let temp = tempfile::tempdir().unwrap();
+    let mut platform = platform;
+    if platform.exe.as_os_str().is_empty() {
+        platform.exe = temp.path().join("Transitus").join(exe_name());
+    }
+    platform.record_at_launch = Some(MsiInstallRecord::path_in(&temp.path().join("downloads")));
     let platform = Arc::new(platform);
     let checker = checker(&server, RUNNING, true);
     let installer = installer(
@@ -818,6 +904,117 @@ fn msi_installer(
         (&primary, &next),
     );
     (server, checker, installer, platform, temp)
+}
+
+#[test]
+fn a_launched_msi_install_is_recorded_before_msiexec_and_carries_its_pid() {
+    let (_server, checker, installer, platform, temp) = msi_installer(
+        MsiScope::PerUser,
+        FakePlatform {
+            launch_pid: Some(4242),
+            ..FakePlatform::default()
+        },
+    );
+    let downloads = temp.path().join("downloads");
+    let record_path = downloads.join(MSI_PENDING_FILE);
+    let log = downloads.join(format!("transitus-{NEW}-windows-x86_64.msi.log"));
+    // A log left by an earlier attempt at the same version must not become this run's result.
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(
+        &log,
+        "MSI (c) (1:2) [0]: MainEngineThread is returning 0\r\n",
+    )
+    .unwrap();
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::Automatic)
+        .expect("launched");
+
+    let ApplyOutcome::InstallerLaunched {
+        version,
+        log: outcome_log,
+        record,
+        ..
+    } = outcome
+    else {
+        panic!("expected msiexec, got {outcome:?}");
+    };
+    assert_eq!(version, v(NEW));
+    assert_eq!(outcome_log, log);
+    assert_eq!(record.from, v(RUNNING));
+    assert_eq!(record.to, v(NEW));
+    assert_eq!(record.log, log);
+    assert_eq!(record.scope, MsiScope::PerUser);
+    assert_eq!(
+        record.installed_exe, platform.exe,
+        "the detected install exe"
+    );
+    assert_eq!(record.msiexec_pid, Some(4242));
+    assert!(
+        !log.exists(),
+        "the stale log was removed before msiexec started"
+    );
+
+    let at_launch = platform.record_seen.lock().unwrap().clone();
+    assert_eq!(
+        at_launch,
+        vec![Some(MsiInstallRecord {
+            msiexec_pid: None,
+            ..(*record).clone()
+        })],
+        "the record is on disk before msiexec starts"
+    );
+    assert_eq!(
+        MsiInstallRecord::load(&record_path).unwrap(),
+        Some((*record).clone()),
+        "and is rewritten with the pid after"
+    );
+
+    // The next start, still on the old version and with no log: failed, result unknown.
+    assert_eq!(
+        MsiInstallRecord::take_result(&record_path, &v(RUNNING)),
+        Some(MsiInstallResult::Failed {
+            version: v(NEW),
+            status: MsiExitStatus::Unknown,
+            log,
+        })
+    );
+    assert!(!record_path.exists(), "reported once");
+}
+
+#[test]
+fn an_msi_launch_without_a_known_pid_keeps_the_record_without_one() {
+    let (_server, checker, installer, _platform, temp) =
+        msi_installer(MsiScope::PerMachine, FakePlatform::default());
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::User)
+        .expect("launched");
+
+    let ApplyOutcome::InstallerLaunched { record, .. } = outcome else {
+        panic!("expected msiexec, got {outcome:?}");
+    };
+    assert_eq!(record.msiexec_pid, None);
+    assert_eq!(record.scope, MsiScope::PerMachine);
+    let path = MsiInstallRecord::path_in(&temp.path().join("downloads"));
+    assert_eq!(MsiInstallRecord::load(&path).unwrap(), Some(*record));
+}
+
+#[test]
+fn an_install_record_that_cannot_be_written_stops_the_launch() {
+    let (_server, checker, installer, platform, temp) =
+        msi_installer(MsiScope::PerUser, FakePlatform::default());
+    // A directory where the record goes: the record cannot be written.
+    fs::create_dir_all(temp.path().join("downloads").join(MSI_PENDING_FILE)).unwrap();
+
+    let result = installer.install(&available(&checker), ApplyTrigger::Automatic);
+
+    assert!(matches!(result, Err(InstallError::Io { .. })), "{result:?}");
+    assert!(
+        platform.launched.lock().unwrap().is_empty(),
+        "no record, no msiexec"
+    );
+    assert!(!installer.restart_pending());
 }
 
 #[test]
@@ -879,7 +1076,7 @@ fn a_per_machine_msi_needs_a_user_started_install_and_then_elevates() {
 
 #[test]
 fn a_declined_elevation_prompt_is_reported_as_such() {
-    let (_server, checker, installer, _platform, _temp) = msi_installer(
+    let (_server, checker, installer, platform, temp) = msi_installer(
         MsiScope::PerMachine,
         FakePlatform {
             launch_os_error: Some(1223),
@@ -894,6 +1091,11 @@ fn a_declined_elevation_prompt_is_reported_as_such() {
         Err(InstallError::ElevationDeclined)
     );
     assert!(!installer.restart_pending());
+    assert_eq!(platform.record_seen.lock().unwrap().len(), 1);
+    assert!(
+        !MsiInstallRecord::path_in(&temp.path().join("downloads")).exists(),
+        "nothing was installed, so nothing is reported on the next start"
+    );
 }
 
 #[test]
@@ -1003,7 +1205,7 @@ fn the_portable_marker_makes_a_portable_install_and_wins_over_an_msi_registratio
     let platform = FakePlatform {
         msi: vec![MsiRegistration {
             scope: MsiScope::PerUser,
-            install_location: None,
+            install_location: Some(fixture.app.clone()),
         }],
         ..platform_for(&fixture.exe)
     };
@@ -1025,66 +1227,274 @@ fn the_portable_marker_makes_a_portable_install_and_wins_over_an_msi_registratio
     );
 }
 
-#[test]
-fn msi_detection_needs_one_unambiguous_registration() {
-    let temp = tempfile::tempdir().unwrap();
-    let install_dir = temp.path().join("Programs").join("Transitus");
-    fs::create_dir_all(&install_dir).unwrap();
-    let exe = install_dir.join("transitus.exe");
-    let detect = |msi: Vec<MsiRegistration>| {
+/// A machine layout for MSI detection: the per-user and per-machine default folders, a custom
+/// install folder and a development build, each with a `transitus.exe` in it.
+struct MsiMachine {
+    _temp: tempfile::TempDir,
+    per_user: PathBuf,
+    per_machine: PathBuf,
+    custom: PathBuf,
+    dev_build: PathBuf,
+}
+
+impl MsiMachine {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let machine = Self {
+            per_user: root.join("LocalAppData/Programs").join(INSTALL_DIR_NAME),
+            per_machine: root.join("Program Files").join(INSTALL_DIR_NAME),
+            custom: root.join("Apps/Transitus"),
+            dev_build: root.join("src/transitus/target/debug"),
+            _temp: temp,
+        };
+        for dir in [
+            &machine.per_user,
+            &machine.per_machine,
+            &machine.custom,
+            &machine.dev_build,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(exe_name()), b"exe").unwrap();
+        }
+        machine
+    }
+
+    fn exe(dir: &Path) -> PathBuf {
+        dir.join(exe_name())
+    }
+
+    /// The kind detected for `exe` on Windows with these registrations and the default folders.
+    fn detect(&self, exe: &Path, msi: Vec<MsiRegistration>) -> InstallKind {
+        self.detect_with(exe, msi, true)
+    }
+
+    fn detect_with(
+        &self,
+        exe: &Path,
+        msi: Vec<MsiRegistration>,
+        default_folders: bool,
+    ) -> InstallKind {
         let platform = FakePlatform {
             msi,
-            ..platform_for(&exe)
+            msi_folders: if default_folders {
+                vec![
+                    (MsiScope::PerUser, self.per_user.clone()),
+                    (MsiScope::PerMachine, self.per_machine.clone()),
+                ]
+            } else {
+                Vec::new()
+            },
+            ..platform_for(exe)
         };
         InstallTarget::detect_for(&platform, "windows", "x86_64")
             .kind()
             .clone()
-    };
-    let registration = |scope, location: Option<&Path>| MsiRegistration {
+    }
+}
+
+fn registration(scope: MsiScope, location: Option<&Path>) -> MsiRegistration {
+    MsiRegistration {
         scope,
         install_location: location.map(Path::to_path_buf),
-    };
+    }
+}
 
-    assert_eq!(detect(Vec::new()), InstallKind::Unknown);
+const PER_USER_MSI: InstallKind = InstallKind::Msi {
+    scope: MsiScope::PerUser,
+};
+const PER_MACHINE_MSI: InstallKind = InstallKind::Msi {
+    scope: MsiScope::PerMachine,
+};
+
+#[test]
+fn msi_detection_by_install_location_needs_the_exe_in_that_folder() {
+    let m = MsiMachine::new();
+    let per_user = || registration(MsiScope::PerUser, Some(&m.per_user));
+    let per_machine = || registration(MsiScope::PerMachine, Some(&m.per_machine));
+
     assert_eq!(
-        detect(vec![registration(MsiScope::PerMachine, None)]),
-        InstallKind::Msi {
-            scope: MsiScope::PerMachine
-        }
+        m.detect(&MsiMachine::exe(&m.per_user), Vec::new()),
+        InstallKind::Unknown
     );
     assert_eq!(
-        detect(vec![
-            registration(MsiScope::PerUser, None),
-            registration(MsiScope::PerMachine, None),
-        ]),
+        m.detect(&MsiMachine::exe(&m.per_user), vec![per_user()]),
+        PER_USER_MSI
+    );
+    assert_eq!(
+        m.detect(&MsiMachine::exe(&m.per_machine), vec![per_machine()]),
+        PER_MACHINE_MSI
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_machine),
+            vec![per_user(), per_machine()]
+        ),
+        PER_MACHINE_MSI,
+        "the location tells two installs apart"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.custom),
+            vec![registration(MsiScope::PerMachine, Some(&m.custom))]
+        ),
+        PER_MACHINE_MSI,
+        "a custom install folder works through its recorded location"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.dev_build),
+            vec![per_user(), per_machine()]
+        ),
         InstallKind::Unknown,
-        "two installs and no location to tell them apart"
+        "a development build on a machine with the MSI installed never runs msiexec"
     );
     assert_eq!(
-        detect(vec![
-            registration(MsiScope::PerUser, Some(&install_dir)),
-            registration(MsiScope::PerMachine, Some(&temp.path().join("elsewhere"))),
-        ]),
-        InstallKind::Msi {
-            scope: MsiScope::PerUser
-        }
-    );
-    assert_eq!(
-        detect(vec![registration(
-            MsiScope::PerUser,
-            Some(&temp.path().join("elsewhere"))
-        )]),
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![registration(MsiScope::PerUser, Some(&m.custom))]
+        ),
         InstallKind::Unknown,
-        "the running binary is not the installed one"
+        "a recorded location elsewhere wins over the default folder"
+    );
+    let nested = m.per_user.join("target/debug");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join(exe_name()), b"exe").unwrap();
+    assert_eq!(
+        m.detect(&MsiMachine::exe(&nested), vec![per_user()]),
+        InstallKind::Unknown,
+        "the package installs the exe directly in its folder, not below it"
+    );
+    assert_eq!(
+        m.detect(
+            &m.per_user.join("missing").join(exe_name()),
+            vec![registration(
+                MsiScope::PerUser,
+                Some(&m.per_user.join("missing"))
+            )]
+        ),
+        InstallKind::Unknown,
+        "a path that does not resolve never matches"
     );
     let on_linux = FakePlatform {
-        msi: vec![registration(MsiScope::PerUser, None)],
-        ..platform_for(&exe)
+        msi: vec![per_user()],
+        ..platform_for(&MsiMachine::exe(&m.per_user))
     };
     assert_eq!(
         InstallTarget::detect_for(&on_linux, "linux", "x86_64").kind(),
         &InstallKind::Unknown
     );
+}
+
+#[test]
+fn msi_detection_without_a_location_needs_the_default_folder_of_the_scope() {
+    let m = MsiMachine::new();
+    let legacy = |scope| registration(scope, None);
+
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![legacy(MsiScope::PerUser)]
+        ),
+        PER_USER_MSI
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_machine),
+            vec![legacy(MsiScope::PerMachine)]
+        ),
+        PER_MACHINE_MSI
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![legacy(MsiScope::PerUser), legacy(MsiScope::PerMachine)]
+        ),
+        PER_USER_MSI,
+        "the default folders tell two older installs apart"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.dev_build),
+            vec![legacy(MsiScope::PerUser)]
+        ),
+        InstallKind::Unknown,
+        "a development build is not an older install"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.custom),
+            vec![legacy(MsiScope::PerMachine)]
+        ),
+        InstallKind::Unknown,
+        "an older install in a custom folder cannot be confirmed"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_machine),
+            vec![legacy(MsiScope::PerUser)]
+        ),
+        InstallKind::Unknown,
+        "the per-machine folder is not the default of a per-user install"
+    );
+    assert_eq!(
+        m.detect_with(
+            &MsiMachine::exe(&m.per_user),
+            vec![legacy(MsiScope::PerUser)],
+            false
+        ),
+        InstallKind::Unknown,
+        "no known default folder, no match"
+    );
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![
+                legacy(MsiScope::PerUser),
+                registration(MsiScope::PerUser, Some(&m.per_user)),
+            ]
+        ),
+        InstallKind::Unknown,
+        "two registrations holding the exe are ambiguous"
+    );
+}
+
+/// Windows paths are case-insensitive; the comparison must follow the file system.
+#[cfg(windows)]
+#[test]
+fn msi_detection_ignores_the_case_of_the_recorded_location() {
+    let m = MsiMachine::new();
+    let shouted = PathBuf::from(m.per_user.to_string_lossy().to_uppercase());
+
+    assert_eq!(
+        m.detect(
+            &MsiMachine::exe(&m.per_user),
+            vec![registration(MsiScope::PerUser, Some(&shouted))]
+        ),
+        PER_USER_MSI
+    );
+}
+
+#[test]
+fn the_wix_package_registers_its_install_location_in_the_detected_folder() {
+    let wxs = include_str!("../../../../packaging/wix/main.wxs");
+    assert!(
+        wxs.contains(
+            r#"<SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />"#
+        ),
+        "main.wxs sets ARPINSTALLLOCATION from APPLICATIONFOLDER after CostFinalize"
+    );
+    let folder = wxs
+        .split(r#"<StandardDirectory Id="ProgramFiles6432Folder">"#)
+        .nth(1)
+        .expect("the install folder is under ProgramFiles6432Folder");
+    assert!(
+        folder.trim_start().starts_with(&format!(
+            r#"<Directory Id="APPLICATIONFOLDER" Name="{INSTALL_DIR_NAME}">"#
+        )),
+        "the default folder name matches main.wxs"
+    );
+    assert!(folder.contains(r#"<File Id="AppExe" Name="transitus.exe""#));
 }
 
 #[test]
@@ -1215,4 +1625,611 @@ fn archives_with_escaping_paths_links_or_reserved_names_are_refused() {
         extract_err("tar", with_link),
         InstallError::BadPackage(_)
     ));
+}
+
+// ---- resumable download, progress, cancel, pre-flight and cleanup (15-2) --------------------
+
+/// Incompressible bytes (a fixed LCG), so packages stay large inside a zip.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    (0..len)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) as u8
+        })
+        .collect()
+}
+
+const BIG: usize = 1024 * 1024;
+
+/// The `Range` header of each asset request `server` saw, in order.
+fn asset_ranges(server: &MockServer) -> Vec<Option<String>> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|r| {
+            r.target.starts_with("/dl/")
+                && !r.target.ends_with(MANIFEST_ASSET_NAME)
+                && !r.target.ends_with(".minisig")
+        })
+        .map(|r| r.header("range").map(str::to_string))
+        .collect()
+}
+
+/// A deb release of `bytes` (no extraction step, so the download is all that runs) and its
+/// installer; asset requests are answered by `responder`.
+struct DebDownload {
+    server: MockServer,
+    checker: Arc<UpdateChecker>,
+    installer: UpdateInstaller,
+    downloads: PathBuf,
+    name: String,
+    _temp: tempfile::TempDir,
+}
+
+impl DebDownload {
+    fn new(
+        bytes: Vec<u8>,
+        responder: impl Fn(&RecordedRequest, &[u8], usize) -> MockResponse + Send + Sync + 'static,
+    ) -> Self {
+        let (primary, next) = (TestKey::new(1), TestKey::new(2));
+        let release_asset = asset("deb", "linux", "deb", bytes);
+        let name = release_asset.name.clone();
+        let server = Release::signed(NEW, vec![release_asset], &primary)
+            .with_assets(responder)
+            .serve();
+        let temp = tempfile::tempdir().unwrap();
+        let downloads = temp.path().join("downloads");
+        let checker = checker(&server, RUNNING, true);
+        let installer = installer(
+            Arc::clone(&checker),
+            &downloads,
+            Arc::new(platform_for(Path::new(DEB_EXECUTABLE))),
+            InstallKind::Deb,
+            "linux",
+            (&primary, &next),
+        );
+        Self {
+            server,
+            checker,
+            installer,
+            downloads,
+            name,
+            _temp: temp,
+        }
+    }
+
+    fn part(&self) -> PathBuf {
+        self.downloads.join(format!("{}.part", self.name))
+    }
+
+    fn package(&self) -> PathBuf {
+        self.downloads.join(&self.name)
+    }
+
+    fn seed_part(&self, bytes: &[u8]) {
+        fs::create_dir_all(&self.downloads).unwrap();
+        fs::write(self.part(), bytes).unwrap();
+    }
+
+    fn ranges(&self) -> Vec<Option<String>> {
+        asset_ranges(&self.server)
+    }
+}
+
+#[test]
+fn an_interrupted_download_resumes_with_a_range_request_and_verifies() {
+    let content = noise(BIG);
+    let half = BIG / 2;
+    let download = DebDownload::new(content.clone(), move |request, bytes, call| {
+        let response = MockResponse::file(request, bytes);
+        if call == 0 {
+            response.cut_after(half)
+        } else {
+            response
+        }
+    });
+    let update = available(&download.checker);
+
+    let first = download.installer.prepare(&update);
+
+    assert!(
+        matches!(first, Err(InstallError::Download(_))),
+        "{:?}",
+        first.map(|_| ())
+    );
+    assert_eq!(
+        fs::metadata(download.part()).unwrap().len(),
+        half as u64,
+        "the bytes received are kept for the resume"
+    );
+    assert!(!download.package().exists());
+
+    let prepared = download.installer.prepare(&update).expect("resumed");
+
+    assert_eq!(fs::read(prepared.package_path()).unwrap(), content);
+    assert!(!download.part().exists());
+    assert_eq!(
+        download.ranges(),
+        vec![None, Some(format!("bytes={half}-"))]
+    );
+}
+
+#[test]
+fn a_server_ignoring_the_range_restarts_the_download_from_zero() {
+    let content = noise(BIG);
+    let download = DebDownload::new(content.clone(), |_, bytes, _| {
+        MockResponse::bytes(bytes.to_vec())
+    });
+    // Wrong bytes on disk: only a restart from zero can produce the signed file.
+    download.seed_part(&vec![0xAA; BIG / 2]);
+    let update = available(&download.checker);
+
+    let prepared = download.installer.prepare(&update).expect("downloaded");
+
+    assert_eq!(fs::read(prepared.package_path()).unwrap(), content);
+    assert_eq!(download.ranges(), vec![Some(format!("bytes={}-", BIG / 2))]);
+}
+
+#[test]
+fn a_bad_content_range_or_416_discards_the_part_and_restarts_once() {
+    let half = BIG / 2;
+    let size = BIG;
+    let bad_answers: Vec<(&str, Arc<AssetResponder>)> = vec![
+        (
+            "a range starting elsewhere",
+            Arc::new(move |_: &RecordedRequest, bytes: &[u8], _: usize| {
+                MockResponse {
+                    status: 206,
+                    ..MockResponse::bytes(bytes.to_vec())
+                }
+                .with_header("Content-Range", &format!("bytes 0-{}/{size}", size - 1))
+            }),
+        ),
+        (
+            "a total larger than signed",
+            Arc::new(move |_: &RecordedRequest, bytes: &[u8], _: usize| {
+                MockResponse {
+                    status: 206,
+                    ..MockResponse::bytes(bytes[half..].to_vec())
+                }
+                .with_header(
+                    "Content-Range",
+                    &format!("bytes {half}-{}/{}", 2 * size - 1, 2 * size),
+                )
+            }),
+        ),
+        (
+            "416",
+            Arc::new(|_: &RecordedRequest, _: &[u8], _: usize| MockResponse::status(416)),
+        ),
+    ];
+    for (case, bad) in bad_answers {
+        let content = noise(BIG);
+        let download = DebDownload::new(content.clone(), move |request, bytes, call| {
+            if request.header("range").is_some() {
+                bad(request, bytes, call)
+            } else {
+                MockResponse::file(request, bytes)
+            }
+        });
+        download.seed_part(&content[..half]);
+        let update = available(&download.checker);
+
+        let prepared = download.installer.prepare(&update).expect(case);
+
+        assert_eq!(
+            fs::read(prepared.package_path()).unwrap(),
+            content,
+            "{case}"
+        );
+        assert_eq!(
+            download.ranges(),
+            vec![Some(format!("bytes={half}-")), None],
+            "{case}: one ranged request, then one from zero"
+        );
+    }
+}
+
+#[test]
+fn a_resumed_file_with_a_flipped_byte_fails_the_digest_check_and_is_deleted() {
+    let content = noise(BIG);
+    let download = DebDownload::new(content.clone(), |request, bytes, _| {
+        MockResponse::file(request, bytes)
+    });
+    let mut kept = content[..BIG / 2].to_vec();
+    kept[1234] ^= 0x01;
+    download.seed_part(&kept);
+    let update = available(&download.checker);
+
+    let result = download.installer.prepare(&update);
+
+    assert_eq!(
+        result.map(|_| ()),
+        Err(InstallError::Integrity(AssetError::DigestMismatch))
+    );
+    assert_eq!(
+        download.ranges(),
+        vec![Some(format!("bytes={}-", BIG / 2))],
+        "only the missing half was fetched"
+    );
+    assert!(!download.package().exists(), "the bad file is deleted");
+    assert!(!download.part().exists());
+}
+
+#[test]
+fn a_complete_or_oversized_part_is_never_trusted_without_the_hash_check() {
+    let content = noise(BIG);
+    let download = DebDownload::new(content.clone(), |request, bytes, _| {
+        MockResponse::file(request, bytes)
+    });
+    let update = available(&download.checker);
+
+    // Full length but wrong bytes: nothing is left to fetch, and the hash check still runs.
+    download.seed_part(&vec![0x55; BIG]);
+    assert_eq!(
+        download.installer.prepare(&update).map(|_| ()),
+        Err(InstallError::Integrity(AssetError::DigestMismatch))
+    );
+    assert!(download.ranges().is_empty());
+    assert!(!download.package().exists() && !download.part().exists());
+
+    // Longer than signed: discarded and downloaded from zero, without a Range.
+    download.seed_part(&vec![0x55; BIG + 10]);
+    let prepared = download.installer.prepare(&update).expect("downloaded");
+    assert_eq!(fs::read(prepared.package_path()).unwrap(), content);
+    assert_eq!(download.ranges(), vec![None]);
+}
+
+#[test]
+fn progress_reports_are_monotonic_and_end_at_the_signed_size() {
+    let download = DebDownload::new(noise(BIG), |request, bytes, _| {
+        MockResponse::file(request, bytes)
+    });
+    let update = available(&download.checker);
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let observer = DownloadObserver::new().on_progress({
+        let reports = Arc::clone(&reports);
+        move |progress| reports.lock().unwrap().push(progress)
+    });
+
+    download
+        .installer
+        .prepare_with(&update, &observer)
+        .expect("downloaded");
+
+    let reports = reports.lock().unwrap().clone();
+    assert!(reports.len() >= 3, "{reports:?}");
+    assert!(reports.iter().all(|p| p.total == BIG as u64));
+    assert_eq!(reports.first().unwrap().done, 0);
+    assert_eq!(reports.last().unwrap().done, BIG as u64);
+    assert!(
+        reports.windows(2).all(|pair| pair[0].done < pair[1].done),
+        "strictly increasing: {reports:?}"
+    );
+    assert!(
+        reports.len() < BIG / (64 * 1024),
+        "throttled, not one per read: {}",
+        reports.len()
+    );
+}
+
+#[test]
+fn cancelling_mid_download_keeps_the_part_installs_nothing_and_a_retry_resumes() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let mut files = new_portable_files();
+    files.push(("python-runtime/lib/big.bin".into(), noise(BIG)));
+    let package = zip_package(&as_refs(&files));
+    let size = package.len() as u64;
+    let server =
+        Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &primary).serve();
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+    let platform = Arc::new(platform_for(&fixture.exe));
+    let checker = checker(&server, RUNNING, true);
+    let installer = installer(
+        Arc::clone(&checker),
+        &fixture.downloads,
+        Arc::clone(&platform),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+    let update = available(&checker);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let observer = DownloadObserver::new()
+        .with_cancel_flag(Arc::clone(&cancel))
+        .on_progress({
+            let cancel = Arc::clone(&cancel);
+            move |progress| {
+                if progress.done >= 256 * 1024 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+
+    let result = installer.prepare_with(&update, &observer);
+
+    assert_eq!(result.map(|_| ()), Err(InstallError::Cancelled));
+    assert!(observer.is_cancelled());
+    let name = format!("transitus-{NEW}-windows-x86_64.zip");
+    let part = fixture.downloads.join(format!("{name}.part"));
+    let kept = fs::metadata(&part).expect("the .part is kept").len();
+    assert!(kept >= 256 * 1024 && kept < size, "{kept} of {size}");
+    assert!(!fixture.downloads.join(&name).exists());
+    assert_eq!(snapshot(&fixture.app), before, "nothing installed");
+    assert!(platform.replaced.lock().unwrap().is_empty());
+    assert!(!installer.restart_pending());
+
+    // A fresh attempt resumes where the cancelled one stopped, and installs.
+    installer
+        .install(&update, ApplyTrigger::User)
+        .expect("installed after resuming");
+    assert_eq!(fs::read(&fixture.exe).unwrap(), b"new gui");
+    assert_eq!(
+        asset_ranges(&server),
+        vec![None, Some(format!("bytes={kept}-"))]
+    );
+}
+
+#[test]
+fn preflight_failures_stop_before_any_request() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let size = package.len() as u64;
+    let server =
+        Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &primary).serve();
+    let update = available(&checker(&server, RUNNING, true));
+    let after_check = server.request_count();
+
+    let full_disk = portable_fixture();
+    let installer_on_full_disk = installer(
+        checker(&server, RUNNING, true),
+        &full_disk.downloads,
+        Arc::new(FakePlatform {
+            free_space: Some(size),
+            ..platform_for(&full_disk.exe)
+        }),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+    assert_eq!(
+        installer_on_full_disk.prepare(&update).map(|_| ()),
+        Err(InstallError::InsufficientSpace {
+            path: full_disk.downloads.clone(),
+            needed: 2 * size,
+            available: size,
+        })
+    );
+    assert!(
+        !full_disk
+            .downloads
+            .join(format!("transitus-{NEW}-windows-x86_64.zip.part"))
+            .exists()
+    );
+
+    let read_only = portable_fixture();
+    let before = snapshot(&read_only.app);
+    let installer_on_read_only = installer(
+        checker(&server, RUNNING, true),
+        &read_only.downloads,
+        Arc::new(FakePlatform {
+            unwritable: true,
+            ..platform_for(&read_only.exe)
+        }),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+    let result = installer_on_read_only.install(&update, ApplyTrigger::User);
+    assert!(
+        matches!(&result, Err(InstallError::NotWritable { path, .. }) if path == &read_only.app),
+        "{:?}",
+        result.map(|_| ())
+    );
+    assert_eq!(snapshot(&read_only.app), before);
+
+    assert_eq!(
+        server.request_count(),
+        after_check,
+        "no signature and no package request"
+    );
+}
+
+#[test]
+fn bytes_already_downloaded_count_towards_the_free_space() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = noise(BIG);
+    let size = package.len() as u64;
+    let name = format!("transitus-{NEW}-windows-x86_64.msi");
+    let server = Release::signed(
+        NEW,
+        vec![asset("msi", "windows", "msi", package.clone())],
+        &primary,
+    )
+    .serve();
+    let update = available(&checker(&server, RUNNING, true));
+    let temp = tempfile::tempdir().unwrap();
+    let downloads = temp.path().join("downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    let half = package.len() / 2;
+    fs::write(downloads.join(format!("{name}.part")), &package[..half]).unwrap();
+    // Two package sizes minus the half already there (an MSI install stages nothing itself).
+    let needed = 2 * size - half as u64;
+    let installer_with = |free: u64| {
+        installer(
+            checker(&server, RUNNING, true),
+            &downloads,
+            Arc::new(FakePlatform {
+                free_space: Some(free),
+                ..FakePlatform::default()
+            }),
+            InstallKind::Msi {
+                scope: MsiScope::PerUser,
+            },
+            "windows",
+            (&primary, &next),
+        )
+    };
+    assert_eq!(
+        installer_with(needed - 1).prepare(&update).map(|_| ()),
+        Err(InstallError::InsufficientSpace {
+            path: downloads.clone(),
+            needed,
+            available: needed - 1,
+        })
+    );
+
+    let prepared = installer_with(needed)
+        .prepare(&update)
+        .expect("enough room with the part counted");
+
+    assert_eq!(fs::read(prepared.package_path()).unwrap(), package);
+    assert_eq!(asset_ranges(&server), vec![Some(format!("bytes={half}-"))]);
+}
+
+#[test]
+fn the_real_writability_probe_refuses_a_blocked_update_directory_and_cleans_up() {
+    let (primary, next) = (TestKey::new(1), TestKey::new(2));
+    let package = zip_package(&as_refs(&new_portable_files()));
+    let server =
+        Release::signed(NEW, vec![asset("zip", "windows", "zip", package)], &primary).serve();
+    let update = available(&checker(&server, RUNNING, true));
+    let after_check = server.request_count();
+    let fixture = portable_fixture();
+    // A file where the update work directory has to go: nothing can be staged there.
+    let work = fixture.app.join(UPDATE_DIR_NAME);
+    fs::write(&work, b"in the way").unwrap();
+    let installer = installer(
+        checker(&server, RUNNING, true),
+        &fixture.downloads,
+        Arc::new(platform_for(&fixture.exe)),
+        InstallKind::PortableZip,
+        "windows",
+        (&primary, &next),
+    );
+
+    let result = installer.prepare(&update);
+
+    assert!(
+        matches!(&result, Err(InstallError::NotWritable { .. })),
+        "{:?}",
+        result.map(|_| ())
+    );
+    assert_eq!(server.request_count(), after_check);
+
+    // A passing probe leaves nothing behind, not even the directory it had to create.
+    fs::remove_file(&work).unwrap();
+    preflight::probe_writable(&work).expect("writable");
+    assert!(!work.exists());
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("keep"), b"x").unwrap();
+    preflight::probe_writable(&work).expect("writable");
+    assert_eq!(
+        fs::read_dir(&work).unwrap().count(),
+        1,
+        "an existing directory keeps its files and loses the probe"
+    );
+}
+
+#[test]
+fn the_free_space_query_reads_the_real_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(preflight::available_space(temp.path()).expect("free space") > 0);
+    assert!(preflight::available_space(&temp.path().join("missing")).is_err());
+}
+
+#[test]
+fn prune_downloads_keeps_the_package_its_log_and_foreign_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let downloads = temp.path().join("downloads");
+    fs::create_dir_all(downloads.join("transitus-directory")).unwrap();
+    let keep = format!("transitus-{NEW}-windows-x86_64.msi");
+    for name in [
+        keep.clone(),
+        format!("{keep}.log"),
+        "transitus-1.0.0-windows-x86_64.msi".into(),
+        "transitus-1.0.0-windows-x86_64.msi.log".into(),
+        format!("transitus-{NEW}-windows-x86_64.zip.part"),
+        "state.toml".into(),
+        "msi-pending.json".into(),
+    ] {
+        fs::write(downloads.join(name), b"x").unwrap();
+    }
+    let checker = Arc::new(UpdateChecker::new(
+        v(RUNNING),
+        UpdateSettings {
+            enabled: true,
+            interval: Duration::from_secs(3600),
+            proxy: ProxyPlan::default(),
+            background_checks: true,
+        },
+    ));
+    let target = |kind| InstallTarget {
+        kind,
+        executable: PathBuf::new(),
+        os: "windows",
+        arch: "x86_64",
+    };
+    let installer = UpdateInstaller::with_target(
+        Arc::clone(&checker),
+        &downloads,
+        Arc::new(FakePlatform::default()),
+        target(InstallKind::Msi {
+            scope: MsiScope::PerUser,
+        }),
+    );
+
+    assert_eq!(installer.prune_downloads(&keep), 3);
+
+    let mut left: Vec<_> = fs::read_dir(&downloads)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    let mut expected = vec![
+        keep.clone(),
+        format!("{keep}.log"),
+        "msi-pending.json".to_string(),
+        "state.toml".to_string(),
+        "transitus-directory".to_string(),
+    ];
+    expected.sort();
+    assert_eq!(left, expected);
+
+    let nowhere = UpdateInstaller::with_target(
+        checker,
+        temp.path().join("missing"),
+        Arc::new(FakePlatform::default()),
+        target(InstallKind::Unknown),
+    );
+    assert_eq!(nowhere.prune_downloads(&keep), 0);
+}
+
+#[test]
+fn a_successful_apply_prunes_older_downloads_and_keeps_the_package() {
+    let download = DebDownload::new(b"deb package".to_vec(), |request, bytes, _| {
+        MockResponse::file(request, bytes)
+    });
+    fs::create_dir_all(&download.downloads).unwrap();
+    let old = download.downloads.join("transitus-1.0.0-linux-x86_64.deb");
+    let stale_part = download
+        .downloads
+        .join("transitus-1.0.5-linux-x86_64.deb.part");
+    fs::write(&old, b"old").unwrap();
+    fs::write(&stale_part, b"old").unwrap();
+
+    let outcome = download
+        .installer
+        .install(&available(&download.checker), ApplyTrigger::User)
+        .expect("downloaded");
+
+    let ApplyOutcome::ManualInstall { package, .. } = outcome else {
+        panic!("expected a manual install, got {outcome:?}");
+    };
+    assert_eq!(fs::read(&package).unwrap(), b"deb package");
+    assert!(!old.exists() && !stale_part.exists());
 }

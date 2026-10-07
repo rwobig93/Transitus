@@ -65,6 +65,11 @@ pub enum Command {
         /// `CI_COMMIT_TAG`/`0.0.0-dev` (see `package::naming::resolve_version`).
         #[arg(long)]
         version: Option<String>,
+        /// Build a TEST package with the e2e update hooks (15-9) for the end-to-end update
+        /// test; refused when `CI_COMMIT_TAG` is set. Without it the package fails if a binary
+        /// carries the hook marker.
+        #[arg(long)]
+        e2e_update_hooks: bool,
     },
     /// Compute or report the project version (owned by 1-6; stub until then).
     Version {
@@ -119,6 +124,11 @@ pub enum Command {
         /// Where to write `SHA256SUMS` and `release-manifest.json`.
         #[arg(long, default_value = "target/release")]
         output_dir: PathBuf,
+        /// Release notes to embed (and sign) as `release_notes`, cleaned and
+        /// capped at 16 KiB. Required in a tag pipeline (`CI_COMMIT_TAG`
+        /// set), optional otherwise.
+        #[arg(long)]
+        notes_file: Option<PathBuf>,
     },
     /// Generate `THIRD-PARTY-NOTICES` from the workspace dependency tree
     /// (via `cargo-about`) plus the bundled Python runtime's PSF notice.

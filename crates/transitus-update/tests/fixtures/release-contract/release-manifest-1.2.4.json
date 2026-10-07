@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "name": "transitus",
+  "version": "1.2.4",
+  "tag": "v1.2.4",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "assets": [
+    {
+      "name": "transitus-1.2.4-linux-x86_64.AppImage",
+      "kind": "appimage",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 37,
+      "sha256": "a57b9bedcc12f8bb00cfa8506bf1b0e3c8831c450418d4039c1932fc44420e9c"
+    },
+    {
+      "name": "transitus-1.2.4-linux-x86_64.deb",
+      "kind": "deb",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 32,
+      "sha256": "1a9928f9fafb345c7ed2b0b53a66a82815b8a0c6591ce9f0016d12de50d66180"
+    },
+    {
+      "name": "transitus-1.2.4-linux-x86_64.tar.gz",
+      "kind": "tarball",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 35,
+      "sha256": "b6fb17138310b82395a8f1ba9c2b1fd3ae46cd42cb2144505b93308d792982cc"
+    },
+    {
+      "name": "transitus-1.2.4-windows-x86_64.msi",
+      "kind": "msi",
+      "os": "windows",
+      "arch": "x86_64",
+      "size": 34,
+      "sha256": "fdb6e3e85200c41e0be7a864af4bb47bb8e019acad92d0a39a9344cc8a506947"
+    },
+    {
+      "name": "transitus-1.2.4-windows-x86_64.zip",
+      "kind": "zip",
+      "os": "windows",
+      "arch": "x86_64",
+      "size": 34,
+      "sha256": "50c7bab9d50c85b9697904e0bef8706da1d9daad6bedaeffd74ba664692e8a48"
+    }
+  ],
+  "release_notes": "## [1.2.4] - 2026-10-03\n\n### Features\n\n- Résumé downloads after a dropped connection\n- Signed notes:\t\"quoted\" and \\backslash\\"
+}

@@ -73,9 +73,14 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             max_len: *max_len,
             build_only: *build_only,
         }),
-        Command::Package { kind, version } => Box::new(PackageCommand {
+        Command::Package {
+            kind,
+            version,
+            e2e_update_hooks,
+        } => Box::new(PackageCommand {
             kind: *kind,
             version: version.clone(),
+            e2e_update_hooks: *e2e_update_hooks,
         }),
         Command::Version { action } => Box::new(VersionCommand {
             action: action.clone(),
@@ -95,11 +100,13 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             version,
             commit,
             output_dir,
+            notes_file,
         } => Box::new(ReleaseManifestCommand {
             dist: dist.clone(),
             version: version.clone(),
             commit: commit.clone(),
             output_dir: output_dir.clone(),
+            notes_file: notes_file.clone(),
         }),
         Command::ThirdPartyNotices { output } => Box::new(ThirdPartyNoticesCommand {
             output: output.clone(),
@@ -137,6 +144,38 @@ pub(crate) fn workspace_root() -> PathBuf {
         .parent()
         .expect("xtask/Cargo.toml always has a parent directory")
         .to_path_buf()
+}
+
+/// A crate feature that `xtask lint` (and, when `tests` is set, `xtask test`) also checks in an
+/// extra pass, because code behind it is otherwise never compiled by the workspace-wide runs.
+pub(crate) struct FeaturePass {
+    pub package: &'static str,
+    pub features: &'static str,
+    /// Also run the package's tests with the feature on. Off for `transitus-app`, whose whole
+    /// suite would run a second time on every pipeline; clippy still compiles its feature code
+    /// and tests.
+    pub tests: bool,
+}
+
+impl FeaturePass {
+    /// 15-9: the e2e update hooks (test builds only; see crates/transitus-update/src/e2e.rs).
+    pub(crate) const ALL: &'static [FeaturePass] = &[
+        FeaturePass {
+            package: "transitus-update",
+            features: "e2e-test-hooks",
+            tests: true,
+        },
+        FeaturePass {
+            package: "transitus-app",
+            features: "e2e-update-hooks",
+            tests: false,
+        },
+    ];
+
+    /// `-p <package> --features <features>`, to append to a cargo command.
+    pub(crate) fn cargo_args(&self) -> [&'static str; 4] {
+        ["-p", self.package, "--features", self.features]
+    }
 }
 
 /// Returns `true` if `cargo nextest` is installed and runnable.

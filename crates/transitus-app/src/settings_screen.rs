@@ -16,20 +16,23 @@
 //! without a window.
 
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Element, Length};
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
-    ThemeChoice, UserSettings, WindowMode,
+    ThemeChoice, TimeWindow, UpdateMode, UserSettings, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
 use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
+use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use crate::strings;
 use crate::theme::{ThemeCatalog, secondary_text};
+use crate::updates::{UpdateControl, Updates};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
@@ -37,6 +40,14 @@ use crate::widgets::key_select::key_select;
 /// `admin_strict` for [`EscapePolicy::from_settings`]: no admin strict-mode policy field exists
 /// yet, so it is always off.
 const ADMIN_STRICT: bool = false;
+
+/// The install window offered when the user first picks Automatic: 02:00 to 04:00.
+const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
+    start_hour: 2,
+    start_minute: 0,
+    end_hour: 4,
+    end_minute: 0,
+};
 
 /// One row of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +61,33 @@ pub enum RowId {
     Hyperlinks,
     Pkcs11Module,
     LocalApi,
+    /// The only update row while the administrator turned updates off.
+    UpdatesOff,
+    UpdateVersion,
+    UpdateChecks,
+    UpdateInstallType,
+    UpdateMode,
+    UpdateWindowStart,
+    UpdateWindowEnd,
+    UpdateInterval,
+    UpdateLastCheck,
+    UpdateCheckNow,
+}
+
+impl RowId {
+    /// The rows of the Updates section, in display order.
+    const UPDATES: [Self; 10] = [
+        Self::UpdatesOff,
+        Self::UpdateVersion,
+        Self::UpdateChecks,
+        Self::UpdateInstallType,
+        Self::UpdateMode,
+        Self::UpdateWindowStart,
+        Self::UpdateWindowEnd,
+        Self::UpdateInterval,
+        Self::UpdateLastCheck,
+        Self::UpdateCheckNow,
+    ];
 }
 
 /// Whether and why a row cannot be edited.
@@ -60,6 +98,220 @@ pub enum RowState {
     AdminLocked,
     /// Not configurable at all, shown for information.
     Fixed,
+    /// Cannot be used right now; the row's note says why (another setting is off, or a check is
+    /// already running).
+    Disabled,
+}
+
+/// Whether the Check now button can be pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckNow {
+    Ready,
+    /// A check, download or install is running; the service answers `Busy`.
+    Busy,
+    /// The administrator turned updates off; the service answers `Refused(Disabled)`.
+    Disabled,
+    /// There is no update service in this process.
+    Unavailable,
+}
+
+/// What the Updates section shows of the update service. The app refreshes it from the service
+/// (see [`SettingsModel::sync_updates`]); the settings screen itself never calls the service,
+/// it only records a request ([`SettingsModel::take_check_request`]) for the app to send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    version: String,
+    install: Option<InstallKind>,
+    last_check: Option<LastCheck>,
+    check_now: CheckNow,
+}
+
+impl UpdateInfo {
+    pub fn new(
+        version: String,
+        install: Option<InstallKind>,
+        last_check: Option<LastCheck>,
+        status: &UpdateStatus,
+    ) -> Self {
+        Self {
+            version,
+            install,
+            last_check,
+            check_now: match status {
+                UpdateStatus::Disabled => CheckNow::Disabled,
+                UpdateStatus::Checking
+                | UpdateStatus::Downloading { .. }
+                | UpdateStatus::Applying => CheckNow::Busy,
+                UpdateStatus::Idle { .. }
+                | UpdateStatus::UpToDate
+                | UpdateStatus::Available { .. }
+                | UpdateStatus::Ready
+                | UpdateStatus::RestartRequired { .. }
+                | UpdateStatus::InstallerLaunched { .. }
+                | UpdateStatus::ManualInstall { .. }
+                | UpdateStatus::Deferred { .. }
+                | UpdateStatus::Failed { .. } => CheckNow::Ready,
+            },
+        }
+    }
+
+    /// Without a service: the running version only, and no way to check.
+    pub fn unavailable() -> Self {
+        Self {
+            version: transitus_core::build_info::release_version().to_string(),
+            install: None,
+            last_check: None,
+            check_now: CheckNow::Unavailable,
+        }
+    }
+
+    /// Reads the live state of `control`; [`UpdateInfo::unavailable`] when there is none.
+    pub fn read(control: Option<&dyn UpdateControl>) -> Self {
+        match control {
+            Some(control) => Self::new(
+                control.running_version().to_string(),
+                Some(control.install_kind()),
+                control.last_check(),
+                &control.status(),
+            ),
+            None => Self::unavailable(),
+        }
+    }
+
+    fn last_check_text(&self) -> String {
+        match &self.last_check {
+            None => strings::UPDATE_NEVER_CHECKED.to_owned(),
+            Some(last) => strings::update_last_check(
+                &utc_text(last.at),
+                last.result
+                    .as_ref()
+                    .map(strings::update_check_summary)
+                    .as_deref(),
+            ),
+        }
+    }
+
+    fn install_text(&self) -> &'static str {
+        strings::update_install_kind_label(self.install.as_ref().unwrap_or(&InstallKind::Unknown))
+    }
+
+    fn check_now_note(&self) -> Option<&'static str> {
+        match self.check_now {
+            CheckNow::Ready => None,
+            CheckNow::Busy => Some(strings::UPDATE_CHECK_BUSY),
+            CheckNow::Disabled => Some(strings::UPDATES_OFF_BY_ADMIN),
+            CheckNow::Unavailable => Some(strings::UPDATE_SERVICE_UNAVAILABLE),
+        }
+    }
+}
+
+impl Default for UpdateInfo {
+    fn default() -> Self {
+        Self::unavailable()
+    }
+}
+
+/// `2026-10-04 13:45 UTC`; the settings screen has no time zone database.
+fn utc_text(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let (year, month, day) = civil_from_days(i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2));
+    let of_day = secs % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        of_day / 3600,
+        of_day % 3600 / 60
+    )
+}
+
+/// Days since 1970-01-01 to (year, month, day) in the proleptic Gregorian calendar.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// Notify or Automatic, the choice of the update mode row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateModeKind {
+    Notify,
+    Automatic,
+}
+
+impl UpdateModeKind {
+    const ALL: [Self; 2] = [Self::Notify, Self::Automatic];
+
+    fn of(mode: &UpdateMode) -> Self {
+        match mode {
+            UpdateMode::Notify => Self::Notify,
+            UpdateMode::Auto { .. } => Self::Automatic,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        strings::update_mode_label(self == Self::Automatic)
+    }
+}
+
+/// A time of day offered by the install window selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockChoice {
+    hour: u8,
+    minute: u8,
+}
+
+impl ClockChoice {
+    /// Minutes between the offered times.
+    const STEP_MINUTES: u8 = 30;
+
+    fn start_of(window: &TimeWindow) -> Self {
+        Self {
+            hour: window.start_hour,
+            minute: window.start_minute,
+        }
+    }
+
+    fn end_of(window: &TimeWindow) -> Self {
+        Self {
+            hour: window.end_hour,
+            minute: window.end_minute,
+        }
+    }
+
+    /// Every offered time of the day, plus `current` when it is not one of them (a window
+    /// written by hand into the settings file stays selectable).
+    fn options_with(current: Self) -> Vec<Self> {
+        let mut options: Vec<Self> = (0..24u8)
+            .flat_map(|hour| {
+                (0..60u8)
+                    .step_by(usize::from(Self::STEP_MINUTES))
+                    .map(move |minute| Self { hour, minute })
+            })
+            .collect();
+        if !options.contains(&current) {
+            options.push(current);
+            options.sort_by_key(|c| (c.hour, c.minute));
+        }
+        options
+    }
+}
+
+impl std::fmt::Display for ClockChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}", self.hour, self.minute)
+    }
 }
 
 /// What the screen shows for one setting.
@@ -81,6 +333,9 @@ enum Edit {
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     LocalApi(bool),
+    UpdateChecks(bool),
+    /// The mode, or its install window (the window rows share the mode row's state).
+    UpdateMode(UpdateMode),
 }
 
 impl Edit {
@@ -91,6 +346,8 @@ impl Edit {
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::LocalApi(_) => RowId::LocalApi,
+            Edit::UpdateChecks(_) => RowId::UpdateChecks,
+            Edit::UpdateMode(_) => RowId::UpdateMode,
         }
     }
 
@@ -101,6 +358,8 @@ impl Edit {
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
+            Edit::UpdateChecks(on) => user.update_checks = *on,
+            Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
         }
     }
 }
@@ -117,6 +376,14 @@ pub enum Message {
     Pkcs11Submitted,
     /// The local automation API switch; the app starts or stops the server to match.
     LocalApiToggled(bool),
+    /// The background update checks switch.
+    UpdateChecksToggled(bool),
+    UpdateModeSelected(UpdateModeKind),
+    UpdateWindowStartSelected(ClockChoice),
+    UpdateWindowEndSelected(ClockChoice),
+    /// The Check now button. Not sent to the service here: the app takes the request with
+    /// [`SettingsModel::take_check_request`].
+    CheckForUpdates,
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -145,6 +412,10 @@ pub struct SettingsModel {
     pkcs11_draft: String,
     /// A window mode the user picked that the app has not handled yet.
     window_mode_request: Option<WindowMode>,
+    /// What the Updates section shows of the update service.
+    updates: UpdateInfo,
+    /// Check now was pressed and the app has not sent the check yet.
+    check_request: bool,
 }
 
 impl SettingsModel {
@@ -185,7 +456,25 @@ impl SettingsModel {
             save_error: None,
             pkcs11_draft,
             window_mode_request: None,
+            updates: UpdateInfo::default(),
+            check_request: false,
         }
+    }
+
+    /// Takes the Check now request, if the button was pressed while it was usable; the app then
+    /// asks the update service for exactly one check.
+    pub fn take_check_request(&mut self) -> bool {
+        std::mem::take(&mut self.check_request)
+    }
+
+    /// Shows `info` in the Updates section.
+    pub fn set_updates(&mut self, info: UpdateInfo) {
+        self.updates = info;
+    }
+
+    /// Refreshes the Updates section from the live update service.
+    pub fn sync_updates(&mut self, updates: &Updates) {
+        self.set_updates(UpdateInfo::read(updates.control()));
     }
 
     /// Takes the window mode the user picked, if any. Switching modes may close tabs, so the
@@ -223,6 +512,8 @@ impl SettingsModel {
     }
 
     fn row_state(&self, row: RowId) -> RowState {
+        // Set for a row another setting switches off: it stays visible with the reason.
+        let mut switched_off = false;
         let locked = match row {
             RowId::Theme => self.locked.theme,
             RowId::WindowMode => self.locked.window_mode,
@@ -234,11 +525,31 @@ impl SettingsModel {
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
+            RowId::UpdateChecks => self.locked.background_checks,
+            RowId::UpdateMode | RowId::UpdateWindowStart | RowId::UpdateWindowEnd => {
+                switched_off = !self.effective.background_checks;
+                self.locked.update_mode
+            }
+            RowId::UpdateInterval => self.locked.update_check_interval_hours,
+            RowId::UpdatesOff => return RowState::AdminLocked,
+            RowId::UpdateVersion | RowId::UpdateInstallType | RowId::UpdateLastCheck => {
+                return RowState::Fixed;
+            }
+            // A manual check does not depend on the settings file, only on the service.
+            RowId::UpdateCheckNow => {
+                return if self.updates.check_now == CheckNow::Ready {
+                    RowState::Editable
+                } else {
+                    RowState::Disabled
+                };
+            }
         };
         if locked {
             RowState::AdminLocked
-        } else if self.load_error.is_some() {
+        } else if self.load_error.is_some() || row == RowId::UpdateInterval {
             RowState::Fixed
+        } else if switched_off {
+            RowState::Disabled
         } else {
             RowState::Editable
         }
@@ -249,7 +560,7 @@ impl SettingsModel {
         let policy = self.escape_policy();
         let note_for = |state: RowState, locked_note: &'static str| match state {
             RowState::AdminLocked => Some(locked_note),
-            RowState::Fixed | RowState::Editable => None,
+            RowState::Fixed | RowState::Editable | RowState::Disabled => None,
         };
         let row = |id, label, value: String, note: Option<&'static str>| Row {
             id,
@@ -342,6 +653,120 @@ impl SettingsModel {
                 note_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
             ),
         ]
+        .into_iter()
+        .chain(self.update_rows())
+        .collect()
+    }
+
+    /// The Updates section. While the administrator turned updates off it is a single line.
+    fn update_rows(&self) -> Vec<Row> {
+        let row = |id, label, value: String, note: Option<&'static str>| Row {
+            id,
+            label,
+            value,
+            state: self.row_state(id),
+            note,
+        };
+        let locked_note =
+            |id| (self.row_state(id) == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY);
+        if !self.effective.updates_enabled {
+            return vec![row(
+                RowId::UpdatesOff,
+                strings::LABEL_UPDATE_STATE,
+                strings::UPDATES_OFF_BY_ADMIN.to_owned(),
+                None,
+            )];
+        }
+
+        // The mode and its window: locked by policy, or disabled while checks are off.
+        let mode_note = |id| match self.row_state(id) {
+            RowState::AdminLocked => Some(strings::LOCKED_BY_POLICY),
+            RowState::Disabled => Some(strings::UPDATE_BACKGROUND_CHECKS_OFF),
+            RowState::Fixed | RowState::Editable => None,
+        };
+        let mut rows = vec![
+            row(
+                RowId::UpdateVersion,
+                strings::LABEL_UPDATE_VERSION,
+                self.updates.version.clone(),
+                None,
+            ),
+            row(
+                RowId::UpdateChecks,
+                strings::LABEL_UPDATE_CHECKS,
+                strings::on_off_label(self.effective.background_checks).to_owned(),
+                locked_note(RowId::UpdateChecks),
+            ),
+            row(
+                RowId::UpdateInstallType,
+                strings::LABEL_UPDATE_INSTALL_TYPE,
+                self.updates.install_text().to_owned(),
+                None,
+            ),
+            row(
+                RowId::UpdateMode,
+                strings::LABEL_UPDATE_MODE,
+                UpdateModeKind::of(&self.effective.update_mode)
+                    .label()
+                    .to_owned(),
+                mode_note(RowId::UpdateMode),
+            ),
+        ];
+        if let UpdateMode::Auto { install_window } = &self.effective.update_mode {
+            rows.push(row(
+                RowId::UpdateWindowStart,
+                strings::LABEL_UPDATE_WINDOW_START,
+                ClockChoice::start_of(install_window).to_string(),
+                mode_note(RowId::UpdateWindowStart),
+            ));
+            rows.push(row(
+                RowId::UpdateWindowEnd,
+                strings::LABEL_UPDATE_WINDOW_END,
+                ClockChoice::end_of(install_window).to_string(),
+                mode_note(RowId::UpdateWindowEnd),
+            ));
+        }
+        rows.push(row(
+            RowId::UpdateInterval,
+            strings::LABEL_UPDATE_INTERVAL,
+            strings::update_interval_text(self.effective.update_check_interval_hours),
+            locked_note(RowId::UpdateInterval),
+        ));
+        rows.push(row(
+            RowId::UpdateLastCheck,
+            strings::LABEL_UPDATE_LAST_CHECK,
+            self.updates.last_check_text(),
+            None,
+        ));
+        rows.push(row(
+            RowId::UpdateCheckNow,
+            strings::LABEL_UPDATE_CHECK_NOW,
+            String::new(),
+            self.updates.check_now_note(),
+        ));
+        rows
+    }
+
+    /// The edit that sets the install window to `window`, when the mode is Automatic and the
+    /// window can be built.
+    fn window_edit(&self, start: Option<ClockChoice>, end: Option<ClockChoice>) -> Option<Edit> {
+        let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
+            return None;
+        };
+        let start = start.unwrap_or_else(|| ClockChoice::start_of(install_window));
+        let end = end.unwrap_or_else(|| ClockChoice::end_of(install_window));
+        match TimeWindow::try_new(
+            u32::from(start.hour),
+            u32::from(start.minute),
+            u32::from(end.hour),
+            u32::from(end.minute),
+        ) {
+            Ok(install_window) => Some(Edit::UpdateMode(UpdateMode::Auto { install_window })),
+            Err(err) => {
+                tracing::warn!(error = %err, "ignored an invalid install window");
+                None
+            }
+        }
     }
 
     pub fn update(&mut self, message: Message) {
@@ -365,6 +790,37 @@ impl SettingsModel {
                 Edit::Pkcs11((!path.is_empty()).then(|| PathBuf::from(path)))
             }
             Message::LocalApiToggled(enabled) => Edit::LocalApi(enabled),
+            Message::UpdateChecksToggled(on) => Edit::UpdateChecks(on),
+            Message::UpdateModeSelected(kind) => {
+                if kind == UpdateModeKind::of(&self.effective.update_mode) {
+                    return;
+                }
+                Edit::UpdateMode(match kind {
+                    UpdateModeKind::Notify => UpdateMode::Notify,
+                    UpdateModeKind::Automatic => UpdateMode::Auto {
+                        install_window: DEFAULT_INSTALL_WINDOW,
+                    },
+                })
+            }
+            Message::UpdateWindowStartSelected(start) => {
+                let Some(edit) = self.window_edit(Some(start), None) else {
+                    return;
+                };
+                edit
+            }
+            Message::UpdateWindowEndSelected(end) => {
+                let Some(edit) = self.window_edit(None, Some(end)) else {
+                    return;
+                };
+                edit
+            }
+            Message::CheckForUpdates => {
+                // The button is disabled while it cannot work; a stray message is dropped too.
+                if self.is_editable(RowId::UpdateCheckNow) && self.effective.updates_enabled {
+                    self.check_request = true;
+                }
+                return;
+            }
         };
         self.apply(edit);
     }
@@ -438,7 +894,8 @@ impl SettingsModel {
                 ],
             ))
             .push(section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]))
-            .push(section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]));
+            .push(section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]))
+            .push(section(strings::SECTION_UPDATES, &RowId::UPDATES));
 
         content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
         if themes.errors.is_empty() {
@@ -507,6 +964,50 @@ impl SettingsModel {
             (RowId::LocalApi, true) => key_check(self.effective.local_api_enabled)
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
+                .into(),
+            (RowId::UpdateChecks, true) => key_check(self.effective.background_checks)
+                .label(strings::UPDATE_CHECKS_ENABLE)
+                .on_toggle(Message::UpdateChecksToggled)
+                .into(),
+            (RowId::UpdateMode, true) => {
+                let options = UpdateModeKind::ALL.map(|value| Choice {
+                    value,
+                    label: value.label(),
+                });
+                let current = UpdateModeKind::of(&self.effective.update_mode);
+                let selected = Choice {
+                    value: current,
+                    label: current.label(),
+                };
+                key_select(options, Some(selected), |c| {
+                    Message::UpdateModeSelected(c.value)
+                })
+                .into()
+            }
+            (RowId::UpdateWindowStart | RowId::UpdateWindowEnd, true) => {
+                let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
+                    return text(row.value.clone()).into();
+                };
+                if row.id == RowId::UpdateWindowStart {
+                    let current = ClockChoice::start_of(install_window);
+                    key_select(
+                        ClockChoice::options_with(current),
+                        Some(current),
+                        Message::UpdateWindowStartSelected,
+                    )
+                    .into()
+                } else {
+                    let current = ClockChoice::end_of(install_window);
+                    key_select(
+                        ClockChoice::options_with(current),
+                        Some(current),
+                        Message::UpdateWindowEndSelected,
+                    )
+                    .into()
+                }
+            }
+            (RowId::UpdateCheckNow, _) => key_button(text(strings::BUTTON_UPDATE_CHECK_NOW))
+                .on_press_maybe(editable.then_some(Message::CheckForUpdates))
                 .into(),
             _ => text(row.value.clone()).into(),
         };
@@ -823,6 +1324,595 @@ mod tests {
         assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
     }
 
+    // ---- Updates section (15-8) ----
+
+    fn idle_info() -> UpdateInfo {
+        UpdateInfo::new(
+            "1.2.3".to_owned(),
+            Some(InstallKind::PortableZip),
+            None,
+            &UpdateStatus::Idle { last_check: None },
+        )
+    }
+
+    /// A model that saves into a fresh directory, with an idle update service.
+    fn saving_model() -> (SettingsModel, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut model = SettingsModel::load(dir.path());
+        model.set_updates(idle_info());
+        (model, dir)
+    }
+
+    fn update_ids(model: &SettingsModel) -> Vec<RowId> {
+        model
+            .rows()
+            .into_iter()
+            .map(|r| r.id)
+            .filter(|id| RowId::UPDATES.contains(id))
+            .collect()
+    }
+
+    fn settings_file_exists(dir: &tempfile::TempDir) -> bool {
+        dir.path().join(settings::SETTINGS_FILE_NAME).exists()
+    }
+
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn an_unmanaged_updates_section_lists_its_rows_and_defaults() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.set_updates(idle_info());
+
+        assert_eq!(
+            update_ids(&model),
+            [
+                RowId::UpdateVersion,
+                RowId::UpdateChecks,
+                RowId::UpdateInstallType,
+                RowId::UpdateMode,
+                RowId::UpdateInterval,
+                RowId::UpdateLastCheck,
+                RowId::UpdateCheckNow,
+            ],
+            "no install window row in Notify mode"
+        );
+        let expect = [
+            (RowId::UpdateVersion, "1.2.3", RowState::Fixed),
+            (RowId::UpdateChecks, "On", RowState::Editable),
+            (RowId::UpdateInstallType, "Portable", RowState::Fixed),
+            (RowId::UpdateMode, "Notify only", RowState::Editable),
+            (RowId::UpdateInterval, "Every 24 hours", RowState::Fixed),
+            (RowId::UpdateLastCheck, "Never checked", RowState::Fixed),
+            (RowId::UpdateCheckNow, "", RowState::Editable),
+        ];
+        for (id, value, state) in expect {
+            let row = find(&model, id);
+            assert_eq!(row.value, value, "{id:?}");
+            assert_eq!(row.state, state, "{id:?}");
+            assert_eq!(row.note, None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn every_install_kind_has_its_own_words() {
+        use transitus_update::MsiScope;
+        let kinds = [
+            (
+                InstallKind::Msi {
+                    scope: MsiScope::PerUser,
+                },
+                "Per-user MSI install",
+            ),
+            (
+                InstallKind::Msi {
+                    scope: MsiScope::PerMachine,
+                },
+                "Per-machine MSI install",
+            ),
+            (InstallKind::PortableZip, "Portable"),
+            (InstallKind::PortableTarball, "Portable"),
+            (
+                InstallKind::AppImage {
+                    image: PathBuf::from("/opt/Transitus.AppImage"),
+                },
+                "AppImage",
+            ),
+            (InstallKind::Deb, "Debian package"),
+            (InstallKind::Unknown, "Not updatable"),
+        ];
+        let (mut model, _dir) = model_with(LockedFields::default());
+        for (kind, words) in kinds {
+            model.set_updates(UpdateInfo::new(
+                "1.0.0".to_owned(),
+                Some(kind.clone()),
+                None,
+                &UpdateStatus::UpToDate,
+            ));
+            assert_eq!(
+                find(&model, RowId::UpdateInstallType).value,
+                words,
+                "{kind:?}"
+            );
+        }
+        model.set_updates(UpdateInfo::unavailable());
+        assert_eq!(
+            find(&model, RowId::UpdateInstallType).value,
+            "Not updatable",
+            "no service, no install type"
+        );
+    }
+
+    #[test]
+    fn the_user_can_switch_background_checks_off_and_on_and_it_persists() {
+        let (mut model, dir) = saving_model();
+
+        model.update(Message::UpdateChecksToggled(false));
+
+        assert!(model.save_error.is_none());
+        assert!(!model.effective().background_checks);
+        assert_eq!(find(&model, RowId::UpdateChecks).value, "Off");
+        let reloaded = SettingsModel::load(dir.path());
+        assert!(!reloaded.effective().background_checks, "reached the disk");
+        assert!(reloaded.effective().updates_enabled, "not the kill switch");
+
+        model.update(Message::UpdateChecksToggled(true));
+
+        assert!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .background_checks
+        );
+    }
+
+    #[test]
+    fn a_settings_file_without_update_checks_loads_with_the_switch_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = settings::open_store(dir.path()).expect("open");
+        store
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                update_checks: false,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.starts_with("update_checks"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+
+        let model = SettingsModel::load(dir.path());
+
+        assert!(model.load_error.is_none());
+        assert_eq!(model.effective().theme, ThemeChoice::Light);
+        assert!(model.effective().background_checks);
+        assert_eq!(find(&model, RowId::UpdateChecks).value, "On");
+    }
+
+    #[test]
+    fn with_checks_off_the_mode_rows_are_disabled_with_a_reason_and_check_now_still_works() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+        model.update(Message::UpdateChecksToggled(false));
+
+        for id in [
+            RowId::UpdateMode,
+            RowId::UpdateWindowStart,
+            RowId::UpdateWindowEnd,
+        ] {
+            let row = find(&model, id);
+            assert_eq!(row.state, RowState::Disabled, "{id:?}");
+            assert_eq!(
+                row.note,
+                Some(strings::UPDATE_BACKGROUND_CHECKS_OFF),
+                "{id:?}"
+            );
+            assert!(!model.is_editable(id));
+        }
+        let before =
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read");
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Notify));
+        model.update(Message::UpdateWindowStartSelected(ClockChoice {
+            hour: 1,
+            minute: 0,
+        }));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read"),
+            before,
+            "a disabled row ignores edits"
+        );
+        assert!(matches!(
+            model.effective().update_mode,
+            UpdateMode::Auto { .. }
+        ));
+        // A manual check is not a background check.
+        assert_eq!(
+            find(&model, RowId::UpdateCheckNow).state,
+            RowState::Editable
+        );
+        model.update(Message::CheckForUpdates);
+        assert!(model.take_check_request());
+    }
+
+    #[test]
+    fn a_policy_value_for_background_checks_locks_the_row_whatever_the_user_chose() {
+        for policy_value in [true, false] {
+            let (mut model, dir) = model_with(LockedFields {
+                updates_enabled: true,
+                background_checks: true,
+                ..LockedFields::default()
+            });
+            model.effective.updates_enabled = policy_value;
+            model.effective.background_checks = policy_value;
+            model.set_updates(idle_info());
+
+            assert_eq!(
+                model.row_state(RowId::UpdateChecks),
+                RowState::AdminLocked,
+                "policy {policy_value}"
+            );
+            model.update(Message::UpdateChecksToggled(!policy_value));
+            model.update(Message::UpdateChecksToggled(policy_value));
+
+            assert_eq!(model.effective().background_checks, policy_value);
+            assert!(!settings_file_exists(&dir), "a locked row never saves");
+        }
+    }
+
+    #[test]
+    fn a_policy_that_allows_updates_shows_the_checks_row_locked_on() {
+        let (mut model, _dir) = model_with(LockedFields {
+            updates_enabled: true,
+            background_checks: true,
+            ..LockedFields::default()
+        });
+        model.set_updates(idle_info());
+
+        let row = find(&model, RowId::UpdateChecks);
+
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY));
+        assert_eq!(row.value, "On");
+        assert_eq!(find(&model, RowId::UpdateMode).state, RowState::Editable);
+    }
+
+    #[test]
+    fn a_policy_that_turns_updates_off_leaves_one_line_and_no_control() {
+        let (mut model, dir) = model_with(LockedFields {
+            updates_enabled: true,
+            background_checks: true,
+            ..LockedFields::default()
+        });
+        model.effective.updates_enabled = false;
+        model.effective.background_checks = false;
+        model.set_updates(idle_info());
+
+        assert_eq!(update_ids(&model), [RowId::UpdatesOff]);
+        let row = find(&model, RowId::UpdatesOff);
+        assert_eq!(row.value, strings::UPDATES_OFF_BY_ADMIN);
+        assert_eq!(row.state, RowState::AdminLocked);
+
+        model.update(Message::UpdateChecksToggled(true));
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+        model.update(Message::CheckForUpdates);
+        assert!(!model.take_check_request(), "no manual check either");
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn a_policy_locked_mode_shows_the_badge_on_the_mode_and_its_window() {
+        let (mut model, dir) = model_with(LockedFields {
+            update_mode: true,
+            ..LockedFields::default()
+        });
+        model.effective.update_mode = UpdateMode::Auto {
+            install_window: DEFAULT_INSTALL_WINDOW,
+        };
+        model.set_updates(idle_info());
+
+        for id in [
+            RowId::UpdateMode,
+            RowId::UpdateWindowStart,
+            RowId::UpdateWindowEnd,
+        ] {
+            let row = find(&model, id);
+            assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
+            assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY), "{id:?}");
+        }
+        assert_eq!(find(&model, RowId::UpdateChecks).state, RowState::Editable);
+
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Notify));
+        model.update(Message::UpdateWindowEndSelected(ClockChoice {
+            hour: 6,
+            minute: 0,
+        }));
+
+        assert_eq!(
+            model.effective().update_mode,
+            UpdateMode::Auto {
+                install_window: DEFAULT_INSTALL_WINDOW
+            }
+        );
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn automatic_mode_offers_a_window_that_is_saved_and_reloaded() {
+        let (mut model, dir) = saving_model();
+
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+
+        assert_eq!(
+            find(&model, RowId::UpdateMode).value,
+            "Automatic: install in a daily window"
+        );
+        assert_eq!(find(&model, RowId::UpdateWindowStart).value, "02:00");
+        assert_eq!(find(&model, RowId::UpdateWindowEnd).value, "04:00");
+
+        model.update(Message::UpdateWindowStartSelected(ClockChoice {
+            hour: 1,
+            minute: 30,
+        }));
+        model.update(Message::UpdateWindowEndSelected(ClockChoice {
+            hour: 5,
+            minute: 0,
+        }));
+
+        let expected = UpdateMode::Auto {
+            install_window: TimeWindow::try_new(1, 30, 5, 0).expect("valid"),
+        };
+        assert_eq!(model.effective().update_mode, expected);
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().update_mode,
+            expected,
+            "reached the disk"
+        );
+
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Notify));
+
+        assert_eq!(model.effective().update_mode, UpdateMode::Notify);
+        assert_eq!(
+            update_ids(&model)
+                .iter()
+                .filter(|id| **id == RowId::UpdateWindowStart)
+                .count(),
+            0,
+            "the window rows go with Automatic"
+        );
+    }
+
+    #[test]
+    fn a_window_that_cannot_be_built_is_not_saved() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+        let before =
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read");
+
+        model.update(Message::UpdateWindowStartSelected(ClockChoice {
+            hour: 24,
+            minute: 0,
+        }));
+        model.update(Message::UpdateWindowEndSelected(ClockChoice {
+            hour: 3,
+            minute: 60,
+        }));
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read"),
+            before
+        );
+        assert_eq!(find(&model, RowId::UpdateWindowStart).value, "02:00");
+        assert_eq!(find(&model, RowId::UpdateWindowEnd).value, "04:00");
+    }
+
+    #[test]
+    fn the_window_lists_offer_half_hours_and_keep_a_hand_written_time() {
+        let grid = ClockChoice::options_with(ClockChoice {
+            hour: 2,
+            minute: 30,
+        });
+        assert_eq!(grid.len(), 48);
+        assert_eq!(grid[0].to_string(), "00:00");
+        assert_eq!(grid[47].to_string(), "23:30");
+
+        let odd = ClockChoice::options_with(ClockChoice {
+            hour: 1,
+            minute: 15,
+        });
+        assert_eq!(odd.len(), 49);
+        let times: Vec<String> = odd.iter().take(4).map(ToString::to_string).collect();
+        assert_eq!(times, ["00:00", "00:30", "01:00", "01:15"]);
+    }
+
+    #[test]
+    fn the_check_interval_is_text_and_a_policy_value_shows_the_badge() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.set_updates(idle_info());
+        model.effective.update_check_interval_hours = 1;
+        assert_eq!(find(&model, RowId::UpdateInterval).value, "Every hour");
+
+        model.effective.update_check_interval_hours = 6;
+        model.locked.update_check_interval_hours = true;
+        let row = find(&model, RowId::UpdateInterval);
+
+        assert_eq!(row.value, "Every 6 hours");
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY));
+    }
+
+    #[test]
+    fn check_now_makes_exactly_one_request_per_press() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.set_updates(idle_info());
+        assert!(!model.take_check_request(), "nothing before a press");
+
+        model.update(Message::CheckForUpdates);
+
+        assert!(model.take_check_request());
+        assert!(!model.take_check_request(), "taken once");
+    }
+
+    #[test]
+    fn check_now_is_disabled_with_a_reason_while_busy_or_refused() {
+        let busy = [
+            UpdateStatus::Checking,
+            UpdateStatus::Downloading { done: 1, total: 2 },
+            UpdateStatus::Applying,
+        ];
+        for status in busy {
+            let (mut model, _dir) = model_with(LockedFields::default());
+            model.set_updates(UpdateInfo::new("1.0.0".to_owned(), None, None, &status));
+
+            let row = find(&model, RowId::UpdateCheckNow);
+            assert_eq!(row.state, RowState::Disabled, "{status:?}");
+            assert_eq!(row.note, Some(strings::UPDATE_CHECK_BUSY), "{status:?}");
+            model.update(Message::CheckForUpdates);
+            assert!(!model.take_check_request(), "{status:?}");
+        }
+
+        // The service refuses a check when the policy turned updates off.
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.set_updates(UpdateInfo::new(
+            "1.0.0".to_owned(),
+            None,
+            None,
+            &UpdateStatus::Disabled,
+        ));
+        let row = find(&model, RowId::UpdateCheckNow);
+        assert_eq!(row.state, RowState::Disabled);
+        assert_eq!(row.note, Some(strings::UPDATES_OFF_BY_ADMIN));
+        model.update(Message::CheckForUpdates);
+        assert!(!model.take_check_request());
+
+        // No service in this process.
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let row = find(&model, RowId::UpdateCheckNow);
+        assert_eq!(row.state, RowState::Disabled);
+        assert_eq!(row.note, Some(strings::UPDATE_SERVICE_UNAVAILABLE));
+        model.update(Message::CheckForUpdates);
+        assert!(!model.take_check_request());
+    }
+
+    #[test]
+    fn a_finished_check_leaves_the_button_usable_again() {
+        for status in [
+            UpdateStatus::Idle { last_check: None },
+            UpdateStatus::UpToDate,
+            UpdateStatus::Ready,
+        ] {
+            let info = UpdateInfo::new("1.0.0".to_owned(), None, None, &status);
+            assert_eq!(info.check_now, CheckNow::Ready, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_check_row_shows_when_and_what_it_found() {
+        use transitus_update::{CheckErrorClass, CheckSummary};
+        // 1_700_000_000 is 2023-11-14 22:13:20 UTC.
+        let when = at(1_700_000_000);
+        let cases = [
+            (
+                Some(CheckSummary::UpToDate),
+                "2023-11-14 22:13 UTC - up to date",
+            ),
+            (
+                Some(CheckSummary::Available {
+                    version: semver::Version::new(1, 3, 0),
+                }),
+                "2023-11-14 22:13 UTC - version 1.3.0 is available",
+            ),
+            (
+                Some(CheckSummary::NoRelease),
+                "2023-11-14 22:13 UTC - no release published yet",
+            ),
+            (
+                Some(CheckSummary::Failed {
+                    error: CheckErrorClass::Network,
+                }),
+                "2023-11-14 22:13 UTC - failed (network)",
+            ),
+            (None, "2023-11-14 22:13 UTC - result not recorded"),
+        ];
+        let (mut model, _dir) = model_with(LockedFields::default());
+        for (result, text) in cases {
+            model.set_updates(UpdateInfo::new(
+                "1.0.0".to_owned(),
+                None,
+                Some(LastCheck { at: when, result }),
+                &UpdateStatus::UpToDate,
+            ));
+            assert_eq!(find(&model, RowId::UpdateLastCheck).value, text);
+        }
+    }
+
+    #[test]
+    fn times_are_shown_in_utc() {
+        assert_eq!(utc_text(UNIX_EPOCH), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_text(at(1_709_164_800)), "2024-02-29 00:00 UTC");
+        assert_eq!(utc_text(at(1_709_164_800 + 86_399)), "2024-02-29 23:59 UTC");
+        assert_eq!(utc_text(at(1_709_164_800 + 86_400)), "2024-03-01 00:00 UTC");
+    }
+
+    #[test]
+    fn without_an_update_service_the_section_shows_the_build_version() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+
+        model.sync_updates(&Updates::default());
+
+        assert_eq!(
+            find(&model, RowId::UpdateVersion).value,
+            transitus_core::build_info::release_version().to_string()
+        );
+        assert_eq!(
+            find(&model, RowId::UpdateCheckNow).state,
+            RowState::Disabled
+        );
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_keeps_check_now_but_freezes_the_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(settings::SETTINGS_FILE_NAME),
+            "not toml = = =",
+        )
+        .expect("write");
+        let mut model = SettingsModel::load(dir.path());
+        model.set_updates(idle_info());
+
+        assert_eq!(find(&model, RowId::UpdateChecks).state, RowState::Fixed);
+        assert_eq!(find(&model, RowId::UpdateMode).state, RowState::Fixed);
+        assert_eq!(
+            find(&model, RowId::UpdateCheckNow).state,
+            RowState::Editable
+        );
+    }
+
+    #[test]
+    fn the_view_builds_for_every_updates_state() {
+        let themes = ThemeCatalog::builtin();
+        let (mut model, _dir) = model_with(LockedFields::default());
+        drop(model.view(&themes));
+
+        model.set_updates(idle_info());
+        model.effective.update_mode = UpdateMode::Auto {
+            install_window: DEFAULT_INSTALL_WINDOW,
+        };
+        drop(model.view(&themes));
+
+        model.effective.background_checks = false;
+        model.locked.update_mode = true;
+        drop(model.view(&themes));
+
+        model.effective.updates_enabled = false;
+        drop(model.view(&themes));
+    }
+
     #[test]
     fn the_view_builds_for_locked_issue_and_error_states() {
         let (mut model, _dir) = model_with(LockedFields {
@@ -855,33 +1945,52 @@ mod tests {
         use crate::panels::focus_probe::Probe;
 
         /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the switch.
-        const CONTROLS: usize = 6;
+        const BASE_CONTROLS: usize = 6;
+        /// Then the Updates section in Notify mode: the checks switch, the mode list and the
+        /// Check now button.
+        const CONTROLS: usize = BASE_CONTROLS + 3;
+        /// In Automatic mode the install window's two lists join them.
+        const AUTO_CONTROLS: usize = CONTROLS + 2;
 
-        /// A model whose three lists start on their first option, so Down always has a target.
+        /// A model whose lists start on their first option, so Down always has a target, and
+        /// whose update service is idle, so Check now is usable.
         fn first_options() -> (SettingsModel, tempfile::TempDir) {
             let (mut model, dir) = model_with(LockedFields::default());
             model.effective.theme = ThemeChoice::ALL[0];
             model.effective.window_mode = WindowMode::Central;
             model.effective.osc52_policy = Osc52Policy::Allow;
+            model.set_updates(idle_info());
             (model, dir)
         }
 
-        fn tap_each(model: &SettingsModel, key: Named) -> Vec<Vec<Message>> {
+        fn automatic(mut model: SettingsModel) -> SettingsModel {
+            model.effective.update_mode = UpdateMode::Auto {
+                install_window: DEFAULT_INSTALL_WINDOW,
+            };
+            model
+        }
+
+        fn tap_each(model: &SettingsModel, key: Named, controls: usize) -> Vec<Vec<Message>> {
             let themes = ThemeCatalog::builtin();
             let mut probe = Probe::new(model.view(&themes));
             assert_eq!(
                 probe.focusable_count(),
-                CONTROLS,
+                controls,
                 "every control takes focus"
             );
             probe.activate_each(key)
+        }
+
+        fn focusable(model: &SettingsModel) -> usize {
+            let themes = ThemeCatalog::builtin();
+            Probe::new(model.view(&themes)).focusable_count()
         }
 
         #[test]
         fn tab_reaches_every_control_in_order_and_each_list_steps_with_down() {
             let (model, _dir) = first_options();
 
-            let messages = tap_each(&model, Named::ArrowDown);
+            let messages = tap_each(&model, Named::ArrowDown, CONTROLS);
 
             assert!(
                 matches!(messages[0][..], [Message::ThemeSelected(_)]),
@@ -904,19 +2013,35 @@ mod tests {
                 "{:?}",
                 messages[2]
             );
-            for (at, sent) in messages.iter().enumerate().skip(3) {
+            // The PKCS#11 field, its button, the local API switch and the updates switch do
+            // nothing on Down.
+            for at in [3, 4, 5, 6] {
                 assert!(
-                    sent.is_empty(),
-                    "Down does nothing on control {at}: {sent:?}"
+                    messages[at].is_empty(),
+                    "Down does nothing on control {at}: {:?}",
+                    messages[at]
                 );
             }
+            assert!(
+                matches!(
+                    messages[7][..],
+                    [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
+                ),
+                "{:?}",
+                messages[7]
+            );
+            assert!(
+                messages[8].is_empty(),
+                "Down does nothing on Check now: {:?}",
+                messages[8]
+            );
         }
 
         #[test]
-        fn space_applies_the_field_and_flips_the_switch() {
+        fn space_applies_the_field_flips_the_switches_and_checks_now() {
             let (model, _dir) = first_options();
 
-            let messages = tap_each(&model, Named::Space);
+            let messages = tap_each(&model, Named::Space, CONTROLS);
 
             assert!(
                 matches!(messages[4][..], [Message::Pkcs11Submitted]),
@@ -928,20 +2053,79 @@ mod tests {
                 "{:?}",
                 messages[5]
             );
+            assert!(
+                matches!(messages[6][..], [Message::UpdateChecksToggled(false)]),
+                "{:?}",
+                messages[6]
+            );
+            assert!(
+                matches!(messages[8][..], [Message::CheckForUpdates]),
+                "{:?}",
+                messages[8]
+            );
+        }
+
+        #[test]
+        fn tab_reaches_the_install_window_lists_in_automatic_mode() {
+            let (model, _dir) = first_options();
+            let model = automatic(model);
+
+            let messages = tap_each(&model, Named::ArrowDown, AUTO_CONTROLS);
+
+            let start = &messages[8];
+            let end = &messages[9];
+            assert!(
+                matches!(&start[..], [Message::UpdateWindowStartSelected(c)] if c.to_string() == "02:30"),
+                "{start:?}"
+            );
+            assert!(
+                matches!(&end[..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
+                "{end:?}"
+            );
+            assert!(messages[10].is_empty(), "Check now: {:?}", messages[10]);
         }
 
         #[test]
         fn a_policy_locked_control_is_not_a_tab_stop() {
-            let (model, _dir) = model_with(LockedFields {
+            let (mut model, _dir) = model_with(LockedFields {
                 theme: true,
                 local_api_enabled: true,
+                background_checks: true,
+                update_mode: true,
                 ..LockedFields::default()
             });
-            let themes = ThemeCatalog::builtin();
+            model.set_updates(idle_info());
 
-            let mut probe = Probe::new(model.view(&themes));
+            assert_eq!(focusable(&model), CONTROLS - 4);
+        }
 
-            assert_eq!(probe.focusable_count(), CONTROLS - 2);
+        #[test]
+        fn a_row_switched_off_or_a_busy_check_is_not_a_tab_stop() {
+            let (mut model, _dir) = first_options();
+            model.effective.background_checks = false;
+            assert_eq!(focusable(&model), CONTROLS - 1, "the mode list is off");
+
+            let (mut model, _dir) = first_options();
+            model.set_updates(UpdateInfo::new(
+                "1.0.0".to_owned(),
+                None,
+                None,
+                &UpdateStatus::Checking,
+            ));
+            assert_eq!(focusable(&model), CONTROLS - 1, "Check now is off");
+
+            // No service at all: the same.
+            model.set_updates(UpdateInfo::unavailable());
+            assert_eq!(focusable(&model), CONTROLS - 1);
+        }
+
+        #[test]
+        fn a_policy_turning_updates_off_leaves_no_update_control() {
+            let (mut model, _dir) = first_options();
+            model.effective.updates_enabled = false;
+            model.effective.background_checks = false;
+
+            assert_eq!(focusable(&model), BASE_CONTROLS);
         }
     }
 }

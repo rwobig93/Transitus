@@ -6,10 +6,21 @@ use transitus_core::settings::{
 };
 
 use super::*;
+use crate::manifest::MAX_RELEASE_NOTES_BYTES;
 use crate::test_server::{MockResponse, MockServer, RecordedRequest};
+use crate::test_sign::TestKey;
+use crate::verify::KeySlot;
 
 const LATEST_PATH: &str = "/api/v4/projects/p/releases/permalink/latest";
 const SHA: &str = "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447";
+
+/// The throwaway release keys every test checker trusts (primary, next).
+fn test_keys() -> TrustedKeys {
+    TrustedKeys::for_tests(
+        &TestKey::new(1).public_key_file(),
+        &TestKey::new(2).public_key_file(),
+    )
+}
 
 fn version(text: &str) -> Version {
     Version::parse(text).expect("test version")
@@ -30,13 +41,17 @@ fn manifest_json(version: &str) -> Value {
 }
 
 /// What a release server answers for one release: the API JSON (asset links point back at the
-/// requesting host) plus the manifest and signature downloads.
+/// requesting host) plus the manifest and its signature, made at serve time with the primary
+/// test key unless `signature` overrides it.
 #[derive(Clone)]
 struct FakeRelease {
     tag: String,
     manifest: Value,
     with_signature: bool,
+    signature: Option<String>,
     link_host: Option<String>,
+    /// Extra top-level fields of the release JSON (`description`, `_links`).
+    extra: serde_json::Map<String, Value>,
 }
 
 impl FakeRelease {
@@ -45,11 +60,31 @@ impl FakeRelease {
             tag: format!("v{version}"),
             manifest: manifest_json(version),
             with_signature: true,
+            signature: None,
             link_host: None,
+            extra: serde_json::Map::new(),
         }
     }
 
+    fn manifest_bytes(&self) -> Vec<u8> {
+        self.manifest.to_string().into_bytes()
+    }
+
+    fn signature(&self) -> String {
+        self.signature
+            .clone()
+            .unwrap_or_else(|| TestKey::new(1).sign(&self.manifest_bytes()))
+    }
+
     fn release_json(&self, host: &str) -> Value {
+        let mut release = self.release_json_links(host);
+        for (key, value) in &self.extra {
+            release[key] = value.clone();
+        }
+        release
+    }
+
+    fn release_json_links(&self, host: &str) -> Value {
         let host = self.link_host.as_deref().unwrap_or(host);
         let mut links = vec![json!({
             "name": MANIFEST_ASSET_NAME,
@@ -71,6 +106,9 @@ impl FakeRelease {
         match request.target.as_str() {
             t if t.ends_with("/permalink/latest") => MockResponse::json(&self.release_json(host)),
             t if t.ends_with(MANIFEST_ASSET_NAME) => MockResponse::json(&self.manifest),
+            t if t.ends_with(SIGNATURE_ASSET_NAME) && self.with_signature => {
+                MockResponse::bytes(self.signature().into_bytes())
+            }
             _ => MockResponse::status(404),
         }
     }
@@ -85,6 +123,7 @@ fn settings(proxy: ProxyPlan) -> UpdateSettings {
         enabled: true,
         interval: Duration::from_secs(3600),
         proxy,
+        background_checks: true,
     }
 }
 
@@ -102,6 +141,7 @@ fn checker_for(base_url: &str, current: &str, settings: UpdateSettings) -> Updat
             "{base_url}{LATEST_PATH}"
         )))
         .with_retry_policy(fast_retry())
+        .with_trusted_keys(test_keys())
 }
 
 fn checker(server: &MockServer, current: &str) -> UpdateChecker {
@@ -125,7 +165,7 @@ fn a_pre_release_is_never_newer_on_the_stable_channel() {
 }
 
 #[test]
-fn a_newer_release_fetches_the_manifest_and_reports_an_unverified_update() {
+fn a_newer_release_fetches_and_verifies_the_manifest_and_reports_the_update() {
     let server = release_server(FakeRelease::new("1.2.3"));
 
     let result = checker(&server, "1.0.0").check_now();
@@ -135,7 +175,8 @@ fn a_newer_release_fetches_the_manifest_and_reports_an_unverified_update() {
     };
     assert_eq!(update.version, version("1.2.3"));
     assert_eq!(update.tag, "v1.2.3");
-    assert_eq!(update.manifest.version, version("1.2.3"));
+    assert_eq!(update.manifest.version(), &version("1.2.3"));
+    assert_eq!(update.manifest.key(), KeySlot::Primary);
     assert_eq!(
         update.manifest_bytes,
         manifest_json("1.2.3").to_string().into_bytes()
@@ -145,15 +186,229 @@ fn a_newer_release_fetches_the_manifest_and_reports_an_unverified_update() {
         update.signature_url.path(),
         "/dl/release-manifest.json.minisig"
     );
+    assert_eq!(update.release_notes(), None, "this manifest has none");
+    assert_eq!(update.release_page, None, "this release JSON has no _links");
 
     let requests = server.requests();
     assert_eq!(
         requests.len(),
-        2,
-        "release lookup then manifest only: {requests:?}"
+        3,
+        "release lookup, manifest and signature only: {requests:?}"
     );
     assert_eq!(requests[0].target, LATEST_PATH);
     assert_eq!(requests[1].target, "/dl/release-manifest.json");
+    assert_eq!(requests[2].target, "/dl/release-manifest.json.minisig");
+}
+
+#[test]
+fn a_release_whose_signature_does_not_verify_is_an_error_never_available() {
+    let release = FakeRelease::new("1.2.3");
+    let cases = [
+        (
+            "an untrusted key",
+            Some(TestKey::new(7).sign(&release.manifest_bytes())),
+            UpdateCheckError::Untrusted(VerifyError::UnknownKey),
+        ),
+        (
+            "a genuine signature over other bytes",
+            Some(TestKey::new(1).sign(b"another manifest")),
+            UpdateCheckError::Untrusted(VerifyError::BadSignature),
+        ),
+        (
+            "the legacy minisign mode",
+            Some(TestKey::new(1).sign_legacy(&release.manifest_bytes())),
+            UpdateCheckError::Untrusted(VerifyError::LegacySignature),
+        ),
+        (
+            "not a signature",
+            Some("garbage".to_string()),
+            UpdateCheckError::Untrusted(VerifyError::MalformedSignature),
+        ),
+    ];
+    for (case, signature, expected) in cases {
+        let mut release = release.clone();
+        release.signature = signature;
+        let server = release_server(release);
+
+        let result = checker(&server, "1.0.0").check_now();
+
+        assert_eq!(result, UpdateCheckResult::Error(expected), "{case}");
+    }
+
+    // The signature link is listed but the file is missing.
+    let server = MockServer::start(move |request| {
+        if request.target.ends_with(SIGNATURE_ASSET_NAME) {
+            MockResponse::status(404)
+        } else {
+            FakeRelease::new("1.2.3").respond(request)
+        }
+    });
+    assert_eq!(
+        checker(&server, "1.0.0").check_now(),
+        UpdateCheckResult::Error(UpdateCheckError::HttpStatus(404))
+    );
+
+    // The production keys do not accept a test signature either.
+    let server = release_server(FakeRelease::new("1.2.3"));
+    let embedded = UpdateChecker::new(version("1.0.0"), settings(ProxyPlan::default()))
+        .with_source(ReleaseSource::insecure_for_tests(&format!(
+            "{}{LATEST_PATH}",
+            server.base_url()
+        )))
+        .with_retry_policy(fast_retry());
+    assert_eq!(
+        embedded.check_now(),
+        UpdateCheckResult::Error(UpdateCheckError::Untrusted(VerifyError::UnknownKey))
+    );
+}
+
+#[test]
+fn release_notes_come_from_the_signed_manifest_not_the_release_description() {
+    let mut release = FakeRelease::new("1.2.3");
+    release.manifest["release_notes"] = json!("## 1.2.3\r\n\r\n- Signed \u{1b}notes\t\u{e9}\r\n");
+    release.extra.insert(
+        "description".into(),
+        json!("## 1.2.3\n\n- [Click here](https://evil.example) for the real notes"),
+    );
+    let server = release_server(release);
+
+    let result = checker(&server, "1.0.0").check_now();
+
+    let UpdateCheckResult::Available(update) = result else {
+        panic!("expected an available update, got {result:?}");
+    };
+    assert_eq!(
+        update.release_notes(),
+        Some("## 1.2.3\n\n- Signed notes\t\u{e9}"),
+        "the signed text, cleaned; never the unsigned description"
+    );
+}
+
+#[test]
+fn release_notes_are_covered_by_the_check_time_signature() {
+    // Signed without notes, served with notes added afterwards: the signature no longer fits.
+    let mut release = FakeRelease::new("1.2.3");
+    release.signature = Some(TestKey::new(1).sign(&release.manifest_bytes()));
+    release.manifest["release_notes"] = json!("injected after signing");
+    let server = release_server(release);
+
+    assert_eq!(
+        checker(&server, "1.0.0").check_now(),
+        UpdateCheckResult::Error(UpdateCheckError::Untrusted(VerifyError::BadSignature))
+    );
+}
+
+#[test]
+fn oversized_release_notes_are_cut_not_fatal() {
+    let mut release = FakeRelease::new("1.2.3");
+    release.manifest["release_notes"] = json!("x".repeat(MAX_RELEASE_NOTES_BYTES * 3));
+    let server = release_server(release);
+
+    let result = checker(&server, "1.0.0").check_now();
+
+    let UpdateCheckResult::Available(update) = result else {
+        panic!("expected an available update, got {result:?}");
+    };
+    let notes = update.release_notes().expect("notes");
+    assert!(notes.len() <= MAX_RELEASE_NOTES_BYTES);
+    assert!(notes.ends_with("\n..."));
+}
+
+/// The release page a check reports when the release JSON's `_links` is `links(host)`, where
+/// `host` is the mock server's own `127.0.0.1:<port>`.
+fn release_page_for(links: impl Fn(&str) -> Value + Send + Sync + 'static) -> Option<Url> {
+    let server = MockServer::start(move |request| {
+        let mut release = FakeRelease::new("1.2.3");
+        let host = request.header("host").unwrap_or_default();
+        release.extra.insert("_links".into(), links(host));
+        release.respond(request)
+    });
+    match checker(&server, "1.0.0").check_now() {
+        UpdateCheckResult::Available(update) => update.release_page,
+        other => panic!("expected an available update, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_release_page_is_kept_only_when_it_is_on_the_api_origin() {
+    let page = release_page_for(
+        |host| json!({"self": format!("http://{host}/group/transitus/-/releases/v1.2.3")}),
+    );
+    assert_eq!(
+        page.as_ref().map(Url::path),
+        Some("/group/transitus/-/releases/v1.2.3")
+    );
+
+    for link in [
+        json!({"self": "https://evil.example/group/transitus/-/releases/v1.2.3"}),
+        json!({"self": "javascript:alert(1)"}),
+        json!({"self": 42}),
+        json!({"edit_url": "https://evil.example"}),
+        json!("not an object"),
+    ] {
+        let expected_link = link.clone();
+        assert_eq!(
+            release_page_for(move |_| link.clone()),
+            None,
+            "{expected_link}"
+        );
+    }
+    // Another port on the same host is another origin.
+    assert_eq!(
+        release_page_for(
+            |_| json!({"self": "http://127.0.0.1:1/group/transitus/-/releases/v1.2.3"})
+        ),
+        None
+    );
+}
+
+#[test]
+fn content_range_parsing_accepts_only_a_complete_byte_range() {
+    assert_eq!(parse_content_range("bytes 0-9/10"), Some((0, 9, 10)));
+    assert_eq!(parse_content_range(" bytes 5-9/10 "), Some((5, 9, 10)));
+    for bad in [
+        "bytes */10",
+        "bytes 5-9/*",
+        "bytes 9-5/10",
+        "bytes 5-10/10",
+        "bytes -9/10",
+        "bytes 5-9",
+        "items 5-9/10",
+        "bytes +5-9/10",
+        "bytes 5-9/99999999999999999999999",
+        "",
+    ] {
+        assert_eq!(parse_content_range(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_range_answer_is_appended_only_when_it_continues_the_signed_file() {
+    let decide = |status, range: Option<&str>, offset| BodyPlan::decide(status, range, offset, 10);
+
+    assert_eq!(decide(206, Some("bytes 4-9/10"), 4), BodyPlan::Append);
+    assert_eq!(decide(200, None, 4), BodyPlan::FromZero);
+    assert_eq!(decide(200, None, 0), BodyPlan::FromZero);
+    for (range, why) in [
+        (Some("bytes 0-9/10"), "starts elsewhere"),
+        (Some("bytes 4-8/10"), "stops short"),
+        (Some("bytes 4-19/20"), "a larger total than signed"),
+        (Some("bytes 4-5/6"), "a smaller total than signed"),
+        (Some("bytes */10"), "unsatisfied"),
+        (None, "no Content-Range"),
+    ] {
+        assert_eq!(decide(206, range, 4), BodyPlan::Restart, "{why}");
+    }
+    assert_eq!(decide(416, None, 4), BodyPlan::Restart);
+    // A range answer to a request that asked for none is an error, not a restart loop.
+    assert_eq!(
+        decide(206, Some("bytes 0-9/10"), 0),
+        BodyPlan::Error(UpdateCheckError::HttpStatus(206))
+    );
+    assert_eq!(
+        decide(404, None, 4),
+        BodyPlan::Error(UpdateCheckError::HttpStatus(404))
+    );
 }
 
 #[test]
@@ -285,6 +540,31 @@ fn settings_carry_the_policy_interval_and_default_to_daily() {
 }
 
 #[test]
+fn settings_carry_the_background_checks_switch_and_the_policy_wins() {
+    let default = UserSettings::default();
+    let switch = |policy: Option<bool>, user: bool| {
+        let policy = AdminPolicy {
+            updates_enabled: policy,
+            ..AdminPolicy::default()
+        };
+        let user = UserSettings {
+            update_checks: user,
+            ..UserSettings::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+        UpdateSettings::from_effective(&effective, &locked)
+    };
+
+    let user_off = switch(None, false);
+    assert!(user_off.enabled, "a user's switch is not the kill switch");
+    assert!(!user_off.background_checks);
+    assert!(switch(None, true).background_checks);
+    assert!(switch(Some(true), false).background_checks, "policy wins");
+    let killed = switch(Some(false), true);
+    assert!(!killed.enabled && !killed.background_checks);
+}
+
+#[test]
 fn a_custom_proxy_carries_the_update_traffic() {
     let release = FakeRelease::new("1.2.3");
     let proxy = release_server(release);
@@ -366,6 +646,7 @@ fn production_sources_require_https() {
     let http_source = ReleaseSource {
         latest_release_url: Url::parse(&format!("{}{LATEST_PATH}", server.base_url())).unwrap(),
         allow_http: false,
+        direct: false,
     };
     let result = UpdateChecker::new(version("1.0.0"), settings(ProxyPlan::default()))
         .with_source(http_source)
@@ -457,11 +738,7 @@ fn an_unparsable_release_is_an_error() {
 
 #[test]
 fn an_oversized_response_is_rejected() {
-    let server = MockServer::start(|_| MockResponse {
-        status: 200,
-        headers: Vec::new(),
-        body: vec![b' '; MAX_RELEASE_JSON_BYTES + 1],
-    });
+    let server = MockServer::start(|_| MockResponse::bytes(vec![b' '; MAX_RELEASE_JSON_BYTES + 1]));
 
     let result = checker(&server, "1.0.0").check_now();
 

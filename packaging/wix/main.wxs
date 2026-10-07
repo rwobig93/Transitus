@@ -68,6 +68,19 @@
 
         <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" />
 
+        <!--
+          Registers the install folder as the product's InstallLocation (what
+          MsiGetProductInfo(INSTALLPROPERTY_INSTALLLOCATION) returns), so the
+          self-updater can tie the running transitus.exe to this product
+          (crates/transitus-update/src/install/msi.rs, drift-tested there).
+          Windows Installer does not set ARPINSTALLLOCATION on its own; the
+          documented pattern is a type 51 custom action after CostFinalize,
+          once directory properties hold resolved paths:
+          https://learn.microsoft.com/en-us/windows/win32/msi/arpinstalllocation
+          https://docs.firegiant.com/wix/schema/wxs/setproperty/
+        -->
+        <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
+
         <StandardDirectory Id="ProgramFiles6432Folder">
             <Directory Id="APPLICATIONFOLDER" Name="Transitus">
                 <Component Id="AppExe" Guid="*">

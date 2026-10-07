@@ -84,11 +84,11 @@ Run them as `cargo xtask <command>`
 | `test` | `cargo nextest run --workspace` |
 | `deny` | `cargo deny check`: advisories, bans, licenses and sources |
 | `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
-| `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball` |
+| `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
 | `version next` | The next version from Conventional Commits |
 | `changelog` | Regenerates `CHANGELOG.md` |
 | `commit-lint` | Lints a commit message, a ref range or a merge request title |
-| `release-notes`, `release-manifest` | Release steps, see [Release process](release-process.md) |
+| `release-notes`, `release-manifest` | Release steps, see [Release process](release-process.md). `release-manifest --notes-file` embeds the release notes |
 | `third-party-notices` | Writes the third-party license file |
 
 Always start xtask through the alias or the wrappers: they build it into `target/xtask`. Running it from `target/debug` fails on Windows, because the nested `cargo nextest run` rebuilds xtask while it is running
@@ -105,12 +105,33 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | Real-server interop | Docker | [`scripts/`](../../scripts/): `sftp-e2e.sh`, `scp-e2e.sh`, `kerberos-e2e.sh`, `rdp-e2e.sh`, `rdp-smartcard-e2e.sh`, `vnc-e2e.sh`. Not part of `cargo xtask ci` |
 | Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
 | Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
+| Update hooks | Nothing extra | `cargo xtask lint` and `test` also build `transitus-update` with `e2e-test-hooks` (its tests run) and `transitus-app` with `e2e-update-hooks` (clippy only). The app's hooks tests and the release guard are run by `scripts/update-e2e/run.sh --with-tests`, see [Update end-to-end test](#update-end-to-end-test) |
+| Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci`. CI runs it on a schedule and on request |
 
 To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
 
 To try the terminal widget without a connection, run the app with `TRANSITUS_DEV_TERMINAL_DEMO=1`. `TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1` opens a remote display demo panel
 
 Criterion benchmarks for the terminal engine are in [`crates/transitus-term/benches`](../../crates/transitus-term/benches); `cargo bench -p transitus-term` runs them
+
+### Update end-to-end test
+
+`scripts/update-e2e/run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the per-user MSI with `-Msi`) build an old and a new version, publish the new one as a locally signed release on a loopback server and update the old install through the real updater, per install type, plus the failure cases. The [README](../../scripts/update-e2e/README.md) lists the cases, options and logs
+
+```bash
+scripts/update-e2e/run.sh --kinds tarball
+```
+
+It passes when it ends with `update e2e: N passed, 0 failed`. Use `--with-tests` to run the app's hooks tests and the release guard first. The hooks it needs are test-only
+
+- `cargo xtask package <kind> --e2e-update-hooks` builds with the `e2e-update-hooks` feature of `transitus-app`. Such a build talks only to the loopback server named by `TRANSITUS_E2E_UPDATE_URL`, trusts only the test key in `TRANSITUS_E2E_UPDATE_PUBKEY` (it replaces the release keys, and a release key is refused), logs a warning at every start and shows `TEST BUILD` in the window title
+- Packages refuse the hooks: `--e2e-update-hooks` fails when `CI_COMMIT_TAG` is set, and every package built without the flag fails when its binaries contain the marker `TRANSITUS-E2E-UPDATE-HOOKS-ENABLED`, so a hooks binary cannot reach a release
+- A hooks build also offers `transitus --e2e-update {check|install|status}` and `--e2e-crash-on-start`, which the script drives. Other builds have neither
+- `UPDATE_E2E_THIRD_START=0` skips the third failed start of the rollback case, which on a desktop would show a native dialog. It is the default in Git Bash on a desktop and `1` elsewhere
+- Set the schedule variable `UPDATE_E2E=off` to keep the CI jobs off a scheduled pipeline
+- On Windows the CI job needs Git for Windows (bash) on the runner, see [Windows runner](windows-runner.md#prerequisites)
+
+CI jobs are in [`ci/update-e2e.yml`](../../ci/update-e2e.yml), stage `.post` with no needs: `update-e2e:linux` (the `general` runner: tarball, AppImage, deb and the hooks tests) and `update-e2e:windows` (the portable zip) run on schedules and are manual with `allow_failure` elsewhere. `update-e2e:windows-msi` is manual only and installs a per-user MSI in the runner account's profile (it refuses to start when any Transitus MSI is installed and uninstalls in a `finally` block). None runs on a tag
 
 ## API documentation
 

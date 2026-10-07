@@ -7,6 +7,7 @@
 //! `packaging/deb/README` for why. The Linux desktop entry is bundled only
 //! by the AppImage packager, not here (see that README).
 
+use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::{artifact_name, host_arch};
 use anyhow::{Context, Result, bail};
@@ -17,11 +18,13 @@ use std::process::Command as Process;
 pub struct DebPackager;
 
 impl DebPackager {
-    pub fn build(version: &str) -> Result<PathBuf> {
+    pub fn build(version: &str, flavor: BuildFlavor) -> Result<PathBuf> {
         // Staged into target/package/stage/deb/, the exact path
         // crates/transitus-app/Cargo.toml's `[package.metadata.deb].assets`
         // entries for THIRD-PARTY-NOTICES/python-runtime point at.
-        let layout = PackageLayout::stage("deb", TargetOs::Linux)?;
+        // `cargo deb --no-build` below packages the binaries this staging step built (and
+        // scanned for the e2e hook marker), so the flavor reaches the .deb as well.
+        let layout = PackageLayout::stage("deb", version, TargetOs::Linux, flavor)?;
         layout.assert_binaries_present()?;
 
         let dist_dir = layout

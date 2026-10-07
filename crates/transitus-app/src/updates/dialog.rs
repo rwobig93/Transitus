@@ -1,0 +1,1065 @@
+//! The update dialog and what its buttons do (15-7).
+//!
+//! One modal dialog shows whatever the update needs from the user right now. [`Model`] is that
+//! content as plain values, built from the service's status plus the little the UI itself
+//! remembers ([`UpdateUi`]); [`Model::into_view`] draws it. Every button is a [`Message`], and
+//! [`Updates::ui_update`] sends each one to exactly one [`UpdateControl`] command.
+//!
+//! # What shows when
+//!
+//! | Status | Dialog | Buttons |
+//! |---|---|---|
+//! | `Available` | versions, size, what installing does for this install type, release notes | Install now (Download now for a deb, none for an unknown install), Remind me tomorrow, Skip this version, Release page, Close |
+//! | `Available`, install pressed | a confirmation (below) | |
+//! | `Downloading` | progress bar, bytes and percent | Cancel download, Close (the download goes on) |
+//! | `Failed` (cancelled) | "Download paused" | Resume, Close |
+//! | `Failed` (other) | one sentence for the class of failure | Retry (when trying again can work), Open log folder, Release page, Close |
+//! | `RestartRequired` | "Restart to finish the update" | Restart now, Later |
+//! | `ManualInstall` | the verified package and its `sudo apt install` command | Copy command, Close |
+//! | `Deferred` | when the install happens | Install now, Close |
+//! | `Ready`, `Applying`, `InstallerLaunched` | "Installing update" | Close |
+//! | `Disabled`, `Idle`, `Checking`, `UpToDate` | no dialog | |
+//!
+//! A result of the installer run before this start is shown first, once, with what to do next.
+//!
+//! # Confirmations
+//!
+//! - An MSI install closes Transitus, so Install now first says so ("Close Transitus and
+//!   install").
+//! - Sessions open (the service answers `NeedsConfirmation`): "Close N sessions and install"
+//!   installs now; "Install on next start" is the other answer (`install_on_next_start`), hidden
+//!   when the service refuses it (`Refusal::NotAutomatic`: deb, per-machine MSI, unknown installs,
+//!   development builds). A deb only downloads and closes nothing, so it is never asked.
+//! - Neither confirmation has an Enter default and both start on Cancel: closing sessions is
+//!   never what a stray Enter does.
+//!
+//! # Keyboard
+//!
+//! The dialog follows the modal contract of `dialogs::keys`: Escape is the dialog's cancel (Close,
+//! or Cancel on a confirmation), focus starts on the safe button (Close, Later, Cancel, never one
+//! that installs), Enter with nothing focused runs the default (Install now on the details of an
+//! installable update, Restart now when no session is open) and a focused button is pressed by
+//! Enter on release. Tab reaches every button (`dialogs::modal`).
+//!
+//! # Security
+//!
+//! The dialog only asks the service to act; verification and policy are the service's. Release
+//! notes are drawn as plain text ([`PlainText`]); the one clickable thing is the release page,
+//! opened only when it is https on the release origin (`opener::release_page`).
+
+use std::path::Path;
+use std::time::Duration;
+
+use iced::advanced::widget::Id;
+use iced::widget::{button, column, container, progress_bar, row, scrollable, space, text};
+use iced::{Element, Font, Length, Task};
+use transitus_update::install::{MsiInstallResult, MsiScope};
+use transitus_update::{
+    CommandOutcome, DeferredUntil, InstallKind, Refusal, UpdateFailure, UpdateInfo, UpdateStatus,
+};
+
+use super::control::UpdateControl;
+use super::opener::{self, Opener, SystemOpener};
+use super::view::{self, FailureClass, Indicator, PlainText};
+use super::{Message, Updates};
+use crate::dialogs::{self, FocusRestore, ModalKeys};
+use crate::strings;
+use crate::widgets::key_button::key_button;
+
+/// "Remind me tomorrow".
+const REMIND_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
+const DIALOG_WIDTH: f32 = 560.0;
+/// The release notes scroll inside a box this tall.
+const NOTES_HEIGHT: f32 = 220.0;
+
+/// Widget ids of the buttons, so focus can be asked for the safe one.
+mod ids {
+    pub const INSTALL: &str = "update-install";
+    pub const REMIND: &str = "update-remind";
+    pub const SKIP: &str = "update-skip";
+    pub const RELEASE: &str = "update-release-page";
+    pub const CLOSE: &str = "update-close";
+    pub const CANCEL: &str = "update-cancel-download";
+    pub const RESUME: &str = "update-resume";
+    pub const RETRY: &str = "update-retry";
+    pub const LOG: &str = "update-open-log";
+    pub const COPY: &str = "update-copy-command";
+    pub const RESTART: &str = "update-restart-now";
+    pub const LATER: &str = "update-restart-later";
+    pub const PROCEED: &str = "update-proceed";
+    pub const NEXT_START: &str = "update-install-next-start";
+    pub const BACK: &str = "update-back";
+}
+
+/// Whether "Install on next start" is on offer in a confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextStart {
+    Offered,
+    /// The install type cannot install by itself, or the service refused.
+    Hidden,
+}
+
+/// The question asked before an install that closes sessions or Transitus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirm {
+    /// Sessions the install would close (0: only Transitus closes).
+    pub sessions: usize,
+    /// The MSI scope, when installing closes Transitus for Windows Installer.
+    pub msi: Option<MsiScope>,
+    pub next_start: NextStart,
+}
+
+/// What the update UI remembers between messages. The service owns everything else.
+pub struct UpdateUi {
+    /// The dialog is up (it also needs something to show, see [`Updates::is_modal`]).
+    open: bool,
+    confirm: Option<Confirm>,
+    /// Why the service did not take the last command, drawn in the dialog.
+    feedback: Option<&'static str>,
+    /// A rejected download was retried by hand once; the second rejection offers no retry.
+    rejected_retried: bool,
+    /// The last offered update, for the release page and "Skip this version" after the status
+    /// has moved on to a failure.
+    offer: Option<Box<UpdateInfo>>,
+    /// What had focus before the dialog opened; given back on close.
+    restore: FocusRestore,
+    opener: Box<dyn Opener>,
+}
+
+impl Default for UpdateUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            confirm: None,
+            feedback: None,
+            rejected_retried: false,
+            offer: None,
+            restore: FocusRestore::default(),
+            opener: Box::new(SystemOpener),
+        }
+    }
+}
+
+impl UpdateUi {
+    /// Takes note of a new status: remembers the offer, forgets a confirmation (the service has
+    /// acted or moved on) and the answer to an earlier command.
+    pub fn observe(&mut self, status: &UpdateStatus) {
+        self.confirm = None;
+        self.feedback = None;
+        match status {
+            UpdateStatus::Available { info, .. } => {
+                self.offer = Some(info.clone());
+                self.rejected_retried = false;
+            }
+            UpdateStatus::Downloading { .. }
+            | UpdateStatus::Ready
+            | UpdateStatus::Applying
+            | UpdateStatus::Failed { .. } => {}
+            UpdateStatus::Disabled
+            | UpdateStatus::Idle { .. }
+            | UpdateStatus::Checking
+            | UpdateStatus::UpToDate
+            | UpdateStatus::RestartRequired { .. }
+            | UpdateStatus::InstallerLaunched { .. }
+            | UpdateStatus::ManualInstall { .. }
+            | UpdateStatus::Deferred { .. } => self.rejected_retried = false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_opener(mut self, opener: impl Opener + 'static) -> Self {
+        self.opener = Box::new(opener);
+        self
+    }
+}
+
+// ---- what the dialog says ------------------------------------------------------------------------
+
+/// One button of the dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Button {
+    pub id: &'static str,
+    pub label: String,
+    pub message: Message,
+    /// The first, highlighted choice.
+    pub primary: bool,
+}
+
+impl Button {
+    fn primary(id: &'static str, label: impl Into<String>, message: Message) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            message,
+            primary: true,
+        }
+    }
+
+    fn plain(id: &'static str, label: impl Into<String>, message: Message) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            message,
+            primary: false,
+        }
+    }
+}
+
+/// The content of the dialog, as plain values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// Names the kind of dialog; widget state is reset when it changes (see `ModalKeys`).
+    pub scope: &'static str,
+    pub title: String,
+    pub lines: Vec<String>,
+    /// Release notes, plain text.
+    pub notes: Option<String>,
+    /// A command to copy.
+    pub command: Option<String>,
+    /// Bytes done and total of a download.
+    pub progress: Option<(u64, u64)>,
+    pub feedback: Option<String>,
+    pub buttons: Vec<Button>,
+    /// What Escape does.
+    pub cancel: Message,
+    /// What Enter does when nothing is focused.
+    pub default: Option<Message>,
+    /// The button that has focus when the dialog appears: a safe one.
+    pub focus: &'static str,
+}
+
+impl Model {
+    fn new(
+        scope: &'static str,
+        title: impl Into<String>,
+        cancel: Message,
+        focus: &'static str,
+    ) -> Self {
+        Self {
+            scope,
+            title: title.into(),
+            lines: Vec::new(),
+            notes: None,
+            command: None,
+            progress: None,
+            feedback: None,
+            buttons: Vec::new(),
+            cancel,
+            default: None,
+            focus,
+        }
+    }
+
+    fn line(mut self, line: impl Into<String>) -> Self {
+        self.lines.push(line.into());
+        self
+    }
+
+    fn button(mut self, button: Button) -> Self {
+        self.buttons.push(button);
+        self
+    }
+
+    fn close_button() -> Button {
+        Button::plain(ids::CLOSE, strings::UPDATE_CLOSE, Message::Close)
+    }
+
+    /// The labels of the buttons, in order.
+    #[cfg(test)]
+    pub fn labels(&self) -> Vec<&str> {
+        self.buttons
+            .iter()
+            .map(|button| button.label.as_str())
+            .collect()
+    }
+
+    /// Whether any status or notice has a dialog (the same answer as [`Model::build`] being
+    /// `Some`, without building it).
+    fn exists(updates: &Updates) -> bool {
+        updates.msi_result.is_some()
+            || !matches!(
+                updates.status,
+                UpdateStatus::Disabled
+                    | UpdateStatus::Idle { .. }
+                    | UpdateStatus::Checking
+                    | UpdateStatus::UpToDate
+            )
+    }
+
+    /// The dialog for what the service reports now, `None` when there is nothing to ask.
+    pub fn build(updates: &Updates) -> Option<Self> {
+        let control = updates.control.as_ref()?;
+        let kind = control.install_kind();
+        let ui = &updates.ui;
+        let mut model = if let Some(result) = &updates.msi_result {
+            Self::installer_result(result)
+        } else if let Some(confirm) = &ui.confirm {
+            Self::confirmation(confirm)
+        } else {
+            match &updates.status {
+                UpdateStatus::Disabled
+                | UpdateStatus::Idle { .. }
+                | UpdateStatus::Checking
+                | UpdateStatus::UpToDate => return None,
+                UpdateStatus::Available { info, .. } => Self::details(info, &kind),
+                UpdateStatus::Downloading { done, total } => Self::downloading(*done, *total),
+                UpdateStatus::Ready | UpdateStatus::Applying => Self::installing(None),
+                UpdateStatus::InstallerLaunched { .. } => {
+                    Self::installing(Some(strings::UPDATE_LAUNCHED_LINE))
+                }
+                UpdateStatus::RestartRequired { version } => {
+                    Self::restart(version, updates.activity.active())
+                }
+                UpdateStatus::ManualInstall { version, package } => Self::manual(version, package),
+                UpdateStatus::Deferred { version, until } => Self::deferred(version, *until),
+                UpdateStatus::Failed { error, retryable } => {
+                    Self::failed(error, *retryable, ui, &kind)
+                }
+            }
+        };
+        model.feedback = ui.feedback.map(str::to_owned);
+        Some(model)
+    }
+
+    fn details(info: &UpdateInfo, kind: &InstallKind) -> Self {
+        let installable = !matches!(kind, InstallKind::Unknown);
+        let mut model = Self::new(
+            "update-details",
+            strings::UPDATE_DETAILS_TITLE,
+            Message::Close,
+            ids::CLOSE,
+        )
+        .line(strings::update_versions_line(&info.running, &info.version));
+        if let Some(size) = info.download_size {
+            model = model.line(strings::update_size_line(size));
+        }
+        model = model.line(kind_sentence(kind));
+        let notes = info
+            .release_notes
+            .as_deref()
+            .map(PlainText::clean)
+            .filter(|notes| !notes.is_empty());
+        model.notes = Some(notes.unwrap_or_else(|| strings::UPDATE_NO_NOTES.to_owned()));
+        if installable {
+            model = model.button(Button::primary(
+                ids::INSTALL,
+                install_label(kind),
+                Message::Install,
+            ));
+            model.default = Some(Message::Install);
+        }
+        model = model
+            .button(Button::plain(
+                ids::REMIND,
+                strings::UPDATE_REMIND_TOMORROW,
+                Message::RemindTomorrow,
+            ))
+            .button(Button::plain(
+                ids::SKIP,
+                strings::UPDATE_SKIP_VERSION,
+                Message::Skip,
+            ));
+        if opener::release_page(info).is_some() {
+            model = model.button(release_button());
+        }
+        model.button(Self::close_button())
+    }
+
+    fn confirmation(confirm: &Confirm) -> Self {
+        let mut model = Self::new(
+            "update-confirm",
+            strings::UPDATE_CONFIRM_TITLE,
+            Message::Back,
+            ids::BACK,
+        );
+        if confirm.sessions > 0 {
+            model = model.line(strings::update_confirm_sessions(confirm.sessions));
+        }
+        if let Some(scope) = confirm.msi {
+            model = model.line(strings::UPDATE_CONFIRM_MSI);
+            if scope == MsiScope::PerMachine {
+                model = model.line(strings::UPDATE_KIND_MSI_MACHINE);
+            }
+        }
+        if confirm.sessions > 0 {
+            model = model.line(match confirm.next_start {
+                NextStart::Offered => strings::UPDATE_CONFIRM_NEXT_START,
+                NextStart::Hidden => strings::UPDATE_CONFIRM_NO_NEXT_START,
+            });
+        }
+        let proceed = if confirm.sessions > 0 {
+            strings::update_close_sessions_and_install(confirm.sessions)
+        } else {
+            strings::UPDATE_CLOSE_AND_INSTALL.to_owned()
+        };
+        model = model.button(Button::primary(ids::PROCEED, proceed, Message::Proceed));
+        if confirm.sessions > 0 && confirm.next_start == NextStart::Offered {
+            model = model.button(Button::plain(
+                ids::NEXT_START,
+                strings::UPDATE_INSTALL_NEXT_START,
+                Message::InstallNextStart,
+            ));
+        }
+        model.button(Button::plain(
+            ids::BACK,
+            strings::UPDATE_CONFIRM_CANCEL,
+            Message::Back,
+        ))
+    }
+
+    fn downloading(done: u64, total: u64) -> Self {
+        let percent = view::percent(done, total);
+        let mut model = Self::new(
+            "update-progress",
+            strings::UPDATE_DOWNLOADING_TITLE,
+            Message::Close,
+            ids::CLOSE,
+        )
+        .line(strings::update_progress_line(done, total, percent))
+        .line(strings::UPDATE_DOWNLOAD_CONTINUES)
+        .button(Button::primary(
+            ids::CANCEL,
+            strings::UPDATE_CANCEL_DOWNLOAD,
+            Message::CancelDownload,
+        ))
+        .button(Self::close_button());
+        model.progress = Some((done, total));
+        model
+    }
+
+    fn installing(line: Option<&'static str>) -> Self {
+        Self::new(
+            "update-installing",
+            strings::UPDATE_INSTALLING_TITLE,
+            Message::Close,
+            ids::CLOSE,
+        )
+        .line(line.unwrap_or(strings::UPDATE_INSTALLING_LINE))
+        .button(Self::close_button())
+    }
+
+    fn restart(version: &semver::Version, sessions: usize) -> Self {
+        let mut model = Self::new(
+            "update-restart",
+            strings::UPDATE_RESTART_TITLE,
+            Message::Close,
+            ids::LATER,
+        )
+        .line(strings::update_restart_line(version));
+        if sessions > 0 {
+            model = model.line(strings::update_restart_sessions(sessions));
+        } else {
+            // Nothing is lost by a restart: Enter may do it.
+            model.default = Some(Message::RestartNow);
+        }
+        model
+            .button(Button::primary(
+                ids::RESTART,
+                strings::UPDATE_RESTART_NOW,
+                Message::RestartNow,
+            ))
+            .button(Button::plain(
+                ids::LATER,
+                strings::UPDATE_RESTART_LATER,
+                Message::Close,
+            ))
+    }
+
+    fn manual(version: &semver::Version, package: &Path) -> Self {
+        let mut model = Self::new(
+            "update-manual",
+            strings::UPDATE_MANUAL_TITLE,
+            Message::Close,
+            ids::CLOSE,
+        )
+        .line(strings::update_manual_line(version, package))
+        .line(strings::UPDATE_MANUAL_RUN)
+        .button(Button::primary(
+            ids::COPY,
+            strings::UPDATE_COPY_COMMAND,
+            Message::CopyCommand,
+        ))
+        .button(Self::close_button());
+        model.command = Some(install_command(package));
+        model
+    }
+
+    fn deferred(version: &semver::Version, until: DeferredUntil) -> Self {
+        Self::new(
+            "update-deferred",
+            strings::update_waiting_title(version),
+            Message::Close,
+            ids::CLOSE,
+        )
+        .line(match until {
+            DeferredUntil::NextStart => strings::UPDATE_WAITING_NEXT_START,
+            DeferredUntil::SessionsClose => strings::UPDATE_WAITING_SESSIONS,
+        })
+        .button(Button::primary(
+            ids::INSTALL,
+            strings::UPDATE_INSTALL_NOW,
+            Message::Install,
+        ))
+        .button(Self::close_button())
+    }
+
+    fn failed(error: &UpdateFailure, retryable: bool, ui: &UpdateUi, kind: &InstallKind) -> Self {
+        let class = FailureClass::of(error);
+        if class == FailureClass::Paused {
+            return Self::new(
+                "update-paused",
+                strings::UPDATE_PAUSED_TITLE,
+                Message::Close,
+                ids::CLOSE,
+            )
+            .line(class.sentence())
+            .button(Button::primary(
+                ids::RESUME,
+                strings::UPDATE_RESUME,
+                Message::Install,
+            ))
+            .button(Self::close_button());
+        }
+        let title = match error {
+            UpdateFailure::Check(_) => strings::UPDATE_CHECK_FAILED_TITLE,
+            UpdateFailure::Install(_) => strings::UPDATE_FAILED_TITLE,
+        };
+        let mut model =
+            Self::new("update-failed", title, Message::Close, ids::CLOSE).line(class.sentence());
+        // A rejected download is tried once more by hand; more would only repeat it.
+        let retry = retryable || (class.is_rejection() && !ui.rejected_retried);
+        if retry && !matches!(kind, InstallKind::Unknown) {
+            model = model.button(Button::primary(
+                ids::RETRY,
+                strings::UPDATE_RETRY,
+                Message::Retry,
+            ));
+        }
+        if class.offers_log() {
+            model = model.button(Button::plain(
+                ids::LOG,
+                strings::UPDATE_OPEN_LOG_FOLDER,
+                Message::OpenLogFolder,
+            ));
+        }
+        let page = ui.offer.as_deref().and_then(opener::release_page);
+        if class.offers_release_page() && page.is_some() {
+            model = model.button(release_button());
+        }
+        model.button(Self::close_button())
+    }
+
+    fn installer_result(result: &MsiInstallResult) -> Self {
+        let mut model = match result {
+            MsiInstallResult::Succeeded { version } => Self::new(
+                "update-notice",
+                strings::update_notice_installed_title(version),
+                Message::DismissNotice,
+                ids::CLOSE,
+            )
+            .line(strings::UPDATE_NOTICE_INSTALLED_LINE),
+            MsiInstallResult::Failed {
+                version,
+                status,
+                log,
+            } => Self::new(
+                "update-notice",
+                strings::update_notice_failed_title(version),
+                Message::DismissNotice,
+                ids::CLOSE,
+            )
+            .line(status.to_string())
+            .line(view::installer_next_step(*status))
+            .line(strings::update_notice_log_line(log))
+            .button(Button::primary(
+                ids::LOG,
+                strings::UPDATE_OPEN_LOG_FOLDER,
+                Message::OpenLogFolder,
+            )),
+        };
+        model.buttons.push(Button::plain(
+            ids::CLOSE,
+            strings::UPDATE_CLOSE,
+            Message::DismissNotice,
+        ));
+        model
+    }
+
+    /// Draws the dialog with its key contract.
+    pub fn into_view<'a>(self) -> Element<'a, Message> {
+        let mut content = column![text(self.title).size(18)].spacing(8);
+        for line in self.lines {
+            content = content.push(text(line).size(13));
+        }
+        if let Some((done, total)) = self.progress {
+            let fraction = view::percent(done, total).map_or(0.0, f32::from);
+            content = content.push(progress_bar(0.0..=100.0, fraction));
+        }
+        if let Some(command) = self.command {
+            content = content.push(
+                container(text(command).size(13).font(Font::MONOSPACE))
+                    .padding(8)
+                    .width(Length::Fill)
+                    .style(container::bordered_box),
+            );
+        }
+        if let Some(notes) = self.notes {
+            content = content
+                .push(text(strings::UPDATE_NOTES_HEADING).size(14))
+                .push(
+                    container(scrollable(container(text(notes).size(13)).padding(8)))
+                        .height(Length::Fixed(NOTES_HEIGHT))
+                        .width(Length::Fill)
+                        .style(container::bordered_box),
+                );
+        }
+        if let Some(feedback) = self.feedback {
+            content = content.push(text(feedback).size(13));
+        }
+        let buttons = self.buttons.into_iter().map(|button| {
+            let widget = key_button(text(button.label))
+                .id(button.id)
+                .on_press(button.message);
+            let widget = if button.primary {
+                widget
+            } else {
+                widget.style(button::secondary)
+            };
+            Element::from(widget)
+        });
+        content =
+            content.push(row![space::horizontal(), row(buttons).spacing(8).wrap()].spacing(8));
+        let dialog: Element<'a, Message> = container(content)
+            .padding(16)
+            .max_width(DIALOG_WIDTH)
+            .style(container::rounded_box)
+            .into();
+        ModalKeys::new(self.scope)
+            .cancel(self.cancel)
+            .default_action_maybe(self.default)
+            .wrap(dialog)
+    }
+}
+
+fn release_button() -> Button {
+    Button::plain(
+        ids::RELEASE,
+        strings::UPDATE_RELEASE_PAGE,
+        Message::ReleasePage,
+    )
+}
+
+/// What installing does for this install type.
+fn kind_sentence(kind: &InstallKind) -> &'static str {
+    match kind {
+        InstallKind::Msi {
+            scope: MsiScope::PerUser,
+        } => strings::UPDATE_KIND_MSI_USER,
+        InstallKind::Msi {
+            scope: MsiScope::PerMachine,
+        } => strings::UPDATE_KIND_MSI_MACHINE,
+        InstallKind::PortableZip | InstallKind::PortableTarball | InstallKind::AppImage { .. } => {
+            strings::UPDATE_KIND_SWAP
+        }
+        InstallKind::Deb => strings::UPDATE_KIND_DEB,
+        InstallKind::Unknown => strings::UPDATE_KIND_UNKNOWN,
+    }
+}
+
+/// A deb is only downloaded; everything else installs.
+fn install_label(kind: &InstallKind) -> &'static str {
+    match kind {
+        InstallKind::Deb => strings::UPDATE_DOWNLOAD_NOW,
+        _ => strings::UPDATE_INSTALL_NOW,
+    }
+}
+
+/// `sudo apt install <package>`, the path quoted for a shell. An absolute path works from any
+/// folder, which `./<file>` would not.
+pub fn install_command(package: &Path) -> String {
+    let path = package.to_string_lossy();
+    let plain = !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | ':'));
+    let quoted = if plain {
+        path.into_owned()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    };
+    format!("{} {quoted}", strings::UPDATE_DEB_INSTALL_COMMAND)
+}
+
+/// The sentence for a command the service did not take; `None` when it did.
+fn feedback_of(outcome: &CommandOutcome) -> Option<&'static str> {
+    match outcome {
+        CommandOutcome::Accepted | CommandOutcome::NeedsConfirmation { .. } => None,
+        CommandOutcome::Busy => Some(strings::UPDATE_FEEDBACK_BUSY),
+        CommandOutcome::Refused(refusal) => Some(match refusal {
+            Refusal::Disabled => strings::UPDATE_FEEDBACK_DISABLED,
+            Refusal::NoUpdate => strings::UPDATE_FEEDBACK_NO_UPDATE,
+            Refusal::RestartPending => strings::UPDATE_FEEDBACK_RESTART_PENDING,
+            Refusal::NotAutomatic => strings::UPDATE_FEEDBACK_NOT_AUTOMATIC,
+            Refusal::NothingToCancel => strings::UPDATE_FEEDBACK_NOTHING_TO_CANCEL,
+            Refusal::ShutDown => strings::UPDATE_FEEDBACK_SHUT_DOWN,
+        }),
+    }
+}
+
+// ---- what the buttons do -------------------------------------------------------------------------
+
+/// Where focus is now: the kind of dialog and its focused button; a change means a new dialog
+/// that has to ask for its own initial focus.
+pub(super) type FocusTarget = Option<(&'static str, &'static str)>;
+
+impl Updates {
+    /// The status line with the update indicator after it, when there is one.
+    pub fn status_line<'a, M: 'a>(
+        &'a self,
+        line: Element<'a, M>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        match self.indicator() {
+            Some(indicator) => row![line, indicator.view().map(wrap)]
+                .align_y(iced::Alignment::Center)
+                .into(),
+            None => line,
+        }
+    }
+
+    /// What the status line says about updates: the one-time installer result first, then the
+    /// state of the service.
+    pub fn indicator(&self) -> Option<Indicator> {
+        self.control.as_ref()?;
+        match &self.msi_result {
+            Some(result) => Some(Indicator::of_notice(result)),
+            None => Indicator::of_status(&self.status),
+        }
+    }
+
+    /// Draws the dialog over `base` when it is up.
+    pub fn overlay<'a, M: 'a>(
+        &self,
+        base: Element<'a, M>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        if !self.ui.open {
+            return base;
+        }
+        match Model::build(self) {
+            Some(model) => dialogs::modal(base, model.into_view().map(wrap)),
+            None => base,
+        }
+    }
+
+    /// Whether the dialog is up: a modal over the main window.
+    pub fn is_modal(&self) -> bool {
+        self.ui.open && self.control.is_some() && Model::exists(self)
+    }
+
+    pub(super) fn focus_target(&self) -> FocusTarget {
+        if !self.ui.open {
+            return None;
+        }
+        Model::build(self).map(|model| (model.scope, model.focus))
+    }
+
+    /// Asks for the initial focus of a dialog that just changed (a confirmation, a failure).
+    fn refocus(&self, before: FocusTarget) -> Task<Message> {
+        match self.focus_target() {
+            Some((scope, focus)) if before.is_none_or(|(old, _)| old != scope) => {
+                iced::widget::operation::focus(Id::new(focus))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// A status arrived: the UI notes it, and an open dialog that has nothing left to show
+    /// closes.
+    pub(super) fn ui_status_changed(&mut self, before: FocusTarget) -> Task<Message> {
+        let status = self.status.clone();
+        self.ui.observe(&status);
+        if self.ui.open && !Model::exists(self) {
+            return self.close_dialog();
+        }
+        self.refocus(before)
+    }
+
+    /// Applies a message of the update UI.
+    pub(super) fn ui_update(&mut self, message: Message) -> Task<Message> {
+        let before = self.focus_target();
+        let close = match message {
+            Message::Remembered(id) => {
+                if self.ui.open {
+                    self.ui.restore.remember(id);
+                }
+                return Task::none();
+            }
+            Message::Open => return self.open_dialog(),
+            Message::Close => true,
+            Message::DismissNotice => {
+                self.take_msi_result();
+                true
+            }
+            Message::Back => {
+                self.ui.confirm = None;
+                self.ui.feedback = None;
+                false
+            }
+            Message::Install => self.install(),
+            Message::Proceed => self.proceed(),
+            Message::InstallNextStart => self.install_next_start(),
+            Message::RemindTomorrow => self.remind_tomorrow(),
+            Message::Skip => self.skip(),
+            Message::CancelDownload => self.cancel_download(),
+            Message::Retry => self.retry(),
+            Message::ReleasePage => {
+                self.open_release_page();
+                false
+            }
+            Message::OpenLogFolder => {
+                self.open_log_folder();
+                false
+            }
+            Message::CopyCommand => return self.copy_command(),
+            Message::Event(_) | Message::HealthTimer | Message::RestartNow => false,
+        };
+        if close {
+            return self.close_dialog();
+        }
+        self.refocus(before)
+    }
+
+    fn open_dialog(&mut self) -> Task<Message> {
+        if !Model::exists(self) || self.control.is_none() {
+            return Task::none();
+        }
+        let first = !self.ui.open;
+        self.ui.open = true;
+        self.ui.confirm = None;
+        self.ui.feedback = None;
+        let Some(model) = Model::build(self) else {
+            return Task::none();
+        };
+        let focus = iced::widget::operation::focus(Id::new(model.focus));
+        if first {
+            // Ask what has focus before the dialog is drawn, so closing can give it back.
+            FocusRestore::capture()
+                .map(Message::Remembered)
+                .chain(focus)
+        } else {
+            focus
+        }
+    }
+
+    fn close_dialog(&mut self) -> Task<Message> {
+        if !self.ui.open {
+            return Task::none();
+        }
+        self.ui.open = false;
+        self.ui.confirm = None;
+        self.ui.feedback = None;
+        self.ui.restore.restore()
+    }
+
+    /// "Install now", "Resume" and the retry of an install. Returns whether the dialog closes.
+    fn install(&mut self) -> bool {
+        self.ui.feedback = None;
+        let Some(control) = self.control.clone() else {
+            return false;
+        };
+        let kind = control.install_kind();
+        if let InstallKind::Msi { scope } = &kind
+            && self.ui.confirm.is_none()
+        {
+            // Windows Installer needs Transitus closed: say so before anything starts.
+            self.ui.confirm = Some(Confirm {
+                sessions: self.activity.active(),
+                msi: Some(*scope),
+                next_start: next_start_for(control.as_ref(), &kind),
+            });
+            return false;
+        }
+        self.settle_install(control.as_ref(), &kind, control.install())
+    }
+
+    /// Acts on the answer to `install`.
+    fn settle_install(
+        &mut self,
+        control: &dyn UpdateControl,
+        kind: &InstallKind,
+        outcome: CommandOutcome,
+    ) -> bool {
+        match outcome {
+            CommandOutcome::NeedsConfirmation { .. } if matches!(kind, InstallKind::Deb) => {
+                // A deb is only downloaded: no session closes, so there is nothing to confirm.
+                let outcome = control.confirm_install();
+                self.settle(&outcome)
+            }
+            CommandOutcome::NeedsConfirmation { sessions } => {
+                self.ui.confirm = Some(Confirm {
+                    sessions,
+                    msi: match kind {
+                        InstallKind::Msi { scope } => Some(*scope),
+                        _ => None,
+                    },
+                    next_start: next_start_for(control, kind),
+                });
+                false
+            }
+            other => self.settle(&other),
+        }
+    }
+
+    /// Notes why the service did not take a command; `false` (the dialog stays).
+    fn settle(&mut self, outcome: &CommandOutcome) -> bool {
+        self.ui.feedback = feedback_of(outcome);
+        if matches!(outcome, CommandOutcome::Accepted) {
+            self.ui.confirm = None;
+        }
+        false
+    }
+
+    /// The confirmation's primary button.
+    fn proceed(&mut self) -> bool {
+        let Some(control) = self.control.clone() else {
+            return false;
+        };
+        let Some(confirm) = self.ui.confirm.clone() else {
+            return false;
+        };
+        self.ui.feedback = None;
+        let kind = control.install_kind();
+        if confirm.sessions > 0 {
+            let outcome = control.confirm_install();
+            self.settle(&outcome)
+        } else {
+            self.settle_install(control.as_ref(), &kind, control.install())
+        }
+    }
+
+    /// The other answer of "close N sessions": install when Transitus starts next.
+    fn install_next_start(&mut self) -> bool {
+        let Some(control) = self.control.clone() else {
+            return false;
+        };
+        self.ui.feedback = None;
+        match control.install_on_next_start() {
+            CommandOutcome::Accepted => {
+                self.ui.confirm = None;
+                true
+            }
+            outcome => {
+                if outcome == CommandOutcome::Refused(Refusal::NotAutomatic)
+                    && let Some(confirm) = &mut self.ui.confirm
+                {
+                    confirm.next_start = NextStart::Hidden;
+                }
+                self.ui.feedback = feedback_of(&outcome);
+                false
+            }
+        }
+    }
+
+    fn remind_tomorrow(&mut self) -> bool {
+        let Some(control) = self.control.clone() else {
+            return false;
+        };
+        let outcome = control.remind_later(REMIND_DELAY);
+        self.settle(&outcome);
+        outcome == CommandOutcome::Accepted
+    }
+
+    fn skip(&mut self) -> bool {
+        let (Some(control), Some(offer)) = (self.control.clone(), &self.ui.offer) else {
+            return false;
+        };
+        let outcome = control.skip_version(&offer.version);
+        self.settle(&outcome);
+        outcome == CommandOutcome::Accepted
+    }
+
+    fn cancel_download(&mut self) -> bool {
+        let Some(control) = self.control.clone() else {
+            return false;
+        };
+        let outcome = control.cancel();
+        self.settle(&outcome)
+    }
+
+    /// Tries a failed check or install again.
+    fn retry(&mut self) -> bool {
+        let UpdateStatus::Failed { error, .. } = self.status.clone() else {
+            return false;
+        };
+        if FailureClass::of(&error).is_rejection() {
+            self.ui.rejected_retried = true;
+        }
+        match error {
+            UpdateFailure::Check(_) => {
+                let Some(control) = self.control.clone() else {
+                    return false;
+                };
+                let outcome = control.check_now();
+                self.settle(&outcome)
+            }
+            UpdateFailure::Install(_) => self.install(),
+        }
+    }
+
+    fn open_release_page(&mut self) {
+        let Some(link) = self.ui.offer.as_deref().and_then(opener::release_page) else {
+            return;
+        };
+        self.ui.feedback = match self.ui.opener.open_url(&link) {
+            Ok(()) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not open the release page");
+                Some(strings::UPDATE_FEEDBACK_OPEN_FAILED)
+            }
+        };
+    }
+
+    /// The folder of the installer log for an installer result, the app's log folder otherwise.
+    fn open_log_folder(&mut self) {
+        let dir = match &self.msi_result {
+            Some(result) => view::installer_log_dir(result).map(Path::to_path_buf),
+            None => self
+                .paths
+                .as_ref()
+                .map(|paths| paths.log_dir().to_path_buf()),
+        };
+        let Some(dir) = dir else {
+            return;
+        };
+        self.ui.feedback = match self.ui.opener.open_folder(&dir) {
+            Ok(()) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not open the log folder");
+                Some(strings::UPDATE_FEEDBACK_OPEN_FAILED)
+            }
+        };
+    }
+
+    fn copy_command(&mut self) -> Task<Message> {
+        match &self.status {
+            UpdateStatus::ManualInstall { package, .. } => {
+                iced::clipboard::write(install_command(package))
+            }
+            _ => Task::none(),
+        }
+    }
+}
+
+/// Whether "Install on next start" is worth offering: the install type installs by itself and
+/// the running build is a release (a development build never installs by itself).
+fn next_start_for(control: &dyn UpdateControl, kind: &InstallKind) -> NextStart {
+    if kind.supports_automatic_install() && control.running_version().pre.is_empty() {
+        NextStart::Offered
+    } else {
+        NextStart::Hidden
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -61,6 +61,14 @@ impl ScriptsPanel {
         PanelId::new(PANEL_ID)
     }
 
+    /// How many script runs are still running (the update service counts them as activity, 15-6).
+    pub fn running(&self) -> usize {
+        self.runs
+            .iter()
+            .filter(|run| run.state == ScriptRunState::Running)
+            .count()
+    }
+
     pub fn set_library(&mut self, root: &Path, scripts: Vec<LibraryScript>) {
         self.root = Some(root.to_owned());
         self.library = scripts;

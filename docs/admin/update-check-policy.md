@@ -2,17 +2,14 @@
 
 Audience: administrators who manage Transitus through the admin policy (Windows registry or Linux policy files)
 
-## Status
-
-In-app update checks and installs are not active in this build: no part of the app calls the update engine yet. The keys below are parsed, range-checked and enforced by the engine, so they take effect as soon as the app uses it, but today they change nothing a user can see. The rest of this page describes the engine's behaviour. The update mode (`UpdateMode`, notify or automatic with a daily install window) is covered in [policy-reference.md](policy-reference.md#update-mode-values) and for users in [updates](../user/updates.md)
-
 ## What it does
 
-Transitus looks for new releases by asking the release server (`gitlab.wobig.tech`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest. The request carries nothing but a `User-Agent` of `Transitus/<version>`. Pre-release tags are ignored. Nothing is downloaded or installed by the check itself
+Transitus looks for new releases by asking the release server (`gitlab.wobig.tech`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest and its signature. The request carries nothing but a `User-Agent` of `Transitus/<version>`. Pre-release tags are ignored. A check announces the update in the status bar and in Settings, and installs nothing by itself. Users install it from the notice, and what happens next depends on the install type and the update mode ([updates](../user/updates.md), [update mode](policy-reference.md#update-mode-values))
 
-- Interval: a check every 24 hours unless the policy sets another interval
-- Proxy: the system proxy settings, unless a custom proxy is configured, unless the `proxy` policy manages it, which wins over both
-- Rate limits: a server answer of 429 or 503 is retried a few times, honoring `Retry-After`, and is then given up until the next interval
+- Interval: a background check every 24 hours unless the policy sets another interval. The first one waits at least a minute after start
+- Proxy: the system proxy settings, unless a custom proxy is configured, unless the `proxy` policy manages it, which wins over both. See [Proxy and firewall](#proxy-and-firewall)
+- Rate limits: a server answer of 429, 502, 503 or 504 is retried a few times, honoring `Retry-After`, and is then given up until the next interval
+- Signatures: the manifest is verified against the minisign keys built into Transitus at check time, and again before an install. A release that fails is never announced. There is no setting to switch the verification off or to point Transitus at another server
 
 ## Setting it
 
@@ -20,5 +17,69 @@ Transitus looks for new releases by asking the release server (`gitlab.wobig.tec
 | --- | --- | --- |
 | Turn checks off | `UpdatesEnabled` DWORD `0` (`1` keeps them on and locks that) | `updates_enabled = false` (`true` keeps them on and locks that) |
 | Check interval | `UpdateCheckIntervalHours` DWORD `1` to `720` | `update_check_interval_hours = 1` to `720` |
+| Update mode | `UpdateMode` and the install window values, see [policy-reference.md](policy-reference.md#update-mode-values) | `[update_mode]`, see [policy-reference.md](policy-reference.md#update-mode-values) |
 
-With checks turned off Transitus makes no request to the update server at all. Any other value (a DWORD other than 0 or 1 for the switch, an interval outside 1 to 720 hours, a wrong TOML type) is ignored: the setting stays unmanaged and the problem is reported as a policy issue
+What users see
+
+| Policy | In Settings | Effect |
+| --- | --- | --- |
+| `UpdatesEnabled` = 0 | The Updates section shows only **Updates are turned off by your administrator** | No request to the update server at all, manual **Check now** included. Installs are refused. `transitus --check-for-updates` reports `disabled` |
+| `UpdatesEnabled` = 1 | **Background checks** is on and locked | Users cannot turn the schedule off |
+| Not set | **Background checks** is the user's choice, on by default | Checks run, and the user can also run **Check now** |
+| `UpdateCheckIntervalHours`, `UpdateMode` | The row shows the value and is locked | |
+
+Any other value (a DWORD other than 0 or 1 for the switch, an interval outside 1 to 720 hours, a wrong TOML type) is ignored: the setting stays unmanaged and the problem is reported as a policy issue
+
+## Keep updates off on centrally managed machines
+
+When you deploy the MSI or the deb yourself, turn the in-app updater off and roll out new versions through your tooling
+
+1. Set `UpdatesEnabled` = 0 (Windows) or `updates_enabled = false` (Linux). Groups of machines can be handled with the [Group Policy template](policy-reference.md#group-policy-templates)
+2. Deploy each new MSI with your software distribution tool. A newer MSI replaces the installed version, see [deployment.md](deployment.md#upgrade-and-downgrade)
+
+A per-machine MSI never installs an update on its own, but a user can start one from the notice and approve the UAC prompt, and a per-user MSI or a portable copy installs by itself in automatic mode. `UpdatesEnabled` = 0 stops all of these before anything is downloaded. Setting only `UpdateMode` = `Notify` leaves users free to start an install
+
+## Proxy and firewall
+
+Update traffic follows the proxy order in [deployment.md](deployment.md#proxy-configuration). What the updater can use
+
+- With the proxy on `System`, the proxy comes from the environment (`ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, any case, with `NO_PROXY`) and, on Windows when none of these is set, from the current user's Internet Settings (`ProxyEnable`, `ProxyServer`, `ProxyOverride`)
+- PAC files and WPAD auto-detection are not supported. Where a proxy is only reachable through a PAC file, set a custom proxy by policy
+- Proxy credentials are not used for update traffic. A proxy that needs a user name and password for this traffic blocks it, so allow `gitlab.wobig.tech` without authentication
+- A SOCKS policy proxy resolves the server name at the proxy
+
+Allow outbound https (TCP 443) to `gitlab.wobig.tech`. The release API and the package downloads are both served from that origin (`/api/v4/projects/applications%2Ftransitus/...`). Transitus follows at most three redirects, so if a download is handed over to another host (for example object storage behind the release server), allow that host too
+
+## Check from a script
+
+`transitus --check-for-updates [--json]` runs one check and prints one line, for deployment scripts and monitoring. It must be the first argument. It only checks: it downloads and installs nothing, writes no update state, opens no window and is safe while Transitus runs. It uses the settings the app would use, policy and proxy included, and a release build only asks the official server. The user switch for background checks does not apply, a policy `UpdatesEnabled` = 0 does
+
+```text
+transitus 0.90.0: up to date
+transitus 0.90.0: update available 0.91.0 (portable)
+transitus 0.90.0: updates are turned off by policy
+transitus 0.90.0: check failed (network)
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Up to date, or nothing published yet |
+| 10 | A newer release with a valid signature is available |
+| 11 | Updates are turned off by policy, no request was made |
+| 12 | The check failed |
+| 2 | Usage error: an unknown or repeated argument |
+| 1 | Internal error: the data folder or the settings could not be read |
+
+These are not the exit codes of `transitus-cli`. In the text line the word in brackets for an available update is the install type: `msi_per_user`, `msi_per_machine`, `portable`, `appimage`, `deb` or `unknown`. The class after a failure is one of `network`, `proxy`, `rate_limited`, `server`, `invalid_release`, `untrusted` or `storage`
+
+`--json` prints one JSON object on one line, with `latest_version` and `error_class` as `null` when they do not apply
+
+```json
+{"status":"available","current_version":"0.90.0","latest_version":"0.91.0","install_kind":"portable","error_class":null}
+```
+
+`status` is `up_to_date`, `available`, `disabled` or `failed`. Standard output never carries URLs or error text. The reason for a failure goes to standard error. On Windows `transitus.exe` writes to the calling console or pipe, like `--run-script`
+
+## Roll back a portable or AppImage update
+
+After a portable or AppImage update that does not start well, `transitus --rollback-update` restores the previous version without asking. It works only until the new version has had a healthy start, prints `transitus: rolled back from <new> to <old>; start Transitus again` and exits 0. It exits 2 when no update is waiting for a healthy start and 3 when the files could not be moved back. The MSI and the Debian package have no such copy ([updates](../user/updates.md#if-the-new-version-does-not-start))

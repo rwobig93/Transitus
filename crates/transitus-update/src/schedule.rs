@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use transitus_core::settings::{TimeWindow, UpdateMode};
 
@@ -38,6 +38,9 @@ impl StopSignal {
 /// `settings().interval`, handing each result to a callback. A failed check waits for the next
 /// interval like any other. When updates are disabled by policy the callback receives
 /// [`UpdateCheckResult::Disabled`] once and the thread ends.
+///
+/// [`UpdateScheduler::start_due`] is the variant `crate::UpdateService` uses: it only says when
+/// a check is due, counted from the persisted last check, and leaves running it to the caller.
 ///
 /// Dropping the scheduler asks the thread to stop; [`UpdateScheduler::stop`] also waits for it
 /// (which can take as long as a check in flight).
@@ -75,6 +78,64 @@ impl UpdateScheduler {
         }
     }
 
+    /// A schedule that keeps background checks `interval` apart counting from the last check,
+    /// wherever it ran: `until_due` reports how long until the next check is due (see
+    /// [`Self::until_due`], usually over the persisted last check, which a manual check also
+    /// moves), and `on_due` runs on this thread whenever one is. The first one waits at least
+    /// `min_delay` after start, and so does the next attempt after `on_due` when the check did
+    /// not happen (the last check did not move). `on_due` only starts a check elsewhere; keep it
+    /// short.
+    ///
+    /// The due time is read again after every wait, so a check made meanwhile pushes the next one
+    /// out instead of adding one.
+    pub fn start_due<D, F>(min_delay: Duration, until_due: D, on_due: F) -> Self
+    where
+        D: Fn() -> Duration + Send + 'static,
+        F: Fn() + Send + 'static,
+    {
+        let signal = Arc::new(StopSignal::default());
+        let thread_signal = Arc::clone(&signal);
+        let thread = thread::Builder::new()
+            .name("update-schedule".into())
+            .spawn(move || {
+                let mut floor = min_delay;
+                loop {
+                    if thread_signal.sleep_or_stopped(floor.max(until_due())) {
+                        return;
+                    }
+                    if !until_due().is_zero() {
+                        floor = Duration::ZERO;
+                        continue;
+                    }
+                    on_due();
+                    floor = min_delay;
+                }
+            })
+            .expect("spawning the update schedule thread");
+        Self {
+            signal,
+            thread: Some(thread),
+        }
+    }
+
+    /// How long until a background check is due when the last one ran at `last_check`: none
+    /// yet, or longer than `interval` ago, is due now. A last check in the future (the clock went
+    /// back, or the persisted state says so) waits one `interval` at most, so the persisted time
+    /// can delay a check but never stop them.
+    pub fn until_due(
+        last_check: Option<SystemTime>,
+        now: SystemTime,
+        interval: Duration,
+    ) -> Duration {
+        let Some(last) = last_check else {
+            return Duration::ZERO;
+        };
+        match now.duration_since(last) {
+            Ok(elapsed) => interval.saturating_sub(elapsed),
+            Err(_) => interval,
+        }
+    }
+
     /// Stops the schedule and waits for the worker to finish.
     pub fn stop(mut self) {
         self.signal.stop();
@@ -99,8 +160,18 @@ impl Drop for UpdateScheduler {
 // session is active - even if the window has closed by then - or at the next app start.
 
 /// Whether any session is open. The app implements it; a `Fn() -> bool` closure does.
+///
+/// Active (15-4): any connected or connecting SSH, Telnet, serial, RDP or VNC session, a running
+/// script, or an SFTP transfer in progress; an idle or disconnected tab is not.
+/// [`crate::ActivitySnapshot`] counts by that definition.
 pub trait SessionActivity: Send + Sync {
     fn any_session_active(&self) -> bool;
+
+    /// How many are active, for "Install and close N sessions"; at least 1 whenever
+    /// [`Self::any_session_active`] is `true`.
+    fn active_sessions(&self) -> usize {
+        usize::from(self.any_session_active())
+    }
 }
 
 impl<F: Fn() -> bool + Send + Sync> SessionActivity for F {
@@ -472,6 +543,7 @@ mod tests {
             enabled,
             interval,
             proxy: ProxyPlan::default(),
+            background_checks: true,
         };
         Arc::new(
             UpdateChecker::new(Version::new(1, 0, 0), settings).with_source(
@@ -532,6 +604,105 @@ mod tests {
         scheduler.stop();
         assert!(receiver.try_recv().is_err(), "reported only once");
         assert_eq!(server.request_count(), 0);
+    }
+
+    #[test]
+    fn until_due_counts_from_the_last_check_and_caps_a_future_one() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let hour = Duration::from_secs(3600);
+        let day = 24 * hour;
+
+        assert_eq!(UpdateScheduler::until_due(None, now, day), Duration::ZERO);
+        assert_eq!(
+            UpdateScheduler::until_due(Some(now - hour), now, day),
+            23 * hour
+        );
+        assert_eq!(
+            UpdateScheduler::until_due(Some(now - day - hour), now, day),
+            Duration::ZERO
+        );
+        assert_eq!(
+            UpdateScheduler::until_due(Some(now + 30 * day), now, day),
+            day,
+            "a last check in the future delays by one interval at most"
+        );
+    }
+
+    /// A schedule over a shared "last check" the test moves, reporting when each tick ran.
+    fn due_schedule(
+        min_delay: Duration,
+        interval: Duration,
+        last: Option<Instant>,
+    ) -> (
+        UpdateScheduler,
+        Arc<Mutex<Option<Instant>>>,
+        mpsc::Receiver<Instant>,
+    ) {
+        let last = Arc::new(Mutex::new(last));
+        let (sender, receiver) = mpsc::channel();
+        let read = Arc::clone(&last);
+        let write = Arc::clone(&last);
+        let scheduler = UpdateScheduler::start_due(
+            min_delay,
+            move || {
+                read.lock()
+                    .unwrap()
+                    .map_or(Duration::ZERO, |at| interval.saturating_sub(at.elapsed()))
+            },
+            move || {
+                // The "check" ran: it moves the last check, as the service does.
+                let now = Instant::now();
+                *write.lock().unwrap() = Some(now);
+                let _ = sender.send(now);
+            },
+        );
+        (scheduler, last, receiver)
+    }
+
+    #[test]
+    fn a_due_schedule_waits_the_minimum_delay_then_keeps_the_interval() {
+        let started = Instant::now();
+        let (scheduler, _, ticks) =
+            due_schedule(Duration::from_millis(50), Duration::from_millis(150), None);
+
+        let first = ticks
+            .recv_timeout(Duration::from_secs(10))
+            .expect("first tick");
+        assert!(first - started >= Duration::from_millis(45));
+        let second = ticks
+            .recv_timeout(Duration::from_secs(10))
+            .expect("second tick");
+        assert!(second - first >= Duration::from_millis(140));
+        scheduler.stop();
+    }
+
+    #[test]
+    fn a_check_within_the_interval_is_not_due_and_a_check_meanwhile_moves_the_next() {
+        let (scheduler, last, ticks) = due_schedule(
+            Duration::from_millis(10),
+            Duration::from_millis(400),
+            Some(Instant::now()),
+        );
+        assert!(
+            ticks.recv_timeout(Duration::from_millis(250)).is_err(),
+            "not due within the interval"
+        );
+        // A manual check now: the next scheduled one counts from it.
+        *last.lock().unwrap() = Some(Instant::now());
+        let moved = Instant::now();
+        let tick = ticks.recv_timeout(Duration::from_secs(10)).expect("tick");
+        assert!(tick - moved >= Duration::from_millis(380));
+        scheduler.stop();
+    }
+
+    #[test]
+    fn stopping_a_due_schedule_returns_promptly_without_a_tick() {
+        let (scheduler, _, ticks) =
+            due_schedule(Duration::from_secs(3600), Duration::from_secs(3600), None);
+        let started = Instant::now();
+        scheduler.stop();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(ticks.try_recv().is_err());
     }
 
     #[test]

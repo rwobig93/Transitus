@@ -79,3 +79,32 @@ fn write_zip(staging_dir: &Path, out_path: &Path) -> Result<()> {
         .with_context(|| format!("failed to finalize `{}`", out_path.display()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_zip_roundtrips_names_and_contents() {
+        let staging = tempfile::tempdir().unwrap();
+        fs::create_dir_all(staging.path().join("sub")).unwrap();
+        fs::write(staging.path().join("a.txt"), "alpha").unwrap();
+        fs::write(staging.path().join("sub").join("b.txt"), "beta").unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        let out = out_dir.path().join("out.zip");
+
+        write_zip(staging.path(), &out).unwrap();
+
+        let mut archive = zip::ZipArchive::new(File::open(&out).unwrap()).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(String::from).collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "sub/", "sub/b.txt"]);
+        let mut text = String::new();
+        archive
+            .by_name("sub/b.txt")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "beta");
+    }
+}

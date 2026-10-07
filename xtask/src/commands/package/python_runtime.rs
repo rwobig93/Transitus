@@ -9,6 +9,7 @@ use super::sha256sums::hash_file;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::Command as Process;
 
@@ -126,20 +127,36 @@ fn download(release: &str, asset: &str, dest: &Path) -> Result<()> {
 /// Extracts a python-build-standalone `install_only` tarball, stripping its
 /// single top-level `python/` directory so `dest` ends up containing
 /// `bin/`/`DLLs/`/`lib/`/... directly.
+///
+/// `.pdb` debug symbols are skipped for every target: the Windows asset
+/// carries about 150 MB of them. The upstream `install_only_stripped` asset
+/// would also drop them, but it changes the pinned sha256 and strips Linux
+/// symbols too.
 fn extract_stripping_top_level_dir(archive_path: &Path, dest: &Path) -> Result<()> {
     let file = fs::File::open(archive_path)
         .with_context(|| format!("failed to open `{}`", archive_path.display()))?;
-    let decoder = flate2::read::GzDecoder::new(file);
+    extract_tar_gz(file, &archive_path.display().to_string(), dest)
+}
+
+/// Unpacks a gzip-compressed tarball read from `reader` (`label` names it in
+/// errors); see [`extract_stripping_top_level_dir`].
+fn extract_tar_gz(reader: impl Read, label: &str, dest: &Path) -> Result<()> {
+    let decoder = flate2::read::GzDecoder::new(reader);
     let mut archive = tar::Archive::new(decoder);
     archive.set_preserve_permissions(true);
 
     for entry in archive
         .entries()
-        .with_context(|| format!("failed to read entries of `{}`", archive_path.display()))?
+        .with_context(|| format!("failed to read entries of `{label}`"))?
     {
-        let mut entry = entry
-            .with_context(|| format!("failed to read an entry of `{}`", archive_path.display()))?;
+        let mut entry = entry.with_context(|| format!("failed to read an entry of `{label}`"))?;
         let entry_path = entry.path()?.into_owned();
+        if entry_path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdb"))
+        {
+            continue;
+        }
         // The archive's only top-level entry is `python/`; strip it so the
         // staged directory's own root is python-build-standalone's `bin/`,
         // `lib/`, etc., not an extra `python/` layer.
@@ -165,6 +182,40 @@ fn extract_stripping_top_level_dir(archive_path: &Path, dest: &Path) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tar_gz(files: &[&str]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for name in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o644);
+            builder.append_data(&mut header, name, &b"x"[..]).unwrap();
+        }
+        let tar = builder.into_inner().unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut encoder, &tar).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn extraction_strips_the_top_level_dir_and_skips_pdb_files() {
+        let archive = tar_gz(&[
+            "python/python.exe",
+            "python/python312.pdb",
+            "python/DLLs/_ssl.pdb",
+            "python/DLLs/_SSL.PDB",
+            "python/lib/pdb.py",
+        ]);
+        let dest = tempfile::tempdir().unwrap();
+
+        extract_tar_gz(&archive[..], "test.tar.gz", dest.path()).unwrap();
+
+        assert!(dest.path().join("python.exe").is_file());
+        assert!(dest.path().join("lib/pdb.py").is_file());
+        assert!(!dest.path().join("python312.pdb").exists());
+        assert!(!dest.path().join("DLLs/_ssl.pdb").exists());
+        assert!(!dest.path().join("DLLs/_SSL.PDB").exists());
+    }
 
     #[test]
     fn parses_repo_manifest() {

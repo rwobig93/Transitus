@@ -270,6 +270,40 @@
 ---@class WaitMatch
 ---@field text string
 
+--- A TCP endpoint and what to send to it.
+---@class ExchangeParams
+---@field data? string # Sent after connecting, before the sending side is closed.
+---@field host string # With `port`, an endpoint listed in the manifest's `network`.
+---@field port integer
+---@field timeout_ms integer # Bounded by the run's own time limit.
+
+--- A program to run and its arguments.
+---@class ExecParams
+---@field args? string[]
+---@field program string # Exactly as listed in the manifest's `exec`; it is started without a shell.
+
+--- What a finished command returned; `status` is null when a signal ended it.
+---@class ExecResult
+---@field status? integer
+---@field stderr string
+---@field stdout string
+
+--- The file or folder an operation works on.
+---@class PathParams
+---@field path string # Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder.
+
+--- The vault entry to read.
+---@class ResolveParams
+---@field id VaultId # Must be listed in the manifest's `vault`.
+
+--- A file and its new content.
+---@class WriteParams
+---@field path string # Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder.
+---@field text string # The whole new content of the file.
+
+--- A vault secret from `transitus.vault.resolve`: it prints as `<secret>`, cannot be turned into other text and is accepted only as the `text` of `tabs.send_text`.
+---@class Secret
+
 ---@class TransitusApi
 ---@field version fun(): ApiVersion # The API version this build serves.
 
@@ -310,9 +344,22 @@
 
 ---@class TransitusVault
 ---@field list fun(): VaultRef[] # Vault entries by id; secrets are never returned.
+---@field resolve fun(params: ResolveParams): Secret # Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one.
+
+---@class TransitusFs
+---@field read fun(params: PathParams): string # Reads a UTF-8 text file of up to 4 MiB. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one.
+---@field write fun(params: WriteParams) # Writes text to a file, replacing its content. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one.
+---@field list fun(params: PathParams): string[] # The sorted names in a folder; a very large folder is cut off. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one.
+
+---@class TransitusProcess
+---@field exec fun(params: ExecParams): ExecResult # Runs a program without a shell and waits for it to end; stdout and stderr are each kept up to 4 MiB. The program is killed when the run is cancelled or out of time. Needs a matching `exec` entry in the script's manifest; fails with `permission_denied` without one.
+
+---@class TransitusNet
+---@field tcp_exchange fun(params: ExchangeParams): string # Connects over TCP, sends `data`, closes the sending side and returns everything the peer sends until it closes, up to 4 MiB. Needs a matching `network` entry in the script's manifest; fails with `permission_denied` without one.
 
 --- The global `transitus` object scripts call.
 ---@class Transitus
+---@field args table<string, string> # The run's arguments, the `KEY=VALUE` pairs of `transitus-cli run-script --arg`; empty when started from the Scripts panel.
 ---@field api TransitusApi
 ---@field sessions TransitusSessions
 ---@field folders TransitusFolders
@@ -321,6 +368,13 @@
 ---@field broadcast TransitusBroadcast
 ---@field button_bars TransitusButtonBars
 ---@field vault TransitusVault
+---@field fs TransitusFs
+---@field process TransitusProcess
+---@field net TransitusNet
 
 ---@type Transitus
 transitus = {}
+
+--- Writes the values, separated by tabs, as one line of the run's log.
+---@param ... any
+function print(...) end

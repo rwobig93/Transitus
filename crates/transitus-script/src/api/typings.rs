@@ -7,6 +7,10 @@
 //! Binding convention every adapter follows: a global `transitus` object with one namespace per
 //! method prefix (`transitus.sessions.create(params)`), taking the params object (keyword
 //! arguments in Python) and returning the result (a `Promise` in JavaScript).
+//!
+//! The TypeScript and LuaLS files also describe what the in-process engines add
+//! ([`EngineSurface`]): gated operations in their own namespaces (or next to `vault.list`),
+//! `transitus.args` and the output globals. Python scripts do not get these.
 
 mod luals;
 mod python;
@@ -14,6 +18,7 @@ mod typescript;
 
 use serde_json::{Map, Value};
 
+use super::engine_surface::{Capability, EngineSurface};
 use super::schema::ApiSchema;
 use super::version::ApiVersion;
 
@@ -68,6 +73,9 @@ pub struct Typings {
     version: ApiVersion,
     defs: Vec<Def>,
     methods: Vec<Method>,
+    /// The types and operations only the Lua and JavaScript engines provide.
+    engine_defs: Vec<Def>,
+    engine_methods: Vec<Method>,
 }
 
 impl Typings {
@@ -75,24 +83,21 @@ impl Typings {
         let document = schema.document();
         let version = serde_json::from_value(document["x-api-version"].clone())
             .map_err(|err| TypingsError::new("x-api-version", err.to_string()))?;
-        let defs = document["$defs"]
-            .as_object()
-            .ok_or_else(|| TypingsError::new("$defs", "missing"))?
-            .iter()
-            .map(|(name, schema)| Def::parse(name, schema))
-            .collect::<Result<_, _>>()?;
-        let methods = document["x-methods"]
-            .as_array()
-            .ok_or_else(|| TypingsError::new("x-methods", "missing"))?
-            .iter()
-            .map(Method::parse)
-            .collect::<Result<_, _>>()?;
+        let defs = Def::parse_all(document)?;
+        let methods = Method::parse_all(document)?;
+        let engine = EngineSurface::schema();
+        let engine_defs = Def::parse_all(&engine)?
+            .into_iter()
+            .filter(|def| !defs.iter().any(|known| known.name == def.name))
+            .collect();
         let typings = Self {
             version,
             defs,
             methods,
+            engine_defs,
+            engine_methods: Method::parse_all(&engine)?,
         };
-        for (namespace, _) in typings.namespaces() {
+        for (namespace, _) in typings.surface_namespaces() {
             let name = namespace_type(namespace);
             if typings.def(&name).is_some() || typings.def(ROOT).is_some() {
                 return Err(TypingsError::new(
@@ -121,7 +126,10 @@ impl Typings {
     }
 
     fn def(&self, name: &str) -> Option<&Def> {
-        self.defs.iter().find(|def| def.name == name)
+        self.defs
+            .iter()
+            .chain(&self.engine_defs)
+            .find(|def| def.name == name)
     }
 
     /// The fields of a method's params type; empty for a method without params.
@@ -150,10 +158,20 @@ impl Typings {
         })
     }
 
-    /// Methods grouped by namespace, in first-seen order.
+    /// The API methods grouped by namespace, in first-seen order.
     fn namespaces(&self) -> Vec<(&str, Vec<&Method>)> {
+        Self::group(&self.methods)
+    }
+
+    /// Like [`Typings::namespaces`], with the engine operations added to the end of their
+    /// namespace (`vault.resolve` joins `vault.list`).
+    fn surface_namespaces(&self) -> Vec<(&str, Vec<&Method>)> {
+        Self::group(self.methods.iter().chain(&self.engine_methods))
+    }
+
+    fn group<'a>(methods: impl IntoIterator<Item = &'a Method>) -> Vec<(&'a str, Vec<&'a Method>)> {
         let mut groups: Vec<(&str, Vec<&Method>)> = Vec::new();
-        for method in &self.methods {
+        for method in methods {
             match groups.iter_mut().find(|(ns, _)| *ns == method.namespace) {
                 Some((_, methods)) => methods.push(method),
                 None => groups.push((&method.namespace, vec![method])),
@@ -253,9 +271,35 @@ struct Method {
     doc: Option<String>,
     params: Ty,
     result: Ty,
+    /// The manifest grant an engine operation needs; none for the API methods.
+    requires: Option<Capability>,
 }
 
 impl Method {
+    fn parse_all(document: &Value) -> Result<Vec<Self>, TypingsError> {
+        document["x-methods"]
+            .as_array()
+            .ok_or_else(|| TypingsError::new("x-methods", "missing"))?
+            .iter()
+            .map(Self::parse)
+            .collect()
+    }
+
+    /// The description, with what an engine operation needs from the manifest.
+    fn full_doc(&self) -> Option<String> {
+        let Some(capability) = self.requires else {
+            return self.doc.clone();
+        };
+        let needs = format!(
+            "Needs a matching `{}` entry in the script's manifest; fails with `permission_denied` without one.",
+            capability.manifest_key()
+        );
+        Some(match &self.doc {
+            Some(doc) => format!("{doc} {needs}"),
+            None => needs,
+        })
+    }
+
     fn parse(value: &Value) -> Result<Self, TypingsError> {
         let name = value["name"]
             .as_str()
@@ -263,6 +307,13 @@ impl Method {
         let (namespace, function) = name
             .split_once('.')
             .ok_or_else(|| TypingsError::new(name, "method names are `namespace.function`"))?;
+        let requires = match value["x-requires"].as_str() {
+            None => None,
+            Some(key) => Some(
+                Capability::from_manifest_key(key)
+                    .ok_or_else(|| TypingsError::new(name, format!("capability `{key}`")))?,
+            ),
+        };
         Ok(Self {
             name: name.to_owned(),
             namespace: namespace.to_owned(),
@@ -270,6 +321,7 @@ impl Method {
             doc: doc(value),
             params: Ty::parse(name, &value["params"])?,
             result: Ty::parse(name, &value["result"])?,
+            requires,
         })
     }
 }
@@ -294,6 +346,15 @@ const KNOWN_KEYWORDS: [&str; 16] = [
 ];
 
 impl Def {
+    fn parse_all(document: &Value) -> Result<Vec<Self>, TypingsError> {
+        document["$defs"]
+            .as_object()
+            .ok_or_else(|| TypingsError::new("$defs", "missing"))?
+            .iter()
+            .map(|(name, schema)| Self::parse(name, schema))
+            .collect()
+    }
+
     fn parse(name: &str, schema: &Value) -> Result<Self, TypingsError> {
         check_keywords(name, schema)?;
         let doc = doc(schema);
@@ -552,6 +613,99 @@ mod tests {
                     info.name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn typescript_and_luals_describe_the_engine_operations_and_their_grants() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        for method in crate::host::System::METHODS
+            .iter()
+            .chain([&crate::host::RunContext::RESOLVE_SECRET])
+        {
+            let function = method.split_once('.').expect("namespaced").1;
+            assert!(
+                ts.contains(&format!("\t\t{function}(")),
+                "ts lacks {method}"
+            );
+            assert!(
+                lua.contains(&format!("---@field {function} fun(")),
+                "lua lacks {method}"
+            );
+        }
+        assert!(ts.contains("\tfs: {\n"), "{ts}");
+        assert!(
+            ts.contains("exec(params: ExecParams): Promise<ExecResult>;"),
+            "{ts}"
+        );
+        assert!(ts.contains("export interface ExecParams {"), "{ts}");
+        assert!(ts.contains("\tstatus?: number | null;"), "{ts}");
+        assert!(lua.contains("---@class TransitusFs"), "{lua}");
+        assert!(
+            lua.contains("---@field exec fun(params: ExecParams): ExecResult"),
+            "{lua}"
+        );
+        for method in &typings.engine_methods {
+            let key = method
+                .requires
+                .expect("engine operations are gated")
+                .manifest_key();
+            let needs = format!("Needs a matching `{key}` entry");
+            assert!(ts.contains(&needs), "ts: {} is not documented", method.name);
+            assert!(
+                lua.contains(&needs),
+                "lua: {} is not documented",
+                method.name
+            );
+        }
+    }
+
+    #[test]
+    fn vault_resolve_joins_the_vault_namespace_and_returns_an_opaque_secret() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        let vault = ts.find("\tvault: {").expect("vault namespace");
+        let resolve = ts.find("resolve(params: ResolveParams): Promise<Secret>;");
+        assert!(resolve.is_some_and(|at| at > vault), "{ts}");
+        assert_eq!(ts.matches("\tvault: {").count(), 1, "{ts}");
+        assert!(ts.contains("export interface Secret {"), "{ts}");
+        assert!(lua.contains("---@field resolve fun(params: ResolveParams): Secret"));
+        assert!(lua.contains("---@class Secret"));
+        assert!(ts.contains("\tid: VaultId;"), "{ts}");
+        assert_eq!(ts.matches("export type VaultId =").count(), 1, "{ts}");
+    }
+
+    #[test]
+    fn args_and_the_output_globals_are_typed_for_the_engines_that_have_them() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        assert!(ts.contains("\targs: Record<string, string>;"), "{ts}");
+        assert!(ts.contains("\tvar console: Console;"), "{ts}");
+        for name in EngineSurface::CONSOLE {
+            assert!(ts.contains(&format!("\t\t{name}(...values: unknown[]): void;")));
+        }
+        assert!(
+            lua.contains("---@field args table<string, string>"),
+            "{lua}"
+        );
+        assert!(lua.contains("function print(...) end"), "{lua}");
+        assert!(!lua.contains("console"), "{lua}");
+    }
+
+    #[test]
+    fn python_stubs_do_not_get_the_engine_only_surface() {
+        let typings = typings();
+
+        let py = typings.render(TypingsTarget::Python).expect("py");
+        for absent in ["ExecParams", "tcp_exchange", "Secret", "resolve", "console"] {
+            assert!(!py.contains(absent), "api.pyi mentions {absent}");
         }
     }
 

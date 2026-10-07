@@ -12,6 +12,7 @@
 //!   regenerate them with `scripts/regenerate-api.sh` after changing the model.
 
 mod cancel;
+mod engine_surface;
 mod error;
 mod events;
 mod host;
@@ -25,6 +26,7 @@ mod typings;
 mod version;
 
 pub use cancel::CancelToken;
+pub(crate) use engine_surface::EngineSurface;
 pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
 pub use host::{Host, HostFuture, SecretGrant};

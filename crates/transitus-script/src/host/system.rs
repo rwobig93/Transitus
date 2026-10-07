@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,40 +26,50 @@ const MAX_LIST_ENTRIES: usize = 10_000;
 /// How often a blocking operation looks at the cancel token and the clock.
 const POLL: Duration = Duration::from_millis(20);
 
-#[derive(Deserialize)]
+/// The file or folder an operation works on.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PathParams {
+pub(crate) struct PathParams {
+    /// Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder.
     path: String,
 }
 
-#[derive(Deserialize)]
+/// A file and its new content.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WriteParams {
+pub(crate) struct WriteParams {
+    /// Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder.
     path: String,
+    /// The whole new content of the file.
     text: String,
 }
 
-#[derive(Deserialize)]
+/// A program to run and its arguments.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExecParams {
+pub(crate) struct ExecParams {
+    /// Exactly as listed in the manifest's `exec`; it is started without a shell.
     program: String,
     #[serde(default)]
     args: Vec<String>,
 }
 
 /// What a finished command returned; `status` is null when a signal ended it.
-#[derive(Serialize)]
-struct ExecResult {
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct ExecResult {
     status: Option<i32>,
     stdout: String,
     stderr: String,
 }
 
-#[derive(Deserialize)]
+/// A TCP endpoint and what to send to it.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExchangeParams {
+pub(crate) struct ExchangeParams {
+    /// With `port`, an endpoint listed in the manifest's `network`.
     host: String,
     port: u16,
+    /// Sent after connecting, before the sending side is closed.
     #[serde(default)]
     data: String,
     /// Bounded by the run's own time limit.

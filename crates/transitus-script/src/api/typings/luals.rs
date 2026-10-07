@@ -1,10 +1,13 @@
-use super::{Arity, Body, Lines, Object, ROOT, Ty, Typings, TypingsError, namespace_type, quote};
+use super::{
+    Arity, Body, EngineSurface, Lines, Object, ROOT, Ty, Typings, TypingsError, namespace_type,
+    quote,
+};
 
 pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     let mut out = Lines::default();
     out.line("---@meta");
     out.line(format!("-- {}", typings.header()));
-    for def in &typings.defs {
+    for def in typings.defs.iter().chain(&typings.engine_defs) {
         out.blank();
         match &def.body {
             Body::Object(object) => class(&mut out, &def.name, def.doc.as_deref(), object),
@@ -25,7 +28,10 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
             }
         }
     }
-    let namespaces = typings.namespaces();
+    out.blank();
+    doc(&mut out, Some(EngineSurface::SECRET_DOC));
+    out.line("---@class Secret");
+    let namespaces = typings.surface_namespaces();
     for (namespace, methods) in &namespaces {
         out.blank();
         out.line(format!("---@class {}", namespace_type(namespace)));
@@ -42,13 +48,17 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
             out.line(format!(
                 "---@field {} fun({params}){result}{}",
                 method.function,
-                describe(method.doc.as_deref())
+                describe(method.full_doc().as_deref())
             ));
         }
     }
     out.blank();
     out.line("--- The global `transitus` object scripts call.");
     out.line(format!("---@class {ROOT}"));
+    out.line(format!(
+        "---@field args table<string, string>{}",
+        describe(Some(EngineSurface::ARGS_DOC))
+    ));
     for (namespace, _) in &namespaces {
         out.line(format!(
             "---@field {namespace} {}",
@@ -58,6 +68,10 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     out.blank();
     out.line(format!("---@type {ROOT}"));
     out.line("transitus = {}");
+    out.blank();
+    doc(&mut out, Some(EngineSurface::PRINT_DOC));
+    out.line("---@param ... any");
+    out.line("function print(...) end");
     Ok(out.finish())
 }
 

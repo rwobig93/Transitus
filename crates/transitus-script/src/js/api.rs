@@ -14,11 +14,8 @@ use uuid::Uuid;
 
 use super::convert::{self, JsSecret};
 use super::queue::{Op, Queue, Request, Settle};
-use crate::api::ApiError;
+use crate::api::{ApiError, EngineSurface};
 use crate::host::RunContext;
-
-/// The `console` functions; all of them print a line to the run's log.
-const CONSOLE: [&str; 5] = ["log", "info", "warn", "error", "debug"];
 
 pub struct Bindings {
     queue: Rc<Queue>,
@@ -70,7 +67,7 @@ impl Bindings {
 
     fn console<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
         let console = Object::new(ctx.clone())?;
-        for name in CONSOLE {
+        for name in EngineSurface::CONSOLE {
             let queue = Rc::clone(&self.queue);
             let print = Function::new(
                 ctx.clone(),

@@ -428,7 +428,14 @@ public static class UpdateE2eToken {
 			[Assert]::Equal($install.ExitCode, 0, "--e2e-update install exit code")
 			$installJson = $install.Out | ConvertFrom-Json
 			[Assert]::Equal($installJson.outcome, "installer_launched", "install outcome")
-			[Assert]::True(([bool]$installJson.relaunch_helper -and -not ([string]$installJson.relaunch_helper).StartsWith("failed:")), "the relaunch helper did not start: $($installJson.relaunch_helper)")
+			# Elevated with no desktop shell in this session (the SYSTEM runner), 15-5 refuses to relaunch at all rather than start Transitus elevated; CheckInstalledNew then checks the recorded install result.
+			$sessionId = (Get-Process -Id $PID).SessionId
+			$hasShell = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
+			if ([SelfIdentity]::Elevated() -and -not $hasShell -and ([string]$installJson.relaunch_helper).StartsWith("failed:")) {
+				[Logger]::Log("relaunch refused while elevated without a desktop shell (expected): $($installJson.relaunch_helper)", "Yellow")
+			} else {
+				[Assert]::True(([bool]$installJson.relaunch_helper -and -not ([string]$installJson.relaunch_helper).StartsWith("failed:")), "the relaunch helper did not start: $($installJson.relaunch_helper)")
+			}
 
 			# msiexec runs on its own after the app exits: wait until the new files are in.
 			$arrived = $false

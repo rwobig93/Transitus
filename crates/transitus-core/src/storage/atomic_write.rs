@@ -74,14 +74,28 @@ impl AtomicWriter {
 
         Ok(())
     }
+
+    /// The file name a write interrupted by a crash meant to replace, when `path` is the
+    /// temp file it left behind (`.<target>.tmp-<random>`); `None` for any other file.
+    pub fn temp_target(path: &Path) -> Option<&str> {
+        let (target, random) = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix('.')?
+            .rsplit_once(TEMP_MARKER)?;
+        let is_random = !random.is_empty() && random.chars().all(|c| c.is_ascii_alphanumeric());
+        (!target.is_empty() && is_random).then_some(target)
+    }
 }
+
+const TEMP_MARKER: &str = ".tmp-";
 
 fn temp_prefix(target: &Path) -> String {
     let stem = target
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("tmp");
-    format!(".{stem}.tmp-")
+    format!(".{stem}{TEMP_MARKER}")
 }
 
 #[cfg(unix)]
@@ -127,6 +141,36 @@ mod tests {
             .read_to_end(&mut on_disk)
             .expect("read original");
         assert_eq!(on_disk, original);
+    }
+
+    /// A temp file named exactly as a crashed write leaves it is recognised, together with
+    /// its target; the target itself and look-alikes are not.
+    #[test]
+    fn temp_target_recognises_only_leftover_temp_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("session.toml");
+        let (_, leftover) = tempfile::Builder::new()
+            .prefix(&temp_prefix(&target))
+            .tempfile_in(dir.path())
+            .expect("temp file")
+            .keep()
+            .expect("keep, as a crash would");
+
+        assert_eq!(AtomicWriter::temp_target(&leftover), Some("session.toml"));
+        for other in [
+            "session.toml",
+            ".lock",
+            ".session.toml.tmp-",
+            "session.toml.tmp-abc123",
+            "..tmp-abc123",
+            ".session.toml.tmp-ab.c",
+        ] {
+            assert_eq!(
+                AtomicWriter::temp_target(&dir.path().join(other)),
+                None,
+                "{other}"
+            );
+        }
     }
 
     /// Deterministic cross-platform trigger for the rename-failed path: a

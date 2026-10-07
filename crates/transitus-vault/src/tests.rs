@@ -1146,3 +1146,51 @@ fn older_builds_read_unrotated_vaults_and_refuse_rotating_or_rotated_ones() {
     vault.rotate_dek(&[&password, &unattended]).expect("finish");
     assert!(!loads_in_an_older_build(dir.path()));
 }
+
+/// A crashed entry write leaves `.<id>.toml.tmp-<random>` next to the entry, possibly
+/// holding an old-DEK ciphertext; the rotation deletes it but no file of another shape.
+#[test]
+fn rotation_purges_temp_files_left_by_crashed_entry_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut vault, password, unattended, expected) = two_slot_vault(dir.path(), 2);
+    let entries = dir.path().join("entries");
+    let id = expected[0].0;
+    let leftover = entries.join(format!(".{}.toml.tmp-Ab12Cd", id.0));
+    fs::copy(entry_file(dir.path(), id), &leftover).expect("leftover temp file");
+    let unrelated = entries.join(format!("{}.toml.tmp-Ab12Cd", id.0));
+    fs::write(&unrelated, "keep").expect("unrelated file");
+    let old_ciphertexts = ciphertexts_under(dir.path());
+
+    vault.rotate_dek(&[&password, &unattended]).expect("rotate");
+
+    assert!(!leftover.exists(), "the leftover temp file is purged");
+    assert_eq!(fs::read_to_string(&unrelated).expect("read"), "keep");
+    let current = ciphertexts_under(dir.path());
+    assert!(old_ciphertexts.iter().all(|old| !current.contains(old)));
+    assert_all_readable(dir.path(), &password, &expected);
+}
+
+/// A process holding the pre-rotation DEK is told to unlock again rather than that its
+/// entries no longer decrypt.
+#[test]
+fn a_process_unlocked_before_a_rotation_reads_key_changed_not_decrypt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ids = vault_with_entries(dir.path(), 1);
+    let password = password_kek("master");
+    let mut rotator = Vault::open(dir.path()).expect("open");
+    rotator.unlock(&password).expect("unlock");
+    let mut stale = Vault::open(dir.path()).expect("open");
+    stale.unlock(&password).expect("unlock");
+
+    rotator.rotate_dek(&[&password]).expect("rotate");
+
+    assert!(matches!(
+        stale.get_entry(ids[0]),
+        Err(VaultError::KeyChanged)
+    ));
+    stale.unlock(&password).expect("unlock again");
+    assert_eq!(
+        password_of(stale.get_entry(ids[0]).expect("get").value()),
+        "secret-0"
+    );
+}

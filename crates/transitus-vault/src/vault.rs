@@ -321,7 +321,9 @@ impl Vault {
 
     /// Decrypts exactly the requested entry. [`Loaded::FromBackup`] means the entry file was
     /// unreadable and its newest valid backup was used, so the credential may be stale (an
-    /// earlier value); callers should surface that to the user.
+    /// earlier value); callers should surface that to the user. An entry that does not
+    /// decrypt because another process rotated the DEK since this one unlocked is
+    /// [`VaultError::KeyChanged`], not [`VaultError::Decrypt`].
     pub fn get_entry(&self, id: CredentialRef) -> Result<Loaded<VaultEntry>> {
         let keys = self.unlocked()?;
         let loaded = match self.entries.load(id) {
@@ -336,8 +338,16 @@ impl Vault {
             if record.id() != id {
                 return Err(VaultError::EntryIdMismatch);
             }
-            self.cipher.decrypt_with_any(&keys.read_keys(), &record)
+            match self.cipher.decrypt_with_any(&keys.read_keys(), &record) {
+                Err(VaultError::Decrypt) if self.keys_changed() => Err(VaultError::KeyChanged),
+                result => result,
+            }
         })
+    }
+
+    fn keys_changed(&self) -> bool {
+        self.reload()
+            .is_ok_and(|file| matches!(self.check_keys(&file), Err(VaultError::KeyChanged)))
     }
 
     /// Encrypts `entry` under the DEK with a fresh nonce and writes it atomically. The

@@ -26,7 +26,7 @@ SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part 
 | Decrypt on demand | Unlocking decrypts only the data key. An entry is decrypted when a connection needs it, never all at once |
 | Memory | Keys live in memory locked against swapping on a best-effort basis, and are wiped when the vault locks or the key is dropped. Decrypted secrets are redacted in logs and cannot be serialised |
 | Unattended slot | A second key slot, held in the keyring of the account a scheduler runs as, lets headless runs open the vault without a prompt. It can be revoked on its own without touching your master password |
-| Data key rotation | Replaces the data key: every entry is re-encrypted under a new one, wrapped again for every slot, and all entry backups are deleted. It needs the password or keyring for every slot, so revoke a slot whose key source is gone first. An interrupted rotation loses nothing: the vault still opens with any slot, and running the rotation again finishes it. The app has no button for it yet |
+| Data key rotation | Replaces the data key: every entry is re-encrypted under a new one, wrapped again for every slot, and all entry backups and temporary files left by an interrupted save are deleted. It needs the password or keyring for every slot, so revoke a slot whose key source is gone first. An interrupted rotation loses nothing: the vault still opens with any slot, and running the rotation again finishes it. The app has no button for it yet |
 
 ### What it does not do
 
@@ -43,7 +43,7 @@ The vault locks when the machine suspends. The app notices a suspend because its
 
 ## Files
 
-A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot, and versions of Transitus from before rotation existed refuse to open the vault
+A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot. Versions of Transitus from before rotation existed refuse to open a vault once a rotation has started, also after it finished
 
 ## Troubleshooting
 

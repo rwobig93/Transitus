@@ -15,8 +15,9 @@
 //! 3. Re-encrypt: one entry at a time under the vault lock, decrypt with the old DEK and
 //!    save under the new one. An entry the new DEK already opens is skipped, so resuming
 //!    repeats no work.
-//! 4. Purge: delete every file in `entries/.backups/`. Step 3 has just backed up each
-//!    old-DEK ciphertext there, and older backups are old-DEK ciphertexts too.
+//! 4. Purge: under the vault lock, delete every file in `entries/.backups/` and every temp
+//!    file a crashed entry write left in `entries/`. Step 3 has just backed up each old-DEK
+//!    ciphertext there, and older backups and leftover temp files may hold them too.
 //! 5. Commit: under the vault lock, the new wraps replace the slots, `dek_id` becomes the
 //!    new id and the block is removed. The old DEK now opens nothing in the folder.
 //!
@@ -45,10 +46,11 @@
 
 use std::fs;
 use std::io;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use transitus_core::model::CredentialRef;
-use transitus_core::storage::LoadError;
+use transitus_core::storage::{AtomicWriter, LoadError};
 use uuid::Uuid;
 
 use crate::dek::Dek;
@@ -113,7 +115,7 @@ impl Vault {
             self.reencrypt(id)?;
             after(Step::Reencrypted(done + 1))?;
         }
-        self.purge_entry_backups()?;
+        self.purge_old_ciphertexts()?;
         after(Step::Purged)?;
         self.commit_rotation()?;
         tracing::info!(vault_id = %self.id, "vault data key rotated");
@@ -225,15 +227,24 @@ impl Vault {
         Ok(())
     }
 
-    fn purge_entry_backups(&self) -> Result<()> {
-        let backups = match fs::read_dir(self.entries.dir().join(".backups")) {
-            Ok(backups) => backups,
+    /// Step 4, under the vault lock so no entry write is in flight: every entry backup and
+    /// every temp file a crashed entry write left in `entries/`.
+    fn purge_old_ciphertexts(&self) -> Result<()> {
+        let _lock = self.vault_lock()?;
+        let dir = self.entries.dir();
+        Self::remove_files_in(&dir.join(".backups"), |_| true)?;
+        Self::remove_files_in(dir, |path| AtomicWriter::temp_target(path).is_some())
+    }
+
+    fn remove_files_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<()> {
+        let files = match fs::read_dir(dir) {
+            Ok(files) => files,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err.into()),
         };
-        for backup in backups {
-            let path = backup?.path();
-            if !path.is_file() {
+        for file in files {
+            let path = file?.path();
+            if !path.is_file() || !wanted(&path) {
                 continue;
             }
             match fs::remove_file(&path) {

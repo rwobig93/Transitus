@@ -225,6 +225,7 @@ fn ssh_authentication_numbers_map_to_methods() {
         ("2", SshAuthMethod::Agent),
         ("3", SshAuthMethod::PublicKey),
         ("4", SshAuthMethod::Password),
+        ("5", SshAuthMethod::KeyboardInteractive),
     ] {
         let bundle =
             parse(&profile("SSH", &format!("server=h.test\nssh_auth={auth}"))).expect("parse");
@@ -238,7 +239,88 @@ fn ssh_authentication_numbers_map_to_methods() {
             "Kerberos has no equivalent and is reported"
         );
     }
-    assert!(parse(&profile("SSH", "server=h.test\nssh_auth=9")).is_err());
+    assert!(parse(&profile("SSH", "server=h.test\nssh_auth=6")).is_err());
+}
+
+#[test]
+fn the_identity_file_key_is_ssh_privatekey() {
+    let bundle = parse(&profile(
+        "SSH",
+        "server=h.test\nssh_auth=1\nssh_privatekey=/home/u/.ssh/id_rsa\nssh_tunnel_privatekey=/other",
+    ))
+    .expect("parse");
+
+    let [key] = &bundle.credentials[..] else {
+        panic!("exactly the identity file reference");
+    };
+    let EntryKind::KeyFileRef(path) = &key.kind else {
+        panic!("a key file reference");
+    };
+    assert_eq!(path, Path::new("/home/u/.ssh/id_rsa"));
+    assert_eq!(unmapped(&bundle, "p"), ["ssh_tunnel_privatekey"]);
+}
+
+#[test]
+fn glib_escapes_in_values_are_decoded() {
+    let bundle = parse(
+        "[remmina]\nprotocol=SSH\nname=my\\sbastion\\\\2\nserver=h.test\nssh_auth=1\n\
+         ssh_privatekey=/home/u/my\\skeys/id\\n\n",
+    )
+    .expect("parse");
+
+    let [session] = &bundle.entities.sessions[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.name, r"my bastion\2");
+    let [key] = &bundle.credentials[..] else {
+        panic!("the identity file reference");
+    };
+    let EntryKind::KeyFileRef(path) = &key.kind else {
+        panic!("a key file reference");
+    };
+    assert_eq!(path, Path::new("/home/u/my keys/id\n"));
+}
+
+#[test]
+fn an_escaped_value_is_bounded_after_decoding() {
+    let text = profile(
+        "RDP",
+        &format!("server=h.test\nnotes_text={}", r"\s".repeat(70_000)),
+    );
+
+    assert!(parse(&text).is_err());
+}
+
+#[test]
+fn ids_are_the_ones_earlier_imports_wrote() {
+    let bundle = parse(&profile(
+        "SSH",
+        "server=h.test\nssh_auth=1\nssh_privatekey=/k\ngroup=a/b",
+    ))
+    .expect("parse");
+
+    let folders = bundle
+        .entities
+        .folders
+        .iter()
+        .map(|folder| (folder.name.as_str(), folder.id.0.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        folders,
+        [
+            ("Remmina", "c19ea606-9f57-4585-925f-e5f27e6e26e1".to_owned()),
+            ("a", "6bb130ce-307e-47b9-97d5-8607306325ea".to_owned()),
+            ("b", "80cd8c81-5a2f-403c-b656-17cce66a1677".to_owned()),
+        ]
+    );
+    assert_eq!(
+        bundle.entities.sessions[0].id.0.to_string(),
+        "73c2ee24-28f2-47fd-a959-6e4bf5d17cdd"
+    );
+    assert_eq!(
+        bundle.credentials[0].id.0.to_string(),
+        "5f7d6042-aae2-4934-badb-36cd764238a0"
+    );
 }
 
 #[test]

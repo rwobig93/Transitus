@@ -129,6 +129,31 @@ fn a_key_file_is_imported_as_a_path_reference_only() {
 }
 
 #[test]
+fn ids_are_the_ones_earlier_imports_wrote() {
+    let bundle = reg_import().bundle;
+
+    for (name, id) in [
+        ("web server", "9ced5d4a-2181-46fb-bc66-e304a5893944"),
+        ("router", "7befc296-8fd5-4918-a7a3-c0b007b22d8f"),
+        ("console", "46e58962-50dd-4fdb-9238-ab553c055dde"),
+    ] {
+        assert_eq!(session(&bundle, name).id.0.to_string(), id, "{name}");
+    }
+    assert_eq!(
+        bundle.entities.folders[0].id.0.to_string(),
+        "51875df7-8c6f-4502-a3ab-12f42767ed3e"
+    );
+    assert_eq!(
+        bundle.credentials[0].id.0.to_string(),
+        "557fe36e-040d-46f5-a541-1c91ca489982"
+    );
+    assert_eq!(
+        bundle.entities.keepalive_profiles[0].id.0.to_string(),
+        "67a86886-c376-431b-9e95-6f84248c1d93"
+    );
+}
+
+#[test]
 fn the_ping_interval_becomes_a_keepalive_profile() {
     let bundle = reg_import().bundle;
 

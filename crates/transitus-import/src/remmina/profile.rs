@@ -9,9 +9,9 @@ use transitus_vault::{EntryKind, VaultEntry};
 
 use crate::error::{ImportError, Result};
 
+use super::IDS;
 use super::ini::ProfileFile;
 use super::secret::RemminaSecret;
-use super::stable_id;
 
 pub(super) const MAX_NAME_LEN: usize = 256;
 pub(super) const MAX_DEPTH: usize = 16;
@@ -276,7 +276,8 @@ impl<'a> ProfileMapper<'a> {
         if file.take("username").is_some() {
             extra.push("username".to_owned());
         }
-        // 0 password, 1 identity file, 2 agent, 3 automatic public key, 4 Kerberos.
+        // 0 password, 1 identity file, 2 agent, 3 automatic public key, 4 Kerberos (GSSAPI),
+        // 5 keyboard-interactive (Remmina's remmina_file.h enum and remmina_ssh_plugin.c list).
         let auth = match file.take("ssh_auth").as_deref() {
             None | Some("0") => SshAuthMethod::Password,
             Some("1" | "3") => SshAuthMethod::PublicKey,
@@ -285,7 +286,8 @@ impl<'a> ProfileMapper<'a> {
                 extra.push("ssh_auth".to_owned());
                 SshAuthMethod::Password
             }
-            Some(_) => return Err(invalid("`ssh_auth` is not 0 to 4").into()),
+            Some("5") => SshAuthMethod::KeyboardInteractive,
+            Some(_) => return Err(invalid("`ssh_auth` is not 0 to 5").into()),
         };
         let identity = file.take("ssh_privatekey");
         let key_file = match (&auth, identity) {
@@ -322,7 +324,7 @@ impl<'a> ProfileMapper<'a> {
             return Err(invalid("`ssh_privatekey` is too long"));
         }
         Ok(VaultEntry {
-            id: CredentialRef(stable_id("key-file", key)),
+            id: CredentialRef(IDS.id("key-file", key)),
             kind: EntryKind::KeyFileRef(PathBuf::from(path)),
         })
     }
@@ -347,7 +349,7 @@ impl<'a> ProfileMapper<'a> {
             extra.push("password".to_owned());
             return None;
         };
-        let id = CredentialRef(stable_id("password", key));
+        let id = CredentialRef(IDS.id("password", key));
         credentials.push(VaultEntry {
             id,
             kind: EntryKind::Password(password),

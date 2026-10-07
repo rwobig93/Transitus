@@ -42,7 +42,7 @@ Reads saved sessions from the Windows registry, a `.reg` export, or `~/.putty/se
 
 ### Remmina
 
-Reads `*.remmina` profiles (normally in `~/.local/share/remmina/`). RDP, VNC and SSH profiles become sessions, and a profile's group becomes nested folders under one root folder. Profiles that go through an SSH tunnel, an RD gateway or a VNC repeater are left out and reported, since importing them would connect around that hop. Passwords are imported only when you supply the Remmina secret, which decrypts them in memory straight into the vault. Without it they are reported as not imported. Importing the same directory again finds its earlier items as identical instead of duplicating them
+Reads `*.remmina` profiles (normally in `~/.local/share/remmina/`). RDP, VNC and SSH profiles become sessions, and a profile's group becomes nested folders under one root folder. Profiles that go through an SSH tunnel, an RD gateway or a VNC repeater are left out and reported, since importing them would connect around that hop. Passwords are imported only when you supply the Remmina secret, which decrypts them in memory straight into the vault. Without it they are reported as not imported. Values are read the way Remmina writes them, so an escaped space (`\s`) or line break (`\n`) in a name or key path comes through as the character. SSH profiles map Remmina's authentication types password, identity file, agent, automatic public key and keyboard-interactive; Kerberos (GSSAPI) has no equivalent, so it is imported as password authentication and reported. Importing the same directory again finds its earlier items as identical instead of duplicating them
 
 ## Troubleshooting
 

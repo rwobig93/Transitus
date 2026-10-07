@@ -94,8 +94,7 @@
         "crates/transitus-update/src/install/msi.rs": 11,
         "crates/transitus-update/src/install/preflight.rs": 1,
         "crates/transitus-update/src/relaunch.rs": 21,
-        "crates/transitus-update/src/rollback_prompt.rs": 6,
-        "scripts/perf-review/rust/perf_support.rs": 1
+        "crates/transitus-update/src/rollback_prompt.rs": 6
       }
     }
   }

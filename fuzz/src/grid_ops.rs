@@ -451,29 +451,6 @@ impl State {
 mod tests {
     use super::*;
 
-    /// Prints the time of one run per seed: `cargo test --release --manifest-path
-    /// fuzz/Cargo.toml --lib seed_timing -- --ignored --nocapture`. A run under the fuzzer's
-    /// sanitizers costs 20 to 40 times as much, so keep every seed in the low milliseconds
-    /// (S-14: the budget in [`WORK_BUDGET`] exists because they were not).
-    #[test]
-    #[ignore = "prints timings"]
-    fn seed_timing() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/grid_ops");
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let data = std::fs::read(&path).unwrap();
-            let start = std::time::Instant::now();
-            for _ in 0..20 {
-                run(&data);
-            }
-            eprintln!(
-                "{:?}: {:?} per run",
-                path.file_name().unwrap(),
-                start.elapsed() / 20
-            );
-        }
-    }
-
     #[test]
     fn opcodes_match_table_positions() {
         for (i, op) in Op::ALL.iter().enumerate() {

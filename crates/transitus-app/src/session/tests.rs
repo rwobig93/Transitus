@@ -40,8 +40,6 @@ use crate::workspace::{self, Content, TabId};
 
 const SERIAL_PORT: &str = "COM-TEST";
 
-mod perf_review;
-
 fn system(
     verifier: Arc<dyn HostKeyVerifier>,
     hub: PromptHub,
@@ -733,15 +731,6 @@ fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
         ))
     ));
     drop(sessions.bar(&windows, windows.main_window(), |_| false));
-}
-
-/// Development helper for the GUI smoke test: a Telnet server on 127.0.0.1:23231 for 40 s,
-/// for a debug build started with `TRANSITUS_DEV_QUICK_CONNECT=telnet:127.0.0.1:23231`.
-#[tokio::test]
-#[ignore = "development helper for the GUI smoke test, not a test"]
-async fn smoke_telnet_server() {
-    let _server = TelnetServer::start_on(23231).await;
-    tokio::time::sleep(Duration::from_secs(40)).await;
 }
 
 // ---- Leak regression (Tabby #11718 class) ----

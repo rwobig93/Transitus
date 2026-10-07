@@ -3292,35 +3292,4 @@ mod tests {
             assert!(inked > 10, "the glyph has ink at {scale}");
         }
     }
-
-    /// Frame build throughput for a full 200x60 screen of colored text. Run with
-    /// `cargo test --release -p transitus-app -- --ignored full_screen_build --nocapture`.
-    ///
-    /// Baseline 2026-09-28 (Windows 11 dev host, release, warm atlas, no highlight profile):
-    /// ~0.69 ms per full rebuild and diff of all 12,000 cells, well inside a 16 ms frame.
-    #[test]
-    #[ignore = "timing measurement, run explicitly in release"]
-    fn full_screen_build_throughput() {
-        let mut terminal = terminal(60, 200);
-        let mut text = Vec::new();
-        for row in 0..60 {
-            text.extend_from_slice(format!("\x1b[{};1H\x1b[3{}m", row + 1, row % 8).as_bytes());
-            for col in 0..200 {
-                text.push(b'!' + ((row * 7 + col) % 90) as u8);
-            }
-        }
-        terminal.feed(&text);
-        terminal.ensure_frame(); // warm the atlas
-        let rounds = 50;
-        let start = Instant::now();
-        for i in 0..rounds {
-            // Change every row so each build re-diffs the whole screen.
-            terminal.feed(format!("\x1b[1;1H{}", i % 10).as_bytes());
-            terminal.highlight.get_mut().mark_screen_dirty();
-            terminal.ensure_frame();
-        }
-        let per_build = start.elapsed() / rounds;
-        println!("200x60 full frame build: {per_build:?} per build");
-        assert!(per_build < Duration::from_millis(16));
-    }
 }

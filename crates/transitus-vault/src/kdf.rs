@@ -27,8 +27,8 @@ impl KdfParams {
     /// spending ~4x the 46/1 cost per guess stays well under a second even on hardware 10x
     /// slower. Memory matches RFC 9106's memory-constrained recommendation (64 MiB, t=3);
     /// `p=1` because the `argon2` crate runs lanes sequentially without its `parallel`
-    /// feature, so extra lanes would add latency without adding attacker cost. Re-run
-    /// `kdf::tests::calibrate` before changing.
+    /// feature, so extra lanes would add latency without adding attacker cost. Re-measure unlock
+    /// latency in a release build before changing.
     pub const RECOMMENDED: Self = Self {
         m_cost_kib: 64 * 1024,
         t_cost: 3,
@@ -147,28 +147,6 @@ mod tests {
                 over.validate(),
                 Err(VaultError::MalformedHeader(_))
             ));
-        }
-    }
-
-    /// Calibration aid, not a correctness test: `cargo test -p transitus-vault --release --
-    /// --ignored calibrate --nocapture` prints unlock latency for both OWASP options.
-    #[test]
-    #[ignore = "timing report for manual Argon2 calibration; run in --release"]
-    fn calibrate() {
-        let owasp_19 = KdfParams {
-            m_cost_kib: 19 * 1024,
-            t_cost: 2,
-            p_cost: 1,
-        };
-        let owasp_46 = KdfParams {
-            m_cost_kib: 46 * 1024,
-            t_cost: 1,
-            p_cost: 1,
-        };
-        for params in [owasp_19, owasp_46, KdfParams::RECOMMENDED] {
-            let start = std::time::Instant::now();
-            params.derive(b"password", &[0; SALT_LEN]).expect("derive");
-            println!("{params:?}: {:?}", start.elapsed());
         }
     }
 }

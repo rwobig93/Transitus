@@ -37,7 +37,7 @@
 //!
 //! (The same command with the host loaded by parallel builds read 40.8-45.0 and 78.0-95.8
 //! MB/s; this host is shared, so compare runs taken back to back.) The per-chunk numbers of
-//! `perf_review` (`scripts/perf-review/run.sh term`, 64 MiB streams, median of 3 runs) went
+//! the 11-2 performance review (64 MiB streams, median of 3 runs) went
 //! from 18.2 and 13.7 MB/s to 54-56 and 128-136 MB/s.
 //!
 //! `parser_costly` (12-1) feeds one 64 KiB chunk of sequences whose cost is out of proportion

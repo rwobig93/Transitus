@@ -10,6 +10,7 @@ use transitus_script::api::CancelToken;
 use transitus_script::host::{LibraryScript, LogStream};
 
 use super::RunEvent;
+use super::caps::ScriptCaps;
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings::{self, ScriptRunState};
 use crate::widgets::key_button::{KeyButton, key_button};
@@ -50,7 +51,7 @@ struct Run {
 #[derive(Default)]
 pub struct ScriptsPanel {
     root: Option<PathBuf>,
-    library: Vec<LibraryScript>,
+    library: Vec<(LibraryScript, ScriptCaps)>,
     runs: Vec<Run>,
     selected: Option<RunId>,
     notice: Option<String>,
@@ -71,7 +72,13 @@ impl ScriptsPanel {
 
     pub fn set_library(&mut self, root: &Path, scripts: Vec<LibraryScript>) {
         self.root = Some(root.to_owned());
-        self.library = scripts;
+        self.library = scripts
+            .into_iter()
+            .map(|script| {
+                let caps = ScriptCaps::load(&script);
+                (script, caps)
+            })
+            .collect();
     }
 
     pub fn set_notice(&mut self, notice: String) {
@@ -170,11 +177,18 @@ impl ScriptsPanel {
                 .width(Length::FillPortion(1))
                 .into();
         }
-        let rows = self.library.iter().map(|script| {
+        let rows = self.library.iter().map(|(script, caps)| {
+            let declared = column(
+                caps.lines()
+                    .into_iter()
+                    .map(|line| text(line).size(TEXT_SIZE - 1.0).into()),
+            );
             row![
-                text(script.name.as_str())
-                    .size(TEXT_SIZE)
-                    .width(Length::Fill),
+                column![
+                    text(script.name.as_str()).size(TEXT_SIZE),
+                    declared.spacing(1.0)
+                ]
+                .width(Length::Fill),
                 small_button(
                     strings::SCRIPTS_RUN,
                     Some(Message::Run(script.name.clone()))
@@ -318,6 +332,53 @@ mod tests {
                 ],
                 "{key:?}"
             );
+        }
+    }
+
+    #[test]
+    fn each_library_row_carries_the_capabilities_its_script_declares() {
+        use transitus_script::api::EngineId;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let script = |name: &str, engine, source: Option<&str>| {
+            let path = dir.path().join(name);
+            if let Some(source) = source {
+                std::fs::write(&path, source).expect("script");
+            }
+            LibraryScript {
+                name: name.to_owned(),
+                path,
+                engine,
+            }
+        };
+        let mut panel = ScriptsPanel::default();
+        panel.set_library(
+            dir.path(),
+            vec![
+                script(
+                    "api.lua",
+                    EngineId::Lua,
+                    Some("-- transitus:capabilities\n-- api = [\"sessions:read\"]\n"),
+                ),
+                script("plain.py", EngineId::Python, Some("print('x')\n")),
+                script(
+                    "typo.js",
+                    EngineId::JavaScript,
+                    Some("// transitus:capabilities\n// apy = []\n"),
+                ),
+                script("gone.lua", EngineId::Lua, None),
+            ],
+        );
+
+        let first_lines: Vec<String> = panel
+            .library
+            .iter()
+            .map(|(_, caps)| caps.lines().remove(0))
+            .collect();
+        assert_eq!(first_lines[0], "Asks for: sessions:read");
+        assert_eq!(first_lines[1], "Asks for no API access");
+        for error in &first_lines[2..] {
+            assert!(error.starts_with("Manifest error: "), "{first_lines:?}");
         }
     }
 

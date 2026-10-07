@@ -1,0 +1,148 @@
+//! What a library script's manifest asks for, shown beside its Run button before it runs.
+
+use transitus_script::api::EngineId;
+use transitus_script::host::{LibraryScript, Manifest, Script};
+use transitus_script::python::PythonManifest;
+use transitus_script::rpc::Scope;
+
+use crate::strings;
+
+/// The declared capabilities of one script, or why its manifest could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptCaps {
+    scopes: Vec<Scope>,
+    filesystem: usize,
+    exec: usize,
+    network: usize,
+    vault: usize,
+    error: Option<String>,
+}
+
+impl ScriptCaps {
+    /// Reads the script's file (up to the size the host loads); an unreadable file is an error.
+    pub fn load(script: &LibraryScript) -> Self {
+        match Script::load(&script.path) {
+            Ok(loaded) => Self::from_source(script.engine, loaded.source()),
+            Err(err) => Self::failed(err.message),
+        }
+    }
+
+    pub fn from_source(engine: EngineId, source: &str) -> Self {
+        let parsed = match engine {
+            EngineId::Lua => Manifest::parse(source, "--").map(Self::from_manifest),
+            EngineId::JavaScript => Manifest::parse(source, "//").map(Self::from_manifest),
+            EngineId::Python => PythonManifest::parse(source).map(|manifest| Self {
+                scopes: manifest.scopes,
+                ..Self::default()
+            }),
+        };
+        parsed.unwrap_or_else(|err| Self::failed(err.message))
+    }
+
+    fn from_manifest(manifest: Manifest) -> Self {
+        Self {
+            scopes: Scope::ALL
+                .into_iter()
+                .filter(|scope| manifest.api.contains(scope))
+                .collect(),
+            filesystem: manifest.filesystem.len(),
+            exec: manifest.exec.len(),
+            network: manifest.network.len(),
+            vault: manifest.vault.len(),
+            error: None,
+        }
+    }
+
+    fn failed(message: String) -> Self {
+        Self {
+            error: Some(message),
+            ..Self::default()
+        }
+    }
+
+    /// The lines under the script's name: what it asks for, or the manifest error.
+    pub fn lines(&self) -> Vec<String> {
+        if let Some(error) = &self.error {
+            return vec![strings::scripts_manifest_error(error)];
+        }
+        let mut lines = vec![strings::scripts_declared(&self.scopes)];
+        let extras: Vec<&str> = [
+            (self.exec, strings::SCRIPTS_ALSO_EXEC),
+            (self.filesystem, strings::SCRIPTS_ALSO_FILES),
+            (self.network, strings::SCRIPTS_ALSO_NETWORK),
+            (self.vault, strings::SCRIPTS_ALSO_VAULT),
+        ]
+        .into_iter()
+        .filter_map(|(count, text)| (count > 0).then_some(text))
+        .collect();
+        if !extras.is_empty() {
+            lines.push(strings::scripts_also(&extras));
+        }
+        lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lua_manifest_lists_its_scopes_and_in_process_grants() {
+        let source = "-- transitus:capabilities\n\
+            -- api = [\"tabs:write\", \"sessions:read\"]\n\
+            -- exec = [\"ssh\"]\n\
+            -- network = [\"10.0.0.1:22\"]\n\
+            print('x')\n";
+
+        let caps = ScriptCaps::from_source(EngineId::Lua, source);
+
+        assert_eq!(
+            caps.lines(),
+            [
+                "Asks for: sessions:read, tabs:write",
+                "Also: runs programs, opens network connections"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_script_without_a_manifest_asks_for_no_api_access() {
+        let caps = ScriptCaps::from_source(EngineId::Python, "print('x')\n");
+
+        assert_eq!(caps.lines(), ["Asks for no API access"]);
+    }
+
+    #[test]
+    fn a_manifest_with_a_typo_shows_the_error_and_nothing_else() {
+        let source = "// transitus:capabilities\n// apy = [\"sessions:read\"]\n";
+
+        let lines = ScriptCaps::from_source(EngineId::JavaScript, source).lines();
+
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+        assert!(lines[0].contains("apy"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_python_manifest_with_in_process_keys_is_an_error() {
+        let source = "# transitus:capabilities\n# exec = [\"ssh\"]\n";
+
+        let lines = ScriptCaps::from_source(EngineId::Python, source).lines();
+
+        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+    }
+
+    #[test]
+    fn an_unreadable_file_is_a_manifest_error() {
+        let dir = tempfile::tempdir().expect("dir");
+        let script = LibraryScript {
+            name: "gone.lua".to_owned(),
+            path: dir.path().join("gone.lua"),
+            engine: EngineId::Lua,
+        };
+
+        let lines = ScriptCaps::load(&script).lines();
+
+        assert!(lines[0].starts_with("Manifest error: "), "{lines:?}");
+    }
+}

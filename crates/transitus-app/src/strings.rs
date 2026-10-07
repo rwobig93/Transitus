@@ -2088,6 +2088,30 @@ pub fn scripts_error_line(text: &str) -> String {
     format!("Error: {text}")
 }
 
+pub const SCRIPTS_NO_API: &str = "Asks for no API access";
+pub const SCRIPTS_ALSO_EXEC: &str = "runs programs";
+pub const SCRIPTS_ALSO_FILES: &str = "reads and writes files";
+pub const SCRIPTS_ALSO_NETWORK: &str = "opens network connections";
+pub const SCRIPTS_ALSO_VAULT: &str = "reads vault entries";
+
+/// The API scopes a script's manifest declares, or that it declares none.
+pub fn scripts_declared(scopes: &[transitus_script::rpc::Scope]) -> String {
+    if scopes.is_empty() {
+        return SCRIPTS_NO_API.to_owned();
+    }
+    let scopes: Vec<&str> = scopes.iter().map(|scope| scope.as_str()).collect();
+    format!("Asks for: {}", scopes.join(", "))
+}
+
+/// The in-process grants of a manifest beyond its API scopes.
+pub fn scripts_also(extras: &[&str]) -> String {
+    format!("Also: {}", extras.join(", "))
+}
+
+pub fn scripts_manifest_error(message: &str) -> String {
+    format!("Manifest error: {message}")
+}
+
 // Local automation API (8-3)
 pub const SECTION_AUTOMATION: &str = "Automation";
 pub const LABEL_LOCAL_API: &str = "Local automation API";

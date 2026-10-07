@@ -7,6 +7,7 @@
 //!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so 8-3's
 //!   JSON-RPC server can serve the same host as script runs;
 //! - [`panel`] is the scripts panel: the library folder's scripts, the runs and their logs;
+//! - [`caps`] reads the capabilities a library script declares, for its row in the panel;
 //! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server (8-3) and owns the
 //!   app-wide [`Authenticator`](transitus_script::rpc::Authenticator);
 //! - [`python`] runs `.py` library scripts out of process (8-7) through that local API, and
@@ -29,6 +30,7 @@
 //! to the panel only, never to the application log, and secrets reach a script as opaque
 //! values that print as `<secret>`. A run's log is capped in lines and line length.
 
+pub mod caps;
 pub mod host;
 pub mod local_api;
 pub mod panel;

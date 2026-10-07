@@ -726,7 +726,7 @@ impl<T> std::fmt::Display for Choice<T> {
 mod tests {
     use transitus_core::model::{
         FolderId, KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod,
-        SshConfigProfile, SshSessionConfig,
+        SshConfigProfile, SshSessionConfig, TerminalSettings,
     };
     use transitus_core::storage::TypedStore;
 
@@ -1048,6 +1048,8 @@ mod tests {
                 transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

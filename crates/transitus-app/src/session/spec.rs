@@ -325,6 +325,7 @@ mod tests {
 
     use transitus_core::model::{
         DataBits, FlowControl, FolderId, Parity, ProxyRef, SshSessionConfig, StopBits,
+        TerminalSettings,
     };
     use transitus_core::settings::{ProxyConfig, ProxyKind};
 
@@ -346,6 +347,8 @@ mod tests {
                 transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

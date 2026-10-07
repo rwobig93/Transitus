@@ -356,7 +356,7 @@ impl<P: ProfileKind> ProfileStore<P> {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::{FolderId, SshAuthMethod, SshSessionConfig};
+    use transitus_core::model::{FolderId, SshAuthMethod, SshSessionConfig, TerminalSettings};
 
     use super::*;
 
@@ -376,6 +376,8 @@ mod tests {
                 transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

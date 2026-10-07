@@ -42,7 +42,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use transitus_core::model::{Folder, FolderId, Session, SessionId};
+use transitus_core::model::{Folder, FolderId, Session, SessionId, TerminalSettings};
 use uuid::{Builder, Uuid};
 
 use crate::bundle::ImportBundle;
@@ -240,6 +240,8 @@ impl<'a> Collector<'a> {
             tags: Vec::new(),
             protocol: config.protocol,
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         });
         self.bundle.credentials.extend(config.credentials);
         Ok(())
@@ -261,6 +263,7 @@ impl<'a> Collector<'a> {
                     name,
                     parent,
                     schema_version: Folder::SCHEMA_VERSION,
+                    order: None,
                 };
                 let id = folder.id;
                 self.bundle.entities.folders.push(folder);

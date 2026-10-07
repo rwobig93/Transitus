@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
-    SshSessionConfig,
+    SshSessionConfig, TerminalSettings,
 };
 use transitus_ssh::BoxFuture;
 use transitus_ssh::client::SshConnectConfig;
@@ -154,6 +154,8 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
             transfer_mode: transitus_core::model::TransferMode::default(),
         }),
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 

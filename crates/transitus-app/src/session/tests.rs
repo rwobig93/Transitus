@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transitus_core::model::{
     DataBits, FlowControl, FolderId, Parity, ProtocolConfig, ProxyRef, SerialSessionConfig,
     Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig,
-    TransferMode,
+    TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
@@ -108,6 +108,8 @@ fn serial_spec() -> ConnectSpec {
             credential: None,
         }),
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     };
     ConnectSpec::from_session(
         &session,
@@ -350,6 +352,8 @@ fn saved(name: &str, protocol: ProtocolConfig) -> Session {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 

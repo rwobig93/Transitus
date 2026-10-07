@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::{credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef};
+use crate::model::{
+    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
+    terminal_settings::TerminalSettings,
+};
 
 id_type!(SessionId, "Unique id of a [`Session`].");
 id_type!(FolderId, "Unique id of a [`Folder`].");
@@ -14,6 +17,10 @@ pub struct Folder {
     pub name: String,
     pub parent: Option<FolderId>,
     pub schema_version: u32,
+    /// Position among the siblings of one parent: lower first. `None` sorts after every ordered
+    /// sibling, then by the usual name rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
 }
 
 impl Folder {
@@ -31,6 +38,13 @@ pub struct Session {
     pub tags: Vec<String>,
     pub protocol: ProtocolConfig,
     pub schema_version: u32,
+    /// Terminal profile and logging choices; applies to SSH, Telnet and serial sessions.
+    #[serde(default)]
+    pub terminal: TerminalSettings,
+    /// Position among the siblings of one parent: lower first. `None` sorts after every ordered
+    /// sibling, then by the usual name rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
 }
 
 impl Session {
@@ -384,6 +398,7 @@ pub struct VncSessionConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{ColorProfileId, HighlightProfileId, KeepaliveProfileId, SessionLogging};
 
     fn sample_session() -> Session {
         Session {
@@ -401,6 +416,87 @@ mod tests {
                 transfer_mode: TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
+        }
+    }
+
+    fn populated_session() -> Session {
+        Session {
+            terminal: TerminalSettings {
+                color_profile: Some(ColorProfileId::random()),
+                highlight_profile: Some(HighlightProfileId::random()),
+                keepalive_profile: Some(KeepaliveProfileId::random()),
+                logging: SessionLogging::On,
+            },
+            order: Some(3),
+            ..sample_session()
+        }
+    }
+
+    #[test]
+    fn a_session_saved_before_terminal_settings_and_order_loads_with_defaults() {
+        let mut value = serde_json::to_value(sample_session()).expect("serialize");
+        let object = value.as_object_mut().expect("session object");
+        assert!(object.remove("terminal").is_some(), "the field is written");
+        assert!(
+            !object.contains_key("order"),
+            "an unset order is not written"
+        );
+        let session: Session = serde_json::from_value(value).expect("an older session loads");
+
+        assert_eq!(session.terminal, TerminalSettings::default());
+        assert_eq!(session.terminal.logging, SessionLogging::Inherit);
+        assert_eq!(session.order, None);
+
+        let toml = toml::to_string(&session).expect("serialize");
+        assert!(
+            !toml.contains("order"),
+            "an unset order stays out of the file"
+        );
+    }
+
+    #[test]
+    fn a_folder_saved_before_order_loads_unordered_and_stays_without_it() {
+        let id = serde_json::to_value(FolderId::random()).expect("id");
+        let older =
+            serde_json::json!({ "id": id, "name": "Lab", "parent": null, "schema_version": 1 });
+        let folder: Folder = serde_json::from_value(older).expect("an older folder loads");
+
+        assert_eq!(folder.order, None);
+        let toml = toml::to_string(&folder).expect("serialize");
+        assert!(!toml.contains("order"), "{toml}");
+    }
+
+    #[test]
+    fn a_populated_session_round_trips_through_toml_and_json() {
+        let original = populated_session();
+
+        let toml = toml::to_string(&original).expect("serialize");
+        assert!(toml.contains("logging = \"on\""), "{toml}");
+        assert!(toml.contains("order = 3"), "{toml}");
+        assert_eq!(original, toml::from_str::<Session>(&toml).expect("toml"));
+
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            original,
+            serde_json::from_str::<Session>(&json).expect("json")
+        );
+    }
+
+    #[test]
+    fn session_logging_names_are_a_stable_file_format() {
+        for (logging, name) in [
+            (SessionLogging::Inherit, "inherit"),
+            (SessionLogging::Off, "off"),
+            (SessionLogging::On, "on"),
+        ] {
+            let settings = TerminalSettings {
+                logging,
+                ..TerminalSettings::default()
+            };
+            let toml = toml::to_string(&settings).expect("serialize");
+            assert!(toml.contains(&format!("logging = \"{name}\"")), "{toml}");
         }
     }
 
@@ -421,6 +517,7 @@ mod tests {
             name: "Datacenter A".into(),
             parent: Some(FolderId::random()),
             schema_version: Folder::SCHEMA_VERSION,
+            order: Some(2),
         };
 
         let toml = toml::to_string(&original).expect("serialize");

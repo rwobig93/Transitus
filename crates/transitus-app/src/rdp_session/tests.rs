@@ -1,4 +1,6 @@
-use transitus_core::model::{FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig};
+use transitus_core::model::{
+    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, TerminalSettings,
+};
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
@@ -26,6 +28,8 @@ fn saved(protocol: ProtocolConfig) -> Session {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 

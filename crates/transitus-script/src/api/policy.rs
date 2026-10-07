@@ -59,7 +59,7 @@ fn locked(field: &str) -> ApiError {
 mod tests {
     use transitus_core::model::{
         ClipboardSharing, FolderId, ProxyRef, RdpDisplaySettings, RdpSecurity, RdpSessionConfig,
-        SessionId,
+        SessionId, TerminalSettings,
     };
 
     use super::*;
@@ -82,6 +82,8 @@ mod tests {
                 channels,
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

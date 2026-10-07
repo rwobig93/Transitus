@@ -8,7 +8,7 @@ use transitus_core::model::{
     Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId,
     HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProtocolConfig,
     ProxyRef, Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
-    SshSessionConfig, TransferMode,
+    SshSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_vault::{EntryKind, KdfParams, KeyringKek, KeyringStore, Vault, VaultEntry};
 use uuid::Uuid;
@@ -139,6 +139,7 @@ fn folder(name: &str, parent: Option<FolderId>) -> Folder {
         name: name.into(),
         parent,
         schema_version: Folder::SCHEMA_VERSION,
+        order: None,
     }
 }
 
@@ -158,6 +159,8 @@ fn ssh_session(name: &str, folder: FolderId) -> Session {
             transfer_mode: TransferMode::default(),
         }),
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 

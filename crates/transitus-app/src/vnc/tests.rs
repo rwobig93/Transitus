@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    VncDisplaySettings, VncSecurityPreference, VncSessionConfig,
+    TerminalSettings, VncDisplaySettings, VncSecurityPreference, VncSessionConfig,
 };
 use transitus_core::settings::{ProxyMode, WindowMode};
 use transitus_rfb::pixel_format::PixelFormat;
@@ -119,6 +119,8 @@ fn session(name: &str, protocol: ProtocolConfig) -> Session {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 

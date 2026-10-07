@@ -312,7 +312,9 @@ fn folder_infos(folders: &HashMap<FolderId, Folder>) -> Vec<FolderInfo> {
 
 #[cfg(test)]
 pub mod test_support {
-    use transitus_core::model::{ProtocolConfig, SshAuthMethod, SshSessionConfig};
+    use transitus_core::model::{
+        ProtocolConfig, SshAuthMethod, SshSessionConfig, TerminalSettings,
+    };
 
     use super::*;
 
@@ -322,6 +324,7 @@ pub mod test_support {
             name: name.to_owned(),
             parent,
             schema_version: Folder::SCHEMA_VERSION,
+            order: None,
         }
     }
 
@@ -341,6 +344,8 @@ pub mod test_support {
                 transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

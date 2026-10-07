@@ -47,6 +47,10 @@ pub enum NodeId {
 /// One change to the stored entities, applied to the model in a batch by
 /// [`TreeModel::apply`].
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "short-lived batches; boxing every session adds an allocation per change"
+)]
 pub enum Change {
     Folder(Folder),
     FolderRemoved(FolderId),
@@ -598,6 +602,7 @@ impl TreeModel {
             name: first_free(&taken, strings::new_folder_name),
             parent,
             schema_version: Folder::SCHEMA_VERSION,
+            order: None,
         }
     }
 

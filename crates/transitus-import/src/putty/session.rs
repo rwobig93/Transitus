@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, Folder, FolderId, KeepaliveProfile, KeepaliveProfileId,
     Parity, ProtocolConfig, ProxyRef, SerialSessionConfig, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
+    SshSessionConfig, StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_vault::{EntryKind, VaultEntry};
 use uuid::{Builder, Uuid};
@@ -158,6 +158,7 @@ impl SessionMapper {
                 name: FOLDER_NAME.to_owned(),
                 parent: None,
                 schema_version: Folder::SCHEMA_VERSION,
+                order: None,
             });
         }
         self.bundle
@@ -200,6 +201,8 @@ impl SessionMapper {
             tags: Vec::new(),
             protocol,
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         });
         self.bundle.credentials.extend(credentials);
         Ok(extra)

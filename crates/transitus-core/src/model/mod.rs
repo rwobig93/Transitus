@@ -14,6 +14,7 @@ mod proxy_ref;
 mod resolve;
 mod session;
 mod ssh_config_profile;
+mod terminal_settings;
 
 pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
 pub use button_bar::{Button, ButtonBar, ButtonBarId};
@@ -36,6 +37,7 @@ pub use session::{
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
+pub use terminal_settings::{SessionLogging, TerminalSettings};
 
 /// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent
 /// serde support, used for every opaque entity id and reference in the model

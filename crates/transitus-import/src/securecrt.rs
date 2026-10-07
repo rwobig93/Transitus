@@ -31,7 +31,7 @@ use transitus_core::model::{
     DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,
     RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelSettings, RdpDisplaySettings, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    StopBits, TelnetSessionConfig, TransferMode,
+    StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_vault::{EntryKind, VaultEntry};
 
@@ -251,6 +251,8 @@ impl Collector {
             tags: Vec::new(),
             protocol: mapped.protocol,
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         });
         self.bundle.credentials.extend(mapped.key_file);
         Ok(())
@@ -285,6 +287,7 @@ impl Collector {
                     name,
                     parent,
                     schema_version: Folder::SCHEMA_VERSION,
+                    order: None,
                 };
                 let id = folder.id;
                 self.bundle.entities.folders.push(folder);

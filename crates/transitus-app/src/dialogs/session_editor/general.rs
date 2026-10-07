@@ -491,7 +491,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::{ProxyRef, SshAuthMethod, SshSessionConfig};
+    use transitus_core::model::{ProxyRef, SshAuthMethod, SshSessionConfig, TerminalSettings};
 
     use super::*;
     use crate::dialogs::session_editor::store::{FolderInfo, SessionInfo};
@@ -702,6 +702,8 @@ mod tests {
                 transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

@@ -11,7 +11,7 @@
 //! ([`SessionForm::apply_to`]): the stored value stays, so a locked field is not part of what
 //! a save changes.
 
-use transitus_core::model::{CredentialRef, FolderId, Session, SessionId};
+use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, TerminalSettings};
 use transitus_core::settings::LockedFields;
 
 use super::general::{GeneralForm, JumpDraft};
@@ -328,6 +328,8 @@ impl SessionForm {
             tags: Vec::new(),
             protocol: blank_config(self.kind()),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         };
         self.apply_to(&mut session);
         session

@@ -150,6 +150,7 @@ mod tests {
             name: "Datacenter A".into(),
             parent: None,
             schema_version: Folder::SCHEMA_VERSION,
+            order: None,
         };
         store.save(&folder).expect("save");
 
@@ -172,6 +173,7 @@ mod tests {
             name: "Datacenter A".into(),
             parent: None,
             schema_version: Folder::SCHEMA_VERSION,
+            order: None,
         };
         store.save(&folder).expect("save");
 

@@ -360,7 +360,8 @@ mod tests {
     use std::collections::HashMap;
 
     use transitus_core::model::{
-        FolderId, ProxyRef, SessionId, SshAuthMethod, SshSessionConfig, VncSessionConfig,
+        FolderId, ProxyRef, SessionId, SshAuthMethod, SshSessionConfig, TerminalSettings,
+        VncSessionConfig,
     };
     use transitus_display::Framebuffer;
 
@@ -383,6 +384,8 @@ mod tests {
                 proxy,
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 
@@ -403,6 +406,8 @@ mod tests {
                 transfer_mode: Default::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         };
         let target = vnc(
             Some(ProxyRef::Session(jump.id)),

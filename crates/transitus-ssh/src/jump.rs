@@ -990,7 +990,7 @@ impl Drop for ConnectedHops {
 mod tests {
     use std::sync::Mutex;
 
-    use transitus_core::model::{FolderId, SshAuthMethod, TelnetSessionConfig};
+    use transitus_core::model::{FolderId, SshAuthMethod, TelnetSessionConfig, TerminalSettings};
     use transitus_core::settings::ProxyKind;
 
     use super::*;
@@ -1011,6 +1011,8 @@ mod tests {
                 transfer_mode: transitus_core::model::TransferMode::default(),
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

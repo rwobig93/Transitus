@@ -28,8 +28,9 @@ use transitus_ssh::credentials::{CredentialError, CredentialProvider};
 use transitus_ssh::fido::{
     AUTH_DATA_USER_PRESENT, AUTH_DATA_USER_VERIFIED, AssertionRequest, AssertionResponse,
     CounterStore, DEFAULT_APPLICATION, FidoAuthenticator, FidoError, FidoKeySource, FidoKeySpec,
-    FidoSigner, MemoryCounterStore, ResidentKey, SK_RESIDENT_KEY, SK_USER_PRESENCE_REQUIRED,
-    SK_USER_VERIFICATION_REQUIRED, SkAlgorithm, SkKey, list_resident_keys, sk_public_key,
+    FidoSigner, FileCounterStore, MemoryCounterStore, ResidentKey, SK_RESIDENT_KEY,
+    SK_USER_PRESENCE_REQUIRED, SK_USER_VERIFICATION_REQUIRED, SkAlgorithm, SkKey,
+    list_resident_keys, sk_public_key,
 };
 use transitus_ssh::prompt::{AuthPrompter, NoPrompter, PromptKind, PromptRequest, PromptResponse};
 use transitus_ssh::signer::{SignerContext, SshSigner};
@@ -566,6 +567,107 @@ async fn replayed_counter_fails_authentication_on_the_next_connection() {
         server.log_with("auth:publickey:").len(),
         1,
         "the second signature is never sent"
+    );
+}
+
+/// Answers like the wrapped authenticator but holds each response back for longer the earlier
+/// the request arrived, so unserialized signatures would finish in reverse counter order.
+struct SlowAuthenticator(Arc<SoftAuthenticator>);
+
+impl FidoAuthenticator for SlowAuthenticator {
+    fn label(&self) -> String {
+        self.0.label()
+    }
+
+    fn get_assertion<'a>(
+        &'a self,
+        request: &'a AssertionRequest<'a>,
+    ) -> BoxFuture<'a, Result<AssertionResponse, FidoError>> {
+        let result = self.0.assertion(request);
+        let arrived = self.0.assertions.load(Ordering::SeqCst) as u64;
+        let delay = std::time::Duration::from_millis(5 * 11u64.saturating_sub(arrived));
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            result
+        })
+    }
+
+    fn resident_keys<'a>(
+        &'a self,
+        pin: Option<&'a Secret<String>>,
+    ) -> BoxFuture<'a, Result<Vec<ResidentKey>, FidoError>> {
+        self.0.resident_keys(pin)
+    }
+}
+
+#[tokio::test]
+async fn concurrent_signatures_with_one_key_record_counters_in_device_order() {
+    let authenticator = SoftAuthenticator::new(Quirks::default());
+    let key = authenticator.enroll(
+        SkAlgorithm::Ed25519,
+        DEFAULT_APPLICATION,
+        SK_USER_PRESENCE_REQUIRED,
+    );
+    let counters = Arc::new(MemoryCounterStore::new());
+    let signer = FidoSigner::new(
+        vec![FidoKeySpec::new(FidoKeySource::Loaded(key.clone()))],
+        Arc::new(SlowAuthenticator(authenticator.clone())),
+        counters.clone(),
+    );
+
+    let messages: Vec<String> = (0..10).map(|n| format!("message {n}")).collect();
+    let context = context(&NoPrompter);
+    let results =
+        bounded(futures::future::join_all(messages.iter().map(|message| {
+            signer.sign_message(&context, &key, message.as_bytes())
+        })))
+        .await;
+
+    let failures: Vec<_> = results
+        .iter()
+        .filter_map(|result| result.as_ref().err())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "a later counter finishing first must not make an earlier signature look like a replay: {failures:?}"
+    );
+    assert_eq!(authenticator.assertions.load(Ordering::SeqCst), 10);
+    assert_eq!(counters.last(&key.credential_id()), Some(10));
+}
+
+#[tokio::test]
+async fn counters_in_the_file_store_catch_a_replay_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let authenticator = SoftAuthenticator::new(Quirks {
+        fixed_counter: Some(42),
+        ..Quirks::default()
+    });
+    let key = authenticator.enroll(
+        SkAlgorithm::Ed25519,
+        DEFAULT_APPLICATION,
+        SK_USER_PRESENCE_REQUIRED,
+    );
+    let first = signer(
+        &authenticator,
+        [key.clone()],
+        Arc::new(FileCounterStore::new(dir.path())),
+    );
+    sign_once(&first, &key, &NoPrompter, b"before restart")
+        .await
+        .unwrap();
+
+    // A new process: fresh signer and store over the same data directory.
+    let second = signer(
+        &authenticator,
+        [key.clone()],
+        Arc::new(FileCounterStore::new(dir.path())),
+    );
+    assert_eq!(
+        sign_once(&second, &key, &NoPrompter, b"after restart").await,
+        Err(FidoError::CounterNotIncreasing {
+            previous: 42,
+            current: 42
+        })
     );
 }
 

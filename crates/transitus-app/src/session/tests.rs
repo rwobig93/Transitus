@@ -55,7 +55,7 @@ fn system(
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
-                counters: Arc::default(),
+                counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
             },
             serial_ports: SerialPorts::Fake(ports),

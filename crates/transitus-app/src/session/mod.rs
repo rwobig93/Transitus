@@ -61,7 +61,7 @@ use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
-use transitus_ssh::fido::MemoryCounterStore;
+use transitus_ssh::fido::FileCounterStore;
 use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier,
 };
@@ -293,7 +293,7 @@ impl Sessions {
             auth: AuthFactory {
                 sources: AuthSources::system(),
                 vault,
-                counters: Arc::new(MemoryCounterStore::new()),
+                counters: Arc::new(FileCounterStore::new(data_dir)),
                 pkcs11_module: effective.pkcs11_module_path.clone(),
             },
             serial_ports: SerialPorts::System,

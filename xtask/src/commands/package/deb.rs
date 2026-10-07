@@ -63,3 +63,21 @@ impl DebPackager {
         Ok(out_path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_deb_keeps_the_python_runtime_symlinks() {
+        let manifest = crate::commands::workspace_root().join("crates/transitus-app/Cargo.toml");
+        let text = std::fs::read_to_string(manifest).unwrap();
+        let manifest: toml::Table = toml::from_str(&text).unwrap();
+
+        let deb = &manifest["package"]["metadata"]["deb"];
+
+        assert_eq!(
+            deb.get("preserve-symlinks").and_then(toml::Value::as_bool),
+            Some(true),
+            "without it cargo-deb copies python3.12 and libpython3.12.so once per symlink"
+        );
+    }
+}

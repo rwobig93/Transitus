@@ -39,6 +39,9 @@ copyright = "2026, Rick Wobig"
 license-file = ["../../LICENSE", "0"]
 extended-description = "Transitus is a terminal, serial, SSH, Telnet and RDP client."
 depends = "$auto"
+# The glob assets below would otherwise turn every python-runtime symlink (python3, python,
+# libpython3.12.so) into a full copy of the interpreter, tripling it in the package.
+preserve-symlinks = true
 section = "utils"
 priority = "optional"
 assets = [

@@ -158,6 +158,8 @@ Module-level docs explain each crate's contract; the [architecture](architecture
 
 The version is `--version`, else `CI_COMMIT_TAG` without its `v`, else `0.0.0-dev`. Each package is staged from the same layout: `transitus`, `transitus-cli`, the `LICENSE`, the third-party notices, the bundled Python runtime and the `transitus` Python client. The portable archives also carry the empty `portable` marker. Per-format notes are in [`packaging/`](../../packaging/)
 
+Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the instance limit (100 MiB by default), and the run warns from 90 MiB. Keep symlinks as symlinks and the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); in merge requests the `package:*` jobs are manual
+
 Packages are built natively, so build the Linux ones on Linux; on Windows use the CI image with Docker and a named volume for `target/`, because a bind mount is too slow for the Python runtime's thousands of files
 
 ### Third-party notices

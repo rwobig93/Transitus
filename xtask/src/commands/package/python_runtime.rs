@@ -129,9 +129,8 @@ fn download(release: &str, asset: &str, dest: &Path) -> Result<()> {
 /// `bin/`/`DLLs/`/`lib/`/... directly.
 ///
 /// `.pdb` debug symbols are skipped for every target: the Windows asset
-/// carries about 150 MB of them. The upstream `install_only_stripped` asset
-/// would also drop them, but it changes the pinned sha256 and strips Linux
-/// symbols too.
+/// carries about 150 MB of them. Linux symbols are dropped by pinning the
+/// upstream `install_only_stripped` asset in the manifest instead.
 fn extract_stripping_top_level_dir(archive_path: &Path, dest: &Path) -> Result<()> {
     let file = fs::File::open(archive_path)
         .with_context(|| format!("failed to open `{}`", archive_path.display()))?;
@@ -215,6 +214,18 @@ mod tests {
         assert!(!dest.path().join("python312.pdb").exists());
         assert!(!dest.path().join("DLLs/_ssl.pdb").exists());
         assert!(!dest.path().join("DLLs/_SSL.PDB").exists());
+    }
+
+    #[test]
+    fn the_linux_runtime_is_the_stripped_asset() {
+        let manifest = load_manifest(&crate::commands::workspace_root()).unwrap();
+        let linux = manifest.targets.iter().find(|t| t.os == "linux").unwrap();
+
+        assert!(
+            linux.asset.ends_with("-install_only_stripped.tar.gz"),
+            "the unstripped Linux asset carries 190 MB of debug info and breaks the artifact limit: {}",
+            linux.asset
+        );
     }
 
     #[test]

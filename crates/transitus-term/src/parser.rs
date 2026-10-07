@@ -445,7 +445,7 @@ impl Performer {
         self.grid.print(&mut self.sb, c);
         self.last_char = Some(c);
         self.capture(c);
-        self.links.on_print(&self.grid, &self.sb);
+        self.links.on_print(&mut self.grid, &self.sb);
     }
 }
 

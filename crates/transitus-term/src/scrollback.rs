@@ -145,7 +145,7 @@ impl Scrollback {
     /// history row reuses the allocation of the row evicted last, so a full
     /// scrollback scrolling steadily asks the allocator for nothing.
     pub(crate) fn commit(&mut self, live: &mut Row, width: usize) {
-        if live.has_clusters() {
+        if live.has_clusters() || live.has_links() {
             let full = std::mem::replace(live, Row::new(width));
             self.push(full);
             return;

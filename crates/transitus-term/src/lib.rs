@@ -50,6 +50,7 @@ pub mod cell;
 pub mod grid;
 pub mod highlight;
 pub mod reflow;
+mod row_links;
 pub mod scrollback;
 pub mod selection;
 
@@ -58,6 +59,8 @@ pub mod csi;
 #[doc(hidden)]
 pub mod cve_payloads;
 pub mod gate;
+#[cfg(test)]
+mod link_tests;
 pub mod osc;
 pub mod parser;
 pub mod reply;

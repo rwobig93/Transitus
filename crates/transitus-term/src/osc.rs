@@ -238,8 +238,8 @@ impl HyperlinkStore {
     }
 
     /// Records (or, without an active link, clears) the range of the cell
-    /// just printed.
-    pub(crate) fn on_print(&mut self, grid: &Grid, sb: &Scrollback) {
+    /// just printed, and marks the cell itself with the active link.
+    pub(crate) fn on_print(&mut self, grid: &mut Grid, sb: &Scrollback) {
         if self.active.is_none() && self.rows.is_empty() {
             return;
         }
@@ -253,6 +253,7 @@ impl HyperlinkStore {
         let Some(link) = self.active.clone() else {
             return;
         };
+        grid.link_last_printed(&link);
         let spans = self.rows.entry(key).or_default();
         match spans.last_mut() {
             Some(last) if Arc::ptr_eq(&last.link, &link) && last.end == col => last.end = end,

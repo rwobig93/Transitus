@@ -403,7 +403,7 @@ export interface Transitus {
 		list(params: PathParams): Promise<string[]>;
 	};
 	process: {
-		/** Runs a program without a shell and waits for it to end; stdout and stderr are each kept up to 4 MiB. The program is killed when the run is cancelled or out of time. Needs a matching `exec` entry in the script's manifest; fails with `permission_denied` without one. */
+		/** Runs a program without a shell and waits for it to end; stdout and stderr are each kept up to 4 MiB. The program is killed with every process it started when the run is cancelled or out of time; what it leaves running after it exits is killed too. Needs a matching `exec` entry in the script's manifest; fails with `permission_denied` without one. */
 		exec(params: ExecParams): Promise<ExecResult>;
 	};
 	net: {

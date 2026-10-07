@@ -82,8 +82,9 @@
       "files": {
         "crates/transitus-app/src/monitors/windows.rs": 5,
         "crates/transitus-app/src/os_contrast/windows.rs": 2,
+        "crates/transitus-script/src/host/process_tree/windows.rs": 12,
         "crates/transitus-script/src/python/limits_unix.rs": 1,
-        "crates/transitus-script/src/python/limits_windows.rs": 18,
+        "crates/transitus-script/src/python/limits_windows.rs": 6,
         "crates/transitus-script/src/rpc/transport_windows.rs": 14,
         "crates/transitus-ssh/src/fido/windows_hid.rs": 3,
         "crates/transitus-ssh/src/fido/windows_webauthn.rs": 8,

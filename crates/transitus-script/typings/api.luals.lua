@@ -352,7 +352,7 @@
 ---@field list fun(params: PathParams): string[] # The sorted names in a folder; a very large folder is cut off. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one.
 
 ---@class TransitusProcess
----@field exec fun(params: ExecParams): ExecResult # Runs a program without a shell and waits for it to end; stdout and stderr are each kept up to 4 MiB. The program is killed when the run is cancelled or out of time. Needs a matching `exec` entry in the script's manifest; fails with `permission_denied` without one.
+---@field exec fun(params: ExecParams): ExecResult # Runs a program without a shell and waits for it to end; stdout and stderr are each kept up to 4 MiB. The program is killed with every process it started when the run is cancelled or out of time; what it leaves running after it exits is killed too. Needs a matching `exec` entry in the script's manifest; fails with `permission_denied` without one.
 
 ---@class TransitusNet
 ---@field tcp_exchange fun(params: ExchangeParams): string # Connects over TCP, sends `data`, closes the sending side and returns everything the peer sends until it closes, up to 4 MiB. Needs a matching `network` entry in the script's manifest; fails with `permission_denied` without one.

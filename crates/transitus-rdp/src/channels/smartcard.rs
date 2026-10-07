@@ -44,6 +44,9 @@
 //!   [`MAX_READER_STATES`] readers per status change, [`MAX_COMMAND`] bytes per command APDU
 //!   and [`MAX_RESPONSE`] per response whatever the server asks for, and [`QUEUE`] calls
 //!   waiting per context or card (`SCARD_E_SERVER_TOO_BUSY` beyond).
+//! - Its cache calls are answered from a bounded in-memory cache ([`MAX_CACHE_ITEMS`] items of
+//!   at most [`MAX_CACHE_ITEM`] bytes, [`MAX_CACHE_BYTES`] in all, oldest dropped first) that
+//!   is cleared when the card leaves or is reset and with the session.
 //! - Contexts and card handles are numbers of our own, checked on every call (a handle must
 //!   belong to the context it names); a direct connection (no card) is refused.
 //!
@@ -71,9 +74,9 @@
 
 mod decode;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -84,9 +87,9 @@ use ironrdp_rdpdr::pdu::efs::{DeviceControlRequest, DeviceControlResponse, NtSta
 use ironrdp_rdpdr::pdu::esc::{
     CardProtocol, CardState as WireCardState, CardStateFlags, ConnectCall, ConnectReturn,
     EstablishContextReturn, GetDeviceTypeIdReturn, GetReaderIconReturn, GetStatusChangeCall,
-    GetStatusChangeReturn, LongReturn, ReadCacheReturn, ReaderStateCommonCall, ReturnCode,
-    ScardCall, ScardContext, ScardHandle, ScardIoCtlCode, StatusReturn, TransmitCall,
-    TransmitReturn, ndr, rpce,
+    GetStatusChangeReturn, LongReturn, ReadCacheCall, ReadCacheReturn, ReaderStateCommonCall,
+    ReturnCode, ScardCall, ScardContext, ScardHandle, ScardIoCtlCode, StatusReturn, TransmitCall,
+    TransmitReturn, WriteCacheCall, ndr, rpce,
 };
 use tokio::sync::mpsc;
 use transitus_smartcard::redirect::{
@@ -108,6 +111,12 @@ pub const MAX_COMMAND: usize = 65_544;
 pub const MAX_RESPONSE: usize = 65_538;
 /// Calls waiting per context or card.
 pub const QUEUE: usize = 32;
+/// Cache items per session: a card keeps a few certificate containers and their metadata.
+pub const MAX_CACHE_ITEMS: usize = 64;
+/// The largest cache item (name and data): a certificate container is a few KiB.
+pub const MAX_CACHE_ITEM: usize = 64 * 1024;
+/// All cache items together, so a server cannot grow the cache past a few containers' worth.
+pub const MAX_CACHE_BYTES: usize = 256 * 1024;
 /// The pseudo-reader that reports readers coming and going.
 const PNP_NOTIFICATION: &str = r"\\?PnP?\Notification";
 /// `SCARD_READER_TYPE_USB`, what `SCardGetDeviceTypeId` reports for the reader.
@@ -204,7 +213,7 @@ pub enum Answer {
         atr: CardData,
     },
     DeviceType(ReturnCode),
-    Cache(ReturnCode),
+    Cache(ReturnCode, CardData),
     Icon(ReturnCode),
 }
 
@@ -218,7 +227,7 @@ impl Answer {
             | Self::States(code, _)
             | Self::Transmit(code, _)
             | Self::DeviceType(code)
-            | Self::Cache(code)
+            | Self::Cache(code, _)
             | Self::Icon(code)
             | Self::Connect { code, .. }
             | Self::Status { code, .. } => *code,
@@ -252,7 +261,7 @@ impl Answer {
                 atr: CardData(Vec::new()),
             },
             ScardCall::GetDeviceTypeIdCall(_) => Self::DeviceType(code),
-            ScardCall::ReadCacheCall(_) => Self::Cache(code),
+            ScardCall::ReadCacheCall(_) => Self::Cache(code, CardData(Vec::new())),
             ScardCall::GetReaderIconCall(_) => Self::Icon(code),
             _ => Self::Long(code),
         }
@@ -310,7 +319,7 @@ impl Answer {
                 ))
             }
             Self::DeviceType(code) => Box::new(GetDeviceTypeIdReturn::new(code, READER_TYPE_USB)),
-            Self::Cache(code) => Box::new(ReadCacheReturn::new(code, Vec::new())),
+            Self::Cache(code, data) => Box::new(ReadCacheReturn::new(code, data.0)),
             Self::Icon(code) => Box::new(GetReaderIconReturn::new(code, Vec::new())),
         };
         DeviceControlResponse::new(req, NtStatus::SUCCESS, Some(body))
@@ -514,6 +523,7 @@ pub(crate) struct SmartCardRedirect {
     replies: Replies,
     contexts: HashMap<u32, ContextSlot>,
     cards: HashMap<u32, CardSlot>,
+    cache: CardCache,
     next_id: u32,
 }
 
@@ -534,6 +544,7 @@ impl SmartCardRedirect {
             replies,
             contexts: HashMap::new(),
             cards: HashMap::new(),
+            cache: CardCache::default(),
             next_id: 1,
         }
     }
@@ -553,9 +564,7 @@ impl SmartCardRedirect {
     ) -> Option<Answer> {
         let code = req.io_control_code;
         let answer = match &call {
-            ScardCall::AccessStartedEventCall(_) | ScardCall::WriteCacheCall(_) => {
-                Answer::Long(ReturnCode::Success)
-            }
+            ScardCall::AccessStartedEventCall(_) => Answer::Long(ReturnCode::Success),
             ScardCall::EstablishContextCall(_) => return self.establish(req.clone(), call),
             ScardCall::ContextCall(context) => {
                 let context = context.context.value;
@@ -617,7 +626,20 @@ impl SmartCardRedirect {
                     ReturnCode::UnknownReader
                 })
             }
-            ScardCall::ReadCacheCall(_) => Answer::Cache(ReturnCode::CacheItemNotFound),
+            ScardCall::ReadCacheCall(read) => {
+                if self.contexts.contains_key(&read.common.context.value) {
+                    self.cache.read(read)
+                } else {
+                    Answer::failed(&call, ReturnCode::InvalidHandle)
+                }
+            }
+            ScardCall::WriteCacheCall(write) => {
+                Answer::Long(if self.contexts.contains_key(&write.common.context.value) {
+                    self.cache.write(write)
+                } else {
+                    ReturnCode::InvalidHandle
+                })
+            }
             ScardCall::GetReaderIconCall(_) => Answer::Icon(ReturnCode::UnsupportedFeature),
             ScardCall::Unsupported => Answer::Long(ReturnCode::UnsupportedFeature),
         };
@@ -652,6 +674,7 @@ impl SmartCardRedirect {
             reader: self.reader.clone(),
             replies: self.replies.clone(),
             cancel: cancel.clone(),
+            cache: self.cache.clone(),
         };
         let host = self.host.clone();
         let spawned = thread::Builder::new()
@@ -728,6 +751,7 @@ impl SmartCardRedirect {
             context,
             handle,
             replies: self.replies.clone(),
+            cache: self.cache.clone(),
         };
         let host = self.host.clone();
         let connect = connect.clone();
@@ -780,6 +804,7 @@ impl Drop for SmartCardRedirect {
         for slot in self.contexts.values() {
             slot.cancel();
         }
+        self.cache.clear();
     }
 }
 
@@ -790,6 +815,7 @@ struct ContextWorker {
     reader: Arc<str>,
     replies: Replies,
     cancel: Arc<OnceLock<Canceller>>,
+    cache: CardCache,
 }
 
 impl ContextWorker {
@@ -898,8 +924,117 @@ impl ContextWorker {
             state.atr = [0; 36];
             state.atr[..len].copy_from_slice(&watch.atr[..len]);
             state.atr_length = u32::try_from(len).unwrap_or(0);
+            // The card left: what the server cached about it goes with it.
+            if call.states[index].reader == *self.reader
+                && state
+                    .event_state
+                    .contains(CardStateFlags::SCARD_STATE_EMPTY)
+            {
+                self.cache.clear();
+            }
         }
         Answer::States(code, states)
+    }
+}
+
+/// What the server caches about the card (MS-RDPESC 2.2.2.26, 2.2.2.28), per session: items
+/// are named by the card's identifier and a lookup name, each with a freshness counter. The
+/// server treats a miss as "read the card", so the cache only saves it work. Items go when the
+/// card leaves or is reset, and with the session.
+#[derive(Clone, Default)]
+struct CardCache(Arc<Mutex<CacheItems>>);
+
+#[derive(Default)]
+struct CacheItems {
+    /// Oldest first.
+    items: VecDeque<CacheItem>,
+    bytes: usize,
+}
+
+struct CacheItem {
+    card: Vec<u8>,
+    name: String,
+    freshness: u32,
+    data: Vec<u8>,
+}
+
+impl CacheItem {
+    fn size(&self) -> usize {
+        self.name.len() + self.data.len()
+    }
+
+    fn is(&self, card: &[u8], name: &str) -> bool {
+        self.card == card && self.name == name
+    }
+}
+
+impl CardCache {
+    fn lock(&self) -> MutexGuard<'_, CacheItems> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The item when it is at least as fresh as the call asks.
+    fn read(&self, call: &ReadCacheCall) -> Answer {
+        let common = &call.common;
+        let cache = self.lock();
+        let found = cache
+            .items
+            .iter()
+            .find(|item| item.is(&common.card_uuid, &call.lookup_name))
+            .filter(|item| item.freshness >= common.freshness_counter);
+        match found {
+            Some(item) => Answer::Cache(ReturnCode::Success, CardData(item.data.clone())),
+            None => Answer::Cache(ReturnCode::CacheItemNotFound, CardData(Vec::new())),
+        }
+    }
+
+    /// Stores the item unless the stored one is fresher, dropping the oldest items to make room.
+    fn write(&self, call: &WriteCacheCall) -> ReturnCode {
+        let common = &call.common;
+        let item = CacheItem {
+            card: common.card_uuid.clone(),
+            name: call.lookup_name.clone(),
+            freshness: common.freshness_counter,
+            data: common.data.clone(),
+        };
+        if item.size() > MAX_CACHE_ITEM {
+            return ReturnCode::CacheItemTooBig;
+        }
+        let mut cache = self.lock();
+        if let Some(at) = cache
+            .items
+            .iter()
+            .position(|old| old.is(&item.card, &item.name))
+        {
+            if cache.items[at].freshness > item.freshness {
+                return ReturnCode::Success;
+            }
+            if let Some(old) = cache.items.remove(at) {
+                cache.bytes -= old.size();
+            }
+        }
+        while cache.items.len() >= MAX_CACHE_ITEMS || cache.bytes + item.size() > MAX_CACHE_BYTES {
+            let Some(old) = cache.items.pop_front() else {
+                break;
+            };
+            cache.bytes -= old.size();
+        }
+        cache.bytes += item.size();
+        cache.items.push_back(item);
+        ReturnCode::Success
+    }
+
+    fn clear(&self) {
+        let mut cache = self.lock();
+        cache.items.clear();
+        cache.bytes = 0;
+    }
+
+    /// Clears the cache when the card is not left as it was.
+    fn released(&self, disposition: CardDisposition) {
+        if disposition != CardDisposition::Leave {
+            self.clear();
+        }
     }
 }
 
@@ -909,6 +1044,7 @@ struct CardWorker {
     context: u32,
     handle: u32,
     replies: Replies,
+    cache: CardCache,
 }
 
 impl CardWorker {
@@ -960,7 +1096,7 @@ impl CardWorker {
                 CardOp::Begin => {
                     if let Some(disconnect) = self.transaction(card.as_mut(), job.req, &mut queue) {
                         let (req, disposition) = disconnect;
-                        let code = outcome(card.disconnect(disposition));
+                        let code = self.disconnect(card, disposition);
                         reply(&self.replies, req, Answer::Long(code));
                         return;
                     }
@@ -973,7 +1109,7 @@ impl CardWorker {
                     );
                 }
                 CardOp::Disconnect(disposition) => {
-                    let code = outcome(card.disconnect(disposition));
+                    let code = self.disconnect(card, disposition);
                     reply(&self.replies, job.req, Answer::Long(code));
                     return;
                 }
@@ -983,6 +1119,12 @@ impl CardWorker {
                 }
             }
         }
+    }
+
+    /// Disconnects `card`; one that is reset, unpowered or ejected loses its cache items.
+    fn disconnect(&self, card: Box<dyn HostCard>, disposition: CardDisposition) -> ReturnCode {
+        self.cache.released(disposition);
+        outcome(card.disconnect(disposition))
     }
 
     /// Holds a transaction from `begin` until the server ends it. Returns the disconnect that
@@ -1015,6 +1157,7 @@ impl CardWorker {
                     }
                     CardOp::End(disposition) => {
                         end = Some(job.req);
+                        self.cache.released(disposition);
                         return disposition;
                     }
                     CardOp::Disconnect(disposition) => {

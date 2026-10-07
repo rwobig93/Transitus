@@ -6764,6 +6764,7 @@ dependencies = [
  "ironrdp-svc",
  "ironrdp-tokio",
  "rcgen",
+ "rustix 1.1.5",
  "rustls-platform-verifier",
  "sha2 0.11.0",
  "tempfile",

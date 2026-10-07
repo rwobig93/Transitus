@@ -1,0 +1,592 @@
+//! Server paths resolved inside the shared folder ([`ConfinedRoot`]) and the file operations on
+//! what they name ([`Location`]).
+//!
+//! On Linux every name is opened relative to a descriptor of the folder, held from the moment
+//! it is shared, and no symbolic link is ever followed: the folders on the way are opened with
+//! `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` where the kernel has
+//! it (5.6+), otherwise one at a time with `O_NOFOLLOW`, and the last name is used through
+//! `openat`/`mkdirat`/`unlinkat`/`renameat` on the folder's descriptor with `O_NOFOLLOW`. A
+//! local process that swaps a folder for a link while a request is served cannot redirect it.
+//!
+//! Elsewhere the path is resolved through the filesystem (`canonicalize`) and must still lie
+//! inside the folder; the operations then use that path.
+
+use std::fs::Metadata;
+
+use ironrdp_rdpdr::pdu::efs::NtStatus;
+
+use super::{OBJECT_NAME_INVALID, OBJECT_PATH_NOT_FOUND, status};
+
+#[cfg(target_os = "linux")]
+pub(crate) use self::fd::ConfinedRoot;
+#[cfg(not(target_os = "linux"))]
+pub(crate) use self::path::ConfinedRoot;
+
+/// One folder entry and its own metadata (a link as a link, never its target).
+#[derive(Debug)]
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) meta: Metadata,
+}
+
+/// Refuses anything but plain names, so the resolution never depends on the caller's checks.
+fn plain_names<S: AsRef<str>>(parts: &[S]) -> Result<(), NtStatus> {
+    let plain = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(['/', '\\', '\0']);
+    if parts.iter().all(|part| plain(part.as_ref())) {
+        Ok(())
+    } else {
+        Err(status(OBJECT_NAME_INVALID))
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod fd {
+    use std::fs::{File, Metadata};
+    use std::io;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ironrdp_rdpdr::pdu::efs::NtStatus;
+    use rustix::fs::{AtFlags, Dir, Mode, OFlags, ResolveFlags};
+    use rustix::io::Errno;
+
+    use super::{Entry, OBJECT_PATH_NOT_FOUND, plain_names, status};
+
+    /// How every folder is opened: never through a link (`ENOTDIR` for a link as the last
+    /// name, `ELOOP` before it), never inherited by child processes.
+    const FOLDER: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    /// The modes `std` creates files and folders with (before the umask).
+    const FILE_MODE: u32 = 0o666;
+    const FOLDER_MODE: u32 = 0o777;
+
+    /// The shared folder, held open: every server path is resolved beneath it.
+    #[derive(Debug)]
+    pub(crate) struct ConfinedRoot {
+        path: PathBuf,
+        dir: OwnedFd,
+        /// Cleared when the kernel refuses `openat2`; the folders are then walked one by one.
+        openat2: AtomicBool,
+    }
+
+    /// What a server path names: the shared folder itself, or a name (existing or not) in one
+    /// of its folders, which is held open.
+    #[derive(Debug)]
+    pub(crate) struct Location {
+        parent: File,
+        /// `None` for the shared folder itself (`parent` is then the folder).
+        name: Option<String>,
+    }
+
+    impl ConfinedRoot {
+        /// Opens `path`, the canonical shared folder.
+        pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
+            let dir = rustix::fs::open(&path, FOLDER, Mode::empty())?;
+            Ok(Self {
+                path,
+                dir,
+                openat2: AtomicBool::new(true),
+            })
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// Where the plain names `parts` lead. A link anywhere before the last name is
+        /// `STATUS_ACCESS_DENIED`, a missing folder `STATUS_OBJECT_PATH_NOT_FOUND`.
+        pub(crate) fn locate<S: AsRef<str>>(&self, parts: &[S]) -> Result<Location, NtStatus> {
+            plain_names(parts)?;
+            let (name, parents) = match parts.split_last() {
+                Some((last, parents)) => (Some(last.as_ref().to_owned()), parents),
+                None => (None, parts),
+            };
+            let parent = self.folder(parents).map_err(|errno| {
+                if errno == Errno::NOENT {
+                    status(OBJECT_PATH_NOT_FOUND)
+                } else {
+                    NtStatus::ACCESS_DENIED
+                }
+            })?;
+            Ok(Location {
+                parent: File::from(parent),
+                name,
+            })
+        }
+
+        /// The folder `parts` names, opened without following a link anywhere on the way.
+        fn folder<S: AsRef<str>>(&self, parts: &[S]) -> rustix::io::Result<OwnedFd> {
+            let Some((first, rest)) = parts.split_first() else {
+                return rustix::fs::openat(&self.dir, ".", FOLDER, Mode::empty());
+            };
+            if self.openat2.load(Ordering::Relaxed) {
+                let path = parts
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .collect::<Vec<&str>>()
+                    .join("/");
+                let resolve =
+                    ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+                match rustix::fs::openat2(&self.dir, path, FOLDER, Mode::empty(), resolve) {
+                    // Before Linux 5.6, or hidden by a seccomp filter.
+                    Err(Errno::NOSYS | Errno::PERM) => self.openat2.store(false, Ordering::Relaxed),
+                    result => return result,
+                }
+            }
+            let mut folder = rustix::fs::openat(&self.dir, first.as_ref(), FOLDER, Mode::empty())?;
+            for part in rest {
+                folder = rustix::fs::openat(&folder, part.as_ref(), FOLDER, Mode::empty())?;
+            }
+            Ok(folder)
+        }
+
+        /// Resolves by walking the folders one by one from now on, as without `openat2`.
+        #[cfg(test)]
+        pub(crate) fn walk_only(&self) {
+            self.openat2.store(false, Ordering::Relaxed);
+        }
+    }
+
+    impl Location {
+        pub(crate) fn is_root(&self) -> bool {
+            self.name.is_none()
+        }
+
+        fn name(&self) -> io::Result<&str> {
+            self.name
+                .as_deref()
+                .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+        }
+
+        /// The metadata of what is there, `None` when nothing is; a link is
+        /// `STATUS_ACCESS_DENIED`, wherever it points.
+        pub(crate) fn metadata(&self) -> Result<Option<Metadata>, NtStatus> {
+            let meta = match &self.name {
+                Some(name) => own_metadata(&self.parent, name),
+                None => self.parent.metadata(),
+            };
+            match meta {
+                Ok(meta) if meta.is_symlink() => Err(NtStatus::ACCESS_DENIED),
+                Ok(meta) => Ok(Some(meta)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(NtStatus::ACCESS_DENIED),
+            }
+        }
+
+        /// Opens the existing file for reading, and writing when `write`, emptied when
+        /// `truncate`.
+        pub(crate) fn open_file(&self, write: bool, truncate: bool) -> io::Result<File> {
+            let mut flags = if write { OFlags::RDWR } else { OFlags::RDONLY };
+            if truncate {
+                flags |= OFlags::TRUNC;
+            }
+            self.open(flags)
+        }
+
+        /// Creates the file, which must not exist yet, for reading and writing.
+        pub(crate) fn create_file(&self) -> io::Result<File> {
+            self.open(OFlags::RDWR | OFlags::CREATE | OFlags::EXCL)
+        }
+
+        fn open(&self, flags: OFlags) -> io::Result<File> {
+            let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mode = Mode::from_bits_truncate(FILE_MODE);
+            let fd =
+                rustix::fs::openat(&self.parent, self.name()?, flags, mode).map_err(refused)?;
+            Ok(File::from(fd))
+        }
+
+        pub(crate) fn create_dir(&self) -> io::Result<()> {
+            let mode = Mode::from_bits_truncate(FOLDER_MODE);
+            rustix::fs::mkdirat(&self.parent, self.name()?, mode).map_err(refused)
+        }
+
+        /// Removes the file, or the empty folder when `dir`; never the shared folder.
+        pub(crate) fn remove(&self, dir: bool) -> io::Result<()> {
+            let flags = if dir {
+                AtFlags::REMOVEDIR
+            } else {
+                AtFlags::empty()
+            };
+            rustix::fs::unlinkat(&self.parent, self.name()?, flags).map_err(refused)
+        }
+
+        /// Moves what is here to `to`, replacing a file there; never the shared folder.
+        pub(crate) fn rename_to(&self, to: &Self) -> io::Result<()> {
+            rustix::fs::renameat(&self.parent, self.name()?, &to.parent, to.name()?)
+                .map_err(refused)
+        }
+
+        /// The entries of this folder whose names `keep` accepts, unsorted. Names that are not
+        /// valid Unicode cannot be sent and are skipped.
+        pub(crate) fn list(&self, mut keep: impl FnMut(&str) -> bool) -> io::Result<Vec<Entry>> {
+            let mut dir = Dir::new(self.open_folder()?)?;
+            let mut entries = Vec::new();
+            while let Some(entry) = dir.read() {
+                let entry = entry?;
+                let Ok(name) = entry.file_name().to_str() else {
+                    continue;
+                };
+                if matches!(name, "." | "..") || !keep(name) {
+                    continue;
+                }
+                entries.push(Entry {
+                    meta: own_metadata(dir.fd()?, name)?,
+                    name: name.to_owned(),
+                });
+            }
+            Ok(entries)
+        }
+
+        pub(crate) fn is_empty_dir(&self) -> io::Result<bool> {
+            let mut dir = Dir::new(self.open_folder()?)?;
+            while let Some(entry) = dir.read() {
+                if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+
+        fn open_folder(&self) -> io::Result<OwnedFd> {
+            let name = self.name.as_deref().unwrap_or(".");
+            rustix::fs::openat(&self.parent, name, FOLDER, Mode::empty()).map_err(refused)
+        }
+    }
+
+    /// `name`'s own metadata: an `O_PATH` descriptor neither follows a link nor blocks on a
+    /// FIFO.
+    fn own_metadata(dir: impl AsFd, name: &str) -> io::Result<Metadata> {
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = rustix::fs::openat(dir, name, flags, Mode::empty())?;
+        File::from(fd).metadata()
+    }
+
+    /// A link met by `O_NOFOLLOW` (`ELOOP`) is a refusal, not a filesystem fault.
+    fn refused(errno: Errno) -> io::Error {
+        if errno == Errno::LOOP {
+            io::ErrorKind::PermissionDenied.into()
+        } else {
+            errno.into()
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod path {
+    use std::fs::{self, File, Metadata, OpenOptions};
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    use ironrdp_rdpdr::pdu::efs::NtStatus;
+
+    use super::{Entry, OBJECT_PATH_NOT_FOUND, plain_names, status};
+
+    /// The shared folder: every server path is resolved inside it.
+    #[derive(Debug)]
+    pub(crate) struct ConfinedRoot {
+        /// Canonical (links resolved), so containment checks compare like with like.
+        path: PathBuf,
+    }
+
+    /// What a server path names: the canonical path of something inside the shared folder, or
+    /// of a name (not existing yet) in one of its folders.
+    #[derive(Debug)]
+    pub(crate) struct Location {
+        path: PathBuf,
+        root: bool,
+    }
+
+    impl ConfinedRoot {
+        /// Takes `path`, the canonical shared folder.
+        #[expect(clippy::unnecessary_wraps, reason = "the same signature as on Linux")]
+        pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
+            Ok(Self { path })
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// Where the plain names `parts` lead. Anything that resolves outside the folder, or
+        /// is a dangling link (creating through it would write wherever it points), is
+        /// `STATUS_ACCESS_DENIED`; a missing folder `STATUS_OBJECT_PATH_NOT_FOUND`.
+        pub(crate) fn locate<S: AsRef<str>>(&self, parts: &[S]) -> Result<Location, NtStatus> {
+            plain_names(parts)?;
+            let Some((last, parents)) = parts.split_last() else {
+                return Ok(self.location(self.path.clone()));
+            };
+            let join = |parts: &[S]| {
+                parts
+                    .iter()
+                    .fold(self.path.clone(), |path, part| path.join(part.as_ref()))
+            };
+            let joined = join(parts);
+            match fs::canonicalize(&joined) {
+                Ok(real) if self.contains(&real) => Ok(self.location(real)),
+                Ok(_) => Err(NtStatus::ACCESS_DENIED),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    if fs::symlink_metadata(&joined).is_ok() {
+                        return Err(NtStatus::ACCESS_DENIED);
+                    }
+                    match fs::canonicalize(join(parents)) {
+                        Ok(real) if self.contains(&real) && real.is_dir() => {
+                            Ok(self.location(real.join(last.as_ref())))
+                        }
+                        Ok(real) if self.contains(&real) => Err(status(OBJECT_PATH_NOT_FOUND)),
+                        Ok(_) => Err(NtStatus::ACCESS_DENIED),
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                            Err(status(OBJECT_PATH_NOT_FOUND))
+                        }
+                        Err(_) => Err(NtStatus::ACCESS_DENIED),
+                    }
+                }
+                Err(_) => Err(NtStatus::ACCESS_DENIED),
+            }
+        }
+
+        fn contains(&self, real: &Path) -> bool {
+            real.starts_with(&self.path)
+        }
+
+        fn location(&self, path: PathBuf) -> Location {
+            Location {
+                root: path == self.path,
+                path,
+            }
+        }
+    }
+
+    impl Location {
+        pub(crate) fn is_root(&self) -> bool {
+            self.root
+        }
+
+        fn not_root(&self) -> io::Result<&Path> {
+            if self.root {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(&self.path)
+            }
+        }
+
+        /// The metadata of what is there, `None` when nothing is.
+        pub(crate) fn metadata(&self) -> Result<Option<Metadata>, NtStatus> {
+            match fs::metadata(&self.path) {
+                Ok(meta) => Ok(Some(meta)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(NtStatus::ACCESS_DENIED),
+            }
+        }
+
+        /// Opens the existing file for reading, and writing when `write`, emptied when
+        /// `truncate`.
+        pub(crate) fn open_file(&self, write: bool, truncate: bool) -> io::Result<File> {
+            OpenOptions::new()
+                .read(true)
+                .write(write)
+                .truncate(truncate)
+                .open(&self.path)
+        }
+
+        /// Creates the file, which must not exist yet, for reading and writing.
+        pub(crate) fn create_file(&self) -> io::Result<File> {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&self.path)
+        }
+
+        pub(crate) fn create_dir(&self) -> io::Result<()> {
+            fs::create_dir(&self.path)
+        }
+
+        /// Removes the file, or the empty folder when `dir`; never the shared folder.
+        pub(crate) fn remove(&self, dir: bool) -> io::Result<()> {
+            let path = self.not_root()?;
+            if dir {
+                fs::remove_dir(path)
+            } else {
+                fs::remove_file(path)
+            }
+        }
+
+        /// Moves what is here to `to`, replacing a file there; never the shared folder.
+        pub(crate) fn rename_to(&self, to: &Self) -> io::Result<()> {
+            fs::rename(self.not_root()?, to.not_root()?)
+        }
+
+        /// The entries of this folder whose names `keep` accepts, unsorted. Names that are not
+        /// valid Unicode cannot be sent and are skipped.
+        pub(crate) fn list(&self, mut keep: impl FnMut(&str) -> bool) -> io::Result<Vec<Entry>> {
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(&self.path)? {
+                let entry = entry?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !keep(&name) {
+                    continue;
+                }
+                entries.push(Entry {
+                    meta: fs::symlink_metadata(entry.path())?,
+                    name,
+                });
+            }
+            Ok(entries)
+        }
+
+        pub(crate) fn is_empty_dir(&self) -> io::Result<bool> {
+            Ok(fs::read_dir(&self.path)?.next().is_none())
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::fs;
+    use std::io::{self, Read as _, Write as _};
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use super::*;
+
+    /// `share/dir/inside.txt` ("inside") next to `outside/inside.txt` ("outside"), resolved
+    /// with `openat2` and then again walking folder by folder.
+    fn each_mode(test: impl Fn(&Path, &ConfinedRoot)) {
+        for walk_only in [false, true] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let share = tmp.path().join("share");
+            let outside = tmp.path().join("outside");
+            fs::create_dir_all(share.join("dir")).expect("share");
+            fs::create_dir(&outside).expect("outside");
+            fs::write(share.join("dir").join("inside.txt"), b"inside").expect("inside");
+            fs::write(outside.join("inside.txt"), b"outside").expect("decoy");
+            let share = fs::canonicalize(&share).expect("canonical");
+            let root = ConfinedRoot::open(share).expect("open");
+            if walk_only {
+                root.walk_only();
+            }
+            test(tmp.path(), &root);
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read_dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("name")
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The folder on the way is held open from the lookup on: swapping it for a link before
+    /// the operation does not redirect it (a path resolved by `canonicalize` and used
+    /// afterwards would be).
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_lookup_is_not_followed() {
+        each_mode(|tmp, root| {
+            let existing = root.locate(&["dir", "inside.txt"]).expect("existing");
+            let new = root.locate(&["dir", "new.txt"]).expect("new");
+            let folder = root.locate(&["dir", "made"]).expect("folder");
+            let dir = tmp.join("share").join("dir");
+            fs::rename(&dir, tmp.join("share").join("real")).expect("move aside");
+            symlink(tmp.join("outside"), &dir).expect("symlink");
+
+            let mut text = String::new();
+            let mut file = existing.open_file(false, false).expect("open");
+            file.read_to_string(&mut text).expect("read");
+            assert_eq!(text, "inside");
+            let mut file = new.create_file().expect("create");
+            file.write_all(b"new").expect("write");
+            folder.create_dir().expect("mkdir");
+            existing.remove(false).expect("remove");
+
+            assert_eq!(names(&tmp.join("outside")), ["inside.txt"]);
+            let real = tmp.join("share").join("real");
+            assert_eq!(names(&real), ["made", "new.txt"]);
+            let decoy = fs::read(tmp.join("outside").join("inside.txt")).expect("decoy");
+            assert_eq!(decoy, b"outside");
+        });
+    }
+
+    /// The last name is never followed: swapped for a link after the lookup it is refused,
+    /// and a rename or removal acts on the link itself.
+    #[test]
+    fn a_last_name_swapped_for_a_link_is_refused() {
+        each_mode(|tmp, root| {
+            let file = root.locate(&["dir", "inside.txt"]).expect("file");
+            assert!(matches!(file.metadata(), Ok(Some(_))));
+            let path = tmp.join("share").join("dir").join("inside.txt");
+            fs::remove_file(&path).expect("remove");
+            symlink(tmp.join("outside").join("inside.txt"), &path).expect("symlink");
+
+            assert!(matches!(file.metadata(), Err(NtStatus::ACCESS_DENIED)));
+            for write in [false, true] {
+                let err = file.open_file(write, write).expect_err("followed");
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            }
+            let folder = root.locate(&["dir"]).expect("folder");
+            let real = tmp.join("share").join("real");
+            fs::rename(tmp.join("share").join("dir"), &real).expect("move aside");
+            symlink(tmp.join("outside"), tmp.join("share").join("dir")).expect("symlink");
+            assert!(folder.list(|_| true).is_err());
+            assert!(folder.is_empty_dir().is_err());
+
+            let renamed = root.locate(&["renamed"]).expect("target");
+            let link = root.locate(&["real", "inside.txt"]).expect("link");
+            link.rename_to(&renamed).expect("rename the link");
+            renamed.remove(false).expect("remove the link");
+            let decoy = fs::read(tmp.join("outside").join("inside.txt")).expect("decoy");
+            assert_eq!(decoy, b"outside");
+        });
+    }
+
+    #[test]
+    fn names_that_could_climb_out_are_refused_whoever_calls() {
+        each_mode(|_, root| {
+            let refused: [&[&str]; 8] = [
+                &[".."],
+                &["dir", ".."],
+                &["/etc"],
+                &["dir/../.."],
+                &[""],
+                &["."],
+                &["dir\\..\\.."],
+                &["nul\0"],
+            ];
+            for parts in refused {
+                let located = root.locate(parts).map(|_| ());
+                assert_eq!(located, Err(status(OBJECT_NAME_INVALID)), "{parts:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_root_is_never_removed_or_renamed() {
+        each_mode(|_, root| {
+            let top = root.locate::<&str>(&[]).expect("root");
+            assert!(top.is_root());
+            assert!(matches!(top.metadata(), Ok(Some(meta)) if meta.is_dir()));
+            let elsewhere = root.locate(&["elsewhere"]).expect("target");
+            for result in [
+                top.remove(true),
+                top.rename_to(&elsewhere),
+                elsewhere.rename_to(&top),
+            ] {
+                let err = result.expect_err("the root moved");
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            }
+        });
+    }
+}

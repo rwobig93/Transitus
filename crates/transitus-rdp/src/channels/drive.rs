@@ -11,26 +11,34 @@
 //!   device names (`CON`, `COM1`, ...) and names ending in a dot or space (which Win32 would
 //!   alias to another name) are refused before the filesystem is touched.
 //! - A filesystem root (`/`, `C:\`) cannot be shared: only a folder the user picked.
-//! - The result is resolved through the filesystem (`canonicalize`) and must still lie inside
-//!   the folder, so a symbolic link, junction or mount point inside the share that points
-//!   elsewhere is refused (`STATUS_ACCESS_DENIED`); a dangling link is refused too, since
-//!   creating through it would write outside. Directory listings report links as themselves,
-//!   never their targets' metadata.
+//! - On Linux the folder is held open and every request resolves its path again beneath it,
+//!   one name at a time, without following any symbolic link (`confined`): a link inside the
+//!   share is refused (`STATUS_ACCESS_DENIED`) wherever it points, even inside the share, and a
+//!   local process that swaps a folder for a link between or during requests cannot redirect
+//!   one outside. Elsewhere the path is resolved through the filesystem (`canonicalize`) and
+//!   must still lie inside the folder, so a symbolic link, junction or mount point that points
+//!   elsewhere is refused, and so is a dangling link, since creating through it would write
+//!   outside. Directory listings report links as themselves, never their targets' metadata.
 //! - The share root cannot be deleted or renamed; reads are capped at [`MAX_READ`] bytes per
 //!   request and at most [`MAX_OPEN`] handles are open at once.
 //!
-//! Hard links that already exist inside the folder cannot be told apart from ordinary files;
-//! they are shared like them. Nothing is logged about paths or file contents.
+//! Hard links that already exist inside the folder cannot be told apart from ordinary files,
+//! nor a bind mount from a folder; they are shared like them. A folder that a local process
+//! moves out of the share while a request is being served still receives that request.
+//! Nothing is logged about paths or file contents.
 //!
 //! `ironrdp-rdpdr-native` (0.7) was not adopted: it is Unix-only, appends the server's path to
 //! the root without removing `..` (and does the same for rename targets), follows symbolic
 //! links, allocates whatever read length the server asks for and panics on several
 //! conversions.
 
+mod confined;
+
 use std::collections::HashMap;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ironrdp_core::impl_as_any;
@@ -56,6 +64,8 @@ use ironrdp_rdpdr::pdu::efs::{
 };
 use ironrdp_rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp_svc::SvcMessage;
+
+use self::confined::{ConfinedRoot, Entry};
 
 /// The most bytes one read request returns (servers ask for 64 KiB at most in practice).
 pub const MAX_READ: u32 = 1024 * 1024;
@@ -100,19 +110,20 @@ pub enum DriveShareError {
 }
 
 /// A local folder shared with the server: the only part of the filesystem the drive exposes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Clones share the open folder.
+#[derive(Clone, Debug)]
 pub struct DriveShare {
-    /// Canonical (links resolved), so containment checks compare like with like.
-    root: PathBuf,
+    root: Arc<ConfinedRoot>,
     name: String,
 }
 
-/// A server path mapped into the share.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Resolved {
-    pub(crate) path: PathBuf,
-    pub(crate) exists: bool,
+impl PartialEq for DriveShare {
+    fn eq(&self, other: &Self) -> bool {
+        self.root() == other.root() && self.name == other.name
+    }
 }
+
+impl Eq for DriveShare {}
 
 impl DriveShare {
     /// Shares `folder`, which must exist; the drive is named after it.
@@ -125,65 +136,20 @@ impl DriveShare {
             return Err(DriveShareError::WholeDisk);
         }
         let name = drive_name(&root);
-        Ok(Self { root, name })
+        Ok(Self {
+            root: Arc::new(ConfinedRoot::open(root)?),
+            name,
+        })
     }
 
-    /// The shared folder, canonical.
+    /// The shared folder, canonical (as it was when shared).
     pub fn root(&self) -> &Path {
-        &self.root
+        self.root.path()
     }
 
     /// The drive name the server shows.
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    /// Maps the server's `remote` path (`\dir\file`, relative to the drive) into the share.
-    /// Anything that names a place outside it, or could, is an error status.
-    pub(crate) fn resolve(&self, remote: &str) -> Result<Resolved, NtStatus> {
-        let components = components(remote, cfg!(windows))?;
-        let Some((last, parents)) = components.split_last() else {
-            return Ok(Resolved {
-                path: self.root.clone(),
-                exists: true,
-            });
-        };
-        let joined = components
-            .iter()
-            .fold(self.root.clone(), |path, part| path.join(part));
-        match fs::canonicalize(&joined) {
-            Ok(real) if self.contains(&real) => Ok(Resolved {
-                path: real,
-                exists: true,
-            }),
-            Ok(_) => Err(NtStatus::ACCESS_DENIED),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if fs::symlink_metadata(&joined).is_ok() {
-                    // A dangling link: creating through it would write wherever it points.
-                    return Err(NtStatus::ACCESS_DENIED);
-                }
-                let parent = parents
-                    .iter()
-                    .fold(self.root.clone(), |path, part| path.join(part));
-                match fs::canonicalize(&parent) {
-                    Ok(real) if self.contains(&real) && real.is_dir() => Ok(Resolved {
-                        path: real.join(last),
-                        exists: false,
-                    }),
-                    Ok(real) if self.contains(&real) => Err(status(OBJECT_PATH_NOT_FOUND)),
-                    Ok(_) => Err(NtStatus::ACCESS_DENIED),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        Err(status(OBJECT_PATH_NOT_FOUND))
-                    }
-                    Err(_) => Err(NtStatus::ACCESS_DENIED),
-                }
-            }
-            Err(_) => Err(NtStatus::ACCESS_DENIED),
-        }
-    }
-
-    fn contains(&self, real: &Path) -> bool {
-        real.starts_with(&self.root)
     }
 }
 
@@ -247,7 +213,8 @@ fn is_device_name(name: &str) -> bool {
 /// One file or folder the server opened.
 #[derive(Debug)]
 struct Handle {
-    path: PathBuf,
+    /// The names of the server's path; none for the share root. Resolved again on each use.
+    parts: Vec<String>,
     /// `None` for folders.
     file: Option<File>,
     writable: bool,
@@ -264,13 +231,6 @@ enum Response {
     Raw(Vec<u8>),
     /// Nothing yet (change notifications stay pending).
     Pending,
-}
-
-/// One directory listing entry.
-#[derive(Debug)]
-struct Entry {
-    name: String,
-    meta: Metadata,
 }
 
 /// The filesystem behind the redirected drive. See the module docs.
@@ -343,7 +303,8 @@ impl DriveBackend {
         if self.open.len() >= MAX_OPEN {
             return Err(status(INSUFFICIENT_RESOURCES));
         }
-        let target = self.share.resolve(&req.path)?;
+        let parts = components(&req.path, cfg!(windows))?;
+        let target = self.share.root.locate(&parts)?;
         let want_dir = req
             .create_options
             .contains(CreateOptions::FILE_DIRECTORY_FILE);
@@ -357,12 +318,11 @@ impl DriveBackend {
                 | DesiredAccess::FILE_APPEND_DATA_OR_FILE_ADD_SUBDIRECTORY,
         );
         let disposition = req.create_disposition;
-        let is_dir = target.exists && target.path.is_dir();
-        let (file, information) = if target.exists {
+        let (file, information) = if let Some(meta) = target.metadata()? {
             if disposition == CreateDisposition::FILE_CREATE {
                 return Err(NtStatus::OBJECT_NAME_COLLISION);
             }
-            if is_dir {
+            if meta.is_dir() {
                 if want_file {
                     return Err(status(FILE_IS_A_DIRECTORY));
                 }
@@ -383,11 +343,8 @@ impl DriveBackend {
                     }
                     _ => (false, Information::FILE_OPENED),
                 };
-                let file = OpenOptions::new()
-                    .read(true)
-                    .write(writable || truncate)
-                    .truncate(truncate)
-                    .open(&target.path)
+                let file = target
+                    .open_file(writable || truncate, truncate)
                     .map_err(|err| io_status(&err))?;
                 (Some(file), information)
             }
@@ -401,15 +358,10 @@ impl DriveBackend {
             }
             let created = Information::from_bits_retain(FILE_CREATED);
             if want_dir {
-                fs::create_dir(&target.path).map_err(|err| io_status(&err))?;
+                target.create_dir().map_err(|err| io_status(&err))?;
                 (None, created)
             } else {
-                let file = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .open(&target.path)
-                    .map_err(|err| io_status(&err))?;
+                let file = target.create_file().map_err(|err| io_status(&err))?;
                 (Some(file), created)
             }
         };
@@ -419,7 +371,7 @@ impl DriveBackend {
         self.open.insert(
             file_id,
             Handle {
-                path: target.path,
+                parts: parts.into_iter().map(str::to_owned).collect(),
                 file,
                 writable,
                 delete_on_close: req
@@ -436,11 +388,10 @@ impl DriveBackend {
             Some(handle) => {
                 let is_dir = handle.file.is_none();
                 drop(handle.file);
-                if handle.delete_on_close && handle.path != self.share.root {
-                    let removed = if is_dir {
-                        fs::remove_dir(&handle.path)
-                    } else {
-                        fs::remove_file(&handle.path)
+                if handle.delete_on_close {
+                    let removed = match self.share.root.locate(&handle.parts) {
+                        Ok(target) => target.remove(is_dir),
+                        Err(_) => Err(io::ErrorKind::PermissionDenied.into()),
                     };
                     if let Err(err) = removed {
                         tracing::debug!(error = %err, "a redirected-drive delete failed");
@@ -545,11 +496,19 @@ impl DriveBackend {
     fn metadata(&self, file_id: u32) -> Result<(Metadata, String), NtStatus> {
         let handle = self.open.get(&file_id).ok_or(status(INVALID_HANDLE))?;
         let meta = match &handle.file {
-            Some(file) => file.metadata(),
-            None => fs::metadata(&handle.path),
-        }
-        .map_err(|err| io_status(&err))?;
-        Ok((meta, file_name(&handle.path)))
+            Some(file) => file.metadata().map_err(|err| io_status(&err))?,
+            None => self
+                .share
+                .root
+                .locate(&handle.parts)?
+                .metadata()?
+                .ok_or(NtStatus::NO_SUCH_FILE)?,
+        };
+        let name = match handle.parts.last() {
+            Some(name) => name.clone(),
+            None => file_name(self.share.root()),
+        };
+        Ok((meta, name))
     }
 
     fn set_information(&mut self, req: &ServerDriveSetInformationRequest) -> PduResult<RdpdrPdu> {
@@ -566,7 +525,7 @@ impl DriveBackend {
         &mut self,
         req: &ServerDriveSetInformationRequest,
     ) -> Result<(), NtStatus> {
-        let root = self.share.root.clone();
+        let root = &self.share.root;
         let handle = self
             .open
             .get_mut(&req.device_io_request.file_id)
@@ -582,15 +541,13 @@ impl DriveBackend {
                 }
             }
             FileInformationClass::Disposition(info) => {
-                if handle.path == root {
+                let target = root.locate(&handle.parts)?;
+                if target.is_root() {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
                 if info.delete_pending != 0
                     && handle.file.is_none()
-                    && fs::read_dir(&handle.path)
-                        .map_err(|err| io_status(&err))?
-                        .next()
-                        .is_some()
+                    && !target.is_empty_dir().map_err(|err| io_status(&err))?
                 {
                     return Err(NtStatus::DIRECTORY_NOT_EMPTY);
                 }
@@ -598,18 +555,20 @@ impl DriveBackend {
                 Ok(())
             }
             FileInformationClass::Rename(info) => {
-                if handle.path == root {
+                let source = root.locate(&handle.parts)?;
+                if source.is_root() {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
-                let target = self.share.resolve(&info.file_name)?;
-                if target.path == root {
+                let parts = components(&info.file_name, cfg!(windows))?;
+                let target = root.locate(&parts)?;
+                if target.is_root() {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
-                if target.exists && info.replace_if_exists == Boolean::False {
+                if target.metadata()?.is_some() && info.replace_if_exists == Boolean::False {
                     return Err(NtStatus::OBJECT_NAME_COLLISION);
                 }
-                fs::rename(&handle.path, &target.path).map_err(|err| io_status(&err))?;
-                handle.path = target.path;
+                source.rename_to(&target).map_err(|err| io_status(&err))?;
+                handle.parts = parts.into_iter().map(str::to_owned).collect();
                 Ok(())
             }
             // Times, attributes and allocation hints are accepted and not applied.
@@ -740,11 +699,17 @@ impl DriveBackend {
                 Some((folder, pattern)) => (folder, pattern),
                 None => ("", req.path.as_str()),
             };
-            let folder = self.share.resolve(folder)?;
-            if !folder.exists || !folder.path.is_dir() {
+            let folder = self
+                .share
+                .root
+                .locate(&components(folder, cfg!(windows))?)?;
+            if !folder.metadata()?.is_some_and(|meta| meta.is_dir()) {
                 return Err(NtStatus::NO_SUCH_FILE);
             }
-            let entries = list(&folder.path, pattern).map_err(|err| io_status(&err))?;
+            let mut entries = folder
+                .list(|name| matches_pattern(pattern, name))
+                .map_err(|err| io_status(&err))?;
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
             let mut entries = entries.into_iter();
             let first = entries.next().ok_or(NtStatus::NO_SUCH_FILE)?;
             handle.listing = Some(entries);
@@ -798,28 +763,6 @@ fn lock_response(req: &DeviceIoRequest) -> Vec<u8> {
     pdu.extend_from_slice(&u32::from(NtStatus::SUCCESS).to_le_bytes());
     pdu.extend_from_slice(&[0; 5]);
     pdu
-}
-
-/// The entries of `folder` whose names match `pattern` (`*`, `?`, case-insensitive), in name
-/// order. Names that are not valid Unicode cannot be sent and are skipped. Metadata is the
-/// entry's own: a link is reported as a link, not as what it points to.
-fn list(folder: &Path, pattern: &str) -> io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !matches_pattern(pattern, &name) {
-            continue;
-        }
-        entries.push(Entry {
-            meta: fs::symlink_metadata(entry.path())?,
-            name,
-        });
-    }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(entries)
 }
 
 /// DOS-style wildcard match: `*` any run, `?` one character, case-insensitive; `*.*` is `*`.
@@ -934,6 +877,8 @@ fn attributes(meta: &Metadata, name: &str) -> FileAttributes {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use ironrdp_rdpdr::pdu::efs::{
         FileDispositionInformation, FileEndOfFileInformation, FileRenameInformation, MajorFunction,
         MinorFunction, SharedAccess,
@@ -1193,18 +1138,45 @@ mod tests {
         );
     }
 
+    impl DriveBackend {
+        /// Creates the file `path`, which must not exist, for writing.
+        fn new_file(&mut self, path: &str) -> Result<u32, NtStatus> {
+            self.create_at(
+                path,
+                CreateDisposition::FILE_CREATE,
+                CreateOptions::FILE_NON_DIRECTORY_FILE,
+                DesiredAccess::GENERIC_WRITE,
+            )
+        }
+
+        /// The status of a basic-information query on the handle.
+        fn query(&mut self, file_id: u32) -> NtStatus {
+            let request = ServerDriveQueryInformationRequest {
+                device_io_request: io(file_id, MajorFunction::QueryInformation),
+                file_info_class_lvl: FileInformationClassLevel::FILE_BASIC_INFORMATION,
+            };
+            let request = ServerDriveIoRequest::ServerDriveQueryInformationRequest(request);
+            match pdu(self.respond(request)) {
+                RdpdrPdu::ClientDriveQueryInformationResponse(r) => r.device_io_response.io_status,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn paths_resolve_inside_the_share_only() {
-        let f = fixture();
-        let share = &f.backend.share;
-        let root = share.root().to_owned();
-        assert_eq!(share.resolve("\\").expect("root").path, root);
-        let inside = share.resolve("\\inside.txt").expect("inside");
-        assert!(inside.exists && inside.path.starts_with(&root));
-        let new = share.resolve("\\sub\\new.txt").expect("new");
-        assert!(!new.exists && new.path.starts_with(&root));
+        let mut f = fixture();
+        let root = f.backend.open_at("\\").expect("root");
+        assert_eq!(f.backend.query(root), NtStatus::SUCCESS);
+        f.backend.close_id(root);
+        let id = f.backend.open_at("\\inside.txt").expect("inside");
+        assert_eq!(f.backend.read_all(id).expect("read"), b"inside");
+        f.backend.close_id(id);
+        let id = f.backend.new_file("\\sub\\new.txt").expect("new");
+        f.backend.close_id(id);
+        assert!(f.share.join("sub").join("new.txt").is_file());
         assert_eq!(
-            share.resolve("\\missing\\new.txt"),
+            f.backend.new_file("\\missing\\new.txt"),
             Err(status(OBJECT_PATH_NOT_FOUND))
         );
     }
@@ -1213,28 +1185,15 @@ mod tests {
     fn a_link_inside_the_share_that_points_outside_is_refused() {
         let mut f = fixture();
         link_dir(&f.outside, &f.share.join("escape"));
-        let share = &f.backend.share;
-        assert_eq!(share.resolve("\\escape"), Err(NtStatus::ACCESS_DENIED));
+        for path in ["\\escape", "\\escape\\secret.txt", "\\escape\\new.txt"] {
+            assert_eq!(
+                f.backend.open_at(path),
+                Err(NtStatus::ACCESS_DENIED),
+                "{path}"
+            );
+        }
         assert_eq!(
-            share.resolve("\\escape\\secret.txt"),
-            Err(NtStatus::ACCESS_DENIED)
-        );
-        assert_eq!(
-            share.resolve("\\escape\\new.txt"),
-            Err(NtStatus::ACCESS_DENIED)
-        );
-
-        assert_eq!(
-            f.backend.open_at("\\escape\\secret.txt"),
-            Err(NtStatus::ACCESS_DENIED)
-        );
-        assert_eq!(
-            f.backend.create_at(
-                "\\escape\\planted.txt",
-                CreateDisposition::FILE_CREATE,
-                CreateOptions::FILE_NON_DIRECTORY_FILE,
-                DesiredAccess::GENERIC_WRITE,
-            ),
+            f.backend.new_file("\\escape\\planted.txt"),
             Err(NtStatus::ACCESS_DENIED)
         );
         assert!(!f.outside.join("planted.txt").exists());
@@ -1244,6 +1203,7 @@ mod tests {
             NtStatus::ACCESS_DENIED
         );
         assert!(!f.outside.join("moved.txt").exists());
+        assert_eq!(f.backend.names("\\escape\\*"), Err(NtStatus::ACCESS_DENIED));
         // Listed as itself, so the listing leaks nothing about the target.
         assert!(
             f.backend
@@ -1255,14 +1215,280 @@ mod tests {
 
     #[test]
     fn a_dangling_link_cannot_be_created_through() {
-        let f = fixture();
+        let mut f = fixture();
         let target = f.outside.join("not-yet");
         link_dir(&target, &f.share.join("dangling"));
         assert_eq!(
-            f.backend.share.resolve("\\dangling"),
+            f.backend.new_file("\\dangling"),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            f.backend.create_at(
+                "\\dangling",
+                CreateDisposition::FILE_OPEN_IF,
+                CreateOptions::FILE_DIRECTORY_FILE,
+                DesiredAccess::GENERIC_WRITE,
+            ),
             Err(NtStatus::ACCESS_DENIED)
         );
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn unicode_and_overlong_names_behave_as_before() {
+        let mut f = fixture();
+        let name = "Größe ünï 文件.txt";
+        let id = f
+            .backend
+            .new_file(&format!("\\sub\\{name}"))
+            .expect("unicode");
+        assert_eq!(f.backend.write_all(id, b"u"), NtStatus::SUCCESS);
+        f.backend.close_id(id);
+        assert_eq!(
+            fs::read(f.share.join("sub").join(name)).expect("read"),
+            b"u"
+        );
+        assert_eq!(f.backend.names("\\sub\\*").expect("list"), [name]);
+        let long = "a".repeat(4096);
+        assert_eq!(
+            f.backend.new_file(&format!("\\{long}")),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            f.backend.open_at(&format!("\\{long}\\x")),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        use super::*;
+
+        /// The names in `dir` with the contents of the files among them.
+        fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .expect("read_dir")
+                .map(|entry| {
+                    let entry = entry.expect("entry");
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    (name, fs::read(entry.path()).ok())
+                })
+                .collect();
+            entries.sort();
+            entries
+        }
+
+        fn rename_over(name: &str) -> FileInformationClass {
+            FileInformationClass::Rename(FileRenameInformation {
+                replace_if_exists: Boolean::True,
+                file_name: name.to_owned(),
+            })
+        }
+
+        /// Moves the folder at `path` aside and puts a link to `target` in its place.
+        fn swap_for_link(path: &Path, target: &Path) {
+            fs::rename(path, path.with_extension("moved")).expect("move aside");
+            symlink(target, path).expect("symlink");
+        }
+
+        fn fixture_resolving(walk_only: bool) -> Fixture {
+            let f = fixture();
+            if walk_only {
+                f.backend.share.root.walk_only();
+            }
+            f
+        }
+
+        /// A link at depth 1, at depth 2 and as the last name, to a folder outside, a file
+        /// outside or nothing yet, is refused for every operation and nothing outside changes.
+        fn every_operation_through_a_link_is_refused(walk_only: bool) {
+            let write = || DesiredAccess::GENERIC_WRITE;
+            for pointee in ["folder", "file", "dangling"] {
+                let mut f = fixture_resolving(walk_only);
+                let target = match pointee {
+                    "folder" => f.outside.clone(),
+                    "file" => f.outside.join("secret.txt"),
+                    _ => f.outside.join("not-yet"),
+                };
+                fs::create_dir_all(f.share.join("a").join("b")).expect("a/b");
+                for link in ["l1", "a/l2", "a/b/l3"] {
+                    symlink(&target, f.share.join(link)).expect("symlink");
+                }
+                let before = snapshot(&f.outside);
+                let renamed = f.backend.open_at("\\inside.txt").expect("open");
+                for link in ["\\l1", "\\a\\l2", "\\a\\b\\l3"] {
+                    for path in [
+                        link.to_owned(),
+                        format!("{link}\\secret.txt"),
+                        format!("{link}\\new"),
+                        format!("{link}\\new\\deeper"),
+                    ] {
+                        let denied = Err(NtStatus::ACCESS_DENIED);
+                        let b = &mut f.backend;
+                        let case = format!("{path} -> {pointee}, walk only: {walk_only}");
+                        assert_eq!(b.open_at(&path), denied, "open {case}");
+                        let overwrite = b.create_at(
+                            &path,
+                            CreateDisposition::FILE_OVERWRITE_IF,
+                            CreateOptions::FILE_NON_DIRECTORY_FILE,
+                            write(),
+                        );
+                        assert_eq!(overwrite, denied, "overwrite {case}");
+                        assert_eq!(b.new_file(&path), denied, "create {case}");
+                        let mkdir = b.create_at(
+                            &path,
+                            CreateDisposition::FILE_CREATE,
+                            CreateOptions::FILE_DIRECTORY_FILE,
+                            write(),
+                        );
+                        assert_eq!(mkdir, denied, "mkdir {case}");
+                        let delete = b.create_at(
+                            &path,
+                            CreateDisposition::FILE_OPEN,
+                            CreateOptions::FILE_DELETE_ON_CLOSE,
+                            write(),
+                        );
+                        assert_eq!(delete, denied, "delete {case}");
+                        assert_eq!(
+                            b.set(renamed, rename_over(&path)),
+                            NtStatus::ACCESS_DENIED,
+                            "rename to {case}"
+                        );
+                    }
+                }
+                let listed = f.backend.names("\\a\\b\\*").expect("list");
+                assert_eq!(listed, ["l3"], "listed as itself");
+                assert_eq!(f.backend.names("\\a\\l2\\*"), Err(NtStatus::ACCESS_DENIED));
+                f.backend.close_id(renamed);
+                assert_eq!(snapshot(&f.outside), before, "{pointee}");
+                assert!(f.share.join("inside.txt").is_file());
+            }
+        }
+
+        #[test]
+        fn every_operation_through_a_link_is_refused_with_openat2() {
+            every_operation_through_a_link_is_refused(false);
+        }
+
+        #[test]
+        fn every_operation_through_a_link_is_refused_walking_folder_by_folder() {
+            every_operation_through_a_link_is_refused(true);
+        }
+
+        #[test]
+        fn links_inside_the_share_are_not_followed_either() {
+            let mut f = fixture();
+            symlink(f.share.join("sub"), f.share.join("alias")).expect("symlink");
+            symlink(f.share.join("inside.txt"), f.share.join("same.txt")).expect("symlink");
+            assert_eq!(f.backend.open_at("\\alias"), Err(NtStatus::ACCESS_DENIED));
+            assert_eq!(
+                f.backend.open_at("\\same.txt"),
+                Err(NtStatus::ACCESS_DENIED)
+            );
+        }
+
+        #[test]
+        fn an_absolute_path_is_a_path_inside_the_share() {
+            let mut f = fixture();
+            let absolute = f.outside.join("secret.txt");
+            let absolute = absolute.to_str().expect("unicode temp path");
+            assert_eq!(
+                f.backend.open_at(absolute),
+                Err(status(OBJECT_PATH_NOT_FOUND))
+            );
+            assert_eq!(
+                f.backend.new_file(absolute),
+                Err(status(OBJECT_PATH_NOT_FOUND))
+            );
+        }
+
+        /// Requests on a handle resolve its path again: a folder swapped for a link after the
+        /// server opened something in it is not followed by a rename, a delete or a query.
+        #[test]
+        fn handles_do_not_follow_a_folder_swapped_for_a_link() {
+            for walk_only in [false, true] {
+                let mut f = fixture_resolving(walk_only);
+                fs::write(f.share.join("sub").join("victim.txt"), b"inside").expect("victim");
+                fs::create_dir(f.share.join("sub").join("inner")).expect("inner");
+                fs::write(f.outside.join("victim.txt"), b"outside").expect("decoy");
+                fs::create_dir(f.outside.join("inner")).expect("decoy folder");
+                let before = snapshot(&f.outside);
+                let moved = f.backend.open_at("\\sub\\victim.txt").expect("open");
+                let doomed = f.backend.open_at("\\sub\\victim.txt").expect("open");
+                assert_eq!(f.backend.set(doomed, delete()), NtStatus::SUCCESS);
+                let folder = f.backend.open_at("\\sub\\inner").expect("folder");
+
+                swap_for_link(&f.share.join("sub"), &f.outside);
+                assert_eq!(
+                    f.backend.set(moved, rename_over("\\stolen.txt")),
+                    NtStatus::ACCESS_DENIED
+                );
+                assert_eq!(f.backend.query(folder), NtStatus::ACCESS_DENIED);
+                assert_eq!(f.backend.close_id(doomed), NtStatus::SUCCESS);
+
+                assert_eq!(snapshot(&f.outside), before, "walk only: {walk_only}");
+                assert!(!f.share.join("stolen.txt").exists());
+                let kept = f.share.join("sub.moved").join("victim.txt");
+                assert_eq!(fs::read(kept).expect("kept"), b"inside");
+            }
+        }
+
+        /// A local process flips `dir` between a folder and a link to `outside` every 100
+        /// microseconds while the server creates, overwrites, reads and deletes in it.
+        #[test]
+        fn a_folder_flipping_to_a_link_under_load_never_lets_a_request_out() {
+            for walk_only in [false, true] {
+                let mut f = fixture_resolving(walk_only);
+                let dir = f.share.join("dir");
+                fs::create_dir(&dir).expect("dir");
+                let before = snapshot(&f.outside);
+                let stop = Arc::new(AtomicBool::new(false));
+                let flipper = {
+                    let stop = Arc::clone(&stop);
+                    let parked = f.share.join("parked");
+                    let outside = f.outside.clone();
+                    std::thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            fs::rename(&dir, &parked).expect("park");
+                            symlink(&outside, &dir).expect("link");
+                            std::thread::sleep(Duration::from_micros(100));
+                            fs::remove_file(&dir).expect("unlink");
+                            fs::rename(&parked, &dir).expect("restore");
+                            std::thread::sleep(Duration::from_micros(100));
+                        }
+                    })
+                };
+                let overwrite = |b: &mut DriveBackend, path: &str| {
+                    b.create_at(
+                        path,
+                        CreateDisposition::FILE_OVERWRITE_IF,
+                        CreateOptions::FILE_NON_DIRECTORY_FILE,
+                        DesiredAccess::GENERIC_WRITE,
+                    )
+                };
+                for _ in 0..20_000 {
+                    let b = &mut f.backend;
+                    for path in ["\\dir\\f", "\\dir\\secret.txt"] {
+                        if let Ok(id) = overwrite(b, path) {
+                            b.write_all(id, b"planted");
+                            b.close_id(id);
+                        }
+                    }
+                    if let Ok(id) = b.open_at("\\dir\\f") {
+                        let _ = b.read_all(id);
+                        b.set(id, delete());
+                        b.close_id(id);
+                    }
+                }
+                stop.store(true, Ordering::Relaxed);
+                flipper.join().expect("flipper");
+                assert_eq!(snapshot(&f.outside), before, "walk only: {walk_only}");
+            }
+        }
     }
 
     #[test]

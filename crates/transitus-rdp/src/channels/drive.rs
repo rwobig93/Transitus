@@ -28,7 +28,10 @@
 //!
 //! Hard links that already exist inside the folder cannot be told apart from ordinary files,
 //! nor a bind mount from a folder; they are shared like them. A folder that a local process
-//! moves out of the share while a request is being served still receives that request.
+//! moves out of the share while a request is being served still receives that request. On a
+//! network share (SMB) every open is sent as a path that the file server resolves again with
+//! its own link rules (a Windows server follows junctions), so the link guarantees above hold
+//! for folders on local disks only.
 //! Nothing is logged about paths or file contents.
 //!
 //! `ironrdp-rdpdr-native` (0.7) was not adopted: it is Unix-only, appends the server's path to
@@ -203,7 +206,7 @@ fn plain_name(part: &str, windows: bool) -> bool {
         && !(windows && (is_device_name(part) || part.ends_with(['.', ' '])))
 }
 
-/// Whether Windows maps `name` to a device (`CON`, `NUL.txt`, `com1 ` ...).
+/// Whether Windows maps `name` to a device (`CON`, `NUL.txt`, `com1 `, `LPT²` ...).
 fn is_device_name(name: &str) -> bool {
     let stem = name
         .split('.')
@@ -211,12 +214,20 @@ fn is_device_name(name: &str) -> bool {
         .unwrap_or_default()
         .trim_end_matches([' ', '.']);
     let upper = stem.to_ascii_uppercase();
+    let port = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
     matches!(
         upper.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
-        && upper.len() == 4
-        && upper.as_bytes()[3].is_ascii_digit())
+    ) || port.is_some_and(|digit| {
+        let mut chars = digit.chars();
+        // Win32 reads the Latin-1 superscripts as digits here too.
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+            && chars.next().is_none()
+    })
 }
 
 /// One file or folder the server opened.
@@ -1123,7 +1134,16 @@ mod tests {
             Ok(vec!["sub", "file.txt"])
         );
         assert_eq!(components("\\", false), Ok(Vec::new()));
-        for device in ["CON", "nul.txt", "com1", "LPT9.log", "conout$", "AUX "] {
+        for device in [
+            "CON",
+            "nul.txt",
+            "com1",
+            "LPT9.log",
+            "conout$",
+            "AUX ",
+            "COM¹",
+            "lpt³.txt",
+        ] {
             assert_eq!(
                 components(device, true),
                 Err(status(OBJECT_NAME_INVALID)),
@@ -1133,6 +1153,7 @@ mod tests {
         }
         assert!(components("console.log", true).is_ok());
         assert!(components("com10", true).is_ok());
+        assert!(components("COM¹0", true).is_ok());
         // Win32 strips these, so `secret.txt.` would alias `secret.txt`.
         for aliased in ["secret.txt.", "folder ", "..."] {
             assert_eq!(
@@ -1637,6 +1658,33 @@ mod tests {
             }
         }
 
+        /// A junction named in another case or by its 8.3 short name is still the junction.
+        /// The short-name cases are skipped on volumes that generate no short names.
+        #[test]
+        fn a_link_named_in_another_case_or_by_its_short_name_is_refused() {
+            let mut f = fixture();
+            link_dir(&f.outside, &f.share.join("long junction name"));
+            let before = snapshot(&f.outside);
+            let mut aliases = vec!["LONG JUNCTION NAME"];
+            if fs::symlink_metadata(f.share.join("LONGJU~1")).is_ok() {
+                aliases.extend(["LONGJU~1", "longju~1"]);
+            } else {
+                eprintln!("no 8.3 names on this volume: short-name cases skipped");
+            }
+            for alias in aliases {
+                for path in [format!("\\{alias}"), format!("\\{alias}\\secret.txt")] {
+                    let denied = Err(NtStatus::ACCESS_DENIED);
+                    assert_eq!(f.backend.open_at(&path), denied, "{path}");
+                    assert_eq!(f.backend.new_file(&path), denied, "{path}");
+                }
+                let planted = format!("\\{alias}\\planted.txt");
+                assert_eq!(f.backend.new_file(&planted), Err(NtStatus::ACCESS_DENIED));
+                let listed = f.backend.names(&format!("\\{alias}\\*"));
+                assert_eq!(listed, Err(NtStatus::ACCESS_DENIED), "{alias}");
+            }
+            assert_eq!(snapshot(&f.outside), before);
+        }
+
         /// Absolute, UNC and device paths, streams, device names and names Win32 would alias
         /// are refused before anything is opened, and nothing is created for them.
         #[test]
@@ -1726,6 +1774,8 @@ mod tests {
                         std::thread::yield_now();
                     }
                 };
+                // Both states last as long: a resolution that checks a name and uses it later
+                // only escapes when it sees the folder first and the junction after.
                 std::thread::spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         moved(&dir, &parked);
@@ -1733,6 +1783,7 @@ mod tests {
                         std::thread::sleep(Duration::from_micros(100));
                         moved(&dir, &parked_link);
                         moved(&parked, &dir);
+                        std::thread::sleep(Duration::from_micros(100));
                         flips.fetch_add(1, Ordering::Relaxed);
                     }
                 })
@@ -1745,8 +1796,9 @@ mod tests {
                     DesiredAccess::GENERIC_WRITE,
                 )
             };
-            // Fewer rounds than on Linux: every round creates files Defender scans (~10 ms).
-            for _ in 0..1_000 {
+            // Fewer rounds than on Linux: every round creates files Defender scans. 2,000 rounds
+            // let the canonicalize-then-open resolution out in most runs.
+            for _ in 0..2_000 {
                 let b = &mut f.backend;
                 for path in ["\\dir\\f", "\\dir\\secret.txt"] {
                     if let Ok(id) = overwrite(b, path) {

@@ -7,9 +7,9 @@ use crate::key::KeyMaterial;
 
 /// XChaCha20-Poly1305's 192-bit nonce: large enough that a fresh random nonce per message is
 /// safe for the life of the vault, unlike AES-GCM's 96-bit nonce.
-pub(crate) const NONCE_LEN: usize = 24;
+pub const NONCE_LEN: usize = 24;
 
-pub(crate) fn random_nonce() -> Result<[u8; NONCE_LEN]> {
+pub fn random_nonce() -> Result<[u8; NONCE_LEN]> {
     let mut nonce = [0u8; NONCE_LEN];
     getrandom::fill(&mut nonce).map_err(|_| VaultError::Rng)?;
     Ok(nonce)

@@ -5,7 +5,7 @@ use crate::error::{Result, VaultError};
 use crate::key::{KEY_LEN, KeyMaterial};
 
 /// Salt length for every Argon2id derivation; stored in the header next to the parameters.
-pub(crate) const SALT_LEN: usize = 16;
+pub const SALT_LEN: usize = 16;
 
 /// Argon2id cost parameters. They are stored in every master-password key slot's header, so
 /// raising [`KdfParams::RECOMMENDED`] later only affects newly wrapped slots and never breaks
@@ -42,7 +42,8 @@ impl KdfParams {
     const MAX_T_COST: u32 = 10;
     const MAX_P_COST: u32 = 16;
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    /// Fails with [`VaultError::MalformedHeader`] unless every parameter is within bounds.
+    pub fn validate(&self) -> Result<()> {
         let in_bounds = (1..=Self::MAX_P_COST).contains(&self.p_cost)
             && (1..=Self::MAX_T_COST).contains(&self.t_cost)
             && (8 * self.p_cost..=Self::MAX_M_COST_KIB).contains(&self.m_cost_kib);

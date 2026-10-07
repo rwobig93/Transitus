@@ -12,12 +12,12 @@
 
 use std::path::PathBuf;
 
-use argon2::{Algorithm, Argon2, Block, Params, Version};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
-use transitus_vault::{EntryKind, KdfParams, VaultEntry};
+use transitus_vault::{
+    EntryKind, KdfParams, NONCE_LEN, SALT_LEN, SealingKey, VaultEntry, VaultError, random_nonce,
+    random_salt,
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -31,10 +31,7 @@ pub const MAX_FILE_LEN: usize = 64 * 1024 * 1024;
 
 const CIPHER_XCHACHA20_POLY1305: u8 = 1;
 const KDF_ARGON2ID_V13: u8 = 1;
-const SALT_LEN: usize = 16;
-const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
-const KEY_LEN: usize = 32;
 pub const HEADER_LEN: usize = MAGIC.len() + 2 + 1 + 1 + 3 * 4 + SALT_LEN + NONCE_LEN;
 
 const TAG_PASSWORD: u8 = 1;
@@ -66,72 +63,32 @@ struct Kdf {
 }
 
 impl Kdf {
-    // Same ceilings as the vault: a hostile header cannot force an oversized or long-running
-    // derivation, and every file this build writes stays importable.
-    const MAX_M_COST_KIB: u32 = 256 * 1024;
-    const MAX_T_COST: u32 = 10;
-    const MAX_P_COST: u32 = 16;
-
+    /// Applies the vault's own bounds, so a hostile header cannot force an oversized or
+    /// long-running derivation and every file this build writes stays importable.
     fn check(params: KdfParams) -> Result<KdfParams> {
-        let in_bounds = (1..=Self::MAX_P_COST).contains(&params.p_cost)
-            && (1..=Self::MAX_T_COST).contains(&params.t_cost)
-            && (8 * params.p_cost..=Self::MAX_M_COST_KIB).contains(&params.m_cost_kib);
-        if in_bounds {
-            Ok(params)
-        } else {
-            Err(ImportError::Malformed(
-                "key derivation parameters out of bounds",
-            ))
-        }
+        params
+            .validate()
+            .map_err(|_| ImportError::Malformed("key derivation parameters out of bounds"))?;
+        Ok(params)
     }
 
-    /// The Argon2 block memory holds passphrase-derived state, so it lives in a buffer that
-    /// is zeroized on drop rather than in `argon2`'s own allocation.
-    fn derive(&self, passphrase: &Passphrase) -> Result<ExportKey> {
+    fn derive(&self, passphrase: &Passphrase) -> Result<SealingKey> {
         Self::check(self.params)?;
-        let kdf_error = |err: argon2::Error| ImportError::Kdf(err.to_string());
-        let params = Params::new(
-            self.params.m_cost_kib,
-            self.params.t_cost,
-            self.params.p_cost,
-            Some(KEY_LEN),
-        )
-        .map_err(kdf_error)?;
-        let mut blocks = Zeroizing::new(vec![Block::new(); params.block_count()]);
-        let mut key = Zeroizing::new([0u8; KEY_LEN]);
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into_with_memory(
-                passphrase.as_bytes(),
-                &self.salt,
-                key.as_mut_slice(),
-                blocks.as_mut_slice(),
-            )
-            .map_err(kdf_error)?;
-        Ok(ExportKey(key))
+        SealingKey::derive(&self.params, passphrase.as_bytes(), &self.salt)
+            .map_err(ImportError::from_crypto)
     }
 }
 
-/// The derived file key, zeroized on drop.
-struct ExportKey(Zeroizing<[u8; KEY_LEN]>);
-
-impl ExportKey {
-    fn cipher(&self) -> XChaCha20Poly1305 {
-        // The cipher zeroizes its own key copy on drop (`zeroize` feature).
-        XChaCha20Poly1305::new((&*self.0).into())
-    }
-
-    fn seal(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
-        self.cipher()
-            .encrypt(&XNonce::from(*nonce), Payload { msg, aad })
-            .map_err(|_| ImportError::Encrypt)
-    }
-
-    /// Authenticates header and ciphertext before returning any plaintext.
-    fn open(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], msg: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        self.cipher()
-            .decrypt(&XNonce::from(*nonce), Payload { msg, aad })
-            .map(Zeroizing::new)
-            .map_err(|_| ImportError::Decrypt)
+impl ImportError {
+    /// Keeps the export-specific variants for failures of the vault's sealing primitives.
+    fn from_crypto(err: VaultError) -> Self {
+        match err {
+            VaultError::Decrypt => Self::Decrypt,
+            VaultError::Encrypt => Self::Encrypt,
+            VaultError::Rng => Self::Rng,
+            VaultError::Kdf(reason) => Self::Kdf(reason),
+            other => Self::Vault(other),
+        }
     }
 }
 
@@ -193,6 +150,7 @@ impl<'a> Envelope<'a> {
         self.kdf
             .derive(passphrase)?
             .open(&self.nonce, self.header, self.ciphertext)
+            .map_err(ImportError::from_crypto)
     }
 
     /// Encrypts `payload` into a complete export file with a fresh salt and nonce.
@@ -201,16 +159,26 @@ impl<'a> Envelope<'a> {
         passphrase: &Passphrase,
         params: KdfParams,
     ) -> Result<Vec<u8>> {
+        let kdf = Kdf {
+            params,
+            salt: random_salt().map_err(ImportError::from_crypto)?,
+        };
+        let nonce = random_nonce().map_err(ImportError::from_crypto)?;
+        Self::seal_with(payload, passphrase, kdf, &nonce)
+    }
+
+    fn seal_with(
+        payload: &[u8],
+        passphrase: &Passphrase,
+        kdf: Kdf,
+        nonce: &[u8; NONCE_LEN],
+    ) -> Result<Vec<u8>> {
         if HEADER_LEN + payload.len() + TAG_LEN > MAX_FILE_LEN {
             return Err(ImportError::TooLarge {
                 limit: MAX_FILE_LEN,
             });
         }
-        let kdf = Kdf {
-            params: Kdf::check(params)?,
-            salt: random()?,
-        };
-        let nonce: [u8; NONCE_LEN] = random()?;
+        Kdf::check(kdf.params)?;
         let mut file = Vec::with_capacity(HEADER_LEN + payload.len() + TAG_LEN);
         file.extend_from_slice(&MAGIC);
         file.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
@@ -220,17 +188,14 @@ impl<'a> Envelope<'a> {
         file.extend_from_slice(&kdf.params.t_cost.to_be_bytes());
         file.extend_from_slice(&kdf.params.p_cost.to_be_bytes());
         file.extend_from_slice(&kdf.salt);
-        file.extend_from_slice(&nonce);
-        let ciphertext = kdf.derive(passphrase)?.seal(&nonce, &file, payload)?;
+        file.extend_from_slice(nonce);
+        let ciphertext = kdf
+            .derive(passphrase)?
+            .seal(nonce, &file, payload)
+            .map_err(ImportError::from_crypto)?;
         file.extend_from_slice(&ciphertext);
         Ok(file)
     }
-}
-
-fn random<const N: usize>() -> Result<[u8; N]> {
-    let mut bytes = [0u8; N];
-    getrandom::fill(&mut bytes).map_err(|_| ImportError::Rng)?;
-    Ok(bytes)
 }
 
 impl ImportBundle {
@@ -448,6 +413,57 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file written by the build before the vault's sealing API: distinct m/t/p values so
+    /// the field order and byte order are pinned, fixed salt and nonce so the whole file is
+    /// reproducible. Any change to the layout, associated data, KDF or cipher fails here.
+    const GOLDEN: &[u8] = include_bytes!("../tests/fixtures/native/golden.txexport");
+    const GOLDEN_PAYLOAD: &[u8] = b"golden payload: \x00\x01\xff";
+
+    fn golden_passphrase() -> Passphrase {
+        Passphrase::new(Secret::new("golden passphrase".into())).expect("passphrase")
+    }
+
+    #[test]
+    fn an_export_file_from_the_previous_implementation_still_opens() {
+        let envelope = Envelope::parse(GOLDEN).expect("parse");
+        assert_eq!(
+            envelope.kdf.params,
+            KdfParams {
+                m_cost_kib: 64,
+                t_cost: 2,
+                p_cost: 3
+            }
+        );
+        assert_eq!(
+            envelope
+                .open(&golden_passphrase())
+                .expect("open")
+                .as_slice(),
+            GOLDEN_PAYLOAD
+        );
+
+        let wrong = Passphrase::new(Secret::new("golden passphrasf".into())).expect("passphrase");
+        assert!(matches!(envelope.open(&wrong), Err(ImportError::Decrypt)));
+    }
+
+    #[test]
+    fn sealing_with_the_golden_inputs_reproduces_the_golden_bytes() {
+        let kdf = Kdf {
+            params: KdfParams {
+                m_cost_kib: 64,
+                t_cost: 2,
+                p_cost: 3,
+            },
+            salt: *b"0123456789abcdef",
+        };
+        let nonce = *b"nonce-nonce-nonce-nonce!";
+
+        let file =
+            Envelope::seal_with(GOLDEN_PAYLOAD, &golden_passphrase(), kdf, &nonce).expect("seal");
+
+        assert_eq!(file, GOLDEN);
+    }
 
     /// Every header byte is either checked by [`Envelope::parse`] or feeds the key or nonce,
     /// so tampering with a file cannot isolate the associated data. This swaps in different

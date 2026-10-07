@@ -1,5 +1,6 @@
 use std::sync::Once;
 
+use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use crate::error::{Result, VaultError};
@@ -70,12 +71,7 @@ impl KeyMaterial {
 
     /// Constant-time equality.
     pub(crate) fn ct_eq(&self, other: &Self) -> bool {
-        self.page
-            .0
-            .iter()
-            .zip(other.page.0.iter())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
+        self.page.0.ct_eq(&other.page.0).into()
     }
 
     #[cfg(test)]
@@ -121,6 +117,20 @@ mod tests {
         assert!(!a.ct_eq(&b), "two random keys must differ");
         // Locking is best-effort; creation must succeed either way.
         let _ = a.is_memory_locked();
+    }
+
+    #[test]
+    fn ct_eq_compares_every_byte() {
+        let key = KeyMaterial::from_slice(&[5u8; KEY_LEN]).expect("key");
+        let same = KeyMaterial::from_slice(&[5u8; KEY_LEN]).expect("key");
+        assert!(key.ct_eq(&same));
+
+        for at in [0, KEY_LEN / 2, KEY_LEN - 1] {
+            let mut bytes = [5u8; KEY_LEN];
+            bytes[at] ^= 0x80;
+            let other = KeyMaterial::from_slice(&bytes).expect("key");
+            assert!(!key.ct_eq(&other), "difference at byte {at}");
+        }
     }
 
     #[test]

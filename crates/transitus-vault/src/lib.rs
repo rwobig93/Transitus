@@ -30,6 +30,7 @@ mod headless;
 mod kdf;
 mod kek;
 mod key;
+mod sealing;
 mod vault;
 
 #[cfg(test)]
@@ -45,5 +46,6 @@ pub use kdf::KdfParams;
 #[cfg(any(test, feature = "test-util"))]
 pub use kek::KeyringStore;
 pub use kek::{INTERACTIVE_SERVICE, KekProvider, KeyringKek, MasterPasswordKek, OsKeyring, Slot};
+pub use sealing::{NONCE_LEN, SALT_LEN, SealingKey, random_nonce, random_salt};
 pub use transitus_core::storage::Loaded;
 pub use vault::{VAULT_FILE, Vault};

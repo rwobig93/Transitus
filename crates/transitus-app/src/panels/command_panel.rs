@@ -5,8 +5,8 @@
 //! sessions: the app hands it a snapshot of the open session tabs ([`OpenTabs`], refreshed by
 //! `App::refresh_command_panel`) and takes back a [`Dispatch`] to deliver through
 //! [`Sessions::send`], the same bounded input path as typing. Sent text is neither logged nor
-//! shown in message debug output; it is recorded in the panel's history file and, on the hosts,
-//! in the per-session logs like any typed input.
+//! shown in message debug output; it is recorded in the panel's history file unless recording is
+//! off or skipped for one line, and, on the hosts, in the per-session logs like any typed input.
 //!
 //! - Targets: the current tab, all tabs of the window, all tiles in view, a hand-picked set, or a
 //!   saved group (`BroadcastGroup`, stored one file per group under the data directory).
@@ -21,7 +21,9 @@ use std::path::Path;
 
 use iced::widget::{self, button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
-use transitus_core::broadcast::{BroadcastPrefs, LineEnding, SendMode, SendTarget, TargetContext};
+use transitus_core::broadcast::{
+    BroadcastPrefs, LineEnding, Recall, RecallStep, SendMode, SendTarget, TargetContext,
+};
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 
@@ -30,6 +32,7 @@ use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
 use crate::widgets::key_check::key_check;
+use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
@@ -95,6 +98,12 @@ pub enum Message {
     Excluded(TabId, bool),
     HistoryChosen(Typed),
     ClearHistory,
+    /// Turns the saved history on or off; off also empties what is saved.
+    RecordToggled(bool),
+    /// Keeps the next sent line out of the history.
+    NoRecordToggled(bool),
+    /// Up or Down in the input: recall an earlier line.
+    Recall(RecallStep),
     GroupNameChanged(String),
     SaveGroup,
     DeleteGroup,
@@ -208,6 +217,9 @@ pub struct CommandPanel {
     groups: Vec<BroadcastGroup>,
     group_name: String,
     prefs: BroadcastPrefs,
+    recall: Recall,
+    /// The next sent line stays out of the history; in memory only, cleared by that send.
+    skip_record: bool,
     /// A send waiting for the user's confirmation.
     pending: Option<Dispatch>,
     notice: Option<String>,
@@ -226,6 +238,8 @@ impl CommandPanel {
             groups: Vec::new(),
             group_name: String::new(),
             prefs: BroadcastPrefs::default(),
+            recall: Recall::default(),
+            skip_record: false,
             pending: None,
             notice: None,
             stores: None,
@@ -332,6 +346,7 @@ impl CommandPanel {
         match message {
             Message::InputChanged(Typed(text)) | Message::HistoryChosen(Typed(text)) => {
                 self.input = text;
+                self.recall.reset();
             }
             Message::Send => return self.request_send(),
             Message::Confirm => return confirmed.map(|dispatch| self.commit(dispatch)),
@@ -358,7 +373,22 @@ impl CommandPanel {
             }
             Message::ClearHistory => {
                 self.prefs.history.clear();
+                self.recall.reset();
                 self.save_prefs();
+            }
+            Message::RecordToggled(on) => {
+                self.prefs.record_history = on;
+                if !on {
+                    self.prefs.history.clear();
+                    self.recall.reset();
+                }
+                self.save_prefs();
+            }
+            Message::NoRecordToggled(on) => self.skip_record = on,
+            Message::Recall(step) => {
+                if let Some(line) = self.recall.step(step, &self.prefs.history, &self.input) {
+                    self.input = line;
+                }
             }
             Message::GroupNameChanged(name) => self.group_name = name,
             Message::SaveGroup => self.save_group(),
@@ -389,10 +419,15 @@ impl CommandPanel {
         Some(self.commit(dispatch))
     }
 
-    /// The send goes ahead: remember the line and clear the box.
+    /// The send goes ahead: remember the line (unless recording is off or skipped once) and
+    /// clear the box.
     fn commit(&mut self, dispatch: Dispatch) -> Dispatch {
-        self.prefs.history.push(&dispatch.text);
-        self.save_prefs();
+        let skipped = std::mem::take(&mut self.skip_record);
+        if self.prefs.record_history && !skipped {
+            self.prefs.history.push(&dispatch.text);
+            self.save_prefs();
+        }
+        self.recall.reset();
         self.input.clear();
         self.notice = None;
         dispatch
@@ -512,15 +547,31 @@ impl CommandPanel {
             strings::COMMAND_CLEAR_HISTORY,
             (!self.prefs.history.entries().is_empty()).then_some(Message::ClearHistory),
         ));
+        options = options.push(
+            key_check(self.prefs.record_history)
+                .label(strings::COMMAND_RECORD_HISTORY)
+                .text_size(SMALL_TEXT_SIZE)
+                .on_toggle(Message::RecordToggled),
+        );
 
         let input = row![
-            text_input(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
-                .id(INPUT_ID)
-                .on_input(|text| Message::InputChanged(Typed(text)))
-                .on_submit(Message::Send)
-                .size(TEXT_SIZE)
-                .padding(3.0)
-                .width(Length::Fill),
+            key_hook(
+                text_input(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
+                    .id(INPUT_ID)
+                    .on_input(|text| Message::InputChanged(Typed(text)))
+                    .on_submit(Message::Send)
+                    .size(TEXT_SIZE)
+                    .padding(3.0)
+                    .width(Length::Fill),
+                |key| Message::Recall(match key {
+                    ArrowKey::Up => RecallStep::Older,
+                    ArrowKey::Down => RecallStep::Newer,
+                })
+            ),
+            key_check(self.skip_record)
+                .label(strings::COMMAND_NO_RECORD_NEXT)
+                .text_size(SMALL_TEXT_SIZE)
+                .on_toggle(Message::NoRecordToggled),
             small_button(
                 strings::COMMAND_SEND,
                 (!targets.is_empty()).then_some(Message::Send)
@@ -529,7 +580,14 @@ impl CommandPanel {
         .spacing(GAP)
         .align_y(Alignment::Center);
 
-        let mut panel = column![options.wrap(), input].spacing(GAP);
+        let mut panel = column![
+            options.wrap(),
+            text(strings::COMMAND_HISTORY_PRIVACY)
+                .size(SMALL_TEXT_SIZE)
+                .style(crate::theme::secondary_text),
+            input
+        ]
+        .spacing(GAP);
         if let Some(pending) = &self.pending {
             panel = panel.push(
                 row![
@@ -940,6 +998,146 @@ mod tests {
         let mut third = CommandPanel::new();
         third.open(&config, &data);
         assert!(third.groups.is_empty(), "a deleted group stays deleted");
+    }
+
+    fn saved_prefs(config: &Path) -> String {
+        std::fs::read_to_string(config.join(PREFS_FILE)).expect("the prefs file")
+    }
+
+    fn send_line(panel: &mut CommandPanel, line: &str) {
+        typed(panel, line);
+        assert!(panel.update(Message::Send).is_some());
+    }
+
+    /// A panel with its files in a temporary folder; the folder and the config path come back.
+    fn stored_panel() -> (CommandPanel, tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("config");
+        let (mut panel, ..) = fake_tabs(1);
+        panel.open(&config, &dir.path().join("data"));
+        (panel, dir, config)
+    }
+
+    #[test]
+    fn with_recording_off_a_sent_line_is_never_written_to_the_file() {
+        let (mut panel, _dir, config) = stored_panel();
+        send_line(&mut panel, "show clock");
+        assert!(saved_prefs(&config).contains("show clock"));
+
+        let _ = panel.update(Message::RecordToggled(false));
+        assert!(
+            !saved_prefs(&config).contains("show clock"),
+            "turning recording off clears what was saved"
+        );
+        send_line(&mut panel, "hunter2");
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+
+        assert!(!saved_prefs(&config).contains("hunter2"));
+        assert!(panel.prefs.history.entries().is_empty());
+        assert_eq!(panel.input, "", "there is nothing to recall");
+
+        let mut again = CommandPanel::new();
+        again.open(&config, &config.join("data"));
+        assert!(!again.prefs.record_history, "the switch is remembered");
+
+        let _ = panel.update(Message::RecordToggled(true));
+        send_line(&mut panel, "uptime");
+        assert!(saved_prefs(&config).contains("uptime"));
+    }
+
+    #[test]
+    fn raw_sends_follow_the_same_recording_rules() {
+        let (mut panel, _dir, config) = stored_panel();
+        let _ = panel.update(Message::RawToggled(true));
+        send_line(&mut panel, "q");
+        assert_eq!(panel.prefs.history.entries(), ["q"]);
+
+        let _ = panel.update(Message::RecordToggled(false));
+        send_line(&mut panel, "secret");
+        assert!(!saved_prefs(&config).contains("secret"));
+    }
+
+    #[test]
+    fn do_not_record_applies_to_one_send_and_is_not_saved() {
+        let (mut panel, _dir, config) = stored_panel();
+        let _ = panel.update(Message::NoRecordToggled(true));
+        send_line(&mut panel, "hunter2");
+
+        assert!(!panel.skip_record, "the flag resets after the send");
+        assert!(panel.prefs.history.entries().is_empty());
+        send_line(&mut panel, "uptime");
+
+        let saved = saved_prefs(&config);
+        assert!(!saved.contains("hunter2"));
+        assert!(saved.contains("uptime"), "the next line is recorded again");
+        assert!(!saved.contains("skip"), "the flag lives in memory only");
+    }
+
+    #[test]
+    fn do_not_record_waits_through_a_confirmation_and_resets_after_it() {
+        let (mut panel, _tabs, _) = fake_tabs(3);
+        panel.prefs.confirm_threshold = 1;
+        panel.skip_record = true;
+        typed(&mut panel, "hunter2");
+        assert!(panel.update(Message::Send).is_none());
+        assert!(panel.skip_record, "an unsent line has not used the flag");
+
+        assert!(panel.update(Message::Confirm).is_some());
+
+        assert!(!panel.skip_record);
+        assert!(panel.prefs.history.entries().is_empty());
+    }
+
+    #[test]
+    fn clearing_the_history_empties_the_file() {
+        let (mut panel, _dir, config) = stored_panel();
+        send_line(&mut panel, "show clock");
+
+        let _ = panel.update(Message::ClearHistory);
+
+        assert!(!saved_prefs(&config).contains("show clock"));
+    }
+
+    #[test]
+    fn up_and_down_recall_lines_and_hand_back_the_draft() {
+        let (mut panel, ..) = fake_tabs(1);
+        send_line(&mut panel, "first");
+        send_line(&mut panel, "second");
+        typed(&mut panel, "dra");
+
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(panel.input, "second");
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(panel.input, "first");
+        let _ = panel.update(Message::Recall(RecallStep::Newer));
+        let _ = panel.update(Message::Recall(RecallStep::Newer));
+        assert_eq!(panel.input, "dra");
+
+        // Typing in a recalled line leaves recall: Up starts again from the newest line.
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        typed(&mut panel, "firs");
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(panel.input, "second");
+        let _ = panel.update(Message::Recall(RecallStep::Newer));
+        assert_eq!(panel.input, "firs");
+    }
+
+    #[test]
+    fn a_send_ends_recall_and_the_new_line_is_the_newest() {
+        let (mut panel, ..) = fake_tabs(1);
+        send_line(&mut panel, "a");
+        send_line(&mut panel, "b");
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(panel.input, "a");
+
+        assert!(panel.update(Message::Send).is_some());
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+
+        assert_eq!(panel.input, "a", "the resent line moved to the top");
+        let _ = panel.update(Message::Recall(RecallStep::Older));
+        assert_eq!(panel.input, "b");
     }
 
     #[test]

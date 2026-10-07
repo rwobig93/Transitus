@@ -1589,6 +1589,11 @@ pub fn command_store_failed(reason: &str) -> String {
     format!("The send panel's settings could not be read or saved: {reason}")
 }
 
+// 6-1 send history privacy and recall
+pub const COMMAND_RECORD_HISTORY: &str = "Remember sent lines";
+pub const COMMAND_NO_RECORD_NEXT: &str = "Do not record the next line";
+pub const COMMAND_HISTORY_PRIVACY: &str = "Sent lines are stored unencrypted in the config folder. Turn off Remember sent lines before typing a password. Up and Down in the box recall earlier lines";
+
 // 6-2 button bars
 pub const BUTTON_BARS_TITLE: &str = "Button bars";
 pub const BUTTON_BARS_ICON: &str = "Bb";

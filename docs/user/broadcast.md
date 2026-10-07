@@ -50,7 +50,19 @@ A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** a
 
 The panel remembers the last 100 lines you sent, newest first, in the **History** list. Choosing **Clear history** empties it. A line is added when it is sent, and repeats move to the top
 
-Sent text is kept in `command-panel.toml` in the config folder, in plain text, and the hosts may log it as ordinary input. Do not type passwords into the panel, and use **Clear history** if you did. Transitus does not write sent text to its own log
+In the input box, Up recalls the previous line and Down moves toward the newest one. Down past the newest line brings back what you were typing. Typing, choosing a line from the list or sending ends the walk, and the next Up starts again at the newest line. Up and Down with Shift, Ctrl, Alt or the Windows key held are not used
+
+### Keep a password out of the history
+
+Sent text is kept in `command-panel.toml` in the config folder, in plain text and unencrypted, and the hosts may log it as ordinary input. Transitus does not write sent text to its own log. Transitus cannot tell when a session is asking for a password, so these switches are the protection:
+
+| Control | Effect |
+| --- | --- |
+| **Do not record the next line** (beside **Send**) | The next line you send is not added to the history. The tick clears itself after that send, so the next line is recorded again. It is not remembered between runs |
+| **Remember sent lines** | Untick it to stop recording. This also empties the saved history at once, and the choice is remembered between runs. Tick it again to resume |
+| **Clear history** | Empties the list and the saved file |
+
+These rules apply to raw keys sends too. If a password was already sent and recorded, use **Clear history**
 
 ## Scripts
 

@@ -1197,6 +1197,9 @@ pub const fn keepalive_problem(problem: KeepaliveProblem) -> &'static str {
         KeepaliveProblem::KeyInvalid => {
             "A key name may only use letters, digits, + - _ and 32 characters at most"
         }
+        KeepaliveProblem::KeyUnknown => {
+            "A key must be a button bar key name such as Enter, Up, F5 or Ctrl+C, or one character"
+        }
         KeepaliveProblem::CustomInterval => "The custom repeat interval must be 1 to 86400 seconds",
         KeepaliveProblem::CustomIdle => "The custom idle time must be 0 to 86400 seconds",
     }

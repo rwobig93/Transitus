@@ -22,7 +22,7 @@ pub use color_profile::{ColorProfile, ColorProfileId, Rgb};
 pub use credential_ref::CredentialRef;
 pub use highlight_profile::{HighlightProfile, HighlightProfileId, HighlightRule, TextStyle};
 pub use keepalive_profile::{
-    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence,
+    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, KeyNameError,
 };
 pub use proxy_ref::ProxyRef;
 pub use resolve::{ProfileResolver, resolve};

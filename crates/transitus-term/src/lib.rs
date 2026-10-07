@@ -55,6 +55,8 @@ pub mod selection;
 
 pub mod charset;
 pub mod csi;
+#[doc(hidden)]
+pub mod cve_payloads;
 pub mod gate;
 pub mod osc;
 pub mod parser;

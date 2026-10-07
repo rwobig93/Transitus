@@ -25,8 +25,9 @@
 //!   ([`MultiMonitor::server_origin`]; pointer positions are shifted back the same way) and
 //!   the other windows stay black. Span mode connects at the bounding box directly, so it
 //!   needs no display control.
-//! - The server's own Monitor Layout PDU is not surfaced by `ironrdp-session`, and the maximum
-//!   monitor count of the display control capabilities is private in
+//! - A server given monitor data may answer the Demand Active PDU with its own Monitor Layout
+//!   PDU (xrdp does); the vendored connector accepts it during activation but does not surface
+//!   it, and the maximum monitor count of the display control capabilities is private in
 //!   `ironrdp-displaycontrol`: the layout asked for is the one shown locally, and a server
 //!   that picks another desktop size leaves the part of a monitor it does not cover black.
 //!
@@ -702,5 +703,151 @@ mod tests {
             ]
         );
         assert_eq!(to_server(events.clone(), (0, 0)), events);
+    }
+
+    const SERVER_CHANNEL: u16 = 1002;
+    const IO_CHANNEL: u16 = 1003;
+    const USER_CHANNEL: u16 = 1007;
+    const SHARE_ID: u32 = 0x0001_03EA;
+
+    /// `user_data` (from the Share Control Header on) in an MCS Send Data Indication on the
+    /// I/O channel, as the connector reads a server PDU.
+    fn indication(user_data: Vec<u8>) -> Vec<u8> {
+        use ironrdp_pdu::mcs::{McsMessage, SendDataIndication};
+
+        encode_vec(&ironrdp_pdu::x224::X224(McsMessage::SendDataIndication(
+            SendDataIndication {
+                initiator_id: SERVER_CHANNEL,
+                channel_id: IO_CHANNEL,
+                user_data: user_data.into(),
+            },
+        )))
+        .expect("send data indication")
+    }
+
+    fn share_data(pdu: ironrdp_pdu::rdp::headers::ShareDataPdu) -> Vec<u8> {
+        use ironrdp_pdu::rdp::client_info::CompressionType;
+        use ironrdp_pdu::rdp::headers::{
+            CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, StreamPriority,
+        };
+
+        indication(
+            encode_vec(&ShareControlHeader {
+                share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
+                    share_data_pdu: pdu,
+                    stream_priority: StreamPriority::Medium,
+                    compression_flags: CompressionFlags::empty(),
+                    compression_type: CompressionType::K8,
+                }),
+                pdu_source: SERVER_CHANNEL,
+                share_id: SHARE_ID,
+            })
+            .expect("share data"),
+        )
+    }
+
+    /// The Monitor Layout PDU (MS-RDPBCGR 2.2.12.1) from its fields, byte by byte: monitors
+    /// as (left, top, right, bottom, primary), the right and bottom edges inclusive.
+    fn monitor_layout_pdu(monitors: &[(i32, i32, i32, i32, bool)]) -> Vec<u8> {
+        let mut body = u32::try_from(monitors.len())
+            .expect("monitorCount")
+            .to_le_bytes()
+            .to_vec();
+        for &(left, top, right, bottom, primary) in monitors {
+            for edge in [left, top, right, bottom] {
+                body.extend_from_slice(&edge.to_le_bytes());
+            }
+            // TS_MONITOR_PRIMARY
+            body.extend_from_slice(&u32::from(primary).to_le_bytes());
+        }
+        let length = |extra: usize| u16::try_from(extra + body.len()).expect("length");
+        let mut pdu = Vec::new();
+        // Share Control Header: totalLength, PDUTYPE_DATAPDU | TS_PROTOCOL_VERSION, pduSource 0.
+        pdu.extend_from_slice(&length(18).to_le_bytes());
+        pdu.extend_from_slice(&0x0017_u16.to_le_bytes());
+        pdu.extend_from_slice(&0_u16.to_le_bytes());
+        // Share Data Header: shareId, pad1, STREAM_MED, uncompressedLength,
+        // PDUTYPE2_MONITOR_LAYOUT_PDU (55), compressedType, compressedLength.
+        pdu.extend_from_slice(&SHARE_ID.to_le_bytes());
+        pdu.extend_from_slice(&[0, 2]);
+        pdu.extend_from_slice(&length(0).to_le_bytes());
+        pdu.extend_from_slice(&[55, 0, 0, 0]);
+        pdu.extend(body);
+        indication(pdu)
+    }
+
+    #[test]
+    fn the_connection_finalization_accepts_the_servers_monitor_layout() {
+        use ironrdp_connector::{ConnectionFinalizationSequence, Sequence as _};
+        use ironrdp_core::WriteBuf;
+        use ironrdp_pdu::gcc::{Monitor as Def, MonitorFlags};
+        use ironrdp_pdu::rdp::finalization_messages::{
+            ControlAction, ControlPdu, FontPdu, MonitorLayoutPdu, SynchronizePdu,
+        };
+        use ironrdp_pdu::rdp::headers::{ShareDataPdu, decode_share_data};
+
+        // What xrdp sends for the two monitors of the e2e test.
+        let layout = monitor_layout_pdu(&[(0, 0, 1023, 767, true), (-800, -100, -1, 499, false)]);
+        let decoded = decode_share_data(
+            ironrdp_pdu::mcs::decode_send_data_indication(&layout).expect("indication"),
+        )
+        .expect("share data");
+        assert_eq!(
+            decoded.pdu,
+            ShareDataPdu::MonitorLayout(MonitorLayoutPdu {
+                monitors: vec![
+                    Def {
+                        left: 0,
+                        top: 0,
+                        right: 1023,
+                        bottom: 767,
+                        flags: MonitorFlags::PRIMARY
+                    },
+                    Def {
+                        left: -800,
+                        top: -100,
+                        right: -1,
+                        bottom: 499,
+                        flags: MonitorFlags::empty()
+                    },
+                ]
+            }),
+            "the bytes are the PDU IronRDP knows"
+        );
+
+        let mut sequence = ConnectionFinalizationSequence::new(IO_CHANNEL, USER_CHANNEL, SHARE_ID);
+        let mut out = WriteBuf::new();
+        // Synchronize, Control (Cooperate), Control (Request Control), Font List.
+        for _ in 0..4 {
+            out.clear();
+            sequence.step(&[], &mut out).expect("client pdu");
+        }
+        let control = |action, grant_id, control_id| {
+            share_data(ShareDataPdu::Control(ControlPdu {
+                action,
+                grant_id,
+                control_id,
+            }))
+        };
+        // The layout follows the Demand Active PDU, so it comes before the server's own
+        // finalization PDUs.
+        let server = [
+            layout,
+            share_data(ShareDataPdu::Synchronize(SynchronizePdu {
+                target_user_id: USER_CHANNEL,
+            })),
+            control(ControlAction::Cooperate, 0, 0),
+            control(
+                ControlAction::GrantedControl,
+                USER_CHANNEL,
+                u32::from(SERVER_CHANNEL),
+            ),
+            share_data(ShareDataPdu::FontMap(FontPdu::default())),
+        ];
+        for frame in server {
+            out.clear();
+            sequence.step(&frame, &mut out).expect("server pdu");
+        }
+        assert_eq!(sequence.state().name(), "Finished");
     }
 }

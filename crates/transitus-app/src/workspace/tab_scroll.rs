@@ -1,0 +1,522 @@
+//! Horizontal scrolling of a tile's tab bar, so every tab of a crowded tile stays reachable.
+//!
+//! [`TabScroll::strip`] wraps the tabs in a scrollable with a thin scrollbar that takes room
+//! (and so shows) only while the tabs overflow. A tab that becomes active, or that a dragged tab
+//! hovers, is brought into view by [`TabScroll::reveal`]: it measures the laid out bar and the
+//! tab, so tabs of any width work, and scrolls the least that shows the whole tab. The vertical
+//! wheel scrolls the strip too, which iced's horizontal scrollable ignores.
+//!
+//! [`inset`] keeps the title bar's content clear of the tile controls: `pane_grid` lays the
+//! title out with the full width, so a wide strip would run under the controls and, because the
+//! controls then overlap it, make the whole title bar a drag handle for the tile.
+
+use std::ops::Range;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::operation::Outcome;
+use iced::advanced::widget::{Id, Operation, Tree, Widget, operate, tree};
+use iced::advanced::{Clipboard, Shell, overlay, renderer};
+use iced::widget::operation::{AbsoluteOffset, scroll_by, scroll_to};
+use iced::widget::pane_grid::Pane;
+use iced::widget::{Row, mouse_area, scrollable};
+use iced::{Element, Event, Length, Rectangle, Size, Task, Theme, Vector, mouse};
+
+use super::Message;
+use super::content::TabId;
+
+/// Width the tile controls (new tab, split, rename, maximize, close) occupy at the right of the
+/// title bar; the tab strip stops this far short of the title bar's end.
+pub const CONTROLS_WIDTH: f32 = 160.0;
+
+/// Thickness of the scrollbar, and the gap between it and the tabs.
+const RAIL_WIDTH: f32 = 4.0;
+const RAIL_GAP: f32 = 1.0;
+
+/// Pixels one wheel line scrolls, as in iced's own scrollable.
+const WHEEL_LINE: f32 = 60.0;
+
+/// Scrolling of the tab bar of one tile.
+pub struct TabScroll;
+
+impl TabScroll {
+    /// The widget id of the scrollable holding the tabs of tile `pane`.
+    fn bar_id(pane: Pane) -> Id {
+        Id::from(format!("workspace-tabs-{pane:?}"))
+    }
+
+    /// The widget id of the tab body of `tab`.
+    pub fn tab_id(tab: TabId) -> Id {
+        Id::from(format!("workspace-tab-{}", tab.get()))
+    }
+
+    /// The tabs of tile `pane` in a horizontal scrollable.
+    pub fn strip<'a>(pane: Pane, tabs: Row<'a, Message>) -> Element<'a, Message> {
+        let rail = scrollable::Scrollbar::new()
+            .width(RAIL_WIDTH)
+            .scroller_width(RAIL_WIDTH)
+            .spacing(RAIL_GAP);
+        let strip = scrollable(tabs)
+            .id(Self::bar_id(pane))
+            .direction(scrollable::Direction::Horizontal(rail));
+        mouse_area(strip)
+            .on_scroll(move |delta| Message::TabBarWheel(pane, Self::wheel_step(delta)))
+            .into()
+    }
+
+    /// The horizontal distance a wheel turn that the strip itself did not use scrolls: the
+    /// vertical wheel moves the tabs sideways, down going right.
+    pub fn wheel_step(delta: mouse::ScrollDelta) -> f32 {
+        match delta {
+            mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_LINE,
+            mouse::ScrollDelta::Pixels { y, .. } => -y,
+        }
+    }
+
+    /// Scrolls the strip of `pane` by `step` pixels (negative goes left).
+    pub fn nudge(pane: Pane, step: f32) -> Task<Message> {
+        if step == 0.0 {
+            return Task::none();
+        }
+        scroll_by(Self::bar_id(pane), AbsoluteOffset { x: step, y: 0.0 })
+    }
+
+    /// Scrolls the strip of `pane` just far enough to show all of `tab`.
+    pub fn reveal(pane: Pane, tab: TabId) -> Task<Message> {
+        let bar = Self::bar_id(pane);
+        operate(Measure::new(bar.clone(), Self::tab_id(tab))).then(move |seen: Placement| {
+            match Self::offset_for(seen.slot, seen.viewport, seen.content, seen.offset) {
+                Some(x) => scroll_to(
+                    bar.clone(),
+                    AbsoluteOffset {
+                        x: Some(x),
+                        y: None,
+                    },
+                ),
+                None => Task::none(),
+            }
+        })
+    }
+
+    /// The scroll offset that shows the whole of `slot` (a tab's span within the content) in a
+    /// viewport of width `viewport` over `content` currently scrolled to `current`, or `None`
+    /// when it is already shown. A tab wider than the viewport shows its start.
+    pub fn offset_for(slot: Range<f32>, viewport: f32, content: f32, current: f32) -> Option<f32> {
+        // iced draws a rounded offset, so round toward the side that keeps the edge in view.
+        let wanted = if slot.end - slot.start >= viewport || slot.start < current {
+            slot.start.floor()
+        } else if slot.end > current + viewport {
+            (slot.end - viewport).ceil()
+        } else {
+            return None;
+        };
+        let wanted = wanted.clamp(0.0, (content - viewport).max(0.0));
+        ((wanted - current).abs() >= 0.5).then_some(wanted)
+    }
+}
+
+/// Where a tab sits in its scrolling bar.
+#[derive(Clone, Debug, PartialEq)]
+struct Placement {
+    /// The tab's span in content coordinates.
+    slot: Range<f32>,
+    viewport: f32,
+    content: f32,
+    offset: f32,
+}
+
+/// What a scrollable reports about itself.
+struct Rail {
+    viewport: f32,
+    content: f32,
+    /// Where the content starts on screen when it is not scrolled.
+    origin: f32,
+    offset: f32,
+}
+
+/// Reads the bar `bar` and the tab body `tab` off a laid out view.
+struct Measure {
+    bar: Id,
+    tab: Id,
+    rail: Option<Rail>,
+    slot: Option<Range<f32>>,
+}
+
+impl Measure {
+    fn new(bar: Id, tab: Id) -> Self {
+        Self {
+            bar,
+            tab,
+            rail: None,
+            slot: None,
+        }
+    }
+
+    /// What was read, once both the bar and the tab were seen.
+    fn placement(&self) -> Option<Placement> {
+        let (rail, slot) = self.rail.as_ref().zip(self.slot.as_ref())?;
+        Some(Placement {
+            slot: slot.start - rail.origin..slot.end - rail.origin,
+            viewport: rail.viewport,
+            content: rail.content,
+            offset: rail.offset,
+        })
+    }
+}
+
+impl Operation<Placement> for Measure {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Placement>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.tab) {
+            self.slot = Some(bounds.x..bounds.x + bounds.width);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&self.bar) {
+            self.rail = Some(Rail {
+                viewport: bounds.width,
+                content: content_bounds.width,
+                origin: content_bounds.x,
+                offset: translation.x,
+            });
+        }
+    }
+
+    fn finish(&self) -> Outcome<Placement> {
+        self.placement().map_or(Outcome::None, Outcome::Some)
+    }
+}
+
+/// Lays `content` out `reserve` pixels narrower than the space it is given, and otherwise
+/// behaves exactly like it.
+pub fn inset<'a, Renderer>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+    reserve: f32,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Renderer: iced::advanced::Renderer + 'a,
+{
+    Element::new(Inset {
+        content: content.into(),
+        reserve,
+    })
+}
+
+struct Inset<'a, Renderer> {
+    content: Element<'a, Message, Theme, Renderer>,
+    reserve: f32,
+}
+
+impl<Renderer> Widget<Message, Theme, Renderer> for Inset<'_, Renderer>
+where
+    Renderer: iced::advanced::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let limits = limits.shrink(Size::new(self.reserve, 0.0));
+        self.content.as_widget_mut().layout(tree, renderer, &limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::content::{Content, LiveTracker, Tab};
+    use super::super::tabs::{BarContext, Tile, tab_bar};
+    use super::*;
+    use crate::panels::focus_probe::Probe;
+
+    const VIEWPORT: f32 = 300.0;
+    const CONTENT: f32 = 1000.0;
+
+    fn offset_for(slot: Range<f32>, current: f32) -> Option<f32> {
+        TabScroll::offset_for(slot, VIEWPORT, CONTENT, current)
+    }
+
+    #[test]
+    fn a_tab_before_the_viewport_scrolls_to_its_start() {
+        assert_eq!(offset_for(0.0..100.0, 500.0), Some(0.0));
+        assert_eq!(offset_for(450.0..550.0, 500.0), Some(450.0));
+    }
+
+    #[test]
+    fn a_tab_past_the_viewport_scrolls_to_end_at_the_viewport_edge() {
+        assert_eq!(offset_for(500.0..600.0, 0.0), Some(300.0));
+        assert_eq!(offset_for(250.0..350.0, 0.0), Some(50.0));
+    }
+
+    #[test]
+    fn the_last_tab_scrolls_no_further_than_the_end_of_the_content() {
+        assert_eq!(offset_for(900.0..1000.0, 0.0), Some(700.0));
+    }
+
+    #[test]
+    fn a_tab_that_is_in_view_leaves_the_scroll_alone() {
+        assert_eq!(offset_for(100.0..200.0, 0.0), None);
+        assert_eq!(offset_for(100.0..400.0, 100.0), None);
+        assert_eq!(offset_for(0.0..100.0, 0.0), None);
+    }
+
+    #[test]
+    fn content_narrower_than_the_viewport_never_scrolls() {
+        assert_eq!(TabScroll::offset_for(100.0..200.0, 300.0, 250.0, 0.0), None);
+        assert_eq!(TabScroll::offset_for(150.0..250.0, 300.0, 250.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_tab_wider_than_the_viewport_shows_its_start() {
+        assert_eq!(offset_for(200.0..600.0, 0.0), Some(200.0));
+        assert_eq!(offset_for(200.0..600.0, 200.0), None);
+    }
+
+    #[test]
+    fn the_vertical_wheel_scrolls_sideways_with_down_going_right() {
+        let lines = |y| TabScroll::wheel_step(mouse::ScrollDelta::Lines { x: 0.0, y });
+        assert_eq!(lines(-1.0), WHEEL_LINE);
+        assert_eq!(lines(2.0), -2.0 * WHEEL_LINE);
+        assert_eq!(
+            TabScroll::wheel_step(mouse::ScrollDelta::Pixels { x: 0.0, y: -12.0 }),
+            12.0
+        );
+    }
+
+    fn crowded(tracker: &LiveTracker, count: usize) -> Tile {
+        let mut tile = Tile::new();
+        for number in 0..count {
+            tile.push(Tab::new(
+                tracker,
+                format!("session {number}"),
+                None,
+                Content::Placeholder { kind: "x".into() },
+            ));
+        }
+        tile
+    }
+
+    fn pane() -> Pane {
+        iced::widget::pane_grid::State::new(()).1
+    }
+
+    /// [`Measure`] as the unit-output operation the probe runs.
+    struct Read(Measure);
+
+    impl Operation for Read {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            Operation::<Placement>::container(&mut self.0, id, bounds);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content_bounds: Rectangle,
+            translation: Vector,
+            state: &mut dyn iced::advanced::widget::operation::Scrollable,
+        ) {
+            Operation::<Placement>::scrollable(
+                &mut self.0,
+                id,
+                bounds,
+                content_bounds,
+                translation,
+                state,
+            );
+        }
+    }
+
+    fn placement(probe: &mut Probe<'_, Message>, pane: Pane, tab: TabId) -> Placement {
+        let mut read = Read(Measure::new(
+            TabScroll::bar_id(pane),
+            TabScroll::tab_id(tab),
+        ));
+        probe.operate(&mut read);
+        read.0
+            .placement()
+            .expect("the bar and the tab are both in the view")
+    }
+
+    #[test]
+    fn revealing_a_far_tab_scrolls_the_laid_out_bar_until_the_tab_is_whole_in_view() {
+        let tracker = LiveTracker::default();
+        let tile = crowded(&tracker, 40);
+        let pane = pane();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+        let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
+        let far = tile.tabs()[29].id();
+        let before = placement(&mut probe, pane, far);
+        assert!(
+            before.slot.end > before.viewport,
+            "the 30th tab starts out of view: {before:?}"
+        );
+
+        assert!(
+            probe.apply(TabScroll::reveal(pane, far)) >= 2,
+            "measure, then scroll"
+        );
+
+        let after = placement(&mut probe, pane, far);
+        assert!(after.offset > 0.0, "scrolled: {after:?}");
+        assert!(
+            after.slot.start >= after.offset && after.slot.end <= after.offset + after.viewport,
+            "the whole tab is in view: {after:?}"
+        );
+
+        let first = tile.tabs()[0].id();
+        probe.apply(TabScroll::reveal(pane, first));
+        assert_eq!(placement(&mut probe, pane, first).offset, 0.0);
+    }
+
+    #[test]
+    fn revealing_a_tab_already_in_view_runs_no_scroll() {
+        let tracker = LiveTracker::default();
+        let tile = crowded(&tracker, 40);
+        let pane = pane();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+        let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
+
+        assert_eq!(probe.apply(TabScroll::reveal(pane, tile.tabs()[0].id())), 1);
+    }
+
+    #[test]
+    fn the_strip_stops_short_of_the_tile_controls() {
+        let tracker = LiveTracker::default();
+        let tile = crowded(&tracker, 40);
+        let pane = pane();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+        let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
+
+        let shown = placement(&mut probe, pane, tile.tabs()[0].id());
+
+        assert!(
+            shown.viewport <= 900.0 - CONTROLS_WIDTH,
+            "viewport {} leaves {CONTROLS_WIDTH} for the controls",
+            shown.viewport
+        );
+        assert!(shown.content > shown.viewport, "the tabs overflow");
+    }
+}

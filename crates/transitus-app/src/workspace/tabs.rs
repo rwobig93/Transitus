@@ -14,6 +14,7 @@ use iced::{Alignment, Border, Color, Element, Length, Point, Size, Theme, window
 
 use super::Message;
 use super::content::{Tab, TabId};
+use super::tab_scroll::{CONTROLS_WIDTH, TabScroll, inset};
 use crate::strings;
 use crate::widgets::named_button::named_icon_button;
 use crate::widgets::selection_cue::{marked, underlined};
@@ -38,6 +39,8 @@ pub struct Tile {
     tabs: Vec<Tab>,
     /// Index into `tabs`; meaningless while the tile is empty.
     active: usize,
+    /// The active tab the tab bar was last scrolled to.
+    revealed: Option<TabId>,
 }
 
 impl Tile {
@@ -51,6 +54,7 @@ impl Tile {
             label: None,
             tabs: vec![tab],
             active: 0,
+            revealed: None,
         }
     }
 
@@ -140,6 +144,13 @@ impl Tile {
     pub fn take_all(&mut self) -> Vec<Tab> {
         self.active = 0;
         std::mem::take(&mut self.tabs)
+    }
+
+    /// The active tab when the tab bar has not been scrolled to it yet; asking again returns
+    /// `None` until the active tab changes.
+    pub fn take_unrevealed(&mut self) -> Option<TabId> {
+        let id = self.active_tab()?.id();
+        (self.revealed.replace(id) != Some(id)).then_some(id)
     }
 
     /// Makes `id` the active tab.
@@ -357,6 +368,7 @@ pub struct BarContext<'a> {
 /// The tab bar of the tile `pane`: its label (when set or being edited) and its tabs.
 pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<'a, Message> {
     let mut bar = Row::new().spacing(2).align_y(Alignment::Center);
+    let mut tabs = Row::new().spacing(2).align_y(Alignment::Center);
 
     if let Some(buffer) = ctx.renaming {
         bar = bar.push(
@@ -396,6 +408,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .clip(true);
         let title = marked(title, active, TAB_TEXT_SIZE);
         let body = container(row![title, close].spacing(6).align_y(Alignment::Center))
+            .id(TabScroll::tab_id(tab.id()))
             .padding([3, 8])
             .style(move |theme: &Theme| tab_style(theme, active, hovered));
 
@@ -409,15 +422,18 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
                 .on_move(move |_| Message::DragOver(slot))
                 .on_exit(Message::DragLeave(slot));
         }
-        bar = bar.push(area);
+        tabs = tabs.push(area);
     }
+    bar = bar.push(TabScroll::strip(pane, tabs));
 
     // The focused tile leads its title bar with the marker, so focus does not rest on the
     // border color alone.
-    container(marked(bar, ctx.focused, TAB_TEXT_SIZE))
-        .width(Length::Shrink)
-        .padding([0, 2])
-        .into()
+    inset(
+        container(marked(bar, ctx.focused, TAB_TEXT_SIZE))
+            .width(Length::Shrink)
+            .padding([0, 2]),
+        CONTROLS_WIDTH,
+    )
 }
 
 fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
@@ -521,6 +537,61 @@ mod tests {
             labelled: false,
         };
         assert_eq!(names, [close.clone(), close]);
+    }
+
+    #[test]
+    fn a_crowded_bar_still_names_every_close_button_and_marks_only_the_active_tab() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+        use crate::widgets::selection_cue::Shape::Bar;
+
+        let tracker = LiveTracker::default();
+        let titles: Vec<String> = (0..40).map(|n| format!("tab {n}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut tile = tile_of(&tracker, &titles);
+        tile.set_active_index(29);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+
+        let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
+        let cues = crate::widgets::selection_cue::probe::cues(tab_bar(pane, &tile, &ctx));
+
+        assert_eq!(names.len(), 40);
+        let underlined: Vec<usize> = cues
+            .iter()
+            .filter(|(shape, _)| *shape == Bar)
+            .enumerate()
+            .filter_map(|(index, (_, on))| on.then_some(index))
+            .collect();
+        assert_eq!(underlined, [29]);
+    }
+
+    #[test]
+    fn the_active_tab_is_taken_for_revealing_once_per_change() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        let c = id_of(&tile, 2);
+        let a = id_of(&tile, 0);
+
+        assert_eq!(tile.take_unrevealed(), Some(c));
+        assert_eq!(tile.take_unrevealed(), None);
+
+        tile.activate(a);
+        assert_eq!(tile.take_unrevealed(), Some(a));
+        assert_eq!(tile.take_unrevealed(), None);
+
+        tile.move_to(a, 2);
+        assert_eq!(tile.take_unrevealed(), None, "the same tab, only moved");
+        assert_eq!(
+            Tile::new().take_unrevealed(),
+            None,
+            "an empty tile has none"
+        );
     }
 
     #[test]

@@ -13,6 +13,9 @@
 //! - Dragging a tab onto the middle of a tile moves it there, onto a tile edge splits a new tile
 //!   off that side, onto another tab's slot reorders or inserts. Dragging a tab out of the
 //!   window emits [`Event::TabDraggedOut`].
+//! - A tab bar that holds more tabs than fit scrolls sideways (`tab_scroll`): [`Workspace::update`]
+//!   returns a task that brings a newly active tab, or the tab slot a dragged tab entered, into
+//!   view. Changes made through the host API are picked up by the next update.
 //!
 //! Plain types carry all behaviour and are unit tested (`tabs`, `tiling`, `persist`); the
 //! `pane_grid` glue is thin. Only the active tab of a tile is drawn: hidden tabs and tiles hidden
@@ -104,6 +107,7 @@
 
 mod content;
 mod persist;
+mod tab_scroll;
 mod tabs;
 mod tiling;
 
@@ -119,6 +123,7 @@ use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use content::{Chrome, ChromeMessage, Content, LiveGuard, LiveTracker, Tab, TabId};
 use persist::{SavedLayout, SavedTab, WorkspaceStore};
+use tab_scroll::TabScroll;
 pub use tabs::Tile;
 use tabs::{DragOutcome, DropTarget, RENAME_INPUT_ID, TabDrag};
 pub use tiling::Pane;
@@ -213,6 +218,9 @@ pub enum Message {
     DragMoved(Point),
     DragOver(DropTarget),
     DragLeave(DropTarget),
+    /// The wheel turned over the tab bar of a tile and the bar did not use it: scroll the tabs
+    /// by this many pixels (negative goes left).
+    TabBarWheel(Pane, f32),
     DragReleased,
     DragCancelled,
     DragCursorLeft(window::Id),
@@ -570,6 +578,7 @@ impl Workspace {
                 | Message::DragMoved(_)
                 | Message::DragOver(_)
                 | Message::DragLeave(_)
+                | Message::TabBarWheel(..)
                 | Message::DragCursorEntered
                 | Message::DragCursorLeft(_)
                 | Message::Resized(_)
@@ -633,10 +642,16 @@ impl Workspace {
                 }
             }
             Message::DragOver(target) => {
-                if let Some(drag) = &mut self.drag {
+                let entered = self.drag.as_mut().is_some_and(|drag| {
+                    let before = drag.hover();
                     drag.hover_over(target);
+                    drag.hover() != before
+                });
+                if entered {
+                    task = self.reveal_slot(target);
                 }
             }
+            Message::TabBarWheel(pane, step) => task = TabScroll::nudge(pane, step),
             Message::DragLeave(target) => {
                 if let Some(drag) = &mut self.drag {
                     drag.hover_left(target);
@@ -664,7 +679,33 @@ impl Workspace {
         if layout_changed || debounce_elapsed {
             self.persist();
         }
-        task
+        Task::batch([task, self.reveal_active()])
+    }
+
+    /// Scrolls the tab bar of every tile whose active tab changed (by a click, a shortcut, a
+    /// drop, a host opening or closing a tab) to show that tab.
+    fn reveal_active(&mut self) -> Task<Message> {
+        let reveals: Vec<_> = self
+            .tiling
+            .tiles_mut()
+            .filter_map(|(pane, tile)| {
+                tile.take_unrevealed()
+                    .map(|tab| TabScroll::reveal(pane, tab))
+            })
+            .collect();
+        Task::batch(reveals)
+    }
+
+    /// Scrolls the tab bar so the tab slot a dragged tab entered is whole in view, which
+    /// uncovers the next slot to move on to.
+    fn reveal_slot(&self, target: DropTarget) -> Task<Message> {
+        let DropTarget::Tab { tile, index } = target else {
+            return Task::none();
+        };
+        self.tiling
+            .tile(tile)
+            .and_then(|tile| tile.tabs().get(index))
+            .map_or_else(Task::none, |tab| TabScroll::reveal(tile, tab.id()))
     }
 
     /// [`settle`](Self::settle), then save the layout: for changes made through the host API.
@@ -1491,6 +1532,97 @@ mod tests {
         send(workspace, Message::DragMoved(Point::new(160.0, 100.0)));
         send(workspace, Message::DragOver(target));
         send(workspace, Message::DragReleased);
+    }
+
+    // ---- Tab bar scrolling ----
+
+    /// A workspace of `count` tabs whose bar has already been scrolled to the active one.
+    fn crowded(count: usize) -> (Workspace, Pane, Vec<TabId>) {
+        let mut workspace = empty();
+        let tabs = (0..count)
+            .map(|n| open(&mut workspace, &format!("tab {n}")))
+            .collect();
+        let pane = workspace.tiling.focus();
+        send(&mut workspace, Message::Focus(pane));
+        (workspace, pane, tabs)
+    }
+
+    #[test]
+    fn activating_a_tab_scrolls_the_bar_to_it() {
+        let (mut workspace, pane, tabs) = crowded(30);
+
+        let task = workspace.update(Message::TabPressed(pane, tabs[0]));
+        assert_eq!(task.units(), 1, "scroll to the first tab");
+        send(&mut workspace, Message::DragCancelled);
+
+        let task = workspace.update(Message::TabPressed(pane, tabs[0]));
+        assert_eq!(task.units(), 0, "already revealed");
+        send(&mut workspace, Message::DragCancelled);
+
+        let task = workspace.update(Message::TabPressed(pane, tabs[29]));
+        assert_eq!(task.units(), 1, "scroll to the 30th tab");
+    }
+
+    #[test]
+    fn the_keyboard_and_new_tabs_scroll_the_bar_too() {
+        let (mut workspace, _, _) = crowded(30);
+
+        let next = workspace.update(Message::Action(Action::NextTab));
+        let new = workspace.update(Message::Action(Action::NewTab));
+
+        assert_eq!(next.units(), 1);
+        assert_eq!(new.units(), 1);
+    }
+
+    #[test]
+    fn a_tab_opened_by_the_host_is_scrolled_to_on_the_next_update() {
+        let (mut workspace, pane, _) = crowded(30);
+        open(&mut workspace, "from a session");
+
+        let task = workspace.update(Message::Focus(pane));
+
+        assert_eq!(task.units(), 1);
+    }
+
+    #[test]
+    fn a_dragged_tab_scrolls_the_bar_once_per_slot_it_enters() {
+        let (mut workspace, pane, tabs) = crowded(30);
+        send(&mut workspace, Message::TabPressed(pane, tabs[29]));
+        send(&mut workspace, Message::DragMoved(Point::new(100.0, 100.0)));
+        send(&mut workspace, Message::DragMoved(Point::new(160.0, 100.0)));
+        let slot = |index| DropTarget::Tab { tile: pane, index };
+
+        assert_eq!(workspace.update(Message::DragOver(slot(3))).units(), 1);
+        assert_eq!(
+            workspace.update(Message::DragOver(slot(3))).units(),
+            0,
+            "the pointer moving inside the slot"
+        );
+        assert_eq!(workspace.update(Message::DragOver(slot(4))).units(), 1);
+        let zone = DropTarget::Zone {
+            tile: pane,
+            zone: DropZone::Center,
+        };
+        assert_eq!(workspace.update(Message::DragOver(zone)).units(), 0);
+
+        send(&mut workspace, Message::DragOver(slot(3)));
+        send(&mut workspace, Message::DragReleased);
+        assert_eq!(
+            workspace.tiling.tile(pane).map(Tile::active_index),
+            Some(3),
+            "the drop slot is the tab's index, wherever the bar is scrolled"
+        );
+    }
+
+    #[test]
+    fn a_wheel_turn_the_bar_did_not_use_scrolls_it_sideways() {
+        let (mut workspace, pane, _) = crowded(30);
+
+        assert_eq!(
+            workspace.update(Message::TabBarWheel(pane, 60.0)).units(),
+            1
+        );
+        assert_eq!(workspace.update(Message::TabBarWheel(pane, 0.0)).units(), 0);
     }
 
     #[test]

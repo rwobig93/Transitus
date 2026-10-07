@@ -1304,6 +1304,7 @@ impl SftpHost {
             panel.queue.cancel_all();
         }
         panels.unregister(&id);
+        panels.forget(&id);
         Some(panels.sync())
     }
 
@@ -2366,7 +2367,16 @@ mod tests {
         );
         drop(host.subscription(&panels));
 
+        for key in [&one, &two] {
+            let _ = panels.update(crate::panels::Message::TogglePinned(key.panel_id()));
+        }
         assert!(host.close_for_session(&mut panels, &one).is_some());
+        let saved = &panels.dock().layout().panels;
+        assert!(!saved.contains_key(one.panel_id().as_str()), "forgotten");
+        assert!(
+            saved.contains_key(two.panel_id().as_str()),
+            "the other stays"
+        );
         assert!(panels.host::<SftpPanel>(&one.panel_id()).is_none());
         assert!(!panels.dock().is_registered(&one.panel_id()));
         assert!(

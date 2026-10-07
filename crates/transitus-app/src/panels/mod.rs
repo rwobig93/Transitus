@@ -296,7 +296,9 @@ impl<M: Send + 'static> Panels<M> {
     pub fn load_persisted(&mut self, config_dir: &Path) {
         match LayoutStore::open(config_dir) {
             Ok(store) => {
-                let outcome = store.load();
+                let mut outcome = store.load();
+                let registered = self.hosts.iter().map(|host| host.id()).collect();
+                outcome.layout.prune_unregistered(&registered);
                 self.dock.apply_layout(outcome.layout);
                 self.saved = self.dock.layout().clone();
                 self.notice = outcome.notice;
@@ -339,6 +341,14 @@ impl<M: Send + 'static> Panels<M> {
     pub fn unregister(&mut self, id: &PanelId) {
         self.hosts.retain(|host| host.id() != *id);
         self.dock.unregister(id);
+    }
+
+    /// Drops the saved preferences of `id`, for a per-session panel that closed for good.
+    pub fn forget(&mut self, id: &PanelId) {
+        let mut layout = self.dock.layout().clone();
+        layout.forget(id);
+        self.dock.apply_layout(layout);
+        self.persist();
     }
 
     /// The registered panel `id` as its concrete type, or `None` if there is no such panel or
@@ -1048,6 +1058,32 @@ mod tests {
             let _ = stepped.update(Message::ResizeDivider(grow));
             assert_eq!(size_of(&stepped, slot), size_of(&dragged, slot), "{slot:?}");
         }
+    }
+
+    #[test]
+    fn forgetting_a_panel_saves_the_layout_without_it_and_loading_prunes_stale_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = LayoutStore::open(dir.path()).expect("open");
+        let mut seeded = PanelLayout::default();
+        seeded.panel_mut(&id("old-default"));
+        seeded.panel_mut(&id("old-custom")).pinned = false;
+        seeded.panel_mut(&id("closing")).pinned = false;
+        store.save(&seeded).expect("save");
+
+        let mut panels = panels_with(&[("tree", Slot::Left)]);
+        panels.load_persisted(dir.path());
+        let loaded = &panels.dock().layout().panels;
+        assert!(
+            !loaded.contains_key("old-default"),
+            "default prefs are pruned"
+        );
+        assert!(loaded.contains_key("old-custom"));
+
+        panels.forget(&id("closing"));
+
+        let saved = store.load().layout.panels;
+        assert!(!saved.contains_key("closing"));
+        assert!(saved.contains_key("old-custom"));
     }
 
     #[test]

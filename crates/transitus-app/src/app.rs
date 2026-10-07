@@ -959,11 +959,14 @@ impl App {
         .map(|(_, event)| Message::Sftp(event))
     }
 
+    /// The session tree's listeners and timer. The tree lives in the main window, so modifier
+    /// changes, Escape and releases in other windows are not its.
     fn session_tree_subscription(&self) -> Subscription<Message> {
         self.panels
             .host::<SessionTree>(&SessionTree::panel_id())
             .map_or_else(Subscription::none, |tree| {
-                tree.subscription().map(Message::SessionTree)
+                windows::scoped(tree.subscription(), self.windows.main_window())
+                    .map(|(_, message)| Message::SessionTree(message))
             })
     }
 
@@ -1285,6 +1288,63 @@ mod tests {
 
         let tree = app.panels.host::<SessionTree>(&id).expect("registered");
         assert_eq!(tree.search_text(), "core");
+    }
+
+    /// An app whose session tree is open and shown, as after boot.
+    fn app_with_tree(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        let _ = app.open_session_tree(dir.path());
+        let _ = app.panels.sync();
+        app
+    }
+
+    #[tokio::test]
+    async fn the_session_tree_hears_modifiers_and_releases_of_the_main_window_only() {
+        use crate::workspace::test_support::deliver;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = app_with_tree(&dir);
+        let events = [
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::SHIFT,
+            )),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ];
+
+        let own = deliver(
+            app.session_tree_subscription(),
+            app.windows.main_window(),
+            &events,
+        );
+        let foreign = deliver(
+            app.session_tree_subscription(),
+            iced::window::Id::unique(),
+            &events,
+        );
+
+        assert_eq!(own.len(), 2, "modifiers and release of the main window");
+        assert!(foreign.is_empty(), "another window is not the tree's");
+    }
+
+    #[test]
+    fn the_session_tree_keeps_its_ticker_across_window_mode_switches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_tree(&dir);
+        // Two listeners and the poll timer.
+        let ticking = app.session_tree_subscription().units();
+        assert_eq!(ticking, 3);
+
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert_eq!(app.windows.mode(), WindowMode::SessionList);
+        let _ = app.panels.sync();
+        assert_eq!(app.session_tree_subscription().units(), ticking);
+
+        pick_mode(&mut app, WindowMode::Central);
+        let _ = app.panels.sync();
+        assert_eq!(app.session_tree_subscription().units(), ticking);
     }
 
     #[test]

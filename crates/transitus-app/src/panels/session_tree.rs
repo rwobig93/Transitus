@@ -83,6 +83,7 @@ use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
+use crate::windows::FromWindow;
 use crate::{strings, theme};
 
 pub use self::model::{MoveError, NameError, host_of, validate_name};
@@ -400,8 +401,10 @@ impl SessionTree {
     }
 
     /// Ticks while the panel is visible, and always listens for modifier keys and the end of a
-    /// drag. A hidden panel has no subscription, so it does no work at all.
-    pub fn subscription(&self) -> Subscription<Message> {
+    /// drag. A hidden panel has no subscription, so it does no work at all. Each message names
+    /// the window whose event produced it (see [`FromWindow`]): the panel lives in the main
+    /// window, so the host drops the others.
+    pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
         if !self.visible {
             return Subscription::none();
         }
@@ -412,7 +415,7 @@ impl SessionTree {
             event::listen_with(release_event),
         ];
         if self.watcher.is_some() {
-            parts.push(time::every(TICK).map(|_| Message::Tick));
+            parts.push(time::every(TICK).map(|_| (None, Message::Tick)));
         }
         // Escape only while there is something for it to cancel, so it stays free for the
         // panel framework otherwise. A rename's text input consumes Escape itself, so there it
@@ -1595,20 +1598,24 @@ fn secondary_in_row(theme: &Theme, selected: bool) -> text::Style {
 fn modifiers_event(
     event: iced::Event,
     _status: event::Status,
-    _window: window::Id,
-) -> Option<Message> {
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
     match event {
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-            Some(Message::ModifiersChanged(modifiers))
+            Some((Some(window), Message::ModifiersChanged(modifiers)))
         }
         _ => None,
     }
 }
 
 /// Escape that no widget used, while a menu, delete prompt or cut is pending.
-fn escape_event(event: iced::Event, status: event::Status, _window: window::Id) -> Option<Message> {
+fn escape_event(
+    event: iced::Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
     (status == event::Status::Ignored)
-        .then(|| escape_pressed(&event))
+        .then(|| escape_pressed(&event, window))
         .flatten()
 }
 
@@ -1616,18 +1623,18 @@ fn escape_event(event: iced::Event, status: event::Status, _window: window::Id) 
 fn escape_in_rename(
     event: iced::Event,
     _status: event::Status,
-    _window: window::Id,
-) -> Option<Message> {
-    escape_pressed(&event)
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    escape_pressed(&event, window)
 }
 
-fn escape_pressed(event: &iced::Event) -> Option<Message> {
+fn escape_pressed(event: &iced::Event, window: window::Id) -> Option<FromWindow<Message>> {
     match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
             modifiers,
             ..
-        }) if modifiers.is_empty() => Some(Message::Cancel),
+        }) if modifiers.is_empty() => Some((Some(window), Message::Cancel)),
         _ => None,
     }
 }
@@ -1635,11 +1642,11 @@ fn escape_pressed(event: &iced::Event) -> Option<Message> {
 fn release_event(
     event: iced::Event,
     _status: event::Status,
-    _window: window::Id,
-) -> Option<Message> {
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
     match event {
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-            Some(Message::Released)
+            Some((Some(window), Message::Released))
         }
         _ => None,
     }
@@ -3492,7 +3499,7 @@ mod tests {
     #[test]
     fn escape_is_heard_only_when_no_widget_used_it_except_in_a_rename() {
         let window = window::Id::unique();
-        let is_cancel = |message: Option<Message>| matches!(message, Some(Message::Cancel));
+        let is_cancel = |message: Option<FromWindow<Message>>| matches!(message, Some((Some(source), Message::Cancel)) if source == window);
 
         assert!(is_cancel(escape_event(
             escape(Modifiers::empty()),

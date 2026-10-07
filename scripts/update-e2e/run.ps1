@@ -429,7 +429,7 @@ public static class UpdateE2eToken {
 			$installJson = $install.Out | ConvertFrom-Json
 			[Assert]::Equal($installJson.outcome, "installer_launched", "install outcome")
 			# Elevated with no desktop shell in this session (the SYSTEM runner), 15-5 refuses to relaunch at all rather than start Transitus elevated; CheckInstalledNew then checks the recorded install result.
-			$sessionId = (Get-Process -Id $PID).SessionId
+			$sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
 			$hasShell = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
 			if ([SelfIdentity]::Elevated() -and -not $hasShell -and ([string]$installJson.relaunch_helper).StartsWith("failed:")) {
 				[Logger]::Log("relaunch refused while elevated without a desktop shell (expected): $($installJson.relaunch_helper)", "Yellow")

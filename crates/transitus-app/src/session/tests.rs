@@ -16,7 +16,9 @@ use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
 use transitus_proto::transport::ConnectTarget;
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::resources::{Resource, ResourceProbe};
-use transitus_ssh::transfer::{EnqueueError, TransferProtocol, TransferRequest};
+use transitus_ssh::transfer::{
+    EnqueueError, TransferJob, TransferProtocol, TransferRequest, TransferState,
+};
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
 use super::connect::{ConnectionState, DisconnectReason};
@@ -1112,4 +1114,105 @@ async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_th
     assert!(h.sessions.is_connected(tab));
     close_tab(&mut h, tab);
     wait_until(|| probe.is_idle()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn five_hundred_single_writes_are_all_echoed_by_the_server() {
+    const WRITES: usize = 500;
+    let server = SshServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let tab = connect(&mut h, ssh_spec(&server));
+    states_until(&mut h, tab, is_connected).await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+
+    for _ in 0..WRITES {
+        assert!(h.sessions.send(tab, b"k"));
+        h.pump();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    bounded(async {
+        while screen(&mut h, tab).matches('k').count() < WRITES {
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+/// Opens the SFTP panel of a session in SCP mode, runs `request` on its queue and returns the
+/// job once it has finished.
+async fn run_scp_transfer(server: &SshServer, request: TransferRequest) -> TransferJob {
+    let mut h = system_harness(Some(server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec_with_mode(server, TransferMode::Scp));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    app.open(&mut h, tab).await;
+    let id = app.id.clone().expect("tracked");
+    let queue = app
+        .panels
+        .host::<SftpPanel>(&id)
+        .expect("panel")
+        .queue()
+        .clone();
+
+    queue
+        .enqueue(request)
+        .expect("the SCP backend is registered");
+    wait_until(|| queue.snapshot().iter().all(|job| job.state.is_finished())).await;
+    let job = queue.snapshot().pop().expect("the job");
+
+    app.close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+    job
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sftp_panel_uploads_a_file_over_scp_in_scp_mode() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let local = tempfile::tempdir().expect("tempdir");
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(local.path().join("up.bin"), &bytes).expect("local file");
+
+    let job = run_scp_transfer(
+        &server,
+        TransferRequest::upload(
+            TransferProtocol::Scp,
+            local.path().join("up.bin"),
+            "/up.bin",
+        ),
+    )
+    .await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(
+        std::fs::read(server.scp_root().join("up.bin")).expect("uploaded"),
+        bytes
+    );
+    assert!(server.log().iter().any(|e| e.starts_with("exec:scp ")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sftp_panel_downloads_a_file_over_scp_in_scp_mode() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let local = tempfile::tempdir().expect("tempdir");
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 241) as u8).collect();
+    std::fs::write(server.scp_root().join("down.bin"), &bytes).expect("remote file");
+
+    let job = run_scp_transfer(
+        &server,
+        TransferRequest::download(
+            TransferProtocol::Scp,
+            "/down.bin",
+            local.path().join("down.bin"),
+        ),
+    )
+    .await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(
+        std::fs::read(local.path().join("down.bin")).expect("downloaded"),
+        bytes
+    );
 }

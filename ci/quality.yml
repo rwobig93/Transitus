@@ -27,6 +27,11 @@ include:
 # would silently stop catching newly added secret patterns. `SECRETS_ANALYZER_VERSION` is set
 # explicitly below (matching the template's own default) so the major-version pin is a visible,
 # reviewed choice in this file rather than an implicit template default.
+# AST_ENABLE_MR_PIPELINES makes the template run in merge request pipelines; without it it runs only
+# in branch pipelines, which workflow:rules allows for the default branch only.
+variables:
+  AST_ENABLE_MR_PIPELINES: "true"
+
 secret_detection:
   tags:
     - general

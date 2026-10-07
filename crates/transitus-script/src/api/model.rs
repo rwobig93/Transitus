@@ -358,6 +358,7 @@ mod tests {
                 credential: Some(CredentialRef::random()),
                 proxy: None,
                 transfer_mode: TransferMode::Sftp,
+                ..Default::default()
             }),
             schema_version: domain::Session::SCHEMA_VERSION,
             terminal: TerminalSettings::default(),

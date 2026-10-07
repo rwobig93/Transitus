@@ -40,12 +40,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
+use transitus_core::model::PortForwardSpec;
 
 use crate::client::{ClientHandler, InboundChannelKind, InboundChannels, SshClient};
 use crate::events::{SshEvent, SshWarning};
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 
-use self::socks::{SocksAuth, SocksError, reply};
+use self::socks::{SocksAuth, SocksCredentials, SocksError, reply};
 
 /// Most simultaneously tunnelled connections per forward; further ones are dropped at accept.
 pub const MAX_CONNECTIONS_PER_FORWARD: usize = 256;
@@ -297,6 +298,90 @@ impl PortForward {
 impl From<ForwardKind> for PortForward {
     fn from(kind: ForwardKind) -> Self {
         Self::new(kind)
+    }
+}
+
+impl PortForward {
+    /// A stored forward as an engine forward. `credentials` are the SOCKS credentials fetched
+    /// at connect time; a dynamic forward that requires them is refused without them, so a
+    /// forward stored as authenticated never starts open.
+    pub fn from_spec(
+        spec: &PortForwardSpec,
+        credentials: Option<Arc<SocksCredentials>>,
+    ) -> Result<Self, ForwardError> {
+        spec.validate()
+            .map_err(|err| ForwardError::Invalid(err.to_string()))?;
+        let (kind, allow_non_loopback_bind) = match spec {
+            PortForwardSpec::Local {
+                bind_port,
+                remote_host,
+                remote_port,
+                allow_non_loopback_bind,
+                ..
+            } => (
+                ForwardKind::Local {
+                    bind_addr: spec.local_bind().ok_or_else(unparsed_bind)?,
+                    bind_port: *bind_port,
+                    remote_host: remote_host.clone(),
+                    remote_port: *remote_port,
+                },
+                *allow_non_loopback_bind,
+            ),
+            PortForwardSpec::Remote {
+                remote_bind_addr,
+                remote_bind_port,
+                local_host,
+                local_port,
+                allow_non_loopback_bind,
+            } => (
+                ForwardKind::Remote {
+                    remote_bind_addr: remote_bind_addr.clone(),
+                    remote_bind_port: *remote_bind_port,
+                    local_host: local_host.clone(),
+                    local_port: *local_port,
+                },
+                *allow_non_loopback_bind,
+            ),
+            PortForwardSpec::Dynamic {
+                bind_port,
+                allow_non_loopback_bind,
+                ..
+            } => (
+                ForwardKind::Dynamic {
+                    bind_addr: spec.local_bind().ok_or_else(unparsed_bind)?,
+                    bind_port: *bind_port,
+                },
+                *allow_non_loopback_bind,
+            ),
+        };
+        let mut forward = Self::new(kind);
+        forward.options.allow_non_loopback_bind = allow_non_loopback_bind;
+        if matches!(
+            spec,
+            PortForwardSpec::Dynamic {
+                socks_auth_required: true,
+                ..
+            }
+        ) {
+            let credentials = credentials.ok_or_else(|| {
+                ForwardError::Invalid("the SOCKS forward requires credentials".into())
+            })?;
+            forward.options.socks_auth = SocksAuth::UsernamePassword(credentials);
+        }
+        Ok(forward)
+    }
+}
+
+fn unparsed_bind() -> ForwardError {
+    ForwardError::Invalid("bind address is not an IP address".into())
+}
+
+impl TryFrom<&PortForwardSpec> for PortForward {
+    type Error = ForwardError;
+
+    /// For specs that need no SOCKS credentials; see [`PortForward::from_spec`].
+    fn try_from(spec: &PortForwardSpec) -> Result<Self, ForwardError> {
+        Self::from_spec(spec, None)
     }
 }
 
@@ -1147,7 +1232,125 @@ fn listener_addr(listener: &TcpListener) -> Result<SocketAddr, ForwardError> {
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::logging::Secret;
+
     use super::*;
+
+    fn dynamic_spec(bind_addr: &str, auth: bool, open: bool) -> PortForwardSpec {
+        PortForwardSpec::Dynamic {
+            bind_addr: bind_addr.into(),
+            bind_port: 1080,
+            allow_non_loopback_bind: open,
+            socks_auth_required: auth,
+        }
+    }
+
+    #[test]
+    fn a_local_spec_converts_with_its_endpoints_and_opt_in() {
+        let spec = PortForwardSpec::Local {
+            bind_addr: "0.0.0.0".into(),
+            bind_port: 8080,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: true,
+        };
+        let forward = PortForward::try_from(&spec).unwrap();
+        assert_eq!(
+            forward.kind,
+            ForwardKind::Local {
+                bind_addr: Ipv4Addr::UNSPECIFIED.into(),
+                bind_port: 8080,
+                remote_host: "db".into(),
+                remote_port: 5432,
+            }
+        );
+        assert!(forward.options.allow_non_loopback_bind);
+        // The opt-in does not bypass policy: a loopback-only policy still refuses it.
+        assert!(matches!(
+            forward.check(&ForwardPolicy::LOOPBACK_ONLY),
+            Err(ForwardError::NonLoopbackDenied(_))
+        ));
+
+        let closed = PortForwardSpec::Local {
+            bind_addr: "0.0.0.0".into(),
+            bind_port: 8080,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: false,
+        };
+        let forward = PortForward::try_from(&closed).unwrap();
+        assert!(!forward.options.allow_non_loopback_bind);
+        assert!(matches!(
+            forward.check(&ForwardPolicy::default()),
+            Err(ForwardError::NonLoopbackNotConfirmed(_))
+        ));
+    }
+
+    #[test]
+    fn a_remote_spec_converts_with_its_endpoints() {
+        let spec = PortForwardSpec::Remote {
+            remote_bind_addr: String::new(),
+            remote_bind_port: 9000,
+            local_host: "web".into(),
+            local_port: 80,
+            allow_non_loopback_bind: true,
+        };
+        let forward = PortForward::try_from(&spec).unwrap();
+        assert_eq!(
+            forward.kind,
+            ForwardKind::Remote {
+                remote_bind_addr: String::new(),
+                remote_bind_port: 9000,
+                local_host: "web".into(),
+                local_port: 80,
+            }
+        );
+        assert!(forward.options.allow_non_loopback_bind);
+    }
+
+    #[test]
+    fn a_dynamic_spec_converts_and_never_starts_unauthenticated_when_auth_is_required() {
+        let open = PortForward::try_from(&dynamic_spec("::1", false, false)).unwrap();
+        assert_eq!(
+            open.kind,
+            ForwardKind::Dynamic {
+                bind_addr: "::1".parse().unwrap(),
+                bind_port: 1080,
+            }
+        );
+        assert!(matches!(open.options.socks_auth, SocksAuth::None));
+
+        let required = dynamic_spec("127.0.0.1", true, false);
+        assert!(matches!(
+            PortForward::try_from(&required),
+            Err(ForwardError::Invalid(_))
+        ));
+        let credentials = Arc::new(SocksCredentials::new("bob", Secret::new("pw".into())).unwrap());
+        let forward = PortForward::from_spec(&required, Some(credentials)).unwrap();
+        assert!(matches!(
+            forward.options.socks_auth,
+            SocksAuth::UsernamePassword(_)
+        ));
+    }
+
+    #[test]
+    fn an_invalid_spec_does_not_convert() {
+        for spec in [
+            dynamic_spec("not-an-ip", false, false),
+            PortForwardSpec::Local {
+                bind_addr: "127.0.0.1".into(),
+                bind_port: 0,
+                remote_host: "db".into(),
+                remote_port: 0,
+                allow_non_loopback_bind: false,
+            },
+        ] {
+            assert!(matches!(
+                PortForward::try_from(&spec),
+                Err(ForwardError::Invalid(_))
+            ));
+        }
+    }
 
     #[test]
     fn loopback_binds_need_no_opt_in() {

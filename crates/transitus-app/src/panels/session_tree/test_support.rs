@@ -29,6 +29,7 @@ pub fn session(name: &str, folder: FolderId, host: &str, tags: &[&str]) -> Sessi
             credential: None,
             proxy: None,
             transfer_mode: transitus_core::model::TransferMode::default(),
+            ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
         terminal: TerminalSettings::default(),

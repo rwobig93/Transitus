@@ -240,6 +240,7 @@ impl SessionMapper {
             credential,
             proxy,
             transfer_mode: TransferMode::default(),
+            ..Default::default()
         })
     }
 

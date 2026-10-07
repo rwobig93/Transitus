@@ -188,6 +188,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             credential: None,
             proxy: None,
             transfer_mode: Default::default(),
+            ..Default::default()
         }),
     );
     let target = session(

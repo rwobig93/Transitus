@@ -368,6 +368,7 @@ fn ssh_config(port: u16, proxy: Option<ProxyRef>) -> ProtocolConfig {
         credential: None,
         proxy,
         transfer_mode: transitus_core::model::TransferMode::default(),
+        ..Default::default()
     })
 }
 

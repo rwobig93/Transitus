@@ -152,6 +152,7 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
             credential: Some(CredentialRef::random()),
             proxy,
             transfer_mode: transitus_core::model::TransferMode::default(),
+            ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
         terminal: TerminalSettings::default(),

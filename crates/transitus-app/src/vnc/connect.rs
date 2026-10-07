@@ -404,6 +404,7 @@ mod tests {
                 credential: None,
                 proxy: None,
                 transfer_mode: Default::default(),
+                ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
             terminal: TerminalSettings::default(),

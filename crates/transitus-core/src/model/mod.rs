@@ -14,6 +14,7 @@ mod proxy_ref;
 mod resolve;
 mod session;
 mod ssh_config_profile;
+mod ssh_options;
 mod terminal_settings;
 
 pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
@@ -37,6 +38,10 @@ pub use session::{
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
+pub use ssh_options::{
+    InlineAlgorithms, PortForwardSpec, SmartCardKeyChoice, SpecError, SshSessionOptions, X11Mode,
+    X11Settings,
+};
 pub use terminal_settings::{SessionLogging, TerminalSettings};
 
 /// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent

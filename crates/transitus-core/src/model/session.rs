@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
+    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef, ssh_options::SshSessionOptions,
     terminal_settings::TerminalSettings,
 };
 
@@ -130,6 +130,25 @@ pub struct SshSessionConfig {
     /// File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
     #[serde(default)]
     pub transfer_mode: TransferMode,
+    /// Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card
+    /// key; absent in sessions saved before they existed.
+    #[serde(default, skip_serializing_if = "SshSessionOptions::is_default")]
+    pub options: SshSessionOptions,
+}
+
+impl Default for SshSessionConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 22,
+            auth_method: SshAuthMethod::Password,
+            algorithm_profile: None,
+            credential: None,
+            proxy: None,
+            transfer_mode: TransferMode::default(),
+            options: SshSessionOptions::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -398,7 +417,10 @@ pub struct VncSessionConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ColorProfileId, HighlightProfileId, KeepaliveProfileId, SessionLogging};
+    use crate::model::{
+        ColorProfileId, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, PortForwardSpec,
+        SessionLogging, SmartCardKeyChoice, X11Mode, X11Settings,
+    };
 
     fn sample_session() -> Session {
         Session {
@@ -414,6 +436,7 @@ mod tests {
                 credential: Some(CredentialRef::random()),
                 proxy: None,
                 transfer_mode: TransferMode::default(),
+                ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
             terminal: TerminalSettings::default(),
@@ -453,6 +476,94 @@ mod tests {
         assert!(
             !toml.contains("order"),
             "an unset order stays out of the file"
+        );
+    }
+
+    fn ssh_mut(session: &mut Session) -> &mut SshSessionConfig {
+        match &mut session.protocol {
+            ProtocolConfig::Ssh(ssh) => ssh,
+            other => panic!("not an ssh session: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_ssh_session_saved_before_options_loads_with_defaults_and_stays_without_them() {
+        let text = toml::to_string(&sample_session()).expect("serialize");
+        assert!(
+            !text.contains("options"),
+            "untouched options are not written: {text}"
+        );
+        let mut older: Session = toml::from_str(&text).expect("an older file loads");
+        assert!(ssh_mut(&mut older).options.is_default());
+
+        let resaved = toml::to_string(&older).expect("serialize");
+        assert_eq!(resaved, text);
+
+        ssh_mut(&mut older).options.agent_forwarding = true;
+        assert!(
+            toml::to_string(&older)
+                .expect("serialize")
+                .contains("agent_forwarding")
+        );
+    }
+
+    #[test]
+    fn fully_populated_ssh_options_round_trip_through_toml_and_json() {
+        let mut original = sample_session();
+        ssh_mut(&mut original).options = SshSessionOptions {
+            forwards: vec![
+                PortForwardSpec::Local {
+                    bind_addr: "0.0.0.0".into(),
+                    bind_port: 8080,
+                    remote_host: "db".into(),
+                    remote_port: 5432,
+                    allow_non_loopback_bind: true,
+                },
+                PortForwardSpec::Remote {
+                    remote_bind_addr: String::new(),
+                    remote_bind_port: 9000,
+                    local_host: "web".into(),
+                    local_port: 80,
+                    allow_non_loopback_bind: false,
+                },
+                PortForwardSpec::Dynamic {
+                    bind_addr: "::1".into(),
+                    bind_port: 1080,
+                    allow_non_loopback_bind: false,
+                    socks_auth_required: true,
+                },
+            ],
+            agent_forwarding: true,
+            x11: X11Settings {
+                mode: X11Mode::Trusted,
+                screen: 1,
+                display_override: Some("localhost:0".into()),
+            },
+            algorithm_override: Some(InlineAlgorithms {
+                kex: vec!["curve25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                ciphers: vec!["aes256-gcm@openssh.com".into()],
+                macs: vec!["hmac-sha2-256-etm@openssh.com".into()],
+                compression: true,
+                allow_legacy: false,
+            }),
+            delegate_credentials: true,
+            smartcard_key: Some(SmartCardKeyChoice {
+                token_label: Some("token".into()),
+                key_label: None,
+                fingerprint: Some("SHA256:abc".into()),
+            }),
+        };
+
+        let text = toml::to_string(&original).expect("serialize");
+        assert!(text.contains("kind = \"dynamic\""), "{text}");
+        assert!(text.contains("mode = \"trusted\""), "{text}");
+        assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            original,
+            serde_json::from_str::<Session>(&json).expect("json")
         );
     }
 
@@ -735,6 +846,7 @@ mod tests {
                 credential: Some(credential),
                 proxy: Some(proxy.clone()),
                 transfer_mode: TransferMode::default(),
+                ..Default::default()
             }),
             ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "host".into(),

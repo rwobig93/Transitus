@@ -625,6 +625,7 @@ impl MappedSession {
                     credential: key_file.as_ref().map(|entry| entry.id),
                     proxy: None,
                     transfer_mode: TransferMode::default(),
+                    ..Default::default()
                 })
             }
             Kind::Telnet => {

@@ -315,6 +315,7 @@ impl<'a> ProfileMapper<'a> {
             credential,
             proxy: None,
             transfer_mode: TransferMode::default(),
+            ..Default::default()
         }))
     }
 

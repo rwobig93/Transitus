@@ -22,7 +22,9 @@
 use std::borrow::Cow;
 
 use russh::Preferred;
-use transitus_core::model::{SshConfigProfile as StoredProfile, SshConfigProfileId};
+use transitus_core::model::{
+    InlineAlgorithms, SshConfigProfile as StoredProfile, SshConfigProfileId,
+};
 use uuid::Uuid;
 
 use crate::algorithms::{
@@ -38,6 +40,9 @@ pub const MODERN_PROFILE_ID: SshConfigProfileId =
 /// Stable id of the built-in "Legacy network gear" profile.
 pub const LEGACY_NETWORK_GEAR_PROFILE_ID: SshConfigProfileId =
     SshConfigProfileId(Uuid::from_u128(0x7f2d_a8c1_5b3e_4c6a_9d10_0000_0000_0002));
+/// Id given to the profile built from a session's inline override; never a saved profile.
+pub const INLINE_PROFILE_ID: SshConfigProfileId =
+    SshConfigProfileId(Uuid::from_u128(0x7f2d_a8c1_5b3e_4c6a_9d10_0000_0000_0003));
 
 /// Ordered algorithm preferences for one SSH connection. Order is the negotiation preference
 /// (first entry wins when the server supports it); every list must be non-empty.
@@ -59,6 +64,7 @@ pub struct AlgorithmProfile {
 impl AlgorithmProfile {
     pub const MODERN_NAME: &'static str = "Modern";
     pub const LEGACY_NETWORK_GEAR_NAME: &'static str = "Legacy network gear";
+    pub const INLINE_NAME: &'static str = "Session override";
 
     /// The default profile: post-quantum hybrid and modern KEX first, AEAD ciphers, ETM MACs,
     /// no compression, no legacy algorithms.
@@ -500,12 +506,73 @@ impl ProfileLibrary {
     }
 }
 
+impl TryFrom<&InlineAlgorithms> for AlgorithmProfile {
+    type Error = ProfileError;
+
+    /// A session's inline override, validated like a saved profile ([`Self::from_core`]) and
+    /// given the stable [`INLINE_PROFILE_ID`].
+    fn try_from(inline: &InlineAlgorithms) -> Result<Self, ProfileError> {
+        Self::from_core(&StoredProfile {
+            id: INLINE_PROFILE_ID,
+            name: AlgorithmProfile::INLINE_NAME.to_owned(),
+            kex: inline.kex.clone(),
+            host_key_algorithms: inline.host_key_algorithms.clone(),
+            ciphers: inline.ciphers.clone(),
+            macs: inline.macs.clone(),
+            compression: inline.compression,
+            allow_legacy: inline.allow_legacy,
+            schema_version: StoredProfile::SCHEMA_VERSION,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use russh::kex;
 
     use super::*;
     use crate::algorithms::IssueKind;
+
+    fn inline_of(profile: &AlgorithmProfile) -> InlineAlgorithms {
+        let stored = profile.to_core();
+        InlineAlgorithms {
+            kex: stored.kex,
+            host_key_algorithms: stored.host_key_algorithms,
+            ciphers: stored.ciphers,
+            macs: stored.macs,
+            compression: stored.compression,
+            allow_legacy: stored.allow_legacy,
+        }
+    }
+
+    #[test]
+    fn an_inline_override_becomes_a_validated_profile() {
+        let modern = AlgorithmProfile::modern();
+        let mut inline = inline_of(&modern);
+        inline.compression = true;
+        let profile = AlgorithmProfile::try_from(&inline).expect("valid");
+        assert_eq!(profile.id, INLINE_PROFILE_ID);
+        assert!(!AlgorithmProfile::is_builtin(profile.id));
+        assert_eq!(profile.kex, modern.kex);
+        assert_eq!(profile.cipher, modern.cipher);
+        assert_eq!(profile.compression[0], CompressionAlgo::ZlibOpenssh);
+    }
+
+    #[test]
+    fn an_inline_override_is_rejected_like_a_saved_profile() {
+        let mut inline = inline_of(&AlgorithmProfile::modern());
+        inline.ciphers.push("rot13".into());
+        let err = AlgorithmProfile::try_from(&inline).expect_err("unknown cipher");
+        assert!(err.issues.iter().any(|i| i.name == "rot13"));
+
+        let mut legacy = inline_of(&AlgorithmProfile::modern());
+        legacy.kex.push("diffie-hellman-group1-sha1".into());
+        assert!(AlgorithmProfile::try_from(&legacy).is_err());
+        legacy.allow_legacy = true;
+        assert!(AlgorithmProfile::try_from(&legacy).is_ok());
+
+        assert!(AlgorithmProfile::try_from(&InlineAlgorithms::default()).is_err());
+    }
 
     fn stored(name: &str) -> StoredProfile {
         AlgorithmProfile {

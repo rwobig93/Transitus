@@ -157,6 +157,7 @@ fn ssh_session(name: &str, folder: FolderId) -> Session {
             credential: None,
             proxy: None,
             transfer_mode: TransferMode::default(),
+            ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
         terminal: TerminalSettings::default(),

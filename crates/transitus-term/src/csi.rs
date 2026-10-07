@@ -80,6 +80,9 @@ pub struct Modes {
     pub cursor_style: Option<CursorStyle>,
     pub mouse_tracking: MouseTracking,
     pub mouse_encoding: MouseEncoding,
+    /// 1007: on the alternate screen the wheel sends cursor keys while mouse reporting is off;
+    /// `None` until the host sets or resets it, so the app default applies.
+    pub alternate_scroll: Option<bool>,
     /// 1004: report focus in/out.
     pub focus_events: bool,
     /// 2004.
@@ -101,6 +104,7 @@ impl Default for Modes {
             cursor_style: None,
             mouse_tracking: MouseTracking::Off,
             mouse_encoding: MouseEncoding::Default,
+            alternate_scroll: None,
             focus_events: false,
             bracketed_paste: false,
             synchronized_output: false,
@@ -510,6 +514,7 @@ impl Performer {
             1004 => self.modes.focus_events = on,
             1005 => self.set_mouse_encoding(MouseEncoding::Utf8, on),
             1006 => self.set_mouse_encoding(MouseEncoding::Sgr, on),
+            1007 => self.modes.alternate_scroll = Some(on),
             1015 => self.set_mouse_encoding(MouseEncoding::Urxvt, on),
             1048 if on => self.save_cursor(),
             1048 => self.restore_cursor(),
@@ -554,6 +559,7 @@ impl Performer {
             1004 => m.focus_events,
             1005 => m.mouse_encoding == MouseEncoding::Utf8,
             1006 => m.mouse_encoding == MouseEncoding::Sgr,
+            1007 => m.alternate_scroll == Some(true),
             1015 => m.mouse_encoding == MouseEncoding::Urxvt,
             2004 => m.bracketed_paste,
             2026 => m.synchronized_output,
@@ -592,6 +598,7 @@ impl Performer {
             reverse_video: keep.reverse_video,
             mouse_tracking: keep.mouse_tracking,
             mouse_encoding: keep.mouse_encoding,
+            alternate_scroll: keep.alternate_scroll,
             focus_events: keep.focus_events,
             bracketed_paste: keep.bracketed_paste,
             cursor_style: keep.cursor_style,

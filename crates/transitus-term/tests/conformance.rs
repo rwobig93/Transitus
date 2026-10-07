@@ -465,6 +465,33 @@ fn mode_reports_decrqm() {
 }
 
 #[test]
+fn alternate_scroll_1007_is_tracked() {
+    let mut t = Term::new(4, 10);
+    assert_eq!(
+        t.p.modes().alternate_scroll,
+        None,
+        "the host has not chosen"
+    );
+    t.feed("\x1b[?1007$p\x1b[?1007h\x1b[?1007$p");
+    assert_eq!(t.p.modes().alternate_scroll, Some(true));
+    t.feed("\x1b[?1007l\x1b[?1007$p");
+    assert_eq!(t.p.modes().alternate_scroll, Some(false));
+    assert_eq!(
+        t.take_replies(),
+        "\x1b[?1007;2$y\x1b[?1007;1$y\x1b[?1007;2$y"
+    );
+
+    t.feed("\x1b[?1007h\x1b[!p");
+    assert_eq!(
+        t.p.modes().alternate_scroll,
+        Some(true),
+        "DECSTR keeps the mouse modes"
+    );
+    t.feed("\x1bc");
+    assert_eq!(t.p.modes().alternate_scroll, None, "RIS forgets the choice");
+}
+
+#[test]
 fn alt_screen_1049_saves_and_restores() {
     let mut t = Term::new(4, 10);
     t.feed("main\x1b[2;3H\x1b[31m\x1b[?1049h");

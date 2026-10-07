@@ -246,6 +246,20 @@ enum Kind {
         cell: PointerCell,
         mods: Mods,
     },
+    /// Whole columns of horizontal wheel movement; positive is left. Only a host tracking the
+    /// mouse hears it.
+    SideWheel {
+        columns: i32,
+        cell: PointerCell,
+        mods: Mods,
+    },
+    /// A selection drag with the pointer past the top (negative `rows`) or bottom edge:
+    /// scroll that many rows (positive is toward newer lines) and extend the selection to
+    /// `cell`, the clamped cell under the pointer.
+    Autoscroll {
+        rows: i32,
+        cell: PointerCell,
+    },
     Ime(ImeEvent),
     /// Keyboard focus moved to (or away from) this terminal.
     Focus(bool),
@@ -270,6 +284,13 @@ impl std::fmt::Debug for Kind {
             Self::PasteTick => f.write_str("PasteTick"),
             Self::Pointer(input) => f.debug_tuple("Pointer").field(input).finish(),
             Self::Wheel { rows, .. } => f.debug_struct("Wheel").field("rows", rows).finish(),
+            Self::SideWheel { columns, .. } => f
+                .debug_struct("SideWheel")
+                .field("columns", columns)
+                .finish(),
+            Self::Autoscroll { rows, .. } => {
+                f.debug_struct("Autoscroll").field("rows", rows).finish()
+            }
             Self::Ime(ImeEvent::Preedit(..)) => f.write_str("Ime(Preedit)"),
             Self::Ime(ImeEvent::Commit(text)) => write!(f, "Ime(Commit({} bytes))", text.len()),
             Self::Ime(ImeEvent::Closed) => f.write_str("Ime(Closed)"),
@@ -687,6 +708,18 @@ impl Terminal {
             }
             Kind::Wheel { rows, cell, mods } => {
                 self.on_wheel(rows, cell, mods);
+                None
+            }
+            Kind::SideWheel {
+                columns,
+                cell,
+                mods,
+            } => {
+                self.on_side_wheel(columns, cell, mods);
+                None
+            }
+            Kind::Autoscroll { rows, cell } => {
+                self.on_autoscroll(rows, cell);
                 None
             }
             Kind::Ime(event) => {
@@ -1403,13 +1436,7 @@ impl Terminal {
                 let selected = span(grid, sb, mode, point, point);
                 self.set_span(selected);
             }
-            MouseAction::Motion(Some(MouseButton::Left)) => {
-                if let Some(gesture) = self.gesture {
-                    let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
-                    let selected = span(grid, sb, gesture.mode, gesture.origin, point);
-                    self.set_span(selected);
-                }
-            }
+            MouseAction::Motion(Some(MouseButton::Left)) => self.extend_selection(point),
             MouseAction::Release(MouseButton::Left) => {
                 let dragging = self.gesture.take();
                 if dragging.is_some() {
@@ -1418,6 +1445,27 @@ impl Terminal {
             }
             _ => {}
         }
+    }
+
+    /// Drags the active selection gesture to `point`.
+    fn extend_selection(&mut self, point: HistoryPoint) {
+        if let Some(gesture) = self.gesture {
+            let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
+            let selected = span(grid, sb, gesture.mode, gesture.origin, point);
+            self.set_span(selected);
+        }
+    }
+
+    fn on_autoscroll(&mut self, rows: i32, cell: PointerCell) {
+        if self.gesture.is_none() {
+            return;
+        }
+        self.scroll_display(rows as isize);
+        self.extend_selection(HistoryPoint {
+            abs: self.top_abs() + cell.row as u64,
+            col: cell.col,
+            boundary: cell.boundary,
+        });
     }
 
     /// Makes `span` the grid's selection (reflow-aware anchors); a block also remembers its
@@ -1485,27 +1533,19 @@ impl Terminal {
         }
         let up = rows > 0;
         if self.mouse_reporting(mods) {
-            // One report per notch (three rows), at least one.
-            let count = (rows.unsigned_abs() as usize / 3).clamp(1, MAX_WHEEL_REPEAT);
             let button = if up {
                 MouseButton::WheelUp
             } else {
                 MouseButton::WheelDown
             };
-            let modes = self.parser.modes();
-            let report = MouseReport {
-                action: MouseAction::Press(button),
-                row: cell.row,
-                col: cell.col,
-                mods,
-            };
-            if let Some(bytes) = encode_mouse(&report, modes.mouse_tracking, modes.mouse_encoding) {
-                self.send_to_host(&bytes.repeat(count));
-            }
+            self.report_wheel(button, rows, cell, mods);
             return;
         }
         if self.parser.grid().is_alt() {
-            if self.input_config.alternate_scroll {
+            if self
+                .input_config
+                .wheel_sends_keys(self.parser.modes().alternate_scroll)
+            {
                 let key = KeyInput {
                     key: Key::Named(if up { NamedKey::Up } else { NamedKey::Down }),
                     mods: Mods::NONE,
@@ -1520,6 +1560,35 @@ impl Terminal {
             return;
         }
         self.scroll_display(-(rows as isize));
+    }
+
+    /// Horizontal wheel: reported to a host tracking the mouse, otherwise ignored (there is no
+    /// sideways scrollback).
+    fn on_side_wheel(&mut self, columns: i32, cell: PointerCell, mods: Mods) {
+        if columns == 0 || !self.mouse_reporting(mods) {
+            return;
+        }
+        let button = if columns > 0 {
+            MouseButton::WheelLeft
+        } else {
+            MouseButton::WheelRight
+        };
+        self.report_wheel(button, columns, cell, mods);
+    }
+
+    /// Sends one wheel report per notch (three units of `amount`), at least one.
+    fn report_wheel(&mut self, button: MouseButton, amount: i32, cell: PointerCell, mods: Mods) {
+        let count = (amount.unsigned_abs() as usize / 3).clamp(1, MAX_WHEEL_REPEAT);
+        let modes = self.parser.modes();
+        let report = MouseReport {
+            action: MouseAction::Press(button),
+            row: cell.row,
+            col: cell.col,
+            mods,
+        };
+        if let Some(bytes) = encode_mouse(&report, modes.mouse_tracking, modes.mouse_encoding) {
+            self.send_to_host(&bytes.repeat(count));
+        }
     }
 
     fn on_ime(&mut self, event: ImeEvent) {
@@ -2892,6 +2961,76 @@ mod tests {
         // Typing returns to the live screen.
         send(&mut terminal, Kind::Input(b"x".to_vec()));
         assert_eq!(terminal.top_abs(), live);
+    }
+
+    fn wheel_at_origin(terminal: &mut Terminal, rows: i32) {
+        send(
+            terminal,
+            Kind::Wheel {
+                rows,
+                cell: PointerCell {
+                    row: 0,
+                    col: 0,
+                    boundary: 0,
+                },
+                mods: Mods::NONE,
+            },
+        );
+    }
+
+    #[test]
+    fn the_host_decides_alternate_scroll_and_the_config_is_the_default() {
+        let down = b"\x1b[B".to_vec();
+        for (config, host, sends) in [
+            (true, "", true),
+            (false, "", false),
+            (true, "\x1b[?1007l", false),
+            (false, "\x1b[?1007h", true),
+        ] {
+            let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+            terminal.set_input_config(InputConfig {
+                alternate_scroll: config,
+                ..InputConfig::default()
+            });
+            terminal.feed(format!("\x1b[?1049h{host}").as_bytes());
+            wheel_at_origin(&mut terminal, -1);
+            let expected = if sends { down.clone() } else { Vec::new() };
+            assert_eq!(sink.take(), expected, "config {config}, host {host:?}");
+        }
+    }
+
+    #[test]
+    fn the_horizontal_wheel_reaches_only_a_host_tracking_the_mouse() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        let side = |terminal: &mut Terminal, columns| {
+            send(
+                terminal,
+                Kind::SideWheel {
+                    columns,
+                    cell: PointerCell {
+                        row: 1,
+                        col: 2,
+                        boundary: 2,
+                    },
+                    mods: Mods::NONE,
+                },
+            )
+        };
+        side(&mut terminal, 3);
+        assert!(sink.take().is_empty(), "no tracking, no local scrollback");
+
+        terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        side(&mut terminal, 3);
+        side(&mut terminal, -3);
+        assert_eq!(sink.take(), b"\x1b[<66;3;2M\x1b[<67;3;2M".to_vec());
+
+        terminal.feed(b"\x1b[?1006l");
+        side(&mut terminal, 3);
+        assert_eq!(sink.take(), b"\x1b[Mb#\"".to_vec(), "legacy encoding");
+
+        terminal.feed(b"\x1b[?1000l");
+        side(&mut terminal, 3);
+        assert!(sink.take().is_empty());
     }
 
     #[test]

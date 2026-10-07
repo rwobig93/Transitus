@@ -4,12 +4,12 @@ Audience: end users who want to run graphical programs on an SSH host and see th
 
 X11 forwarding is off by default and is turned on per session. When it is on, a graphical program started in the SSH session opens its window on your local screen
 
-Status: the forwarding engine described here is implemented, but the session dialog has no X11 setting yet, so the app cannot turn it on for a session. Not yet implemented in the window; see [Forwarding](forwarding.md#status). The steps below describe the behaviour once it can be enabled
+Status: the forwarding engine described here is implemented and the **SSH** tab of the session dialog stores the X11 choice, but connecting does not use it yet; see [Forwarding](forwarding.md#status). The steps below describe the behaviour once connections use it
 
 ## Quickstart
 
 1. Have a local X server running (see [Local X server](#local-x-server))
-2. Turn on X11 forwarding for the session
+2. Open the session, choose the **SSH** tab and set **X11 forwarding** to **Untrusted** (or **Trusted**)
 3. Connect, then start a graphical program on the host, for example `xclock`
 4. The window opens on your desktop
 
@@ -22,7 +22,7 @@ If anything stops forwarding from working, the session still connects and a warn
 | Linux (X11 or XWayland) | Nothing extra - Transitus uses your `DISPLAY` |
 | Windows | An X server such as VcXsrv or X410, started before you connect |
 
-On Windows there is no built-in X server. Install VcXsrv or X410, start it, then enter its address in the session's X11 settings, in `host:display` form. For a server on the same machine that is usually:
+On Windows there is no built-in X server. Install VcXsrv or X410, start it, then enter its address in the **X server** field of the session's X11 settings, in `host:display` form. For a server on the same machine that is usually:
 
 ```text
 localhost:0

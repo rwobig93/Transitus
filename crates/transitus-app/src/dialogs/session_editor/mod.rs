@@ -39,6 +39,7 @@ mod form;
 mod general;
 mod profiles;
 mod protocol_tabs;
+mod ssh_forwarding;
 mod state;
 mod store;
 mod terminal;
@@ -65,6 +66,7 @@ use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
 pub use self::form::FieldId;
 pub use self::form::{ErrorKind, FieldPolicy};
 pub use self::protocol_tabs::ProtocolKind;
+pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
 pub use self::store::EditorError;
 
 /// The dialog's width.

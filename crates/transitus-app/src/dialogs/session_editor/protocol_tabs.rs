@@ -42,6 +42,7 @@ use super::Message;
 use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::profiles::profile_options;
+use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
 use super::store::EditorContext;
 use crate::settings_screen::RowState;
 use crate::strings;
@@ -122,6 +123,7 @@ pub enum SshEdit {
     Auth(SshAuthMethod),
     /// `None` is "use default".
     Profile(Option<SshConfigProfileId>),
+    Forwarding(ForwardingEdit),
 }
 
 impl SshEdit {
@@ -129,6 +131,7 @@ impl SshEdit {
         match self {
             Self::Auth(_) => FieldId::SshAuthMethod,
             Self::Profile(_) => FieldId::SshProfile,
+            Self::Forwarding(edit) => edit.field(),
         }
     }
 }
@@ -140,6 +143,8 @@ pub struct SshForm {
     pub auth_method: SshAuthMethod,
     /// The SSH algorithm profile; `None` (use default) stores no override.
     pub algorithm_profile: Option<SshConfigProfileId>,
+    /// Port forwards, agent forwarding and X11.
+    pub forwarding: ForwardingForm,
 }
 
 impl Default for SshForm {
@@ -147,6 +152,7 @@ impl Default for SshForm {
         Self {
             auth_method: SshAuthMethod::PublicKey,
             algorithm_profile: None,
+            forwarding: ForwardingForm::default(),
         }
     }
 }
@@ -156,6 +162,7 @@ impl SshForm {
         Self {
             auth_method: config.auth_method.clone(),
             algorithm_profile: config.algorithm_profile,
+            forwarding: ForwardingForm::from_options(&config.options),
         }
     }
 
@@ -163,6 +170,7 @@ impl SshForm {
         match edit {
             SshEdit::Auth(method) => self.auth_method = method,
             SshEdit::Profile(profile) => self.algorithm_profile = profile,
+            SshEdit::Forwarding(edit) => self.forwarding.edit(edit),
         }
     }
 
@@ -173,6 +181,7 @@ impl SshForm {
         if policy.allows(FieldId::SshProfile) {
             config.algorithm_profile = self.algorithm_profile;
         }
+        self.forwarding.apply(&mut config.options, policy);
     }
 }
 
@@ -778,7 +787,8 @@ impl ProtocolForms {
             ProtocolKind::Telnet => self.telnet.validate(policy, &mut errors),
             ProtocolKind::Serial => self.serial.validate(policy, &mut errors),
             ProtocolKind::Rdp => self.rdp.validate(policy, &mut errors),
-            ProtocolKind::Ssh | ProtocolKind::Vnc => {}
+            ProtocolKind::Ssh => self.ssh.forwarding.validate(policy, &mut errors),
+            ProtocolKind::Vnc => {}
         }
         errors
     }
@@ -1005,6 +1015,7 @@ fn ssh_view<'a>(
                 Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(profile))))
             }),
         ),
+        ssh_forwarding::view(fields, &form.forwarding),
     ]
     .spacing(10)
     .into()

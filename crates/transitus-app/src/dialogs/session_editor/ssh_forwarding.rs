@@ -1,0 +1,1113 @@
+//! The Forwarding group of the SSH tab: port forwards, agent forwarding and the X11 mode.
+//!
+//! [`ForwardingForm`] is the draft of `SshSessionConfig::options.forwards`, `agent_forwarding`
+//! and `x11`. Ports and addresses are kept as typed text so a half-typed value survives until
+//! it is fixed; [`PortForwardSpec::validate`] decides what a row may store. Saving writes only
+//! these three options, so the algorithm override, Kerberos delegation and smart card choice of
+//! the stored config stay as they are. Choosing a mode here stores nothing beyond the choice:
+//! the trusted X11 confirmation happens when a connection uses it.
+
+use std::net::IpAddr;
+
+use iced::widget::{button, column, container, row, text, text_input};
+use iced::{Element, Length};
+use transitus_core::model::{PortForwardSpec, SpecError, SshSessionOptions, X11Mode, X11Settings};
+
+use super::Message;
+use super::fields::{Choice, FieldView, choice_list};
+use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
+use super::protocol_tabs::{ProtocolEdit, SshEdit};
+use crate::strings;
+use crate::widgets::key_button::key_button;
+use crate::widgets::key_check::key_check;
+
+/// The most forwards one session may carry.
+pub const MAX_FORWARDS: usize = 32;
+
+/// The kinds of port forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardKind {
+    Local,
+    Remote,
+    Dynamic,
+}
+
+impl ForwardKind {
+    const ALL: [Self; 3] = [Self::Local, Self::Remote, Self::Dynamic];
+
+    /// The listen address a new forward of this kind starts with.
+    const fn default_bind(self) -> &'static str {
+        match self {
+            Self::Remote => "localhost",
+            Self::Local | Self::Dynamic => "127.0.0.1",
+        }
+    }
+
+    /// Whether the forward connects onward to a host and port (a dynamic one does not).
+    const fn has_target(self) -> bool {
+        !matches!(self, Self::Dynamic)
+    }
+}
+
+/// What is wrong with one forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardProblem {
+    BindAddress,
+    BindPort,
+    TargetHost,
+    TargetPort,
+    /// The listen address is reachable from other machines and that is not allowed.
+    NeedsAllow,
+    /// An earlier forward listens on the same address and port.
+    Duplicate,
+}
+
+/// A problem and the (zero-based) row it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowError {
+    pub row: usize,
+    pub problem: ForwardProblem,
+}
+
+/// One forward as typed. The listen side is the bind address of a local or dynamic forward and
+/// the server-side address of a remote one; the target is where connections go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForwardRow {
+    pub kind: ForwardKind,
+    pub bind_addr: String,
+    pub bind_port: String,
+    pub target_host: String,
+    pub target_port: String,
+    pub allow_non_loopback: bool,
+    pub socks_auth: bool,
+}
+
+impl ForwardRow {
+    fn new(kind: ForwardKind) -> Self {
+        Self {
+            kind,
+            bind_addr: kind.default_bind().to_owned(),
+            bind_port: String::new(),
+            target_host: String::new(),
+            target_port: String::new(),
+            allow_non_loopback: false,
+            socks_auth: false,
+        }
+    }
+
+    fn from_spec(spec: &PortForwardSpec) -> Self {
+        let port = |port: u16| {
+            if port == 0 {
+                String::new()
+            } else {
+                port.to_string()
+            }
+        };
+        match spec {
+            PortForwardSpec::Local {
+                bind_addr,
+                bind_port,
+                remote_host,
+                remote_port,
+                allow_non_loopback_bind,
+            } => Self {
+                kind: ForwardKind::Local,
+                bind_addr: bind_addr.clone(),
+                bind_port: port(*bind_port),
+                target_host: remote_host.clone(),
+                target_port: port(*remote_port),
+                allow_non_loopback: *allow_non_loopback_bind,
+                socks_auth: false,
+            },
+            PortForwardSpec::Remote {
+                remote_bind_addr,
+                remote_bind_port,
+                local_host,
+                local_port,
+                allow_non_loopback_bind,
+            } => Self {
+                kind: ForwardKind::Remote,
+                bind_addr: remote_bind_addr.clone(),
+                bind_port: port(*remote_bind_port),
+                target_host: local_host.clone(),
+                target_port: port(*local_port),
+                allow_non_loopback: *allow_non_loopback_bind,
+                socks_auth: false,
+            },
+            PortForwardSpec::Dynamic {
+                bind_addr,
+                bind_port,
+                allow_non_loopback_bind,
+                socks_auth_required,
+            } => Self {
+                bind_addr: bind_addr.clone(),
+                bind_port: port(*bind_port),
+                allow_non_loopback: *allow_non_loopback_bind,
+                socks_auth: *socks_auth_required,
+                ..Self::new(ForwardKind::Dynamic)
+            },
+        }
+    }
+
+    /// Whether the listen address is reachable beyond this machine (or, for a remote forward,
+    /// beyond the server's loopback). An empty remote address means every interface.
+    pub fn exposed(&self) -> bool {
+        let addr = self.bind_addr.trim();
+        match addr.parse::<IpAddr>() {
+            Ok(ip) => !ip.is_loopback(),
+            Err(_) => self.kind == ForwardKind::Remote && addr.is_empty(),
+        }
+    }
+
+    /// The forward to store, or the first thing wrong with the row.
+    fn spec(&self) -> Result<PortForwardSpec, ForwardProblem> {
+        let bind_port = match self.bind_port.trim() {
+            "" => 0,
+            text => text.parse().map_err(|_| ForwardProblem::BindPort)?,
+        };
+        let bind_addr = self.bind_addr.trim().to_owned();
+        let target_host = self.target_host.trim().to_owned();
+        let target_port = self.target_port.trim().parse().unwrap_or(0);
+        let allow = self.allow_non_loopback;
+        let spec = match self.kind {
+            ForwardKind::Local => PortForwardSpec::Local {
+                bind_addr,
+                bind_port,
+                remote_host: target_host,
+                remote_port: target_port,
+                allow_non_loopback_bind: allow,
+            },
+            ForwardKind::Remote => PortForwardSpec::Remote {
+                remote_bind_addr: bind_addr,
+                remote_bind_port: bind_port,
+                local_host: target_host,
+                local_port: target_port,
+                allow_non_loopback_bind: allow,
+            },
+            ForwardKind::Dynamic => PortForwardSpec::Dynamic {
+                bind_addr,
+                bind_port,
+                allow_non_loopback_bind: allow,
+                socks_auth_required: self.socks_auth,
+            },
+        };
+        spec.validate().map_err(|error| match error {
+            SpecError::Address(_) => ForwardProblem::BindAddress,
+            SpecError::Host(_) => ForwardProblem::TargetHost,
+            SpecError::Port(_) => ForwardProblem::TargetPort,
+        })?;
+        if self.exposed() && !allow {
+            return Err(ForwardProblem::NeedsAllow);
+        }
+        Ok(spec)
+    }
+
+    fn set_kind(&mut self, kind: ForwardKind) {
+        if self.bind_addr.trim() == self.kind.default_bind() {
+            self.bind_addr = kind.default_bind().to_owned();
+        }
+        self.kind = kind;
+    }
+}
+
+/// Where a spec listens: which side, the address and the port.
+fn listener(spec: &PortForwardSpec) -> (bool, &str, u16) {
+    match spec {
+        PortForwardSpec::Local {
+            bind_addr,
+            bind_port,
+            ..
+        }
+        | PortForwardSpec::Dynamic {
+            bind_addr,
+            bind_port,
+            ..
+        } => (false, bind_addr, *bind_port),
+        PortForwardSpec::Remote {
+            remote_bind_addr,
+            remote_bind_port,
+            ..
+        } => (true, remote_bind_addr, *remote_bind_port),
+    }
+}
+
+/// Whether two specs would listen on the same address and port. Port 0 picks a free port, so
+/// it never collides; a wildcard address collides with every address on its port.
+fn collide(a: &PortForwardSpec, b: &PortForwardSpec) -> bool {
+    let (side_a, addr_a, port_a) = listener(a);
+    let (side_b, addr_b, port_b) = listener(b);
+    let wildcard =
+        |addr: &str| addr.is_empty() || addr.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified());
+    side_a == side_b
+        && port_a != 0
+        && port_a == port_b
+        && (addr_a.eq_ignore_ascii_case(addr_b) || wildcard(addr_a) || wildcard(addr_b))
+}
+
+/// The X11 choice as typed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct X11Draft {
+    pub mode: X11Mode,
+    pub screen: String,
+    pub display: String,
+}
+
+impl X11Draft {
+    fn from_settings(settings: &X11Settings) -> Self {
+        Self {
+            mode: settings.mode,
+            screen: settings.screen.to_string(),
+            display: settings.display_override.clone().unwrap_or_default(),
+        }
+    }
+
+    /// The settings to store; `None` when the screen is not a number.
+    fn settings(&self) -> Option<X11Settings> {
+        let screen = match self.screen.trim() {
+            "" => 0,
+            text => text.parse().ok()?,
+        };
+        let display = self.display.trim();
+        Some(X11Settings {
+            mode: self.mode,
+            screen,
+            display_override: (!display.is_empty()).then(|| display.to_owned()),
+        })
+    }
+
+    /// The warning to show next to the chosen mode.
+    pub const fn warning(&self) -> Option<&'static str> {
+        match self.mode {
+            X11Mode::Trusted => Some(strings::EDITOR_X11_TRUSTED_WARNING),
+            X11Mode::Off | X11Mode::Untrusted => None,
+        }
+    }
+}
+
+/// An edit of one forward row.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowEdit {
+    Kind(ForwardKind),
+    BindAddr(String),
+    BindPort(String),
+    TargetHost(String),
+    TargetPort(String),
+    AllowNonLoopback(bool),
+    SocksAuth(bool),
+}
+
+/// One edit of the Forwarding group.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForwardingEdit {
+    Add,
+    Remove(usize),
+    Row(usize, RowEdit),
+    Agent(bool),
+    X11Mode(X11Mode),
+    X11Screen(String),
+    X11Display(String),
+}
+
+impl ForwardingEdit {
+    pub fn field(&self) -> FieldId {
+        match self {
+            Self::Add | Self::Remove(_) | Self::Row(..) => FieldId::Forwarding,
+            Self::Agent(_) => FieldId::AgentForwarding,
+            Self::X11Mode(_) | Self::X11Screen(_) | Self::X11Display(_) => FieldId::X11,
+        }
+    }
+}
+
+/// The draft of a session's forwarding options.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ForwardingForm {
+    pub rows: Vec<ForwardRow>,
+    pub agent: bool,
+    pub x11: X11Draft,
+}
+
+impl ForwardingForm {
+    pub fn from_options(options: &SshSessionOptions) -> Self {
+        Self {
+            rows: options.forwards.iter().map(ForwardRow::from_spec).collect(),
+            agent: options.agent_forwarding,
+            x11: X11Draft::from_settings(&options.x11),
+        }
+    }
+
+    pub fn can_add(&self) -> bool {
+        self.rows.len() < MAX_FORWARDS
+    }
+
+    pub fn edit(&mut self, edit: ForwardingEdit) {
+        match edit {
+            ForwardingEdit::Add => {
+                if self.can_add() {
+                    self.rows.push(ForwardRow::new(ForwardKind::Local));
+                }
+            }
+            ForwardingEdit::Remove(index) => {
+                if index < self.rows.len() {
+                    self.rows.remove(index);
+                }
+            }
+            ForwardingEdit::Row(index, edit) => {
+                if let Some(row) = self.rows.get_mut(index) {
+                    match edit {
+                        RowEdit::Kind(kind) => row.set_kind(kind),
+                        RowEdit::BindAddr(value) => row.bind_addr = value,
+                        RowEdit::BindPort(value) => row.bind_port = value,
+                        RowEdit::TargetHost(value) => row.target_host = value,
+                        RowEdit::TargetPort(value) => row.target_port = value,
+                        RowEdit::AllowNonLoopback(on) => row.allow_non_loopback = on,
+                        RowEdit::SocksAuth(on) => row.socks_auth = on,
+                    }
+                }
+            }
+            ForwardingEdit::Agent(on) => self.agent = on,
+            ForwardingEdit::X11Mode(mode) => self.x11.mode = mode,
+            ForwardingEdit::X11Screen(value) => self.x11.screen = value,
+            ForwardingEdit::X11Display(value) => self.x11.display = value,
+        }
+    }
+
+    /// Everything wrong with the forwards, in row order. A row is reported once, with the
+    /// first thing wrong with it; a duplicate is reported on the later row.
+    pub fn row_errors(&self) -> Vec<RowError> {
+        let mut errors = Vec::new();
+        let mut accepted: Vec<PortForwardSpec> = Vec::new();
+        for (row, draft) in self.rows.iter().enumerate() {
+            let problem = match draft.spec() {
+                Err(problem) => Some(problem),
+                Ok(spec) if accepted.iter().any(|earlier| collide(earlier, &spec)) => {
+                    Some(ForwardProblem::Duplicate)
+                }
+                Ok(spec) => {
+                    accepted.push(spec);
+                    None
+                }
+            };
+            errors.extend(problem.map(|problem| RowError { row, problem }));
+        }
+        errors
+    }
+
+    pub fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        if policy.allows(FieldId::Forwarding) {
+            errors.extend(
+                self.row_errors()
+                    .into_iter()
+                    .map(|error| FormError::new(FieldId::Forwarding, ErrorKind::Forward(error))),
+            );
+        }
+        if policy.allows(FieldId::X11) && self.x11.settings().is_none() {
+            errors.push(FormError::new(FieldId::X11, ErrorKind::X11ScreenInvalid));
+        }
+    }
+
+    /// Writes the editable, valid choices into `options`; the other options stay as they are.
+    pub fn apply(&self, options: &mut SshSessionOptions, policy: &FieldPolicy) {
+        if policy.allows(FieldId::Forwarding) && self.row_errors().is_empty() {
+            options.forwards = self.rows.iter().filter_map(|row| row.spec().ok()).collect();
+        }
+        if policy.allows(FieldId::AgentForwarding) {
+            options.agent_forwarding = self.agent;
+        }
+        if policy.allows(FieldId::X11)
+            && let Some(x11) = self.x11.settings()
+        {
+            options.x11 = x11;
+        }
+    }
+}
+
+fn message(edit: ForwardingEdit) -> Message {
+    Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit))))
+}
+
+pub fn view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
+    // The forwards draw their own errors beside the row they belong to.
+    let quiet = FieldView {
+        form: fields.form,
+        errors: &[],
+    };
+    let forwards = quiet.row(
+        FieldId::Forwarding,
+        strings::EDITOR_LABEL_FORWARDS,
+        strings::editor_forward_summary(form.rows.len()),
+        || forwards_view(fields, form),
+    );
+
+    let agent = form.agent;
+    let agent_row = fields.row(
+        FieldId::AgentForwarding,
+        strings::EDITOR_LABEL_AGENT_FORWARDING,
+        strings::on_off_label(agent).to_owned(),
+        move || {
+            key_check(agent)
+                .label(strings::EDITOR_AGENT_FORWARDING_CHECK)
+                .on_toggle(|on| message(ForwardingEdit::Agent(on)))
+                .into()
+        },
+    );
+
+    column![
+        text(strings::EDITOR_GROUP_FORWARDING),
+        forwards,
+        agent_row,
+        note(strings::EDITOR_AGENT_FORWARDING_NOTE),
+        x11_view(fields, &quiet, &form.x11),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn note<'a>(content: &'static str) -> Element<'a, Message> {
+    text(content)
+        .size(12)
+        .style(crate::theme::secondary_text)
+        .into()
+}
+
+fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
+    let mut list = column![].spacing(10);
+    for (index, draft) in form.rows.iter().enumerate() {
+        let problems: Vec<ForwardProblem> = fields
+            .errors
+            .iter()
+            .filter_map(|error| match error.kind {
+                ErrorKind::Forward(found) if found.row == index => Some(found.problem),
+                _ => None,
+            })
+            .collect();
+        list = list.push(forward_view(index, draft, &problems));
+    }
+    let add = key_button(text(strings::EDITOR_FORWARD_ADD))
+        .style(button::secondary)
+        .on_press_maybe(form.can_add().then(|| message(ForwardingEdit::Add)));
+    let mut footer = column![add].spacing(4);
+    if !form.can_add() {
+        footer = footer.push(note_owned(strings::editor_forward_limit(MAX_FORWARDS)));
+    }
+    list.push(footer).into()
+}
+
+fn note_owned<'a>(content: String) -> Element<'a, Message> {
+    text(content)
+        .size(12)
+        .style(crate::theme::secondary_text)
+        .into()
+}
+
+fn forward_view<'a>(
+    index: usize,
+    draft: &ForwardRow,
+    problems: &[ForwardProblem],
+) -> Element<'a, Message> {
+    let edit = move |edit: RowEdit| message(ForwardingEdit::Row(index, edit));
+    let kind = draft.kind;
+    let kinds = ForwardKind::ALL
+        .map(|value| Choice {
+            value,
+            label: strings::forward_kind_label(value).to_owned(),
+        })
+        .to_vec();
+    let (listen, target) = match kind {
+        ForwardKind::Remote => (
+            strings::EDITOR_FORWARD_LISTEN_REMOTE,
+            strings::EDITOR_FORWARD_TARGET_REMOTE,
+        ),
+        ForwardKind::Local | ForwardKind::Dynamic => (
+            strings::EDITOR_FORWARD_LISTEN_LOCAL,
+            strings::EDITOR_FORWARD_TARGET_LOCAL,
+        ),
+    };
+
+    let mut block = column![
+        choice_list(kinds, Some(&kind), move |value| edit(RowEdit::Kind(value))),
+        text(listen).size(12),
+        row![
+            text_input(
+                strings::EDITOR_FORWARD_ADDRESS_PLACEHOLDER,
+                &draft.bind_addr
+            )
+            .on_input(move |value| edit(RowEdit::BindAddr(value))),
+            text_input(
+                strings::EDITOR_FORWARD_LISTEN_PORT_PLACEHOLDER,
+                &draft.bind_port
+            )
+            .on_input(move |value| edit(RowEdit::BindPort(value)))
+            .width(170),
+        ]
+        .spacing(8),
+    ]
+    .spacing(4);
+    if kind.has_target() {
+        block = block.push(text(target).size(12)).push(
+            row![
+                text_input(strings::EDITOR_FORWARD_HOST_PLACEHOLDER, &draft.target_host)
+                    .on_input(move |value| edit(RowEdit::TargetHost(value))),
+                text_input(
+                    strings::EDITOR_FORWARD_TARGET_PORT_PLACEHOLDER,
+                    &draft.target_port
+                )
+                .on_input(move |value| edit(RowEdit::TargetPort(value)))
+                .width(110),
+            ]
+            .spacing(8),
+        );
+    }
+    block = block.push(
+        key_check(draft.allow_non_loopback)
+            .label(strings::EDITOR_FORWARD_ALLOW_OTHERS)
+            .on_toggle(move |on| edit(RowEdit::AllowNonLoopback(on))),
+    );
+    if draft.exposed() {
+        block = block.push(text(strings::EDITOR_FORWARD_EXPOSED).style(text::danger));
+    }
+    if kind == ForwardKind::Dynamic {
+        block = block.push(
+            key_check(draft.socks_auth)
+                .label(strings::EDITOR_FORWARD_SOCKS_AUTH)
+                .on_toggle(move |on| edit(RowEdit::SocksAuth(on))),
+        );
+    }
+    for problem in problems {
+        block = block.push(
+            text(strings::forward_problem(*problem))
+                .size(12)
+                .style(text::danger),
+        );
+    }
+    block = block.push(
+        key_button(text(strings::EDITOR_FORWARD_REMOVE))
+            .style(button::secondary)
+            .on_press(message(ForwardingEdit::Remove(index))),
+    );
+    container(block)
+        .padding(8)
+        .width(Length::Fill)
+        .style(container::bordered_box)
+        .into()
+}
+
+fn x11_view<'a>(
+    fields: &FieldView<'_>,
+    quiet: &FieldView<'_>,
+    x11: &X11Draft,
+) -> Element<'a, Message> {
+    let mode = x11.mode;
+    let modes = [X11Mode::Off, X11Mode::Untrusted, X11Mode::Trusted]
+        .map(|value| Choice {
+            value,
+            label: strings::x11_mode_label(value).to_owned(),
+        })
+        .to_vec();
+    let mut content = column![quiet.row(
+        FieldId::X11,
+        strings::EDITOR_LABEL_X11,
+        strings::x11_mode_label(mode).to_owned(),
+        move || choice_list(modes, Some(&mode), |value| message(
+            ForwardingEdit::X11Mode(value)
+        )),
+    )]
+    .spacing(10);
+    if let Some(warning) = x11.warning() {
+        content = content.push(text(warning).style(text::danger));
+    }
+    if mode != X11Mode::Off {
+        let (screen, display) = (x11.screen.clone(), x11.display.clone());
+        content = content
+            .push(fields.row(
+                FieldId::X11,
+                strings::EDITOR_LABEL_X11_SCREEN,
+                screen.clone(),
+                move || {
+                    text_input(strings::EDITOR_X11_SCREEN_PLACEHOLDER, &screen)
+                        .on_input(|value| message(ForwardingEdit::X11Screen(value)))
+                        .into()
+                },
+            ))
+            .push(quiet.row(
+                FieldId::X11,
+                strings::EDITOR_LABEL_X11_DISPLAY,
+                display.clone(),
+                move || {
+                    text_input(strings::EDITOR_X11_DISPLAY_PLACEHOLDER, &display)
+                        .on_input(|value| message(ForwardingEdit::X11Display(value)))
+                        .into()
+                },
+            ))
+            .push(note(strings::EDITOR_X11_DISPLAY_HINT));
+    }
+    content.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::model::{
+        FolderId, InlineAlgorithms, ProtocolConfig, Session, SessionId, SessionLogging,
+        SshSessionConfig, TerminalSettings,
+    };
+
+    use super::*;
+    use crate::dialogs::keys::harness::Ui;
+    use crate::dialogs::session_editor::form::SessionForm;
+
+    fn local(bind_addr: &str, bind_port: u16, host: &str, port: u16) -> PortForwardSpec {
+        PortForwardSpec::Local {
+            bind_addr: bind_addr.into(),
+            bind_port,
+            remote_host: host.into(),
+            remote_port: port,
+            allow_non_loopback_bind: false,
+        }
+    }
+
+    fn populated() -> SshSessionOptions {
+        SshSessionOptions {
+            forwards: vec![
+                local("127.0.0.1", 15432, "db.internal", 5432),
+                PortForwardSpec::Local {
+                    bind_addr: "0.0.0.0".into(),
+                    bind_port: 0,
+                    remote_host: "web".into(),
+                    remote_port: 80,
+                    allow_non_loopback_bind: true,
+                },
+                PortForwardSpec::Remote {
+                    remote_bind_addr: String::new(),
+                    remote_bind_port: 8080,
+                    local_host: "localhost".into(),
+                    local_port: 3000,
+                    allow_non_loopback_bind: true,
+                },
+                PortForwardSpec::Dynamic {
+                    bind_addr: "::1".into(),
+                    bind_port: 1080,
+                    allow_non_loopback_bind: false,
+                    socks_auth_required: true,
+                },
+            ],
+            agent_forwarding: true,
+            x11: X11Settings {
+                mode: X11Mode::Trusted,
+                screen: 2,
+                display_override: Some("localhost:0".into()),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn form_with(rows: &[ForwardRow]) -> ForwardingForm {
+        ForwardingForm {
+            rows: rows.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    fn filled(kind: ForwardKind) -> ForwardRow {
+        ForwardRow {
+            target_host: "db".into(),
+            target_port: "5432".into(),
+            ..ForwardRow::new(kind)
+        }
+    }
+
+    fn problems(form: &ForwardingForm) -> Vec<(usize, ForwardProblem)> {
+        form.row_errors()
+            .into_iter()
+            .map(|error| (error.row, error.problem))
+            .collect()
+    }
+
+    #[test]
+    fn a_populated_set_of_options_round_trips_through_the_draft() {
+        let options = populated();
+        let form = ForwardingForm::from_options(&options);
+        let mut saved = SshSessionOptions::default();
+
+        form.apply(&mut saved, &FieldPolicy::default());
+
+        assert_eq!(saved, options);
+    }
+
+    #[test]
+    fn saving_changes_only_the_forwarding_options() {
+        let mut stored = SshSessionOptions {
+            algorithm_override: Some(InlineAlgorithms {
+                ciphers: vec!["aes256-gcm@openssh.com".into()],
+                ..Default::default()
+            }),
+            delegate_credentials: true,
+            ..Default::default()
+        };
+        let mut form = ForwardingForm::from_options(&stored);
+        form.edit(ForwardingEdit::Agent(true));
+        form.edit(ForwardingEdit::Add);
+        form.edit(ForwardingEdit::Row(0, RowEdit::TargetHost("db".to_owned())));
+        form.edit(ForwardingEdit::Row(0, RowEdit::TargetPort("22".to_owned())));
+
+        form.apply(&mut stored, &FieldPolicy::default());
+
+        assert!(stored.agent_forwarding);
+        assert_eq!(stored.forwards.len(), 1);
+        assert!(stored.delegate_credentials);
+        assert!(stored.algorithm_override.is_some());
+    }
+
+    #[test]
+    fn a_session_saved_through_the_form_keeps_its_terminal_order_and_other_options() {
+        let mut ssh = SshSessionConfig {
+            host: "h".to_owned(),
+            ..Default::default()
+        };
+        ssh.options.delegate_credentials = true;
+        let mut stored = Session {
+            id: SessionId::random(),
+            name: "sw".to_owned(),
+            folder: FolderId::random(),
+            tags: vec!["lab".to_owned()],
+            protocol: ProtocolConfig::Ssh(ssh),
+            schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings {
+                logging: SessionLogging::On,
+                ..Default::default()
+            },
+            order: Some(7),
+        };
+        let before = stored.clone();
+        let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+
+        // Untouched, the stored session is unchanged by a save.
+        form.apply_to(&mut stored);
+        assert_eq!(stored, before);
+
+        for edit in [
+            ForwardingEdit::Add,
+            ForwardingEdit::Row(0, RowEdit::TargetHost("db".to_owned())),
+            ForwardingEdit::Row(0, RowEdit::TargetPort("5432".to_owned())),
+            ForwardingEdit::Agent(true),
+            ForwardingEdit::X11Mode(X11Mode::Untrusted),
+        ] {
+            form.edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit))))
+                .expect("editable");
+        }
+        form.apply_to(&mut stored);
+
+        let ProtocolConfig::Ssh(saved) = &stored.protocol else {
+            panic!("ssh config");
+        };
+        assert_eq!(saved.options.forwards.len(), 1);
+        assert!(saved.options.agent_forwarding);
+        assert_eq!(saved.options.x11.mode, X11Mode::Untrusted);
+        assert!(saved.options.delegate_credentials);
+        assert_eq!(stored.terminal, before.terminal);
+        assert_eq!(stored.order, Some(7));
+        assert_eq!(stored.tags, before.tags);
+    }
+
+    #[test]
+    fn an_old_session_opens_empty_and_a_default_draft_writes_the_default_options() {
+        let form = ForwardingForm::from_options(&SshSessionOptions::default());
+        let mut saved = SshSessionOptions::default();
+
+        form.apply(&mut saved, &FieldPolicy::default());
+
+        assert!(form.rows.is_empty());
+        assert!(!form.agent);
+        assert!(
+            saved.is_default(),
+            "nothing is written for untouched options"
+        );
+    }
+
+    #[test]
+    fn each_problem_is_reported_against_its_own_row() {
+        let mut bad_bind = filled(ForwardKind::Local);
+        bad_bind.bind_addr = "localhost".into();
+        let mut bad_port = filled(ForwardKind::Local);
+        bad_port.bind_port = "70000".into();
+        let mut no_host = filled(ForwardKind::Local);
+        no_host.target_host.clear();
+        let mut zero_target = filled(ForwardKind::Remote);
+        zero_target.target_port = "0".into();
+        let mut open = filled(ForwardKind::Local);
+        open.bind_addr = "0.0.0.0".into();
+        let form = form_with(&[
+            filled(ForwardKind::Local),
+            bad_bind,
+            bad_port,
+            no_host,
+            zero_target,
+            open,
+        ]);
+
+        assert_eq!(
+            problems(&form),
+            [
+                (1, ForwardProblem::BindAddress),
+                (2, ForwardProblem::BindPort),
+                (3, ForwardProblem::TargetHost),
+                (4, ForwardProblem::TargetPort),
+                (5, ForwardProblem::NeedsAllow),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_listener_on_the_same_port_is_a_duplicate_on_the_later_row() {
+        let mut first = filled(ForwardKind::Local);
+        first.bind_port = "8080".into();
+        let mut second = filled(ForwardKind::Dynamic);
+        second.bind_port = "8080".into();
+        let mut elsewhere = filled(ForwardKind::Local);
+        elsewhere.bind_addr = "127.0.0.2".into();
+        elsewhere.bind_port = "8080".into();
+        let mut remote = filled(ForwardKind::Remote);
+        remote.bind_port = "8080".into();
+        let mut any_a = filled(ForwardKind::Local);
+        any_a.bind_port = "0".into();
+        let any_b = any_a.clone();
+
+        let form = form_with(&[first, second, elsewhere, remote, any_a, any_b]);
+
+        assert_eq!(problems(&form), [(1, ForwardProblem::Duplicate)]);
+    }
+
+    #[test]
+    fn a_wildcard_listener_collides_with_every_address_on_its_port() {
+        let mut open = filled(ForwardKind::Local);
+        open.bind_addr = "0.0.0.0".into();
+        open.bind_port = "9000".into();
+        open.allow_non_loopback = true;
+        let mut loopback = filled(ForwardKind::Local);
+        loopback.bind_port = "9000".into();
+
+        let form = form_with(&[open, loopback]);
+
+        assert_eq!(problems(&form), [(1, ForwardProblem::Duplicate)]);
+    }
+
+    #[test]
+    fn invalid_rows_block_the_write_and_valid_ones_save() {
+        let mut stored = SshSessionOptions {
+            forwards: vec![local("127.0.0.1", 1, "keep", 1)],
+            ..Default::default()
+        };
+        let mut form = form_with(&[filled(ForwardKind::Local)]);
+        form.edit(ForwardingEdit::Row(0, RowEdit::TargetPort(String::new())));
+
+        form.apply(&mut stored, &FieldPolicy::default());
+        assert_eq!(stored.forwards[0], local("127.0.0.1", 1, "keep", 1));
+
+        form.edit(ForwardingEdit::Row(0, RowEdit::TargetPort("5432".into())));
+        form.apply(&mut stored, &FieldPolicy::default());
+        assert_eq!(stored.forwards, [local("127.0.0.1", 0, "db", 5432)]);
+    }
+
+    #[test]
+    fn rows_are_added_and_removed_and_the_33rd_is_refused() {
+        let mut form = ForwardingForm::default();
+        for _ in 0..MAX_FORWARDS {
+            assert!(form.can_add());
+            form.edit(ForwardingEdit::Add);
+        }
+        assert_eq!(form.rows.len(), MAX_FORWARDS);
+        assert!(!form.can_add());
+
+        form.edit(ForwardingEdit::Add);
+        assert_eq!(form.rows.len(), MAX_FORWARDS, "the 33rd is refused");
+
+        form.rows[1].target_host = "second".into();
+        form.edit(ForwardingEdit::Remove(0));
+        assert_eq!(form.rows.len(), MAX_FORWARDS - 1);
+        assert_eq!(form.rows[0].target_host, "second");
+        assert!(form.can_add());
+
+        form.edit(ForwardingEdit::Remove(99));
+        assert_eq!(form.rows.len(), MAX_FORWARDS - 1, "no such row, no change");
+    }
+
+    #[test]
+    fn changing_the_kind_swaps_only_an_untouched_default_address() {
+        let mut row = ForwardRow::new(ForwardKind::Local);
+        row.set_kind(ForwardKind::Remote);
+        assert_eq!(row.bind_addr, "localhost");
+        row.set_kind(ForwardKind::Dynamic);
+        assert_eq!(row.bind_addr, "127.0.0.1");
+
+        row.bind_addr = "::1".into();
+        row.set_kind(ForwardKind::Remote);
+        assert_eq!(row.bind_addr, "::1");
+    }
+
+    #[test]
+    fn a_non_loopback_listener_is_flagged_and_saves_once_allowed() {
+        let mut row = filled(ForwardKind::Local);
+        row.bind_addr = "192.168.1.5".into();
+        assert!(row.exposed());
+        assert!(!filled(ForwardKind::Local).exposed());
+        assert!(!filled(ForwardKind::Remote).exposed());
+        let mut every_interface = filled(ForwardKind::Remote);
+        every_interface.bind_addr.clear();
+        assert!(every_interface.exposed());
+
+        row.allow_non_loopback = true;
+        let form = form_with(&[row]);
+        let mut saved = SshSessionOptions::default();
+        form.apply(&mut saved, &FieldPolicy::default());
+
+        assert!(form.row_errors().is_empty());
+        assert!(matches!(
+            saved.forwards[0],
+            PortForwardSpec::Local {
+                allow_non_loopback_bind: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_trusted_mode_carries_the_warning_the_connection_shows() {
+        let mut draft = X11Draft::default();
+        assert_eq!(draft.warning(), None);
+        draft.mode = X11Mode::Untrusted;
+        assert_eq!(draft.warning(), None);
+        draft.mode = X11Mode::Trusted;
+
+        assert_eq!(
+            draft.warning(),
+            Some(transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING)
+        );
+    }
+
+    #[test]
+    fn a_bad_screen_is_an_error_and_an_empty_display_stores_none() {
+        let mut form = ForwardingForm::default();
+        form.edit(ForwardingEdit::X11Screen("two".to_owned()));
+        let mut errors = Vec::new();
+        form.validate(&FieldPolicy::default(), &mut errors);
+        assert_eq!(
+            errors,
+            [FormError::new(FieldId::X11, ErrorKind::X11ScreenInvalid)]
+        );
+
+        form.edit(ForwardingEdit::X11Screen(String::new()));
+        form.edit(ForwardingEdit::X11Display("  ".to_owned()));
+        let settings = form.x11.settings().expect("an empty screen is screen 0");
+        assert_eq!(settings.screen, 0);
+        assert_eq!(settings.display_override, None);
+    }
+
+    #[test]
+    fn locked_fields_refuse_edits_and_keep_the_stored_values() {
+        let mut ssh = SshSessionConfig::default();
+        ssh.options.forwards = vec![local("127.0.0.1", 1, "keep", 1)];
+        ssh.options.agent_forwarding = true;
+        let mut stored = Session {
+            id: SessionId::random(),
+            name: "sw".to_owned(),
+            folder: FolderId::random(),
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(ssh),
+            schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
+        };
+        let policy = FieldPolicy::locking([FieldId::Forwarding, FieldId::AgentForwarding]);
+        let mut form = SessionForm::from_session(&stored, policy);
+        let edit = |edit| Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit)));
+
+        assert!(form.edit(edit(ForwardingEdit::Add)).is_err());
+        assert!(form.edit(edit(ForwardingEdit::Agent(false))).is_err());
+        form.edit(edit(ForwardingEdit::X11Mode(X11Mode::Untrusted)))
+            .expect("x11 stays editable");
+        form.apply_to(&mut stored);
+
+        let ProtocolConfig::Ssh(saved) = &stored.protocol else {
+            panic!("ssh config");
+        };
+        assert_eq!(saved.options.forwards.len(), 1);
+        assert!(saved.options.agent_forwarding);
+        assert_eq!(saved.options.x11.mode, X11Mode::Untrusted);
+    }
+
+    /// How many controls the group should offer Tab: per forward the kind list, the listen
+    /// address and port, the target host and port (not for a dynamic one), the allow check,
+    /// the SOCKS check (dynamic only) and Remove; then Add, the agent check, the X11 mode and,
+    /// with X11 on, the screen and the server.
+    fn expected_stops(form: &ForwardingForm) -> usize {
+        let rows: usize = form
+            .rows
+            .iter()
+            .map(|row| match row.kind {
+                ForwardKind::Dynamic => 3 + 1 + 1 + 1,
+                ForwardKind::Local | ForwardKind::Remote => 3 + 2 + 1 + 1,
+            })
+            .sum();
+        let x11 = if form.x11.mode == X11Mode::Off { 1 } else { 3 };
+        rows + usize::from(form.can_add()) + 1 + x11
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_the_group_in_order() {
+        let session_form = SessionForm::new_session(None, FieldPolicy::default());
+        let fields = FieldView {
+            form: &session_form,
+            errors: &[],
+        };
+        let forwarding = ForwardingForm::from_options(&populated());
+        let mut ui = Ui::new(view(&fields, &forwarding));
+
+        let stops = ui.focusables().len();
+        assert_eq!(stops, expected_stops(&forwarding));
+        let mut seen = Vec::new();
+        for _ in 0..stops {
+            ui.tab();
+            seen.push(ui.focused_position().expect("something has focus"));
+        }
+        assert_eq!(seen, (0..stops).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_empty_group_offers_add_the_agent_check_and_the_x11_mode() {
+        let session_form = SessionForm::new_session(None, FieldPolicy::default());
+        let fields = FieldView {
+            form: &session_form,
+            errors: &[],
+        };
+        let forwarding = ForwardingForm::default();
+
+        let stops = Ui::new(view(&fields, &forwarding)).focusables().len();
+
+        assert_eq!(stops, 3);
+        assert_eq!(stops, expected_stops(&forwarding));
+    }
+
+    #[test]
+    fn a_full_group_offers_no_add_button() {
+        let session_form = SessionForm::new_session(None, FieldPolicy::default());
+        let fields = FieldView {
+            form: &session_form,
+            errors: &[],
+        };
+        let mut forwarding = ForwardingForm::default();
+        for _ in 0..MAX_FORWARDS {
+            forwarding.edit(ForwardingEdit::Add);
+        }
+
+        let stops = Ui::new(view(&fields, &forwarding)).focusables().len();
+
+        assert_eq!(stops, expected_stops(&forwarding));
+        assert_eq!(stops, MAX_FORWARDS * 7 + 1 + 1);
+    }
+
+    #[test]
+    fn the_trusted_warning_text_is_the_connection_warning() {
+        assert_eq!(
+            strings::EDITOR_X11_TRUSTED_WARNING,
+            transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING
+        );
+    }
+}

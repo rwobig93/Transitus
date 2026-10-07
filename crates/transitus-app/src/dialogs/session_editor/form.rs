@@ -16,6 +16,7 @@ use transitus_core::settings::LockedFields;
 
 use super::general::{GeneralForm, JumpDraft};
 use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
+use super::ssh_forwarding::RowError;
 use super::store::References;
 use super::terminal::TerminalEdit;
 use crate::panels::session_tree::NameError;
@@ -39,6 +40,9 @@ pub enum FieldId {
     // SSH tab
     SshAuthMethod,
     SshProfile,
+    Forwarding,
+    AgentForwarding,
+    X11,
     // Telnet tab
     TelnetTerminalType,
     // Serial tab
@@ -154,6 +158,8 @@ pub enum ErrorKind {
     RdpScaleInvalid,
     RdpReconnectsInvalid,
     RdpDrive(DriveProblem),
+    Forward(RowError),
+    X11ScreenInvalid,
 }
 
 /// A validation problem and the field it belongs to.

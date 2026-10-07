@@ -34,7 +34,9 @@ use crate::dialogs::profile_editors::keepalive::{
 };
 use crate::dialogs::profile_editors::kind::DeleteError;
 use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
-use crate::dialogs::session_editor::{EditorError, ErrorKind, ProtocolKind};
+use crate::dialogs::session_editor::{
+    EditorError, ErrorKind, ForwardKind, ForwardProblem, ProtocolKind,
+};
 use crate::layout::Region;
 use crate::panels::session_tree::{
     MenuCommand, MoveError, NameError, QuickConnectError, QuickProtocol,
@@ -896,6 +898,8 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         }
         ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
         ErrorKind::RdpDrive(problem) => problem.message(),
+        ErrorKind::Forward(error) => forward_problem(error.problem),
+        ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
     }
 }
 
@@ -908,6 +912,80 @@ pub fn editor_error(error: &EditorError) -> String {
         }
         EditorError::Invalid(found) => form_error(found.kind).to_owned(),
         EditorError::Failed(reason) => format!("The session store reported an error: {reason}"),
+    }
+}
+
+// Session editor: forwarding (17-71)
+pub const EDITOR_GROUP_FORWARDING: &str = "Forwarding";
+pub const EDITOR_LABEL_FORWARDS: &str = "Port forwards";
+pub const EDITOR_LABEL_AGENT_FORWARDING: &str = "Agent forwarding";
+pub const EDITOR_LABEL_X11: &str = "X11 forwarding";
+pub const EDITOR_LABEL_X11_SCREEN: &str = "X11 screen";
+pub const EDITOR_LABEL_X11_DISPLAY: &str = "X server";
+pub const EDITOR_FORWARD_ADD: &str = "Add forward";
+pub const EDITOR_FORWARD_REMOVE: &str = "Remove";
+pub const EDITOR_FORWARD_NONE: &str = "No port forwards";
+pub const EDITOR_FORWARD_LISTEN_LOCAL: &str = "Listen on this machine";
+pub const EDITOR_FORWARD_LISTEN_REMOTE: &str = "Listen on the server";
+pub const EDITOR_FORWARD_TARGET_LOCAL: &str = "Connect from the server to";
+pub const EDITOR_FORWARD_TARGET_REMOTE: &str = "Connect from this machine to";
+pub const EDITOR_FORWARD_ADDRESS_PLACEHOLDER: &str = "Address";
+pub const EDITOR_FORWARD_LISTEN_PORT_PLACEHOLDER: &str = "Port (empty for any)";
+pub const EDITOR_FORWARD_HOST_PLACEHOLDER: &str = "Host";
+pub const EDITOR_FORWARD_TARGET_PORT_PLACEHOLDER: &str = "Port";
+pub const EDITOR_FORWARD_ALLOW_OTHERS: &str = "Allow connections from other machines";
+pub const EDITOR_FORWARD_EXPOSED: &str =
+    "Exposed to the network: other machines can use this forward";
+pub const EDITOR_FORWARD_SOCKS_AUTH: &str = "Require a SOCKS user name and password";
+pub const EDITOR_AGENT_FORWARDING_CHECK: &str = "Forward the SSH agent";
+pub const EDITOR_AGENT_FORWARDING_NOTE: &str = "The server can use your agent's keys for as long as the connection is open; turn this on only for hosts you trust";
+pub const EDITOR_X11_SCREEN_PLACEHOLDER: &str = "0";
+pub const EDITOR_X11_DISPLAY_PLACEHOLDER: &str = "Detected automatically";
+pub const EDITOR_X11_DISPLAY_HINT: &str =
+    "Required for a Windows X server such as VcXsrv, in host:display form, for example localhost:0";
+/// The warning for trusted X11 forwarding, the same text the connection shows.
+pub const EDITOR_X11_TRUSTED_WARNING: &str = transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING;
+pub const EDITOR_X11_SCREEN_INVALID: &str = "The screen is a whole number, 0 or more";
+
+pub fn editor_forward_limit(max: usize) -> String {
+    format!("A session can have at most {max} forwards")
+}
+
+pub fn editor_forward_summary(count: usize) -> String {
+    match count {
+        0 => EDITOR_FORWARD_NONE.to_owned(),
+        1 => "1 port forward".to_owned(),
+        n => format!("{n} port forwards"),
+    }
+}
+
+pub const fn forward_kind_label(kind: ForwardKind) -> &'static str {
+    match kind {
+        ForwardKind::Local => "Local (-L)",
+        ForwardKind::Remote => "Remote (-R)",
+        ForwardKind::Dynamic => "Dynamic SOCKS (-D)",
+    }
+}
+
+pub const fn x11_mode_label(mode: transitus_core::model::X11Mode) -> &'static str {
+    use transitus_core::model::X11Mode;
+    match mode {
+        X11Mode::Off => "Off",
+        X11Mode::Untrusted => "Untrusted",
+        X11Mode::Trusted => "Trusted",
+    }
+}
+
+pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
+    match problem {
+        ForwardProblem::BindAddress => "The listen address must be an IP address",
+        ForwardProblem::BindPort => "The listen port is a number from 0 to 65535, empty for any",
+        ForwardProblem::TargetHost => "Enter the host to connect to, without spaces",
+        ForwardProblem::TargetPort => "The target port is a number from 1 to 65535",
+        ForwardProblem::NeedsAllow => {
+            "Reachable from other machines: allow that below, or use a loopback address"
+        }
+        ForwardProblem::Duplicate => "Another forward already listens on this address and port",
     }
 }
 

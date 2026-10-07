@@ -81,8 +81,37 @@
         -->
         <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
 
+        <!--
+          Remember property pattern (https://robmensching.com/articles/the-remember-property-pattern/):
+          the InstallFolder component below writes the folder actually used under
+          HKMU (HKCU for a per-user install, HKLM for a per-machine one), and the
+          searches read it back on the next install. A major upgrade removes the old
+          product and resolves APPLICATIONFOLDER again, so without this a folder
+          chosen with `APPLICATIONFOLDER=D:\Tools\Transitus` would be lost on the
+          first update. RegistrySearch has no HKMU root, so one search per hive fills
+          its own property (only a folder that still exists is accepted) and the
+          SetProperty for the scope in use copies it over, unless APPLICATIONFOLDER
+          came from the command line: a command-line value always wins and a first
+          install keeps the default. The scope test mirrors the one Windows Installer
+          applies to ALLUSERS=2 (per-user whenever MSIINSTALLPERUSER is set).
+          Uninstalling removes the component and with it the value.
+        -->
+        <Property Id="REMEMBEREDFOLDERUSER">
+            <RegistrySearch Id="RememberedFolderUser" Root="HKCU" Key="Software\Transitus" Name="InstallFolder" Type="directory" />
+        </Property>
+        <Property Id="REMEMBEREDFOLDERMACHINE">
+            <RegistrySearch Id="RememberedFolderMachine" Root="HKLM" Key="Software\Transitus" Name="InstallFolder" Type="directory" />
+        </Property>
+        <SetProperty Action="RememberFolderMachine" Id="APPLICATIONFOLDER" Value="[REMEMBEREDFOLDERMACHINE]" After="AppSearch"
+            Condition="NOT APPLICATIONFOLDER AND REMEMBEREDFOLDERMACHINE AND (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+        <SetProperty Action="RememberFolderUser" Id="APPLICATIONFOLDER" Value="[REMEMBEREDFOLDERUSER]" After="AppSearch"
+            Condition="NOT APPLICATIONFOLDER AND REMEMBEREDFOLDERUSER AND NOT (ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER))" />
+
         <StandardDirectory Id="ProgramFiles6432Folder">
             <Directory Id="APPLICATIONFOLDER" Name="Transitus">
+                <Component Id="InstallFolder" Guid="*">
+                    <RegistryValue Root="HKMU" Key="Software\Transitus" Name="InstallFolder" Type="string" Value="[APPLICATIONFOLDER]" KeyPath="yes" />
+                </Component>
                 <Component Id="AppExe" Guid="*">
                     <File Id="AppExe" Name="transitus.exe" Source="$(var.StageDir)\transitus.exe" KeyPath="yes" />
                 </Component>

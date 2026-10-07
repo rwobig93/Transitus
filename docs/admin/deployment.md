@@ -52,17 +52,19 @@ These are the only properties the package defines or sets (`packaging/wix/main.w
 | --- | --- | --- |
 | `ALLUSERS` | `1` | Per-machine install. The package is authored as per-user-or-machine, so Windows Installer's own default of `2` applies when you omit it |
 | `MSIINSTALLPERUSER` | `""` (empty) | Pair it with `ALLUSERS=1`, as above. The default is `1` (per-user) |
-| `APPLICATIONFOLDER` | a folder | The install folder (`Transitus` under Program Files for the chosen scope). Windows Installer treats an all-caps directory name as a public property; overriding this one has not been tested |
+| `APPLICATIONFOLDER` | a folder | The install folder (`Transitus` under Program Files for the chosen scope). A folder given here is remembered and kept by upgrades, see [Upgrade and downgrade](#upgrade-and-downgrade) |
 
 Standard Windows Installer switches work as usual: `/qn` for silent, `/norestart`, `/l*v <file>` for a verbose log, and `/x <msi>` to uninstall. Exit code `0` is success and `3010` is success with a restart pending, anything else is a failure to look up in the log
 
 ### What the MSI installs
 
-Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD-PARTY-NOTICES`, and the `python-runtime` and `python-client` folders the Python script runner uses. It creates no shortcut, does not add the folder to `PATH` and writes no registry value, so add a shortcut or a `PATH` entry through your own tooling if you want them. It does not create or touch the policy key
+Into the install folder: `transitus.exe`, `transitus-cli.exe`, `LICENSE`, `THIRD-PARTY-NOTICES`, and the `python-runtime` and `python-client` folders the Python script runner uses. It creates no shortcut and does not add the folder to `PATH`, so add a shortcut or a `PATH` entry through your own tooling if you want them. Its only registry value is `InstallFolder` under `Software\Transitus` (`HKCU` for a per-user install, `HKLM` for a per-machine one), which remembers the install folder for upgrades and is removed by the uninstall. It does not create or touch the policy key
 
 ### Upgrade and downgrade
 
 Installing a newer MSI replaces the installed version (a major upgrade that removes the old product first). Installing an older version over a newer one stops with "A newer version of Transitus is already installed", so uninstall first to go back
+
+A custom install folder survives upgrades, including the ones the in-app updater runs. Install once with `APPLICATIONFOLDER`, for example `msiexec /i transitus-<version>-windows-x86_64.msi /qn /norestart APPLICATIONFOLDER="D:\Tools\Transitus"`, and every later MSI installs into the same folder without the property. The folder is read from the `InstallFolder` registry value of the same scope, and only while that folder still exists. To move to another folder, pass `APPLICATIONFOLDER` again on the next install (the command line always wins and the new folder is remembered), or uninstall and install again
 
 The in-app updater uses the same MSI and keeps the scope it was installed with. A per-user install updates without an approval prompt, and a per-machine install asks for administrator approval and is never updated without a person starting it. If you deploy the MSI centrally, turn the updater off ([update-check-policy.md](update-check-policy.md#keep-updates-off-on-centrally-managed-machines)). It records the Windows Installer result and tells the user once on the next start
 

@@ -65,3 +65,53 @@ impl MsiPackager {
         Ok(out_path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    const KEY: &str = r#"Key="Software\Transitus" Name="InstallFolder""#;
+
+    fn wxs() -> String {
+        fs::read_to_string(
+            crate::commands::workspace_root()
+                .join("packaging")
+                .join("wix")
+                .join("main.wxs"),
+        )
+        .unwrap()
+    }
+
+    /// A major upgrade resolves the default folder again, so the folder in use is written to the
+    /// registry and searched back (per scope) unless the command line names one.
+    #[test]
+    fn the_package_remembers_a_custom_install_folder_across_upgrades() {
+        let wxs = wxs();
+        for hive in ["HKCU", "HKLM"] {
+            assert!(
+                wxs.contains(&format!(r#"Root="{hive}" {KEY} Type="directory""#)),
+                "main.wxs searches {hive} for the remembered folder"
+            );
+        }
+        assert!(
+            wxs.contains(&format!(
+                r#"<RegistryValue Root="HKMU" {KEY} Type="string" Value="[APPLICATIONFOLDER]""#
+            )),
+            "main.wxs writes the folder in use under HKMU"
+        );
+        for property in ["REMEMBEREDFOLDERUSER", "REMEMBEREDFOLDERMACHINE"] {
+            let set = wxs
+                .lines()
+                .skip_while(|line| !line.contains(&format!(r#"Value="[{property}]""#)))
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                set.contains(r#"Id="APPLICATIONFOLDER""#)
+                    && set.contains(r#"After="AppSearch""#)
+                    && set.contains(&format!("NOT APPLICATIONFOLDER AND {property}")),
+                "{property} fills APPLICATIONFOLDER after the search unless it was given: {set}"
+            );
+        }
+    }
+}

@@ -17,7 +17,7 @@ Audience: developers and maintainers checking that the self-updater works from o
 | AppImage | Linux | the same; rollback copy `<file>.previous`; runs with `APPIMAGE_EXTRACT_AND_RUN=1` and asserts the runtime still sets `APPIMAGE`/`APPDIR` (the install type must be `appimage`) |
 | deb | Linux | `apt install` of the old deb in a container; the update is download only (`manual_install`), its file is compared with the published hash, then `apt install` of it |
 | zip | Windows (Git Bash) | the tarball flow with `transitus.exe` |
-| MSI | Windows, `run.ps1 -Msi` | per-user install with `msiexec /i old.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`, update through msiexec and the relaunch helper, always uninstalled |
+| MSI | Windows, `run.ps1 -Msi` | per-user install with `msiexec /i old.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`, update through msiexec and the relaunch helper, always uninstalled; `-MsiInstallDir <path>` installs the old MSI with `APPLICATIONFOLDER=<path>` and asserts the new version runs from there, the default folder was never created and the uninstall removes the folder and the remembered `HKCU\Software\Transitus` value |
 
 Negative cases run on the portable archive (tarball on Linux, zip on Windows), each asserting the old version still runs and its files are unchanged:
 
@@ -41,6 +41,7 @@ scripts/update-e2e/run.sh --kinds zip             # Windows, in Git Bash
 ```powershell
 scripts\update-e2e\run.ps1                        # Windows: the portable zip (through Git Bash)
 scripts\update-e2e\run.ps1 -Msi                   # also installs and uninstalls a per-user MSI
+scripts\update-e2e\run.ps1 -Msi -MsiInstallDir $env:TEMP\tr-e2e   # the same MSI case into a custom folder
 ```
 
 Options of both scripts: `--old/--new` (`-OldVersion/-NewVersion`), `--log-dir` (`-LogDir`), `--keep` (`-Keep`); `run.sh` also has `--old-dist`/`--new-dist` to reuse built packages, `--with-tests` (the hooks unit tests and the release guard test of `transitus-app`) and `--deb-image`. The first full run builds two release versions and takes a long time; the packages land in `target/package/dist` and the copies of this run are removed from there again

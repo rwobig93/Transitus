@@ -177,7 +177,7 @@ impl Case {
             Some(pin) => {
                 let pin = Fingerprint::from_hex(&pin).expect("SHA-256 fingerprint in hex");
                 store
-                    .pin(host, port, IdentityKind::TlsCertificate, pin)
+                    .pin(host, port, IdentityKind::TlsCertificate, pin, None)
                     .unwrap();
                 Arc::new(transitus_rfb::security::NoIdentityPrompter)
             }

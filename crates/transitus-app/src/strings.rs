@@ -2091,6 +2091,10 @@ pub fn vnc_changed_display_fingerprint(fingerprint: &str) -> String {
     format!("Fingerprint the server shows: {fingerprint}")
 }
 
+pub fn vnc_changed_previous_display(fingerprint: &str) -> String {
+    format!("Previously shown by the server: {fingerprint}")
+}
+
 // 7-15 RDP changed certificate
 pub fn rdp_cert_changed_title(endpoint: &str) -> String {
     format!("The TLS certificate of {endpoint} has changed")

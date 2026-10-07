@@ -133,6 +133,7 @@ fn pinned_trust() -> ServerTrust {
             PORT,
             IdentityKind::TlsCertificate,
             Fingerprint::of(CERT_DER),
+            None,
         )
         .unwrap();
     ServerTrust::new(store, Arc::new(transitus_rfb::security::NoIdentityPrompter))
@@ -254,6 +255,7 @@ fn store_with_old_pin() -> Arc<MemoryPinStore> {
             PORT,
             IdentityKind::TlsCertificate,
             Fingerprint::of(b"old certificate"),
+            None,
         )
         .unwrap();
     store

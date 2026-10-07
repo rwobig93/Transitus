@@ -39,8 +39,8 @@ pub use stream::SecureStream;
 pub use tight::{Capability, TIGHT_ID, TightAuth, TightSecurity, skip_server_init_extension};
 pub use trust::{
     BoxFuture, DEFAULT_PROMPT_TIMEOUT, Fingerprint, IdentityKind, IdentityPrompter, MemoryPinStore,
-    NoIdentityPrompter, PinStore, PresentedIdentity, ServerTrust, TrustDecision, UntrustedReason,
-    UntrustedServer,
+    NoIdentityPrompter, PinDisplay, PinStore, PresentedIdentity, ServerTrust, TrustDecision,
+    UntrustedReason, UntrustedServer,
 };
 pub use vencrypt::{VENCRYPT_ID, VencryptSecurity, VencryptSubtype};
 pub use vnc_auth::{

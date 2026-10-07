@@ -112,6 +112,15 @@ pub struct PresentedIdentity {
     pub chain_error: Option<String>,
 }
 
+impl PresentedIdentity {
+    /// The display form worth storing with the pin: `None` when it is just the pinned SHA-256
+    /// form (TLS).
+    pub fn pin_display(&self) -> Option<&str> {
+        Some(self.display_fingerprint.as_str())
+            .filter(|display| *display != self.fingerprint.to_string())
+    }
+}
+
 /// The user's answer to an identity prompt (same shape as SSH's `HostKeyPromptResponse`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustDecision {
@@ -153,22 +162,53 @@ impl IdentityPrompter for NoIdentityPrompter {
     }
 }
 
+/// The fingerprint form a server shows for its own identity, kept next to a pin so a changed
+/// identity can be compared with what the user saw before. Public information, not a secret.
+pub struct PinDisplay;
+
+impl PinDisplay {
+    /// Longest text kept.
+    pub const MAX_LEN: usize = 128;
+
+    /// `text` cut to [`Self::MAX_LEN`], or `None` when it is empty or holds anything but
+    /// printable ASCII without spaces (so it stays one field of a pin line).
+    pub fn clean(text: &str) -> Option<String> {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+        Some(text.chars().take(Self::MAX_LEN).collect())
+    }
+}
+
 /// Persistent pins keyed by (host, port, kind). 7-9 provides the on-disk implementation.
 pub trait PinStore: Send + Sync {
     fn pinned(&self, host: &str, port: u16, kind: IdentityKind) -> Option<Fingerprint>;
+
+    /// The display form of the pinned identity, when it was stored with the pin.
+    fn pinned_display(&self, host: &str, port: u16, kind: IdentityKind) -> Option<String>;
+
+    /// Pins `fingerprint`, replacing an earlier pin for the same server and kind. `display` is
+    /// kept only when [`PinDisplay::clean`] accepts it.
     fn pin(
         &self,
         host: &str,
         port: u16,
         kind: IdentityKind,
         fingerprint: Fingerprint,
+        display: Option<&str>,
     ) -> Result<(), String>;
 }
 
 /// In-memory [`PinStore`] (tests, and sessions that do not persist decisions).
 #[derive(Debug, Default)]
 pub struct MemoryPinStore {
-    pins: Mutex<HashMap<(String, u16, IdentityKind), Fingerprint>>,
+    pins: Mutex<HashMap<(String, u16, IdentityKind), StoredPin>>,
+}
+
+#[derive(Debug)]
+struct StoredPin {
+    fingerprint: Fingerprint,
+    display: Option<String>,
 }
 
 impl MemoryPinStore {
@@ -180,7 +220,13 @@ impl MemoryPinStore {
 impl PinStore for MemoryPinStore {
     fn pinned(&self, host: &str, port: u16, kind: IdentityKind) -> Option<Fingerprint> {
         let pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
-        pins.get(&(host.to_owned(), port, kind)).copied()
+        pins.get(&(host.to_owned(), port, kind))
+            .map(|pin| pin.fingerprint)
+    }
+
+    fn pinned_display(&self, host: &str, port: u16, kind: IdentityKind) -> Option<String> {
+        let pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
+        pins.get(&(host.to_owned(), port, kind))?.display.clone()
     }
 
     fn pin(
@@ -189,9 +235,17 @@ impl PinStore for MemoryPinStore {
         port: u16,
         kind: IdentityKind,
         fingerprint: Fingerprint,
+        display: Option<&str>,
     ) -> Result<(), String> {
         let mut pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
-        pins.insert((host.to_owned(), port, kind), fingerprint);
+        let display = display.and_then(PinDisplay::clean);
+        pins.insert(
+            (host.to_owned(), port, kind),
+            StoredPin {
+                fingerprint,
+                display,
+            },
+        );
         Ok(())
     }
 }
@@ -328,6 +382,7 @@ impl ServerTrust {
                     identity.port,
                     identity.kind,
                     identity.fingerprint,
+                    identity.pin_display(),
                 ) {
                     tracing::warn!(
                         host = %identity.host,
@@ -469,6 +524,7 @@ mod tests {
                 5900,
                 IdentityKind::TlsCertificate,
                 Fingerprint::of(b"old"),
+                None,
             )
             .unwrap();
     }
@@ -491,6 +547,81 @@ mod tests {
         // The replaced pin matches now: the next connection does not prompt.
         trust.verify(identity(b"new"), false).await.unwrap();
         assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn vendor_identity(data: &[u8], display: &str) -> PresentedIdentity {
+        PresentedIdentity {
+            kind: IdentityKind::Ra2PublicKey,
+            display_fingerprint: display.into(),
+            chain_error: None,
+            ..identity(data)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_vendor_identity_is_pinned_with_its_display_form_and_replaced_with_it() {
+        let (trust, _, store) = scripted(TrustDecision::AcceptAndStore);
+        let ra2 = |store: &MemoryPinStore| {
+            (
+                store.pinned("vnc.test", 5900, IdentityKind::Ra2PublicKey),
+                store.pinned_display("vnc.test", 5900, IdentityKind::Ra2PublicKey),
+            )
+        };
+        trust
+            .verify(vendor_identity(b"one", "aa-bb-cc"), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            ra2(&store),
+            (Some(Fingerprint::of(b"one")), Some("aa-bb-cc".into()))
+        );
+        trust
+            .verify(vendor_identity(b"two", "dd-ee-ff"), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            ra2(&store),
+            (Some(Fingerprint::of(b"two")), Some("dd-ee-ff".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tls_identity_stores_no_display_form_as_it_is_the_pinned_fingerprint() {
+        let (trust, _, store) = scripted(TrustDecision::AcceptAndStore);
+        trust.verify(identity(b"cert"), false).await.unwrap();
+        assert_eq!(
+            store.pinned("vnc.test", 5900, IdentityKind::TlsCertificate),
+            Some(Fingerprint::of(b"cert"))
+        );
+        assert_eq!(
+            store.pinned_display("vnc.test", 5900, IdentityKind::TlsCertificate),
+            None
+        );
+    }
+
+    #[test]
+    fn the_memory_store_keeps_a_clean_display_form_and_drops_the_rest() {
+        let store = MemoryPinStore::new();
+        let pin = |display: Option<&str>| {
+            store
+                .pin(
+                    "h",
+                    1,
+                    IdentityKind::Ra2PublicKey,
+                    Fingerprint::of(b"k"),
+                    display,
+                )
+                .unwrap();
+            store.pinned_display("h", 1, IdentityKind::Ra2PublicKey)
+        };
+        assert_eq!(pin(Some("aa-bb")), Some("aa-bb".into()));
+        assert_eq!(pin(None), None, "a re-pin without one clears the old form");
+        assert_eq!(pin(Some("two words")), None);
+        assert_eq!(pin(Some("tab\there")), None);
+        assert_eq!(pin(Some("caf\u{e9}")), None);
+        assert_eq!(pin(Some("")), None);
+        let long = "a".repeat(PinDisplay::MAX_LEN + 50);
+        assert_eq!(pin(Some(&long)), Some("a".repeat(PinDisplay::MAX_LEN)));
     }
 
     #[tokio::test]
@@ -580,7 +711,18 @@ mod tests {
             Some(Fingerprint::of(b"old"))
         }
 
-        fn pin(&self, _: &str, _: u16, _: IdentityKind, _: Fingerprint) -> Result<(), String> {
+        fn pinned_display(&self, _: &str, _: u16, _: IdentityKind) -> Option<String> {
+            None
+        }
+
+        fn pin(
+            &self,
+            _: &str,
+            _: u16,
+            _: IdentityKind,
+            _: Fingerprint,
+            _: Option<&str>,
+        ) -> Result<(), String> {
             Err("disk full".into())
         }
     }

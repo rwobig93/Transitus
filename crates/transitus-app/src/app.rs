@@ -80,7 +80,7 @@ use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::updates::{self, Updates};
-use crate::widgets::terminal::TerminalTheme;
+use crate::widgets::terminal::{Fonts, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
 use crate::workspace;
@@ -1105,6 +1105,8 @@ impl App {
 
 /// Starts the GUI and blocks until it exits.
 pub fn run(paths: AppPaths, vault: Option<Vault>) -> iced::Result {
+    // The system font scan takes about a second; overlap it with window and GPU start-up.
+    Fonts::prewarm();
     // iced may call the boot function more than once in principle, but `Vault` cannot be
     // cloned, so the first call takes it.
     let vault = Mutex::new(vault);

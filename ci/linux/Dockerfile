@@ -24,12 +24,11 @@ ARG GIT_CLIFF_VERSION=2.14.2
 ARG CARGO_DEB_VERSION=3.8.0
 ARG CARGO_CYCLONEDX_VERSION=0.5.9
 
-# AppImage packaging tools. linuxdeploy has real dated releases (use one, not the floating
-# "continuous" tag). appimagetool has never cut a versioned release - only "continuous" -
-# so it is pinned by the release asset's sha256 instead of a version string; see
-# ci/linux/build-image.md for the re-pin procedure if upstream rotates that asset.
+# AppImage packaging tools. Both are pinned to a tagged release and to the sha256 of that
+# release's asset, never the floating "continuous" tag whose asset upstream replaces in place;
+# see ci/linux/build-image.md for the re-pin procedure.
 ARG LINUXDEPLOY_VERSION=1-alpha-20251107-1
-ARG APPIMAGETOOL_TAG=continuous
+ARG APPIMAGETOOL_TAG=1.9.1
 
 # Checksums, one ARG per pinned download, so a version bump and its checksum change together
 # in a single diff. Sources recorded in ci/linux/build-image.md.
@@ -40,7 +39,7 @@ ARG GIT_CLIFF_SHA512=95b0c55ab3e351ca7c0285fbbde8f1e8c42906466a173e6884f5c7ca814
 ARG CARGO_DEB_SHA256=c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040
 ARG CARGO_CYCLONEDX_SHA256=9bd3e599314f50810c9d98b8b68a617ff9d3cc20873968d90b29d121f6b226ff
 ARG LINUXDEPLOY_SHA256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
-ARG APPIMAGETOOL_SHA256=a6d71e2b6cd66f8e8d16c37ad164658985e0cf5fcaa950c90a482890cb9d13e0
+ARG APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/usr/local/rustup \

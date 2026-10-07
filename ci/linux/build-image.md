@@ -79,7 +79,7 @@ docker run --rm transitus-ci-linux:local glab --version
 | cargo-deb | 3.8.0 | [kornelski/cargo-deb releases](https://github.com/kornelski/cargo-deb/releases/tag/v3.8.0) |
 | cargo-cyclonedx | 0.5.9 | [CycloneDX/cyclonedx-rust-cargo releases](https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/tag/cargo-cyclonedx-0.5.9) |
 | linuxdeploy | `1-alpha-20251107-1` (dated release, not `continuous`) | [linuxdeploy/linuxdeploy releases](https://github.com/linuxdeploy/linuxdeploy/releases/tag/1-alpha-20251107-1) |
-| appimagetool | `continuous` tag, pinned by asset sha256 (no versioned release exists) | [AppImage/appimagetool releases](https://github.com/AppImage/appimagetool/releases/tag/continuous) |
+| appimagetool | `1.9.1` (tagged release, not `continuous`), pinned by asset sha256 | [AppImage/appimagetool releases](https://github.com/AppImage/appimagetool/releases/tag/1.9.1) |
 | cargo-about | 0.9.2 | [EmbarkStudios/cargo-about releases](https://github.com/EmbarkStudios/cargo-about/releases/tag/0.9.2) |
 | file | apt package, no separate version pin | Ubuntu 22.04 `file` package (installed alongside the other apt packages above; required by `appimagetool`) |
 | minisign | 0.12 | [jedisct1/minisign releases](https://github.com/jedisct1/minisign/releases/tag/0.12) |
@@ -92,11 +92,15 @@ cargo-audit, cargo-deb, linuxdeploy, appimagetool, cargo-about and minisign publ
 
 ### Re-pinning appimagetool
 
-`appimagetool` has never cut a versioned GitHub release - only a rolling `continuous` tag whose asset is replaced in place. To bump it:
+`appimagetool` is pinned to a tagged GitHub release; never use the rolling `continuous` tag, whose asset upstream replaces in place (its hash changed under the old pin and broke the image build)
+The current pin is `1.9.1` (published 2025-11-18); its `appimagetool-x86_64.AppImage` was downloaded and hashed on 2026-10-07 (`ed4ce84f...eb0`), matching the digest GitHub lists for that asset
+The release publishes no checksum file or signature, so GitHub's asset digest is the only independent cross-check
+To bump it:
 
-1. Download `https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage`
-2. Compute `sha256sum` on the download
-3. Update `APPIMAGETOOL_SHA256` in `ci/linux/Dockerfile` to the new hash, and note the date of the change here or in the commit message
+1. Pick the newest tagged release at `https://github.com/AppImage/appimagetool/releases`
+2. Download `https://github.com/AppImage/appimagetool/releases/download/<tag>/appimagetool-x86_64.AppImage` and compute `sha256sum` on the download; compare it with the asset digest GitHub shows for that release
+3. Update `APPIMAGETOOL_TAG` and `APPIMAGETOOL_SHA256` together in `ci/linux/Dockerfile` and the table row above
+4. Rebuild the image, run `appimagetool --appimage-extract-and-run --version` and `cargo xtask package appimage --version 0.0.0-dev` inside it (`xtask/src/commands/package/appimage.rs` calls `appimagetool <appdir> <out.AppImage>` with `APPIMAGE_EXTRACT_AND_RUN=1`), then push it and bump the digest in `CI_LINUX_IMAGE` in `.gitlab-ci.yml` as described above
 
 ### iced system dependencies
 

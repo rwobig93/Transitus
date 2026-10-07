@@ -100,7 +100,8 @@ Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus co
 - russh and ssh-key parse buffers, including keyboard-interactive answers handed to russh
 - the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (reported upstream; Transitus never `Debug`-prints the connector)
 - ctap-hid-fido2 copies the FIDO PIN into unwiped buffers
-- `read_frame` in the local API grows a `Vec` for each request line, so a realloc can leave an earlier, unwiped copy of an `rpc.authenticate` line
+
+The local API's line reader is not on this list: `read_frame` grows its request buffer by copying into a larger one and wiping the old one, so the server never leaves an earlier copy of an `rpc.authenticate` line behind.
 
 ## Extension seams
 

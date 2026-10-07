@@ -7,6 +7,8 @@
 # Usage: scripts/python-client-tests.sh            run on this host (needs Python 3.11+ with venv)
 #        scripts/python-client-tests.sh --docker   run in the CI Rust image with Debian's Python,
 #                                                  for hosts without Python (Windows)
+#   Type check (not a step; install mypy in a throwaway venv first), from examples/python:
+#     mypy --platform linux transitus && mypy --platform win32 transitus
 #   TRANSITUS_PYTHON               interpreter to use on this host (default: python3, then python)
 #   TRANSITUS_RPC_FIXTURE          prebuilt rpc_fixture binary (CI builds it in a separate job);
 #                                  without it the script builds the example with cargo

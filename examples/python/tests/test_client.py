@@ -20,7 +20,7 @@ from unittest import mock
 # Local packages
 import transitus
 from transitus import ConnectionClosedError, NotRunningError, RpcError, TransitusClient, UntrustedServerError
-from transitus._transport import WindowsIdentity, open_channel
+from transitus._transport import open_channel
 
 # endregion
 
@@ -164,7 +164,7 @@ class ScopeAndAuthTests(ServerTestCase):
 
 	@unittest.skipUnless(sys.platform == "win32", "the Windows check compares the pipe server's user SID")
 	def test_a_pipe_served_by_another_user_is_not_trusted(self) -> None:
-		with mock.patch.object(WindowsIdentity, "current_user_sid", return_value="S-1-5-18"), self.assertRaises(UntrustedServerError):
+		with mock.patch("transitus._transport.WindowsIdentity.current_user_sid", return_value="S-1-5-18"), self.assertRaises(UntrustedServerError):
 			TransitusClient.connect(self.server.info["endpoint"], self.server.info["owner_token"])
 
 	def test_the_endpoint_and_token_file_come_from_the_environment(self) -> None:

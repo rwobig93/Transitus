@@ -7,7 +7,8 @@
 //!   into a stored session, and the admin lock rules ([`FieldPolicy`]);
 //! - [`general`] and [`protocol_tabs`] hold the draft and the view of each tab
 //!   ([`protocol_tabs`] has the protocol registry and how a protocol item adds fields);
-//! - [`profiles`] builds the "use default" profile selectors;
+//! - [`profiles`] builds the "use default" profile selectors, and [`terminal`] holds the
+//!   General tab's terminal profile and logging choices;
 //! - [`store`] loads the pickers' choices and saves through 2-2's typed stores;
 //! - [`state`] is the loaded dialog (tabs, save and cancel flow), free of iced;
 //! - this file is the thin shell: [`SessionEditor`] owns the open dialog, loads its data
@@ -40,6 +41,7 @@ mod profiles;
 mod protocol_tabs;
 mod state;
 mod store;
+mod terminal;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -853,6 +855,40 @@ mod tests {
         assert!(ids[ids.len() - 2].is_none(), "Cancel is just before it");
 
         // Tab reaches every one of them, in that order.
+        let mut seen = Vec::new();
+        for _ in 0..order.len() {
+            ui.tab();
+            seen.push(ui.focused_position().expect("something has focus"));
+        }
+        assert_eq!(seen, (0..order.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn tab_reaches_the_four_terminal_choices_of_a_terminal_protocol_only() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let ssh = view(&editor).focusables().len();
+        let _ = editor.update(Message::Edit(Edit::Kind(ProtocolKind::Rdp)));
+        let rdp = view(&editor).focusables().len();
+        let _ = editor.update(Message::Edit(Edit::Kind(ProtocolKind::Telnet)));
+        let telnet = view(&editor).focusables().len();
+        let _ = editor.update(Message::Edit(Edit::Kind(ProtocolKind::Serial)));
+        let serial = view(&editor).focusables().len();
+
+        assert_eq!(
+            ssh,
+            rdp + 4,
+            "profiles x3 and logging come after the jump host"
+        );
+        assert_eq!(telnet, ssh);
+        assert_eq!(
+            serial,
+            ssh - 3,
+            "no host, port or jump host, but the terminal group"
+        );
+
+        let mut ui = view(&editor);
+        let order = ui.focusables();
         let mut seen = Vec::new();
         for _ in 0..order.len() {
             ui.tab();

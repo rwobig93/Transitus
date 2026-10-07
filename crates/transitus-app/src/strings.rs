@@ -911,6 +911,27 @@ pub fn editor_error(error: &EditorError) -> String {
     }
 }
 
+// Session editor: terminal settings (17-40)
+pub const EDITOR_GROUP_TERMINAL: &str = "Terminal";
+pub const EDITOR_LABEL_COLOR_PROFILE: &str = "Color profile";
+pub const EDITOR_LABEL_HIGHLIGHT_PROFILE: &str = "Highlight profile";
+pub const EDITOR_LABEL_KEEPALIVE_PROFILE: &str = "Keepalive profile";
+pub const EDITOR_LABEL_SESSION_LOGGING: &str = "Logging";
+
+/// The "Use default" entry of a profile picker, naming the profile that is the default.
+pub fn editor_use_default_named(name: &str) -> String {
+    format!("Use default ({name})")
+}
+
+pub const fn session_logging_label(logging: transitus_core::model::SessionLogging) -> &'static str {
+    use transitus_core::model::SessionLogging;
+    match logging {
+        SessionLogging::Inherit => "Use the app setting",
+        SessionLogging::Off => "Off for this session",
+        SessionLogging::On => "On for this session",
+    }
+}
+
 // --- Window modes and multiple windows (4-7) ---
 pub const LABEL_WINDOW_MODE: &str = "Window mode";
 

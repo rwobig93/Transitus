@@ -6,12 +6,17 @@
 //! entry per stored profile. It references profiles by id only; creating and editing profiles
 //! is 4-9's job.
 //!
-//! One generic function serves every profile type. The SSH algorithm profile is the only
-//! per-session profile field in `transitus_core::model::Session` today; the color, highlight,
-//! keepalive and button bar fields land with the items that add them, and each reuses
-//! [`profile_options`] with its own id type.
+//! One generic function serves every profile type: the SSH algorithm profile and the color,
+//! highlight and keepalive profiles of the terminal settings each call [`profile_options`] with
+//! their own id type.
+
+use transitus_core::model::{
+    ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId, KeepaliveProfile,
+    KeepaliveProfileId, SshConfigProfile, SshConfigProfileId,
+};
 
 use super::fields::Choice;
+use crate::dialogs::profile_editors::defaults::DefaultProfiles;
 use crate::strings;
 
 /// A stored profile as the selector needs it: its id and the name to show.
@@ -21,7 +26,28 @@ pub struct ProfileInfo<Id> {
     pub name: String,
 }
 
-/// The choices for a selector whose current value is `selected`.
+/// The default profile of each type, as saved by the profile editors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultIds {
+    pub color: Option<ColorProfileId>,
+    pub highlight: Option<HighlightProfileId>,
+    pub keepalive: Option<KeepaliveProfileId>,
+    pub ssh_config: Option<SshConfigProfileId>,
+}
+
+impl DefaultIds {
+    pub fn read(defaults: &impl DefaultProfiles) -> Self {
+        Self {
+            color: defaults.default_id::<ColorProfile>(),
+            highlight: defaults.default_id::<HighlightProfile>(),
+            keepalive: defaults.default_id::<KeepaliveProfile>(),
+            ssh_config: defaults.default_id::<SshConfigProfile>(),
+        }
+    }
+}
+
+/// The choices for a selector whose current value is `selected`. The first entry, "Use default",
+/// names the profile `default` when it is among `profiles`.
 ///
 /// A `selected` profile that is not among `profiles` (it was deleted, or its file cannot be
 /// read) stays a choice, labelled as missing, so opening and saving the session does not
@@ -29,10 +55,17 @@ pub struct ProfileInfo<Id> {
 pub fn profile_options<Id: Copy + PartialEq>(
     profiles: &[ProfileInfo<Id>],
     selected: Option<Id>,
+    default: Option<Id>,
 ) -> Vec<Choice<Option<Id>>> {
+    let use_default = default
+        .and_then(|id| profiles.iter().find(|profile| profile.id == id))
+        .map_or_else(
+            || strings::EDITOR_USE_DEFAULT.to_owned(),
+            |profile| strings::editor_use_default_named(&profile.name),
+        );
     let mut options = vec![Choice {
         value: None,
-        label: strings::EDITOR_USE_DEFAULT.to_owned(),
+        label: use_default,
     }];
     options.extend(profiles.iter().map(|profile| Choice {
         value: Some(profile.id),
@@ -66,7 +99,7 @@ mod tests {
     fn use_default_comes_first_and_stores_no_profile() {
         let profiles = [info("Modern"), info("Legacy")];
 
-        let options = profile_options(&profiles, None);
+        let options = profile_options(&profiles, None, None);
 
         assert_eq!(options[0].value, None);
         assert_eq!(options[0].label, strings::EDITOR_USE_DEFAULT);
@@ -79,7 +112,7 @@ mod tests {
         let profiles = [info("Modern")];
         let gone = SshConfigProfileId::random();
 
-        let options = profile_options(&profiles, Some(gone));
+        let options = profile_options(&profiles, Some(gone), None);
 
         let missing = options.last().expect("an option");
         assert_eq!(missing.value, Some(gone));
@@ -90,8 +123,30 @@ mod tests {
     fn a_present_selected_profile_is_not_duplicated() {
         let profiles = [info("Modern")];
 
-        let options = profile_options(&profiles, Some(profiles[0].id));
+        let options = profile_options(&profiles, Some(profiles[0].id), None);
 
         assert_eq!(options.len(), 2);
+    }
+
+    #[test]
+    fn use_default_names_the_default_profile_when_there_is_one() {
+        let profiles = [info("Legacy"), info("Modern")];
+
+        let options = profile_options(&profiles, None, Some(profiles[1].id));
+
+        assert_eq!(options[0].value, None);
+        assert_eq!(options[0].label, "Use default (Modern)");
+        assert_eq!(options.len(), 3, "the entry is not an extra choice");
+    }
+
+    #[test]
+    fn use_default_stays_plain_without_a_default_or_when_it_is_not_listed() {
+        let profiles = [info("Modern")];
+
+        let none = profile_options(&profiles, None, None);
+        let unlisted = profile_options(&profiles, None, Some(SshConfigProfileId::random()));
+
+        assert_eq!(none[0].label, strings::EDITOR_USE_DEFAULT);
+        assert_eq!(unlisted[0].label, strings::EDITOR_USE_DEFAULT);
     }
 }

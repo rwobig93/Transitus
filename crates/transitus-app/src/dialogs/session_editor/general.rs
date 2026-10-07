@@ -1,4 +1,5 @@
-//! The General tab: name, folder, protocol, host, port, vault credential and jump host.
+//! The General tab: name, folder, protocol, host, port, vault credential, jump host and, for
+//! protocols with a terminal, the terminal profiles and logging ([`super::terminal`]).
 //!
 //! [`GeneralForm`] is the draft (plain data, no iced): it validates itself and writes itself
 //! into a stored [`Session`]; [`view`] is the thin iced rendering.
@@ -29,6 +30,7 @@ use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
 use super::store::{EditorContext, References, jump_loops};
+use super::terminal::{self, TerminalForm};
 use super::{Message, NAME_ID};
 use crate::panels::session_tree::validate_name;
 use crate::strings;
@@ -58,6 +60,7 @@ pub struct GeneralForm {
     pub port: String,
     pub credential: Option<CredentialRef>,
     pub jump: JumpDraft,
+    pub terminal: TerminalForm,
     /// The stored session's HTTP or SOCKS proxy, if it has one; see [`JumpDraft::Kept`].
     kept_proxy: Option<ProxyRef>,
 }
@@ -74,6 +77,7 @@ impl GeneralForm {
             port: port_text(protocol.default_port()),
             credential: None,
             jump: JumpDraft::None,
+            terminal: TerminalForm::default(),
             kept_proxy: None,
         }
     }
@@ -94,6 +98,7 @@ impl GeneralForm {
             port,
             credential: session.protocol.credential(),
             jump,
+            terminal: TerminalForm::from_session(session),
             kept_proxy,
         }
     }
@@ -211,6 +216,7 @@ impl GeneralForm {
                 JumpDraft::Kept => self.kept_proxy.clone(),
             };
         }
+        self.terminal.apply(session, self.protocol, policy);
     }
 }
 
@@ -484,6 +490,10 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             shown_jump,
             move || choice_list(jumps, Some(&current_jump), |v| Message::Edit(Edit::Jump(v))),
         ));
+    }
+
+    if TerminalForm::applies_to(general.protocol) {
+        content = content.push(terminal::view(fields, context));
     }
 
     content.into()
@@ -783,9 +793,8 @@ mod tests {
                     jump: None,
                 })
                 .collect(),
-            ssh_profiles: Vec::new(),
             credentials,
-            smartcard_readers: Vec::new(),
+            ..EditorContext::default()
         }
     }
 

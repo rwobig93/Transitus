@@ -975,7 +975,11 @@ fn ssh_view<'a>(
     })
     .to_vec();
     let shown_auth = strings::ssh_auth_label(&form.auth_method).to_owned();
-    let profiles = profile_options(&context.ssh_profiles, form.algorithm_profile);
+    let profiles = profile_options(
+        &context.ssh_profiles,
+        form.algorithm_profile,
+        context.defaults.ssh_config,
+    );
     let shown_profile = profiles
         .iter()
         .find(|choice| choice.value == form.algorithm_profile)

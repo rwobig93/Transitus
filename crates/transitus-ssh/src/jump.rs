@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpStream;
+use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, ProxyRef, Session, SessionId, SshSessionConfig,
 };
@@ -136,8 +137,8 @@ pub struct ProxyHop {
     pub port: u16,
     /// Vault password entry for proxy authentication.
     pub credential: Option<CredentialRef>,
-    /// Proxy username. The model's `ProxyRef`/`ProxyConfig` have no username field, so hops
-    /// resolved from them leave this `None` and the [`ChainEnvironment`] supplies one.
+    /// Proxy username from the `ProxyRef`. The app-wide `ProxyConfig` has none, so hops
+    /// resolved from it leave this `None` and the [`ChainEnvironment`] supplies one.
     pub username: Option<String>,
 }
 
@@ -162,26 +163,47 @@ impl ProxyHop {
         self
     }
 
-    /// `ProxyRef::Http`/`Socks` as a hop (SOCKS means SOCKS5); `None` for
-    /// `ProxyRef::Session`, which is a jump host.
+    /// `ProxyRef::Http`/`Socks` as a hop, speaking the SOCKS version the reference names;
+    /// `None` for `ProxyRef::Session`, which is a jump host.
     pub fn from_proxy_ref(proxy: &ProxyRef) -> Option<Self> {
-        let (protocol, host, port, credential) = match proxy {
+        let (protocol, host, port, credential, username) = match proxy {
             ProxyRef::Session(_) => return None,
             ProxyRef::Http {
                 host,
                 port,
                 credential,
-            } => (ProxyProtocol::HttpConnect, host, port, credential),
+                username,
+            } => (ProxyProtocol::HttpConnect, host, port, credential, username),
             ProxyRef::Socks {
                 host,
                 port,
                 credential,
-            } => (ProxyProtocol::Socks5, host, port, credential),
+                username,
+                version,
+            } => (
+                ProxyProtocol::from(*version),
+                host,
+                port,
+                credential,
+                username,
+            ),
         };
         Some(Self {
             credential: *credential,
+            username: username.clone(),
             ..Self::new(protocol, host.clone(), *port)
         })
+    }
+
+    /// SOCKS4/4a send the user name as the user id and have no password, so there is no
+    /// vault entry to resolve: the hop's own name stands in as the credentials.
+    fn user_id(&self) -> Option<ProxyCredentials> {
+        let name = self.username.as_ref()?;
+        matches!(
+            self.protocol,
+            ProxyProtocol::Socks4 | ProxyProtocol::Socks4a
+        )
+        .then(|| ProxyCredentials::new(name.clone(), Secret::new(String::new())))
     }
 
     /// The app-wide custom proxy (2-3 settings) as a hop.
@@ -815,7 +837,8 @@ impl ChainConnector {
             .env
             .proxy_credentials(hop)
             .await
-            .map_err(ProxyError::from)?;
+            .map_err(ProxyError::from)?
+            .or_else(|| hop.user_id());
         let mut client = ProxyClient::new(hop.protocol);
         if let Some(credentials) = credentials {
             client = client.with_credentials(credentials);
@@ -990,7 +1013,9 @@ impl Drop for ConnectedHops {
 mod tests {
     use std::sync::Mutex;
 
-    use transitus_core::model::{FolderId, SshAuthMethod, TelnetSessionConfig, TerminalSettings};
+    use transitus_core::model::{
+        FolderId, SocksVersion, SshAuthMethod, TelnetSessionConfig, TerminalSettings,
+    };
     use transitus_core::settings::ProxyKind;
 
     use super::*;
@@ -1167,11 +1192,7 @@ mod tests {
         let a = ssh_session(
             "A",
             22,
-            Some(ProxyRef::Http {
-                host: "proxy.corp".into(),
-                port: 3128,
-                credential: Some(credential),
-            }),
+            Some(ProxyRef::http("proxy.corp", 3128, Some(credential))),
         );
         let t = ssh_session("T", 22, Some(ProxyRef::Session(a.id)));
         let sessions = store(&[&a, &t]);
@@ -1201,6 +1222,71 @@ mod tests {
             ResolveOptions::from_proxy_mode(&ProxyMode::System),
             ResolveOptions::default()
         );
+    }
+
+    fn hop_of(proxy: ProxyRef) -> ProxyHop {
+        ProxyHop::from_proxy_ref(&proxy).expect("a proxy hop")
+    }
+
+    #[test]
+    fn a_proxy_ref_maps_to_the_hop_protocol_user_name_and_credential() {
+        let credential = CredentialRef::random();
+        let http = hop_of(ProxyRef::Http {
+            host: "h".into(),
+            port: 8080,
+            credential: Some(credential),
+            username: Some("alice".into()),
+        });
+        assert_eq!(http.protocol, ProxyProtocol::HttpConnect);
+        assert_eq!(http.username.as_deref(), Some("alice"));
+        assert_eq!(http.credential, Some(credential));
+
+        let socks = |version, credential, username: Option<&str>| {
+            hop_of(ProxyRef::Socks {
+                host: "s".into(),
+                port: 1080,
+                credential,
+                username: username.map(str::to_owned),
+                version,
+            })
+        };
+        assert_eq!(
+            socks(SocksVersion::V4, None, Some("bob")).protocol,
+            ProxyProtocol::Socks4
+        );
+        let v4a = socks(SocksVersion::V4a, None, Some("bob"));
+        assert_eq!(v4a.protocol, ProxyProtocol::Socks4a);
+        assert_eq!(v4a.username.as_deref(), Some("bob"));
+        let v5 = socks(SocksVersion::V5, Some(credential), Some("carol"));
+        assert_eq!(v5.protocol, ProxyProtocol::Socks5);
+        assert_eq!(v5.username.as_deref(), Some("carol"));
+        assert_eq!(v5.credential, Some(credential));
+        assert_eq!(
+            hop_of(ProxyRef::socks("s", 1, None)).protocol,
+            ProxyProtocol::Socks5
+        );
+        assert_eq!(hop_of(ProxyRef::socks("s", 1, None)).username, None);
+    }
+
+    #[test]
+    fn only_socks4_hops_send_a_user_name_without_a_credential() {
+        let user_id = |protocol, username: Option<&str>| {
+            let mut hop = ProxyHop::new(protocol, "p", 1);
+            hop.username = username.map(str::to_owned);
+            hop.user_id()
+                .map(|credentials| credentials.username().to_owned())
+        };
+        assert_eq!(
+            user_id(ProxyProtocol::Socks4, Some("bob")).as_deref(),
+            Some("bob")
+        );
+        assert_eq!(
+            user_id(ProxyProtocol::Socks4a, Some("bob")).as_deref(),
+            Some("bob")
+        );
+        assert_eq!(user_id(ProxyProtocol::Socks4, None), None);
+        assert_eq!(user_id(ProxyProtocol::Socks5, Some("bob")), None);
+        assert_eq!(user_id(ProxyProtocol::HttpConnect, Some("bob")), None);
     }
 
     #[test]

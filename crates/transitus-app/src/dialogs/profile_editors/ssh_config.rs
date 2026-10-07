@@ -121,7 +121,7 @@ struct Draft {
     host_key: Vec<String>,
     cipher: Vec<String>,
     mac: Vec<String>,
-    compression: bool,
+    compression: Vec<String>,
     allow_legacy: bool,
 }
 
@@ -132,7 +132,7 @@ impl Draft {
             host_key: profile.host_key_algorithms.clone(),
             cipher: profile.ciphers.clone(),
             mac: profile.macs.clone(),
-            compression: profile.compression,
+            compression: profile.compression.clone(),
             allow_legacy: profile.allow_legacy,
         }
     }
@@ -164,7 +164,7 @@ impl Draft {
         profile.host_key_algorithms = self.host_key.clone();
         profile.ciphers = self.cipher.clone();
         profile.macs = self.mac.clone();
-        profile.compression = self.compression;
+        profile.compression = self.compression.clone();
         profile.allow_legacy = self.allow_legacy;
         profile
     }
@@ -306,7 +306,7 @@ impl ProfileEditor for SshConfigEditor {
                     list.swap(index, index + 1);
                 }
             }
-            Edit::Compression(on) => self.draft.compression = on,
+            Edit::Compression(on) => self.draft.compression = SshConfigProfile::compression_for(on),
             Edit::AllowLegacy(on) => self.draft.allow_legacy = on,
         }
     }
@@ -371,7 +371,7 @@ impl ProfileEditor for SshConfigEditor {
         content
             .push(
                 column![
-                    key_check(self.draft.compression)
+                    key_check(self.profile().compression_enabled())
                         .label(strings::SSH_COMPRESSION)
                         .on_toggle(Edit::Compression),
                     text(strings::SSH_COMPRESSION_NOTE)
@@ -750,19 +750,19 @@ mod tests {
     }
 
     #[test]
-    fn compression_is_the_cores_flag_and_marks_the_draft_dirty() {
+    fn compression_toggle_picks_the_canonical_list_and_marks_the_draft_dirty() {
         let base = blank();
         let mut editor = SshConfigEditor::open(&base);
 
         editor.edit(Edit::Compression(true));
         assert!(editor.is_dirty());
         let built = editor.build(&base).expect("valid");
-        assert!(built.compression);
+        assert!(built.compression_enabled());
         assert!(AlgorithmProfile::from_core(&built).is_ok());
 
         editor.edit(Edit::Compression(false));
         assert!(!editor.is_dirty());
-        assert!(!editor.build(&base).expect("valid").compression);
+        assert!(!editor.build(&base).expect("valid").compression_enabled());
     }
 
     #[test]
@@ -910,7 +910,7 @@ mod tests {
             shell.update(ShellMessage::Select(id), &mut env);
             let editor = shell.editor().expect("open");
             assert!(!editor.is_dirty());
-            assert!(editor.draft.compression);
+            assert!(editor.profile().compression_enabled());
             assert_eq!(editor.draft.cipher.len(), blank().ciphers.len() - 1);
 
             // The session editor's SSH selector lists the profiles of this same store

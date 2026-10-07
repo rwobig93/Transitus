@@ -27,7 +27,7 @@ use std::time::Duration;
 use base64ct::{Base64, Encoding};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::settings::ProxyKind;
 use transitus_vault::EntryKind;
 use zeroize::Zeroizing;
@@ -94,6 +94,16 @@ impl From<ProxyKind> for ProxyProtocol {
     }
 }
 
+impl From<SocksVersion> for ProxyProtocol {
+    fn from(version: SocksVersion) -> Self {
+        match version {
+            SocksVersion::V5 => ProxyProtocol::Socks5,
+            SocksVersion::V4 => ProxyProtocol::Socks4,
+            SocksVersion::V4a => ProxyProtocol::Socks4a,
+        }
+    }
+}
+
 /// Username and password for one proxy handshake. The password is a [`Secret`] and zeroizes
 /// on drop; `Debug` prints neither field.
 pub struct ProxyCredentials {
@@ -109,8 +119,8 @@ impl ProxyCredentials {
         }
     }
 
-    /// Resolves `credential` (a vault password entry) at the moment it is needed. The model
-    /// (2-1 `ProxyRef`, 2-3 `ProxyConfig`) stores no proxy username, so the caller supplies it.
+    /// Resolves `credential` (a vault password entry) at the moment it is needed. The caller
+    /// supplies the user name: the hop's own, or one from its environment.
     pub async fn from_vault(
         provider: &dyn CredentialProvider,
         credential: CredentialRef,

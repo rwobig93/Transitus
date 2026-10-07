@@ -720,11 +720,7 @@ mod tests {
 
     #[test]
     fn a_stored_http_proxy_survives_a_round_trip_unless_replaced() {
-        let proxy = ProxyRef::Http {
-            host: "proxy.example".to_owned(),
-            port: 3128,
-            credential: None,
-        };
+        let proxy = ProxyRef::http("proxy.example", 3128, None);
         let stored = stored_ssh(Some(proxy.clone()), None);
         let mut form = GeneralForm::from_session(&stored);
         assert_eq!(form.jump, JumpDraft::Kept);

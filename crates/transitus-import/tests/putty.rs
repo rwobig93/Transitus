@@ -88,11 +88,7 @@ fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
     assert_eq!(ssh.auth_method, SshAuthMethod::PublicKey);
     assert_eq!(
         ssh.proxy,
-        Some(ProxyRef::Http {
-            host: "proxy.example.invalid".into(),
-            port: 3128,
-            credential: None,
-        })
+        Some(ProxyRef::http("proxy.example.invalid", 3128, None))
     );
 
     let ProtocolConfig::Telnet(telnet) = &session(bundle, "router").protocol else {

@@ -831,11 +831,7 @@ mod tests {
     #[test]
     fn every_protocol_variant_carries_credential_and_applicable_proxy() {
         let credential = CredentialRef::random();
-        let proxy = ProxyRef::Http {
-            host: "proxy.example".into(),
-            port: 3128,
-            credential: None,
-        };
+        let proxy = ProxyRef::http("proxy.example", 3128, None);
 
         let variants = [
             ProtocolConfig::Ssh(SshSessionConfig {

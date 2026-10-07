@@ -212,7 +212,7 @@ impl ProfileKind for SshConfigProfile {
             host_key_algorithms: modern.host_key_algorithms,
             ciphers: modern.ciphers,
             macs: modern.macs,
-            compression: false,
+            compression: modern.compression,
             allow_legacy: false,
             schema_version: Self::SCHEMA_VERSION,
         }

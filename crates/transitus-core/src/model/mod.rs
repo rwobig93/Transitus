@@ -25,7 +25,7 @@ pub use highlight_profile::{HighlightProfile, HighlightProfileId, HighlightRule,
 pub use keepalive_profile::{
     CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, KeyNameError,
 };
-pub use proxy_ref::ProxyRef;
+pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyRef, ProxyRefError, SocksVersion};
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,

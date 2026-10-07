@@ -245,16 +245,16 @@ impl Sample {
             host_key_algorithms: vec![],
             ciphers: vec![],
             macs: vec![],
-            compression: false,
+            compression: SshConfigProfile::compression_for(false),
             allow_legacy: false,
             schema_version: SshConfigProfile::SCHEMA_VERSION,
         };
         let mut jump = ssh_session("jump", other.id);
-        ssh_config(&mut jump).proxy = Some(ProxyRef::Http {
-            host: "proxy.example".into(),
-            port: 8080,
-            credential: Some(proxy_credential),
-        });
+        ssh_config(&mut jump).proxy = Some(ProxyRef::http(
+            "proxy.example",
+            8080,
+            Some(proxy_credential),
+        ));
         let mut web = ssh_session("web", child.id);
         let ssh = ssh_config(&mut web);
         ssh.credential = Some(session_credential);

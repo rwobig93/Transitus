@@ -359,16 +359,8 @@ impl SessionMapper {
         Ok(match method {
             0 | -1 => None,
             // SOCKS5 only: a SOCKS4 proxy cannot be expressed.
-            2 => Some(ProxyRef::Socks {
-                host: host()?,
-                port,
-                credential: None,
-            }),
-            3 => Some(ProxyRef::Http {
-                host: host()?,
-                port,
-                credential: None,
-            }),
+            2 => Some(ProxyRef::socks(host()?, port, None)),
+            3 => Some(ProxyRef::http(host()?, port, None)),
             _ => return Err(Stop::Skip("ProxyMethod")),
         })
     }

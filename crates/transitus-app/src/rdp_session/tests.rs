@@ -131,11 +131,7 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
 
 #[test]
 fn sessions_behind_a_proxy_are_refused_instead_of_connected_directly() {
-    let proxy = ProxyRef::Http {
-        host: "proxy".into(),
-        port: 3128,
-        credential: None,
-    };
+    let proxy = ProxyRef::http("proxy", 3128, None);
     let session = saved(rdp(RdpSecurity::Nla, Some(proxy)));
     assert!(matches!(
         RdpTarget::from_session(&session, &ProxyMode::System),

@@ -38,6 +38,6 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 
 ## Known gaps
 
-- No policy key exists for legacy SSH algorithms, SSH port forwarding or turning diagnostic logging off, and `LogLevel` is accepted but not yet applied
+- No policy key exists for legacy SSH algorithms, SSH port forwarding or turning diagnostic logging off
 - The Group Policy template has not been loaded into the Group Policy editor yet, and there is no Intune or MDM mapping
 - The Windows binaries are not Authenticode-signed

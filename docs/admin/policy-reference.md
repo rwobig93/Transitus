@@ -35,7 +35,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | OSC 52 clipboard write | `Osc52Policy` (string) | `osc52_policy` | `Deny`, `Prompt`, `Allow` | `Allow` |
 | Local automation API | `LocalApiEnabled` (DWORD) | `local_api_enabled` | `0` or `1`, `false` or `true` | on |
 | Default proxy | `ProxyMode` (string), plus `ProxyKind`, `ProxyHost`, `ProxyPort` | `proxy` | `System`, or `Custom` with kind, host and port | `System` |
-| Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` |
+| Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` (applied at start-up, restart to change) |
 | PKCS#11 module | `Pkcs11ModulePath` (string) | `pkcs11_module_path` | a file path | auto-discovery |
 | RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or any other number, `false` or `true` | allowed |
 | RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or any other number, `false` or `true` | allowed |
@@ -167,7 +167,7 @@ These are enforced inside the code but have no registry value or TOML key, so an
 | --- | --- |
 | Legacy SSH algorithms | The SSH layer can forbid every legacy-flagged profile (`AlgorithmPolicy`), but the app always passes the default (nothing forbidden), and nothing reads policy for it. Legacy algorithms are opt-in per algorithm profile and show a warning |
 | SSH port forwarding | `ForwardPolicy` exists in `transitus-ssh` and the app does not use it |
-| Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value (and is not applied yet). Session transcript logging has its own switch, `SessionLoggingDefault` |
+| Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value. Session transcript logging has its own switch, `SessionLoggingDefault` |
 | Terminal strict mode | A fixed `false` in the app (`ADMIN_STRICT` in `settings_screen.rs`) |
 | OSC 52 read, window title report, terminal replies | Always denied or validated, not configurable |
 | Kerberos credential delegation | Off by default and chosen per session |

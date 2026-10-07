@@ -152,7 +152,7 @@ The steps below turn update checks off and confirm that Transitus accepted the p
 | Accepting changed server identities | `ForbidChangedIdentityUpdate` = 1 | [changed-identity-policy.md](changed-identity-policy.md) |
 | RDP clipboard, drives, smart cards | `RdpClipboard`, `RdpDriveRedirection`, `RdpSmartCardRedirection` = 0 | [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) |
 | Legacy SSH algorithms | not available | No policy key exists, see [policy-reference.md](policy-reference.md#controls-that-have-no-policy-key) |
-| Diagnostic logging | not available | `LogLevel` has no off value and is not applied yet |
+| Diagnostic logging | not available | `LogLevel` has no off value |
 
 ## Proxy configuration
 

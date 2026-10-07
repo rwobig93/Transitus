@@ -552,6 +552,43 @@ fn an_allocation_past_the_memory_limit_ends_the_run() {
     assert!(!output(&log).contains(&"allocated".to_owned()));
 }
 
+/// `RLIMIT_CPU` ends a busy loop long before the wall clock would, and the run reports the CPU
+/// time stop.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_loop_is_ended_by_the_cpu_limit() {
+    let Some(python) = test_python("a_busy_loop_is_ended_by_the_cpu_limit") else {
+        return;
+    };
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+    let limits = Limits {
+        cpu_time: Some(Duration::from_secs(1)),
+        ..limits(Duration::from_secs(120))
+    };
+    let started = Instant::now();
+
+    let error = server
+        .run(
+            &python,
+            "busy.py",
+            "import os\nprint(f'pid={os.getpid()}')\nwhile True:\n    pass\n",
+            limits,
+            CancelToken::new(),
+            log.clone(),
+        )
+        .expect_err("over the CPU limit");
+
+    assert_eq!(error.kind, ErrorKind::ResourceLimit, "{error}");
+    assert!(error.message.contains("CPU time"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(30), "{error}");
+    let pid = wait_for_line(&log, "pid=");
+    assert!(
+        !Path::new("/proc").join(pid).exists(),
+        "the interpreter is still running"
+    );
+}
+
 /// The Job Object reports the breach, so even a script that catches `MemoryError` is ended.
 #[cfg(windows)]
 #[test]

@@ -92,7 +92,7 @@ impl ProcessTree {
             | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
         // In 100 ns units.
         info.BasicLimitInformation.PerJobUserTimeLimit =
-            i64::try_from(limits.wall_clock.as_nanos() / 100).map_or(i64::MAX, |time| time.max(1));
+            i64::try_from(limits.cpu_limit().as_nanos() / 100).map_or(i64::MAX, |time| time.max(1));
         info.BasicLimitInformation.ActiveProcessLimit = Self::MAX_PROCESSES;
         info.JobMemoryLimit = limits.memory_bytes;
         set_info(&job, JobObjectExtendedLimitInformation, &info)?;

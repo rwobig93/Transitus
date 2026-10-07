@@ -1,7 +1,7 @@
 //! Unix: the interpreter starts in a process group of its own, with rlimits set between fork and
 //! exec so they hold before any script code runs and are inherited by everything it starts:
 //! private writable memory (`RLIMIT_DATA`, the run's memory limit per process), CPU time
-//! (`RLIMIT_CPU`, the wall clock as a backstop) and open files (`RLIMIT_NOFILE`). `RLIMIT_DATA`
+//! (`RLIMIT_CPU`, the CPU time limit - the wall clock unless shorter - as a backstop) and open files (`RLIMIT_NOFILE`). `RLIMIT_DATA`
 //! rather than `RLIMIT_AS`: like the Job Object's committed-memory limit on Windows it counts what
 //! the process allocates, not reserved address space or mapped libraries and locale archives,
 //! which would fail ordinary scripts (a thread alone reserves tens of MiB). Limits only ever go
@@ -39,7 +39,7 @@ impl ProcessTree {
     /// Spawns `command` as the leader of a new process group, under `limits`.
     pub(super) fn spawn(command: &mut Command, limits: &Limits) -> io::Result<(Child, Self)> {
         let memory = u64::try_from(limits.memory_bytes).unwrap_or(u64::MAX);
-        let cpu = limits.wall_clock.as_secs().max(1);
+        let cpu = limits.cpu_limit().as_secs().max(1);
         command.process_group(0);
         // SAFETY: the hook runs in the forked child before exec and only makes raw syscalls
         // (getrlimit, setrlimit, prctl), which are async-signal-safe; it allocates nothing.

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Runs clippy and the tests of the given workspace packages (or the whole workspace) on Linux,
 # inside the Rust image the CI uses, with the system libraries the workspace needs installed
-# (PC/SC and libudev headers, xkbcommon, SoftHSM2) and TRANSITUS_REQUIRE_SOFTHSM=1 so the
-# SoftHSM2-backed smart card tests are mandatory instead of skipped. For Windows hosts, where
-# neither SoftHSM2 nor Linux-only code paths can be exercised natively.
+# (PC/SC and libudev headers, xkbcommon, SoftHSM2, Python 3.11) and TRANSITUS_REQUIRE_SOFTHSM=1
+# and TRANSITUS_REQUIRE_PYTHON=1 so the SoftHSM2-backed smart card tests and the Python runner
+# tests (RLIMIT_CPU, process groups) are mandatory instead of skipped. For Windows hosts, where
+# neither SoftHSM2, Python 3.11 nor Linux-only code paths can be exercised natively.
 #
 # Usage: scripts/linux-check.sh <package> [<package>...]
 #        scripts/linux-check.sh --workspace     (everything except xtask's tests)
@@ -29,8 +30,9 @@ test_args="${TRANSITUS_LINUX_TEST_ARGS:-}"
 source_dir="$(pwd -W 2>/dev/null || pwd)"
 
 # apt packages: libpcsclite-dev (smart cards), softhsm2 (PKCS#11 tests), libxkbcommon-dev
-# (transitus-app), libudev-dev + pkg-config (FIDO through hidapi).
-apt_packages="libpcsclite-dev softhsm2 libxkbcommon-dev libudev-dev pkg-config"
+# (transitus-app), libudev-dev + pkg-config (FIDO through hidapi), python3 (3.11 in bookworm,
+# the Python runner tests).
+apt_packages="libpcsclite-dev softhsm2 python3 libxkbcommon-dev libudev-dev pkg-config"
 
 if [ "$1" = "--workspace" ]; then
     if [ "$#" -ne 1 ]; then
@@ -61,6 +63,7 @@ MSYS_NO_PATHCONV=1 docker run --rm \
     -v "${volume}-cargo:/usr/local/cargo/registry" \
     -e CARGO_TARGET_DIR=/target \
     -e TRANSITUS_REQUIRE_SOFTHSM=1 \
+    -e TRANSITUS_REQUIRE_PYTHON=1 \
     -w /src \
     "$image" \
     bash -c "set -euo pipefail

@@ -147,7 +147,7 @@ impl<'a> VtParserCase<'a> {
     }
 
     /// Reads the state back through the public accessors, so a stream that leaves the
-    /// parser in an odd state (bad anchors, huge titles, dangling hyperlink ranges) gets
+    /// parser in an odd state (bad anchors, huge titles, links on cut or erased cells) gets
     /// exercised by the code a UI would run next.
     fn probe(&self, parser: &mut TermParser) {
         let _ = (parser.title().len(), parser.icon_title().len());

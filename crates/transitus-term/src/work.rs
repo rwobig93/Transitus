@@ -62,8 +62,6 @@ impl Costs {
     const JOIN_BYTES_PER_UNIT: usize = 2;
     /// Extra per printed cell while an OSC 8 link is open (range upkeep).
     const OPEN_LINK: usize = 8;
-    /// Extra per printed cell while earlier link ranges are kept.
-    const LINK_RANGES: usize = 1;
 
     pub(crate) fn of(grid: &Grid) -> Self {
         Self {
@@ -111,7 +109,6 @@ impl Costs {
         let shift = insert.map_or(0, |col| 1 + self.cols.saturating_sub(col) / 64);
         let link = match link {
             LinkCost::None => 0,
-            LinkCost::Ranges => Self::LINK_RANGES,
             LinkCost::Open => Self::OPEN_LINK,
         };
         base + join + shift + link
@@ -122,7 +119,6 @@ impl Costs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinkCost {
     None,
-    Ranges,
     Open,
 }
 
@@ -159,7 +155,7 @@ mod tests {
                 > wide.print('x', 0, Some(4000), LinkCost::None)
         );
         assert!(
-            small.print('x', 0, None, LinkCost::Open) > small.print('x', 0, None, LinkCost::Ranges)
+            small.print('x', 0, None, LinkCost::Open) > small.print('x', 0, None, LinkCost::None)
         );
     }
 }

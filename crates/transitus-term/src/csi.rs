@@ -441,20 +441,13 @@ impl Performer {
 
     fn erase_display(&mut self, mode: u16) {
         let fill = self.fill();
-        let alt = self.grid.is_alt();
-        let first = self.grid.abs_row(&self.sb, 0);
         match mode {
             0 => self.grid.erase_in_display(EraseMode::ToEnd, fill),
             1 => self.grid.erase_in_display(EraseMode::ToStart, fill),
-            2 => {
-                self.grid.erase_in_display(EraseMode::All, fill);
-                self.links.clear_rows(alt, first..);
-            }
+            2 => self.grid.erase_in_display(EraseMode::All, fill),
             3 => {
                 self.sb.clear();
                 self.grid.retain_selection(&self.sb);
-                self.links
-                    .clear_rows(false, ..self.grid.abs_row(&self.sb, 0));
             }
             _ => {}
         }

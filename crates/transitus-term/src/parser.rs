@@ -41,7 +41,7 @@
 //! every other callback (controls, escape, CSI, OSC and DCS dispatch) and the
 //! end of [`TermParser::feed`] call first. A character only joins a run when
 //! printing it right away would be indistinguishable: US ASCII in GL, no insert
-//! mode, no open or remembered hyperlink, nothing before the cursor it could
+//! mode, no open hyperlink, nothing before the cursor it could
 //! form a cluster with, no pending wrap, and room left on the row. Anything
 //! else flushes and takes the general path (`print_general`). The work each
 //! queued character owes (one unit) is charged at the flush and counted
@@ -66,7 +66,7 @@ use crate::charset::{Charset, CharsetState};
 use crate::csi::{Modes, TabStops};
 use crate::gate::{ClipboardRead, ClipboardWrite, Query, SecurityGate, Verdict};
 use crate::grid::{AsciiRun, Grapheme, Grid};
-use crate::osc::{Hyperlink, HyperlinkStore, Palette, Titles};
+use crate::osc::{ActiveLink, Hyperlink, Palette, Titles};
 use crate::reflow::ReflowStatus;
 use crate::reply::ReplyChannel;
 use crate::scrollback::Scrollback;
@@ -146,7 +146,7 @@ pub(crate) struct Performer {
     pub(crate) tabs: TabStops,
     pub(crate) titles: Titles,
     pub(crate) palette: Palette,
-    pub(crate) links: HyperlinkStore,
+    pub(crate) link: ActiveLink,
     /// Per screen: primary, alternate.
     saved: [Option<SavedModes>; 2],
     /// Last printed character, for REP.
@@ -183,7 +183,7 @@ impl Performer {
             tabs,
             titles: Titles::default(),
             palette: Palette::default(),
-            links: HyperlinkStore::default(),
+            link: ActiveLink::default(),
             saved: [None; 2],
             last_char: None,
             dcs: Dcs::Idle,
@@ -279,7 +279,6 @@ impl Performer {
             self.saved[1] = None;
         } else {
             self.grid.swap_alt();
-            self.links.clear_alt();
             if save {
                 self.restore_cursor();
             }
@@ -331,7 +330,7 @@ impl Performer {
         self.last_char = None;
         self.dcs = Dcs::Idle;
         self.palette.reset_all();
-        self.links.clear();
+        self.link.close();
         if self.titles.reset() {
             self.push_event(TermEvent::TitleChanged);
         }
@@ -354,7 +353,7 @@ impl Performer {
 
     /// Starts a run of queued printable ASCII for [`Self::flush_run`] with the
     /// (charset-mapped) `c` when that is indistinguishable from printing it
-    /// now: US ASCII in GL, no insert mode, no hyperlink bookkeeping, nothing
+    /// now: US ASCII in GL, no insert mode, no open hyperlink, nothing
     /// before the cursor it could join and no pending wrap (see [`AsciiRun`]).
     /// Returns false, changing nothing, otherwise. Those conditions only
     /// change in methods that flush first, so they hold for the whole run and
@@ -373,7 +372,7 @@ impl Performer {
         self.run.is_empty()
             && self.charsets.is_identity()
             && !self.modes.insert
-            && self.links.print_cost() == LinkCost::None
+            && self.link.print_cost() == LinkCost::None
             && self.run.start(&self.grid, c)
     }
 
@@ -429,7 +428,7 @@ impl Performer {
     fn print_general(&mut self, c: char) {
         self.flush_run();
         let insert = self.modes.insert.then(|| self.grid.cursor().col);
-        let link = self.links.print_cost();
+        let link = self.link.print_cost();
         let cost = self.costs().print(c, self.last_cluster_len(), insert, link);
         self.work.charge(cost);
         if self.grid.cursor().pending_wrap {
@@ -445,7 +444,7 @@ impl Performer {
         self.grid.print(&mut self.sb, c);
         self.last_char = Some(c);
         self.capture(c);
-        self.links.on_print(&mut self.grid, &self.sb);
+        self.link.on_print(&mut self.grid);
     }
 }
 
@@ -645,14 +644,9 @@ impl TermParser {
         (&mut self.term.grid, &mut self.term.sb)
     }
 
-    /// Resizes (see [`Grid::resize`]); a column change drops hyperlink
-    /// ranges, since re-wrap moves text.
+    /// Resizes (see [`Grid::resize`]); hyperlinks travel with their cells.
     pub fn resize(&mut self, rows: usize, cols: usize) -> ReflowStatus {
-        let old_cols = self.term.grid.cols();
         let status = self.term.grid.resize(&mut self.term.sb, rows, cols);
-        if self.term.grid.cols() != old_cols {
-            self.term.links.clear_ranges();
-        }
         self.term.tabs.resize(self.term.grid.cols());
         status
     }
@@ -699,11 +693,16 @@ impl TermParser {
     }
 
     /// Hyperlink covering `col` of history row `abs_row` (see
-    /// [`Grid::abs_row`]) on the active screen. Ranges are advisory: they
-    /// follow printing and full-screen erase, not every in-place edit, so
-    /// the UI must show [`Hyperlink::uri`] rather than the cell text.
+    /// [`Grid::abs_row`]) on the active screen. The link is the one stored
+    /// on the cell, so it follows the text; the UI must still show
+    /// [`Hyperlink::uri`] rather than the cell text.
     pub fn hyperlink_at(&self, abs_row: u64, col: usize) -> Option<&Hyperlink> {
-        self.term.links.get(self.term.grid.is_alt(), abs_row, col)
+        let row = self.term.grid.history_row(&self.term.sb, abs_row)?;
+        if col < row.width() {
+            row.link(col)
+        } else {
+            None
+        }
     }
 
     /// Asks the gate whether the link at (`abs_row`, `col`) may be opened.
@@ -1105,7 +1104,7 @@ mod tests {
     /// Queued text is charged when it is written, but a call must stop exactly where
     /// it would have if every character had been charged on arrival. Text under an
     /// open link costs 9 units a character, so about 14 500 characters of it use up
-    /// the budget; RIS then drops the link ranges and a plain run (1 unit a
+    /// the budget; RIS then closes the link and a plain run (1 unit a
     /// character, queued) follows, so for some lengths the budget runs out inside
     /// the run, where the characters are not yet charged when `vte` asks.
     #[test]

@@ -423,7 +423,6 @@ impl Row {
     }
 
     /// The OSC 8 link of the cell at `col`.
-    #[cfg(test)]
     pub(crate) fn link(&self, col: usize) -> Option<&Hyperlink> {
         self.links
             .get(self.cell(col).link_slot())
@@ -504,7 +503,7 @@ impl Row {
             return;
         };
         let cell = self.make_cell(text, old.attr(), old.is_wide());
-        self.cells[col] = cell;
+        self.cells[col] = cell.with_link(old.link_slot());
     }
 
     /// Appends a grapheme copied from `src` (plus its spacer when wide).

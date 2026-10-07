@@ -1,5 +1,6 @@
-//! OSC 8 links stored on the cells: agreement with the row-keyed store where
-//! that is right, and the cases where only the cell storage follows the text.
+//! OSC 8 links stored on the cells: they follow their text through scrolls,
+//! line and character edits, reflow and the screen switch, and are read back
+//! through [`TermParser::hyperlink_at`].
 
 use std::sync::Arc;
 
@@ -45,39 +46,28 @@ fn mark(link: Option<&Hyperlink>) -> char {
     link.and_then(|l| l.uri.chars().last()).unwrap_or('.')
 }
 
-/// The link of each column of visible row `r` as the last character of its
-/// URI, or `.`.
+/// The link [`TermParser::hyperlink_at`] reports for each column of history
+/// row `abs`, as the last character of its URI, or `.`.
+fn marks_at(p: &TermParser, abs: u64) -> String {
+    (0..p.grid().cols())
+        .map(|c| mark(p.hyperlink_at(abs, c)))
+        .collect()
+}
+
 fn marks(p: &TermParser, r: usize) -> String {
-    let row = p.grid().row(r).expect("row");
-    (0..p.grid().cols()).map(|c| mark(row.link(c))).collect()
+    marks_at(p, p.grid().abs_row(p.scrollback(), r))
 }
 
 fn screen_marks(p: &TermParser) -> Vec<String> {
     (0..p.grid().rows()).map(|r| marks(p, r)).collect()
 }
 
-/// [`marks`] for every row of history and screen, as the cells store them.
+/// [`marks_at`] for every row of history and screen.
 fn stored_marks(p: &TermParser) -> Vec<String> {
     let (grid, sb) = (p.grid(), p.scrollback());
     let last = grid.abs_row(sb, grid.rows() - 1);
     (sb.first_abs()..=last)
-        .map(|abs| {
-            let row = grid.history_row(sb, abs).expect("row");
-            (0..grid.cols()).map(|c| mark(row.link(c))).collect()
-        })
-        .collect()
-}
-
-/// [`stored_marks`] as the row-keyed store reports them.
-fn ranged_marks(p: &TermParser) -> Vec<String> {
-    let (grid, sb) = (p.grid(), p.scrollback());
-    let last = grid.abs_row(sb, grid.rows() - 1);
-    (sb.first_abs()..=last)
-        .map(|abs| {
-            (0..grid.cols())
-                .map(|c| mark(p.hyperlink_at(abs, c)))
-                .collect()
-        })
+        .map(|abs| marks_at(p, abs))
         .collect()
 }
 
@@ -85,28 +75,80 @@ fn finish_reflow(p: &mut TermParser) {
     while p.reflow_step(64).is_pending() {}
 }
 
+/// The link of every cell of a small screen, tracked by hand: `.` for none.
+struct Shadow {
+    cells: Vec<Vec<char>>,
+}
+
+impl Shadow {
+    fn new(rows: usize, cols: usize) -> Self {
+        Self {
+            cells: vec![vec!['.'; cols]; rows],
+        }
+    }
+
+    fn rows(&self) -> Vec<String> {
+        self.cells.iter().map(|row| row.iter().collect()).collect()
+    }
+}
+
 #[test]
-fn stored_links_agree_with_the_row_keyed_store_on_random_streams() {
-    for seed in 0..60 {
+fn links_follow_random_edits_of_a_screen() {
+    const ROWS: usize = 6;
+    const COLS: usize = 10;
+    for seed in 0..80 {
         let mut rng = Rng::new(seed);
-        let mut p = parser(6, 10);
+        let mut p = parser(ROWS, COLS);
+        let mut shadow = Shadow::new(ROWS, COLS);
+        let mut active = '.';
         let mut stream = String::new();
-        for step in 0..150 {
+        for step in 0..120 {
+            let (r, c) = (rng.below(ROWS), rng.below(COLS));
+            let n = 1 + rng.below(COLS - c);
+            let goto = format!("\x1b[{};{}H", r + 1, c + 1);
             let piece = match rng.below(9) {
-                0 => open(char::from(b'A' + u8::try_from(rng.below(4)).unwrap_or(0))),
-                1 => CLOSE.to_string(),
-                2..=4 => (0..=rng.below(14))
-                    .map(|_| ['a', 'b', ' ', 'c', '-'][rng.below(5)])
-                    .collect(),
-                5 | 6 => "\r\n".to_string(),
-                7 => format!("\x1b[{};{}H", 1 + rng.below(6), 1 + rng.below(10)),
-                _ => "\x1b[2J".to_string(),
+                0 => {
+                    active = char::from(b'A' + u8::try_from(rng.below(4)).unwrap_or(0));
+                    open(active)
+                }
+                1 => {
+                    active = '.';
+                    CLOSE.to_string()
+                }
+                2..=4 => {
+                    shadow.cells[r][c..c + n].fill(active);
+                    format!("{goto}{}", "x".repeat(n))
+                }
+                5 => {
+                    let (from, to, mode) =
+                        [(c, COLS, 0), (0, c + 1, 1), (0, COLS, 2)][rng.below(3)];
+                    shadow.cells[r][from..to].fill('.');
+                    format!("{goto}\x1b[{mode}K")
+                }
+                6 => {
+                    shadow.cells[r][c..c + n].fill('.');
+                    format!("{goto}\x1b[{n}X")
+                }
+                7 => {
+                    shadow.cells[r][c..].rotate_right(n);
+                    shadow.cells[r][c..c + n].fill('.');
+                    format!("{goto}\x1b[{n}@")
+                }
+                _ if rng.below(2) == 0 => {
+                    shadow.cells[r][c..].rotate_left(n);
+                    shadow.cells[r][COLS - n..].fill('.');
+                    format!("{goto}\x1b[{n}P")
+                }
+                _ => {
+                    shadow.cells.iter_mut().for_each(|row| row.fill('.'));
+                    "\x1b[2J".to_string()
+                }
             };
             feed(&mut p, &piece);
             stream.push_str(&piece);
             assert_eq!(
-                stored_marks(&p),
-                ranged_marks(&p),
+                screen_marks(&p),
+                shadow.rows(),
                 "seed {seed} step {step}: {stream:?}"
             );
         }
@@ -211,7 +253,12 @@ fn scrollback_rows_keep_their_links() {
             "A.......", "B.......", "C.......", "D.......", "E.......", "F.......", "........",
         ]
     );
-    assert_eq!(stored_marks(&p), ranged_marks(&p));
+    let first = p.scrollback().first_abs();
+    assert_eq!(
+        p.hyperlink_at(first, 0).map(|l| l.uri.as_str()),
+        Some("http://l/A")
+    );
+    assert!(p.hyperlink_at(first, 1).is_none());
     let history = p.scrollback().iter().filter(|row| row.has_links()).count();
     assert_eq!(history, p.scrollback().len());
 }
@@ -221,6 +268,125 @@ fn a_combining_mark_keeps_the_link_of_its_cell() {
     let mut p = parser(2, 8);
     feed(&mut p, &format!("{}e\u{301}x{CLOSE}", open('A')));
     assert_eq!(marks(&p, 0), "AA......");
+    feed(&mut p, "\u{301}");
+    assert_eq!(marks(&p, 0), "AA......", "joined after the link was closed");
+}
+
+#[test]
+fn scrolling_the_screen_keeps_links_on_their_rows() {
+    let mut p = parser(3, 6);
+    for (i, name) in ('A'..='C').enumerate() {
+        feed(&mut p, &format!("\x1b[{};1H{}xx{CLOSE}", i + 1, open(name)));
+    }
+    let top = p.grid().abs_row(p.scrollback(), 0);
+    feed(&mut p, "\x1b[S");
+    assert_eq!(screen_marks(&p), ["BB....", "CC....", "......"]);
+    assert_eq!(
+        marks_at(&p, top),
+        "AA....",
+        "found by absolute row in history"
+    );
+    feed(&mut p, "\x1b[T");
+    assert_eq!(screen_marks(&p), ["......", "BB....", "CC...."]);
+}
+
+#[test]
+fn links_leave_the_screen_with_the_alternate_screen() {
+    let mut p = parser(3, 6);
+    feed(&mut p, &format!("{}ab{CLOSE}", open('A')));
+    feed(&mut p, "\x1b[?1049h");
+    assert_eq!(screen_marks(&p), ["......", "......", "......"]);
+    feed(&mut p, &format!("\x1b[2;1H{}cd{CLOSE}", open('B')));
+    assert_eq!(screen_marks(&p), ["......", "BB....", "......"]);
+    feed(&mut p, "\x1b[?1049l");
+    assert_eq!(screen_marks(&p), ["AA....", "......", "......"]);
+    feed(&mut p, "\x1b[?1049h");
+    assert_eq!(screen_marks(&p), ["......", "......", "......"]);
+}
+
+#[test]
+fn erase_display_and_reset_remove_links() {
+    let mut p = parser(2, 6);
+    feed(&mut p, &format!("{}ab{CLOSE}\x1b[2J", open('A')));
+    assert_eq!(screen_marks(&p), ["......", "......"]);
+
+    feed(&mut p, &format!("{}ab\x1bc", open('A')));
+    assert_eq!(screen_marks(&p), ["......", "......"]);
+    feed(&mut p, "c");
+    assert_eq!(marks(&p, 0), "......", "RIS closes the open link");
+
+    feed(&mut p, &format!("{}\x1b[2;1Hab{CLOSE}", open('A')));
+    feed(&mut p, "\x1b[3J");
+    assert_eq!(marks(&p, 1), "AA....", "ED 3 only drops history");
+}
+
+#[test]
+fn reflow_keeps_every_cell_of_a_link_wrapped_over_three_rows() {
+    let mut p = parser(4, 10);
+    feed(&mut p, &format!("{}{}{CLOSE}", open('A'), "x".repeat(25)));
+    assert_eq!(
+        &screen_marks(&p)[..3],
+        ["AAAAAAAAAA", "AAAAAAAAAA", "AAAAA....."]
+    );
+
+    p.resize(4, 7);
+    finish_reflow(&mut p);
+    let rows = stored_marks(&p);
+    let linked: usize = rows.iter().map(|r| r.matches('A').count()).sum();
+    assert_eq!(linked, 25, "{rows:?}");
+    assert_eq!(rows.iter().filter(|r| r.as_str() == "AAAAAAA").count(), 3);
+
+    p.resize(4, 40);
+    finish_reflow(&mut p);
+    let rows = stored_marks(&p);
+    let line = rows.iter().find(|r| r.contains('A')).expect("linked row");
+    assert_eq!(line, &format!("{}{}", "A".repeat(25), ".".repeat(15)));
+    assert_eq!(
+        rows.iter().map(|r| r.matches('A').count()).sum::<usize>(),
+        25
+    );
+}
+
+#[test]
+fn a_link_cut_by_a_shrink_stays_on_its_text() {
+    let mut p = parser(4, 10);
+    feed(&mut p, &format!("ab{}cdefgh{CLOSE}", open('A')));
+    assert_eq!(marks(&p, 0), "..AAAAAA..");
+    p.resize(4, 5);
+    finish_reflow(&mut p);
+    assert_eq!(&screen_marks(&p)[..2], ["..AAA", "AAA.."]);
+    p.resize(4, 10);
+    finish_reflow(&mut p);
+    assert_eq!(marks(&p, 0), "..AAAAAA..");
+}
+
+#[test]
+fn many_distinct_links_stay_within_the_scrollback_bounds() {
+    let config = ScrollbackConfig {
+        max_lines: 1000,
+        max_bytes: 256 * 1024,
+    };
+    let mut p = TermParser::new(
+        Grid::new(24, 80),
+        Scrollback::new(config),
+        Box::new(DenyAll),
+        Box::new(NullReply),
+    );
+    // 5000 lines of 20 linked characters: 100k cells, one link per line.
+    for i in 0..5000 {
+        let line = format!("\x1b]8;;http://l/{i}\x1b\\{}{CLOSE}\r\n", "x".repeat(20));
+        feed(&mut p, &line);
+    }
+    let sb = p.scrollback();
+    assert!(sb.len() <= 1000, "{}", sb.len());
+    assert!(sb.byte_size() <= config.max_bytes, "{}", sb.byte_size());
+    let abs = sb.first_abs();
+    assert!(p.hyperlink_at(abs, 5).is_some());
+    let live = p.grid().rows();
+    assert!(
+        (0..live).all(|r| p.grid().row(r).is_some_and(|row| row.heap_bytes() < 1024)),
+        "screen rows hold one link each"
+    );
 }
 
 #[test]

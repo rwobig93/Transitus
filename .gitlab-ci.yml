@@ -47,12 +47,8 @@ include:
   - local: ci/commit-lint.yml
   - local: ci/package.yml
   - local: ci/release.yml
-  - local: ci/fuzz-scheduled.yml
+  - local: ci/fuzz.yml
   - local: ci/vnc-interop.yml
-  - local: ci/fuzz-rfb.yml
   - local: ci/rdp-tests.yml
-  - local: ci/fuzz-import.yml
   - local: ci/script-examples.yml
   - local: ci/semgrep.yml
-  - local: ci/fuzz-protocols.yml
-  - local: ci/update-e2e.yml

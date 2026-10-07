@@ -1,7 +1,8 @@
-# Semgrep OSS SAST for the Rust workspace (12-6). GitLab's own Semgrep analyzer (included in
-# ci/quality.yml) does not route `.rs` files, so Rust has no coverage there; this job runs Semgrep
-# OSS directly over the whole tree (Rust, CI Dockerfiles, the Python client, JavaScript examples,
-# secrets) and fails on any finding that is not in the triaged baseline
+# Semgrep OSS SAST for the Rust workspace (12-6). GitLab's own Semgrep analyzer does not route
+# `.rs` files, so its template is not included (16-1); this job runs Semgrep OSS directly over the
+# whole tree (Rust, CI Dockerfiles, the Python client, JavaScript examples, secrets) on merge
+# requests and the default branch (not on schedules), and fails on any finding that is not in
+# the triaged baseline
 # ci/semgrep-baseline.json (ci/semgrep-baseline.md, docs/dev/ci-security.md).
 # `bash scripts/semgrep.sh` runs the same steps locally (`--docker` on a host without Semgrep).
 #
@@ -23,7 +24,7 @@ variables:
   SEMGREP_RULES_SHA256: "b227c2d234ffd9c84c4dbd6619a5897a7192637c141baeace3bfc37b0715a887"
 
 sast:semgrep-rust:
-  extends: .rules_mr_main_schedule
+  extends: .rules_mr_main
   stage: security
   tags:
     - general

@@ -10,7 +10,7 @@ This runner uses GitLab's shell executor (not Docker): jobs run directly on the 
 - [winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/) available (bundled with current Windows, or install "App Installer" from the Microsoft Store)
 - A checkout of this repository, so the setup script can read `rust-toolchain.toml`
 - [GitLab Runner](https://docs.gitlab.com/runner/install/windows.html) installed as a Windows service
-- [Git for Windows](https://gitforwindows.org/) with its bash (`bash.exe` next to `git.exe` or under `%ProgramFiles%\Git\bin`). The setup script does not install it. The update end-to-end jobs (`update-e2e:windows`, `update-e2e:windows-msi`) run the portable zip flow of `scripts/update-e2e/run.sh` through it, and `run.ps1` stops with "Git Bash was not found" without it. The WSL `bash.exe` in `System32` is not used. `update-e2e:windows-msi` also installs and uninstalls a per-user MSI in the runner account's profile, see [the test README](../../scripts/update-e2e/README.md#safety)
+- [Git for Windows](https://gitforwindows.org/) with its bash (`bash.exe` next to `git.exe` or under `%ProgramFiles%\Git\bin`). The setup script does not install it. No CI job needs it; the local update end-to-end check (a release check, not run by CI) runs the portable zip flow of `scripts/update-e2e/run.sh` through it, and `run.ps1` stops with "Git Bash was not found" without it. The WSL `bash.exe` in `System32` is not used. `run.ps1 -Msi` also installs and uninstalls a per-user MSI in the current user's profile, see [the test README](../../scripts/update-e2e/README.md#safety)
 
 ## 1. Run the host setup script
 

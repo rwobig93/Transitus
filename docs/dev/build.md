@@ -106,7 +106,7 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
 | Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
 | Update hooks | Nothing extra | `cargo xtask lint` and `test` also build `transitus-update` with `e2e-test-hooks` (its tests run) and `transitus-app` with `e2e-update-hooks` (clippy only). The app's hooks tests and the release guard are run by `scripts/update-e2e/run.sh --with-tests`, see [Update end-to-end test](#update-end-to-end-test) |
-| Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci`. CI runs it on a schedule and on request |
+| Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci` and not run by CI: a local release check |
 
 To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
 
@@ -128,10 +128,9 @@ It passes when it ends with `update e2e: N passed, 0 failed`. Use `--with-tests`
 - Packages refuse the hooks: `--e2e-update-hooks` fails when `CI_COMMIT_TAG` is set, and every package built without the flag fails when its binaries contain the marker `TRANSITUS-E2E-UPDATE-HOOKS-ENABLED`, so a hooks binary cannot reach a release
 - A hooks build also offers `transitus --e2e-update {check|install|status}` and `--e2e-crash-on-start`, which the script drives. Other builds have neither
 - `UPDATE_E2E_THIRD_START=0` skips the third failed start of the rollback case, which on a desktop would show a native dialog. It is the default in Git Bash on a desktop and `1` elsewhere
-- Set the schedule variable `UPDATE_E2E=off` to keep the CI jobs off a scheduled pipeline
-- On Windows the CI job needs Git for Windows (bash) on the runner, see [Windows runner](windows-runner.md#prerequisites)
+- On Windows the script needs Git for Windows (bash), see [Windows runner](windows-runner.md#prerequisites)
 
-CI jobs are in [`ci/update-e2e.yml`](../../ci/update-e2e.yml), stage `.post` with no needs: `update-e2e:linux` (the `general` runner: tarball, AppImage, deb and the hooks tests) and `update-e2e:windows` (the portable zip) run on schedules and are manual with `allow_failure` elsewhere. `update-e2e:windows-msi` is manual only and installs a per-user MSI in the runner account's profile (it refuses to start when any Transitus MSI is installed and uninstalls in a `finally` block). None runs on a tag
+The scripts are a local release check: run them on the platforms you ship before cutting a release, and after a change to `transitus-update` or the packaging. CI does not run them. The MSI case (`run.ps1 -Msi`) installs a per-user MSI in the current user's profile; it refuses to start when any Transitus MSI is installed and uninstalls in a `finally` block
 
 ## API documentation
 

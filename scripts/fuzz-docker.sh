@@ -15,7 +15,7 @@
 #   FUZZ_TARGET_VOLUME  named volume for CARGO_TARGET_DIR (build output and the work corpus,
 #                       which must not live on a bind mount: about 10x slower), default
 #                       transitus-fuzz-target
-#   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz-scheduled.yml)
+#   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz.yml)
 #   FUZZ_IMAGE          container image, default rust:1.98.1-bookworm
 # The cargo and rustup homes live in the volumes transitus-fuzz-cargo and transitus-fuzz-rustup
 # so the toolchain and cargo-fuzz install once.

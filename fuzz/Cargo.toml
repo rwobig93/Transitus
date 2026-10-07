@@ -3,7 +3,7 @@
 # Deliberately NOT a member of the root workspace: the empty `[workspace]` table below makes
 # this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, deny, all scoped to
 # the root workspace) never builds, lints or scans it. It needs a nightly toolchain and
-# `cargo-fuzz`, so it is built and run only through `cargo xtask fuzz` (CI: ci/fuzz-scheduled.yml).
+# `cargo-fuzz`, so it is built and run only through `cargo xtask fuzz` (CI: ci/fuzz.yml).
 # Consequences: this directory has its own `Cargo.lock` (committed, for reproducible runs) and
 # `cargo-deny` / `cargo-audit` do not see `libfuzzer-sys` (licence `(MIT OR Apache-2.0) AND NCSA`).
 #
@@ -76,7 +76,7 @@ test = false
 doc = false
 bench = false
 
-# --- 7-7: RFB decoder targets (registered here; scheduled by 7-10, not by ci/fuzz-scheduled.yml)
+# --- 7-7: RFB decoder targets (registered here; scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "rfb_hextile"
@@ -99,7 +99,7 @@ test = false
 doc = false
 bench = false
 
-# --- 7-6: ExtendedDesktopSize screen layouts (scheduled by ci/fuzz-protocols.yml since 12-3)
+# --- 7-6: ExtendedDesktopSize screen layouts (scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "rfb_desktop_layout"
@@ -109,7 +109,7 @@ doc = false
 bench = false
 
 # --- 5-12: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build;
-# scheduled by ci/fuzz-protocols.yml since 12-3, select it with `cargo xtask fuzz --target scp_parser`)
+# scheduled by ci/fuzz.yml, select it with `cargo xtask fuzz --target scp_parser`)
 
 [[bin]]
 name = "scp_parser"
@@ -118,7 +118,7 @@ test = false
 doc = false
 bench = false
 
-# --- 9-5: import parsers (native export, SecureCRT, PuTTY, Remmina; scheduled by ci/fuzz-import.yml)
+# --- 9-5: import parsers (native export, SecureCRT, PuTTY, Remmina; scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "import_native"
@@ -148,7 +148,7 @@ test = false
 doc = false
 bench = false
 
-# --- 12-3: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz-protocols.yml;
+# --- 12-3: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz.yml;
 # input formats in src/<target>.rs, how each parser is reached in fuzz/README.md)
 
 [[bin]]

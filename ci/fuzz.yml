@@ -1,0 +1,126 @@
+# Scheduled fuzzing (3-5, 7-10, 9-5, 12-3, merged into one job by 16-1): runs every cargo-fuzz
+# target of fuzz/ for a fixed, short time per target on scheduled pipelines only, and fails the
+# pipeline on any crash, per-input timeout or memory-limit hit. The job logic lives in
+# `cargo xtask fuzz` (xtask/src/commands/fuzz.rs: seed/work corpus split,
+# `fuzz/regressions/<target>/` replay) so a developer runs exactly what CI runs; this file only
+# installs the tools and calls it. Fuzz project, seed corpora and input formats: fuzz/README.md.
+#
+# Targets (18, one after the other; `xtask fuzz` runs every one even when an earlier one fails):
+#   terminal    vt_parser, grid_ops
+#   rfb         rfb_hextile, rfb_zrle, rfb_tight, rfb_desktop_layout
+#   import      import_native, import_securecrt, import_putty, import_remmina (untrusted files must
+#               fail closed; `import_native` fuzzes `Envelope::parse` and
+#               `ImportBundle::from_payload` only, never the Argon2 key derivation)
+#   protocols   ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11, transfer_names (transitus-ssh),
+#               telnet_session (transitus-telnet), rdp_smartcard_decode (transitus-rdp),
+#               scp_parser
+# A new target in fuzz/Cargo.toml must be added to the script below, or it is never scheduled.
+# Local equivalent (on a Windows host use `scripts/fuzz-docker.sh run --target <name> ...`):
+#   bash scripts/xtask.sh fuzz --target vt_parser --target grid_ops ... --seconds 120
+#
+# --- Tuning knobs (job variables below; xtask flags in parentheses) --------------------------
+#   FUZZ_SECONDS  120    fuzzing time per target (`--seconds`, libFuzzer -max_total_time). 18
+#                        targets run one after the other, so 36 minutes of fuzzing; add about 8
+#                        minutes for tool install and the sanitizer build (russh and IronRDP wire
+#                        crates make a cold build the longest; under 1 with a warm cache). Keep
+#                        18 x FUZZ_SECONDS + 15 minutes at or below the job timeout, and the
+#                        timeout at or below 60 minutes (16-1 budget). Raise it for a weekly deep
+#                        run by setting FUZZ_SECONDS on a dedicated pipeline schedule and
+#                        raising the timeout with it.
+#   job timeout   60m    hard stop for the whole job (install + build + 18 x FUZZ_SECONDS). Past
+#                        it the job is killed mid-run and reports a timeout instead of a fuzz
+#                        result.
+#   per input     10 s   `--timeout`: libFuzzer fails a single input that runs longer (a hang or a
+#                        runaway line / reflow), not the whole run. The harnesses cap their own
+#                        work (fuzz/src/grid_ops.rs WORK_BUDGET), so a legitimate input is
+#                        milliseconds; a timeout is a finding.
+#   memory        2048   `--rss-limit-mb`: libFuzzer fails when the process exceeds this (unbounded
+#                        growth is a finding). The AddressSanitizer build itself needs roughly
+#                        0.5 GB, so the runner needs 3 to 4 GB free for the job container; a
+#                        container OOM kill (exit 137, no libFuzzer report) means the runner is
+#                        too small, not that the code is at fault.
+#   max input     128 KiB `--max-len`: above the parser's 64 KiB MAX_SEQUENCE_BYTES so its
+#                        oversize-sequence paths are reachable.
+#
+# Every schedule pipeline runs this job (there is one nightly schedule today, shared with
+# cargo-deny/cargo-audit). To keep fuzzing off that one, create the fuzz schedule separately and
+# add a variable check to `rules:` below.
+#
+# Pipeline-only steps (cannot be done from a commit): the schedule itself is created in the
+# GitLab UI (CI/CD > Schedules) on the default branch; artifacts and the job's cache need the
+# runner to permit them.
+#
+# How the fuzz crate reaches the protocol parsers without the SSH, RDP and TLS stacks
+# (fuzz/README.md, "How the protocol targets reach their parsers"): the sans-IO source files of
+# transitus-ssh and transitus-rdp are compiled in by `#[path]`, so this job needs neither
+# libpcsclite, libudev nor a second copy of the workspace build.
+#
+# --- Why tools are installed in the job and not in ci/linux/Dockerfile ------------------------
+# Fuzzing needs a nightly toolchain (sanitizer flags) and cargo-fuzz, which publishes no prebuilt
+# binaries (built from source, about 1 minute). Baking both into the CI image would add several
+# hundred MB (a second toolchain) to the image every other job pulls, force an image rebuild and
+# a new digest pin, and only a scheduled job uses them. Installing per run costs a few minutes
+# once a day at most and keeps this item self-contained; the nightly is pinned to a dated release
+# for reproducibility. If the schedule ever runs more often than daily, move both into the
+# Dockerfile as a clearly commented block.
+#
+# --- A crash -----------------------------------------------------------------------------------
+# A crash leaves its reproducer in fuzz/artifacts/<target>/ (crash-*, timeout-*, oom-*), kept as
+# the job artifact. Unpack it into the repository root and replay it with
+#   cargo +$FUZZ_TOOLCHAIN fuzz run <target> fuzz/artifacts/<target>/<file>
+# shrink it with `cargo fuzz tmin`, fix the parser in its crate with a unit test that fails
+# without the fix, and save the shrunk input under fuzz/regressions/<target>/ so it is replayed
+# on every later run. Triage: file the crash as a new item in temp/todo naming the target and
+# artifact. Regenerate the seed corpora with `cargo test -p transitus-rfb -- --ignored
+# write_fuzz_seeds` (RFB) and `scripts/fuzz-docker.sh seeds` (protocols, fuzz/src/seeds_protocols.rs).
+
+fuzz:scheduled:
+  extends: .linux_job
+  stage: security
+  timeout: 60m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  variables:
+    # Dated nightly, bumped by hand (`rustup toolchain install <name> --profile minimal` must
+    # succeed); available dates: https://static.rust-lang.org/dist/
+    FUZZ_TOOLCHAIN: nightly-2026-09-25
+    # crates.io latest 0.13.2 as of 2026-09-28 (confirmed).
+    CARGO_FUZZ_VERSION: "0.13.2"
+    FUZZ_SECONDS: "120"
+  # Replaces the shared linux cache: adds the cargo bin dir (cargo-fuzz itself), the sanitizer
+  # build in fuzz/target and the grown work corpus, keyed on the fuzz lock file so a dependency
+  # change starts clean.
+  cache:
+    key:
+      files:
+        - fuzz/Cargo.lock
+    paths:
+      - .cargo/registry
+      - .cargo/git
+      - .cargo/bin
+      - .cargo/.crates.toml
+      - .cargo/.crates2.json
+      - target
+      - fuzz/target
+    policy: pull-push
+  before_script:
+    - rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+    - |
+      if ! cargo fuzz --version 2>/dev/null | grep -qx "cargo-fuzz $CARGO_FUZZ_VERSION"; then
+        cargo install --locked cargo-fuzz --version "$CARGO_FUZZ_VERSION" --force
+      fi
+  script:
+    - >-
+      bash scripts/xtask.sh fuzz
+      --target vt_parser --target grid_ops
+      --target rfb_hextile --target rfb_zrle --target rfb_tight --target rfb_desktop_layout
+      --target import_native --target import_securecrt --target import_putty --target import_remmina
+      --target ssh_known_hosts --target ssh_proxy --target ssh_socks --target ssh_x11
+      --target transfer_names --target telnet_session --target rdp_smartcard_decode
+      --target scp_parser
+      --toolchain "$FUZZ_TOOLCHAIN" --seconds "$FUZZ_SECONDS"
+  artifacts:
+    when: on_failure
+    expire_in: 30 days
+    paths:
+      - fuzz/artifacts/

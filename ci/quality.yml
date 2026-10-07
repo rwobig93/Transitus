@@ -3,16 +3,12 @@
 # Windows shell runner (tag `windows`, see docs/dev/windows-runner.md). Every job drives
 # `cargo xtask` through scripts/xtask.sh or scripts/xtask.ps1 so CI and developers run the
 # exact same code path - the one documented exception is `cargo audit`, called directly
-# because xtask has no `audit` subcommand yet.
+# (in the `deny:linux` job) because xtask has no `audit` subcommand yet.
 #
-# GitLab Secret Detection and GitLab SAST (Semgrep analyzer, free tier) are included below. The
-# SAST analyzer covers the Python client and the JavaScript examples but not Rust; Rust (plus the
-# CI Dockerfiles) is scanned by the Semgrep OSS job in ci/semgrep.yml - see the SAST comment
-# further down.
+# GitLab Secret Detection is included below.
 
 include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
-  - template: Jobs/SAST.gitlab-ci.yml
 
 # The Secret-Detection template above ships with no `tags:`, so pin it to our Docker runner
 # instead of relying on an untagged/default runner that may not exist on this self-managed
@@ -37,40 +33,11 @@ secret_detection:
   variables:
     SECRETS_ANALYZER_VERSION: "7"
 
-# --- GitLab SAST (Python and JavaScript) and the Rust gap -------------------------------------
-# The Semgrep-based analyzer in `Jobs/SAST.gitlab-ci.yml` does NOT route `.rs` files - Rust
-# appears only under the GitLab Advanced SAST languages, an Ultimate-tier beta feature
-# (GITLAB_ADVANCED_SAST_ENABLED), re-confirmed 2026-10-01 against
-# docs.gitlab.com/user/application_security/sast/. Per D3 this pipeline assumes Free-tier
-# features only, so Rust is scanned by `sast:semgrep-rust` (ci/semgrep.yml, Semgrep OSS with a
-# triaged baseline). Condition (b) of the earlier "documented gap" is now met: the workspace has
-# Python (examples/python, the shipped client) and JavaScript (examples/js), which the template
-# scans through its `semgrep-sast` job.
-#
-# Template notes, checked 2026-10-01 against the template source on gitlab.com/gitlab-org/gitlab:
-# - AST_ENABLE_MR_PIPELINES makes the analyzer jobs run in merge request pipelines; without it
-#   they only run in branch pipelines, and workflow:rules in .gitlab-ci.yml allows branch
-#   pipelines for the default branch only.
-# - The analyzer image is `$SECURE_ANALYZERS_PREFIX/semgrep:$SAST_ANALYZER_IMAGE_TAG`, tracked
-#   by major version (6), not by digest - the same deliberate exception as Secret Detection
-#   above: the analyzer's value is its current rules. The Semgrep OSS job below, whose results
-#   gate a baseline, is pinned by digest instead.
-# - The template jobs are `allow_failure: true` (findings land in the MR security widget and
-#   the report artifact; they do not block the pipeline) and carry no `tags:`, so the analyzer is
-#   pinned to our Docker runner here.
-# - SAST_EXCLUDED_PATHS keeps the template default (spec, test, tests, tmp) and adds build
-#   output, vendored third-party code and fuzz projects.
-# cargo-deny (license/advisory/source policy) and cargo-audit (RustSec advisories) below are
-# this workspace's supply-chain security jobs for Rust code, run every pipeline plus nightly per
-# D3/security.md section 9.
-
-variables:
-  AST_ENABLE_MR_PIPELINES: "true"
-  SAST_EXCLUDED_PATHS: "$DEFAULT_SAST_EXCLUDED_PATHS, target, vendor, fuzz"
-
-semgrep-sast:
-  tags:
-    - general
+# SAST (Rust, the CI Dockerfiles, the Python client, the JavaScript examples) is the Semgrep OSS
+# job in ci/semgrep.yml; GitLab's own SAST template is not included because its Semgrep analyzer
+# covered only Python and JavaScript, a subset of that job. cargo-deny (license/advisory/source
+# policy) and cargo-audit (RustSec advisories) below are this workspace's supply-chain security
+# gate for Rust code, run every pipeline plus nightly per D3/security.md section 9.
 
 # --- Shared job templates ---------------------------------------------------------------------
 
@@ -128,9 +95,9 @@ semgrep-sast:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-# deny/audit run on every MR/main pipeline like everything else, plus again on the nightly
-# schedule pipeline (independent of MR/main activity) so newly published advisories are
-# caught even when no one is actively pushing code.
+# deny:linux (cargo-deny + cargo-audit) runs on every MR/main pipeline like everything else,
+# plus again on the nightly schedule pipeline (independent of MR/main activity) so newly
+# published advisories are caught even when no one is actively pushing code.
 .rules_mr_main_schedule:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -183,19 +150,16 @@ deny:linux:
     - .rules_mr_main_schedule
   stage: security
   script:
-    - bash scripts/xtask.sh deny
-
-# xtask has no `audit` subcommand (owned by no phase-1 item yet), so this job calls
-# `cargo audit` directly rather than through scripts/xtask.sh, unlike every other job here.
-# Ignored advisories come from the checked-in `.cargo/audit.toml`, which cargo-audit reads
-# relative to the working directory (the repository root here); keep it in sync with deny.toml.
-audit:linux:
-  extends:
-    - .linux_job
-    - .rules_mr_main_schedule
-  stage: security
-  script:
-    - cargo audit
+    # xtask has no `audit` subcommand (owned by no phase-1 item yet), so cargo-audit is called
+    # directly rather than through scripts/xtask.sh, unlike every other step here. Ignored
+    # advisories come from the checked-in `.cargo/audit.toml`, which cargo-audit reads relative
+    # to the working directory (the repository root here); keep it in sync with deny.toml.
+    # Both gates always run, so one failure does not hide the other.
+    - |
+      status=0
+      bash scripts/xtask.sh deny || status=1
+      cargo audit || status=1
+      exit "$status"
 
 # --- build (reachability smoke check; full packaging is owned by 1-7) ------------------------
 

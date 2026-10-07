@@ -54,12 +54,12 @@ The logs are the command log (`commands.log`: every app run with exit code, stdo
 - The MSI case installs per user into the profile of the account that runs it, refuses to start when any Transitus MSI is installed, uninstalls in a `finally` block and never installs per machine. Do not run it on a machine whose own Transitus you care about; the app under test runs with `APPDATA`/`LOCALAPPDATA` in the temp folder, so the account's settings are not read
 - `xtask package --e2e-update-hooks` is refused on tag pipelines, so these packages can never become a release
 
-## CI
+## When to run it
 
-`ci/update-e2e.yml`: `update-e2e:linux` and `update-e2e:windows` run on scheduled pipelines and are manual elsewhere; `update-e2e:windows-msi` is manual only. None of them blocks a merge request. Logs are kept as job artifacts
+This is a local release check, not a CI job: run it on each platform you ship (Linux, Windows with `-Msi`) before cutting a release and after a change to `transitus-update`, the installers or the packaging. Keep the command log of a run if you need to show the result
 
 ## Notes
 
 - The Windows portable flow runs the Linux script through Git Bash, so there is one implementation of the cases. `run.ps1` adds the MSI case, which needs Windows Installer
-- On a desktop the third failed start of the rollback case would show a native dialog, so it is skipped there (`UPDATE_E2E_THIRD_START=0`, the default in Git Bash on a desktop); the CI jobs run it (no dialog is possible there, the command is printed)
+- On a desktop the third failed start of the rollback case would show a native dialog, so it is skipped there (`UPDATE_E2E_THIRD_START=0`, the default in Git Bash on a desktop); a headless run (a server, a container) runs it (no dialog is possible there, the command is printed)
 - The test keys come from `transitus_update::test_sign::TestKey`, whose seed is one byte: they are throwaway keys for a loopback server that only a hooks build talks to

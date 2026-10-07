@@ -47,6 +47,17 @@
 //! dragged one. The buttons (including the queue's Cancel, Retry and Remove) are focusable
 //! `key_button`s and the conflict policy a `key_select`.
 //!
+//! F7 (New folder) and F2 (Rename) on the server list open a name row under the list; Enter
+//! applies it and Escape cancels it. Both are the messages the **New folder** and **Rename**
+//! buttons send, and the local list ignores them.
+//!
+//! # Create and rename
+//!
+//! The server pane can create a folder and rename the selected entry. A name must pass
+//! [`valid_entry_name`] in the view and again in [`run_effect`], and an existing target is
+//! refused with a message: SFTP v3 renames never replace, and the panel never deletes a target
+//! to make room.
+//!
 //! # Permissions
 //!
 //! The server pane shows POSIX modes and can change them (chmod, octal). The local pane shows
@@ -81,6 +92,7 @@ use transitus_ssh::transfer::{
 use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
 pub use self::browser::{Listing, Side};
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
+use crate::dialogs::ModalKeys;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::{SelectMove, key_select};
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
@@ -155,6 +167,53 @@ impl fmt::Display for PolicyChoice {
     }
 }
 
+/// Why a name cannot be given to a new or renamed entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameProblem {
+    Empty,
+    Separator,
+    Dots,
+    Control,
+    TooLong,
+}
+
+/// The longest entry name the panel creates, in bytes.
+const MAX_NAME_BYTES: usize = 255;
+
+/// Whether `name` can be the name of one entry in a folder: not empty, no `/`, not `.` or `..`,
+/// no control characters and at most 255 bytes.
+pub fn valid_entry_name(name: &str) -> Result<(), NameProblem> {
+    if name.is_empty() {
+        Err(NameProblem::Empty)
+    } else if name.contains('/') {
+        Err(NameProblem::Separator)
+    } else if name == "." || name == ".." {
+        Err(NameProblem::Dots)
+    } else if name.chars().any(char::is_control) {
+        Err(NameProblem::Control)
+    } else if name.len() > MAX_NAME_BYTES {
+        Err(NameProblem::TooLong)
+    } else {
+        Ok(())
+    }
+}
+
+/// What the name row is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EditKind {
+    New,
+    /// Renaming the entry with this (untrusted, unsanitized) name.
+    Rename(String),
+}
+
+/// The name row under the server list while a folder is being named or an entry renamed.
+#[derive(Clone, Debug)]
+struct NameEdit {
+    kind: EditKind,
+    text: String,
+    problem: Option<NameProblem>,
+}
+
 /// What planning a transfer produced, delivered back to the panel.
 #[derive(Clone, Debug, Default)]
 pub struct Planned {
@@ -198,6 +257,17 @@ pub enum Message {
     ChmodApply,
     /// A chmod finished: the entry's name and the new octal mode, or the failure.
     Chmodded(Result<(String, String), String>),
+    /// Open the name row to create a folder (only the server pane has one).
+    NewFolderStart(Side),
+    /// Open the name row to rename the selected entry (only the server pane has one).
+    RenameStart(Side),
+    EditEdited(String),
+    EditApply,
+    EditCancel,
+    /// A folder was created: its name, or the failure.
+    NewFolderDone(Result<String, String>),
+    /// An entry was renamed: the old and the new name, or the failure.
+    RenameDone(Result<(String, String), String>),
     ConflictChosen(PolicyChoice),
     Tick,
     Cancel(TransferId),
@@ -246,6 +316,18 @@ pub enum Effect {
         path: String,
         name: String,
         bits: u32,
+    },
+    /// Creates the folder `name` at `path`.
+    CreateDir {
+        path: String,
+        name: String,
+    },
+    /// Renames `from` (called `old`) to `to` (called `name`).
+    Rename {
+        from: String,
+        to: String,
+        old: String,
+        name: String,
     },
 }
 
@@ -314,7 +396,52 @@ pub async fn run_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message {
                 .map(|()| (name, mode::octal(bits)))
                 .map_err(|err| display_safe(&err.to_string())),
         ),
+        Effect::CreateDir { path, name } => {
+            Message::NewFolderDone(create_dir(&*remote, &path, &name).await.map(|()| name))
+        }
+        Effect::Rename {
+            from,
+            to,
+            old,
+            name,
+        } => Message::RenameDone(
+            rename(&*remote, &from, &to, &name)
+                .await
+                .map(|()| (old, name)),
+        ),
     }
+}
+
+/// Fails with "already exists" when something is at `path`: SFTP v3 only answers a bare failure
+/// then, and a rename must never replace what is there.
+async fn ensure_free(remote: &dyn RemoteFs, path: &str, name: &str) -> Result<(), String> {
+    match remote.stat(path).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(strings::sftp_already_exists(&display_safe(name))),
+        Err(err) => Err(display_safe(&err.to_string())),
+    }
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    valid_entry_name(name).map_err(|problem| strings::sftp_name_problem(problem).to_owned())
+}
+
+async fn create_dir(remote: &dyn RemoteFs, path: &str, name: &str) -> Result<(), String> {
+    check_name(name)?;
+    ensure_free(remote, path, name).await?;
+    remote
+        .create_dir(path)
+        .await
+        .map_err(|err| display_safe(&err.to_string()))
+}
+
+async fn rename(remote: &dyn RemoteFs, from: &str, to: &str, name: &str) -> Result<(), String> {
+    check_name(name)?;
+    ensure_free(remote, to, name).await?;
+    remote
+        .rename(from, to)
+        .await
+        .map_err(|err| display_safe(&err.to_string()))
 }
 
 async fn list_remote(remote: &dyn RemoteFs, path: &str) -> Result<Listing, String> {
@@ -344,6 +471,9 @@ pub struct SftpPanel {
     drag: Option<Drag>,
     chmod: String,
     chmod_problem: Option<ModeError>,
+    edit: Option<NameEdit>,
+    /// A server entry to select once the listing that follows a create or rename arrives.
+    select_after: Option<String>,
     notice: Option<String>,
     /// Jobs whose end has been handled (pane refresh), so it happens once.
     seen: HashSet<TransferId>,
@@ -370,6 +500,8 @@ impl SftpPanel {
             drag: None,
             chmod: String::new(),
             chmod_problem: None,
+            edit: None,
+            select_after: None,
             notice: None,
             seen: HashSet::new(),
             visible: true,
@@ -471,8 +603,12 @@ impl SftpPanel {
             Message::Refresh(side) => vec![self.reload(side)],
             Message::Listed(side, ticket, result) => {
                 let result = result.map_err(|reason| strings::sftp_listing_failed(&reason));
-                self.pane_mut(side).finish_load(ticket, result);
+                let applied = self.pane_mut(side).finish_load(ticket, result);
                 if side == Side::Remote {
+                    if applied && let Some(name) = self.select_after.take() {
+                        self.server.select(&name);
+                        self.reveal = Some(Side::Remote);
+                    }
                     self.sync_chmod_field();
                 }
                 Vec::new()
@@ -563,6 +699,57 @@ impl SftpPanel {
                 self.notice = Some(strings::sftp_chmod_failed(&reason));
                 Vec::new()
             }
+            Message::NewFolderStart(side) => {
+                if side == Side::Remote && !self.server.path().is_empty() {
+                    self.start_edit(EditKind::New, String::new());
+                }
+                Vec::new()
+            }
+            Message::RenameStart(side) => {
+                if side == Side::Remote {
+                    match self.server.selected().map(ToOwned::to_owned) {
+                        Some(name) => {
+                            let text = display_safe(&name);
+                            self.start_edit(EditKind::Rename(name), text);
+                        }
+                        None => self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned()),
+                    }
+                }
+                Vec::new()
+            }
+            Message::EditEdited(text) => {
+                if let Some(edit) = &mut self.edit {
+                    edit.text = text;
+                    edit.problem = None;
+                }
+                Vec::new()
+            }
+            Message::EditApply => self.apply_edit(),
+            Message::EditCancel => {
+                self.edit = None;
+                Vec::new()
+            }
+            Message::NewFolderDone(Ok(name)) => {
+                self.notice = Some(strings::sftp_created(&display_safe(&name)));
+                self.select_after = Some(name);
+                vec![self.reload(Side::Remote)]
+            }
+            Message::NewFolderDone(Err(reason)) => {
+                self.notice = Some(strings::sftp_create_failed(&reason));
+                Vec::new()
+            }
+            Message::RenameDone(Ok((old, name))) => {
+                self.notice = Some(strings::sftp_renamed(
+                    &display_safe(&old),
+                    &display_safe(&name),
+                ));
+                self.select_after = Some(name);
+                vec![self.reload(Side::Remote)]
+            }
+            Message::RenameDone(Err(reason)) => {
+                self.notice = Some(strings::sftp_rename_failed(&reason));
+                Vec::new()
+            }
             Message::ConflictChosen(choice) => {
                 self.conflict = choice.0;
                 Vec::new()
@@ -634,6 +821,42 @@ impl SftpPanel {
                 self.chmod_problem = Some(problem);
                 Vec::new()
             }
+        }
+    }
+
+    fn start_edit(&mut self, kind: EditKind, text: String) {
+        self.edit = Some(NameEdit {
+            kind,
+            text,
+            problem: None,
+        });
+    }
+
+    /// Checks the typed name and asks for the create or rename; a bad name stays in the row
+    /// with its reason. The row closes once the request is made, and the outcome is a notice.
+    fn apply_edit(&mut self) -> Vec<Effect> {
+        let Some(edit) = &mut self.edit else {
+            return Vec::new();
+        };
+        if let Err(problem) = valid_entry_name(&edit.text) {
+            edit.problem = Some(problem);
+            return Vec::new();
+        }
+        let Some(NameEdit { kind, text, .. }) = self.edit.take() else {
+            return Vec::new();
+        };
+        match kind {
+            EditKind::New => vec![Effect::CreateDir {
+                path: self.server.child(&text),
+                name: text,
+            }],
+            EditKind::Rename(old) if old == text => Vec::new(),
+            EditKind::Rename(old) => vec![Effect::Rename {
+                from: self.server.child(&old),
+                to: self.server.child(&text),
+                old,
+                name: text,
+            }],
         }
     }
 
@@ -729,9 +952,21 @@ impl SftpPanel {
         if let Message::FocusPane(side) = message {
             return widget::operation::focus(self.list_id(side));
         }
+        let starts = matches!(
+            message,
+            Message::NewFolderStart(_) | Message::RenameStart(_)
+        );
+        let was_editing = self.edit.is_some();
         let effects = self.step(message);
+        // The name row takes the keyboard when it opens and gives it back to the list when it
+        // closes, so the focused control never vanishes with it.
+        let focus = match (starts, was_editing, self.edit.is_some()) {
+            (true, _, true) => widget::operation::focus(self.edit_input_id()),
+            (_, true, false) => widget::operation::focus(self.list_id(Side::Remote)),
+            _ => Task::none(),
+        };
         let scroll = self.reveal_task();
-        Task::batch([self.tasks(effects), scroll])
+        Task::batch([self.tasks(effects), scroll, focus])
     }
 
     /// Scrolls the pane the keyboard just moved so the selected row is visible.
@@ -779,6 +1014,8 @@ fn command_message(side: Side, command: PaneCommand) -> Message {
         PaneCommand::Parent => Message::Up(side),
         PaneCommand::Transfer => Message::Transfer(side),
         PaneCommand::ToPane(target) => Message::FocusPane(target),
+        PaneCommand::Rename => Message::RenameStart(side),
+        PaneCommand::NewFolder => Message::NewFolderStart(side),
     }
 }
 
@@ -886,6 +1123,11 @@ impl SftpPanel {
         self.pane_id("scroll", side)
     }
 
+    /// The id of the name row's input.
+    fn edit_input_id(&self) -> widget::Id {
+        self.pane_id("edit", Side::Remote)
+    }
+
     fn pane_id(&self, part: &str, side: Side) -> widget::Id {
         let side = match side {
             Side::Local => "local",
@@ -984,7 +1226,7 @@ impl SftpPanel {
         .spacing(GAP)
         .height(Length::Fill);
         if side == Side::Remote {
-            content = content.push(self.chmod_bar());
+            content = content.push(self.chmod_bar()).push(self.edit_bar());
         }
 
         let framed = container(content)
@@ -1095,6 +1337,61 @@ impl SftpPanel {
                     .size(SMALL_TEXT_SIZE)
                     .style(text::danger),
             );
+        }
+        bar.into()
+    }
+
+    /// The create and rename controls of the server pane: the two buttons, and the name row
+    /// while one of them is open.
+    fn edit_bar(&self) -> Element<'_, Message> {
+        let buttons = row![
+            small_button(
+                strings::SFTP_NEW_FOLDER,
+                (!self.server.path().is_empty()).then_some(Message::NewFolderStart(Side::Remote))
+            ),
+            small_button(
+                strings::SFTP_RENAME,
+                self.server
+                    .selected()
+                    .map(|_| Message::RenameStart(Side::Remote))
+            ),
+        ]
+        .spacing(GAP);
+        let mut bar = column![buttons].spacing(GAP);
+        if let Some(edit) = &self.edit {
+            let (label, apply) = match edit.kind {
+                EditKind::New => (strings::SFTP_NEW_FOLDER_LABEL, strings::SFTP_CREATE),
+                EditKind::Rename(_) => (strings::SFTP_RENAME_LABEL, strings::SFTP_RENAME),
+            };
+            let name_row = row![
+                text(label).size(SMALL_TEXT_SIZE),
+                text_input(strings::SFTP_NAME_PLACEHOLDER, &edit.text)
+                    .id(self.edit_input_id())
+                    .on_input(Message::EditEdited)
+                    .on_submit(Message::EditApply)
+                    .size(TEXT_SIZE)
+                    .padding(2.0)
+                    .width(Length::Fill),
+                small_button(apply, Some(Message::EditApply)),
+                small_button(strings::SFTP_CANCEL, Some(Message::EditCancel)),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center);
+            // Escape works from inside the text input too, which would only unfocus itself.
+            let mut rows = column![
+                ModalKeys::new("sftp-name")
+                    .cancel(Message::EditCancel)
+                    .wrap(name_row.into())
+            ]
+            .spacing(GAP);
+            if let Some(problem) = edit.problem {
+                rows = rows.push(
+                    text(strings::sftp_name_problem(problem))
+                        .size(SMALL_TEXT_SIZE)
+                        .style(text::danger),
+                );
+            }
+            bar = bar.push(rows);
         }
         bar.into()
     }
@@ -2549,8 +2846,13 @@ mod tests {
 
         /// Tabs until `side`'s list has focus.
         fn focus_list(&mut self, rig: &Rig, side: Side) {
+            self.focus_id(rig, rig.panel.list_id(side));
+        }
+
+        /// Tabs until the widget with `id` has focus.
+        fn focus_id(&mut self, rig: &Rig, id: widget::Id) {
             let mut ui = self.ui(rig);
-            let want = format!("{:?}", rig.panel.list_id(side));
+            let want = format!("{id:?}");
             for _ in 0..24 {
                 if ui.focused().as_deref() == Some(want.as_str()) {
                     break;
@@ -2560,9 +2862,22 @@ mod tests {
             assert_eq!(
                 ui.focused().as_deref(),
                 Some(want.as_str()),
-                "Tab reaches the list"
+                "Tab reaches the widget"
             );
             self.cache = ui.into_cache();
+        }
+
+        /// Types into the focused field one character at a time, rebuilding the view after each
+        /// so the field holds what was typed so far.
+        async fn type_text(&mut self, rig: &mut Rig, text: &str) {
+            for character in text.chars() {
+                let mut ui = self.ui(rig);
+                let messages = ui.type_text(&character.to_string());
+                self.cache = ui.into_cache();
+                for message in messages {
+                    rig.send(message).await;
+                }
+            }
         }
 
         /// Sends the events and delivers every message they published to the panel.
@@ -2934,6 +3249,375 @@ mod tests {
         assert!(
             cancelled,
             "Tab reaches the Cancel button and Space presses it"
+        );
+    }
+
+    // ---- Create a folder and rename ----
+
+    impl Rig {
+        /// Types `name` into the name row (opened by `start`) and applies it.
+        async fn name_it(&mut self, start: Message, name: &str) {
+            self.send(start).await;
+            self.send(Message::EditEdited(name.to_owned())).await;
+            self.send(Message::EditApply).await;
+        }
+    }
+
+    #[test]
+    fn an_entry_name_must_be_one_plain_path_component() {
+        let long = "a".repeat(MAX_NAME_BYTES);
+        let too_long = "a".repeat(MAX_NAME_BYTES + 1);
+        // 128 two-byte characters are 256 bytes: the limit counts bytes, not characters.
+        let wide = "\u{e9}".repeat(128);
+        let cases = [
+            ("", Err(NameProblem::Empty)),
+            ("a/b", Err(NameProblem::Separator)),
+            ("/", Err(NameProblem::Separator)),
+            (".", Err(NameProblem::Dots)),
+            ("..", Err(NameProblem::Dots)),
+            ("a\0b", Err(NameProblem::Control)),
+            ("a\nb", Err(NameProblem::Control)),
+            ("a\u{1b}[0m", Err(NameProblem::Control)),
+            ("a\u{85}b", Err(NameProblem::Control)),
+            (too_long.as_str(), Err(NameProblem::TooLong)),
+            (wide.as_str(), Err(NameProblem::TooLong)),
+            (long.as_str(), Ok(())),
+            ("...", Ok(())),
+            (".hidden", Ok(())),
+            ("with space", Ok(())),
+            ("na\u{ef}ve", Ok(())),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(valid_entry_name(name), expected, "{name:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_folder_appears_and_is_selected() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+
+        rig.send(Message::NewFolderStart(Side::Remote)).await;
+        assert!(rig.panel.edit.is_some(), "the name row opens");
+        rig.send(Message::EditEdited("fresh".to_owned())).await;
+        rig.send(Message::EditApply).await;
+
+        assert!(rig.fs.exists("/srv/fresh"));
+        assert_eq!(rig.names(Side::Remote), ["fresh", "a.txt"]);
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("fresh"));
+        assert!(rig.panel.edit.is_none(), "the name row closes");
+        assert_eq!(rig.panel.notice(), Some("Created the folder fresh"));
+    }
+
+    #[tokio::test]
+    async fn creating_over_an_existing_name_reports_and_changes_nothing() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_dir("/srv/there");
+        rig.fs.add_file("/srv/file", b"keep");
+        rig.open_remote("/srv").await;
+        let before = rig.fs.paths();
+
+        for name in ["there", "file"] {
+            rig.name_it(Message::NewFolderStart(Side::Remote), name)
+                .await;
+
+            assert_eq!(
+                rig.panel.notice().map(str::to_owned),
+                Some(format!("Cannot create the folder: {name} already exists"))
+            );
+        }
+
+        assert_eq!(rig.fs.paths(), before);
+        assert_eq!(rig.fs.contents("/srv/file").unwrap(), b"keep");
+    }
+
+    #[tokio::test]
+    async fn a_file_and_a_folder_can_be_renamed() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/old.txt", b"data");
+        rig.fs.add_dir("/srv/olddir");
+        rig.open_remote("/srv").await;
+
+        rig.send(Message::Pressed(Side::Remote, "old.txt".to_owned()))
+            .await;
+        rig.send(Message::RenameStart(Side::Remote)).await;
+        assert_eq!(
+            rig.panel.edit.as_ref().map(|edit| edit.text.as_str()),
+            Some("old.txt"),
+            "the row starts with the current name"
+        );
+        rig.send(Message::EditEdited("new.txt".to_owned())).await;
+        rig.send(Message::EditApply).await;
+
+        assert!(!rig.fs.exists("/srv/old.txt"));
+        assert_eq!(rig.fs.contents("/srv/new.txt").unwrap(), b"data");
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("new.txt"));
+        assert_eq!(rig.panel.notice(), Some("Renamed old.txt to new.txt"));
+
+        rig.send(Message::Pressed(Side::Remote, "olddir".to_owned()))
+            .await;
+        rig.name_it(Message::RenameStart(Side::Remote), "newdir")
+            .await;
+
+        assert!(!rig.fs.exists("/srv/olddir"));
+        assert!(rig.fs.exists("/srv/newdir"));
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("newdir"));
+    }
+
+    #[tokio::test]
+    async fn renaming_onto_an_existing_name_fails_and_never_replaces_it() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.fs.add_file("/srv/b.txt", b"b");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+
+        rig.name_it(Message::RenameStart(Side::Remote), "b.txt")
+            .await;
+
+        assert_eq!(
+            rig.panel.notice(),
+            Some("Cannot rename: b.txt already exists")
+        );
+        assert_eq!(rig.fs.contents("/srv/a.txt").unwrap(), b"a");
+        assert_eq!(rig.fs.contents("/srv/b.txt").unwrap(), b"b");
+    }
+
+    #[tokio::test]
+    async fn keeping_the_name_closes_the_row_without_asking_the_server() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+        rig.send(Message::RenameStart(Side::Remote)).await;
+
+        assert!(rig.panel.step(Message::EditApply).is_empty());
+
+        assert!(rig.panel.edit.is_none());
+        assert_eq!(rig.panel.notice(), None);
+    }
+
+    #[tokio::test]
+    async fn a_bad_name_stays_in_the_row_with_its_reason_and_reaches_nothing() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/f", b"x");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "f".to_owned()))
+            .await;
+        let before = rig.fs.paths();
+
+        for start in [
+            Message::NewFolderStart(Side::Remote),
+            Message::RenameStart(Side::Remote),
+        ] {
+            rig.send(start).await;
+            for (name, problem) in [
+                ("", NameProblem::Empty),
+                ("a/b", NameProblem::Separator),
+                ("..", NameProblem::Dots),
+                ("a\0b", NameProblem::Control),
+                (&"x".repeat(300), NameProblem::TooLong),
+            ] {
+                rig.panel.step(Message::EditEdited(name.to_owned()));
+                assert!(rig.panel.step(Message::EditApply).is_empty(), "{name:?}");
+                let edit = rig.panel.edit.as_ref().expect("the row stays open");
+                assert_eq!(edit.problem, Some(problem), "{name:?}");
+            }
+            rig.panel.step(Message::EditEdited("ok".to_owned()));
+            assert_eq!(
+                rig.panel.edit.as_ref().and_then(|edit| edit.problem),
+                None,
+                "editing clears the reason"
+            );
+            rig.panel.step(Message::EditCancel);
+        }
+
+        assert_eq!(rig.fs.paths(), before);
+    }
+
+    #[tokio::test]
+    async fn the_effect_refuses_a_bad_name_even_when_the_view_did_not() {
+        let rig = Rig::new().await;
+        rig.fs.add_file("/srv/f", b"x");
+        let before = rig.fs.paths();
+        let remote = rig.panel.remote.clone();
+
+        // The path is a good one, so only the name check can stop the call.
+        for name in ["", "a/b", ".", "..", "a\nb"] {
+            let created = run_effect(
+                Effect::CreateDir {
+                    path: "/srv/ok".to_owned(),
+                    name: name.to_owned(),
+                },
+                remote.clone(),
+            )
+            .await;
+            assert!(
+                matches!(created, Message::NewFolderDone(Err(_))),
+                "{name:?}: {created:?}"
+            );
+            let renamed = run_effect(
+                Effect::Rename {
+                    from: "/srv/f".to_owned(),
+                    to: "/srv/ok".to_owned(),
+                    old: "f".to_owned(),
+                    name: name.to_owned(),
+                },
+                remote.clone(),
+            )
+            .await;
+            assert!(
+                matches!(renamed, Message::RenameDone(Err(_))),
+                "{name:?}: {renamed:?}"
+            );
+        }
+
+        assert_eq!(rig.fs.paths(), before);
+    }
+
+    #[tokio::test]
+    async fn starting_needs_the_server_pane_a_known_folder_and_for_rename_a_selection() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+
+        rig.send(Message::NewFolderStart(Side::Local)).await;
+        rig.send(Message::RenameStart(Side::Local)).await;
+        assert!(rig.panel.edit.is_none(), "the local pane has no name row");
+
+        rig.send(Message::RenameStart(Side::Remote)).await;
+        assert!(rig.panel.edit.is_none());
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_NOTHING_SELECTED));
+
+        let fs = MemoryFs::new();
+        let dir = tempfile::tempdir().unwrap();
+        let queue = sftp_queue(&fs);
+        let (mut early, _effects) = SftpPanel::new(spec("early", &fs, &queue, dir.path()));
+        early.step(Message::NewFolderStart(Side::Remote));
+        assert!(early.edit.is_none(), "the server folder is not known yet");
+    }
+
+    #[tokio::test]
+    async fn cancel_closes_the_row_and_creates_nothing() {
+        let mut rig = Rig::new().await;
+        rig.open_remote("/srv").await;
+        rig.send(Message::NewFolderStart(Side::Remote)).await;
+        rig.send(Message::EditEdited("never".to_owned())).await;
+
+        rig.send(Message::EditCancel).await;
+
+        assert!(rig.panel.edit.is_none());
+        assert!(!rig.fs.exists("/srv/never"));
+        assert!(rig.panel.step(Message::EditApply).is_empty());
+    }
+
+    #[tokio::test]
+    async fn opening_the_row_focuses_its_input_and_closing_it_returns_to_the_list() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut rig = Rig::new().await;
+        rig.open_remote("/srv").await;
+
+        let start = rig.panel.update(Message::NewFolderStart(Side::Remote));
+        let mut probe = Probe::new(rig.panel.content());
+        probe.apply(start);
+        assert_eq!(probe.focused(), Some(named(rig.panel.edit_input_id())));
+        drop(probe);
+
+        let cancel = rig.panel.update(Message::EditCancel);
+        let mut probe = Probe::new(rig.panel.content());
+        probe.apply(cancel);
+        assert_eq!(
+            probe.focused(),
+            Some(named(rig.panel.list_id(Side::Remote)))
+        );
+    }
+
+    #[tokio::test]
+    async fn f7_and_f2_open_the_row_and_enter_applies_and_escape_cancels() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+        let mut keys = Keyboard::default();
+
+        // F7 in the server list, type a name, Enter.
+        keys.focus_list(&rig, Side::Remote);
+        let sent = keys.send(&mut rig, &tap(Named::F7)).await;
+        assert!(
+            matches!(sent.as_slice(), [Message::NewFolderStart(Side::Remote)]),
+            "{sent:?}"
+        );
+        keys.focus_id(&rig, rig.panel.edit_input_id());
+        keys.type_text(&mut rig, "docs").await;
+        let sent = keys.send(&mut rig, &tap(Named::Enter)).await;
+        assert!(matches!(sent.as_slice(), [Message::EditApply]), "{sent:?}");
+        assert!(rig.fs.exists("/srv/docs"));
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("docs"));
+
+        // F2 renames the selection; Escape from inside the input cancels.
+        keys.focus_list(&rig, Side::Remote);
+        let sent = keys.send(&mut rig, &tap(Named::F2)).await;
+        assert!(
+            matches!(sent.as_slice(), [Message::RenameStart(Side::Remote)]),
+            "{sent:?}"
+        );
+        keys.focus_id(&rig, rig.panel.edit_input_id());
+        let sent = keys.send(&mut rig, &tap(Named::Escape)).await;
+        assert!(matches!(sent.as_slice(), [Message::EditCancel]), "{sent:?}");
+        assert!(rig.panel.edit.is_none());
+        assert!(rig.fs.exists("/srv/docs"), "cancelled: nothing renamed");
+
+        // The local list ignores both keys.
+        keys.focus_list(&rig, Side::Local);
+        keys.send(&mut rig, &tap(Named::F7)).await;
+        keys.send(&mut rig, &tap(Named::F2)).await;
+        assert!(rig.panel.edit.is_none());
+    }
+
+    #[tokio::test]
+    async fn tab_reaches_the_name_row_and_the_new_buttons() {
+        use crate::panels::focus_probe::Probe;
+
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+
+        let closed = Probe::new(rig.panel.content()).activate_each(Named::Space);
+        let stops = closed.len();
+        let closed: Vec<_> = closed.into_iter().flatten().collect();
+        assert!(
+            closed
+                .iter()
+                .any(|m| matches!(m, Message::NewFolderStart(Side::Remote))),
+            "{closed:?}"
+        );
+        assert!(
+            closed
+                .iter()
+                .any(|m| matches!(m, Message::RenameStart(Side::Remote))),
+            "{closed:?}"
+        );
+
+        rig.send(Message::NewFolderStart(Side::Remote)).await;
+        let open = Probe::new(rig.panel.content()).activate_each(Named::Space);
+        assert_eq!(
+            open.len(),
+            stops + 3,
+            "the input, Create and Cancel are stops"
+        );
+        let open: Vec<_> = open.into_iter().flatten().collect();
+        assert!(
+            open.iter().any(|m| matches!(m, Message::EditApply)),
+            "{open:?}"
+        );
+        assert!(
+            open.iter().any(|m| matches!(m, Message::EditCancel)),
+            "{open:?}"
         );
     }
 

@@ -423,6 +423,45 @@ pub fn sftp_plan_failed(reason: &str) -> String {
     format!("Cannot start the transfer: {reason}")
 }
 
+// --- SFTP panel: create and rename (17-42) ---
+pub const SFTP_NEW_FOLDER: &str = "New folder";
+pub const SFTP_RENAME: &str = "Rename";
+pub const SFTP_NEW_FOLDER_LABEL: &str = "New folder name";
+pub const SFTP_RENAME_LABEL: &str = "Rename to";
+pub const SFTP_NAME_PLACEHOLDER: &str = "Name";
+pub const SFTP_CREATE: &str = "Create";
+
+pub const fn sftp_name_problem(problem: crate::panels::sftp_panel::NameProblem) -> &'static str {
+    use crate::panels::sftp_panel::NameProblem;
+    match problem {
+        NameProblem::Empty => "Enter a name",
+        NameProblem::Separator => "A name cannot contain /",
+        NameProblem::Dots => "A name cannot be . or ..",
+        NameProblem::Control => "A name cannot contain control characters",
+        NameProblem::TooLong => "A name can be at most 255 bytes",
+    }
+}
+
+pub fn sftp_already_exists(name: &str) -> String {
+    format!("{name} already exists")
+}
+
+pub fn sftp_created(name: &str) -> String {
+    format!("Created the folder {name}")
+}
+
+pub fn sftp_create_failed(reason: &str) -> String {
+    format!("Cannot create the folder: {reason}")
+}
+
+pub fn sftp_renamed(old: &str, new: &str) -> String {
+    format!("Renamed {old} to {new}")
+}
+
+pub fn sftp_rename_failed(reason: &str) -> String {
+    format!("Cannot rename: {reason}")
+}
+
 // --- Session tree panel (4-5) ---
 pub const SESSION_TREE_TITLE: &str = "Sessions";
 pub const SESSION_TREE_ICON: &str = "S";

@@ -21,9 +21,12 @@
 //! | Backspace | [`PaneCommand::Parent`]: go up one folder |
 //! | F5 or Ctrl+Enter | [`PaneCommand::Transfer`]: send the selection to the other pane |
 //! | Left, Right | [`PaneCommand::ToPane`]: move focus to the local or the server list |
+//! | F2 | [`PaneCommand::Rename`]: rename the selected entry (the server list only) |
+//! | F7 | [`PaneCommand::NewFolder`]: create a folder (the server list only) |
 //!
-//! Only the selection steps repeat while a key is held. Open, Parent and Transfer act once per
-//! physical press, so a held key cannot queue the same transfer twice or walk up the tree; Enter
+//! Only the selection steps repeat while a key is held. Open, Parent, Transfer, Rename and
+//! NewFolder act once per physical press, so a held key cannot queue the same transfer twice or
+//! walk up the tree; Enter
 //! is armed by a fresh press and acts on the matching release, like a button. Alt and Logo
 //! chords are never handled, and Ctrl only with Enter (the other chords belong to shortcuts).
 //!
@@ -62,6 +65,10 @@ pub enum PaneCommand {
     Transfer,
     /// Move keyboard focus to the list of this pane.
     ToPane(Side),
+    /// Rename the selected entry.
+    Rename,
+    /// Create a folder in the folder shown.
+    NewFolder,
 }
 
 impl PaneCommand {
@@ -85,6 +92,8 @@ impl PaneCommand {
             Named::F5 => Some(Self::Transfer),
             Named::ArrowLeft => Some(Self::ToPane(Side::Local)),
             Named::ArrowRight => Some(Self::ToPane(Side::Remote)),
+            Named::F2 => Some(Self::Rename),
+            Named::F7 => Some(Self::NewFolder),
             _ => None,
         }
     }
@@ -402,6 +411,8 @@ mod tests {
             (Named::Enter, Modifiers::CTRL, PaneCommand::Transfer),
             (Named::ArrowLeft, none, PaneCommand::ToPane(Side::Local)),
             (Named::ArrowRight, none, PaneCommand::ToPane(Side::Remote)),
+            (Named::F2, none, PaneCommand::Rename),
+            (Named::F7, none, PaneCommand::NewFolder),
             (
                 Named::ArrowDown,
                 Modifiers::SHIFT,
@@ -424,11 +435,25 @@ mod tests {
             Modifiers::LOGO,
             Modifiers::CTRL | Modifiers::ALT,
         ] {
-            for key in [Named::ArrowUp, Named::Enter, Named::F5, Named::Backspace] {
+            for key in [
+                Named::ArrowUp,
+                Named::Enter,
+                Named::F5,
+                Named::Backspace,
+                Named::F2,
+                Named::F7,
+            ] {
                 assert_eq!(PaneCommand::from_key(&named(key), modifiers), None);
             }
         }
-        for key in [Named::ArrowUp, Named::F5, Named::Backspace, Named::Home] {
+        for key in [
+            Named::ArrowUp,
+            Named::F5,
+            Named::Backspace,
+            Named::Home,
+            Named::F2,
+            Named::F7,
+        ] {
             assert_eq!(
                 PaneCommand::from_key(&named(key), Modifiers::CTRL),
                 None,
@@ -440,6 +465,7 @@ mod tests {
             Named::Space,
             Named::Delete,
             Named::F6,
+            Named::F8,
             Named::Escape,
         ] {
             assert_eq!(PaneCommand::from_key(&named(key), Modifiers::empty()), None);
@@ -474,7 +500,13 @@ mod tests {
             press(&mut state, &named(Named::ArrowDown), none, true),
             KeyAction::Command(PaneCommand::Step(SelectMove::Next))
         );
-        for key in [Named::F5, Named::Backspace, Named::ArrowLeft] {
+        for key in [
+            Named::F5,
+            Named::Backspace,
+            Named::ArrowLeft,
+            Named::F2,
+            Named::F7,
+        ] {
             assert!(matches!(
                 press(&mut state, &named(key), none, false),
                 KeyAction::Command(_)

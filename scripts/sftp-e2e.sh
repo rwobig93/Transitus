@@ -42,9 +42,9 @@ install_packages() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     # openssh-server brings sshd and sftp-server; the -dev packages are what building
-    # transitus-ssh needs on Linux (FIDO over hidapi).
+    # transitus-ssh needs on Linux (FIDO over hidapi, and pcsc-sys through transitus-smartcard).
     apt-get install -y -qq --no-install-recommends \
-        openssh-server libudev-dev pkg-config >/dev/null
+        openssh-server libudev-dev libpcsclite-dev pkg-config >/dev/null
 }
 
 start_sshd() {

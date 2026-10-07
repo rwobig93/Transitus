@@ -2,6 +2,7 @@
 temp/
 .claude/memories/*
 !.claude/memories/repo/
+.claude/worktrees/
 
 # Rust build output
 /target

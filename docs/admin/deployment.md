@@ -80,7 +80,7 @@ sudo apt install ./transitus-<version>-linux-x86_64.deb
 
 `sudo dpkg -i` also works but does not fetch dependencies. The package installs `/usr/bin/transitus`, `/usr/bin/transitus-cli`, the notices under `/usr/share/doc/transitus/` and the Python runner support under `/usr/lib/transitus/`. It installs no desktop entry and does not create `/etc/transitus/policy.d/`
 
-The package declares its shared-library dependencies automatically (cargo-deb `$auto`, which includes `libudev1`) and declares no `Recommends`. These are runtime requirements you install yourself where you use the feature
+The package declares its shared-library dependencies automatically (cargo-deb `$auto`, plus `libudev1` explicitly) and recommends `libgssapi-krb5-2` and `pcscd`, which `apt install` pulls in unless recommends are disabled. Everything else is a runtime requirement you set up yourself where you use the feature
 
 | Feature | Needs |
 | --- | --- |

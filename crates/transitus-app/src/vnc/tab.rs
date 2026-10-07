@@ -183,6 +183,8 @@ pub struct VncTab {
     layout: Option<ScreenLayout>,
     split_shown: Option<(SplitSource, usize)>,
     layout_note: Option<String>,
+    /// The last pointer shape the server sent, for monitor windows opened later.
+    last_cursor: Option<CursorImage>,
 }
 
 impl std::fmt::Debug for VncTab {
@@ -227,6 +229,7 @@ impl VncTab {
             layout: None,
             split_shown: None,
             layout_note: None,
+            last_cursor: None,
         };
         (tab, display)
     }
@@ -297,6 +300,11 @@ impl VncTab {
     /// Whether `generation` is the running connection's (older events are dropped).
     pub fn is_current(&self, generation: u64) -> bool {
         generation == self.generation
+    }
+
+    /// The pointer shape the server last sent.
+    pub fn last_cursor(&self) -> Option<&CursorImage> {
+        self.last_cursor.as_ref()
     }
 
     #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
@@ -443,6 +451,7 @@ impl VncTab {
             }
             SessionEvent::Cursor(cursor) => {
                 if let Some(image) = cursor_image(cursor) {
+                    self.last_cursor = Some(image.clone());
                     display.set_cursor(image);
                 }
             }

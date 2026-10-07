@@ -628,6 +628,29 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
     })
     .await;
 
+    // The server's pointer shape from before the split reaches the new windows at once.
+    let shape = transitus_rfb::pseudo::cursor::CursorImage {
+        width: 2,
+        height: 2,
+        hotspot_x: 1,
+        hotspot_y: 0,
+        rgba: vec![200; 2 * 2 * 4],
+    };
+    let expected = super::tab::cursor_image(shape.clone()).expect("a valid shape");
+    assert!(
+        windows
+            .display_tab_mut::<VncTab>(tab)
+            .is_some_and(|(_, vnc)| vnc.is_current(1)),
+        "the first connection is generation 1"
+    );
+    let _ = vnc.update(
+        Message::Session {
+            tab,
+            generation: 1,
+            event: transitus_rfb::session::SessionEvent::Cursor(shape),
+        },
+        &mut windows,
+    );
     let _ = vnc.update(
         Message::Monitors {
             tab,
@@ -639,6 +662,12 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         .monitors
         .group_of(tab)
         .expect("the split's window group");
+    let shown: Vec<_> = windows
+        .monitor_displays_mut(group)
+        .into_iter()
+        .map(|display| display.cursor_image().cloned())
+        .collect();
+    assert_eq!(shown, vec![Some(expected.clone()), Some(expected)]);
     assert_eq!(
         vnc.monitors.screen_count(tab),
         2,

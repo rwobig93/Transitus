@@ -895,7 +895,8 @@ impl Default for ReconnectPolicy {
 }
 
 impl ReconnectPolicy {
-    /// The wait before attempt `attempt` (1-based): doubling from `initial_backoff`, capped.
+    /// The base delay before attempt `attempt` (1-based): doubling from `initial_backoff`,
+    /// capped.
     pub fn backoff(&self, attempt: u32) -> Duration {
         let factor = 1u32
             .checked_shl(attempt.saturating_sub(1).min(16))
@@ -903,6 +904,19 @@ impl ReconnectPolicy {
         self.initial_backoff
             .saturating_mul(factor)
             .min(self.max_backoff)
+    }
+
+    /// The wait before attempt `attempt`: the base delay scaled into `[0.5, 1.0]` by `sample`
+    /// (a value in `[0, 1]`; out of range is clamped, NaN counts as 1), so clients that lost the
+    /// same server do not retry in lockstep.
+    pub fn backoff_jittered(&self, attempt: u32, sample: impl FnOnce() -> f64) -> Duration {
+        let unit = sample();
+        let unit = if unit.is_nan() {
+            1.0
+        } else {
+            unit.clamp(0.0, 1.0)
+        };
+        self.backoff(attempt).mul_f64(0.5 + 0.5 * unit)
     }
 }
 
@@ -1061,7 +1075,7 @@ impl Supervisor {
                     self.policy.max_attempts
                 )));
             }
-            let delay = self.policy.backoff(attempt);
+            let delay = self.policy.backoff_jittered(attempt, rand::random::<f64>);
             let state = LinkState::Reconnecting {
                 attempt,
                 max_attempts: self.policy.max_attempts,
@@ -1648,12 +1662,16 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(
-            delays,
-            [100, 200, 250].map(Duration::from_millis).to_vec(),
-            "doubling backoff, capped"
-        );
-        assert!(started.elapsed() >= Duration::from_millis(550));
+        for (delay, base) in delays
+            .iter()
+            .zip([100, 200, 250].map(Duration::from_millis))
+        {
+            assert!(
+                *delay >= base / 2 && *delay <= base,
+                "{delay:?} is not jittered doubling backoff, capped, from {base:?}"
+            );
+        }
+        assert!(started.elapsed() >= delays.iter().sum::<Duration>());
         assert_eq!(
             count.load(Ordering::SeqCst),
             4,
@@ -1717,6 +1735,42 @@ mod tests {
             io::ErrorKind::ConnectionReset.into()
         )));
         assert!(!is_transient(&RfbError::Authentication("no".into())));
+    }
+
+    #[test]
+    fn jittered_backoff_stays_between_half_the_base_and_the_base() {
+        let policy = ReconnectPolicy {
+            max_attempts: 20,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(3),
+        };
+        for attempt in 1..=20 {
+            let base = policy.backoff(attempt);
+            assert_eq!(policy.backoff_jittered(attempt, || 0.0), base / 2);
+            assert_eq!(policy.backoff_jittered(attempt, || 1.0), base);
+            for _ in 0..20 {
+                let real = policy.backoff_jittered(attempt, rand::random::<f64>);
+                assert!(
+                    real >= base / 2 && real <= base,
+                    "{real:?} outside {base:?}"
+                );
+                assert!(real <= policy.max_backoff);
+            }
+        }
+        // Out of range or invalid samples cannot leave the bounds.
+        let base = policy.backoff(3);
+        assert_eq!(policy.backoff_jittered(3, || -4.0), base / 2);
+        assert_eq!(policy.backoff_jittered(3, || 9.0), base);
+        assert_eq!(policy.backoff_jittered(3, || f64::NAN), base);
+    }
+
+    #[test]
+    fn real_jitter_differs_between_retries() {
+        let policy = ReconnectPolicy::default();
+        let delays: std::collections::HashSet<_> = (0..20)
+            .map(|_| policy.backoff_jittered(4, rand::random::<f64>))
+            .collect();
+        assert!(delays.len() > 1, "twenty retries all waited {delays:?}");
     }
 
     /// An update holding one ExtendedDesktopSize rectangle.

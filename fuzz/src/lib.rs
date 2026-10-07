@@ -43,6 +43,8 @@ pub mod known_hosts;
 #[path = "../../crates/transitus-ssh/src/proxy.rs"]
 #[allow(dead_code)]
 pub mod proxy;
+#[path = "../../crates/transitus-ssh/src/socks5_wire.rs"]
+pub mod socks5_wire;
 
 // The reduced modules are small files next to this one that point at the owning crate's sources
 // (the `#[path]` of a module in an inline `mod { }` here would name directories that do not exist).

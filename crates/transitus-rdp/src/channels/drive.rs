@@ -11,14 +11,18 @@
 //!   device names (`CON`, `COM1`, ...) and names ending in a dot or space (which Win32 would
 //!   alias to another name) are refused before the filesystem is touched.
 //! - A filesystem root (`/`, `C:\`) cannot be shared: only a folder the user picked.
-//! - On Linux the folder is held open and every request resolves its path again beneath it,
-//!   one name at a time, without following any symbolic link (`confined`): a link inside the
-//!   share is refused (`STATUS_ACCESS_DENIED`) wherever it points, even inside the share, and a
-//!   local process that swaps a folder for a link between or during requests cannot redirect
-//!   one outside. Elsewhere the path is resolved through the filesystem (`canonicalize`) and
-//!   must still lie inside the folder, so a symbolic link, junction or mount point that points
-//!   elsewhere is refused, and so is a dangling link, since creating through it would write
-//!   outside. Directory listings report links as themselves, never their targets' metadata.
+//! - On Linux and Windows the folder is held open and every request resolves its path again
+//!   beneath it, one name at a time, without following any link (`confined`): on Linux
+//!   `openat2`/`O_NOFOLLOW` against symbolic links, on Windows `NtCreateFile` relative to the
+//!   parent's handle with `FILE_OPEN_REPARSE_POINT` against symbolic links, junctions and mount
+//!   points (other reparse points, such as cloud files, are reopened through their filters and
+//!   must stay the same file). A link inside the share is refused (`STATUS_ACCESS_DENIED`)
+//!   wherever it points, even inside the share, and a local process that swaps a folder for a
+//!   link between or during requests cannot redirect one outside. The resolution itself also refuses `..`, separators, streams and,
+//!   on Windows, device names and trailing dots or spaces. Elsewhere the path is resolved
+//!   through the filesystem (`canonicalize`) and must still lie inside the folder, and a
+//!   dangling link is refused. Directory listings report links as themselves, never their
+//!   targets' metadata, and on Linux a FIFO or device is refused without blocking on it.
 //! - The share root cannot be deleted or renamed; reads are capped at [`MAX_READ`] bytes per
 //!   request and at most [`MAX_OPEN`] handles are open at once.
 //!
@@ -33,6 +37,8 @@
 //! conversions.
 
 mod confined;
+#[cfg(windows)]
+mod windows;
 
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
@@ -182,16 +188,19 @@ fn drive_name(root: &Path) -> String {
 pub(crate) fn components(remote: &str, windows: bool) -> Result<Vec<&str>, NtStatus> {
     let mut parts = Vec::new();
     for part in remote.split(['\\', '/']).filter(|part| !part.is_empty()) {
-        let invalid = part == "."
-            || part == ".."
-            || part.chars().any(forbidden)
-            || (windows && (is_device_name(part) || part.ends_with(['.', ' '])));
-        if invalid {
+        if !plain_name(part, windows) {
             return Err(status(OBJECT_NAME_INVALID));
         }
         parts.push(part);
     }
     Ok(parts)
+}
+
+/// Whether `part` is one plain name [`components`] accepts.
+fn plain_name(part: &str, windows: bool) -> bool {
+    !matches!(part, "" | "." | "..")
+        && !part.chars().any(forbidden)
+        && !(windows && (is_device_name(part) || part.ends_with(['.', ' '])))
 }
 
 /// Whether Windows maps `name` to a device (`CON`, `NUL.txt`, `com1 ` ...).
@@ -914,7 +923,7 @@ mod tests {
 
     /// `link` inside the share pointing at `target` outside it: a symbolic link on Unix, a
     /// junction on Windows (no privilege needed, unlike symbolic links there).
-    fn link_dir(target: &Path, link: &Path) {
+    pub(super) fn link_dir(target: &Path, link: &Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).expect("symlink");
         #[cfg(windows)]
@@ -1260,6 +1269,29 @@ mod tests {
         );
     }
 
+    /// The names in `dir` with the contents of the files among them.
+    #[cfg(any(target_os = "linux", windows))]
+    fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .expect("read_dir")
+            .map(|entry| {
+                let entry = entry.expect("entry");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name, fs::read(entry.path()).ok())
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn rename_over(name: &str) -> FileInformationClass {
+        FileInformationClass::Rename(FileRenameInformation {
+            replace_if_exists: Boolean::True,
+            file_name: name.to_owned(),
+        })
+    }
+
     #[cfg(target_os = "linux")]
     mod linux {
         use std::os::unix::fs::symlink;
@@ -1267,27 +1299,6 @@ mod tests {
         use std::time::Duration;
 
         use super::*;
-
-        /// The names in `dir` with the contents of the files among them.
-        fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
-            let mut entries: Vec<_> = fs::read_dir(dir)
-                .expect("read_dir")
-                .map(|entry| {
-                    let entry = entry.expect("entry");
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    (name, fs::read(entry.path()).ok())
-                })
-                .collect();
-            entries.sort();
-            entries
-        }
-
-        fn rename_over(name: &str) -> FileInformationClass {
-            FileInformationClass::Rename(FileRenameInformation {
-                replace_if_exists: Boolean::True,
-                file_name: name.to_owned(),
-            })
-        }
 
         /// Moves the folder at `path` aside and puts a link to `target` in its place.
         fn swap_for_link(path: &Path, target: &Path) {
@@ -1488,6 +1499,343 @@ mod tests {
                 flipper.join().expect("flipper");
                 assert_eq!(snapshot(&f.outside), before, "walk only: {walk_only}");
             }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) mod windows {
+        use std::os::windows::fs::{MetadataExt as _, symlink_dir, symlink_file};
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use super::*;
+
+        /// A reparse point that redirects a name.
+        #[derive(Clone, Copy, Debug)]
+        pub(in crate::channels::drive) enum Link {
+            Junction,
+            DirSymlink,
+            FileSymlink,
+        }
+
+        impl Link {
+            /// The kinds this host can create: junctions need no privilege, symbolic links
+            /// need Developer Mode (or the privilege) and are skipped, with a note, without it.
+            pub(in crate::channels::drive) fn available() -> Vec<Self> {
+                static SYMLINKS: OnceLock<bool> = OnceLock::new();
+                let symlinks = *SYMLINKS.get_or_init(|| {
+                    let dir = tempfile::tempdir().expect("tempdir");
+                    let made = symlink_file(dir.path().join("t"), dir.path().join("l")).is_ok();
+                    if !made {
+                        eprintln!("symbolic links are not permitted here: junction cases only");
+                    }
+                    made
+                });
+                let mut kinds = vec![Self::Junction];
+                if symlinks {
+                    kinds.extend([Self::DirSymlink, Self::FileSymlink]);
+                }
+                kinds
+            }
+
+            /// Makes `link` point at `target`.
+            pub(in crate::channels::drive) fn make(self, target: &Path, link: &Path) {
+                match self {
+                    Self::Junction => link_dir(target, link),
+                    Self::DirSymlink => symlink_dir(target, link).expect("symlink_dir"),
+                    Self::FileSymlink => symlink_file(target, link).expect("symlink_file"),
+                }
+            }
+        }
+
+        /// A link at depth 1, at depth 2 and as the last name, to a folder outside, a file
+        /// outside or nothing yet, is refused for every operation and nothing outside changes.
+        #[test]
+        fn every_operation_through_a_link_is_refused() {
+            let write = || DesiredAccess::GENERIC_WRITE;
+            for kind in Link::available() {
+                for pointee in ["folder", "file", "dangling"] {
+                    let mut f = fixture();
+                    let target = match pointee {
+                        "folder" => f.outside.clone(),
+                        "file" => f.outside.join("secret.txt"),
+                        _ => f.outside.join("not-yet"),
+                    };
+                    fs::create_dir_all(f.share.join("a").join("b")).expect("a/b");
+                    let links = ["l1", "a\\l2", "a\\b\\l3"];
+                    for link in links {
+                        kind.make(&target, &f.share.join(link));
+                    }
+                    let before = snapshot(&f.outside);
+                    let renamed = f.backend.open_at("\\inside.txt").expect("open");
+                    for link in links.map(|link| format!("\\{link}")) {
+                        for path in [
+                            link.to_owned(),
+                            format!("{link}\\secret.txt"),
+                            format!("{link}\\new"),
+                            format!("{link}\\new\\deeper"),
+                        ] {
+                            let denied = Err(NtStatus::ACCESS_DENIED);
+                            let b = &mut f.backend;
+                            let case = format!("{path} -> {pointee} through {kind:?}");
+                            assert_eq!(b.open_at(&path), denied, "open {case}");
+                            let overwrite = b.create_at(
+                                &path,
+                                CreateDisposition::FILE_OVERWRITE_IF,
+                                CreateOptions::FILE_NON_DIRECTORY_FILE,
+                                write(),
+                            );
+                            assert_eq!(overwrite, denied, "overwrite {case}");
+                            assert_eq!(b.new_file(&path), denied, "create {case}");
+                            let mkdir = b.create_at(
+                                &path,
+                                CreateDisposition::FILE_CREATE,
+                                CreateOptions::FILE_DIRECTORY_FILE,
+                                write(),
+                            );
+                            assert_eq!(mkdir, denied, "mkdir {case}");
+                            let delete = b.create_at(
+                                &path,
+                                CreateDisposition::FILE_OPEN,
+                                CreateOptions::FILE_DELETE_ON_CLOSE,
+                                write(),
+                            );
+                            assert_eq!(delete, denied, "delete {case}");
+                            assert_eq!(
+                                b.set(renamed, rename_over(&path)),
+                                NtStatus::ACCESS_DENIED,
+                                "rename to {case}"
+                            );
+                        }
+                    }
+                    let listed = f.backend.names("\\a\\b\\*").expect("list");
+                    assert_eq!(listed, ["l3"], "listed as itself");
+                    assert_eq!(f.backend.names("\\a\\l2\\*"), Err(NtStatus::ACCESS_DENIED));
+                    f.backend.close_id(renamed);
+                    assert_eq!(snapshot(&f.outside), before, "{pointee} through {kind:?}");
+                    assert!(f.share.join("inside.txt").is_file());
+                }
+            }
+        }
+
+        #[test]
+        fn links_inside_the_share_are_not_followed_either() {
+            for kind in Link::available() {
+                let mut f = fixture();
+                let target = match kind {
+                    Link::FileSymlink => f.share.join("inside.txt"),
+                    _ => f.share.join("sub"),
+                };
+                kind.make(&target, &f.share.join("alias"));
+                assert_eq!(f.backend.open_at("\\alias"), Err(NtStatus::ACCESS_DENIED));
+                assert_eq!(
+                    f.backend.open_at("\\alias\\x"),
+                    Err(NtStatus::ACCESS_DENIED),
+                    "{kind:?}"
+                );
+            }
+        }
+
+        /// Absolute, UNC and device paths, streams, device names and names Win32 would alias
+        /// are refused before anything is opened, and nothing is created for them.
+        #[test]
+        fn absolute_paths_streams_and_device_names_never_reach_the_disk() {
+            let mut f = fixture();
+            let absolute = f.outside.join("secret.txt");
+            let absolute = absolute.to_str().expect("unicode temp path").to_owned();
+            for path in [
+                absolute.as_str(),
+                "\\\\?\\C:\\Windows",
+                "\\??\\C:\\Windows",
+                "\\inside.txt:secret",
+                "\\inside.txt::$DATA",
+                "\\sub::$INDEX_ALLOCATION",
+                "\\CON",
+                "\\sub\\nul.txt",
+                "\\COM1",
+                "\\sub.",
+                "\\sub ",
+                "\\inside.txt.",
+            ] {
+                let invalid = Err(status(OBJECT_NAME_INVALID));
+                assert_eq!(f.backend.open_at(path), invalid, "{path}");
+                assert_eq!(f.backend.new_file(path), invalid, "{path}");
+            }
+            assert_eq!(f.backend.names("\\*").expect("list"), ["inside.txt", "sub"]);
+            assert_eq!(f.backend.names("\\sub\\*"), Err(NtStatus::NO_SUCH_FILE));
+        }
+
+        /// Requests on a handle resolve its path again: a folder swapped for a junction after
+        /// the server opened something is not followed by a rename, a delete or a query. (NTFS
+        /// refuses to move a folder while a file below it is open, so the swapped folders hold
+        /// no open file: a folder handle, and a rename target.)
+        #[test]
+        fn handles_do_not_follow_a_folder_swapped_for_a_link() {
+            let mut f = fixture();
+            fs::write(f.share.join("sub").join("victim.txt"), b"inside").expect("victim");
+            fs::create_dir(f.share.join("sub").join("inner")).expect("inner");
+            fs::create_dir(f.share.join("dest")).expect("dest");
+            fs::create_dir(f.outside.join("inner")).expect("decoy folder");
+            let before = snapshot(&f.outside);
+            let moved = f.backend.open_at("\\inside.txt").expect("open");
+            let doomed = f.backend.open_at("\\sub\\inner").expect("folder");
+            assert_eq!(f.backend.set(doomed, delete()), NtStatus::SUCCESS);
+            let folder = f.backend.open_at("\\sub\\inner").expect("folder");
+
+            for name in ["sub", "dest"] {
+                let path = f.share.join(name);
+                fs::rename(&path, path.with_extension("moved")).expect("move aside");
+                link_dir(&f.outside, &path);
+            }
+            assert_eq!(
+                f.backend.set(moved, rename_over("\\dest\\stolen.txt")),
+                NtStatus::ACCESS_DENIED
+            );
+            assert_eq!(f.backend.query(folder), NtStatus::ACCESS_DENIED);
+            assert_eq!(
+                f.backend.set(folder, rename_over("\\stolen")),
+                NtStatus::ACCESS_DENIED
+            );
+            assert_eq!(f.backend.close_id(doomed), NtStatus::SUCCESS);
+
+            assert_eq!(snapshot(&f.outside), before);
+            assert!(!f.share.join("stolen").exists());
+            assert!(f.share.join("inside.txt").is_file());
+            assert!(f.share.join("sub.moved").join("inner").is_dir());
+        }
+
+        /// A local process flips `dir` between a folder and a junction to `outside` while the
+        /// server creates, overwrites, reads and deletes in it.
+        #[test]
+        fn a_folder_flipping_to_a_link_under_load_never_lets_a_request_out() {
+            let mut f = fixture();
+            let dir = f.share.join("dir");
+            fs::create_dir(&dir).expect("dir");
+            let parked_link = f.outside.with_file_name("parked-link");
+            link_dir(&f.outside, &parked_link);
+            let before = snapshot(&f.outside);
+            let stop = Arc::new(AtomicBool::new(false));
+            let flips = Arc::new(AtomicUsize::new(0));
+            let flipper = {
+                let (stop, flips) = (Arc::clone(&stop), Arc::clone(&flips));
+                let parked = f.outside.with_file_name("parked");
+                // A rename fails while a handle below it is open: retry until it is closed.
+                let moved = |from: &Path, to: &Path| {
+                    while fs::rename(from, to).is_err() {
+                        std::thread::yield_now();
+                    }
+                };
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        moved(&dir, &parked);
+                        moved(&parked_link, &dir);
+                        std::thread::sleep(Duration::from_micros(100));
+                        moved(&dir, &parked_link);
+                        moved(&parked, &dir);
+                        flips.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            };
+            let overwrite = |b: &mut DriveBackend, path: &str| {
+                b.create_at(
+                    path,
+                    CreateDisposition::FILE_OVERWRITE_IF,
+                    CreateOptions::FILE_NON_DIRECTORY_FILE,
+                    DesiredAccess::GENERIC_WRITE,
+                )
+            };
+            // Fewer rounds than on Linux: every round creates files Defender scans (~10 ms).
+            for _ in 0..1_000 {
+                let b = &mut f.backend;
+                for path in ["\\dir\\f", "\\dir\\secret.txt"] {
+                    if let Ok(id) = overwrite(b, path) {
+                        b.write_all(id, b"planted");
+                        b.close_id(id);
+                    }
+                }
+                if let Ok(id) = b.open_at("\\dir\\f") {
+                    let _ = b.read_all(id);
+                    b.set(id, delete());
+                    b.close_id(id);
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            flipper.join().expect("flipper");
+            assert!(
+                flips.load(Ordering::Relaxed) > 10,
+                "the folder hardly flipped"
+            );
+            assert_eq!(snapshot(&f.outside), before);
+        }
+
+        /// Paths longer than MAX_PATH and names in another case reach the same files.
+        #[test]
+        fn long_paths_and_names_in_any_case_behave() {
+            let mut f = fixture();
+            let segment = "d".repeat(60);
+            let mut path = String::new();
+            for _ in 0..6 {
+                path = format!("{path}\\{segment}");
+                let id = f
+                    .backend
+                    .create_at(
+                        &path,
+                        CreateDisposition::FILE_CREATE,
+                        CreateOptions::FILE_DIRECTORY_FILE,
+                        DesiredAccess::GENERIC_WRITE,
+                    )
+                    .expect("mkdir");
+                f.backend.close_id(id);
+            }
+            let file = format!("{path}\\deep.txt");
+            assert!(f.share.as_os_str().len() + file.len() > 300);
+            let id = f.backend.new_file(&file).expect("create");
+            assert_eq!(f.backend.write_all(id, b"deep"), NtStatus::SUCCESS);
+            f.backend.close_id(id);
+            let id = f.backend.open_at(&file.to_uppercase()).expect("upper case");
+            assert_eq!(f.backend.read_all(id).expect("read"), b"deep");
+            f.backend.close_id(id);
+            assert_eq!(
+                f.backend.names(&format!("{path}\\*")).expect("list"),
+                ["deep.txt"]
+            );
+            let id = f.backend.open_at("\\INSIDE.TXT").expect("upper case");
+            assert_eq!(f.backend.read_all(id).expect("read"), b"inside");
+            f.backend.close_id(id);
+        }
+
+        /// A reparse point that is not a link (here an app execution alias in the user's
+        /// WindowsApps folder, which no file system filter serves) is opened again through the
+        /// filters, so it fails like any other open of it instead of yielding its raw
+        /// placeholder. Read only; skipped where the folder has no alias.
+        #[test]
+        fn a_reparse_point_that_is_no_link_is_opened_through_the_filters() {
+            const REPARSE_POINT: u32 = 0x400;
+            let Some(apps) = std::env::var_os("LOCALAPPDATA")
+                .map(|dir| Path::new(&dir).join("Microsoft").join("WindowsApps"))
+                .filter(|apps| apps.is_dir())
+            else {
+                eprintln!("no WindowsApps folder: skipped");
+                return;
+            };
+            let alias = fs::read_dir(&apps).expect("list").flatten().find(|entry| {
+                entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.file_attributes() & REPARSE_POINT != 0)
+            });
+            let Some(alias) = alias else {
+                eprintln!("no app execution alias in WindowsApps: skipped");
+                return;
+            };
+            let raw = fs::File::open(alias.path());
+            let mut backend = DriveBackend::new(DriveShare::new(&apps).expect("share"));
+            let name = alias.file_name().into_string().expect("name");
+            assert_eq!(
+                backend.open_at(&format!("\\{name}")).is_err(),
+                raw.is_err(),
+                "{name} opened differently than through Win32"
+            );
         }
     }
 

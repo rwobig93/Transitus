@@ -8,6 +8,12 @@
 //! `openat`/`mkdirat`/`unlinkat`/`renameat` on the folder's descriptor with `O_NOFOLLOW`. A
 //! local process that swaps a folder for a link while a request is served cannot redirect it.
 //!
+//! On Windows every name is opened with `NtCreateFile` relative to the handle of the folder
+//! before it (`RootDirectory`), starting from a handle of the shared folder held from the
+//! moment it is shared, and with `FILE_OPEN_REPARSE_POINT`, so a symbolic link, junction or
+//! mount point is opened as itself and refused, never followed. Deleting and renaming go
+//! through such handles, so nothing is ever resolved by path after the check.
+//!
 //! Elsewhere the path is resolved through the filesystem (`canonicalize`) and must still lie
 //! inside the folder; the operations then use that path.
 
@@ -15,11 +21,13 @@ use std::fs::Metadata;
 
 use ironrdp_rdpdr::pdu::efs::NtStatus;
 
-use super::{OBJECT_NAME_INVALID, OBJECT_PATH_NOT_FOUND, status};
+use super::{OBJECT_NAME_INVALID, OBJECT_PATH_NOT_FOUND, plain_name, status};
 
 #[cfg(target_os = "linux")]
 pub(crate) use self::fd::ConfinedRoot;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub(crate) use self::handle::ConfinedRoot;
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) use self::path::ConfinedRoot;
 
 /// One folder entry and its own metadata (a link as a link, never its target).
@@ -29,10 +37,13 @@ pub(crate) struct Entry {
     pub(crate) meta: Metadata,
 }
 
-/// Refuses anything but plain names, so the resolution never depends on the caller's checks.
+/// Refuses anything but plain names, so the resolution never depends on the caller's checks:
+/// on Windows a relative NT open would otherwise take `name:stream`, `CON` or `name.` as is.
 fn plain_names<S: AsRef<str>>(parts: &[S]) -> Result<(), NtStatus> {
-    let plain = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(['/', '\\', '\0']);
-    if parts.iter().all(|part| plain(part.as_ref())) {
+    if parts
+        .iter()
+        .all(|part| plain_name(part.as_ref(), cfg!(windows)))
+    {
         Ok(())
     } else {
         Err(status(OBJECT_NAME_INVALID))
@@ -191,12 +202,21 @@ mod fd {
             self.open(OFlags::RDWR | OFlags::CREATE | OFlags::EXCL)
         }
 
+        /// Opens a regular file only: `O_NONBLOCK` keeps a FIFO from blocking the session
+        /// until a writer appears, and it and devices are then refused.
         fn open(&self, flags: OFlags) -> io::Result<File> {
             let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let mode = Mode::from_bits_truncate(FILE_MODE);
-            let fd =
-                rustix::fs::openat(&self.parent, self.name()?, flags, mode).map_err(refused)?;
-            Ok(File::from(fd))
+            let name = self.name()?;
+            let fd = rustix::fs::openat(&self.parent, name, flags | OFlags::NONBLOCK, mode)
+                .map_err(refused)?;
+            let file = File::from(fd);
+            if !file.metadata()?.is_file() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let status = rustix::fs::fcntl_getfl(&file)?;
+            rustix::fs::fcntl_setfl(&file, status.difference(OFlags::NONBLOCK))?;
+            Ok(file)
         }
 
         pub(crate) fn create_dir(&self) -> io::Result<()> {
@@ -275,7 +295,237 @@ mod fd {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod handle {
+    use std::fs::{File, Metadata, OpenOptions};
+    use std::io;
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+    use std::path::{Path, PathBuf};
+
+    use ironrdp_rdpdr::pdu::efs::NtStatus;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_TRAVERSE, SYNCHRONIZE,
+    };
+
+    use super::super::windows::{self, open_at};
+    use super::{Entry, OBJECT_PATH_NOT_FOUND, plain_names, status};
+
+    /// A folder on the way: only passed through.
+    const WALK: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    /// A folder that is listed.
+    const LIST: u32 = FILE_LIST_DIRECTORY | WALK;
+    const ATTRIBUTES: u32 = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    const REMOVE: u32 = DELETE | ATTRIBUTES;
+
+    /// The shared folder, held open: every server path is resolved beneath it.
+    #[derive(Debug)]
+    pub(crate) struct ConfinedRoot {
+        path: PathBuf,
+        dir: File,
+    }
+
+    /// What a server path names: the shared folder itself, or a name (existing or not) in one
+    /// of its folders, which is held open.
+    #[derive(Debug)]
+    pub(crate) struct Location {
+        parent: File,
+        /// `None` for the shared folder itself (`parent` is then the folder).
+        name: Option<String>,
+    }
+
+    impl ConfinedRoot {
+        /// Opens `path`, the canonical shared folder.
+        pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
+            let dir = OpenOptions::new()
+                .access_mode(LIST)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&path)?;
+            Ok(Self { path, dir })
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// Where the plain names `parts` lead. A link (symbolic link, junction, mount point)
+        /// anywhere before the last name is `STATUS_ACCESS_DENIED`, a missing folder
+        /// `STATUS_OBJECT_PATH_NOT_FOUND`.
+        pub(crate) fn locate<S: AsRef<str>>(&self, parts: &[S]) -> Result<Location, NtStatus> {
+            plain_names(parts)?;
+            let (name, parents) = match parts.split_last() {
+                Some((last, parents)) => (Some(last.as_ref().to_owned()), parents),
+                None => (None, parts),
+            };
+            let mut parent = self.dir.try_clone();
+            for part in parents {
+                parent = parent
+                    .and_then(|dir| open_checked(&dir, part.as_ref(), WALK, FILE_DIRECTORY_FILE));
+            }
+            let parent = parent.map_err(|err| {
+                if err.kind() == io::ErrorKind::NotFound {
+                    status(OBJECT_PATH_NOT_FOUND)
+                } else {
+                    NtStatus::ACCESS_DENIED
+                }
+            })?;
+            Ok(Location { parent, name })
+        }
+    }
+
+    /// Opens the existing `name` in `dir` as itself and refuses a link (a name-surrogate
+    /// reparse point: symbolic link, junction, mount point), then opens the checked object
+    /// again through its handle (no name is looked up twice) with `access`. Another reparse
+    /// point (compressed, cloud or deduplicated data) is reopened through its filter and must
+    /// still be the same file.
+    fn open_checked(dir: &File, name: &str, access: u32, options: u32) -> io::Result<File> {
+        let checked = open_at(dir, name, ATTRIBUTES, FILE_OPEN, options, true)?;
+        let meta = checked.metadata()?;
+        if meta.is_symlink() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let plain = meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+        let file = open_at(&checked, "", access, FILE_OPEN, options, plain)?;
+        if plain || windows::identity(&file)? == windows::identity(&checked)? {
+            Ok(file)
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    impl Location {
+        pub(crate) fn is_root(&self) -> bool {
+            self.name.is_none()
+        }
+
+        fn name(&self) -> io::Result<&str> {
+            self.name
+                .as_deref()
+                .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+        }
+
+        /// The metadata of what is there, `None` when nothing is; a link is
+        /// `STATUS_ACCESS_DENIED`, wherever it points.
+        pub(crate) fn metadata(&self) -> Result<Option<Metadata>, NtStatus> {
+            let meta = match &self.name {
+                Some(name) => own_metadata(&self.parent, name),
+                None => self.parent.metadata(),
+            };
+            match meta {
+                Ok(meta) if meta.is_symlink() => Err(NtStatus::ACCESS_DENIED),
+                Ok(meta) => Ok(Some(meta)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(NtStatus::ACCESS_DENIED),
+            }
+        }
+
+        /// Opens the existing file for reading, and writing when `write`, emptied when
+        /// `truncate`.
+        pub(crate) fn open_file(&self, write: bool, truncate: bool) -> io::Result<File> {
+            let access = if write {
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE
+            } else {
+                FILE_GENERIC_READ
+            };
+            let file = open_checked(&self.parent, self.name()?, access, FILE_NON_DIRECTORY_FILE)?;
+            if truncate {
+                file.set_len(0)?;
+            }
+            Ok(file)
+        }
+
+        /// Creates the file, which must not exist yet, for reading and writing.
+        pub(crate) fn create_file(&self) -> io::Result<File> {
+            let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
+            open_at(
+                &self.parent,
+                self.name()?,
+                access,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE,
+                true,
+            )
+        }
+
+        pub(crate) fn create_dir(&self) -> io::Result<()> {
+            open_at(
+                &self.parent,
+                self.name()?,
+                LIST,
+                FILE_CREATE,
+                FILE_DIRECTORY_FILE,
+                true,
+            )
+            .map(drop)
+        }
+
+        /// Removes the file, or the empty folder when `dir`; never the shared folder. A link
+        /// is removed itself.
+        pub(crate) fn remove(&self, dir: bool) -> io::Result<()> {
+            let kind = if dir {
+                FILE_DIRECTORY_FILE
+            } else {
+                FILE_NON_DIRECTORY_FILE
+            };
+            let file = open_at(&self.parent, self.name()?, REMOVE, FILE_OPEN, kind, true)?;
+            windows::delete(&file)
+        }
+
+        /// Moves what is here to `to`, replacing a file there; never the shared folder. A
+        /// link is moved itself.
+        pub(crate) fn rename_to(&self, to: &Self) -> io::Result<()> {
+            let (name, to_name) = (self.name()?, to.name()?);
+            let file = open_at(&self.parent, name, REMOVE, FILE_OPEN, 0, true)?;
+            windows::rename(&file, &to.parent, to_name)
+        }
+
+        /// The entries of this folder whose names `keep` accepts, unsorted. Names that are not
+        /// valid Unicode cannot be sent and are skipped.
+        pub(crate) fn list(&self, mut keep: impl FnMut(&str) -> bool) -> io::Result<Vec<Entry>> {
+            let dir = self.open_folder()?;
+            let mut entries = Vec::new();
+            let mut failed = None;
+            windows::for_each_name(&dir, |name| {
+                if !keep(&name) {
+                    return true;
+                }
+                match own_metadata(&dir, &name) {
+                    Ok(meta) => entries.push(Entry { name, meta }),
+                    Err(err) => failed = Some(err),
+                }
+                failed.is_none()
+            })?;
+            failed.map_or(Ok(entries), Err)
+        }
+
+        pub(crate) fn is_empty_dir(&self) -> io::Result<bool> {
+            let mut empty = true;
+            windows::for_each_name(&self.open_folder()?, |_| {
+                empty = false;
+                false
+            })?;
+            Ok(empty)
+        }
+
+        /// A fresh handle of this folder: a listing's position belongs to its handle.
+        fn open_folder(&self) -> io::Result<File> {
+            match &self.name {
+                Some(name) => open_checked(&self.parent, name, LIST, FILE_DIRECTORY_FILE),
+                None => open_at(&self.parent, "", LIST, FILE_OPEN, FILE_DIRECTORY_FILE, true),
+            }
+        }
+    }
+
+    /// `name`'s own metadata: opened as itself, a link is never followed.
+    fn own_metadata(dir: &File, name: &str) -> io::Result<Metadata> {
+        open_at(dir, name, ATTRIBUTES, FILE_OPEN, 0, true)?.metadata()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod path {
     use std::fs::{self, File, Metadata, OpenOptions};
     use std::io;
@@ -572,6 +822,25 @@ mod tests {
         });
     }
 
+    /// A FIFO planted in the share is refused at once instead of blocking the session until a
+    /// writer appears.
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        each_mode(|tmp, root| {
+            let path = tmp.join("share").join("dir").join("fifo");
+            let mode = rustix::fs::Mode::from_bits_truncate(0o600);
+            rustix::fs::mknodat(rustix::fs::CWD, &path, rustix::fs::FileType::Fifo, mode, 0)
+                .expect("mkfifo");
+            let fifo = root.locate(&["dir", "fifo"]).expect("fifo");
+            let err = fifo.open_file(false, false).expect_err("a FIFO was opened");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert!(
+                fifo.open_file(true, false).is_err(),
+                "a FIFO was opened for writing"
+            );
+        });
+    }
+
     #[test]
     fn the_root_is_never_removed_or_renamed() {
         each_mode(|_, root| {
@@ -588,5 +857,174 @@ mod tests {
                 assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
             }
         });
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::fs;
+    use std::io::{self, Read as _, Write as _};
+    use std::path::Path;
+
+    use super::super::tests::link_dir;
+    use super::super::tests::windows::Link;
+    use super::*;
+
+    /// `share/dir/inside.txt` ("inside") next to `outside/inside.txt` ("outside").
+    fn fixture() -> (tempfile::TempDir, ConfinedRoot) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let share = tmp.path().join("share");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(share.join("dir")).expect("share");
+        fs::create_dir(&outside).expect("outside");
+        fs::write(share.join("dir").join("inside.txt"), b"inside").expect("inside");
+        fs::write(outside.join("inside.txt"), b"outside").expect("decoy");
+        let share = fs::canonicalize(&share).expect("canonical");
+        (tmp, ConfinedRoot::open(share).expect("open"))
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read_dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn decoy(tmp: &Path) -> Vec<u8> {
+        fs::read(tmp.join("outside").join("inside.txt")).expect("decoy")
+    }
+
+    /// The folder on the way is held open from the lookup on: swapping it for a junction
+    /// before the operation does not redirect it.
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_lookup_is_not_followed() {
+        let (tmp, root) = fixture();
+        let tmp = tmp.path();
+        let existing = root.locate(&["dir", "inside.txt"]).expect("existing");
+        let new = root.locate(&["dir", "new.txt"]).expect("new");
+        let folder = root.locate(&["dir", "made"]).expect("folder");
+        let renamed = root.locate(&["dir", "renamed.txt"]).expect("renamed");
+        let dir = tmp.join("share").join("dir");
+        let real = tmp.join("share").join("real");
+        fs::rename(&dir, &real).expect("move aside");
+        link_dir(&tmp.join("outside"), &dir);
+
+        let mut text = String::new();
+        let mut file = existing.open_file(false, false).expect("open");
+        file.read_to_string(&mut text).expect("read");
+        assert_eq!(text, "inside");
+        drop(file);
+        let mut file = new.create_file().expect("create");
+        file.write_all(b"new").expect("write");
+        drop(file);
+        folder.create_dir().expect("mkdir");
+        new.rename_to(&renamed).expect("rename");
+        existing.remove(false).expect("remove");
+        assert!(folder.list(|_| true).expect("list").is_empty());
+
+        assert_eq!(names(&tmp.join("outside")), ["inside.txt"]);
+        assert_eq!(names(&real), ["made", "renamed.txt"]);
+        assert_eq!(decoy(tmp), b"outside");
+    }
+
+    /// The last name is never followed: swapped for a link after the lookup it is refused,
+    /// and a rename or removal acts on the link itself.
+    #[test]
+    fn a_last_name_swapped_for_a_link_is_refused() {
+        for kind in Link::available() {
+            let (tmp, root) = fixture();
+            let tmp = tmp.path();
+            let file = root.locate(&["dir", "inside.txt"]).expect("file");
+            assert!(matches!(file.metadata(), Ok(Some(_))));
+            let path = tmp.join("share").join("dir").join("inside.txt");
+            fs::remove_file(&path).expect("remove");
+            let target = match kind {
+                Link::FileSymlink => tmp.join("outside").join("inside.txt"),
+                _ => tmp.join("outside"),
+            };
+            kind.make(&target, &path);
+
+            let meta = file.metadata();
+            assert!(matches!(meta, Err(NtStatus::ACCESS_DENIED)), "{kind:?}");
+            for write in [false, true] {
+                let err = file.open_file(write, write).expect_err("followed");
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{kind:?}");
+            }
+            let renamed = root.locate(&["renamed"]).expect("target");
+            file.rename_to(&renamed).expect("rename the link");
+            let is_dir = !matches!(kind, Link::FileSymlink);
+            renamed.remove(is_dir).expect("remove the link");
+            assert_eq!(decoy(tmp), b"outside", "{kind:?}");
+            assert_eq!(names(&tmp.join("outside")), ["inside.txt"]);
+        }
+    }
+
+    #[test]
+    fn a_listed_folder_swapped_for_a_link_is_refused() {
+        let (tmp, root) = fixture();
+        let share = tmp.path().join("share");
+        let folder = root.locate(&["dir"]).expect("folder");
+        fs::rename(share.join("dir"), share.join("real")).expect("move aside");
+        link_dir(&tmp.path().join("outside"), &share.join("dir"));
+        assert!(folder.list(|_| true).is_err());
+        assert!(folder.is_empty_dir().is_err());
+        assert!(matches!(folder.metadata(), Err(NtStatus::ACCESS_DENIED)));
+    }
+
+    /// A relative NT open takes streams, device names and names ending in a dot or space as
+    /// they are, so the resolution refuses them itself, whoever calls it.
+    #[test]
+    fn names_that_could_climb_out_or_alias_are_refused_whoever_calls() {
+        let (tmp, root) = fixture();
+        let refused: [&[&str]; 16] = [
+            &[".."],
+            &["dir", ".."],
+            &["C:"],
+            &["dir\\..\\.."],
+            &["dir/x"],
+            &[""],
+            &["."],
+            &["nul\0"],
+            &["dir", "inside.txt:secret"],
+            &["dir", "inside.txt::$DATA"],
+            &["dir::$INDEX_ALLOCATION"],
+            &["CON"],
+            &["dir", "com1.txt"],
+            &["dir."],
+            &["dir "],
+            &["dir", "inside.txt."],
+        ];
+        for parts in refused {
+            let located = root.locate(parts).map(|_| ());
+            assert_eq!(located, Err(status(OBJECT_NAME_INVALID)), "{parts:?}");
+        }
+        assert_eq!(names(&tmp.path().join("share").join("dir")), ["inside.txt"]);
+    }
+
+    #[test]
+    fn the_root_is_never_removed_or_renamed() {
+        let (_tmp, root) = fixture();
+        let top = root.locate::<&str>(&[]).expect("root");
+        assert!(top.is_root());
+        assert!(matches!(top.metadata(), Ok(Some(meta)) if meta.is_dir()));
+        assert_eq!(top.list(|_| true).expect("list").len(), 1);
+        assert_eq!(top.list(|_| true).expect("listed again").len(), 1);
+        let elsewhere = root.locate(&["elsewhere"]).expect("target");
+        for result in [
+            top.remove(true),
+            top.rename_to(&elsewhere),
+            elsewhere.rename_to(&top),
+        ] {
+            let err = result.expect_err("the root moved");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 }

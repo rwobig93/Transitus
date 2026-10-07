@@ -6778,6 +6778,7 @@ dependencies = [
  "transitus-display",
  "transitus-proto",
  "transitus-smartcard",
+ "windows-sys 0.61.2",
  "x509-cert",
  "zeroize",
 ]

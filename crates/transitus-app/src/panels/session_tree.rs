@@ -1569,10 +1569,8 @@ fn small_key_button<'a>(
 
 /// The look of a row: selected, or highlighted as an accepted or refused drop target.
 fn row_style(theme: &Theme, selected: bool, drop: Option<bool>) -> container::Style {
-    let palette = theme.extended_palette();
     let background = match drop {
-        Some(true) => Some(palette.success.weak.color),
-        Some(false) => Some(palette.danger.weak.color),
+        Some(accepted) => Some(theme::Derived::drop_fill(theme, accepted)),
         None if selected => Some(theme::Derived::selected_row(theme).color),
         None => None,
     };
@@ -3222,16 +3220,27 @@ mod tests {
         node: NodeId,
         theme: &Theme,
     ) -> crate::panels::row_cues::paint::Image {
+        paint_row_scaled(h, node, theme, 1.0)
+    }
+
+    /// [`paint_row`] with `scale` pixels per logical pixel.
+    fn paint_row_scaled(
+        h: &Harness,
+        node: NodeId,
+        theme: &Theme,
+        scale: f32,
+    ) -> crate::panels::row_cues::paint::Image {
         let line = h
             .tree
             .rows
             .iter()
             .find(|r| r.node == node)
             .expect("the row exists");
-        crate::panels::row_cues::paint::render(
+        crate::panels::row_cues::paint::render_scaled(
             h.tree.row_view(line),
             theme,
             iced::Size::new(300, ROW_HEIGHT as u32),
+            scale,
             theme.palette().background,
         )
     }
@@ -3270,6 +3279,59 @@ mod tests {
 
         // Rows the pointer is not over say nothing.
         assert_eq!(row_cues::drop_label(h.tree.drop_hint(target(&core))), None);
+    }
+
+    #[test]
+    fn the_drop_words_are_drawn_after_the_row_label_and_readable_in_every_theme() {
+        use crate::contrast::Floors;
+        use crate::panels::row_cues::paint::GLYPH_SCALE;
+
+        let (mut h, lab, core, other, ..) = move_fixture();
+        let target = |folder: &Folder| DropTarget::Node(NodeId::Folder(folder.id));
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+            // Nothing is drawn right of the label while no drag is over the row.
+            let _ = h.send(Message::Exited(target(&core)));
+            let label_end = paint_row_scaled(&h, NodeId::Folder(core.id), &theme, GLYPH_SCALE)
+                .ink(0)
+                .pixels
+                .iter()
+                .map(|pixel| pixel.0)
+                .max()
+                .expect("the label is drawn");
+
+            let mut words = Vec::new();
+            for over in [&core, &other] {
+                let _ = h.send(Message::Entered(target(over)));
+                let ink = paint_row_scaled(&h, NodeId::Folder(over.id), &theme, GLYPH_SCALE)
+                    .ink(label_end + 1);
+                assert!(
+                    ink.pixels.len() > 40,
+                    "{}: the words are drawn ({} pixels)",
+                    app_theme.id,
+                    ink.pixels.len()
+                );
+                assert!(
+                    ink.contrast >= floors.text,
+                    "{}: the words contrast {:.2}",
+                    app_theme.id,
+                    ink.contrast
+                );
+                words.push(ink.pixels);
+                let _ = h.send(Message::Exited(target(over)));
+            }
+            assert_ne!(
+                words[0], words[1],
+                "{}: refused is not accepted",
+                app_theme.id
+            );
+        }
     }
 
     #[test]

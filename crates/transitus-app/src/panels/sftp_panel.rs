@@ -805,11 +805,24 @@ fn status_words(pane: &Pane, target: bool) -> String {
     }
 }
 
+/// [`status_words`] as the line under a pane's list.
+fn status_line<'a>(pane: &Pane, target: bool) -> Element<'a, Message> {
+    text(status_words(pane, target))
+        .size(SMALL_TEXT_SIZE)
+        .style(match pane.load() {
+            _ if target => text::base,
+            Load::Failed(_) => text::danger,
+            _ => theme::secondary_text,
+        })
+        .into()
+}
+
 fn pane_style(theme: &Theme, target: bool) -> container::Style {
-    let palette = theme.extended_palette();
     let mut style = container::bordered_box(theme);
     if target {
-        style.background = Some(iced::Background::Color(palette.success.weak.color));
+        style.background = Some(iced::Background::Color(theme::Derived::drop_fill(
+            theme, true,
+        )));
     }
     style
 }
@@ -945,14 +958,7 @@ impl SftpPanel {
 
         // The pane a dragged entry would land in says so in words, not only in the fill.
         let target = self.is_drop_target(side);
-        let status: Element<'_, Message> = text(status_words(pane, target))
-            .size(SMALL_TEXT_SIZE)
-            .style(match pane.load() {
-                _ if target => text::base,
-                Load::Failed(_) => text::danger,
-                _ => theme::secondary_text,
-            })
-            .into();
+        let status = status_line(pane, target);
 
         let list = pane_keys(
             scrollable(list)
@@ -1828,6 +1834,60 @@ mod tests {
         );
         let words = status_words(rig.panel.pane(Side::Remote), true);
         assert_eq!(words, strings::SFTP_DROP_HERE);
+    }
+
+    #[tokio::test]
+    async fn the_drop_words_are_drawn_in_the_status_line_and_readable_in_every_theme() {
+        use crate::contrast::Floors;
+
+        let mut rig = Rig::new().await;
+        rig.open_remote("/srv").await;
+        let pane = rig.panel.pane(Side::Remote);
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+            // The pane's fill under the line, without its border.
+            let paint = |target: bool| {
+                let line = container(status_line(pane, target))
+                    .width(300.0)
+                    .height(20.0)
+                    .style(move |theme: &Theme| container::Style {
+                        background: pane_style(theme, target).background,
+                        ..container::Style::default()
+                    });
+                row_cues::paint::render_scaled(
+                    line.into(),
+                    &theme,
+                    iced::Size::new(300, 20),
+                    row_cues::paint::GLYPH_SCALE,
+                    theme.palette().background,
+                )
+                .ink(0)
+            };
+
+            let (idle, dropping) = (paint(false), paint(true));
+            assert!(
+                dropping.pixels.len() > 40,
+                "{}: the words are drawn ({} pixels)",
+                app_theme.id,
+                dropping.pixels.len()
+            );
+            assert!(
+                dropping.contrast >= floors.text,
+                "{}: the words contrast {:.2}",
+                app_theme.id,
+                dropping.contrast
+            );
+            assert_ne!(
+                dropping.pixels, idle.pixels,
+                "{}: not the load status",
+                app_theme.id
+            );
+        }
     }
 
     #[tokio::test]

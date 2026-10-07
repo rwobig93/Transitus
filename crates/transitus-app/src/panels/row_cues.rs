@@ -7,9 +7,9 @@
 //! | State | Fill | Second cue |
 //! | --- | --- | --- |
 //! | selected row | `Derived::selected_row` | [`selection_bar`]: a [`SELECTION_BAR_WIDTH`] px solid bar in the row's text color at the row's left edge |
-//! | accepted drop | `success.weak` | the text [`strings::TREE_DROP_ACCEPT`] after the row's label |
-//! | refused drop | `danger.weak` | the text [`strings::TREE_DROP_REFUSE`] after the row's label |
-//! | SFTP drop pane | `success.weak` | [`strings::SFTP_DROP_HERE`] in the pane's status line |
+//! | accepted drop | `Derived::drop_fill` (`success.weak`, darkened where body text needs it) | the text [`strings::TREE_DROP_ACCEPT`] after the row's label |
+//! | refused drop | `Derived::drop_fill` (`danger.weak`) | the text [`strings::TREE_DROP_REFUSE`] after the row's label |
+//! | SFTP drop pane | `Derived::drop_fill` | [`strings::SFTP_DROP_HERE`] in the pane's status line |
 //!
 //! The selection bar is a solid block inside the row, so it cannot be confused with the *current
 //! row* frame (a 2 px outline around the row, `session_tree/keys.rs`) or the panel's `> ` title
@@ -68,8 +68,11 @@ pub fn pane_drop_label(target: bool) -> Option<&'static str> {
 #[cfg(test)]
 pub(crate) mod paint {
     use iced::advanced::renderer::Headless;
-    use iced::{Color, Element, Font, Pixels, Size, Theme, mouse};
+    use iced::{Color, Element, Pixels, Size, Theme, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
+
+    /// The scale at which text tests render, so a glyph stroke covers whole pixels.
+    pub const GLYPH_SCALE: f32 = 4.0;
 
     /// An RGBA image.
     pub struct Image {
@@ -77,11 +80,43 @@ pub(crate) mod paint {
         pub rgba: Vec<u8>,
     }
 
+    /// The pixels of an [`Image`] that differ from the fill under them, which is where text
+    /// was drawn.
+    pub struct Ink {
+        pub pixels: Vec<(u32, u32)>,
+        /// The highest contrast ratio any of them has against the fill.
+        pub contrast: f32,
+    }
+
     impl Image {
         /// The pixel at `x`, `y` as straight 8-bit RGB.
         pub fn rgb(&self, x: u32, y: u32) -> [u8; 3] {
             let at = ((y * self.width + x) * 4) as usize;
             [self.rgba[at], self.rgba[at + 1], self.rgba[at + 2]]
+        }
+
+        /// The pixels from column `from` on that are not the fill, which is the top right
+        /// pixel (the rows under test have nothing there).
+        pub fn ink(&self, from: u32) -> Ink {
+            let fill = self.rgb(self.width - 1, 0);
+            let color = |rgb: [u8; 3]| Color::from_rgb8(rgb[0], rgb[1], rgb[2]);
+            let height = self.rgba.len() as u32 / 4 / self.width;
+            let mut ink = Ink {
+                pixels: Vec::new(),
+                contrast: 1.0,
+            };
+            for y in 0..height {
+                for x in from..self.width {
+                    let pixel = self.rgb(x, y);
+                    if pixel != fill {
+                        ink.pixels.push((x, y));
+                        ink.contrast = ink
+                            .contrast
+                            .max(color(pixel).relative_contrast(color(fill)));
+                    }
+                }
+            }
+            ink
         }
     }
 
@@ -91,16 +126,30 @@ pub(crate) mod paint {
         [r, g, b]
     }
 
-    /// Draws `view` at `size` on the software renderer, over `background`.
+    /// [`render_scaled`] at one pixel per logical pixel.
     pub fn render<'a, M: 'a>(
         view: Element<'a, M, Theme, iced::Renderer>,
         theme: &Theme,
         size: Size<u32>,
         background: Color,
     ) -> Image {
+        render_scaled(view, theme, size, 1.0, background)
+    }
+
+    /// Draws `view` at `size` logical pixels, `scale` pixels each, on the software renderer,
+    /// over `background`, in the bundled font and the theme's text color, as the running app
+    /// does. A scale above 1 gives thin glyph strokes whole pixels at full color, so a pixel
+    /// can reach the text color.
+    pub fn render_scaled<'a, M: 'a>(
+        view: Element<'a, M, Theme, iced::Renderer>,
+        theme: &Theme,
+        size: Size<u32>,
+        scale: f32,
+        background: Color,
+    ) -> Image {
         // Asking for the software backend finishes without waiting on anything.
         let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
-            Font::default(),
+            crate::theme::MONO_FONT,
             Pixels(16.0),
             Some("tiny-skia"),
         ));
@@ -109,6 +158,14 @@ pub(crate) mod paint {
             std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
             std::task::Poll::Pending => panic!("the software renderer waited on something"),
         };
+        {
+            let mut fonts = iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("the font system");
+            for font in crate::theme::FONT_FILES {
+                fonts.load_font(font.into());
+            }
+        }
         let mut ui = UserInterface::build(
             view,
             Size::new(size.width as f32, size.height as f32),
@@ -118,12 +175,18 @@ pub(crate) mod paint {
         ui.draw(
             &mut renderer,
             theme,
-            &iced::advanced::renderer::Style::default(),
+            &iced::advanced::renderer::Style {
+                text_color: theme.palette().text,
+            },
             mouse::Cursor::Unavailable,
         );
-        let rgba = renderer.screenshot(size, 1.0, background);
+        let physical = Size::new(
+            (size.width as f32 * scale) as u32,
+            (size.height as f32 * scale) as u32,
+        );
+        let rgba = renderer.screenshot(physical, scale, background);
         Image {
-            width: size.width,
+            width: physical.width,
             rgba,
         }
     }

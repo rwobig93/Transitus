@@ -9,6 +9,7 @@ use super::dock::{SlotPlan, Tab, TabKind};
 use super::{Message, PanelHost, PanelId, Panels, Slot};
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::named_icon_button;
+use crate::widgets::selection_cue::underlined;
 use crate::{layout, strings};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
@@ -263,6 +264,12 @@ fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<
         .into()
 }
 
+/// Whether an edge tab is emphasised: its panel is open as the overlay or collapsed from the
+/// docked area. The bar under the tab says the same as the fill, so it reads without color.
+fn stands_out(tab: &Tab) -> bool {
+    tab.open || tab.kind == TabKind::Collapsed
+}
+
 /// An edge tab: the panel's icon, its title as the name of the control (hover tooltip, and a tip
 /// while the tab has keyboard focus), and the title drawn beside the icon when `labelled`.
 fn tab_button<'a, M: Clone + Send + 'static>(
@@ -272,7 +279,8 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     labelled: bool,
     wrap: fn(Message) -> M,
 ) -> Element<'a, M> {
-    let style = if tab.open || tab.kind == TabKind::Collapsed {
+    let stands_out = stands_out(tab);
+    let style = if stands_out {
         button::primary
     } else {
         button::secondary
@@ -282,7 +290,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         Slot::Right => tooltip::Position::Left,
         Slot::Bottom => tooltip::Position::Top,
     };
-    named_icon_button(
+    let button = named_icon_button(
         host.icon(),
         host.title(),
         Some(wrap(Message::TabClicked(tab.id.clone()))),
@@ -296,8 +304,8 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         Length::Shrink
     })
     .position(position)
-    .style(style)
-    .into()
+    .style(style);
+    underlined(button, stands_out)
 }
 
 /// The draggable strip between a docked area and the workspace.
@@ -464,6 +472,27 @@ mod tests {
             super::super::dock::STRIP_THICKNESS,
             "the bottom strip keeps its height"
         );
+    }
+
+    #[test]
+    fn an_edge_tab_has_a_bar_exactly_when_it_is_open_or_collapsed() {
+        use crate::widgets::selection_cue::{Shape::Bar, probe::cues};
+
+        let host = Blank("tree");
+        let cue = |kind, open| {
+            let tab = Tab {
+                id: host.id(),
+                kind,
+                open,
+            };
+            cues(tab_button(Slot::Left, &tab, &host, false, |message| {
+                message
+            }))
+        };
+
+        assert_eq!(cue(TabKind::AutoHide, false), [(Bar, false)]);
+        assert_eq!(cue(TabKind::AutoHide, true), [(Bar, true)]);
+        assert_eq!(cue(TabKind::Collapsed, false), [(Bar, true)]);
     }
 
     #[test]

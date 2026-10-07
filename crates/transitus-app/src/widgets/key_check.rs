@@ -14,8 +14,8 @@
 //! - the shared focus ring (a 2 px outline with a 2 px gap in the theme's `primary.strong`)
 //! - a left click or touch focuses the box; a press anywhere else unfocuses it
 //!
-//! The checked state is the checkmark glyph inside the box and the focus is the ring around box
-//! and label - both are shapes, neither depends on color. The message flow is unchanged: the
+//! The checked state is the checkmark glyph inside the box, the focus is the ring around box
+//! and label and a disabled box is struck through (12-53) - all shapes, none depends on color. The message flow is unchanged: the
 //! toggle publishes `on_toggle(!is_checked)` exactly as a click does, so a view that routes the
 //! message through its admin-lock or policy check keeps doing so.
 //!
@@ -43,7 +43,9 @@ use iced::{
     keyboard, mouse, window,
 };
 
-use super::key_button::{ActivationKey, KeyOutcome, KeyState, draw_focus_ring, is_pointer_press};
+use super::key_button::{
+    ActivationKey, KeyOutcome, KeyState, draw_disabled_strike, draw_focus_ring, is_pointer_press,
+};
 
 /// Whether `key` toggles a checkbox: Space only, and only as a plain press (Shift allowed).
 pub fn toggle_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<ActivationKey> {
@@ -320,7 +322,9 @@ where
             viewport,
         );
 
-        if self.on_toggle.is_some() && tree.state.downcast_ref::<KeyState>().is_focused() {
+        if self.on_toggle.is_none() {
+            draw_disabled_strike(renderer, layout.bounds(), viewport, theme);
+        } else if tree.state.downcast_ref::<KeyState>().is_focused() {
             draw_focus_ring(renderer, layout.bounds(), viewport, theme);
         }
     }
@@ -366,7 +370,9 @@ mod tests {
         Recorder, Ui, build, draw_quads, focus_next, focus_previous, key_event, key_event_with,
         named, send, snapshot, tap,
     };
-    use super::super::key_button::{FOCUS_RING_GAP, FOCUS_RING_WIDTH, focus_ring};
+    use super::super::key_button::{
+        DISABLED_STRIKE_WIDTH, FOCUS_RING_GAP, FOCUS_RING_WIDTH, focus_ring,
+    };
     use super::*;
     use crate::theme::ThemeCatalog;
     use iced::Point;
@@ -638,8 +644,41 @@ mod tests {
 
             // A disabled box is not focusable, so it never gets a ring.
             let (disabled, layers) = draw(true, false, &theme);
-            assert_eq!(layers, 0, "{}: disabled draws no ring", app_theme.id);
-            assert_eq!(disabled.len(), plain.len());
+            assert_eq!(
+                layers, 1,
+                "{}: disabled draws the strike only",
+                app_theme.id
+            );
+            assert_eq!(disabled.len(), plain.len() + 1);
+            let strike = *disabled.last().expect("strike is drawn last");
+            assert_eq!(
+                strike.border.width, 0.0,
+                "{}: a line, not a ring",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_disabled_checkbox_is_struck_through_over_box_and_label_and_an_enabled_one_is_not() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let (enabled, layers) = draw(false, true, &theme);
+            assert_eq!(layers, 0, "{}: enabled has no strike", app_theme.id);
+
+            let (disabled, layers) = draw(false, false, &theme);
+            assert_eq!(layers, 1, "{}: the strike has its own layer", app_theme.id);
+            assert_eq!(disabled.len(), enabled.len() + 1);
+            let strike = *disabled.last().expect("strike is drawn last");
+            assert_eq!(strike.bounds.height, DISABLED_STRIKE_WIDTH);
+            // It spans from over the box to past the middle of the box-and-label widget.
+            let whole = enabled
+                .iter()
+                .map(|quad| quad.bounds)
+                .reduce(|a, b| a.union(&b))
+                .expect("quads");
+            assert!(strike.bounds.x < whole.x + whole.width / 2.0);
+            assert!(strike.bounds.x + strike.bounds.width > whole.x + whole.width / 2.0);
         }
     }
 }

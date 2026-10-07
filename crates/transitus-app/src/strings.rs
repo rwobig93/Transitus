@@ -583,6 +583,19 @@ pub const TERMINAL_LINK_OPEN: &str = "Open link";
 pub const TERMINAL_PROMPT_DISMISS: &str = "OK";
 pub const TERMINAL_PASTE_CANCEL: &str = "Cancel paste";
 
+/// The keyboard answers of a prompt, under its buttons: "Ctrl+Shift+Enter: Allow   Esc: Deny".
+pub fn terminal_prompt_keys_hint(
+    accept_chord: &str,
+    accept: Option<&str>,
+    decline_key: &str,
+    decline: &str,
+) -> String {
+    match accept {
+        Some(accept) => format!("{accept_chord}: {accept}   {decline_key}: {decline}"),
+        None => format!("{decline_key}: {decline}"),
+    }
+}
+
 /// Title of the multi-line paste confirmation.
 pub fn terminal_paste_title(lines: usize) -> String {
     if lines == 1 {
@@ -1649,6 +1662,16 @@ pub fn button_bars_store_error(error: &dyn Display) -> String {
 pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
 pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
 
+/// The cue of a display that holds the keyboard; `chord` releases it.
+pub fn remote_display_keyboard_captured(chord: &str) -> String {
+    format!("Keyboard captured: {chord} releases it")
+}
+
+/// The cue of a display that does not hold the keyboard; `chord` takes it.
+pub fn remote_display_keyboard_not_captured(chord: &str) -> String {
+    format!("Keyboard not captured: click the display or press {chord}")
+}
+
 // 7-9 VNC
 pub const VNC_VIEW_ONLY: &str = "View only";
 pub const VNC_INTERACTIVE: &str = "Interactive";
@@ -2377,6 +2400,26 @@ mod tests {
             &ThemeError::DuplicateId("solar".to_owned()),
         );
         assert!(text.contains("broken.toml") && text.contains("solar"));
+    }
+
+    #[test]
+    fn keyboard_hints_name_their_keys_and_chord() {
+        assert_eq!(
+            terminal_prompt_keys_hint("Ctrl+Shift+Enter", Some("Allow"), "Esc", "Deny"),
+            "Ctrl+Shift+Enter: Allow   Esc: Deny"
+        );
+        assert_eq!(
+            terminal_prompt_keys_hint("Ctrl+Shift+Enter", None, "Esc", "OK"),
+            "Esc: OK"
+        );
+        assert_eq!(
+            remote_display_keyboard_captured("Ctrl+Shift+K"),
+            "Keyboard captured: Ctrl+Shift+K releases it"
+        );
+        assert_eq!(
+            remote_display_keyboard_not_captured("Ctrl+Shift+K"),
+            "Keyboard not captured: click the display or press Ctrl+Shift+K"
+        );
     }
 
     #[test]

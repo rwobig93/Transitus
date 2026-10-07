@@ -3,11 +3,12 @@
 //! screen, so a keyboard-only user can find both the way in and the way out.
 //!
 //! The chord is `workspace::Action::DisplayKeyboard` (Ctrl+Shift+K): it takes the keyboard when
-//! the focused tile holds a display and gives it back when the display has it. The texts live
-//! here, next to the widget that owns the capture, until the string catalog adopts them.
+//! the focused tile holds a display and gives it back when the display has it.
 
 use iced::Element;
 use iced::widget::text;
+
+use crate::strings;
 
 /// The chord that takes and releases the keyboard, as shown to the user.
 pub const CHORD: &str = "Ctrl+Shift+K";
@@ -15,9 +16,9 @@ pub const CHORD: &str = "Ctrl+Shift+K";
 /// The persistent text for a display that holds the keyboard (`captured`) or does not.
 pub fn text_for(captured: bool) -> String {
     if captured {
-        format!("Keyboard captured: {CHORD} releases it")
+        strings::remote_display_keyboard_captured(CHORD)
     } else {
-        format!("Keyboard not captured: click the display or press {CHORD}")
+        strings::remote_display_keyboard_not_captured(CHORD)
     }
 }
 

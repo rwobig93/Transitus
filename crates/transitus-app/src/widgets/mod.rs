@@ -5,6 +5,7 @@ pub mod key_button;
 pub mod key_check;
 pub mod key_select;
 pub mod named_button;
+pub mod pane_keys;
 pub mod remote_display;
 pub mod selection_cue;
 pub mod terminal;

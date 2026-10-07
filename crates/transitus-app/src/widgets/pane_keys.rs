@@ -43,7 +43,7 @@ use iced::advanced::{Clipboard, Shell, overlay};
 use iced::keyboard::key::Named;
 use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mouse, window};
 
-use super::browser::Side;
+use crate::panels::sftp_panel::Side;
 use crate::widgets::key_button::{
     ActivationKey, KeyOutcome, KeyState, draw_focus_ring, is_pointer_press,
 };

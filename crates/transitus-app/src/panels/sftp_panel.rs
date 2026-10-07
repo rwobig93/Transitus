@@ -59,7 +59,6 @@
 //! downloaded name can never leave the chosen folder (see `transitus_ssh::transfer::paths`).
 
 mod browser;
-mod pane_keys;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -81,10 +80,10 @@ use transitus_ssh::transfer::{
 
 use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
 pub use self::browser::{Listing, Side};
-use self::pane_keys::{PaneCommand, pane_keys};
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::{SelectMove, key_select};
+use crate::widgets::pane_keys::{PaneCommand, pane_keys};
 use crate::windows::FromWindow;
 use crate::{app, strings, theme};
 

@@ -14,6 +14,7 @@ mod fmt_check;
 mod fuzz;
 mod lint;
 mod package;
+mod release_guard;
 mod release_manifest;
 mod release_notes;
 mod test;
@@ -29,6 +30,7 @@ pub use fmt_check::FmtCheckCommand;
 pub use fuzz::FuzzCommand;
 pub use lint::LintCommand;
 pub use package::PackageCommand;
+pub use release_guard::ReleaseGuardCommand;
 pub use release_manifest::ReleaseManifestCommand;
 pub use release_notes::ReleaseNotesCommand;
 pub use test::TestCommand;
@@ -59,6 +61,7 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
         Command::Test => Box::new(TestCommand),
         Command::Deny => Box::new(DenyCommand),
         Command::Audit => Box::new(AuditCommand),
+        Command::ReleaseGuard => Box::new(ReleaseGuardCommand),
         Command::Fuzz {
             targets,
             seconds,

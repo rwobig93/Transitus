@@ -170,6 +170,7 @@ build:linux:
   stage: build
   script:
     - cargo build --workspace --release
+    - bash scripts/xtask.sh release-guard
 
 build:windows:
   extends:

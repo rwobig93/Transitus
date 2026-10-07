@@ -81,10 +81,11 @@ Run them as `cargo xtask <command>`
 | --- | --- |
 | `ci` | `fmt-check`, `lint`, `test`, `deny`, in order, stopping at the first failure |
 | `fmt-check` | `cargo fmt --all -- --check` |
-| `lint` | Checks that dev-only features are not enabled outside `[dev-dependencies]`, then `cargo clippy --workspace --all-targets -- -D warnings` |
+| `lint` | Checks that dev-only features are not enabled outside `[dev-dependencies]` and that `rust-toolchain.toml`, `ci/linux/Dockerfile`, `scripts/linux-check.sh` and `scripts/fuzz-docker.sh` pin the same Rust version, then `cargo clippy --workspace --all-targets -- -D warnings` |
 | `test` | `cargo nextest run --workspace` |
 | `deny` | `cargo deny check`: advisories, bans, licenses and sources, then advisories, sources and bans of the `fuzz/` workspace (`fuzz/deny.toml`; no license check, because libfuzzer-sys is NCSA) |
 | `audit` | `cargo audit` on `Cargo.lock` and on `fuzz/Cargo.lock`. Needs `cargo-audit` and network access. Not part of `ci` |
+| `release-guard` | `cargo build --release -p transitus-app -p transitus-cli`, then the release-mode `update_hooks_release_guard` test that scans the `transitus` binary for the e2e update hook marker. Two release compiles, so not part of `ci`; the `build:linux` job runs it |
 | `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
 | `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
 | `version next` | The next version from Conventional Commits |

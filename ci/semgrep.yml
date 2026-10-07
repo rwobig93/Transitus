@@ -26,6 +26,8 @@ variables:
 sast:semgrep-rust:
   extends: .rules_mr_main
   stage: security
+  # Scan the checkout only; upstream reports (gl-secret-detection-report.json on main) quote fixture keys.
+  dependencies: []
   tags:
     - general
   image:

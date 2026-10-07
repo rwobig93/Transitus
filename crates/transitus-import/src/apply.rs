@@ -76,7 +76,7 @@ impl<'a> ImportTarget<'a> {
             };
             items.extend(bundle.credentials.iter().map(|entry| PreviewItem {
                 item: credential_ref(entry),
-                name: credential_label(entry).to_owned(),
+                name: credential_label(entry),
                 status: credentials.status(entry),
             }));
         }

@@ -7,7 +7,7 @@ use transitus_core::model::{
     Parity, ProtocolConfig, ProxyRef, SerialSessionConfig, Session, SessionId, SshAuthMethod,
     SshSessionConfig, StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
-use transitus_vault::{EntryKind, VaultEntry};
+use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
@@ -224,6 +224,7 @@ impl SessionMapper {
                 credentials.push(VaultEntry {
                     id,
                     kind: EntryKind::KeyFileRef(PathBuf::from(path)),
+                    label: EntryLabel::lossy(&format!("PuTTY key {name}")),
                 });
                 Ok(id)
             })

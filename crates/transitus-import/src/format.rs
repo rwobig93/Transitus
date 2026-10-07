@@ -9,14 +9,20 @@
 //! [`Entities`] | credential count u32 | per credential: id 16 | kind tag u8 | u32-prefixed
 //! field | for SSH keys a passphrase flag u8 and optional u32-prefixed passphrase. Credentials
 //! stay out of serde so their bytes are copied exactly once into pre-sized buffers.
+//!
+//! Labels: when at least one credential has a label, a section follows the credentials with,
+//! per credential in order, a presence byte u8 and the u32-prefixed label. With no labels
+//! the section is left out, so such a file is byte for byte what builds without labels
+//! write, and files they wrote have no section and import unlabelled. Builds without
+//! labels refuse a file that has the section (trailing bytes) instead of dropping labels.
 
 use std::path::PathBuf;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_vault::{
-    EntryKind, KdfParams, NONCE_LEN, SALT_LEN, SealingKey, VaultEntry, VaultError, random_nonce,
-    random_salt,
+    EntryKind, EntryLabel, KdfParams, NONCE_LEN, SALT_LEN, SealingKey, VaultEntry, VaultError,
+    random_nonce, random_salt,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -215,13 +221,15 @@ impl ImportBundle {
             + credentials
                 .iter()
                 .map(CredentialFields::encoded_len)
-                .sum::<usize>();
+                .sum::<usize>()
+            + LabelSection::encoded_len(&credentials);
         let mut out = Zeroizing::new(Vec::with_capacity(len));
         put_prefixed(&mut out, &entities)?;
         out.extend_from_slice(&len_u32(credentials.len())?.to_be_bytes());
         for fields in &credentials {
             fields.write(&mut out)?;
         }
+        LabelSection::write(&credentials, &mut out)?;
         Ok(out)
     }
 
@@ -248,6 +256,7 @@ impl ImportBundle {
         for _ in 0..count {
             credentials.push(CredentialFields::read(&mut r)?);
         }
+        LabelSection::read(&mut r, &mut credentials)?;
         if !r.is_empty() {
             return Err(ImportError::Malformed("trailing bytes after payload"));
         }
@@ -268,6 +277,8 @@ struct CredentialFields<'a> {
     required: &'a [u8],
     /// `Some` only for SSH keys: the optional passphrase.
     optional: Option<Option<&'a [u8]>>,
+    /// Not part of the credential's own layout; see [`LabelSection`].
+    label: Option<&'a str>,
 }
 
 impl<'a> CredentialFields<'a> {
@@ -296,6 +307,7 @@ impl<'a> CredentialFields<'a> {
             tag,
             required,
             optional,
+            label: entry.label.as_deref(),
         })
     }
 
@@ -348,7 +360,64 @@ impl<'a> CredentialFields<'a> {
             TAG_KEY_FILE_REF => EntryKind::KeyFileRef(PathBuf::from(text(r)?.expose_secret())),
             _ => return Err(ImportError::Malformed("unknown credential kind")),
         };
-        Ok(VaultEntry { id, kind })
+        Ok(VaultEntry {
+            id,
+            kind,
+            label: None,
+        })
+    }
+}
+
+/// The optional section of credential labels after the credentials.
+struct LabelSection;
+
+impl LabelSection {
+    /// Zero when no credential has a label: the section is then left out.
+    fn encoded_len(credentials: &[CredentialFields<'_>]) -> usize {
+        if credentials.iter().all(|fields| fields.label.is_none()) {
+            return 0;
+        }
+        credentials
+            .iter()
+            .map(|fields| 1 + fields.label.map_or(0, |label| 4 + label.len()))
+            .sum()
+    }
+
+    fn write(credentials: &[CredentialFields<'_>], out: &mut Vec<u8>) -> Result<()> {
+        if Self::encoded_len(credentials) == 0 {
+            return Ok(());
+        }
+        for fields in credentials {
+            out.push(u8::from(fields.label.is_some()));
+            if let Some(label) = fields.label {
+                put_prefixed(out, label.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the section if bytes remain after the credentials; labels are checked against
+    /// the vault's label rules.
+    fn read(r: &mut Reader<'_>, credentials: &mut [VaultEntry]) -> Result<()> {
+        if r.is_empty() {
+            return Ok(());
+        }
+        let truncated = || ImportError::Malformed("truncated credential label");
+        for entry in credentials {
+            match r.u8().ok_or_else(truncated)? {
+                0 => {}
+                1 => {
+                    let raw = r.prefixed().ok_or_else(truncated)?;
+                    let label = std::str::from_utf8(raw)
+                        .ok()
+                        .and_then(|text| EntryLabel::parse(text).ok())
+                        .ok_or(ImportError::Malformed("credential label is not valid"))?;
+                    entry.label = Some(label);
+                }
+                _ => return Err(ImportError::Malformed("bad credential label flag")),
+            }
+        }
+        Ok(())
     }
 }
 

@@ -5,7 +5,7 @@ use transitus_core::model::{
     RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
     TransferMode, VncDisplaySettings, VncSessionConfig,
 };
-use transitus_vault::{EntryKind, VaultEntry};
+use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
 use crate::error::{ImportError, Result};
 
@@ -125,7 +125,11 @@ impl<'a> ProfileMapper<'a> {
 
         let mut extra = Vec::new();
         let config = match self.config(&protocol, server, &mut file, &key, &mut extra) {
-            Ok(config) => {
+            Ok(mut config) => {
+                let label = EntryLabel::lossy(&format!("Remmina {name}"));
+                for credential in &mut config.credentials {
+                    credential.label.clone_from(&label);
+                }
                 extra.extend(file.leftover());
                 Some(config)
             }
@@ -327,6 +331,7 @@ impl<'a> ProfileMapper<'a> {
         Ok(VaultEntry {
             id: CredentialRef(IDS.id("key-file", key)),
             kind: EntryKind::KeyFileRef(PathBuf::from(path)),
+            label: None,
         })
     }
 
@@ -354,6 +359,7 @@ impl<'a> ProfileMapper<'a> {
         credentials.push(VaultEntry {
             id,
             kind: EntryKind::Password(password),
+            label: None,
         });
         Some(id)
     }

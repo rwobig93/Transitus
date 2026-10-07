@@ -29,6 +29,8 @@ pub(crate) enum Algorithm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Entry,
+    /// The display label next to an entry, sealed apart from its secret.
+    EntryLabel,
     Dek(Slot),
 }
 
@@ -79,6 +81,7 @@ impl Header {
             Purpose::Entry => 1,
             Purpose::Dek(Slot::Interactive) => 2,
             Purpose::Dek(Slot::Unattended) => 3,
+            Purpose::EntryLabel => 4,
         });
         out.extend_from_slice(self.subject.as_bytes());
         match &self.kdf {
@@ -114,6 +117,7 @@ impl Header {
             1 => Purpose::Entry,
             2 => Purpose::Dek(Slot::Interactive),
             3 => Purpose::Dek(Slot::Unattended),
+            4 => Purpose::EntryLabel,
             _ => return Err(VaultError::MalformedHeader("unknown purpose")),
         };
         let subject = Uuid::from_bytes(r.array().ok_or_else(truncated)?);

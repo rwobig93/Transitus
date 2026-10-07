@@ -18,6 +18,8 @@ use crate::{
     VaultEntry, VaultError,
 };
 
+mod labels;
+
 const SENTINEL: &str = "PLAINTEXT-SENTINEL-7f3a9c";
 
 fn password_entry(secret: &str) -> VaultEntry {
@@ -667,8 +669,14 @@ fn entry_backups(dir: &Path) -> usize {
     fs::read_dir(dir.join("entries").join(".backups")).map_or(0, |files| files.count())
 }
 
-/// A vault with a password slot and an enrolled unattended slot, holding `n` entries that
-/// were each saved twice, so every entry has a backup holding an earlier value.
+/// The label every entry of [`two_slot_vault`] carries, derived from its secret.
+fn label_for(secret: &str) -> String {
+    format!("label of {secret}")
+}
+
+/// A vault with a password slot and an enrolled unattended slot, holding `n` labelled
+/// entries that were each saved twice, so every entry has a backup holding an earlier value
+/// and an earlier label.
 fn two_slot_vault(
     dir: &Path,
     n: usize,
@@ -686,11 +694,16 @@ fn two_slot_vault(
     vault.enroll(&unattended).expect("enroll");
     let expected = (0..n)
         .map(|i| {
-            let mut entry = password_entry(&format!("earlier-{i}"));
+            let earlier = format!("earlier-{i}");
+            let mut entry = password_entry(&earlier)
+                .with_label(&label_for(&earlier))
+                .expect("label");
             vault.put_entry(&entry).expect("put");
-            entry.kind = EntryKind::Password(Secret::new(format!("secret-{i}")));
+            let secret = format!("secret-{i}");
+            entry.kind = EntryKind::Password(Secret::new(secret.clone()));
+            entry.label = Some(label_for(&secret));
             vault.put_entry(&entry).expect("re-put");
-            (entry.id, format!("secret-{i}"))
+            (entry.id, secret)
         })
         .collect();
     (vault, password, unattended, expected)
@@ -731,13 +744,48 @@ fn entries_opened_by_old_copy(
     vault
         .unlock(old)
         .expect("the old copy still unlocks with its own secret");
-    ids.iter()
+    let opened = ids
+        .iter()
         .filter(|id| match vault.get_entry(**id) {
             Ok(_) => true,
             Err(VaultError::Decrypt) => false,
             Err(err) => panic!("unexpected error {err}"),
         })
-        .count()
+        .count();
+    let labels_opened = vault
+        .list_labels()
+        .expect("labels")
+        .iter()
+        .filter(|(_, label)| label.is_some())
+        .count();
+    assert_eq!(
+        labels_opened, opened,
+        "labels open exactly with their entries"
+    );
+    opened
+}
+
+/// Like [`assert_all_readable`] for the labels of a [`two_slot_vault`]: read from disk by
+/// `list_labels`, they match what each entry was last saved with.
+fn assert_labels_readable(
+    dir: &Path,
+    provider: &dyn KekProvider,
+    expected: &[(CredentialRef, String)],
+) {
+    let mut vault = Vault::open(dir).expect("open");
+    vault.unlock(provider).expect("unlock");
+    let mut labels = vault.list_labels().expect("labels");
+    labels.sort_by_key(|(id, _)| id.0);
+    let mut wanted: Vec<_> = expected
+        .iter()
+        .map(|(id, secret)| (*id, Some(label_for(secret))))
+        .collect();
+    wanted.sort_by_key(|(id, _)| id.0);
+    assert_eq!(labels, wanted);
+    for (id, secret) in expected {
+        let loaded = vault.get_entry(*id).expect("get");
+        assert_eq!(loaded.value().label, Some(label_for(secret)));
+    }
 }
 
 fn ids_of(expected: &[(CredentialRef, String)]) -> Vec<CredentialRef> {
@@ -763,6 +811,7 @@ fn rotate_dek_re_encrypts_every_entry_and_leaves_no_old_ciphertext() {
         assert!(!vault.rotation_pending().expect("pending"));
         for provider in [&password as &dyn KekProvider, &unattended] {
             assert_all_readable(dir.path(), provider, &expected);
+            assert_labels_readable(dir.path(), provider, &expected);
         }
         assert_eq!(entry_backups(dir.path()), 0, "old-DEK backups are purged");
         let current = ciphertexts_under(dir.path());
@@ -814,6 +863,7 @@ fn a_crash_after_any_rotation_step_loses_nothing_and_a_retry_finishes() {
         drop(vault);
         for provider in [&password as &dyn KekProvider, &unattended] {
             assert_all_readable(dir.path(), provider, &expected);
+            assert_labels_readable(dir.path(), provider, &expected);
         }
         let mut reopened = Vault::open(dir.path()).expect("open");
         assert_eq!(
@@ -822,7 +872,9 @@ fn a_crash_after_any_rotation_step_loses_nothing_and_a_retry_finishes() {
             "{crash_at:?}"
         );
         reopened.unlock(&unattended).expect("unlock");
-        let added = password_entry("added-mid-rotation");
+        let added = password_entry("added-mid-rotation")
+            .with_label(&label_for("added-mid-rotation"))
+            .expect("label");
         reopened
             .put_entry(&added)
             .expect("writes work while pending");
@@ -835,6 +887,7 @@ fn a_crash_after_any_rotation_step_loses_nothing_and_a_retry_finishes() {
         assert!(!reopened.rotation_pending().expect("pending"));
         for provider in [&password as &dyn KekProvider, &unattended] {
             assert_all_readable(dir.path(), provider, &expected);
+            assert_labels_readable(dir.path(), provider, &expected);
         }
         assert_eq!(entry_backups(dir.path()), 0, "{crash_at:?}");
         let ids = ids_of(&expected);

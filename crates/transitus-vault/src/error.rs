@@ -35,6 +35,8 @@ pub enum VaultError {
     UnsupportedVersion(u16),
     #[error("malformed entry payload: {0}")]
     MalformedEntry(&'static str),
+    #[error("invalid entry label: {0}")]
+    InvalidLabel(&'static str),
     #[error("the vault has no {0} key slot")]
     SlotMissing(Slot),
     #[error("the vault already has a {0} key slot")]

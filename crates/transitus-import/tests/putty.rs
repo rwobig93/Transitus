@@ -126,6 +126,7 @@ fn a_key_file_is_imported_as_a_path_reference_only() {
         panic!("a key file reference");
     };
     assert_eq!(path, &PathBuf::from(r"C:\Users\synthetic\keys\web.ppk"));
+    assert_eq!(entry.label.as_deref(), Some("PuTTY key web server"));
 }
 
 #[test]

@@ -279,6 +279,7 @@ fn glib_escapes_in_values_are_decoded() {
         panic!("a key file reference");
     };
     assert_eq!(path, Path::new("/home/u/my keys/id\n"));
+    assert_eq!(key.label.as_deref(), Some(r"Remmina my bastion\2"));
 }
 
 #[test]

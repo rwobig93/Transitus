@@ -378,6 +378,67 @@ impl Vault {
         Ok(self.entries.list()?)
     }
 
+    /// Every entry id with its label, decrypting the label blobs only - no secret is
+    /// decrypted. An entry without a label, or whose label cannot be read (it is damaged, or
+    /// another process rotated the DEK since this one unlocked), yields `None` rather than
+    /// an error, so a picker can still list it.
+    pub fn list_labels(&self) -> Result<Vec<(CredentialRef, Option<String>)>> {
+        let keys = self.unlocked()?;
+        let deks = keys.read_keys();
+        let mut labels = Vec::new();
+        for id in self.entries.list()? {
+            let record = match self.entries.load(id) {
+                Ok(loaded) => loaded.into_value(),
+                // Deleted since the listing.
+                Err(LoadError::NotFound(_)) => continue,
+                Err(err) => {
+                    tracing::warn!(vault_id = %self.id, error = %err, "vault entry could not be read for its label");
+                    labels.push((id, None));
+                    continue;
+                }
+            };
+            let label = if record.id() == id {
+                self.cipher
+                    .decrypt_label_with_any(&deks, &record)
+                    .unwrap_or(None)
+            } else {
+                None
+            };
+            labels.push((id, label));
+        }
+        Ok(labels)
+    }
+
+    /// Replaces (or with `None` removes) an entry's label, re-sealing only the label blob;
+    /// the secret's ciphertext stays byte for byte the same. The superseded file is kept as
+    /// a backup like any entry write. Refused with [`VaultError::RotationPending`] while a
+    /// key rotation is unfinished, since the entry may still be under the old DEK; and with
+    /// [`VaultError::KeyChanged`], writing nothing, when another process rotated the DEK.
+    pub fn set_label(&mut self, id: CredentialRef, label: Option<&str>) -> Result<()> {
+        let keys = self.unlocked()?;
+        let _lock = self.vault_lock()?;
+        let file = self.reload()?;
+        self.check_keys(&file)?;
+        if file.rotation.is_some() {
+            return Err(VaultError::RotationPending);
+        }
+        let loaded = match self.entries.load(id) {
+            Ok(loaded) => loaded,
+            Err(LoadError::NotFound(_)) => return Err(VaultError::EntryNotFound(id)),
+            Err(err) => return Err(err.into()),
+        };
+        if loaded.used_backup() {
+            return Err(VaultError::EntryNeedsRepair(id));
+        }
+        let record = loaded.into_value();
+        if record.id() != id {
+            return Err(VaultError::EntryIdMismatch);
+        }
+        let relabelled = self.cipher.encrypt_label(keys.current(), &record, label)?;
+        self.entries.save(&relabelled)?;
+        Ok(())
+    }
+
     /// Key slots currently present in the vault file.
     pub fn slots(&self) -> Result<Vec<Slot>> {
         Ok(self

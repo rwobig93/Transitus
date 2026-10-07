@@ -23,6 +23,8 @@ const FAST: KdfParams = KdfParams {
     p_cost: 1,
 };
 const SENTINEL: &str = "SECRET-SENTINEL-9f1c";
+/// The label of the sample's session credential; its other credentials have none.
+const SESSION_LABEL: &str = "prod bastion key";
 const PASSPHRASE: &str = "correct horse battery staple";
 
 // Header field offsets, see `format`.
@@ -211,10 +213,11 @@ impl Sample {
             vault.put_entry(&entry).expect("put entry");
             entry.id
         };
-        let session_credential = put(
-            &mut install.vault,
-            EntryKind::Password(Secret::new(SENTINEL.to_owned())),
-        );
+        let labelled = VaultEntry::new(EntryKind::Password(Secret::new(SENTINEL.to_owned())))
+            .with_label(SESSION_LABEL)
+            .expect("label");
+        install.vault.put_entry(&labelled).expect("put entry");
+        let session_credential = labelled.id;
         let proxy_credential = put(
             &mut install.vault,
             EntryKind::SshKey {
@@ -432,6 +435,18 @@ fn credentials_round_trip_only_on_explicit_request() {
     );
     assert_eq!(password(&target.vault, sample.session_credential), SENTINEL);
     assert_eq!(password(&target.vault, sample.bar_credential), "bar secret");
+    let labels: HashMap<_, _> = target
+        .vault
+        .list_labels()
+        .expect("labels")
+        .into_iter()
+        .collect();
+    assert_eq!(
+        labels[&sample.session_credential].as_deref(),
+        Some(SESSION_LABEL)
+    );
+    assert_eq!(labels[&sample.proxy_credential], None);
+    assert_eq!(labels[&sample.bar_credential], None);
     match target
         .vault
         .get_entry(sample.proxy_credential)
@@ -784,6 +799,7 @@ fn credentials_can_be_overwritten_but_not_renamed() {
         .put_entry(&VaultEntry {
             id: sample.session_credential,
             kind: EntryKind::Password(Secret::new("old".into())),
+            label: None,
         })
         .expect("put");
     let credential = ItemRef {
@@ -886,7 +902,11 @@ fn a_credential_with_other_content_is_a_conflict() {
     let put = |target: &mut Install, id, kind| {
         target
             .vault
-            .put_entry(&VaultEntry { id, kind })
+            .put_entry(&VaultEntry {
+                id,
+                kind,
+                label: None,
+            })
             .expect("put");
     };
     // Equal length and a one byte difference, a longer value, another kind, and an SSH key
@@ -956,6 +976,7 @@ fn a_key_file_reference_is_identical_only_for_the_same_path() {
     let entry = |path: &str| VaultEntry {
         id: sample.session_credential,
         kind: EntryKind::KeyFileRef(path.into()),
+        label: None,
     };
     source.vault.put_entry(&entry("/keys/a")).expect("put");
     let file = source.export(&Selection {
@@ -1070,6 +1091,147 @@ fn secrets_never_reach_debug_output_or_errors() {
         .parse(&file)
         .expect_err("wrong passphrase");
     assert!(!format!("{err} {err:?}").contains(SENTINEL));
+}
+
+#[test]
+fn credential_previews_name_a_credential_by_its_label_or_else_its_kind() {
+    let (sample, file) = credential_bundle();
+    let mut target = Install::new();
+
+    let preview = target.preview(&file).expect("preview");
+
+    let name_of = |id| {
+        preview
+            .items()
+            .iter()
+            .find(|item| item.item == credential_item(id))
+            .expect("credential in preview")
+            .name
+            .clone()
+    };
+    assert_eq!(name_of(sample.session_credential), SESSION_LABEL);
+    assert_eq!(name_of(sample.proxy_credential), "SSH key");
+    assert_eq!(name_of(sample.bar_credential), "password");
+}
+
+/// A native payload as builds without labels wrote it, from the documented layout: no label
+/// section after the password credentials.
+fn payload_without_labels(passwords: &[(Uuid, &str)]) -> Vec<u8> {
+    let json = serde_json::to_string(&Entities::default()).expect("json");
+    let mut payload = (json.len() as u32).to_be_bytes().to_vec();
+    payload.extend_from_slice(json.as_bytes());
+    payload.extend_from_slice(&(passwords.len() as u32).to_be_bytes());
+    for (id, password) in passwords {
+        payload.extend_from_slice(id.as_bytes());
+        payload.push(1);
+        payload.extend_from_slice(&(password.len() as u32).to_be_bytes());
+        payload.extend_from_slice(password.as_bytes());
+    }
+    payload
+}
+
+#[test]
+fn a_payload_without_labels_imports_unlabelled_and_unlabelled_credentials_write_the_same_bytes() {
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let old = payload_without_labels(&[(ids[0], "first"), (ids[1], "second")]);
+
+    let bundle = ImportBundle::from_payload(&old).expect("an old payload imports");
+
+    assert_eq!(bundle.credentials.len(), 2);
+    assert!(bundle.credentials.iter().all(|entry| entry.label.is_none()));
+    assert_eq!(bundle.to_payload().expect("encode").as_slice(), old);
+}
+
+#[test]
+fn labels_round_trip_through_the_payload() {
+    let labelled = |secret: &str, label: Option<&str>| {
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new(secret.into())));
+        match label {
+            Some(label) => entry.with_label(label).expect("label"),
+            None => entry,
+        }
+    };
+    let bundle = ImportBundle {
+        credentials: vec![
+            labelled("a", Some("prod bastion key")),
+            labelled("b", None),
+            labelled("c", Some("é".repeat(128).as_str())),
+        ],
+        ..ImportBundle::default()
+    };
+    let payload = bundle.to_payload().expect("encode");
+    assert!(
+        payload.len()
+            > ImportBundle {
+                credentials: vec![
+                    labelled("a", None),
+                    labelled("b", None),
+                    labelled("c", None)
+                ],
+                ..ImportBundle::default()
+            }
+            .to_payload()
+            .expect("encode")
+            .len()
+    );
+
+    let decoded = ImportBundle::from_payload(&payload).expect("decode");
+
+    let labels = |bundle: &ImportBundle| {
+        bundle
+            .credentials
+            .iter()
+            .map(|entry| entry.label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&decoded), labels(&bundle));
+    assert_eq!(
+        decoded.credentials.iter().map(|e| e.id).collect::<Vec<_>>(),
+        bundle.credentials.iter().map(|e| e.id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn malformed_label_sections_fail_closed() {
+    let id = Uuid::new_v4();
+    let with_section = |section: &[u8]| {
+        let mut payload = payload_without_labels(&[(id, "pw")]);
+        payload.extend_from_slice(section);
+        payload
+    };
+    let prefixed = |label: &[u8]| {
+        let mut section = vec![1];
+        section.extend_from_slice(&(label.len() as u32).to_be_bytes());
+        section.extend_from_slice(label);
+        section
+    };
+    let mut trailing = prefixed(b"ok");
+    trailing.push(0);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("missing label", vec![1]),
+        ("unknown flag", vec![2]),
+        ("label past the end", vec![1, 0, 0, 0, 5, b'a']),
+        ("empty label", prefixed(b"")),
+        ("control character", prefixed(b"a\nb")),
+        ("not UTF-8", prefixed(&[0xff, 0xfe])),
+        ("too long", prefixed("x".repeat(129).as_bytes())),
+        ("bytes after the section", trailing),
+    ];
+    for (name, section) in cases {
+        assert!(
+            ImportBundle::from_payload(&with_section(&section)).is_err(),
+            "{name}"
+        );
+    }
+    let ok = ImportBundle::from_payload(&with_section(&prefixed(b"  ok  "))).expect("valid");
+    assert_eq!(ok.credentials[0].label.as_deref(), Some("ok"));
+    let none = ImportBundle::from_payload(&with_section(&[0])).expect("no label");
+    assert_eq!(none.credentials[0].label, None);
+
+    // A section needs credentials to belong to.
+    let mut empty = payload_without_labels(&[]);
+    empty.push(0);
+    assert!(ImportBundle::from_payload(&empty).is_err());
 }
 
 #[test]

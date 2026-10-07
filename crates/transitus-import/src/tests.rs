@@ -800,6 +800,208 @@ fn credentials_can_be_overwritten_but_not_renamed() {
     assert_eq!(password(&target.vault, sample.session_credential), SENTINEL);
 }
 
+fn credential_item(id: CredentialRef) -> ItemRef {
+    ItemRef {
+        kind: ItemKind::Credential,
+        id: id.0,
+    }
+}
+
+fn status_of(preview: &ImportPreview, id: CredentialRef) -> ItemStatus {
+    preview
+        .items()
+        .iter()
+        .find(|item| item.item == credential_item(id))
+        .expect("credential in preview")
+        .status
+}
+
+fn entry_file(install: &Install, id: CredentialRef) -> std::path::PathBuf {
+    install
+        ._dir
+        .path()
+        .join("vault")
+        .join("entries")
+        .join(format!("{}.toml", id.0))
+}
+
+fn credential_bundle() -> (Sample, Vec<u8>) {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let file = source.export(&Selection {
+        include_credentials: true,
+        ..sample.selection()
+    });
+    (sample, file)
+}
+
+#[test]
+fn an_unchanged_credential_is_identical_and_a_second_import_writes_nothing() {
+    let (sample, file) = credential_bundle();
+    let mut target = Install::new();
+    target
+        .import(&file, &Resolutions::new())
+        .expect("first import");
+    let files = [
+        sample.session_credential,
+        sample.proxy_credential,
+        sample.bar_credential,
+    ]
+    .map(|id| std::fs::read(entry_file(&target, id)).expect("entry file"));
+
+    let preview = target.preview(&file).expect("preview");
+    for id in [
+        sample.session_credential,
+        sample.proxy_credential,
+        sample.bar_credential,
+    ] {
+        assert_eq!(status_of(&preview, id), ItemStatus::Identical);
+    }
+    assert_eq!(preview.conflicts().count(), 0);
+    let report = target.import(&file, &Resolutions::new()).expect("second");
+
+    assert!(report.added.is_empty() && report.overwritten.is_empty());
+    assert!(
+        report
+            .skipped
+            .contains(&credential_item(sample.session_credential))
+    );
+    let after = [
+        sample.session_credential,
+        sample.proxy_credential,
+        sample.bar_credential,
+    ]
+    .map(|id| std::fs::read(entry_file(&target, id)).expect("entry file"));
+    assert_eq!(files, after, "an encrypted entry was rewritten");
+}
+
+#[test]
+fn a_credential_with_other_content_is_a_conflict() {
+    let (sample, file) = credential_bundle();
+    let mut target = Install::new();
+    target
+        .import(&file, &Resolutions::new())
+        .expect("first import");
+    let put = |target: &mut Install, id, kind| {
+        target
+            .vault
+            .put_entry(&VaultEntry { id, kind })
+            .expect("put");
+    };
+    // Equal length and a one byte difference, a longer value, another kind, and an SSH key
+    // whose passphrase or key bytes differ or is missing.
+    let mut same_length = SENTINEL.to_owned();
+    same_length.replace_range(..1, "X");
+    put(
+        &mut target,
+        sample.session_credential,
+        EntryKind::Password(Secret::new(same_length)),
+    );
+    put(
+        &mut target,
+        sample.bar_credential,
+        EntryKind::Password(Secret::new("bar secret!".into())),
+    );
+    let ssh = |key: Vec<u8>, phrase: Option<&str>| EntryKind::SshKey {
+        private_key: Secret::new(key),
+        passphrase: phrase.map(|phrase| Secret::new(phrase.into())),
+    };
+
+    let status = |target: &mut Install| {
+        let preview = target.preview(&file).expect("preview");
+        (
+            status_of(&preview, sample.session_credential),
+            status_of(&preview, sample.bar_credential),
+            status_of(&preview, sample.proxy_credential),
+        )
+    };
+    assert_eq!(
+        status(&mut target),
+        (
+            ItemStatus::Conflict,
+            ItemStatus::Conflict,
+            ItemStatus::Identical
+        )
+    );
+    for kind in [
+        ssh(vec![0, 1, 2, 255], Some("other phrase")),
+        ssh(vec![0, 1, 2, 255], None),
+        ssh(vec![0, 1, 2, 254], Some("key phrase")),
+        ssh(vec![0, 1, 2], Some("key phrase")),
+        EntryKind::Password(Secret::new("key phrase".into())),
+        EntryKind::KeyFileRef("/home/me/.ssh/id".into()),
+    ] {
+        put(&mut target, sample.proxy_credential, kind);
+        assert_eq!(status(&mut target).2, ItemStatus::Conflict);
+    }
+    put(
+        &mut target,
+        sample.proxy_credential,
+        ssh(vec![0, 1, 2, 255], Some("key phrase")),
+    );
+    assert_eq!(status(&mut target).2, ItemStatus::Identical);
+
+    let result = target.import(&file, &Resolutions::new());
+    assert!(
+        matches!(result, Err(ImportError::Unresolved(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_key_file_reference_is_identical_only_for_the_same_path() {
+    let mut source = Install::new();
+    let sample = Sample::seed(&mut source);
+    let entry = |path: &str| VaultEntry {
+        id: sample.session_credential,
+        kind: EntryKind::KeyFileRef(path.into()),
+    };
+    source.vault.put_entry(&entry("/keys/a")).expect("put");
+    let file = source.export(&Selection {
+        include_credentials: true,
+        ..sample.selection()
+    });
+    let mut target = Install::new();
+    target.vault.put_entry(&entry("/keys/a")).expect("put");
+    let preview = target.preview(&file).expect("preview");
+    assert_eq!(
+        status_of(&preview, sample.session_credential),
+        ItemStatus::Identical
+    );
+
+    target.vault.put_entry(&entry("/keys/b")).expect("put");
+    let preview = target.preview(&file).expect("preview");
+    assert_eq!(
+        status_of(&preview, sample.session_credential),
+        ItemStatus::Conflict
+    );
+}
+
+#[test]
+fn an_unreadable_existing_credential_is_a_conflict() {
+    let (sample, file) = credential_bundle();
+    let mut target = Install::new();
+    target
+        .import(&file, &Resolutions::new())
+        .expect("first import");
+    std::fs::write(
+        entry_file(&target, sample.session_credential),
+        b"not toml {",
+    )
+    .expect("corrupt");
+
+    let preview = target.preview(&file).expect("preview");
+
+    assert_eq!(
+        status_of(&preview, sample.session_credential),
+        ItemStatus::Conflict
+    );
+    assert_eq!(
+        status_of(&preview, sample.proxy_credential),
+        ItemStatus::Identical
+    );
+}
+
 /// A directory squatting on one session's file name makes that write fail after every
 /// credential, profile, folder and bar was written; all of them must be rolled back.
 #[test]

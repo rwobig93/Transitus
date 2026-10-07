@@ -6,10 +6,11 @@
 
 use std::collections::HashSet;
 
+use subtle::{Choice, ConstantTimeEq};
 use transitus_core::button_bar::{ButtonAction, ScriptHooks};
 use transitus_core::model::CredentialRef;
 use transitus_core::storage::LoadError;
-use transitus_vault::{Vault, VaultEntry, VaultError};
+use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 use uuid::Uuid;
 
 use crate::bundle::{
@@ -69,15 +70,14 @@ impl<'a> ImportTarget<'a> {
                 .as_deref()
                 .filter(|vault| vault.is_unlocked())
                 .ok_or(ImportError::VaultRequired)?;
-            let existing: HashSet<CredentialRef> = vault.list_entries()?.into_iter().collect();
+            let credentials = CredentialClassifier {
+                vault,
+                existing: vault.list_entries()?.into_iter().collect(),
+            };
             items.extend(bundle.credentials.iter().map(|entry| PreviewItem {
                 item: credential_ref(entry),
                 name: credential_label(entry).to_owned(),
-                status: if existing.contains(&entry.id) {
-                    ItemStatus::Conflict
-                } else {
-                    ItemStatus::New
-                },
+                status: credentials.status(entry),
             }));
         }
         let mut classifier = Classifier {
@@ -87,6 +87,67 @@ impl<'a> ImportTarget<'a> {
         };
         Entities::visit_kinds(&mut classifier)?;
         Ok(classifier.items)
+    }
+}
+
+/// Classifies incoming credentials against the vault, decrypting one existing entry at a
+/// time and dropping it straight after the comparison.
+struct CredentialClassifier<'a> {
+    vault: &'a Vault,
+    existing: HashSet<CredentialRef>,
+}
+
+impl CredentialClassifier<'_> {
+    fn status(&self, incoming: &VaultEntry) -> ItemStatus {
+        if !self.existing.contains(&incoming.id) {
+            return ItemStatus::New;
+        }
+        // An entry that cannot be read is not known to match, so it needs a resolution.
+        match self.vault.get_entry(incoming.id) {
+            Ok(loaded) if loaded.value().kind.same_content(&incoming.kind) => ItemStatus::Identical,
+            _ => ItemStatus::Conflict,
+        }
+    }
+}
+
+trait SameContent {
+    fn same_content(&self, other: &Self) -> bool;
+}
+
+impl SameContent for EntryKind {
+    /// Secret bytes are compared in constant time and every part is compared even after a
+    /// mismatch, so timing does not reveal which part differs.
+    fn same_content(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Password(a), Self::Password(b)) => a
+                .expose_secret()
+                .as_bytes()
+                .ct_eq(b.expose_secret().as_bytes())
+                .into(),
+            (
+                Self::SshKey {
+                    private_key: key_a,
+                    passphrase: phrase_a,
+                },
+                Self::SshKey {
+                    private_key: key_b,
+                    passphrase: phrase_b,
+                },
+            ) => {
+                let keys = key_a.expose_secret().ct_eq(key_b.expose_secret());
+                let phrases = match (phrase_a, phrase_b) {
+                    (None, None) => Choice::from(1),
+                    (Some(a), Some(b)) => a
+                        .expose_secret()
+                        .as_bytes()
+                        .ct_eq(b.expose_secret().as_bytes()),
+                    _ => Choice::from(0),
+                };
+                (keys & phrases).into()
+            }
+            (Self::KeyFileRef(a), Self::KeyFileRef(b)) => a == b,
+            _ => false,
+        }
     }
 }
 

@@ -922,16 +922,12 @@ fn importing_twice_finds_its_own_items_and_changes_are_conflicts() {
     install.apply(first, &Resolutions::new());
 
     let again = install.preview(reg_import().bundle);
-    // A credential's content is never compared, so the key file reference is the one
-    // conflict of a repeated import; everything else is recognised as identical.
-    let not_identical: Vec<_> = again
-        .items()
-        .iter()
-        .filter(|item| item.status != ItemStatus::Identical)
-        .collect();
-    assert_eq!(not_identical.len(), 1);
-    assert_eq!(not_identical[0].item.kind, ItemKind::Credential);
-    assert_eq!(not_identical[0].status, ItemStatus::Conflict);
+    assert!(
+        again
+            .items()
+            .iter()
+            .all(|item| item.status == ItemStatus::Identical)
+    );
 
     let mut changed = reg_import().bundle;
     let ProtocolConfig::Telnet(telnet) = &mut changed

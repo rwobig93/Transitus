@@ -10,7 +10,7 @@
 //!
 //! This module owns everything that is the same for both backends: turning the negotiated
 //! algorithm into a [`SignScheme`] (hash, PKCS#1 `DigestInfo`, `rsa-sha2-256`/`-512` or
-//! `ecdsa-sha2-nistp256`/`-nistp384`), converting the token's raw signature into the SSH
+//! `ecdsa-sha2-nistp256`/`-nistp384`/`-nistp521`), converting the token's raw signature into the SSH
 //! signature blob, checking that blob against the public key before it goes on the wire (a
 //! token returning garbage would otherwise burn one of the server's `MaxAuthTries`), key
 //! filtering and OpenSSH certificate pairing.
@@ -33,7 +33,7 @@
 //! all. Nothing here logs a PIN.
 //!
 //! ## Platform notes
-//! Only RSA (SHA-256/512) and ECDSA P-256/P-384 keys are offered; other key types on a token
+//! Only RSA (SHA-256/512) and ECDSA P-256/P-384/P-521 keys are offered; other key types on a token
 //! are ignored. PKCS#11 keys flagged `CKA_ALWAYS_AUTHENTICATE` (PIV signature key 9c) cannot be
 //! used: `cryptoki` exposes no way to interleave the context-specific login with `C_Sign`.
 
@@ -91,6 +91,8 @@ pub enum SignScheme {
     EcdsaP256,
     /// `ecdsa-sha2-nistp384`: ECDSA over a SHA-384 digest.
     EcdsaP384,
+    /// `ecdsa-sha2-nistp521`: ECDSA over a SHA-512 digest.
+    EcdsaP521,
 }
 
 impl SignScheme {
@@ -109,8 +111,9 @@ impl SignScheme {
             },
             KeyData::Ecdsa(EcdsaPublicKey::NistP256(_)) => Ok(Self::EcdsaP256),
             KeyData::Ecdsa(EcdsaPublicKey::NistP384(_)) => Ok(Self::EcdsaP384),
+            KeyData::Ecdsa(EcdsaPublicKey::NistP521(_)) => Ok(Self::EcdsaP521),
             _ => Err(SignerError::Backend(
-                "smart cards sign only RSA and ECDSA P-256/P-384 keys".into(),
+                "smart cards sign only RSA and ECDSA P-256/P-384/P-521 keys".into(),
             )),
         }
     }
@@ -124,7 +127,7 @@ impl SignScheme {
         match self {
             Self::RsaSha256 | Self::EcdsaP256 => Sha256::digest(data).to_vec(),
             Self::EcdsaP384 => Sha384::digest(data).to_vec(),
-            Self::RsaSha512 => Sha512::digest(data).to_vec(),
+            Self::RsaSha512 | Self::EcdsaP521 => Sha512::digest(data).to_vec(),
         }
     }
 
@@ -133,7 +136,7 @@ impl SignScheme {
         match self {
             Self::RsaSha256 | Self::EcdsaP256 => "SHA256",
             Self::EcdsaP384 => "SHA384",
-            Self::RsaSha512 => "SHA512",
+            Self::RsaSha512 | Self::EcdsaP521 => "SHA512",
         }
     }
 
@@ -143,9 +146,19 @@ impl SignScheme {
         let prefix = match self {
             Self::RsaSha256 => SHA256_DIGEST_INFO,
             Self::RsaSha512 => SHA512_DIGEST_INFO,
-            Self::EcdsaP256 | Self::EcdsaP384 => &[],
+            Self::EcdsaP256 | Self::EcdsaP384 | Self::EcdsaP521 => &[],
         };
         [prefix, digest].concat()
+    }
+
+    /// Bytes per ECDSA signature component (`r` or `s`) as a token returns them.
+    fn ecdsa_field_len(self) -> usize {
+        match self {
+            Self::EcdsaP256 => 32,
+            Self::EcdsaP384 => 48,
+            Self::EcdsaP521 => 66,
+            Self::RsaSha256 | Self::RsaSha512 => 0,
+        }
     }
 
     fn algorithm(self) -> Algorithm {
@@ -162,6 +175,9 @@ impl SignScheme {
             Self::EcdsaP384 => Algorithm::Ecdsa {
                 curve: EcdsaCurve::NistP384,
             },
+            Self::EcdsaP521 => Algorithm::Ecdsa {
+                curve: EcdsaCurve::NistP521,
+            },
         }
     }
 
@@ -172,8 +188,8 @@ impl SignScheme {
         let sign_err = |err: &dyn std::fmt::Display| SignerError::Sign(err.to_string());
         let data = match self {
             Self::RsaSha256 | Self::RsaSha512 => raw.to_vec(),
-            Self::EcdsaP256 | Self::EcdsaP384 => {
-                let field = if self == Self::EcdsaP256 { 32 } else { 48 };
+            Self::EcdsaP256 | Self::EcdsaP384 | Self::EcdsaP521 => {
+                let field = self.ecdsa_field_len();
                 if raw.len() != 2 * field {
                     return Err(SignerError::Sign(format!(
                         "token returned a {}-byte ECDSA signature, expected {}",
@@ -511,6 +527,7 @@ mod tests {
     fn scheme_follows_key_type_and_negotiated_rsa_hash() {
         let p256 = ecdsa(EcdsaCurve::NistP256);
         let p384 = ecdsa(EcdsaCurve::NistP384);
+        let p521 = ecdsa(EcdsaCurve::NistP521);
         let ed = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
         assert_eq!(
             SignScheme::for_key(p256.public_key(), None).unwrap(),
@@ -519,6 +536,10 @@ mod tests {
         assert_eq!(
             SignScheme::for_key(p384.public_key(), Some(HashAlg::Sha256)).unwrap(),
             SignScheme::EcdsaP384
+        );
+        assert_eq!(
+            SignScheme::for_key(p521.public_key(), None).unwrap(),
+            SignScheme::EcdsaP521
         );
         assert!(SignScheme::for_key(ed.public_key(), None).is_err());
 
@@ -552,6 +573,16 @@ mod tests {
         let digest = SignScheme::EcdsaP384.digest(b"x");
         assert_eq!(digest.len(), 48);
         assert_eq!(SignScheme::EcdsaP384.pkcs11_input(&digest), digest);
+        let digest = SignScheme::EcdsaP521.digest(b"x");
+        assert_eq!(digest, Sha512::digest(b"x").as_slice());
+        assert_eq!(SignScheme::EcdsaP521.pkcs11_input(&digest), digest);
+    }
+
+    #[test]
+    fn hash_names_follow_the_curve_hash() {
+        assert_eq!(SignScheme::EcdsaP256.hash_name(), "SHA256");
+        assert_eq!(SignScheme::EcdsaP384.hash_name(), "SHA384");
+        assert_eq!(SignScheme::EcdsaP521.hash_name(), "SHA512");
     }
 
     #[test]
@@ -577,9 +608,61 @@ mod tests {
     }
 
     #[test]
+    fn p521_raw_signature_becomes_an_ssh_mpint_pair() {
+        // r has its high bit set (0x00 pad as an mpint), s has leading zero bytes; each
+        // component is 66 bytes wide.
+        let mut raw = vec![0x80];
+        raw.extend([0x11; 65]);
+        raw.extend([0x00, 0x00]);
+        raw.extend([0x22; 64]);
+        assert_eq!(raw.len(), 132);
+        let blob = SignScheme::EcdsaP521.encode_signature(&raw).unwrap();
+        let signature = Signature::decode(&mut blob.as_slice()).unwrap();
+        assert_eq!(
+            signature.algorithm(),
+            Algorithm::Ecdsa {
+                curve: EcdsaCurve::NistP521
+            }
+        );
+        let mut data = signature.as_bytes();
+        let r = Mpint::decode(&mut data).unwrap();
+        let s = Mpint::decode(&mut data).unwrap();
+        assert_eq!(r.as_positive_bytes().unwrap(), &raw[..66]);
+        assert_eq!(s.as_positive_bytes().unwrap(), &raw[68..]);
+    }
+
+    #[test]
+    fn rfc_6979_p521_signature_verifies_after_encoding() {
+        use crate::smartcard::x509::tests::{rfc6979_p521_point, rfc6979_p521_signature};
+        let point = rfc6979_p521_point();
+        let public_key = PublicKey::from(KeyData::Ecdsa(
+            EcdsaPublicKey::from_sec1_bytes(&point).unwrap(),
+        ));
+        let raw = rfc6979_p521_signature();
+        let blob = SignScheme::EcdsaP521.encode_signature(&raw).unwrap();
+        verify_blob(&public_key, b"sample", &blob).unwrap();
+        assert!(verify_blob(&public_key, b"other", &blob).is_err());
+
+        // A flipped bit in s is rejected.
+        let mut tampered = raw.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        let blob = SignScheme::EcdsaP521.encode_signature(&tampered).unwrap();
+        assert!(verify_blob(&public_key, b"sample", &blob).is_err());
+    }
+
+    #[test]
     fn wrong_length_ecdsa_signatures_are_rejected() {
         assert!(SignScheme::EcdsaP256.encode_signature(&[1; 63]).is_err());
         assert!(SignScheme::EcdsaP384.encode_signature(&[1; 64]).is_err());
+        for len in [0, 64, 96, 131, 133, 142] {
+            assert!(
+                SignScheme::EcdsaP521
+                    .encode_signature(&vec![1; len])
+                    .is_err(),
+                "{len} bytes"
+            );
+        }
+        assert!(SignScheme::EcdsaP521.encode_signature(&[1; 132]).is_ok());
     }
 
     #[test]

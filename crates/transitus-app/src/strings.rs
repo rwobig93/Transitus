@@ -1887,14 +1887,14 @@ pub fn rdp_not_started(error: &dyn Display) -> String {
 }
 
 // 7-13 changed identity
-pub const VNC_CHANGED_WARNING: &str = "Warning: this server presented a different identity \
+pub const IDENTITY_CHANGED_WARNING: &str = "Warning: this server presented a different identity \
      than the one you trusted before. The server may have been reinstalled or its certificate \
      renewed, but someone may also be intercepting the connection. Only update the trusted \
      identity if you expected this change.";
-pub const VNC_CHANGED_PREVIOUS: &str = "Previously trusted (SHA-256)";
-pub const VNC_CHANGED_CURRENT: &str = "Presented now (SHA-256)";
-pub const VNC_CHANGED_UPDATE: &str = "Update and connect";
-pub const VNC_CHANGED_CLOSE: &str = "Close";
+pub const IDENTITY_CHANGED_PREVIOUS: &str = "Previously trusted (SHA-256)";
+pub const IDENTITY_CHANGED_CURRENT: &str = "Presented now (SHA-256)";
+pub const IDENTITY_CHANGED_UPDATE: &str = "Update and connect";
+pub const IDENTITY_CHANGED_CLOSE: &str = "Close";
 
 pub fn vnc_changed_title(kind: transitus_rfb::security::IdentityKind, endpoint: &str) -> String {
     use transitus_rfb::security::IdentityKind;

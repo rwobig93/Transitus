@@ -59,7 +59,7 @@ use crate::multimonitor::{self, MultiMonitor};
 use crate::pins::Fingerprint;
 use crate::reconnect::{Next, Reconnector};
 use crate::stream::{Dialer, RdpStream};
-use crate::tls::{CertificateTrust, TrustPrompter, public_key};
+use crate::tls::{CertificateTrust, RDP_PROMPT_TIMEOUT, TrustPrompter, public_key};
 
 /// Queued input and display requests; input beyond this is dropped (never blocks the UI).
 const COMMAND_CAPACITY: usize = 512;
@@ -167,6 +167,7 @@ impl RdpSession {
         let supervisor = Supervisor {
             trust: env.trust,
             prompter: env.prompter,
+            prompt_timeout: RDP_PROMPT_TIMEOUT,
             reconnector: Reconnector::new(env.reconnect),
         };
         let stop = cancel.clone();
@@ -301,6 +302,8 @@ pub(crate) trait Driver {
 struct Supervisor {
     trust: Arc<CertificateTrust>,
     prompter: Arc<dyn TrustPrompter>,
+    /// How long a certificate question may stay unanswered before it counts as rejected.
+    prompt_timeout: Duration,
     reconnector: Reconnector,
 }
 
@@ -334,12 +337,19 @@ impl Supervisor {
                         () = cx.close.cancelled() => {
                             return cx.emit(RdpEvent::State(TransportState::Closed)).await;
                         }
-                        decision = self.prompter.ask((*certificate).clone()) => decision,
+                        decision = tokio::time::timeout(
+                            self.prompt_timeout,
+                            self.prompter.ask((*certificate).clone()),
+                        ) => decision,
                     };
-                    match self.trust.decide(&certificate, decision) {
-                        // Accepted: try again right away.
-                        Ok(()) => continue,
-                        Err(error) => error,
+                    match decision {
+                        Ok(decision) => match self.trust.decide(&certificate, decision) {
+                            // Accepted: try again right away.
+                            Ok(()) => continue,
+                            Err(error) => error,
+                        },
+                        // The dropped question withdraws its dialog.
+                        Err(_) => RdpError::CertificatePromptTimedOut,
                     }
                 }
                 Err(Some(error)) => error,
@@ -1043,6 +1053,17 @@ mod tests {
         max_attempts: u32,
         prompter: Arc<dyn TrustPrompter>,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
+        supervise_within(connects, runs, max_attempts, prompter, RDP_PROMPT_TIMEOUT).await
+    }
+
+    /// [`supervise`] with the certificate question timing out after `prompt_timeout`.
+    async fn supervise_within(
+        connects: Vec<Result<(), RdpError>>,
+        runs: Vec<Ended>,
+        max_attempts: u32,
+        prompter: Arc<dyn TrustPrompter>,
+        prompt_timeout: Duration,
+    ) -> (Vec<RdpEvent>, Vec<Instant>) {
         let attempts = Arc::new(Mutex::new(Vec::new()));
         let driver = FakeDriver {
             connects: connects.into(),
@@ -1062,6 +1083,7 @@ mod tests {
                 MemoryPinStore::default(),
             ))),
             prompter,
+            prompt_timeout,
             reconnector: Reconnector::new(Reconnector::policy(max_attempts)),
         };
         supervisor.run(driver, &mut cx).await;
@@ -1210,6 +1232,56 @@ mod tests {
         assert_eq!(attempts.len(), 2, "accepted: retried at once");
         assert_eq!(attempts[1], attempts[0], "without backoff");
         assert!(states(&events).contains(&TransportState::Connected));
+    }
+
+    /// Never answers; flags when the question is dropped.
+    struct Silent(Arc<AtomicBool>);
+
+    struct DropFlag(Arc<AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl TrustPrompter for Silent {
+        fn ask(&self, _: UntrustedCertificate) -> crate::BoxFuture<'static, TrustDecision> {
+            let flag = DropFlag(self.0.clone());
+            Box::pin(async move {
+                let _flag = flag;
+                std::future::pending().await
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_certificate_question_fails_closed_after_the_timeout() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let (events, attempts) = supervise_within(
+            vec![Err(untrusted()), Ok(())],
+            vec![Ended::Closed],
+            5,
+            Arc::new(Silent(dropped.clone())),
+            Duration::from_secs(7),
+        )
+        .await;
+        assert_eq!(started.elapsed(), Duration::from_secs(7));
+        assert!(dropped.load(Ordering::SeqCst), "the question is withdrawn");
+        assert_eq!(attempts.len(), 1, "a timeout never connects or reconnects");
+        assert!(events.iter().any(
+            |e| matches!(e, RdpEvent::Error(reason) if reason == "the certificate question timed out")
+        ));
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Connect))
+        );
+    }
+
+    #[test]
+    fn the_certificate_question_waits_as_long_as_the_ssh_and_vnc_prompts() {
+        assert_eq!(RDP_PROMPT_TIMEOUT, Duration::from_secs(120));
     }
 
     #[tokio::test(start_paused = true)]

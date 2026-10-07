@@ -959,7 +959,9 @@ impl Sessions {
             workspace::Event::LayoutRestored => self.restore(window, effective, locked, windows),
             workspace::Event::TabDraggedOut { .. } => Effects::none(),
             // Remote displays belong to `rdp_session` (7-2).
-            workspace::Event::RemoteDisplay { .. } => Effects::none(),
+            workspace::Event::RemoteDisplay { .. } | workspace::Event::KeyboardGained { .. } => {
+                Effects::none()
+            }
         }
     }
 

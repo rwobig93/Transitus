@@ -160,6 +160,9 @@ pub enum Event {
         tab: TabId,
         event: remote_display::Event,
     },
+    /// A remote display took the keyboard: a click into it, its tile focused, or its window
+    /// came back. The host may offer what was copied elsewhere meanwhile.
+    KeyboardGained { tab: TabId },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -801,6 +804,9 @@ impl Workspace {
         };
         if let Some(event) = event {
             self.events.push(Event::RemoteDisplay { tab, event });
+        }
+        if gained {
+            self.events.push(Event::KeyboardGained { tab });
         }
         task
     }
@@ -1868,6 +1874,12 @@ mod tests {
         send(&mut workspace, Message::RemoteDisplay(click.clone()));
         send(&mut workspace, Message::RemoteDisplay(click));
         assert_eq!(gained.get(), 1, "told once, when the keyboard was gained");
+        let notices = workspace
+            .take_events()
+            .into_iter()
+            .filter(|event| matches!(event, Event::KeyboardGained { tab: t } if *t == tab))
+            .count();
+        assert_eq!(notices, 1, "the host hears it once too");
 
         send(&mut workspace, Message::Chrome(ChromeMessage::new(id, ())));
         send(
@@ -2759,8 +2771,8 @@ mod tests {
         );
         assert_eq!(
             workspace.take_events(),
-            [],
-            "the chord's own modifiers are not sent on the claim"
+            [Event::KeyboardGained { tab }],
+            "the host hears the claim, but the chord's own modifiers are not sent"
         );
 
         // Modifiers re-sync as they do after a click: the next report presses what is held.
@@ -2864,6 +2876,10 @@ mod tests {
         send(&mut workspace, Message::Action(Action::DisplayKeyboard));
         assert!(!display_holds_keyboard(&mut workspace, tab));
         assert!(active_terminal_focused(&workspace));
-        assert_eq!(workspace.take_events(), []);
+        assert_eq!(
+            workspace.take_events(),
+            [Event::KeyboardGained { tab }],
+            "only the one claim above was reported"
+        );
     }
 }

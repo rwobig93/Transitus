@@ -440,9 +440,12 @@ impl RdpDriver {
                 ready.store(true, Ordering::Release);
                 Ok(Vec::new())
             }));
-        let mut connector =
-            ClientConnector::new(self.config.connector_config(layout), connection.local_addr)
-                .with_static_channel(drdynvc);
+        let mut connector = ClientConnector::new(
+            self.config
+                .connector_config(layout, cx.negotiator.scale_override()),
+            connection.local_addr,
+        )
+        .with_static_channel(drdynvc);
         self.channels
             .attach(&mut connector, &self.config.client_name);
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
@@ -775,10 +778,12 @@ impl RdpDriver {
             }
             if !cx.negotiator.is_dynamic() && active.display_control.load(Ordering::Acquire) {
                 cx.negotiator.set_dynamic();
-                // 7-3: a multi-monitor session switches to its layout now (see multimonitor).
+                // 7-3: a multi-monitor session switches to its layout now, unless it
+                // announced the monitors at connect time (see multimonitor).
+                let scale_override = cx.negotiator.scale_override();
                 if let Some(monitors) = &self.config.monitors
-                    && let Err(err) =
-                        send_monitor_layout(active, monitors, cx.negotiator.scale_override()).await
+                    && monitors.connect_monitors(scale_override).is_empty()
+                    && let Err(err) = send_monitor_layout(active, monitors, scale_override).await
                 {
                     return Ended::Lost(err);
                 }

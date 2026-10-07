@@ -137,7 +137,11 @@ impl RdpConfig {
     /// the TLS-only opt-out offers only TLS and logs on through the server's own screen
     /// (with auto-logon when a password is known). Smart card sign-in (7-12) is TLS only
     /// with neither auto-logon nor a password: the card signs in at the server's screen.
-    pub(crate) fn connector_config(&self, desktop: DesktopLayout) -> ironrdp_connector::Config {
+    pub(crate) fn connector_config(
+        &self,
+        desktop: DesktopLayout,
+        scale_override: Option<u32>,
+    ) -> ironrdp_connector::Config {
         let nla = self.security_in_use() == RdpSecurity::Nla;
         let card = self.signs_in_with_card();
         let password = if card {
@@ -192,6 +196,9 @@ impl RdpConfig {
             enable_server_pointer: true,
             pointer_software_rendering: false,
             multitransport_flags: None,
+            desktop_monitors: self.monitors.as_ref().map_or_else(Vec::new, |monitors| {
+                monitors.connect_monitors(scale_override)
+            }),
         }
     }
 }
@@ -241,11 +248,11 @@ mod tests {
     #[test]
     fn nla_offers_credssp_only_and_the_opt_out_tls_only() {
         let mut config = RdpConfig::new("h", 3389, Credentials::new("u", secret("pw")));
-        let nla = config.connector_config(DesktopLayout::default());
+        let nla = config.connector_config(DesktopLayout::default(), None);
         assert!(nla.enable_credssp && !nla.enable_tls && !nla.autologon);
 
         config.security = RdpSecurity::TlsOnly;
-        let tls = config.connector_config(DesktopLayout::default());
+        let tls = config.connector_config(DesktopLayout::default(), None);
         assert!(!tls.enable_credssp && tls.enable_tls && tls.autologon);
     }
 
@@ -271,7 +278,7 @@ mod tests {
         assert_eq!(signing_in.security, RdpSecurity::Nla, "the stored choice");
         assert!(signing_in.signs_in_with_card());
         assert_eq!(signing_in.security_in_use(), RdpSecurity::TlsOnly);
-        let connector = signing_in.connector_config(DesktopLayout::default());
+        let connector = signing_in.connector_config(DesktopLayout::default(), None);
         assert!(!connector.enable_credssp && connector.enable_tls);
         assert!(!connector.autologon, "the card signs in, not a password");
         let ironrdp_connector::Credentials::UsernamePassword { username, password } =
@@ -291,7 +298,7 @@ mod tests {
         ] {
             assert!(!other.signs_in_with_card());
             assert_eq!(other.security_in_use(), RdpSecurity::Nla);
-            let connector = other.connector_config(DesktopLayout::default());
+            let connector = other.connector_config(DesktopLayout::default(), None);
             assert!(connector.enable_credssp && !connector.enable_tls);
         }
     }
@@ -304,7 +311,7 @@ mod tests {
             height: 1080,
             scale_percent: 150,
         };
-        let connector = config.connector_config(desktop);
+        let connector = config.connector_config(desktop, None);
         assert_eq!(
             (
                 connector.desktop_size.width,

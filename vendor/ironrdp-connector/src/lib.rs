@@ -85,6 +85,21 @@ pub struct DesktopSize {
     pub height: u16,
 }
 
+/// One monitor of the desktop, announced in the connection sequence
+/// ([`TS_UD_CS_MONITOR`](gcc::ClientMonitorData) and [`TS_UD_CS_MONITOR_EX`](gcc::ClientMonitorExtendedData)).
+///
+/// Positions are relative to the primary monitor, whose top-left corner is (0, 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopMonitor {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+    /// Desktop scale factor in percent (100 to 500).
+    pub desktop_scale_factor: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct BitmapConfig {
     pub lossy_compression: bool,
@@ -256,6 +271,12 @@ pub struct Config {
     /// [\[MS-RDPBCGR\] 2.2.1.3.7]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/861f2bbb-6ca2-4c5a-8c44-0714fa901e70
     /// [`MultiTransportChannelData`]: ironrdp_pdu::gcc::MultiTransportChannelData
     pub multitransport_flags: Option<gcc::MultiTransportFlags>,
+
+    /// The monitors of the desktop to announce in the connection sequence.
+    ///
+    /// Empty sends no monitor data. Otherwise at most 16 monitors, exactly one of
+    /// them primary at (0, 0); `desktop_size` is then the size of their bounding box.
+    pub desktop_monitors: Vec<DesktopMonitor>,
 }
 
 ironrdp_core::assert_impl!(Config: Send, Sync);

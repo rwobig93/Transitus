@@ -57,6 +57,8 @@ Nothing is shared unless the session says so, and an administrator can turn each
 
 In the connect dialog choose **Show the desktop full screen on monitors** and tick the local monitors to use, or **Span the selected monitors as one remote monitor**. The tab then stays as the session's handle with its status bar, disconnect and reconnect, and the desktop appears in one full-screen window per monitor. Closing any of those windows, or pressing Ctrl+Alt+Enter in one, closes the group and disconnects the session
 
+The server is told about all your monitors while connecting, so each window shows its own monitor from the start. If the combined desktop is wider or taller than 8192 pixels, the session connects with the primary monitor alone and switches to the full layout once the server supports it, which makes the desktop resize once
+
 ### Limits
 
 - A session with a jump host or proxy is not connected, and an app-wide custom proxy is refused too, because connecting directly would bypass them

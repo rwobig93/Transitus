@@ -15,8 +15,8 @@ use crate::connection_activation::{
 };
 use crate::license_exchange::{LicenseExchangeSequence, NoopLicenseCache};
 use crate::{
-    Config, ConnectorError, ConnectorErrorExt as _, ConnectorErrorKind, ConnectorResult, DesktopSize,
-    NegotiationFailure, Sequence, State, Written, encode_x224_packet, general_err, reason_err,
+    Config, ConnectorError, ConnectorErrorExt as _, ConnectorErrorKind, ConnectorResult, DesktopMonitor,
+    DesktopSize, NegotiationFailure, Sequence, State, Written, encode_x224_packet, general_err, reason_err,
 };
 
 #[derive(Debug)]
@@ -811,6 +811,8 @@ fn create_gcc_blocks<'a>(
         .map(ironrdp_svc::make_channel_definition)
         .collect::<Vec<_>>();
 
+    let (monitor, monitor_extended) = create_monitor_blocks(&config.desktop_monitors)?;
+
     Ok(ClientGccBlocks {
         core: ClientCoreData {
             version: RdpVersion::V5_PLUS,
@@ -875,7 +877,7 @@ fn create_gcc_blocks<'a>(
         },
         // TODO(#139): support for Some(ClientClusterData { flags: RedirectionFlags::REDIRECTION_SUPPORTED, redirection_version: RedirectionVersion::V4, redirected_session_id: 0, }),
         cluster: None,
-        monitor: None,
+        monitor,
         // Request the MCS message channel, which carries network auto-detect
         // ([MS-RDPBCGR] 2.2.14) and the multitransport / heartbeat PDUs. The
         // server assigns its ID in Server Message Channel Data.
@@ -883,8 +885,93 @@ fn create_gcc_blocks<'a>(
         multi_transport_channel: config
             .multitransport_flags
             .map(|flags| gcc::MultiTransportChannelData { flags }),
-        monitor_extended: None,
+        monitor_extended,
     })
+}
+
+/// Most monitors the monitor data blocks take ([MS-RDPBCGR] 2.2.1.3.6).
+const MAX_DESKTOP_MONITORS: usize = 16;
+
+fn create_monitor_blocks(
+    monitors: &[DesktopMonitor],
+) -> ConnectorResult<(Option<gcc::ClientMonitorData>, Option<gcc::ClientMonitorExtendedData>)> {
+    use ironrdp_pdu::gcc::{ClientMonitorData, ClientMonitorExtendedData, ExtendedMonitorInfo, Monitor, MonitorFlags};
+
+    if monitors.is_empty() {
+        return Ok((None, None));
+    }
+    if monitors.len() > MAX_DESKTOP_MONITORS {
+        return Err(reason_err!(
+            "create gcc blocks",
+            "too many monitors: {} (at most {MAX_DESKTOP_MONITORS})",
+            monitors.len()
+        ));
+    }
+    let primary_at_origin = monitors
+        .iter()
+        .filter(|monitor| monitor.primary)
+        .map(|monitor| (monitor.left, monitor.top))
+        .eq([(0, 0)]);
+    if !primary_at_origin {
+        return Err(reason_err!(
+            "create gcc blocks",
+            "the monitors need exactly one primary, at (0, 0)"
+        ));
+    }
+
+    let mut definitions = Vec::with_capacity(monitors.len());
+    let mut extended = Vec::with_capacity(monitors.len());
+    for monitor in monitors {
+        // The right and bottom edges are inclusive.
+        let edge = |origin: i32, extent: u32| {
+            i32::try_from(extent)
+                .ok()
+                .filter(|extent| *extent > 0)
+                .and_then(|extent| origin.checked_add(extent - 1))
+        };
+        let (Some(right), Some(bottom)) = (edge(monitor.left, monitor.width), edge(monitor.top, monitor.height)) else {
+            return Err(reason_err!(
+                "create gcc blocks",
+                "invalid monitor area: {}x{} at ({}, {})",
+                monitor.width,
+                monitor.height,
+                monitor.left,
+                monitor.top
+            ));
+        };
+        definitions.push(Monitor {
+            left: monitor.left,
+            top: monitor.top,
+            right,
+            bottom,
+            flags: if monitor.primary {
+                MonitorFlags::PRIMARY
+            } else {
+                MonitorFlags::empty()
+            },
+        });
+        extended.push(ExtendedMonitorInfo {
+            physical_width: 0,
+            physical_height: 0,
+            orientation: if monitor.width >= monitor.height {
+                gcc::MonitorOrientation::Landscape
+            } else {
+                gcc::MonitorOrientation::Portrait
+            },
+            desktop_scale_factor: monitor.desktop_scale_factor,
+            device_scale_factor: if (100..=500).contains(&monitor.desktop_scale_factor) {
+                100
+            } else {
+                0
+            },
+        });
+    }
+    Ok((
+        Some(ClientMonitorData { monitors: definitions }),
+        Some(ClientMonitorExtendedData {
+            extended_monitors_info: extended,
+        }),
+    ))
 }
 
 fn create_client_info_pdu(config: &Config, client_addr: &SocketAddr) -> rdp::ClientInfoPdu {

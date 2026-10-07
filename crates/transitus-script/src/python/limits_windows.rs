@@ -12,7 +12,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -20,12 +20,9 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
-};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -41,12 +38,12 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenProcessToken, OpenThread,
-    ResumeThread, THREAD_SUSPEND_RESUME,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
 use super::Breach;
 use crate::host::Limits;
+use crate::rpc::current_user_sid;
 
 /// `JOB_OBJECT_MSG_*` completion messages (winnt.h; not worth the SystemServices feature).
 const MSG_END_OF_JOB_TIME: u32 = 1;
@@ -266,56 +263,4 @@ pub(super) fn create_owner_only_dir(path: &Path) -> io::Result<()> {
     // SAFETY: allocated by the conversion above and not used after this.
     unsafe { LocalFree(descriptor as HLOCAL) };
     result
-}
-
-/// The current user's SID as text (`S-1-5-21-...`), as the local API's pipe uses it.
-fn current_user_sid() -> io::Result<String> {
-    let mut token: RawHandle = ptr::null_mut();
-    // SAFETY: the pseudo handle needs no closing; `token` receives a handle owned below.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `token` is a fresh handle owned from here.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    let mut size = 0u32;
-    // SAFETY: a size query with no buffer; failing with the needed size is expected.
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            ptr::null_mut(),
-            0,
-            &mut size,
-        )
-    };
-    // u64 elements keep the buffer aligned for TOKEN_USER.
-    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
-    // SAFETY: `buffer` holds at least `size` writable bytes.
-    if unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            size,
-            &mut size,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: on success the buffer starts with a TOKEN_USER whose SID points into the buffer.
-    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-    let mut text = ptr::null_mut();
-    // SAFETY: the SID is valid while `buffer` lives; `text` receives a LocalAlloc'ed string.
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `text` is NUL-terminated and freed once, after it is copied.
-    let sid = unsafe {
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-        LocalFree(text as HLOCAL);
-        sid
-    };
-    Ok(sid)
 }

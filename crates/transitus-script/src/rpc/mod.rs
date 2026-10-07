@@ -43,6 +43,8 @@ use transport_unix::{Listener, connect};
 #[cfg(windows)]
 pub use transport_windows::Endpoint;
 #[cfg(windows)]
+pub(crate) use transport_windows::current_user_sid;
+#[cfg(windows)]
 use transport_windows::{Listener, connect};
 
 #[derive(Debug, thiserror::Error)]

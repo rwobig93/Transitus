@@ -140,7 +140,15 @@ mod tests {
 
         let result = AtomicWriter::write(&target, b"new");
 
-        assert!(matches!(result, Err(AtomicWriteError::RenameFailed { .. })));
+        assert!(
+            matches!(result, Err(AtomicWriteError::RenameFailed { .. })),
+            "{result:?}"
+        );
         assert!(target.is_dir(), "original directory must be untouched");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("list directory")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(leftovers, ["occupied-by-dir"], "no temp file may remain");
     }
 }

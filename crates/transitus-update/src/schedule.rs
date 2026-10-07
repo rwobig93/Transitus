@@ -1,0 +1,552 @@
+//! Background checks on the configured interval, and when an update may install itself.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use transitus_core::settings::{TimeWindow, UpdateMode};
+
+use crate::check::{UpdateCheckResult, UpdateChecker};
+use crate::install::InstallKind;
+
+/// Stop flag a sleeping scheduler thread can be woken from.
+#[derive(Default)]
+struct StopSignal {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl StopSignal {
+    fn stop(&self) {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.wake.notify_all();
+    }
+
+    /// Sleeps for `duration`; `true` if the signal was stopped instead (or before).
+    fn sleep_or_stopped(&self, duration: Duration) -> bool {
+        let guard = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = self
+            .wake
+            .wait_timeout_while(guard, duration, |stopped| !*stopped)
+            .unwrap_or_else(|e| e.into_inner());
+        *guard
+    }
+}
+
+/// Runs [`UpdateChecker::check_now`] on a worker thread: once after `initial_delay`, then every
+/// `settings().interval`, handing each result to a callback. A failed check waits for the next
+/// interval like any other. When updates are disabled by policy the callback receives
+/// [`UpdateCheckResult::Disabled`] once and the thread ends.
+///
+/// Dropping the scheduler asks the thread to stop; [`UpdateScheduler::stop`] also waits for it
+/// (which can take as long as a check in flight).
+pub struct UpdateScheduler {
+    signal: Arc<StopSignal>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl UpdateScheduler {
+    pub fn start<F>(checker: Arc<UpdateChecker>, initial_delay: Duration, on_result: F) -> Self
+    where
+        F: Fn(UpdateCheckResult) + Send + 'static,
+    {
+        let signal = Arc::new(StopSignal::default());
+        let thread_signal = Arc::clone(&signal);
+        let thread = thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                if thread_signal.sleep_or_stopped(initial_delay) {
+                    return;
+                }
+                loop {
+                    let result = checker.check_now();
+                    let disabled = result == UpdateCheckResult::Disabled;
+                    on_result(result);
+                    if disabled || thread_signal.sleep_or_stopped(checker.settings().interval) {
+                        return;
+                    }
+                }
+            })
+            .expect("spawning the update check thread");
+        Self {
+            signal,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops the schedule and waits for the worker to finish.
+    pub fn stop(mut self) {
+        self.signal.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for UpdateScheduler {
+    fn drop(&mut self) {
+        self.signal.stop();
+    }
+}
+
+// 10-2: when an available update may be installed without asking.
+//
+// `UpdateMode::Notify` (the default) never installs on its own. `UpdateMode::Auto` installs only
+// when the local time is inside its daily window, the install type can install without a person
+// (see `InstallKind::supports_automatic_install`) and no session is open. An install that came
+// due inside the window while sessions were open is deferred (D23): it runs as soon as no
+// session is active - even if the window has closed by then - or at the next app start.
+
+/// Whether any session is open. The app implements it; a `Fn() -> bool` closure does.
+pub trait SessionActivity: Send + Sync {
+    fn any_session_active(&self) -> bool;
+}
+
+impl<F: Fn() -> bool + Send + Sync> SessionActivity for F {
+    fn any_session_active(&self) -> bool {
+        self()
+    }
+}
+
+/// A local wall-clock time of day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WallClock {
+    hour: u8,
+    minute: u8,
+}
+
+impl WallClock {
+    pub fn new(hour: u8, minute: u8) -> Option<Self> {
+        (hour <= 23 && minute <= 59).then_some(Self { hour, minute })
+    }
+
+    fn minutes(self) -> u16 {
+        u16::from(self.hour) * 60 + u16::from(self.minute)
+    }
+
+    /// `true` when this time lies in `window` (start inclusive, end exclusive). A window that
+    /// ends before it starts runs over midnight; `start == end` is the whole day.
+    pub fn is_within(self, window: &TimeWindow) -> bool {
+        let at = |hour: u8, minute: u8| u16::from(hour) * 60 + u16::from(minute);
+        let start = at(window.start_hour, window.start_minute);
+        let end = at(window.end_hour, window.end_minute);
+        let now = self.minutes();
+        match start.cmp(&end) {
+            std::cmp::Ordering::Equal => true,
+            std::cmp::Ordering::Less => start <= now && now < end,
+            std::cmp::Ordering::Greater => now >= start || now < end,
+        }
+    }
+}
+
+/// The local time of day, for the install window.
+pub trait LocalClock: Send + Sync {
+    fn now(&self) -> WallClock;
+}
+
+/// The system clock in the machine's local time zone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemLocalClock;
+
+impl LocalClock for SystemLocalClock {
+    fn now(&self) -> WallClock {
+        use chrono::Timelike;
+        let now = chrono::Local::now();
+        WallClock {
+            hour: now.hour() as u8,
+            minute: now.minute() as u8,
+        }
+    }
+}
+
+/// When the gate is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallTrigger {
+    /// A periodic or session-change re-check while the app runs.
+    Scheduled,
+    /// App start, before any session opens. `deferred_before_restart` is what
+    /// [`AutoInstallGate::has_deferred_install`] said when the app last ran (the app persists it).
+    Startup { deferred_before_restart: bool },
+}
+
+/// What the app should do with an available update right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallDecision {
+    /// Tell the user; installing waits for them (notify mode, or an install type that needs a
+    /// person).
+    NotifyOnly,
+    /// Auto mode, but outside the install window: ask again later.
+    OutsideWindow,
+    /// Due, but a session is open: ask again when sessions close, or at the next start.
+    Deferred,
+    /// Install now with [`crate::ApplyTrigger::Automatic`].
+    InstallNow,
+}
+
+/// Decides between notify-only and automatic install, holding back while sessions are active.
+pub struct AutoInstallGate {
+    mode: UpdateMode,
+    clock: Box<dyn LocalClock>,
+    sessions: Box<dyn SessionActivity>,
+    deferred: AtomicBool,
+}
+
+impl AutoInstallGate {
+    pub fn new(
+        mode: UpdateMode,
+        clock: impl LocalClock + 'static,
+        sessions: impl SessionActivity + 'static,
+    ) -> Self {
+        Self {
+            mode,
+            clock: Box::new(clock),
+            sessions: Box::new(sessions),
+            deferred: AtomicBool::new(false),
+        }
+    }
+
+    pub fn decide(&self, kind: &InstallKind, trigger: InstallTrigger) -> InstallDecision {
+        let UpdateMode::Auto { install_window } = &self.mode else {
+            return InstallDecision::NotifyOnly;
+        };
+        if !kind.supports_automatic_install() {
+            return InstallDecision::NotifyOnly;
+        }
+        let carried_over = self.deferred.load(Ordering::SeqCst)
+            || trigger
+                == (InstallTrigger::Startup {
+                    deferred_before_restart: true,
+                });
+        if !carried_over && !self.clock.now().is_within(install_window) {
+            return InstallDecision::OutsideWindow;
+        }
+        if self.sessions.any_session_active() {
+            self.deferred.store(true, Ordering::SeqCst);
+            return InstallDecision::Deferred;
+        }
+        self.deferred.store(false, Ordering::SeqCst);
+        InstallDecision::InstallNow
+    }
+
+    /// `true` while an install is held back by open sessions; persist it so the next start can
+    /// pass it as [`InstallTrigger::Startup`].
+    pub fn has_deferred_install(&self) -> bool {
+        self.deferred.load(Ordering::SeqCst)
+    }
+}
+
+impl std::fmt::Debug for AutoInstallGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutoInstallGate")
+            .field("mode", &self.mode)
+            .field("deferred", &self.has_deferred_install())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+
+    use super::*;
+    use crate::install::MsiScope;
+
+    /// A clock the test can move; stores minutes since midnight.
+    #[derive(Clone, Default)]
+    struct TestClock(Arc<AtomicU16>);
+
+    impl TestClock {
+        fn set(&self, time: WallClock) {
+            self.0.store(time.minutes(), Ordering::SeqCst);
+        }
+    }
+
+    impl LocalClock for TestClock {
+        fn now(&self) -> WallClock {
+            let minutes = self.0.load(Ordering::SeqCst);
+            at((minutes / 60) as u8, (minutes % 60) as u8)
+        }
+    }
+
+    fn at(hour: u8, minute: u8) -> WallClock {
+        WallClock::new(hour, minute).expect("valid time")
+    }
+
+    fn window(start: (u32, u32), end: (u32, u32)) -> TimeWindow {
+        TimeWindow::try_new(start.0, start.1, end.0, end.1).expect("valid window")
+    }
+
+    fn auto(start: (u32, u32), end: (u32, u32)) -> UpdateMode {
+        UpdateMode::Auto {
+            install_window: window(start, end),
+        }
+    }
+
+    /// A gate reading `now` from a movable clock, with a session flag the test can flip.
+    fn gate(mode: UpdateMode, now: WallClock) -> (AutoInstallGate, TestClock, Arc<AtomicBool>) {
+        let clock = TestClock::default();
+        clock.set(now);
+        let active = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&active);
+        let gate = AutoInstallGate::new(mode, clock.clone(), move || flag.load(Ordering::SeqCst));
+        (gate, clock, active)
+    }
+
+    const PORTABLE: InstallKind = InstallKind::PortableZip;
+    const STARTUP_AFTER_DEFERRAL: InstallTrigger = InstallTrigger::Startup {
+        deferred_before_restart: true,
+    };
+    const PLAIN_STARTUP: InstallTrigger = InstallTrigger::Startup {
+        deferred_before_restart: false,
+    };
+
+    #[test]
+    fn windows_include_their_start_exclude_their_end_and_may_cross_midnight() {
+        let day = window((2, 0), (4, 30));
+        assert!(at(2, 0).is_within(&day));
+        assert!(at(4, 29).is_within(&day));
+        assert!(!at(4, 30).is_within(&day));
+        assert!(!at(1, 59).is_within(&day));
+
+        let night = window((22, 0), (6, 0));
+        assert!(at(23, 30).is_within(&night));
+        assert!(at(0, 0).is_within(&night));
+        assert!(at(5, 59).is_within(&night));
+        assert!(!at(6, 0).is_within(&night));
+        assert!(!at(12, 0).is_within(&night));
+
+        assert!(at(13, 37).is_within(&window((0, 0), (0, 0))));
+    }
+
+    #[test]
+    fn notify_mode_never_installs_by_itself() {
+        let (gate, _, _) = gate(UpdateMode::Notify, at(3, 0));
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::NotifyOnly
+        );
+        assert_eq!(
+            gate.decide(&PORTABLE, STARTUP_AFTER_DEFERRAL),
+            InstallDecision::NotifyOnly
+        );
+    }
+
+    #[test]
+    fn auto_mode_installs_only_inside_the_window() {
+        let (gate, clock, _) = gate(auto((2, 0), (4, 0)), at(3, 0));
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::InstallNow
+        );
+        clock.set(at(14, 0));
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::OutsideWindow
+        );
+        assert_eq!(
+            gate.decide(&PORTABLE, PLAIN_STARTUP),
+            InstallDecision::OutsideWindow
+        );
+    }
+
+    #[test]
+    fn an_active_session_defers_auto_install_even_inside_the_window() {
+        let (gate, _, active) = gate(auto((2, 0), (4, 0)), at(3, 0));
+        active.store(true, Ordering::SeqCst);
+
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::Deferred
+        );
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::Deferred
+        );
+        assert!(gate.has_deferred_install());
+
+        active.store(false, Ordering::SeqCst);
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::InstallNow
+        );
+        assert!(!gate.has_deferred_install());
+    }
+
+    #[test]
+    fn a_deferred_install_runs_once_sessions_end_even_after_the_window() {
+        let (gate, clock, active) = gate(auto((2, 0), (4, 0)), at(3, 0));
+        active.store(true, Ordering::SeqCst);
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::Deferred
+        );
+
+        clock.set(at(9, 0));
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::Deferred,
+            "still deferred while the session stays open"
+        );
+        active.store(false, Ordering::SeqCst);
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::InstallNow
+        );
+    }
+
+    #[test]
+    fn a_deferral_carries_over_to_the_next_start_outside_the_window() {
+        let (gate, _, _) = gate(auto((2, 0), (4, 0)), at(9, 0));
+        assert_eq!(
+            gate.decide(&PORTABLE, PLAIN_STARTUP),
+            InstallDecision::OutsideWindow
+        );
+        assert_eq!(
+            gate.decide(&PORTABLE, STARTUP_AFTER_DEFERRAL),
+            InstallDecision::InstallNow
+        );
+    }
+
+    #[test]
+    fn install_types_that_need_a_person_are_notify_only_in_auto_mode() {
+        let needs_person = [
+            InstallKind::Deb,
+            InstallKind::Unknown,
+            InstallKind::Msi {
+                scope: MsiScope::PerMachine,
+            },
+        ];
+        for kind in needs_person {
+            let (gate, _, _) = gate(auto((0, 0), (0, 0)), at(3, 0));
+            assert_eq!(
+                gate.decide(&kind, InstallTrigger::Scheduled),
+                InstallDecision::NotifyOnly,
+                "{kind:?}"
+            );
+        }
+        let unattended = [
+            InstallKind::PortableZip,
+            InstallKind::PortableTarball,
+            InstallKind::AppImage {
+                image: PathBuf::from("/opt/transitus.AppImage"),
+            },
+            InstallKind::Msi {
+                scope: MsiScope::PerUser,
+            },
+        ];
+        for kind in unattended {
+            let (gate, _, _) = gate(auto((0, 0), (0, 0)), at(3, 0));
+            assert_eq!(
+                gate.decide(&kind, InstallTrigger::Scheduled),
+                InstallDecision::InstallNow,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_system_clock_reads_a_valid_time_of_day() {
+        let now = SystemLocalClock.now();
+        assert!(WallClock::new(now.hour, now.minute).is_some());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    use semver::Version;
+    use serde_json::json;
+
+    use super::*;
+    use crate::check::{ReleaseSource, UpdateSettings};
+    use crate::proxy::ProxyPlan;
+    use crate::test_server::{MockResponse, MockServer};
+
+    fn checker(server: &MockServer, enabled: bool, interval: Duration) -> Arc<UpdateChecker> {
+        let settings = UpdateSettings {
+            enabled,
+            interval,
+            proxy: ProxyPlan::default(),
+        };
+        Arc::new(
+            UpdateChecker::new(Version::new(1, 0, 0), settings).with_source(
+                ReleaseSource::insecure_for_tests(&format!("{}/latest", server.base_url())),
+            ),
+        )
+    }
+
+    fn up_to_date_server() -> MockServer {
+        MockServer::start(|_| MockResponse::json(&json!({"tag_name": "v1.0.0"})))
+    }
+
+    #[test]
+    fn checks_repeat_on_the_interval_until_stopped() {
+        let server = up_to_date_server();
+        let (sender, receiver) = mpsc::channel();
+        let scheduler = UpdateScheduler::start(
+            checker(&server, true, Duration::from_millis(20)),
+            Duration::ZERO,
+            move |result| {
+                let _ = sender.send(result);
+            },
+        );
+
+        for _ in 0..3 {
+            let result = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a scheduled result");
+            assert!(
+                matches!(result, UpdateCheckResult::UpToDate { .. }),
+                "{result:?}"
+            );
+        }
+        scheduler.stop();
+
+        let after_stop = server.request_count();
+        assert!(after_stop >= 3);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(server.request_count(), after_stop, "no checks after stop");
+    }
+
+    #[test]
+    fn a_disabled_schedule_reports_once_and_makes_no_request() {
+        let server = up_to_date_server();
+        let (sender, receiver) = mpsc::channel();
+        let scheduler = UpdateScheduler::start(
+            checker(&server, false, Duration::from_millis(10)),
+            Duration::ZERO,
+            move |result| {
+                let _ = sender.send(result);
+            },
+        );
+
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(10)),
+            Ok(UpdateCheckResult::Disabled)
+        );
+        scheduler.stop();
+        assert!(receiver.try_recv().is_err(), "reported only once");
+        assert_eq!(server.request_count(), 0);
+    }
+
+    #[test]
+    fn stopping_during_the_initial_delay_returns_promptly_without_a_check() {
+        let server = up_to_date_server();
+        let scheduler = UpdateScheduler::start(
+            checker(&server, true, Duration::from_secs(3600)),
+            Duration::from_secs(3600),
+            |_| panic!("no check may run"),
+        );
+
+        let started = Instant::now();
+        scheduler.stop();
+
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(server.request_count(), 0);
+    }
+}

@@ -6,8 +6,9 @@
 //! - [`encode_key`] and [`key_action`]: normal/application cursor keys (DECCKM), normal/
 //!   application keypad (DECKPAM/DECKPNM), xterm modifier parameters (`1 + Shift + 2*Alt +
 //!   4*Ctrl`), Alt as an ESC prefix, Ctrl as C0 codes, LNM for Enter, and the local shortcuts
-//!   (copy, paste, scrollback paging, paste cancel). Keys the panel framework (4-4) owns
-//!   (Ctrl+Alt+Left/Right/Down, F6, Shift+F6) are left alone and not captured.
+//!   (copy, paste, scrollback paging, paste cancel). [`event_action`] first drops the keys the
+//!   app reserves for itself (workspace, chrome and panel chords, see `reserved_keys`): they are
+//!   neither sent nor captured, so the shortcut subscriptions act on them (12-51).
 //! - [`encode_mouse`]: X10 (9), normal (1000), button-event (1002) and any-event (1003)
 //!   tracking in the default, UTF-8 (1005), SGR (1006) and urxvt (1015) encodings. Shift turns
 //!   reporting off for that gesture so the user can still select locally.
@@ -22,7 +23,16 @@
 //! [`InputLayer`] is the iced glue: a thin wrapper widget around the terminal's view that turns
 //! iced events into terminal messages, requests the IME, and performs clipboard reads (user
 //! gestures only) and the clipboard writes the terminal queued. See `clipboard` for the
-//! security rules on clipboard access and `ime` for the IME.
+//! security rules on clipboard access and for the keys that answer a prompt (while one is open
+//! no other key reaches the host), and `ime` for the IME.
+//!
+//! Keys, IME events and the IME request all follow the terminal's focus, which its host sets:
+//! an unfocused terminal publishes no input, never captures Tab and never asks for the IME.
+//! The workspace unfocuses every terminal while a modal dialog is open (12-43), because the
+//! dialog's backdrop stops only mouse presses and every other event still reaches this layer;
+//! [`Message::carries_user_input`] lets it drop typed input that was already in flight.
+//! A terminal that takes focus from one that was composing first resets the platform IME and
+//! drops the abandoned composition's events (12-57, see `ime`).
 
 use std::io;
 use std::process::{Command, Stdio};
@@ -41,9 +51,10 @@ use transitus_term::csi::{Modes, MouseEncoding, MouseTracking};
 use transitus_term::grid::{Grapheme, Grid};
 use transitus_term::scrollback::Scrollback;
 
-use super::clipboard::ClipboardKind;
-use super::ime::ImeEvent;
+use super::clipboard::{ClipboardKind, PromptId, PromptKey, PromptKeys, PromptOutcome};
+use super::ime::{ImeEvent, ImeKind, ImeTrace, TraceKind};
 use super::{Kind, Message, Terminal};
+use crate::reserved_keys::Reserved;
 
 const ESC: u8 = 0x1b;
 
@@ -383,7 +394,6 @@ pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyActi
     let m = input.mods;
     let only = |shift: bool, ctrl: bool| m.shift == shift && m.ctrl == ctrl && !m.alt && !m.logo;
     match input.key {
-        _ if is_panel_shortcut(input) => KeyAction::Ignore,
         Key::Char { latin: Some(c) } if only(true, true) && c.eq_ignore_ascii_case(&'c') => {
             KeyAction::Copy
         }
@@ -403,16 +413,43 @@ pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyActi
     }
 }
 
-/// The panel framework's shortcuts (see `panels::shortcut`).
-fn is_panel_shortcut(input: &KeyInput) -> bool {
-    let m = input.mods;
-    match input.key {
-        Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Down) => {
-            m.ctrl && m.alt && !m.shift
-        }
-        Key::Named(NamedKey::F(6)) => !m.ctrl && !m.alt && !m.logo,
-        _ => false,
+/// What the terminal does with a key event: nothing for a key the app reserves for itself (the
+/// workspace, chrome and panel chords, see `reserved_keys`; its subscriptions act on them, the
+/// host never sees them, and repeats are dropped too), else [`key_action`]. `None` when the
+/// event is not a key press or the key is not input.
+///
+/// The check uses the iced key and modifiers, exactly what the shortcut subscriptions match, so
+/// a chord is never both acted on and sent (or dropped without being acted on, as a Latin
+/// letter on a non-Latin layout would be if the check used the physical key).
+pub fn event_action(
+    event: &keyboard::Event,
+    modes: KeyModes,
+    ctx: KeyContext,
+) -> Option<KeyAction> {
+    let keyboard::Event::KeyPressed {
+        key,
+        modified_key,
+        physical_key,
+        location,
+        modifiers,
+        text,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if Reserved::of(key, *modifiers).is_some() {
+        return Some(KeyAction::Ignore);
     }
+    let input = key_input(
+        key,
+        modified_key,
+        *physical_key,
+        *location,
+        *modifiers,
+        text.as_deref(),
+    )?;
+    Some(key_action(&input, modes, ctx))
 }
 
 /// Converts an iced key press; `None` for keys that are not input (modifiers, media keys).
@@ -1085,6 +1122,8 @@ struct LayerState {
     /// The IME is composing (key presses belong to it until it commits).
     composing: bool,
     next_paste_tick: Option<Instant>,
+    /// Keyboard answers to the prompt on screen (12-50, see `clipboard`).
+    prompt_keys: PromptKeys,
 }
 
 impl operation::Focusable for LayerState {
@@ -1103,6 +1142,16 @@ impl operation::Focusable for LayerState {
 
 /// Paste chunks go out at most this often.
 const PASTE_TICK: Duration = Duration::from_millis(8);
+
+impl Message {
+    /// Whether this message carries what the user typed for the remote side: encoded keys, an
+    /// IME event or a paste. A host that has taken the keyboard away (a modal dialog, 12-43)
+    /// drops these instead of handing them to the terminal. A paste already running keeps
+    /// going (its chunks are not typed input).
+    pub fn carries_user_input(&self) -> bool {
+        matches!(self.kind, Kind::Input(_) | Kind::Ime(_) | Kind::Paste(_))
+    }
+}
 
 /// Wraps a terminal's view and turns iced input into terminal messages. See the module docs.
 pub struct InputLayer<'a> {
@@ -1125,6 +1174,11 @@ impl<'a> InputLayer<'a> {
         });
     }
 
+    /// Records `kind` in the IME trace when it is on (12-58).
+    fn trace(&self, kind: TraceKind) {
+        ImeTrace::trace(self.terminal.id.0, kind);
+    }
+
     fn on_key(
         &self,
         state: &mut LayerState,
@@ -1132,48 +1186,44 @@ impl<'a> InputLayer<'a> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
-        let keyboard::Event::KeyPressed {
-            key,
-            modified_key,
-            physical_key,
-            location,
-            modifiers,
-            text,
-            ..
-        } = event
-        else {
-            if let keyboard::Event::ModifiersChanged(modifiers) = event {
-                state.modifiers = *modifiers;
-            }
+        if let keyboard::Event::ModifiersChanged(modifiers) = event {
+            state.modifiers = *modifiers;
             return;
-        };
+        }
+        if let keyboard::Event::KeyPressed { key, modifiers, .. } = event
+            && ImeTrace::is_dump_key(key, *modifiers)
+            && ImeTrace::global().is_some()
+        {
+            ImeTrace::dump_global();
+            shell.capture_event();
+            return;
+        }
         let terminal = self.terminal;
         if !terminal.prompts.is_empty() {
-            // Only Escape (decline) reaches a prompt from the keyboard; accepting needs a click.
-            if matches!(key, keyboard::Key::Named(Named::Escape)) {
-                self.publish(shell, Kind::Prompt(false));
-                shell.capture_event();
+            // Escape declines, an armed Ctrl+Shift+Enter accepts on release (see `clipboard`);
+            // no other key reaches the prompt or the host while it is open.
+            match prompt_key_event(&mut state.prompt_keys, event, Instant::now()) {
+                PromptOutcome::Ignored => {}
+                PromptOutcome::Captured => shell.capture_event(),
+                PromptOutcome::Answer(accept) => {
+                    self.publish(shell, Kind::Prompt(accept));
+                    shell.capture_event();
+                }
             }
             return;
         }
-        if state.composing {
+        if !matches!(event, keyboard::Event::KeyPressed { .. }) || state.composing {
             return;
         }
-        let Some(input) = key_input(
-            key,
-            modified_key,
-            *physical_key,
-            *location,
-            *modifiers,
-            text.as_deref(),
-        ) else {
-            return;
-        };
         let ctx = KeyContext {
             alt_screen: terminal.parser.grid().is_alt(),
             pasting: terminal.paste.is_some(),
         };
-        let kind = match key_action(&input, KeyModes::from_modes(terminal.parser.modes()), ctx) {
+        let modes = KeyModes::from_modes(terminal.parser.modes());
+        let Some(action) = event_action(event, modes, ctx) else {
+            return;
+        };
+        let kind = match action {
             KeyAction::Send(bytes) => Kind::Input(bytes),
             KeyAction::Copy => Kind::Copy,
             // Reading the clipboard here, in the key handler, is the user gesture.
@@ -1316,6 +1366,60 @@ impl<'a> InputLayer<'a> {
         }
     }
 
+    /// Keeps the prompt's keyboard rules on the prompt on screen: the arming delay runs from
+    /// the first frame drawn while the terminal and its window have focus and restarts while
+    /// they do not (12-50, see `clipboard`).
+    fn track_prompt(
+        &self,
+        state: &mut LayerState,
+        event: &iced::Event,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let terminal = self.terminal;
+        let keys = &mut state.prompt_keys;
+        keys.follow(terminal.prompts.serial().map(|serial| PromptId {
+            terminal: terminal.id.0,
+            serial,
+        }));
+        if !terminal.has_focus() {
+            keys.restart();
+        } else if let iced::Event::Window(window::Event::RedrawRequested(now)) = event {
+            keys.shown(*now);
+        } else if keys.needs_frame() {
+            // Start the delay with the next frame rather than the next unrelated redraw.
+            shell.request_redraw();
+        }
+    }
+
+    /// Asks for the IME in the redraw stamped `now`, at the cursor area in window coordinates.
+    fn request_ime(&self, now: Instant, bounds: Rectangle, shell: &mut Shell<'_, Message>) {
+        let terminal = self.terminal;
+        // iced keeps the first request of a frame, so an unfocused terminal (a panel or a modal
+        // dialog has the keyboard) must not ask, or it would hold the IME for the session.
+        if !(terminal.focused && terminal.window_focused && terminal.prompts.is_empty()) {
+            self.trace(TraceKind::Release);
+            return;
+        }
+        if !terminal.ime_redraw(now) {
+            // Resetting the platform IME after a focus move (12-57, see `ime`): asking for
+            // nothing in this redraw makes iced turn the IME off, the next redraw turns it on.
+            self.trace(TraceKind::ResetSkip);
+            shell.request_redraw();
+            return;
+        }
+        let area = terminal
+            .cursor_rect()
+            .unwrap_or_else(|| Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)))
+            + Vector::new(bounds.x, bounds.y);
+        self.trace(TraceKind::Request(area));
+        shell.request_input_method(&InputMethod::<&str>::Enabled {
+            cursor: area,
+            purpose: Purpose::Terminal,
+            // Drawn by the terminal itself, on the spot (see `ime`).
+            preedit: None,
+        });
+    }
+
     fn on_redraw(
         &self,
         state: &mut LayerState,
@@ -1323,19 +1427,8 @@ impl<'a> InputLayer<'a> {
         bounds: Rectangle,
         shell: &mut Shell<'_, Message>,
     ) {
-        let terminal = self.terminal;
-        if terminal.focused && terminal.window_focused && terminal.prompts.is_empty() {
-            let area = terminal
-                .cursor_rect()
-                .unwrap_or_else(|| Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)));
-            shell.request_input_method(&InputMethod::<&str>::Enabled {
-                cursor: area + Vector::new(bounds.x, bounds.y),
-                purpose: Purpose::Terminal,
-                // Drawn by the terminal itself, on the spot (see `ime`).
-                preedit: None,
-            });
-        }
-        if terminal.paste.is_some() {
+        self.request_ime(now, bounds, shell);
+        if self.terminal.paste.is_some() {
             let due = *state.next_paste_tick.get_or_insert(now);
             if now >= due {
                 state.next_paste_tick = Some(now + PASTE_TICK);
@@ -1346,6 +1439,39 @@ impl<'a> InputLayer<'a> {
         } else {
             state.next_paste_tick = None;
         }
+    }
+}
+
+/// The prompt key of a logical key: Escape, or Enter (main or keypad) marked as the accept
+/// chord when exactly Ctrl and Shift are held (AltGr reports Ctrl+Alt, so it never counts).
+fn prompt_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<PromptKey> {
+    match key {
+        keyboard::Key::Named(Named::Escape) => Some(PromptKey::Escape),
+        keyboard::Key::Named(Named::Enter) => Some(PromptKey::Enter {
+            chord: modifiers.control()
+                && modifiers.shift()
+                && !modifiers.alt()
+                && !modifiers.logo(),
+        }),
+        _ => None,
+    }
+}
+
+/// Feeds a key event that arrived at `now`, while a prompt is open, to its keyboard rules.
+fn prompt_key_event(keys: &mut PromptKeys, event: &keyboard::Event, now: Instant) -> PromptOutcome {
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        } => prompt_key(key, *modifiers).map_or(PromptOutcome::Ignored, |key| {
+            keys.pressed(key, *repeat, now)
+        }),
+        keyboard::Event::KeyReleased { key, modifiers, .. } => {
+            prompt_key(key, *modifiers).map_or(PromptOutcome::Ignored, |key| keys.released(key))
+        }
+        _ => PromptOutcome::Ignored,
     }
 }
 
@@ -1474,11 +1600,17 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
         }
         let state = tree.state.downcast_mut::<LayerState>();
         state.focused = self.terminal.focused;
+        if !self.terminal.focused || self.terminal.ime_resetting() {
+            // A composition ends with the terminal's focus (12-57); otherwise keys would stay
+            // swallowed when it comes back, or in another terminal reusing this tree slot.
+            state.composing = false;
+        }
         if let Some(focus) = state.focus_request.take()
             && focus != self.terminal.focused
         {
             self.publish(shell, Kind::Focus(focus));
         }
+        self.track_prompt(state, event, shell);
         if shell.is_event_captured() {
             return;
         }
@@ -1490,7 +1622,22 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.modifiers = *modifiers;
             }
+            iced::Event::InputMethod(event)
+                if self.terminal.focused && self.terminal.ime_resetting() =>
+            {
+                // The tail of a composition abandoned in another terminal (a platform may
+                // commit it when the IME turns off): discarded, never typed here (12-57).
+                self.trace(TraceKind::Ime {
+                    event: ImeKind::of(event),
+                    dropped: true,
+                });
+                shell.capture_event();
+            }
             iced::Event::InputMethod(event) if self.terminal.focused => {
+                self.trace(TraceKind::Ime {
+                    event: ImeKind::of(event),
+                    dropped: false,
+                });
                 let ime = match event {
                     iced::advanced::input_method::Event::Opened => return,
                     iced::advanced::input_method::Event::Preedit(text, caret) => {
@@ -1513,11 +1660,18 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
                 self.on_mouse(state, event, bounds, cursor, clipboard, shell);
             }
             iced::Event::Window(window::Event::Focused) => {
+                if self.terminal.focused {
+                    self.trace(TraceKind::WindowFocused);
+                }
                 self.publish(shell, Kind::WindowFocus(true));
             }
             iced::Event::Window(window::Event::Unfocused) => {
+                if self.terminal.focused {
+                    self.trace(TraceKind::WindowUnfocused);
+                }
                 state.held = None;
                 state.composing = false;
+                state.prompt_keys.restart();
                 self.publish(shell, Kind::WindowFocus(false));
             }
             iced::Event::Window(window::Event::RedrawRequested(now)) => {
@@ -1880,22 +2034,274 @@ mod tests {
             act(named(NamedKey::Escape, Mods::NONE), ctx),
             KeyAction::Send(vec![ESC])
         );
-        // The panel framework's shortcuts are neither sent nor captured.
-        for key in [NamedKey::Left, NamedKey::Right, NamedKey::Down] {
-            assert_eq!(act(named(key, CTRL_ALT), ctx), KeyAction::Ignore);
+    }
+
+    // ---- Reserved keys (12-51) ----
+
+    fn key_event(key: keyboard::Key, modifiers: Modifiers, repeat: bool) -> keyboard::Event {
+        let text = match &key {
+            keyboard::Key::Character(c) => Some(c.as_str().into()),
+            _ => None,
+        };
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text,
+            repeat,
         }
-        assert_eq!(
-            act(named(NamedKey::F(6), Mods::NONE), ctx),
-            KeyAction::Ignore
+    }
+
+    fn event_result(key: keyboard::Key, modifiers: Modifiers) -> Option<KeyAction> {
+        event_action(
+            &key_event(key, modifiers, false),
+            NORMAL,
+            KeyContext::default(),
+        )
+    }
+
+    fn character(s: &str) -> keyboard::Key {
+        keyboard::Key::Character(s.into())
+    }
+
+    const ICED_CTRL_SHIFT: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
+
+    /// Every key a shortcut could use: letters in both cases, digits, punctuation, and the
+    /// named keys shortcuts are made of.
+    fn candidate_keys() -> Vec<keyboard::Key> {
+        let characters = ('a'..='z')
+            .flat_map(|c| [c.to_string(), c.to_ascii_uppercase().to_string()])
+            .chain(('0'..='9').map(|c| c.to_string()))
+            .chain(
+                [
+                    " ", ",", ".", "/", ";", "'", "[", "]", "\\", "-", "=", "`", "+",
+                ]
+                .map(str::to_owned),
+            )
+            .map(|s| character(&s));
+        let named = [
+            Named::Tab,
+            Named::Enter,
+            Named::Escape,
+            Named::Space,
+            Named::Backspace,
+            Named::Delete,
+            Named::Insert,
+            Named::Home,
+            Named::End,
+            Named::PageUp,
+            Named::PageDown,
+            Named::ArrowLeft,
+            Named::ArrowRight,
+            Named::ArrowUp,
+            Named::ArrowDown,
+            Named::F1,
+            Named::F2,
+            Named::F3,
+            Named::F4,
+            Named::F5,
+            Named::F6,
+            Named::F7,
+            Named::F8,
+            Named::F9,
+            Named::F10,
+            Named::F11,
+            Named::F12,
+        ]
+        .map(keyboard::Key::Named);
+        characters.chain(named).collect()
+    }
+
+    /// Every combination of Ctrl, Shift, Alt and Logo.
+    fn all_modifiers() -> Vec<Modifiers> {
+        let flags = [
+            Modifiers::CTRL,
+            Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers::LOGO,
+        ];
+        (0..16usize)
+            .map(|bits| {
+                flags
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| bits & (1 << bit) != 0)
+                    .fold(Modifiers::empty(), |all, (_, flag)| all | *flag)
+            })
+            .collect()
+    }
+
+    /// Whatever a shortcut subscription acts on, the terminal neither sends nor captures, for
+    /// every key and modifier combination. The matchers asked here are the ones the
+    /// subscriptions call (`workspace::shortcut`, `chrome_keys::Chord::from_event`,
+    /// `panels::shortcut`), not the predicates `reserved_keys` is built on, so a shortcut added
+    /// to a family's table without being reserved fails here, and so does a new family that
+    /// `Reserved` does not list yet (add its matcher to `app_acts_on`).
+    #[test]
+    fn nothing_a_shortcut_subscription_acts_on_reaches_the_host() {
+        use crate::{chrome_keys, panels, workspace};
+
+        let app_acts_on = |event: &keyboard::Event| {
+            workspace::shortcut(event).is_some()
+                || chrome_keys::Chord::from_event(event).is_some()
+                || panels::shortcut(event, iced::event::Status::Ignored)
+                    .is_some_and(|message| !matches!(message, panels::Message::DismissOverlay))
+        };
+        let mut reserved = 0;
+        for key in candidate_keys() {
+            for modifiers in all_modifiers() {
+                let event = key_event(key.clone(), modifiers, false);
+                if app_acts_on(&event) {
+                    reserved += 1;
+                    assert_eq!(
+                        event_action(&event, NORMAL, KeyContext::default()),
+                        Some(KeyAction::Ignore),
+                        "{key:?} with {modifiers:?} is a shortcut and must not reach the host"
+                    );
+                    // A held key is not sent either.
+                    assert_eq!(
+                        event_action(
+                            &key_event(key.clone(), modifiers, true),
+                            NORMAL,
+                            KeyContext::default()
+                        ),
+                        Some(KeyAction::Ignore),
+                        "{key:?} with {modifiers:?} repeating"
+                    );
+                }
+            }
+        }
+        // Seven workspace letters in two cases, six chrome letters in two cases, two Tab chords,
+        // four focus arrows, four resize arrows, three slot arrows and two F6 chords.
+        assert!(reserved >= 13 * 2 + 2 + 4 + 4 + 3 + 2, "{reserved} chords");
+    }
+
+    #[test]
+    fn every_named_chord_is_ignored_by_a_focused_terminal() {
+        let ctrl_alt_shift = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
+        let mut chords: Vec<(keyboard::Key, Modifiers)> = "twexolpbardfk"
+            .chars()
+            .flat_map(|c| {
+                [
+                    (character(&c.to_string()), ICED_CTRL_SHIFT),
+                    (
+                        character(&c.to_ascii_uppercase().to_string()),
+                        ICED_CTRL_SHIFT,
+                    ),
+                ]
+            })
+            .collect();
+        chords.extend([
+            (keyboard::Key::Named(Named::Tab), Modifiers::CTRL),
+            (keyboard::Key::Named(Named::Tab), ICED_CTRL_SHIFT),
+            (keyboard::Key::Named(Named::F6), Modifiers::empty()),
+            (keyboard::Key::Named(Named::F6), Modifiers::SHIFT),
+        ]);
+        for named in [
+            Named::ArrowLeft,
+            Named::ArrowRight,
+            Named::ArrowUp,
+            Named::ArrowDown,
+        ] {
+            chords.push((
+                keyboard::Key::Named(named),
+                Modifiers::ALT | Modifiers::SHIFT,
+            ));
+            chords.push((keyboard::Key::Named(named), ctrl_alt_shift));
+        }
+        for named in [Named::ArrowLeft, Named::ArrowRight, Named::ArrowDown] {
+            chords.push((
+                keyboard::Key::Named(named),
+                Modifiers::CTRL | Modifiers::ALT,
+            ));
+        }
+        for (key, modifiers) in chords {
+            assert_eq!(
+                event_result(key.clone(), modifiers),
+                Some(KeyAction::Ignore),
+                "{key:?} with {modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unreserved_keys_still_encode_as_before() {
+        let sends = |key: keyboard::Key, modifiers: Modifiers, bytes: &[u8]| {
+            assert_eq!(
+                event_result(key.clone(), modifiers),
+                Some(KeyAction::Send(bytes.to_vec())),
+                "{key:?} with {modifiers:?}"
+            );
+        };
+        // Ctrl+Shift combinations that no shortcut uses keep their control codes.
+        sends(character("g"), ICED_CTRL_SHIFT, b"\x07");
+        sends(character("n"), ICED_CTRL_SHIFT, b"\x0e");
+        sends(character("z"), ICED_CTRL_SHIFT, b"\x1a");
+        // Copy and paste keep their local meaning.
+        for (letter, action) in [("c", KeyAction::Copy), ("v", KeyAction::Paste)] {
+            assert_eq!(
+                event_result(character(letter), ICED_CTRL_SHIFT),
+                Some(action)
+            );
+        }
+        // Without Shift the same letters are plain Ctrl codes.
+        sends(character("a"), Modifiers::CTRL, b"\x01");
+        sends(character("d"), Modifiers::CTRL, b"\x04");
+        sends(character("t"), Modifiers::CTRL, b"\x14");
+        // Chords that only look like the reserved ones.
+        sends(
+            keyboard::Key::Named(Named::F6),
+            Modifiers::CTRL,
+            b"\x1b[17;5~",
         );
-        assert_eq!(act(named(NamedKey::F(6), SHIFT), ctx), KeyAction::Ignore);
+        sends(
+            keyboard::Key::Named(Named::ArrowUp),
+            Modifiers::CTRL | Modifiers::ALT,
+            b"\x1b[1;7A",
+        );
+        sends(
+            keyboard::Key::Named(Named::ArrowLeft),
+            Modifiers::SHIFT,
+            b"\x1b[1;2D",
+        );
+        sends(
+            keyboard::Key::Named(Named::Tab),
+            Modifiers::SHIFT,
+            b"\x1b[Z",
+        );
+        sends(keyboard::Key::Named(Named::Tab), Modifiers::empty(), b"\t");
+        // The clipboard prompt's accept chord is handled before this list is asked, and when no
+        // prompt is open it stays an Enter.
+        sends(keyboard::Key::Named(Named::Enter), ICED_CTRL_SHIFT, b"\r");
+        // Only key presses are keys.
         assert_eq!(
-            act(named(NamedKey::F(6), CTRL), ctx),
-            KeyAction::Send(b"\x1b[17;5~".to_vec())
+            event_action(
+                &keyboard::Event::ModifiersChanged(ICED_CTRL_SHIFT),
+                NORMAL,
+                KeyContext::default()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_answered_with_the_armed_chord_even_though_chords_are_reserved() {
+        // `on_keyboard` hands every key to the prompt first and returns, so the reserved list
+        // is never asked while one is open; the chord it answers with is not reserved either.
+        assert_eq!(
+            super::super::clipboard::ACCEPT_CHORD,
+            "Ctrl+Shift+Enter",
+            "the accept chord this test is about"
         );
         assert_eq!(
-            act(named(NamedKey::Up, CTRL_ALT), ctx),
-            KeyAction::Send(b"\x1b[1;7A".to_vec())
+            Reserved::of(&keyboard::Key::Named(Named::Enter), ICED_CTRL_SHIFT),
+            None
+        );
+        assert_eq!(
+            prompt_key(&keyboard::Key::Named(Named::Enter), ICED_CTRL_SHIFT),
+            Some(PromptKey::Enter { chord: true })
         );
     }
 
@@ -2387,5 +2793,652 @@ mod tests {
         ] {
             assert!(!is_openable(bad), "{bad}");
         }
+    }
+}
+
+/// The input layer on a real (software) renderer, under a modal dialog (12-43).
+#[cfg(test)]
+mod modal_tests {
+    use std::time::Instant;
+
+    use iced::advanced::clipboard;
+    use iced::advanced::input_method::{InputMethod, Purpose};
+    use iced::advanced::renderer::Headless;
+    use iced::keyboard::Modifiers;
+    use iced::keyboard::key::Named;
+    use iced::widget::text;
+    use iced::{Element, Event, Font, Pixels, Size, event, mouse, window};
+    use iced_runtime::user_interface::{Cache, State, UserInterface};
+    use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
+
+    use super::super::ime::ImeEvent;
+    use super::super::{Kind, Message, Terminal, TerminalTheme};
+    use crate::dialogs;
+    use crate::workspace::test_support::{enter, ime_commit, key_press, typed_x};
+
+    /// What one batch of events did to the window.
+    struct Outcome {
+        typed: usize,
+        statuses: Vec<event::Status>,
+        ime: InputMethod,
+    }
+
+    pub(super) fn renderer() -> iced::Renderer {
+        // The software backend is ready at once, so one poll is enough.
+        let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
+            Font::default(),
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::future::Future::poll(creating, &mut context) {
+            std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
+            std::task::Poll::Pending => panic!("the software renderer waited on something"),
+        }
+    }
+
+    /// Builds `terminal`'s view (under a dialog with no focused field when `modal`), sends
+    /// `events` and reports the typed-input messages, the event statuses and the IME request.
+    fn run(terminal: &Terminal, modal: bool, events: &[Event]) -> Outcome {
+        let view = terminal.view(TerminalTheme::default());
+        let view: Element<'_, Message> = if modal {
+            dialogs::modal(view, text("Trust this host key?").into())
+        } else {
+            view
+        };
+        let mut renderer = renderer();
+        let mut ui = UserInterface::build(
+            view,
+            Size::new(800.0, 600.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let (state, statuses) = ui.update(
+            events,
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let ime = match state {
+            State::Updated { input_method, .. } => input_method,
+            State::Outdated => panic!("the interface went out of date"),
+        };
+        Outcome {
+            typed: messages.iter().filter(|m| m.carries_user_input()).count(),
+            statuses,
+            ime,
+        }
+    }
+
+    fn tab() -> Event {
+        key_press(
+            iced::keyboard::Key::Named(Named::Tab),
+            Modifiers::empty(),
+            None,
+        )
+    }
+
+    fn redraw() -> Event {
+        Event::Window(window::Event::RedrawRequested(Instant::now()))
+    }
+
+    fn terminal(focused: bool) -> Terminal {
+        let mut terminal = Terminal::interim(SharedEscapePolicy::new(EscapePolicy::default()));
+        terminal.set_focused(focused);
+        terminal
+    }
+
+    fn asks_for_terminal_ime(ime: &InputMethod) -> bool {
+        matches!(
+            ime,
+            InputMethod::Enabled {
+                purpose: Purpose::Terminal,
+                ..
+            }
+        )
+    }
+
+    #[test]
+    fn a_focused_terminal_types_takes_tab_and_asks_for_the_ime() {
+        let terminal = terminal(true);
+        let outcome = run(
+            &terminal,
+            false,
+            &[typed_x(), enter(), ime_commit("x"), tab(), redraw()],
+        );
+        assert_eq!(
+            outcome.typed, 4,
+            "x, Enter, the commit and Tab go to the host"
+        );
+        assert_eq!(outcome.statuses[3], event::Status::Captured, "Tab");
+        assert!(asks_for_terminal_ime(&outcome.ime));
+    }
+
+    #[test]
+    fn a_modal_backdrop_alone_does_not_stop_keys() {
+        // Why the host must unfocus terminals: iced's backdrop stops mouse presses only, so a
+        // terminal that kept its focus under a dialog would still type, take Tab and the IME.
+        let terminal = terminal(true);
+        let outcome = run(
+            &terminal,
+            true,
+            &[typed_x(), ime_commit("x"), tab(), redraw()],
+        );
+        assert_eq!(outcome.typed, 3);
+        assert_eq!(outcome.statuses[2], event::Status::Captured);
+        assert!(asks_for_terminal_ime(&outcome.ime));
+    }
+
+    #[test]
+    fn an_unfocused_terminal_under_a_modal_takes_no_keys_ime_or_tab() {
+        let terminal = terminal(false);
+        let outcome = run(
+            &terminal,
+            true,
+            &[typed_x(), enter(), ime_commit("x"), tab(), redraw()],
+        );
+        assert_eq!(outcome.typed, 0);
+        assert_eq!(
+            outcome.statuses[3],
+            event::Status::Ignored,
+            "Tab is left for focus traversal in the dialog"
+        );
+        assert_eq!(outcome.ime, InputMethod::Disabled, "no IME request");
+    }
+
+    #[test]
+    fn without_the_ime_trace_its_dump_key_goes_to_the_host() {
+        if super::super::ime::ImeTrace::global().is_some() {
+            // TRANSITUS_DEBUG_IME=1 in this test environment: the key dumps instead.
+            return;
+        }
+        let terminal = terminal(true);
+        let dump_key = key_press(
+            iced::keyboard::Key::Named(Named::F12),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            None,
+        );
+        let outcome = run(&terminal, false, &[dump_key]);
+        assert_eq!(outcome.typed, 1, "Ctrl+Shift+F12 is sent to the session");
+    }
+
+    #[test]
+    fn typed_input_is_keys_ime_and_paste_only() {
+        let terminal = terminal(true);
+        let message = |kind| Message {
+            id: terminal.id,
+            kind,
+        };
+        for kind in [
+            Kind::Input(b"x".to_vec()),
+            Kind::Ime(ImeEvent::Commit("x".to_owned())),
+            Kind::Ime(ImeEvent::Preedit("x".to_owned(), None)),
+            Kind::Paste("x".to_owned()),
+        ] {
+            assert!(message(kind).carries_user_input());
+        }
+        for kind in [
+            Kind::Focus(true),
+            Kind::PasteTick,
+            Kind::CancelPaste,
+            Kind::Copy,
+            Kind::ScrollPage(1),
+        ] {
+            assert!(!message(kind).carries_user_input());
+        }
+    }
+}
+
+/// Two terminals side by side on a real (software) renderer: the IME across a focus move in
+/// the middle of a composition (12-57).
+#[cfg(test)]
+mod focus_move_tests {
+    use std::time::{Duration, Instant};
+
+    use iced::advanced::clipboard;
+    use iced::advanced::input_method::{self as input_method, InputMethod};
+    use iced::widget::Row;
+    use iced::{Event, Size, mouse, window};
+    use iced_runtime::user_interface::{Cache, State, UserInterface};
+    use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
+
+    use super::super::{Terminal, TerminalTheme};
+    use super::modal_tests::renderer;
+    use crate::workspace::test_support::{ime_commit, typed_x};
+
+    /// What one update pass did to the window.
+    struct Pass {
+        ime: InputMethod,
+        redraw: window::RedrawRequest,
+        typed: usize,
+    }
+
+    /// Terminal A (left half) and B (right half) of one window whose widget state persists
+    /// across passes, as in the app.
+    struct Window {
+        a: Terminal,
+        b: Terminal,
+        cache: Option<Cache>,
+        renderer: iced::Renderer,
+        clock: Instant,
+    }
+
+    impl Window {
+        fn new() -> Self {
+            let terminal = || Terminal::interim(SharedEscapePolicy::new(EscapePolicy::default()));
+            let mut window = Self {
+                a: terminal(),
+                b: terminal(),
+                cache: None,
+                renderer: renderer(),
+                clock: Instant::now(),
+            };
+            window.focus_a(true);
+            window
+        }
+
+        /// Runs `events` like one iced update; the published messages go to their terminals.
+        fn pass(&mut self, events: &[Event]) -> Pass {
+            let Self {
+                a,
+                b,
+                cache,
+                renderer,
+                ..
+            } = self;
+            let theme = TerminalTheme::default();
+            let view = Row::with_children([a.view(theme), b.view(theme)]);
+            let mut ui = UserInterface::build(
+                view,
+                Size::new(800.0, 600.0),
+                cache.take().unwrap_or_default(),
+                renderer,
+            );
+            let mut messages = Vec::new();
+            let (state, _) = ui.update(
+                events,
+                mouse::Cursor::Unavailable,
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            *cache = Some(ui.into_cache());
+            let State::Updated {
+                input_method,
+                redraw_request,
+                ..
+            } = state
+            else {
+                panic!("the interface went out of date");
+            };
+            let typed = messages.iter().filter(|m| m.carries_user_input()).count();
+            for message in messages {
+                let terminal = if message.id() == a.id() {
+                    &mut *a
+                } else {
+                    &mut *b
+                };
+                let _ = terminal.update(message);
+            }
+            Pass {
+                ime: input_method,
+                redraw: redraw_request,
+                typed,
+            }
+        }
+
+        /// A redraw stamped with the next frame's instant.
+        fn redraw(&mut self) -> Event {
+            self.clock += Duration::from_millis(16);
+            Event::Window(window::Event::RedrawRequested(self.clock))
+        }
+
+        /// What the workspace does when the user moves focus between the panes (`settle`).
+        fn focus_a(&mut self, a: bool) {
+            self.a.set_focused(a);
+            self.b.set_focused(!a);
+            Terminal::hand_over_ime([&mut self.a, &mut self.b]);
+        }
+    }
+
+    fn preedit(text: &str) -> Event {
+        Event::InputMethod(input_method::Event::Preedit(text.to_owned(), None))
+    }
+
+    fn closed() -> Event {
+        Event::InputMethod(input_method::Event::Closed)
+    }
+
+    /// Left edge of the requested IME area, in window coordinates (B starts at x = 400).
+    fn area_x(ime: &InputMethod) -> f32 {
+        match ime {
+            InputMethod::Enabled { cursor, .. } => cursor.x,
+            InputMethod::Disabled => panic!("no IME request"),
+        }
+    }
+
+    #[test]
+    fn a_composition_never_follows_the_focus_into_another_pane() {
+        let mut window = Window::new();
+        let redraw = window.redraw();
+        let pass = window.pass(&[preedit("\u{65e5}\u{672c}"), redraw]);
+        assert!(area_x(&pass.ime) < 400.0, "A has the IME");
+        assert!(window.a.ime.is_composing());
+
+        window.focus_a(false);
+        // The first redraw after the move asks for nothing, so iced turns the platform IME off
+        // (`set_ime_allowed(false)`). iced runs a redraw again, with the same instant, when it
+        // published messages, and only the last run counts: every run must skip.
+        let redraw = window.redraw();
+        for _ in 0..2 {
+            let pass = window.pass(std::slice::from_ref(&redraw));
+            assert_eq!(pass.ime, InputMethod::Disabled, "the IME is reset");
+            assert_eq!(
+                pass.redraw,
+                window::RedrawRequest::NextFrame,
+                "another redraw finishes the reset"
+            );
+        }
+        // Turning the IME off ends the composition; Windows may report its text as a commit
+        // (winit, WM_IME_ENDCOMPOSITION). It is dropped, not typed into B's session.
+        let pass = window.pass(&[preedit(""), ime_commit("\u{65e5}\u{672c}"), closed()]);
+        assert_eq!(pass.typed, 0, "nothing reaches B");
+        assert!(!window.a.ime.is_composing() && !window.b.ime.is_composing());
+
+        // The next redraw turns the IME back on, for B, and B composes normally.
+        let redraw = window.redraw();
+        let pass = window.pass(&[redraw]);
+        assert!(area_x(&pass.ime) >= 400.0, "B has the IME");
+        let pass = window.pass(&[preedit("\u{3042}"), ime_commit("\u{3042}")]);
+        assert_eq!(pass.typed, 2, "B's own composition is B's");
+
+        // Back in A, keys are not swallowed by the composition A abandoned.
+        window.focus_a(true);
+        let pass = window.pass(&[typed_x()]);
+        assert_eq!(pass.typed, 1);
+    }
+
+    #[test]
+    fn a_window_focus_out_and_in_keeps_the_ime_without_a_reset() {
+        let mut window = Window::new();
+        let redraw = window.redraw();
+        window.pass(&[preedit("\u{65e5}"), redraw]);
+        window.pass(&[Event::Window(window::Event::Unfocused)]);
+        assert!(!window.a.ime.is_composing());
+        let redraw = window.redraw();
+        let pass = window.pass(&[redraw]);
+        assert_eq!(
+            pass.ime,
+            InputMethod::Disabled,
+            "an unfocused window asks for nothing"
+        );
+
+        window.pass(&[Event::Window(window::Event::Focused)]);
+        let redraw = window.redraw();
+        let pass = window.pass(&[redraw]);
+        assert!(area_x(&pass.ime) < 400.0, "A asks again at once");
+        let pass = window.pass(&[typed_x()]);
+        assert_eq!(pass.typed, 1, "and types");
+    }
+}
+
+/// Answering a prompt from the keyboard on a real (software) renderer (12-50): the arming
+/// delay, fresh presses and the accept chord, end to end through the input layer.
+#[cfg(test)]
+mod prompt_key_tests {
+    use std::time::{Duration, Instant};
+
+    use iced::advanced::clipboard;
+    use iced::keyboard::Modifiers;
+    use iced::keyboard::key::Named;
+    use iced::{Event, Size, mouse, window};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    use transitus_core::settings::Osc52Policy;
+    use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
+
+    use super::super::clipboard::{PROMPT_ARM_DELAY, Prompt};
+    use super::super::ime::ImeEvent;
+    use super::super::{Kind, Message, Terminal, TerminalTheme};
+    use super::modal_tests::renderer;
+    use crate::widgets::key_button::test_support::key_event_with;
+    use crate::workspace::test_support::{enter, ime_commit, typed_x};
+
+    /// One focused terminal whose widget state persists across passes, as in the app.
+    struct Window {
+        terminal: Terminal,
+        cache: Option<Cache>,
+        renderer: iced::Renderer,
+    }
+
+    impl Window {
+        /// A focused terminal that asks before OSC 52 writes, with one write waiting.
+        fn with_clipboard_prompt() -> Self {
+            let mut terminal = Terminal::interim(SharedEscapePolicy::new(EscapePolicy::new(
+                Osc52Policy::Prompt,
+            )));
+            terminal.set_focused(true);
+            let mut window = Self {
+                terminal,
+                cache: None,
+                renderer: renderer(),
+            };
+            window.remote_write();
+            window
+        }
+
+        /// The host asks to write "hello" to the clipboard.
+        fn remote_write(&mut self) {
+            self.terminal.feed(b"\x1b]52;c;aGVsbG8=\x07");
+            assert!(self.terminal.prompt().is_some());
+        }
+
+        /// Runs `events` like one iced update, applies the messages and returns the prompt
+        /// answers among them.
+        fn pass(&mut self, events: &[Event]) -> Vec<bool> {
+            let Self {
+                terminal,
+                cache,
+                renderer,
+            } = self;
+            let mut ui = UserInterface::build(
+                terminal.view(TerminalTheme::default()),
+                Size::new(800.0, 600.0),
+                cache.take().unwrap_or_default(),
+                renderer,
+            );
+            let mut messages = Vec::new();
+            let _ = ui.update(
+                events,
+                mouse::Cursor::Unavailable,
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            *cache = Some(ui.into_cache());
+            let mut answers = Vec::new();
+            for message in messages {
+                if let Kind::Prompt(accept) = message.kind {
+                    answers.push(accept);
+                }
+                let _ = terminal.update(message);
+            }
+            answers
+        }
+
+        /// Draws the prompt in a frame stamped `ago` before now.
+        fn shown(&mut self, ago: Duration) {
+            let stamp = Instant::now()
+                .checked_sub(ago)
+                .expect("the clock is past the delay");
+            let answers = self.pass(&[Event::Window(window::Event::RedrawRequested(stamp))]);
+            assert!(answers.is_empty());
+        }
+
+        fn clipboard_written(&self) -> bool {
+            !self.terminal.take_clipboard_writes().is_empty()
+        }
+    }
+
+    fn chord() -> Modifiers {
+        Modifiers::CTRL | Modifiers::SHIFT
+    }
+
+    fn press(modifiers: Modifiers, repeat: bool) -> Event {
+        key_event_with(true, Named::Enter, repeat, modifiers)
+    }
+
+    fn release(modifiers: Modifiers) -> Event {
+        key_event_with(false, Named::Enter, false, modifiers)
+    }
+
+    fn escape() -> Event {
+        key_event_with(true, Named::Escape, false, Modifiers::empty())
+    }
+
+    /// Long enough ago that the delay is over.
+    fn long_ago() -> Duration {
+        PROMPT_ARM_DELAY * 3
+    }
+
+    #[test]
+    fn a_fresh_chord_after_the_delay_accepts_on_release() {
+        let mut window = Window::with_clipboard_prompt();
+        window.shown(long_ago());
+        assert!(window.pass(&[press(chord(), false)]).is_empty(), "armed");
+        assert_eq!(window.pass(&[release(chord())]), [true]);
+        assert!(window.terminal.prompt().is_none());
+        assert!(window.clipboard_written(), "the write went through");
+    }
+
+    #[test]
+    fn a_multiline_paste_is_accepted_by_the_chord_only() {
+        let mut window = Window::with_clipboard_prompt();
+        window.shown(long_ago());
+        assert_eq!(
+            window.pass(&[escape()]),
+            [false],
+            "the OSC 52 write is declined"
+        );
+        let paste = Message {
+            id: window.terminal.id,
+            kind: Kind::Paste("echo one\necho two\n".to_owned()),
+        };
+        let _ = window.terminal.update(paste);
+        assert!(matches!(window.terminal.prompt(), Some(Prompt::Paste(_))));
+        window.shown(long_ago());
+        for modifiers in [
+            Modifiers::empty(),
+            Modifiers::SHIFT,
+            Modifiers::CTRL,
+            Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+        ] {
+            assert!(
+                window
+                    .pass(&[press(modifiers, false), release(modifiers)])
+                    .is_empty(),
+                "{modifiers:?}+Enter does nothing"
+            );
+        }
+        assert!(window.pass(&[enter()]).is_empty());
+        window.pass(&[release(Modifiers::empty())]);
+        window.pass(&[press(chord(), false)]);
+        assert_eq!(window.pass(&[release(chord())]), [true]);
+        assert!(window.terminal.prompt().is_none());
+    }
+
+    #[test]
+    fn keys_within_the_delay_held_keys_and_repeats_never_accept() {
+        let mut window = Window::with_clipboard_prompt();
+        // A key held from before the prompt: only repeats and its release arrive.
+        window.shown(long_ago());
+        let repeats = vec![press(chord(), true); 20];
+        assert!(window.pass(&repeats).is_empty());
+        assert!(window.pass(&[release(chord())]).is_empty());
+        // Typed before the first frame, then during the delay.
+        let mut window = Window::with_clipboard_prompt();
+        assert!(window.pass(&[press(chord(), false)]).is_empty());
+        window.shown(Duration::ZERO);
+        assert!(
+            window
+                .pass(&[release(chord()), press(chord(), false), release(chord())])
+                .is_empty()
+        );
+        assert!(window.terminal.prompt().is_some() && !window.clipboard_written());
+    }
+
+    #[test]
+    fn one_chord_answers_one_prompt_and_the_next_needs_its_own_delay() {
+        let mut window = Window::with_clipboard_prompt();
+        window.remote_write();
+        window.shown(long_ago());
+        // Two accepts in one batch: the second must not reach the prompt behind the first.
+        let twice = [
+            press(chord(), false),
+            release(chord()),
+            press(chord(), false),
+            release(chord()),
+        ];
+        assert_eq!(window.pass(&twice), [true]);
+        assert!(window.terminal.prompt().is_some(), "the second write waits");
+        // Its first frame starts a new delay.
+        window.shown(Duration::ZERO);
+        assert!(
+            window
+                .pass(&[press(chord(), false), release(chord())])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn losing_window_focus_restarts_the_delay() {
+        let mut window = Window::with_clipboard_prompt();
+        window.shown(long_ago());
+        window.pass(&[press(chord(), false)]);
+        window.pass(&[Event::Window(window::Event::Unfocused)]);
+        window.pass(&[Event::Window(window::Event::Focused)]);
+        assert!(window.pass(&[release(chord())]).is_empty(), "disarmed");
+        window.shown(Duration::ZERO);
+        assert!(
+            window
+                .pass(&[press(chord(), false), release(chord())])
+                .is_empty(),
+            "a new delay"
+        );
+        assert!(window.terminal.prompt().is_some());
+    }
+
+    #[test]
+    fn host_output_and_local_senders_cannot_answer_a_prompt() {
+        let mut window = Window::with_clipboard_prompt();
+        window.shown(long_ago());
+        // Whatever the host writes is parsed, never turned into a key event: CR, Enter
+        // encoded with Ctrl+Shift by CSI u and by modifyOtherKeys, and bracketed paste.
+        window
+            .terminal
+            .feed(b"\r\n\x1b[13;6u\x1b[27;6;13~\x1b[200~\r\x1b[201~");
+        // Local senders (broadcast, automation, the local API) only send bytes to the host.
+        window.terminal.send_input(b"\r\x1b[13;6u");
+        window.terminal.paste("\r");
+        // Typed text, Enter and an IME commit while the prompt is open.
+        assert!(
+            window
+                .pass(&[typed_x(), enter(), ime_commit("\n")])
+                .is_empty()
+        );
+        let frame = Event::Window(window::Event::RedrawRequested(Instant::now()));
+        assert!(window.pass(&[frame]).is_empty());
+        let ime = Message {
+            id: window.terminal.id,
+            kind: Kind::Ime(ImeEvent::Commit("\r".to_owned())),
+        };
+        let _ = window.terminal.update(ime);
+        assert_eq!(
+            window.terminal.prompt().map(Prompt::is_question),
+            Some(true),
+            "the OSC 52 prompt still waits"
+        );
+        assert!(!window.clipboard_written());
     }
 }

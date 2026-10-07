@@ -63,9 +63,11 @@ use tokio::sync::{Mutex, broadcast, watch};
 use zeroize::Zeroizing;
 
 pub mod display;
+mod error;
 pub mod proto;
 
 pub use display::{LocalX11Server, X11Endpoint, X11Environment};
+pub use error::X11Error;
 pub use proto::{SetupParse, SetupRequest, parse_setup_request};
 
 use crate::client::SshConnectConfig;
@@ -88,36 +90,6 @@ const LOCAL_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long [`X11Forwarder::close`] waits for relays to end.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Why X11 forwarding cannot work, or why a forwarded connection was refused. Never carries
-/// cookie bytes.
-#[derive(Clone, Debug, thiserror::Error)]
-pub enum X11Error {
-    #[error("trusted X11 forwarding needs an explicit confirmation")]
-    TrustedNotConfirmed,
-    #[error("no local X server: {0}")]
-    NoLocalServer(String),
-    #[error("invalid X display `{0}`")]
-    InvalidDisplay(String),
-    #[error("the local X server at {endpoint} is unreachable: {reason}")]
-    LocalServerUnreachable { endpoint: String, reason: String },
-    #[error("the local X server refused the connection: {0}")]
-    LocalServerRefused(String),
-    #[error(
-        "the local X server does not support the SECURITY extension, so untrusted X11 forwarding is unavailable"
-    )]
-    UntrustedUnsupported,
-    #[error("local X server protocol error: {0}")]
-    LocalProtocol(String),
-    #[error("could not generate a cookie: no secure random source")]
-    Random,
-    #[error("malformed X11 connection setup: {0}")]
-    MalformedSetup(&'static str),
-    #[error("X11 connection rejected: wrong authorization")]
-    BadCookie,
-    #[error("X11 forwarding is closed")]
-    Closed,
-}
 
 /// How to forward X11 for one connection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

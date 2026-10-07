@@ -1,4 +1,5 @@
 -- transitus:capabilities
+-- api = ["sessions:read", "tabs:read", "tabs:write"]
 -- filesystem = ["output"]
 
 -- Runs one command on every session of a folder and saves what each printed to a file. It

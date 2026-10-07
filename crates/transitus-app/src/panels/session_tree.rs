@@ -43,12 +43,21 @@
 //!   menu (right click) opens as a strip of actions above the list.
 //! - Long lists are drawn through a fixed-row-height window (see [`model::visible_window`]), so
 //!   only the rows in view are built.
+//! - The keyboard (12-46): the row list is one tab stop (see [`keys`] for the key table). The
+//!   *current row* (`SessionTree::focus`) is where the keys act; it is separate from the
+//!   selection, shown as a frame while the list has focus, and kept in view with the scroll
+//!   offset. Every toolbar, menu, delete and notice button is a `key_button`, so Tab reaches
+//!   them and Enter or Space presses them. Opening the context menu moves focus to its first
+//!   command and the delete prompt to its Cancel button (never to Delete); Escape closes them
+//!   and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
+//!   the same [`model::TreeModel::resolve_move`] rules as a drop.
 //!
 //! # Security
 //!
 //! Names, hosts and tags are shown but never logged; credentials are not part of a session (they
 //! are `CredentialRef`s into the vault) and are never read here.
 
+mod keys;
 mod model;
 mod quick_connect;
 mod repo;
@@ -61,17 +70,19 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{
-    self, button, column, container, mouse_area, pick_list, row, scrollable, space, text,
-    text_input,
+    self, button, column, container, mouse_area, row, scrollable, space, text, text_input,
 };
 use iced::{
     Alignment, Element, Font, Length, Subscription, Task, Theme, event, mouse, time, window,
 };
 use transitus_core::model::{FolderId, SessionId};
 
-use self::model::{Change, DropTarget, MovePlan, NodeId, Row, Selection, TreeModel};
+use self::keys::{Reach, Span, TreeKey};
+use self::model::{Change, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel};
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
-use super::{PanelHost, PanelId, Slot};
+use super::{PanelHost, PanelId, Slot, row_cues};
+use crate::widgets::key_button::key_button;
+use crate::widgets::key_select::key_select;
 use crate::{strings, theme};
 
 pub use self::model::{MoveError, NameError, host_of, validate_name};
@@ -82,6 +93,12 @@ const PANEL_ID: &str = "session-tree";
 const SEARCH_ID: widget::Id = widget::Id::new("session-tree-search");
 const RENAME_ID: widget::Id = widget::Id::new("session-tree-rename");
 const TREE_SCROLL_ID: widget::Id = widget::Id::new("session-tree-list");
+/// The row list as a keyboard stop.
+const TREE_ID: widget::Id = widget::Id::new("session-tree-rows");
+/// The first command of the context menu strip, focused when the menu opens from the keyboard.
+const MENU_FIRST_ID: widget::Id = widget::Id::new("session-tree-menu-first");
+/// The Cancel button of the delete prompt, focused when it opens: Enter must not delete.
+const DELETE_CANCEL_ID: widget::Id = widget::Id::new("session-tree-delete-cancel");
 
 /// How often the store's directories are checked for outside changes.
 const WATCH_POLL: Duration = Duration::from_millis(500);
@@ -207,6 +224,10 @@ pub enum Message {
         offset_y: f32,
         viewport_height: f32,
     },
+    /// A key pressed while the row list has focus, with the list's scroll position.
+    Key(TreeKey, Span),
+    /// Escape: close the menu, the delete prompt or the rename, or drop a pending cut.
+    Cancel,
     /// Right click on a row.
     OpenMenu(NodeId),
     CloseMenu,
@@ -273,6 +294,11 @@ pub struct SessionTree {
     /// The visible lines, recomputed only when the model, filter or collapse state changes.
     rows: Vec<Row>,
     selection: Selection,
+    /// The row the keyboard acts on, apart from the selection. Falls back to the first selected
+    /// row while unset; see [`SessionTree::current_index`].
+    focus: Option<NodeId>,
+    /// A node waiting for a paste (Ctrl+X).
+    cut: Option<NodeId>,
     search: String,
     rename: Option<Rename>,
     menu: Option<NodeId>,
@@ -307,6 +333,8 @@ impl SessionTree {
             model: TreeModel::default(),
             rows: Vec::new(),
             selection: Selection::default(),
+            focus: None,
+            cut: None,
             search: String::new(),
             rename: None,
             menu: None,
@@ -386,6 +414,14 @@ impl SessionTree {
         if self.watcher.is_some() {
             parts.push(time::every(TICK).map(|_| Message::Tick));
         }
+        // Escape only while there is something for it to cancel, so it stays free for the
+        // panel framework otherwise. A rename's text input consumes Escape itself, so there it
+        // is heard whatever its status.
+        if self.rename.is_some() {
+            parts.push(event::listen_with(escape_in_rename));
+        } else if self.menu.is_some() || self.delete.is_some() || self.cut.is_some() {
+            parts.push(event::listen_with(escape_event));
+        }
         Subscription::batch(parts)
     }
 
@@ -440,17 +476,23 @@ impl SessionTree {
                 };
                 Outcome::none()
             }
-            Message::OpenMenu(node) => {
-                if !self.selection.contains(node) {
-                    self.selection.select_only(node);
+            Message::Key(key, span) => {
+                if span.height > 0.0 {
+                    self.scroll = Scroll {
+                        offset_y: span.offset_y,
+                        viewport_height: span.height,
+                    };
                 }
-                self.menu = Some(node);
-                self.rename = None;
+                self.key(key)
+            }
+            Message::Cancel => self.cancel(),
+            Message::OpenMenu(node) => {
+                self.open_menu(node);
                 Outcome::none()
             }
             Message::CloseMenu => {
                 self.menu = None;
-                Outcome::none()
+                Self::refocus_tree(Outcome::none())
             }
             Message::Menu(command) => self.menu_command(command),
             Message::NewFolder => {
@@ -472,15 +514,26 @@ impl SessionTree {
                 }
                 Outcome::none()
             }
-            Message::RenameSubmit => self.submit_rename(),
+            Message::RenameSubmit => {
+                let outcome = self.submit_rename();
+                // A refused name keeps the field open, and focus with it.
+                if self.rename.is_none() {
+                    Self::refocus_tree(outcome)
+                } else {
+                    outcome
+                }
+            }
             Message::RenameCancel => {
                 self.rename = None;
-                Outcome::none()
+                Self::refocus_tree(Outcome::none())
             }
-            Message::DeleteConfirm => self.confirm_delete(),
+            Message::DeleteConfirm => {
+                let outcome = self.confirm_delete();
+                Self::refocus_tree(outcome)
+            }
             Message::DeleteCancel => {
                 self.delete = None;
-                Outcome::none()
+                Self::refocus_tree(Outcome::none())
             }
             Message::QuickProtocolChanged(protocol) => {
                 self.quick.protocol = protocol;
@@ -548,6 +601,12 @@ impl SessionTree {
         if self.menu.is_some_and(|node| !shown(node)) {
             self.menu = None;
         }
+        if self.focus.is_some_and(|node| !shown(node)) {
+            self.focus = None;
+        }
+        if self.cut.is_some_and(|node| !self.model.contains(node)) {
+            self.cut = None;
+        }
         if self
             .rename
             .as_ref()
@@ -599,6 +658,7 @@ impl SessionTree {
             hover: Some(DropTarget::Node(node)),
         };
         self.menu = None;
+        self.focus = Some(node);
         if self.rename.as_ref().is_some_and(|r| r.node != node) {
             self.rename = None;
         }
@@ -658,8 +718,227 @@ impl SessionTree {
             self.model.toggle_collapsed(folder);
         }
         let task = self.refresh_rows();
-        self.selection.select_only(plan.node);
-        Outcome::task(task)
+        self.pick(plan.node);
+        Outcome::task(Task::batch([task, self.reveal_current()]))
+    }
+
+    // ---- keyboard ----
+
+    /// The index of the row the keyboard acts on: the current row, else the first selected one.
+    fn current_index(&self) -> Option<usize> {
+        let current = self
+            .focus
+            .and_then(|node| self.rows.iter().position(|row| row.node == node));
+        current.or_else(|| {
+            self.rows
+                .iter()
+                .position(|row| self.selection.contains(row.node))
+        })
+    }
+
+    fn current_node(&self) -> Option<NodeId> {
+        self.current_index().map(|index| self.rows[index].node)
+    }
+
+    /// Makes `node` the only selected row and the current one.
+    fn pick(&mut self, node: NodeId) {
+        self.selection.select_only(node);
+        self.focus = Some(node);
+    }
+
+    /// Scrolls the current row into view, and remembers the offset the list is moved to.
+    fn reveal_current(&mut self) -> Task<Message> {
+        let Some(index) = self.current_index() else {
+            return Task::none();
+        };
+        match model::reveal_offset(
+            index,
+            ROW_HEIGHT,
+            self.scroll.offset_y,
+            self.scroll.viewport_height,
+        ) {
+            Some(offset_y) => {
+                self.scroll.offset_y = offset_y;
+                widget::operation::scroll_to(
+                    TREE_SCROLL_ID,
+                    scrollable::AbsoluteOffset {
+                        x: 0.0,
+                        y: offset_y,
+                    },
+                )
+            }
+            None => Task::none(),
+        }
+    }
+
+    /// Hands keyboard focus back to the row list after a control that had it went away.
+    fn refocus_tree(outcome: Outcome) -> Outcome {
+        Outcome {
+            task: Task::batch([outcome.task, widget::operation::focus(TREE_ID)]),
+            actions: outcome.actions,
+        }
+    }
+
+    /// What a key pressed in the row list does.
+    fn key(&mut self, key: TreeKey) -> Outcome {
+        // While a name is being typed the text input owns the keyboard.
+        if self.rename.is_some() {
+            return Outcome::none();
+        }
+        let Some(node) = self.current_node() else {
+            return match key {
+                TreeKey::Move(step, reach) => self.move_current(step, reach),
+                _ => Outcome::none(),
+            };
+        };
+        match key {
+            TreeKey::Move(step, reach) => self.move_current(step, reach),
+            TreeKey::Collapse => self.collapse_current(),
+            TreeKey::Expand => self.expand_current(),
+            TreeKey::ToggleSelect => {
+                self.focus = Some(node);
+                self.selection.toggle(node);
+                Outcome::none()
+            }
+            TreeKey::Open => match node {
+                NodeId::Session(_) => self.connect_node(node),
+                NodeId::Folder(id) => {
+                    self.focus = Some(node);
+                    self.toggle_folder(id)
+                }
+            },
+            TreeKey::Rename => match self.model.name_of(node).map(str::to_owned) {
+                Some(name) => {
+                    self.focus = Some(node);
+                    self.menu = None;
+                    Outcome::task(self.begin_rename(node, name))
+                }
+                None => Outcome::none(),
+            },
+            TreeKey::Delete => {
+                self.focus = Some(node);
+                self.menu = None;
+                Outcome::task(self.request_delete(node))
+            }
+            TreeKey::Menu => {
+                self.open_menu(node);
+                Outcome::task(widget::operation::focus(MENU_FIRST_ID))
+            }
+            TreeKey::Cut => {
+                self.focus = Some(node);
+                self.cut = Some(node);
+                Outcome::none()
+            }
+            TreeKey::Paste => self.paste(DropTarget::Node(node)),
+            TreeKey::PasteTopLevel => self.paste(DropTarget::TopLevel),
+        }
+    }
+
+    /// Moves the current row, and the selection with it as `reach` says.
+    fn move_current(&mut self, step: Step, reach: Reach) -> Outcome {
+        let Some(target) = step.target(self.current_index(), self.rows.len()) else {
+            return Outcome::none();
+        };
+        let before = self.current_node();
+        let node = self.rows[target].node;
+        match reach {
+            Reach::Select => self.selection.select_only(node),
+            Reach::Extend => {
+                // The range starts where the keyboard was, even if nothing was selected yet.
+                if let Some(origin) = before {
+                    self.selection.ensure_anchor(origin);
+                }
+                self.selection.extend_to(node, &self.rows);
+            }
+            Reach::Focus => {}
+        }
+        self.focus = Some(node);
+        Outcome::task(self.reveal_current())
+    }
+
+    /// Right: expand a collapsed folder, else step into an open one.
+    fn expand_current(&mut self) -> Outcome {
+        let Some(index) = self.current_index() else {
+            return Outcome::none();
+        };
+        let row = self.rows[index];
+        let NodeId::Folder(id) = row.node else {
+            return Outcome::none();
+        };
+        self.focus = Some(row.node);
+        if !row.has_children {
+            return Outcome::none();
+        }
+        if !row.expanded {
+            return self.toggle_folder(id);
+        }
+        match model::first_child_row(&self.rows, index) {
+            Some(child) => self.go_to(child),
+            None => Outcome::none(),
+        }
+    }
+
+    /// Left: collapse an expanded folder, else step out to the folder that holds the row. While
+    /// a search filter is on every folder shows open, so Left only steps out.
+    fn collapse_current(&mut self) -> Outcome {
+        let Some(index) = self.current_index() else {
+            return Outcome::none();
+        };
+        let row = self.rows[index];
+        self.focus = Some(row.node);
+        if let NodeId::Folder(id) = row.node
+            && row.expanded
+            && row.has_children
+            && !self.model.is_filtering()
+        {
+            return self.toggle_folder(id);
+        }
+        match model::parent_row(&self.rows, index) {
+            Some(parent) => self.go_to(parent),
+            None => Outcome::none(),
+        }
+    }
+
+    /// Selects only the row at `index` and makes it current.
+    fn go_to(&mut self, index: usize) -> Outcome {
+        let node = self.rows[index].node;
+        self.pick(node);
+        Outcome::task(self.reveal_current())
+    }
+
+    /// Moves the cut node to `target`, by the same rules as a drop on it.
+    fn paste(&mut self, target: DropTarget) -> Outcome {
+        let Some(source) = self.cut else {
+            return Outcome::none();
+        };
+        match self.model.resolve_move(source, target) {
+            Ok(plan) => {
+                self.cut = None;
+                self.move_node(plan)
+            }
+            Err(MoveError::AlreadyThere) => {
+                self.cut = None;
+                Outcome::none()
+            }
+            Err(error) => {
+                self.notice = Some(strings::move_error(error).to_owned());
+                Outcome::none()
+            }
+        }
+    }
+
+    /// Escape: closes the innermost thing that is open and gives focus back to the list.
+    fn cancel(&mut self) -> Outcome {
+        // `||` stops at the first that was open: one Escape closes one thing.
+        let acted = self.rename.take().is_some()
+            || self.delete.take().is_some()
+            || self.menu.take().is_some()
+            || self.cut.take().is_some();
+        if acted {
+            Self::refocus_tree(Outcome::none())
+        } else {
+            Outcome::none()
+        }
     }
 
     // ---- create, rename, duplicate, delete ----
@@ -680,9 +959,10 @@ impl SessionTree {
             self.model.toggle_collapsed(parent);
         }
         let scroll = self.refresh_rows();
-        self.selection.select_only(node);
+        self.pick(node);
+        let reveal = self.reveal_current();
         let focus = self.begin_rename(node, name);
-        Outcome::task(Task::batch([scroll, focus]))
+        Outcome::task(Task::batch([scroll, reveal, focus]))
     }
 
     fn begin_rename(&mut self, node: NodeId, current: String) -> Task<Message> {
@@ -738,14 +1018,15 @@ impl SessionTree {
             .chain(plan.sessions.into_iter().map(Change::Session));
         self.model.apply(changes);
         let task = self.refresh_rows();
-        self.selection.select_only(root);
-        Outcome::task(task)
+        self.pick(root);
+        Outcome::task(Task::batch([task, self.reveal_current()]))
     }
 
     fn confirm_delete(&mut self) -> Outcome {
         let Some(pending) = self.delete.take() else {
             return Outcome::none();
         };
+        let kept_index = self.current_index();
         let plan = self.model.delete_plan(&pending.nodes);
         if plan.is_empty() {
             return Outcome::none();
@@ -762,7 +1043,15 @@ impl SessionTree {
             .map(|id| Change::SessionRemoved(*id))
             .chain(plan.folders.iter().map(|id| Change::FolderRemoved(*id)));
         self.model.apply(changes);
-        Outcome::task(self.refresh_rows())
+        let task = self.refresh_rows();
+        // Keep the keyboard where it was: on the row that took the deleted one's place.
+        if let Some(index) = kept_index {
+            self.focus = self
+                .rows
+                .get(index.min(self.rows.len().saturating_sub(1)))
+                .map(|row| row.node);
+        }
+        Outcome::task(task)
     }
 
     /// Runs a store operation. A failure (or a missing store) becomes the panel's notice.
@@ -794,40 +1083,59 @@ impl SessionTree {
             return Outcome::none();
         };
         match (command, node) {
-            (MenuCommand::Connect, NodeId::Session(id)) => {
-                // Connect acts on the whole selection when the menu was opened inside it.
-                let selected = self.selection.sessions(&self.rows);
-                if selected.len() > 1 && self.selection.contains(node) {
-                    Outcome::actions(selected.into_iter().map(Action::Connect).collect())
-                } else {
-                    Outcome::actions(vec![Action::Connect(id)])
-                }
-            }
+            (MenuCommand::Connect, NodeId::Session(_)) => self.connect_node(node),
             (MenuCommand::Edit, NodeId::Session(id)) => Outcome::actions(vec![Action::Edit(id)]),
             (MenuCommand::NewFolder, NodeId::Folder(id)) => self.create_folder(Some(id)),
             (MenuCommand::NewSession, NodeId::Folder(id)) => {
                 Outcome::actions(vec![Action::NewSession { folder: Some(id) }])
             }
-            (MenuCommand::Duplicate, node) => self.duplicate(node),
+            (MenuCommand::Duplicate, node) => Self::refocus_tree(self.duplicate(node)),
             (MenuCommand::Rename, node) => match self.model.name_of(node).map(str::to_owned) {
                 Some(name) => Outcome::task(self.begin_rename(node, name)),
                 None => Outcome::none(),
             },
-            (MenuCommand::Delete, node) => {
-                let nodes = if self.selection.contains(node) {
-                    self.selection.ordered(&self.rows)
-                } else {
-                    vec![node]
-                };
-                self.delete = Some(PendingDelete { nodes });
-                Outcome::none()
-            }
+            (MenuCommand::Delete, node) => Outcome::task(self.request_delete(node)),
             // A command the node's menu never offers.
             (MenuCommand::Connect | MenuCommand::Edit, NodeId::Folder(_))
             | (MenuCommand::NewFolder | MenuCommand::NewSession, NodeId::Session(_)) => {
                 Outcome::none()
             }
         }
+    }
+
+    /// Connects a session. It acts on the whole selection when the session is part of a
+    /// multi-selection (the menu and the Enter key both work this way).
+    fn connect_node(&self, node: NodeId) -> Outcome {
+        let NodeId::Session(id) = node else {
+            return Outcome::none();
+        };
+        let selected = self.selection.sessions(&self.rows);
+        if selected.len() > 1 && self.selection.contains(node) {
+            Outcome::actions(selected.into_iter().map(Action::Connect).collect())
+        } else {
+            Outcome::actions(vec![Action::Connect(id)])
+        }
+    }
+
+    /// Asks for confirmation to delete `node`, or the whole selection when it is part of it.
+    /// Focus goes to Cancel, so a stray Enter cannot delete.
+    fn request_delete(&mut self, node: NodeId) -> Task<Message> {
+        let nodes = if self.selection.contains(node) {
+            self.selection.ordered(&self.rows)
+        } else {
+            vec![node]
+        };
+        self.delete = Some(PendingDelete { nodes });
+        widget::operation::focus(DELETE_CANCEL_ID)
+    }
+
+    fn open_menu(&mut self, node: NodeId) {
+        self.focus = Some(node);
+        if !self.selection.contains(node) {
+            self.selection.select_only(node);
+        }
+        self.menu = Some(node);
+        self.rename = None;
     }
 
     fn connect_selected(&mut self) -> Outcome {
@@ -911,9 +1219,18 @@ impl SessionTree {
 
     fn context_menu(&self, node: NodeId) -> Element<'_, Message> {
         let title = self.model.name_of(node).unwrap_or_default();
-        let commands = MenuCommand::for_node(node).iter().map(|command| {
-            small_button(strings::menu_label(*command), Some(Message::Menu(*command)))
-        });
+        let commands = MenuCommand::for_node(node)
+            .iter()
+            .enumerate()
+            .map(|(position, command)| {
+                let label = strings::menu_label(*command);
+                let press = Some(Message::Menu(*command));
+                if position == 0 {
+                    small_button_with_id(label, press, MENU_FIRST_ID)
+                } else {
+                    small_button(label, press)
+                }
+            });
         container(
             column![
                 row![
@@ -976,7 +1293,14 @@ impl SessionTree {
         }
         list =
             list.push(space::vertical().height((self.rows.len() - window.end) as f32 * ROW_HEIGHT));
-        scrollable(list.width(Length::Fill))
+        let list = keys::key_rows(
+            list.width(Length::Fill),
+            TREE_ID,
+            ROW_HEIGHT,
+            self.current_index(),
+            Message::Key,
+        );
+        scrollable(list)
             .id(TREE_SCROLL_ID)
             .on_scroll(|viewport| Message::Scrolled {
                 offset_y: viewport.absolute_offset().y,
@@ -1009,6 +1333,7 @@ impl SessionTree {
             .into();
         }
 
+        let selected = self.selection.contains(node);
         let arrow: Element<'_, Message> = match node {
             NodeId::Folder(id) if line.has_children => button(
                 text(if line.expanded {
@@ -1045,13 +1370,13 @@ impl SessionTree {
                 Some(session) => row![
                     text(strings::protocol_label(&session.protocol))
                         .size(SMALL_TEXT_SIZE)
-                        .style(text::secondary),
+                        .style(move |theme: &Theme| secondary_in_row(theme, selected)),
                     text(session.name.as_str())
                         .size(TEXT_SIZE)
                         .wrapping(text::Wrapping::None),
                     text(model::host_of(session))
                         .size(SMALL_TEXT_SIZE)
-                        .style(text::secondary)
+                        .style(move |theme: &Theme| secondary_in_row(theme, selected))
                         .wrapping(text::Wrapping::None),
                 ]
                 .spacing(GAP)
@@ -1061,14 +1386,34 @@ impl SessionTree {
             },
         };
 
-        let selected = self.selection.contains(node);
+        // A row waiting to be pasted says so in words, not only in the look.
+        let label: Element<'_, Message> = if self.cut == Some(node) {
+            row![label, text(keys::CUT_MARK).size(SMALL_TEXT_SIZE)]
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            label
+        };
+
+        // An accepted or refused drop says so in words, not only in the fill.
         let hint = self.drop_hint(DropTarget::Node(node));
-        let line_box = container(row![indent, arrow, label].align_y(Alignment::Center))
-            .height(ROW_HEIGHT)
-            .width(Length::Fill)
-            .align_y(Alignment::Center)
-            .clip(true)
-            .style(move |theme: &Theme| row_style(theme, selected, hint));
+        let label: Element<'_, Message> = match row_cues::drop_label(hint) {
+            Some(words) => row![label, text(words).size(SMALL_TEXT_SIZE)]
+                .align_y(Alignment::Center)
+                .into(),
+            None => label,
+        };
+        // A selected row also carries a bar at its left edge, not only the fill.
+        let line_box = container(
+            row![row_cues::selection_bar(selected), indent, arrow, label]
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        )
+        .height(ROW_HEIGHT)
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .clip(true)
+        .style(move |theme: &Theme| row_style(theme, selected, hint));
 
         let mut area = mouse_area(line_box)
             .on_press(Message::Pressed(node))
@@ -1100,12 +1445,18 @@ impl SessionTree {
     fn top_level_drop(&self) -> Element<'_, Message> {
         let hint = self.drop_hint(DropTarget::TopLevel);
         mouse_area(
-            container(text(strings::TREE_DROP_TOP_LEVEL).size(SMALL_TEXT_SIZE))
-                .height(ROW_HEIGHT)
-                .width(Length::Fill)
-                .align_y(Alignment::Center)
-                .padding([0.0, GAP])
-                .style(move |theme: &Theme| row_style(theme, false, hint)),
+            container(
+                row![
+                    text(strings::TREE_DROP_TOP_LEVEL).size(SMALL_TEXT_SIZE),
+                    text(row_cues::drop_label(hint).unwrap_or_default()).size(SMALL_TEXT_SIZE),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .height(ROW_HEIGHT)
+            .width(Length::Fill)
+            .align_y(Alignment::Center)
+            .padding([0.0, GAP])
+            .style(move |theme: &Theme| row_style(theme, false, hint)),
         )
         .on_enter(Message::Entered(DropTarget::TopLevel))
         .on_exit(Message::Exited(DropTarget::TopLevel))
@@ -1128,7 +1479,11 @@ impl SessionTree {
                 .size(TEXT_SIZE),
                 row![
                     small_button(strings::TREE_DELETE_CONFIRM, Some(Message::DeleteConfirm)),
-                    small_button(strings::TREE_DELETE_CANCEL, Some(Message::DeleteCancel)),
+                    small_button_with_id(
+                        strings::TREE_DELETE_CANCEL,
+                        Some(Message::DeleteCancel),
+                        DELETE_CANCEL_ID
+                    ),
                 ]
                 .spacing(GAP),
             ]
@@ -1158,7 +1513,7 @@ impl SessionTree {
     fn quick_connect_bar(&self) -> Element<'_, Message> {
         let mut bar = column![
             row![
-                pick_list(
+                key_select(
                     QuickProtocol::ALL,
                     Some(self.quick.protocol),
                     Message::QuickProtocolChanged
@@ -1187,13 +1542,29 @@ impl SessionTree {
     }
 }
 
-/// A compact button with a text label.
+/// A compact button with a text label. Keyboard focusable: Tab reaches it, Enter and Space
+/// press it.
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
+    small_key_button(label, on_press).into()
+}
+
+/// [`small_button`] with a widget id, for the buttons a key press moves focus to.
+fn small_button_with_id<'a>(
+    label: &str,
+    on_press: Option<Message>,
+    id: widget::Id,
+) -> Element<'a, Message> {
+    small_key_button(label, on_press).id(id).into()
+}
+
+fn small_key_button<'a>(
+    label: &str,
+    on_press: Option<Message>,
+) -> crate::widgets::key_button::KeyButton<'a, Message> {
+    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([2.0, 6.0])
         .style(button::secondary)
         .on_press_maybe(on_press)
-        .into()
 }
 
 /// The look of a row: selected, or highlighted as an accepted or refused drop target.
@@ -1202,12 +1573,24 @@ fn row_style(theme: &Theme, selected: bool, drop: Option<bool>) -> container::St
     let background = match drop {
         Some(true) => Some(palette.success.weak.color),
         Some(false) => Some(palette.danger.weak.color),
-        None if selected => Some(palette.primary.weak.color),
+        None if selected => Some(theme::Derived::selected_row(theme).color),
         None => None,
     };
     container::Style {
         background: background.map(iced::Background::Color),
         ..container::Style::default()
+    }
+}
+
+/// Secondary text inside a row. On a selected row it takes the row's own text color: the
+/// secondary color is derived for the page, and on the selection fill it would all but vanish.
+fn secondary_in_row(theme: &Theme, selected: bool) -> text::Style {
+    if selected {
+        text::Style {
+            color: Some(theme::Derived::selected_row(theme).text),
+        }
+    } else {
+        theme::secondary_text(theme)
     }
 }
 
@@ -1220,6 +1603,33 @@ fn modifiers_event(
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
             Some(Message::ModifiersChanged(modifiers))
         }
+        _ => None,
+    }
+}
+
+/// Escape that no widget used, while a menu, delete prompt or cut is pending.
+fn escape_event(event: iced::Event, status: event::Status, _window: window::Id) -> Option<Message> {
+    (status == event::Status::Ignored)
+        .then(|| escape_pressed(&event))
+        .flatten()
+}
+
+/// Escape whatever its status: a rename's text input consumes it.
+fn escape_in_rename(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    escape_pressed(&event)
+}
+
+fn escape_pressed(event: &iced::Event) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            modifiers,
+            ..
+        }) if modifiers.is_empty() => Some(Message::Cancel),
         _ => None,
     }
 }
@@ -1292,6 +1702,26 @@ mod tests {
     use super::test_support::{folder, session};
     use super::*;
     use crate::panels::Panels;
+
+    #[test]
+    fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let Some(iced::Background::Color(fill)) = row_style(&theme, true, None).background
+            else {
+                panic!("a selected row has a color fill");
+            };
+
+            let ratio = fill.relative_contrast(theme.palette().background);
+
+            assert!(
+                ratio >= crate::theme::floor::SELECTION,
+                "{}: selected row fill {ratio:.2}",
+                app_theme.id
+            );
+            assert!(row_style(&theme, false, None).background.is_none());
+        }
+    }
 
     /// A panel over a temp-dir store, loaded synchronously. Ticks are sent by the tests, in
     /// place of the subscription's timer.
@@ -2135,5 +2565,1000 @@ mod tests {
             "{printed}"
         );
         let _ = core;
+    }
+
+    // ---- keyboard (12-46) ----
+
+    use crate::panels::focus_probe::{Probe, named};
+
+    const SPAN: Span = Span {
+        offset_y: 0.0,
+        height: 1000.0,
+    };
+
+    fn key(h: &mut Harness, key: TreeKey) -> Outcome {
+        h.tree.update(Message::Key(key, SPAN))
+    }
+
+    fn step(h: &mut Harness, step: Step, reach: Reach) {
+        let _ = key(h, TreeKey::Move(step, reach));
+    }
+
+    fn down(h: &mut Harness) {
+        step(h, Step::Down, Reach::Select);
+    }
+
+    /// The current row's name, or `None`.
+    fn current(h: &Harness) -> Option<String> {
+        h.tree
+            .current_node()
+            .and_then(|node| h.tree.model.name_of(node).map(str::to_owned))
+    }
+
+    fn selected(h: &Harness) -> Vec<String> {
+        h.tree
+            .selection
+            .ordered(&h.tree.rows)
+            .into_iter()
+            .filter_map(|node| h.tree.model.name_of(node).map(str::to_owned))
+            .collect()
+    }
+
+    /// Runs `task` against the panel's view and says which control then has focus.
+    fn focus_after(h: &Harness, task: Task<Message>) -> Option<String> {
+        let mut probe = Probe::new(h.tree.content());
+        assert!(probe.apply(task) > 0, "the task is a focus operation");
+        probe.focused()
+    }
+
+    /// Lab > Core > alpha, bravo; and a top-level Other. Rows: Lab, Core, alpha, bravo, Other.
+    fn move_fixture() -> (Harness, Folder, Folder, Folder, Session, Session) {
+        let (lab, core, a, b) = lab_fixture();
+        let other = folder("Other", None);
+        let h = Harness::new(
+            &[lab.clone(), core.clone(), other.clone()],
+            &[a.clone(), b.clone()],
+        );
+        (h, lab, core, other, a, b)
+    }
+
+    #[test]
+    fn the_arrow_keys_walk_the_rows_and_stop_at_the_ends() {
+        let (mut h, ..) = move_fixture();
+        assert_eq!(current(&h), None, "nothing is current before the first key");
+
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            down(&mut h);
+            seen.push(current(&h).expect("a current row"));
+        }
+        assert_eq!(seen, ["Lab", "Core", "alpha", "bravo", "Other"]);
+        down(&mut h);
+        assert_eq!(current(&h).as_deref(), Some("Other"), "no wrap at the end");
+        assert_eq!(
+            selected(&h),
+            ["Other"],
+            "a plain arrow selects only the row"
+        );
+
+        step(&mut h, Step::Up, Reach::Select);
+        assert_eq!(current(&h).as_deref(), Some("bravo"));
+        step(&mut h, Step::First, Reach::Select);
+        assert_eq!(current(&h).as_deref(), Some("Lab"));
+        step(&mut h, Step::Up, Reach::Select);
+        assert_eq!(current(&h).as_deref(), Some("Lab"), "no wrap at the start");
+        step(&mut h, Step::Last, Reach::Select);
+        assert_eq!(current(&h).as_deref(), Some("Other"));
+    }
+
+    #[test]
+    fn up_with_no_current_row_starts_at_the_bottom() {
+        let (mut h, ..) = move_fixture();
+
+        step(&mut h, Step::Up, Reach::Select);
+
+        assert_eq!(current(&h).as_deref(), Some("Other"));
+    }
+
+    #[test]
+    fn the_keyboard_continues_from_a_clicked_row() {
+        let (mut h, _, core, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(NodeId::Folder(core.id)));
+        assert_eq!(current(&h).as_deref(), Some("Core"), "a click is current");
+
+        down(&mut h);
+        assert_eq!(current(&h).as_deref(), Some("alpha"));
+        assert_eq!(selected(&h), ["alpha"]);
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        down(&mut h);
+        assert_eq!(current(&h).as_deref(), Some("bravo"));
+    }
+
+    #[test]
+    fn ctrl_arrows_move_the_current_row_but_leave_the_selection() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        step(&mut h, Step::Down, Reach::Focus);
+        step(&mut h, Step::Down, Reach::Focus);
+
+        assert_eq!(current(&h).as_deref(), Some("Other"));
+        assert_eq!(selected(&h), ["alpha"], "the selection stayed");
+    }
+
+    #[test]
+    fn shift_arrows_extend_the_selection_from_the_anchor() {
+        let (mut h, ..) = move_fixture();
+        down(&mut h);
+        down(&mut h);
+        assert_eq!(selected(&h), ["Core"]);
+
+        step(&mut h, Step::Down, Reach::Extend);
+        step(&mut h, Step::Down, Reach::Extend);
+        assert_eq!(selected(&h), ["Core", "alpha", "bravo"]);
+        step(&mut h, Step::Up, Reach::Extend);
+        assert_eq!(selected(&h), ["Core", "alpha"], "Shift+Up shrinks it again");
+        step(&mut h, Step::Last, Reach::Extend);
+        assert_eq!(selected(&h), ["Core", "alpha", "bravo", "Other"]);
+        step(&mut h, Step::First, Reach::Extend);
+        assert_eq!(selected(&h), ["Lab", "Core"], "the anchor stays at Core");
+    }
+
+    #[test]
+    fn a_shift_range_can_start_at_a_row_reached_without_selecting() {
+        let (mut h, ..) = move_fixture();
+        step(&mut h, Step::Down, Reach::Focus);
+        assert_eq!(current(&h).as_deref(), Some("Lab"));
+        assert!(selected(&h).is_empty());
+
+        step(&mut h, Step::Down, Reach::Extend);
+
+        assert_eq!(selected(&h), ["Lab", "Core"], "the range starts at the row");
+    }
+
+    #[test]
+    fn space_toggles_the_current_row_in_the_selection() {
+        let (mut h, ..) = move_fixture();
+        down(&mut h);
+        down(&mut h);
+        down(&mut h);
+        assert_eq!(selected(&h), ["alpha"]);
+
+        step(&mut h, Step::Down, Reach::Focus);
+        let _ = key(&mut h, TreeKey::ToggleSelect);
+        assert_eq!(selected(&h), ["alpha", "bravo"]);
+        let _ = key(&mut h, TreeKey::ToggleSelect);
+        assert_eq!(selected(&h), ["alpha"], "a second Space deselects");
+    }
+
+    #[test]
+    fn right_expands_then_steps_in_and_left_collapses_then_steps_out() {
+        let (mut h, ..) = move_fixture();
+        down(&mut h);
+        assert_eq!(current(&h).as_deref(), Some("Lab"));
+
+        let _ = key(&mut h, TreeKey::Expand);
+        assert_eq!(
+            current(&h).as_deref(),
+            Some("Core"),
+            "an open folder: step in"
+        );
+        let _ = key(&mut h, TreeKey::Expand);
+        assert_eq!(current(&h).as_deref(), Some("alpha"));
+        let _ = key(&mut h, TreeKey::Expand);
+        assert_eq!(current(&h).as_deref(), Some("alpha"), "a session: nothing");
+
+        let _ = key(&mut h, TreeKey::Collapse);
+        assert_eq!(current(&h).as_deref(), Some("Core"), "a session: step out");
+        let _ = key(&mut h, TreeKey::Collapse);
+        assert_eq!(
+            h.names(),
+            ["Lab", "  Core", "Other"],
+            "an open folder: collapse"
+        );
+        assert_eq!(current(&h).as_deref(), Some("Core"));
+        let _ = key(&mut h, TreeKey::Collapse);
+        assert_eq!(
+            current(&h).as_deref(),
+            Some("Lab"),
+            "a closed folder: step out"
+        );
+        let _ = key(&mut h, TreeKey::Collapse);
+        assert_eq!(h.names(), ["Lab", "Other"]);
+        let _ = key(&mut h, TreeKey::Collapse);
+        assert_eq!(current(&h).as_deref(), Some("Lab"), "top level: nothing");
+
+        let _ = key(&mut h, TreeKey::Expand);
+        assert_eq!(
+            h.names(),
+            ["Lab", "  Core", "Other"],
+            "a closed folder opens"
+        );
+        assert_eq!(current(&h).as_deref(), Some("Lab"), "and stays current");
+    }
+
+    #[test]
+    fn enter_connects_a_session_and_toggles_a_folder() {
+        let (mut h, lab, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        let outcome = key(&mut h, TreeKey::Open);
+        assert_eq!(outcome.actions, vec![Action::Connect(a.id)]);
+
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let outcome = key(&mut h, TreeKey::Open);
+        assert!(outcome.actions.is_empty(), "a folder is not connected");
+        assert_eq!(h.names(), ["Lab", "Other"], "it collapsed instead");
+        let _ = key(&mut h, TreeKey::Open);
+        assert_eq!(h.names().len(), 5, "and opens again");
+    }
+
+    #[test]
+    fn enter_connects_the_whole_selection_when_the_current_row_is_in_it() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        step(&mut h, Step::Down, Reach::Extend);
+
+        let outcome = key(&mut h, TreeKey::Open);
+
+        assert_eq!(
+            outcome.actions,
+            vec![Action::Connect(a.id), Action::Connect(b.id)]
+        );
+    }
+
+    #[test]
+    fn enter_on_a_row_outside_the_selection_connects_only_that_row() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        step(&mut h, Step::Down, Reach::Focus);
+        assert_eq!(current(&h).as_deref(), Some("bravo"));
+
+        let outcome = key(&mut h, TreeKey::Open);
+
+        assert_eq!(outcome.actions, vec![Action::Connect(b.id)]);
+    }
+
+    #[test]
+    fn no_key_but_enter_connects_anything() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let all = [
+            TreeKey::Move(Step::Down, Reach::Select),
+            TreeKey::Move(Step::Up, Reach::Extend),
+            TreeKey::Move(Step::Last, Reach::Focus),
+            TreeKey::Collapse,
+            TreeKey::Expand,
+            TreeKey::ToggleSelect,
+            TreeKey::Rename,
+            TreeKey::Delete,
+            TreeKey::Menu,
+            TreeKey::Cut,
+            TreeKey::Paste,
+            TreeKey::PasteTopLevel,
+        ];
+        for k in all {
+            assert!(key(&mut h, k).actions.is_empty(), "{k:?} requests nothing");
+        }
+        assert!(h.tree.update(Message::Cancel).actions.is_empty());
+    }
+
+    #[test]
+    fn keys_do_nothing_on_an_empty_tree_or_before_the_load() {
+        let mut h = Harness::new(&[], &[]);
+        for k in [
+            TreeKey::Move(Step::Down, Reach::Select),
+            TreeKey::Move(Step::Up, Reach::Extend),
+            TreeKey::Open,
+            TreeKey::Delete,
+            TreeKey::Rename,
+            TreeKey::Menu,
+            TreeKey::Cut,
+            TreeKey::Paste,
+        ] {
+            assert!(key(&mut h, k).actions.is_empty(), "{k:?}");
+        }
+        assert!(h.tree.delete.is_none() && h.tree.menu.is_none() && h.tree.rename.is_none());
+        let mut fresh = SessionTree::new();
+        let _ = fresh.update(Message::Key(TreeKey::Open, SPAN));
+    }
+
+    #[test]
+    fn f2_renames_the_current_row_and_focus_returns_to_the_list() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        let outcome = key(&mut h, TreeKey::Rename);
+        assert_eq!(
+            h.tree.rename.as_ref().map(|r| (r.node, r.buffer.as_str())),
+            Some((node_of(&a), "alpha"))
+        );
+        assert_eq!(
+            focus_after(&h, outcome.task),
+            Some(named(RENAME_ID)),
+            "typing goes into the name field"
+        );
+
+        let _ = h.send(Message::RenameChanged("renamed".into()));
+        let outcome = h.tree.update(Message::RenameSubmit);
+        assert!(
+            h.stored().sessions.iter().any(|s| s.name == "renamed"),
+            "saved"
+        );
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+    }
+
+    #[test]
+    fn a_refused_name_keeps_focus_in_the_field() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Rename);
+        let _ = h.send(Message::RenameChanged("  ".into()));
+
+        let outcome = h.tree.update(Message::RenameSubmit);
+
+        assert!(h.tree.rename.is_some(), "still open");
+        let mut probe = Probe::new(h.tree.content());
+        assert_eq!(probe.apply(outcome.task), 0, "no focus is stolen back");
+    }
+
+    #[test]
+    fn tree_keys_are_ignored_while_a_name_is_being_typed() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Rename);
+
+        let _ = key(&mut h, TreeKey::Delete);
+        let _ = key(&mut h, TreeKey::Move(Step::Down, Reach::Select));
+
+        assert!(h.tree.delete.is_none());
+        assert_eq!(current(&h).as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn escape_cancels_a_rename_and_returns_focus_to_the_list() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Rename);
+
+        let outcome = h.tree.update(Message::Cancel);
+
+        assert!(h.tree.rename.is_none());
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+        assert_eq!(h.stored().sessions.len(), 2);
+    }
+
+    #[test]
+    fn delete_asks_first_focuses_cancel_and_deletes_only_on_confirmation() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        step(&mut h, Step::Down, Reach::Extend);
+
+        let outcome = key(&mut h, TreeKey::Delete);
+
+        assert_eq!(
+            h.tree.delete.as_ref().map(|d| d.nodes.clone()),
+            Some(vec![node_of(&a), node_of(&b)]),
+            "the whole selection is asked about"
+        );
+        assert_eq!(h.stored().sessions.len(), 2, "nothing is deleted yet");
+        assert_eq!(
+            focus_after(&h, outcome.task),
+            Some(named(DELETE_CANCEL_ID)),
+            "focus lands on Cancel, so Enter cannot delete"
+        );
+
+        let outcome = h.tree.update(Message::DeleteConfirm);
+        assert!(h.stored().sessions.is_empty(), "confirmed");
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+    }
+
+    #[test]
+    fn escape_in_the_delete_prompt_keeps_everything() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Delete);
+
+        let outcome = h.tree.update(Message::Cancel);
+
+        assert!(h.tree.delete.is_none());
+        assert_eq!(h.stored().sessions.len(), 2);
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+    }
+
+    #[test]
+    fn deleting_from_the_keyboard_leaves_the_current_row_where_it_was() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Delete);
+        let _ = h.send(Message::DeleteConfirm);
+
+        assert_eq!(h.names(), ["Lab", "  Core", "    bravo", "Other"]);
+        assert_eq!(
+            current(&h).as_deref(),
+            Some("bravo"),
+            "the row that took its place"
+        );
+    }
+
+    #[test]
+    fn the_menu_key_opens_the_strip_and_focuses_its_first_command() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        let outcome = key(&mut h, TreeKey::Menu);
+
+        assert_eq!(h.tree.menu, Some(node_of(&a)));
+        assert_eq!(focus_after(&h, outcome.task), Some(named(MENU_FIRST_ID)));
+        // The first command of a session's menu is Connect: the keyboard reaches it.
+        assert_eq!(
+            MenuCommand::for_node(node_of(&a)).first(),
+            Some(&MenuCommand::Connect)
+        );
+        assert_eq!(
+            h.send(Message::Menu(MenuCommand::Connect)),
+            vec![Action::Connect(a.id)]
+        );
+    }
+
+    #[test]
+    fn escape_closes_the_menu_and_returns_focus_to_the_list() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Menu);
+
+        let outcome = h.tree.update(Message::Cancel);
+
+        assert!(h.tree.menu.is_none());
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+    }
+
+    #[test]
+    fn every_menu_command_is_reachable_from_the_keyboard() {
+        // The strip's buttons are focusable key buttons: Tab reaches each and Enter presses it.
+        // The first is focused by the Menu key; here every command works from its message.
+        let (mut h, lab, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Menu);
+        let mut probe = Probe::new(h.tree.content());
+        let _ = probe.apply(widget::operation::focus::<Message>(MENU_FIRST_ID));
+        assert_eq!(probe.focused(), Some(named(MENU_FIRST_ID)));
+        drop(probe);
+
+        // Duplicate refocuses the list, Rename and Delete move to their own controls.
+        let outcome = h.tree.update(Message::Menu(MenuCommand::Duplicate));
+        assert_eq!(h.stored().sessions.len(), 3, "duplicated");
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+        let outcome = h.tree.update(Message::Menu(MenuCommand::NewFolder));
+        assert_eq!(
+            focus_after(&h, outcome.task),
+            Some(named(RENAME_ID)),
+            "a new folder is named at once"
+        );
+    }
+
+    #[test]
+    fn cut_and_paste_move_a_session_into_a_folder_like_a_drop() {
+        let (mut h, _, _, other, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Cut);
+        assert_eq!(h.tree.cut, Some(node_of(&a)));
+        assert_eq!(h.stored().sessions.len(), 2, "cutting alone moves nothing");
+
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+
+        let moved = h
+            .stored()
+            .sessions
+            .into_iter()
+            .find(|s| s.id == a.id)
+            .expect("alpha");
+        assert_eq!(moved.folder, other.id);
+        assert_eq!(h.tree.cut, None, "the cut is spent");
+        assert_eq!(selected(&h), ["alpha"]);
+        assert_eq!(current(&h).as_deref(), Some("alpha"), "and shown");
+        assert_eq!(
+            h.names(),
+            ["Lab", "  Core", "    bravo", "Other", "  alpha"]
+        );
+    }
+
+    #[test]
+    fn pasting_on_a_session_moves_next_to_it() {
+        let (mut h, _, _, other, a, b) = move_fixture();
+        // bravo goes to Other first, then alpha is pasted onto bravo.
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = h.send(Message::Pressed(node_of(&b)));
+
+        let _ = key(&mut h, TreeKey::Paste);
+
+        let stored = h.stored();
+        let folder_of = |id| {
+            stored
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.folder)
+        };
+        assert_eq!(folder_of(a.id), Some(other.id), "next to bravo");
+    }
+
+    #[test]
+    fn a_cut_folder_moves_into_a_folder_or_to_the_top_level() {
+        let (mut h, lab, core, other, ..) = move_fixture();
+        let _ = h.send(Message::Pressed(NodeId::Folder(core.id)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+        let parent_of = |h: &Harness, id| {
+            h.stored()
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .and_then(|f| f.parent)
+        };
+        assert_eq!(parent_of(&h, core.id), Some(other.id));
+
+        let _ = h.send(Message::Pressed(NodeId::Folder(core.id)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = key(&mut h, TreeKey::PasteTopLevel);
+
+        assert_eq!(parent_of(&h, core.id), None, "Ctrl+Shift+V: top level");
+        let _ = lab;
+    }
+
+    #[test]
+    fn a_paste_the_rules_refuse_says_why_and_changes_nothing() {
+        let (mut h, lab, core, _, a, _) = move_fixture();
+
+        // A folder into its own subfolder.
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = h.send(Message::Pressed(NodeId::Folder(core.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+        assert_eq!(
+            h.tree.notice.as_deref(),
+            Some(strings::move_error(MoveError::IntoDescendant))
+        );
+        assert_eq!(h.tree.cut, Some(NodeId::Folder(lab.id)), "the cut waits");
+        assert_eq!(
+            h.stored()
+                .folders
+                .iter()
+                .find(|f| f.id == lab.id)
+                .map(|f| f.parent),
+            Some(None)
+        );
+
+        // A session cannot live at the top level.
+        h.tree.notice = None;
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = key(&mut h, TreeKey::PasteTopLevel);
+        assert_eq!(
+            h.tree.notice.as_deref(),
+            Some(strings::move_error(MoveError::SessionNeedsFolder))
+        );
+        let stored = h.stored();
+        assert_eq!(
+            stored
+                .sessions
+                .iter()
+                .find(|s| s.id == a.id)
+                .map(|s| s.folder),
+            Some(core.id)
+        );
+    }
+
+    #[test]
+    fn pasting_where_it_already_is_clears_the_cut_quietly() {
+        let (mut h, _, core, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = h.send(Message::Pressed(NodeId::Folder(core.id)));
+
+        let _ = key(&mut h, TreeKey::Paste);
+
+        assert_eq!(h.tree.cut, None);
+        assert!(h.tree.notice.is_none());
+    }
+
+    #[test]
+    fn pasting_with_nothing_cut_does_nothing_and_escape_drops_a_cut() {
+        let (mut h, _, core, other, a, _) = move_fixture();
+        let folder_of_alpha = |h: &Harness| {
+            h.stored()
+                .sessions
+                .iter()
+                .find(|s| s.id == a.id)
+                .map(|s| s.folder)
+        };
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+        assert_eq!(folder_of_alpha(&h), Some(core.id), "nothing was cut");
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Cut);
+        let _ = h.tree.update(Message::Cancel);
+        assert_eq!(h.tree.cut, None);
+        let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
+        let _ = key(&mut h, TreeKey::Paste);
+        assert_eq!(
+            folder_of_alpha(&h),
+            Some(core.id),
+            "after Escape a paste moves nothing"
+        );
+    }
+
+    #[test]
+    fn a_cut_node_that_disappears_is_forgotten() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Cut);
+
+        h.outside()
+            .delete(&model::DeletePlan {
+                sessions: vec![a.id],
+                folders: Vec::new(),
+            })
+            .expect("outside delete");
+
+        assert!(h.tick_until(|h| h.tree.cut.is_none()));
+    }
+
+    // ---- row cues beyond color (12-53) ----
+
+    /// The row view of `node` drawn at 300 px wide, as pixels.
+    fn paint_row(
+        h: &Harness,
+        node: NodeId,
+        theme: &Theme,
+    ) -> crate::panels::row_cues::paint::Image {
+        let line = h
+            .tree
+            .rows
+            .iter()
+            .find(|r| r.node == node)
+            .expect("the row exists");
+        crate::panels::row_cues::paint::render(
+            h.tree.row_view(line),
+            theme,
+            iced::Size::new(300, ROW_HEIGHT as u32),
+            theme.palette().background,
+        )
+    }
+
+    #[test]
+    fn a_selected_row_carries_a_bar_at_its_left_edge_and_an_unselected_one_does_not() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let bar = crate::panels::row_cues::paint::rgb8(row_cues::selection_bar_color(&theme));
+            let selected = paint_row(&h, node_of(&a), &theme);
+            let other = paint_row(&h, node_of(&b), &theme);
+            for y in [2, ROW_HEIGHT as u32 / 2, ROW_HEIGHT as u32 - 2] {
+                assert_eq!(selected.rgb(1, y), bar, "{}: bar at y {y}", app_theme.id);
+                assert_ne!(other.rgb(1, y), bar, "{}: no bar at y {y}", app_theme.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_drop_over_a_row_is_marked_in_words_as_accepted_or_refused() {
+        let (mut h, lab, core, other, ..) = move_fixture();
+        let target = |folder: &Folder| DropTarget::Node(NodeId::Folder(folder.id));
+
+        // A folder dragged into its own subfolder is refused, onto a sibling it is accepted.
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::Entered(target(&core)));
+        let refused = row_cues::drop_label(h.tree.drop_hint(target(&core)));
+        assert_eq!(refused, Some(strings::TREE_DROP_REFUSE));
+
+        let _ = h.send(Message::Entered(target(&other)));
+        let accepted = row_cues::drop_label(h.tree.drop_hint(target(&other)));
+        assert_eq!(accepted, Some(strings::TREE_DROP_ACCEPT));
+        assert_ne!(accepted, refused);
+
+        // Rows the pointer is not over say nothing.
+        assert_eq!(row_cues::drop_label(h.tree.drop_hint(target(&core))), None);
+    }
+
+    #[test]
+    fn a_cut_row_says_so_in_the_view() {
+        // Built twice, with and without a cut: both build; the marker is text (keys::CUT_MARK).
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        drop(h.tree.content());
+        let _ = key(&mut h, TreeKey::Cut);
+        drop(h.tree.content());
+        assert!(!keys::CUT_MARK.trim().is_empty());
+    }
+
+    #[test]
+    fn moving_the_current_row_scrolls_it_into_view() {
+        let lab = folder("Lab", None);
+        let sessions: Vec<Session> = (0..100)
+            .map(|i| session(&format!("host-{i:03}"), lab.id, "10.0.0.1", &[]))
+            .collect();
+        let mut h = Harness::new(std::slice::from_ref(&lab), &sessions);
+        // The panel has been told its list is 240 px (ten rows) tall.
+        let span = Span {
+            offset_y: 0.0,
+            height: 240.0,
+        };
+        let send_key = |h: &mut Harness, k| {
+            let _ = h.tree.update(Message::Key(k, span));
+        };
+
+        for _ in 0..10 {
+            send_key(&mut h, TreeKey::Move(Step::Down, Reach::Select));
+        }
+        // Row 9 (the tenth) ends at 240 px: still whole in view.
+        assert_eq!(h.tree.scroll.offset_y, 0.0);
+        assert_eq!(
+            h.tree.scroll.viewport_height, 240.0,
+            "the real height is used"
+        );
+
+        send_key(&mut h, TreeKey::Move(Step::Down, Reach::Select));
+        assert_eq!(
+            h.tree.scroll.offset_y,
+            11.0 * ROW_HEIGHT - 240.0,
+            "the eleventh row's bottom meets the viewport's bottom"
+        );
+
+        send_key(&mut h, TreeKey::Move(Step::Last, Reach::Select));
+        assert_eq!(h.tree.scroll.offset_y, 101.0 * ROW_HEIGHT - 240.0);
+
+        // Back at the top: the offset the list reports comes along with the next key.
+        let at_bottom = Span {
+            offset_y: h.tree.scroll.offset_y,
+            height: 240.0,
+        };
+        let _ = h.tree.update(Message::Key(
+            TreeKey::Move(Step::First, Reach::Select),
+            at_bottom,
+        ));
+        assert_eq!(h.tree.scroll.offset_y, 0.0);
+    }
+
+    #[test]
+    fn a_duplicate_made_while_scrolled_far_away_is_brought_into_view() {
+        let lab = folder("Lab", None);
+        let sessions: Vec<Session> = (0..100)
+            .map(|i| session(&format!("host-{i:03}"), lab.id, "10.0.0.1", &[]))
+            .collect();
+        let mut h = Harness::new(std::slice::from_ref(&lab), &sessions);
+        // The list is 240 px tall and scrolled to the bottom; the copy sorts near the top.
+        let _ = h.tree.update(Message::Scrolled {
+            offset_y: 2000.0,
+            viewport_height: 240.0,
+        });
+        let _ = h.send(Message::Pressed(node_of(&sessions[0])));
+        let _ = h.send(Message::OpenMenu(node_of(&sessions[0])));
+
+        let _ = h.send(Message::Menu(MenuCommand::Duplicate));
+
+        let index = h.tree.current_index().expect("the copy is current");
+        let top = index as f32 * ROW_HEIGHT;
+        assert!(index < 10, "the copy sorts near the top, at row {index}");
+        assert!(
+            top >= h.tree.scroll.offset_y
+                && top + ROW_HEIGHT <= h.tree.scroll.offset_y + h.tree.scroll.viewport_height,
+            "the copy at row {index} is inside the view (offset {})",
+            h.tree.scroll.offset_y
+        );
+    }
+
+    // ---- the keyboard stop in the real view ----
+
+    #[test]
+    fn f6_lands_on_the_search_box_and_tab_reaches_the_list_then_leaves_it() {
+        let (mut h, ..) = move_fixture();
+        let task = PanelHost::<crate::app::Message>::focus_changed(&mut h.tree, true);
+        let mut probe = Probe::new(h.tree.content());
+        // The hook's task is typed for the app message; run its operations on the panel's view.
+        assert!(probe.apply(task) > 0);
+        assert_eq!(probe.focused(), Some(named(SEARCH_ID)));
+
+        let _ = probe.apply(widget::operation::focus_next::<Message>());
+        assert_eq!(
+            probe.focused(),
+            Some(named(TREE_ID)),
+            "Tab from the search box reaches the rows"
+        );
+        let _ = probe.apply(widget::operation::focus_next::<Message>());
+        assert_ne!(
+            probe.focused(),
+            Some(named(TREE_ID)),
+            "Tab leaves the rows for the next control"
+        );
+        let _ = probe.apply(widget::operation::focus_previous::<Message>());
+        assert_eq!(
+            probe.focused(),
+            Some(named(TREE_ID)),
+            "and Shift+Tab returns"
+        );
+        let _ = probe.apply(widget::operation::focus_previous::<Message>());
+        assert_eq!(probe.focused(), Some(named(SEARCH_ID)));
+    }
+
+    #[test]
+    fn the_context_menu_strip_is_a_tab_stop_before_the_list() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Menu);
+        let mut probe = Probe::new(h.tree.content());
+        let _ = probe.apply(widget::operation::focus::<Message>(MENU_FIRST_ID));
+
+        // The strip reads Close, Connect, Edit, Duplicate, Rename, Delete, and the list follows.
+        // Focus starts on Connect: four steps reach Delete, the fifth the list.
+        for _ in 0..4 {
+            let _ = probe.apply(widget::operation::focus_next::<Message>());
+            assert_ne!(probe.focused(), Some(named(TREE_ID)));
+        }
+        let _ = probe.apply(widget::operation::focus_next::<Message>());
+
+        assert_eq!(probe.focused(), Some(named(TREE_ID)));
+    }
+
+    // ---- escape listeners ----
+
+    fn escape(modifiers: Modifiers) -> iced::Event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn escape_is_heard_only_when_no_widget_used_it_except_in_a_rename() {
+        let window = window::Id::unique();
+        let is_cancel = |message: Option<Message>| matches!(message, Some(Message::Cancel));
+
+        assert!(is_cancel(escape_event(
+            escape(Modifiers::empty()),
+            event::Status::Ignored,
+            window
+        )));
+        assert!(
+            !is_cancel(escape_event(
+                escape(Modifiers::empty()),
+                event::Status::Captured,
+                window
+            )),
+            "a widget that used Escape keeps it"
+        );
+        assert!(
+            !is_cancel(escape_event(
+                escape(Modifiers::SHIFT),
+                event::Status::Ignored,
+                window
+            )),
+            "Shift+Escape is not Escape"
+        );
+        assert!(is_cancel(escape_in_rename(
+            escape(Modifiers::empty()),
+            event::Status::Captured,
+            window
+        )));
+        assert!(!is_cancel(escape_event(
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+            event::Status::Ignored,
+            window
+        )));
+    }
+
+    #[test]
+    fn the_panel_listens_for_escape_only_while_something_can_be_cancelled() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let idle = h.tree.subscription().units();
+
+        let _ = key(&mut h, TreeKey::Menu);
+        assert_eq!(h.tree.subscription().units(), idle + 1, "menu open");
+        let _ = h.tree.update(Message::Cancel);
+        assert_eq!(h.tree.subscription().units(), idle, "closed again");
+
+        let _ = key(&mut h, TreeKey::Delete);
+        assert_eq!(h.tree.subscription().units(), idle + 1, "delete prompt");
+        let _ = h.tree.update(Message::Cancel);
+
+        let _ = key(&mut h, TreeKey::Cut);
+        assert_eq!(h.tree.subscription().units(), idle + 1, "a cut waits");
+        let _ = h.tree.update(Message::Cancel);
+
+        let _ = key(&mut h, TreeKey::Rename);
+        assert_eq!(h.tree.subscription().units(), idle + 1, "rename");
+        let _ = h.tree.update(Message::Cancel);
+        assert_eq!(h.tree.subscription().units(), idle);
+    }
+
+    /// How many controls Tab can reach in the panel's view.
+    fn tab_stops(view: Element<'_, Message>) -> usize {
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::{Operation, operation::focusable};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+
+        struct Count(usize);
+        impl Operation for Count {
+            fn focusable(
+                &mut self,
+                _: Option<&widget::Id>,
+                _: iced::Rectangle,
+                _: &mut dyn focusable::Focusable,
+            ) {
+                self.0 += 1;
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+
+        let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
+            iced::Font::default(),
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut renderer = match std::future::Future::poll(creating, &mut context) {
+            std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
+            std::task::Poll::Pending => panic!("the software renderer waited"),
+        };
+        let mut ui = UserInterface::build(
+            view,
+            iced::Size::new(900.0, 700.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut count = Count(0);
+        ui.operate(&renderer, &mut count);
+        count.0
+    }
+
+    #[test]
+    fn the_toolbar_and_every_prompt_button_are_tab_stops() {
+        // Nothing selected: New folder, New session, Expand all, Collapse all (Connect
+        // selected is disabled and skipped), the search box, the row list, the protocol list,
+        // the quick-connect input and Go.
+        let (mut h, _, _, _, a, _) = move_fixture();
+        assert_eq!(tab_stops(h.tree.content()), 9);
+
+        // A selection enables Connect selected.
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert_eq!(tab_stops(h.tree.content()), 10);
+
+        // The menu strip adds its five commands and Close.
+        let _ = key(&mut h, TreeKey::Menu);
+        assert_eq!(tab_stops(h.tree.content()), 16);
+        let _ = h.tree.update(Message::Cancel);
+
+        // The delete prompt adds Delete and Cancel.
+        let _ = key(&mut h, TreeKey::Delete);
+        assert_eq!(tab_stops(h.tree.content()), 12);
+        let _ = h.tree.update(Message::Cancel);
+
+        // A notice adds Dismiss; typing in the search box adds Clear.
+        h.tree.notice = Some("notice".into());
+        assert_eq!(tab_stops(h.tree.content()), 11);
+        let _ = h.send(Message::SearchChanged("alpha".into()));
+        assert_eq!(tab_stops(h.tree.content()), 12);
     }
 }

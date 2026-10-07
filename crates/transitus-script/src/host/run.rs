@@ -262,4 +262,36 @@ mod tests {
         assert_eq!(*backend.0.lock().expect("lock"), ["api.version"]);
         assert_eq!(log.lines(), [(LogStream::Output, "9".to_owned())]);
     }
+
+    /// 12-2: a forwarded run (the CLI to a running GUI, as the owner) is held to the script's
+    /// API scopes before anything leaves the process.
+    #[test]
+    fn a_forwarded_call_without_its_scope_never_reaches_the_backend() {
+        let fixture = Fixture::new();
+        let backend = Arc::new(ForwardingBackend::default());
+        let host = ScriptHost::with_backend(backend.clone(), EngineRegistry::builtin());
+        let denied = write_script(
+            fixture.dir.path(),
+            "denied.lua",
+            "transitus.tabs.send_text{ tab = 1, text = 'x' }",
+        );
+        let granted = write_script(
+            fixture.dir.path(),
+            "granted.lua",
+            "-- transitus:capabilities\n-- api = [\"tabs:write\"]\n\
+             transitus.tabs.send_text{ tab = 1, text = 'x' }",
+        );
+        let log = Arc::new(MemoryLog::default());
+
+        let err = host
+            .run(fixture.request(&denied, log.clone()))
+            .expect_err("no scope");
+        assert!(backend.0.lock().expect("lock").is_empty());
+        host.run(fixture.request(&granted, log.clone()))
+            .expect("granted");
+
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+        assert!(err.message.contains("tabs:write"), "{err}");
+        assert_eq!(*backend.0.lock().expect("lock"), ["tabs.send_text"]);
+    }
 }

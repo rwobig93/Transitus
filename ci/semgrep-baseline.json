@@ -1,0 +1,85 @@
+{
+  "comment": "Triaged Semgrep findings that scripts/semgrep_gate.py accepts, per rule name and file with the accepted count; explained in ci/semgrep-baseline.md. Keep entries sorted.",
+  "rules": {
+    "arbitrary-sleep": {
+      "disposition": "false positive",
+      "reason": "20 ms retry while the Windows named pipe of the local API is busy (ERROR_PIPE_BUSY), at most 50 times; not attacker-controlled timing",
+      "files": {
+        "examples/python/transitus/_transport.py": 1
+      }
+    },
+    "args-os": {
+      "disposition": "false positive",
+      "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions",
+      "files": {
+        "crates/transitus-app/src/run_script.rs": 1,
+        "crates/transitus-cli/src/lib.rs": 1
+      }
+    },
+    "current-exe": {
+      "disposition": "accept",
+      "reason": "portable-mode detection, the updater and the script launchers locate the running binary (one site is a unit test); same-user only, never a trust decision on the path",
+      "files": {
+        "crates/transitus-app/src/automation/python.rs": 1,
+        "crates/transitus-cli/src/detach.rs": 1,
+        "crates/transitus-cli/src/environment.rs": 1,
+        "crates/transitus-core/src/paths.rs": 1,
+        "crates/transitus-update/src/install/mod.rs": 2,
+        "crates/transitus-update/src/install/msi.rs": 1
+      }
+    },
+    "insecure-hashes": {
+      "disposition": "accept",
+      "reason": "SHA-1 is mandated by the RA2 VNC security type (RFB RSA-AES); it is not used for integrity or signatures elsewhere",
+      "files": {
+        "crates/transitus-rfb/src/security/ra2.rs": 1
+      }
+    },
+    "missing-user-entrypoint": {
+      "disposition": "accept",
+      "reason": "CI-only test-server images (xrdp, wayvnc, x11vnc) that need root to start their servers; never shipped",
+      "files": {
+        "ci/rdp-xrdp.Dockerfile": 1,
+        "ci/vnc-wayvnc.Dockerfile": 1,
+        "ci/vnc-x11vnc.Dockerfile": 1
+      }
+    },
+    "private-key": {
+      "disposition": "false positive",
+      "reason": "PEM header names in doc comments of the key loader; no key material",
+      "files": {
+        "crates/transitus-ssh/src/keys.rs": 1
+      }
+    },
+    "temp-dir": {
+      "disposition": "accept",
+      "reason": "three unit tests, and the Python run directory (random name, 0700, create-new)",
+      "files": {
+        "crates/transitus-app/src/dialogs/session_editor/protocol_tabs.rs": 1,
+        "crates/transitus-core/src/logging/init.rs": 1,
+        "crates/transitus-script/src/python/run_dir.rs": 1,
+        "crates/transitus-update/src/install/msi.rs": 1
+      }
+    },
+    "unsafe-usage": {
+      "disposition": "accept",
+      "informational": true,
+      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
+      "files": {
+        "crates/transitus-app/src/monitors/windows.rs": 5,
+        "crates/transitus-app/src/os_contrast/windows.rs": 2,
+        "crates/transitus-script/src/python/limits_unix.rs": 1,
+        "crates/transitus-script/src/python/limits_windows.rs": 25,
+        "crates/transitus-script/src/rpc/transport_windows.rs": 14,
+        "crates/transitus-ssh/src/fido/windows_hid.rs": 3,
+        "crates/transitus-ssh/src/fido/windows_webauthn.rs": 8,
+        "crates/transitus-ssh/src/gssapi/sspi.rs": 6,
+        "crates/transitus-ssh/src/gssapi/system_gss.rs": 9,
+        "crates/transitus-ssh/src/smartcard/windows_cng/native.rs": 20,
+        "crates/transitus-term/benches/scrollback_memory.rs": 4,
+        "crates/transitus-update/src/install/msi.rs": 5,
+        "scripts/perf-review/rust/perf_support.rs": 1
+      }
+    }
+  }
+}

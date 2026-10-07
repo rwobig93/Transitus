@@ -37,7 +37,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use iced::widget::{self, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::button_bar::{
     BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, NoScriptEngine, ScriptHooks,
@@ -51,14 +51,21 @@ use transitus_core::variables::{
     VariableResolver,
 };
 use transitus_vault::{EntryKind, Vault, VaultError};
+use zeroize::Zeroizing;
 
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::widgets::key_button::{KeyButton, key_button};
+use crate::widgets::key_select::key_select;
 use crate::workspace::TabId;
 
 const PANEL_ID: &str = "button-bars";
+/// The bar picker, the control that takes keyboard focus when the panel is focused (F6).
+const PICKER_ID: widget::Id = widget::Id::new("button-bars-picker");
+/// Import, the always-enabled button that takes that focus while there is no bar to pick.
+const IMPORT_ID: widget::Id = widget::Id::new("button-bars-import");
 /// Rotating backups kept per bar, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
 const TEXT_SIZE: f32 = 12.0;
@@ -158,7 +165,8 @@ impl std::fmt::Debug for SendPlan {
 struct Pending {
     button: String,
     prompts: Vec<PromptSpec>,
-    values: Vec<String>,
+    /// Typed answers, which may be passwords; wiped when the form ends (12-4).
+    values: Vec<Zeroizing<String>>,
     plan: SendPlan,
 }
 
@@ -175,13 +183,14 @@ impl std::fmt::Display for BarChoice {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Message {
     /// A button of the shown bar, by position.
     Pressed(usize),
     BarPicked(BarChoice),
     UseDefault,
     MakeDefault,
+    /// A prompt value changed (may be a password: never printed, see `Debug`).
     PromptEdited(usize, String),
     PromptSubmitted,
     PromptCancelled,
@@ -191,6 +200,25 @@ pub enum Message {
     Import,
     ClipboardRead(Option<String>),
     DismissNotice,
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pressed(index) => f.debug_tuple("Pressed").field(index).finish(),
+            Self::BarPicked(choice) => f.debug_tuple("BarPicked").field(choice).finish(),
+            Self::UseDefault => f.write_str("UseDefault"),
+            Self::MakeDefault => f.write_str("MakeDefault"),
+            Self::PromptEdited(index, _) => write!(f, "PromptEdited({index}, <redacted>)"),
+            Self::PromptSubmitted => f.write_str("PromptSubmitted"),
+            Self::PromptCancelled => f.write_str("PromptCancelled"),
+            Self::Resume(plan) => f.debug_tuple("Resume").field(plan).finish(),
+            Self::Export => f.write_str("Export"),
+            Self::Import => f.write_str("Import"),
+            Self::ClipboardRead(text) => f.debug_tuple("ClipboardRead").field(text).finish(),
+            Self::DismissNotice => f.write_str("DismissNotice"),
+        }
+    }
 }
 
 /// The stores the panel persists through.
@@ -325,7 +353,8 @@ impl ButtonBarPanel {
                     .as_mut()
                     .and_then(|pending| pending.values.get_mut(index))
                 {
-                    *slot = value;
+                    // The old text is wiped as it is replaced; the new text moves in unchanged.
+                    *slot = Zeroizing::new(value);
                 }
             }
             Message::PromptSubmitted => {
@@ -381,7 +410,7 @@ impl ButtonBarPanel {
                         button: button.label,
                         values: prompts
                             .iter()
-                            .map(|prompt| prompt.default.clone())
+                            .map(|prompt| Zeroizing::new(prompt.default.clone()))
                             .collect(),
                         prompts,
                         plan,
@@ -505,6 +534,16 @@ impl ButtonBarPanel {
         }
     }
 
+    /// The control F6 focuses: the bar picker, or Import when there is no bar to pick (a list
+    /// with no options is not focusable).
+    fn focus_target(&self) -> widget::Id {
+        if self.bars.is_empty() {
+            IMPORT_ID
+        } else {
+            PICKER_ID
+        }
+    }
+
     fn content(&self) -> Element<'_, Message> {
         let mut body = column![self.switcher()].spacing(GAP);
         if let Some(notice) = &self.notice {
@@ -549,7 +588,8 @@ impl ButtonBarPanel {
             .is_some_and(|session| self.assignments.has_override(session));
         let shown = self.shown().is_some();
         row![
-            pick_list(choices, selected, Message::BarPicked)
+            key_select(choices, selected, Message::BarPicked)
+                .id(PICKER_ID)
                 .placeholder(strings::BUTTON_BARS_CHOOSE)
                 .text_size(TEXT_SIZE)
                 .width(Length::Fill),
@@ -565,7 +605,7 @@ impl ButtonBarPanel {
                 strings::BUTTON_BARS_EXPORT,
                 shown.then_some(Message::Export)
             ),
-            small_button(strings::BUTTON_BARS_IMPORT, Some(Message::Import)),
+            key_small(strings::BUTTON_BARS_IMPORT, Some(Message::Import)).id(IMPORT_ID),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center)
@@ -623,12 +663,15 @@ fn sleep(delay: Duration, plan: SendPlan) -> Task<Message> {
     )
 }
 
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(TEXT_SIZE))
+fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
+    key_button(text(label.to_owned()).size(TEXT_SIZE))
         .padding([2.0, 6.0])
         .style(button::secondary)
         .on_press_maybe(on_press)
-        .into()
+}
+
+fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
+    key_small(label, on_press).into()
 }
 
 impl PanelHost<crate::app::Message> for ButtonBarPanel {
@@ -650,6 +693,14 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::ButtonBar)
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
+        if focused {
+            widget::operation::focus(self.focus_target())
+        } else {
+            Task::none()
+        }
     }
 }
 
@@ -892,13 +943,38 @@ mod tests {
         );
         let pending = panel.pending.as_ref().expect("asks");
         assert_eq!(pending.prompts.len(), 1, "one prompt per label");
-        assert_eq!(pending.values, ["10"]);
+        assert_eq!(
+            pending
+                .values
+                .iter()
+                .map(|value| value.as_str())
+                .collect::<Vec<_>>(),
+            ["10"]
+        );
 
         let _ = panel.update(Message::PromptEdited(0, "42".into()), &sink);
         let _ = panel.update(Message::PromptSubmitted, &sink);
 
         assert_eq!(sink.written(), b"vlan 42 42\r");
         assert!(panel.pending.is_none());
+    }
+
+    /// 12-4: the typed values are held in wiping types and never printed.
+    #[test]
+    fn typed_prompt_values_are_zeroizing_and_never_show_up_in_debug_output() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &[T]) {}
+        let printed = format!("{:?}", Message::PromptEdited(0, "hunter2".into()));
+        assert!(!printed.contains("hunter2"), "{printed}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("V", send("{prompt:Id}"))])]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel.update(Message::PromptEdited(0, "hunter2".into()), &sink);
+        let pending = panel.pending.as_ref().expect("asks");
+        assert_zeroize_on_drop(&pending.values);
+        assert_eq!(pending.values[0].as_str(), "hunter2");
     }
 
     #[test]
@@ -1033,6 +1109,55 @@ mod tests {
                 .notice
                 .as_deref()
                 .is_some_and(|notice| notice.contains("backup") && notice.contains("Not imported"))
+        );
+    }
+
+    /// The widget that holds keyboard focus after the panel's `focus_changed(true)` task ran
+    /// against its real view.
+    fn focused_after_focus_gained(panel: &mut ButtonBarPanel) -> Option<String> {
+        use crate::panels::focus_probe::Probe;
+
+        let gained = PanelHost::focus_changed(panel, true);
+        let mut probe = Probe::new(PanelHost::view(panel));
+        probe.apply(gained);
+        probe.focused()
+    }
+
+    #[test]
+    fn focusing_the_panel_lands_on_the_bar_picker() {
+        use crate::panels::focus_probe::named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(
+            &dir,
+            vec![bar(
+                "Ops",
+                &[("Up", ButtonAction::RunScriptHook(ScriptHookId("up".into())))],
+            )],
+        );
+
+        assert_eq!(
+            focused_after_focus_gained(&mut panel),
+            Some(named("button-bars-picker"))
+        );
+        let lost = PanelHost::focus_changed(&mut panel, false);
+        assert_eq!(
+            crate::panels::focus_probe::Probe::new(PanelHost::view(&panel)).apply(lost),
+            0,
+            "losing focus does not touch widgets"
+        );
+    }
+
+    #[test]
+    fn focusing_the_panel_without_bars_lands_on_import() {
+        use crate::panels::focus_probe::named;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, Vec::new());
+
+        assert_eq!(
+            focused_after_focus_gained(&mut panel),
+            Some(named("button-bars-import"))
         );
     }
 }

@@ -5,12 +5,14 @@
 # exact same code path - the one documented exception is `cargo audit`, called directly
 # because xtask has no `audit` subcommand yet.
 #
-# GitLab Secret Detection is included below (free tier, self-managed and SaaS). GitLab SAST
-# (Semgrep analyzer) is deliberately NOT included - see the comment further down for the
-# confirmed coverage gap and sources checked at implementation time.
+# GitLab Secret Detection and GitLab SAST (Semgrep analyzer, free tier) are included below. The
+# SAST analyzer covers the Python client and the JavaScript examples but not Rust; Rust (plus the
+# CI Dockerfiles) is scanned by the Semgrep OSS job in ci/semgrep.yml - see the SAST comment
+# further down.
 
 include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
+  - template: Jobs/SAST.gitlab-ci.yml
 
 # The Secret-Detection template above ships with no `tags:`, so pin it to our Docker runner
 # instead of relying on an untagged/default runner that may not exist on this self-managed
@@ -35,20 +37,40 @@ secret_detection:
   variables:
     SECRETS_ANALYZER_VERSION: "7"
 
-# --- GitLab SAST / Semgrep: documented gap, not a silent no-op -------------------------------
-# Checked at implementation (2026-09-28) against docs.gitlab.com/user/application_security/sast/:
-# the Semgrep-based SAST analyzer (`Jobs/SAST.gitlab-ci.yml`) does NOT support Rust - Rust
-# appears only under "Languages with GitLab Advanced SAST support only", and Advanced SAST is
-# an Ultimate-tier feature (GITLAB_ADVANCED_SAST_ENABLED). Per D3 this pipeline assumes
-# Free-tier features only on a self-managed instance of unconfirmed paid-tier status, so
-# Advanced SAST cannot be assumed available. Including the standard SAST template against a
-# pure-Rust workspace would add a job that never actually analyzes any source file, giving a
-# false sense of coverage - so it is intentionally left out here. Re-evaluate if: (a) the
-# instance is confirmed Ultimate-tier (enable Advanced SAST for Rust), or (b) the workspace
-# gains a Semgrep-supported language (JS/TS/Python/etc.) worth scanning on its own.
+# --- GitLab SAST (Python and JavaScript) and the Rust gap -------------------------------------
+# The Semgrep-based analyzer in `Jobs/SAST.gitlab-ci.yml` does NOT route `.rs` files - Rust
+# appears only under the GitLab Advanced SAST languages, an Ultimate-tier beta feature
+# (GITLAB_ADVANCED_SAST_ENABLED), re-confirmed 2026-10-01 against
+# docs.gitlab.com/user/application_security/sast/. Per D3 this pipeline assumes Free-tier
+# features only, so Rust is scanned by `sast:semgrep-rust` (ci/semgrep.yml, Semgrep OSS with a
+# triaged baseline). Condition (b) of the earlier "documented gap" is now met: the workspace has
+# Python (examples/python, the shipped client) and JavaScript (examples/js), which the template
+# scans through its `semgrep-sast` job.
+#
+# Template notes, checked 2026-10-01 against the template source on gitlab.com/gitlab-org/gitlab:
+# - AST_ENABLE_MR_PIPELINES makes the analyzer jobs run in merge request pipelines; without it
+#   they only run in branch pipelines, and workflow:rules in .gitlab-ci.yml allows branch
+#   pipelines for the default branch only.
+# - The analyzer image is `$SECURE_ANALYZERS_PREFIX/semgrep:$SAST_ANALYZER_IMAGE_TAG`, tracked
+#   by major version (6), not by digest - the same deliberate exception as Secret Detection
+#   above: the analyzer's value is its current rules. The Semgrep OSS job below, whose results
+#   gate a baseline, is pinned by digest instead.
+# - The template jobs are `allow_failure: true` (findings land in the MR security widget and
+#   the report artifact; they do not block the pipeline) and carry no `tags:`, so the analyzer is
+#   pinned to our Docker runner here.
+# - SAST_EXCLUDED_PATHS keeps the template default (spec, test, tests, tmp) and adds build
+#   output, vendored third-party code and fuzz projects.
 # cargo-deny (license/advisory/source policy) and cargo-audit (RustSec advisories) below are
-# this workspace's actual supply-chain security jobs for Rust code, run every pipeline plus
-# nightly per D3/security.md section 9.
+# this workspace's supply-chain security jobs for Rust code, run every pipeline plus nightly per
+# D3/security.md section 9.
+
+variables:
+  AST_ENABLE_MR_PIPELINES: "true"
+  SAST_EXCLUDED_PATHS: "$DEFAULT_SAST_EXCLUDED_PATHS, target, vendor, fuzz"
+
+semgrep-sast:
+  tags:
+    - general
 
 # --- Shared job templates ---------------------------------------------------------------------
 
@@ -61,6 +83,15 @@ secret_detection:
     # the registry/git/bin caches land inside $CI_PROJECT_DIR, where GitLab's Docker-executor
     # `cache:` can actually upload/download them between pipeline runs.
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
+    # CI builds each tree once, so incremental artefacts only cost disk and time (24 GB on a
+    # full local workspace build). Local developer builds keep incremental on.
+    CARGO_INCREMENTAL: "0"
+  # Registry and git checkouts only: target/ is not cached. The runner has no shared cache
+  # server, so every concurrency slot kept a cache volume plus a build volume, each holding a
+  # full target/, and restoring it cost minutes (215 s in pipeline 857 test:linux) for little
+  # compile time saved. Without a shared cache server each slot keeps its own local cache, so
+  # every job pushes (registry only, small): a slot that pulled an old archive with target/
+  # replaces it on its next run.
   cache:
     key:
       files:
@@ -68,19 +99,29 @@ secret_detection:
     paths:
       - .cargo/registry
       - .cargo/git
-      - target
     policy: pull-push
 
 # Windows runs on a persistent, shell-executor host (docs/dev/windows-runner.md): there is no
-# container to reset between jobs, so the Cargo registry cache and target/ directory already
-# survive on disk between pipeline runs without a GitLab `cache:` upload/download round-trip -
-# intentionally no `cache:` block here, just relying on the host's persistent working
-# directory. Script lines are plain PowerShell with no PS7-only syntax (no `??`, no `&&`
-# pipeline chaining) so they run unchanged whether the runner is registered with
-# `--shell powershell` (Windows PowerShell 5.1, the documented default) or `--shell pwsh`.
+# container to reset between jobs, so the Cargo registry survives on disk (under the SYSTEM
+# profile's .cargo) without a GitLab `cache:` upload/download round-trip - intentionally no
+# `cache:` block here. target/ does NOT survive: GitLab's default GIT_CLEAN_FLAGS (-ffdx)
+# removes it when the next job fetches sources, and the last job's target/ would otherwise sit
+# on disk once per concurrent slot, so after_script removes it. GitLab uploads artifacts AFTER
+# after_script runs, so the cleanup keeps target/package/dist, the one directory Windows jobs
+# publish from (package:msi and package:zip in ci/package.yml); build:windows publishes
+# nothing. A new Windows job publishing from another target/ path must extend this cleanup.
+# Script lines are plain PowerShell with no PS7-only syntax (no `??`, no `&&` pipeline
+# chaining) so they run unchanged whether the runner is registered with `--shell powershell`
+# (Windows PowerShell 5.1, the documented default) or `--shell pwsh`.
 .windows_job:
   tags:
     - windows
+  variables:
+    # Same reason as .linux_job: one build per tree, so incremental artefacts are pure cost.
+    CARGO_INCREMENTAL: "0"
+  after_script:
+    - if (Test-Path target) { Get-ChildItem target -Force | Where-Object { $_.Name -ne 'package' } | Remove-Item -Recurse -Force }
+    - if (Test-Path target/package) { Get-ChildItem target/package -Force | Where-Object { $_.Name -ne 'dist' } | Remove-Item -Recurse -Force }
 
 .rules_mr_main:
   rules:

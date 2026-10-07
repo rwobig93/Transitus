@@ -586,3 +586,51 @@ fn a_tls_only_session_keeps_its_reader_when_the_policy_forbids_the_fallback() {
         ]
     );
 }
+
+/// 12-49: the status bar says whether the display holds the keyboard once the session is up
+/// and the display is the tab body, and says nothing before that.
+#[test]
+fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let main = windows.main_window();
+    let cue = |rdp: &RdpSessions, windows: &WindowModes| {
+        let display = windows
+            .workspace(main)
+            .and_then(|workspace| workspace.tabs().find(|t| t.id() == tab))
+            .and_then(|tab| tab.content().display());
+        rdp.entries
+            .get(&tab)
+            .and_then(|entry| entry.keyboard_cue(display))
+    };
+    assert_eq!(cue(&rdp, &windows), None, "not connected yet");
+
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 1,
+            event: RdpEvent::State(TransportState::Connected),
+        },
+        &mut windows,
+    );
+    assert_eq!(cue(&rdp, &windows), Some(false));
+
+    let display = windows
+        .workspace_mut(main)
+        .and_then(|workspace| workspace.display_mut(tab))
+        .expect("display");
+    let claim = display.claim_message(transitus_display::Modifiers::default());
+    let _ = display.update(claim);
+    assert_eq!(cue(&rdp, &windows), Some(true), "captured");
+
+    let display = windows
+        .workspace_mut(main)
+        .and_then(|workspace| workspace.display_mut(tab))
+        .expect("display");
+    let _ = display.release_keyboard();
+    assert_eq!(cue(&rdp, &windows), Some(false), "released");
+
+    // The bar itself builds with the cue.
+    assert!(rdp.bar(&windows, main).is_some());
+}

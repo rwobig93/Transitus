@@ -26,6 +26,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use zeroize::Zeroizing;
+
 use crate::button_bar::Segment;
 use crate::logging::Secret;
 use crate::model::CredentialRef;
@@ -215,9 +217,23 @@ impl SessionContext {
 
 /// The answers to a button's prompts for one send, by label; a label asked twice in one
 /// string is asked once.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Answers are typed by the user and may be passwords, so `Debug` lists only the labels,
+/// each with [`REDACTED`] in place of its value (11-1). The values are wiped when dropped
+/// (12-4).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct PromptAnswers {
-    answers: HashMap<String, String>,
+    answers: HashMap<String, Zeroizing<String>>,
+}
+
+impl fmt::Debug for PromptAnswers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut labels: Vec<&str> = self.answers.keys().map(String::as_str).collect();
+        labels.sort_unstable();
+        f.debug_map()
+            .entries(labels.into_iter().map(|label| (label, REDACTED)))
+            .finish()
+    }
 }
 
 impl PromptAnswers {
@@ -231,11 +247,12 @@ impl PromptAnswers {
     }
 
     pub fn set(&mut self, label: &str, value: &str) {
-        self.answers.insert(label.to_owned(), value.to_owned());
+        self.answers
+            .insert(label.to_owned(), Zeroizing::new(value.to_owned()));
     }
 
     pub fn get(&self, label: &str) -> Option<&str> {
-        self.answers.get(label).map(String::as_str)
+        self.answers.get(label).map(|value| value.as_str())
     }
 }
 
@@ -304,9 +321,13 @@ impl fmt::Debug for ResolvedString {
     }
 }
 
-/// One piece of a resolved string before the secrets are filled in.
+/// One piece of a resolved string before the secrets are filled in. The bytes may hold a
+/// prompted answer, so they are wiped when dropped (12-4).
 enum Part {
-    Plain { wire: Vec<u8>, log: String },
+    Plain {
+        wire: Zeroizing<Vec<u8>>,
+        log: String,
+    },
     Vault(CredentialRef),
 }
 
@@ -326,11 +347,11 @@ impl VariableResolver<'_> {
         for segment in segments {
             match segment {
                 Segment::Text(text) => parts.push(Part::Plain {
-                    wire: text.as_bytes().to_vec(),
+                    wire: Zeroizing::new(text.as_bytes().to_vec()),
                     log: text.clone(),
                 }),
                 Segment::Key(key) => parts.push(Part::Plain {
-                    wire: key.bytes(),
+                    wire: Zeroizing::new(key.bytes()),
                     log: format!("{{key:{key}}}"),
                 }),
                 Segment::Delay(_) => {}
@@ -340,7 +361,7 @@ impl VariableResolver<'_> {
                         .value(*builtin)
                         .ok_or(ResolveError::Unavailable(*builtin))?;
                     parts.push(Part::Plain {
-                        wire: value.clone().into_bytes(),
+                        wire: Zeroizing::new(value.clone().into_bytes()),
                         log: value,
                     });
                 }
@@ -350,7 +371,7 @@ impl VariableResolver<'_> {
                         .get(&prompt.label)
                         .ok_or_else(|| ResolveError::Unanswered(prompt.label.clone()))?;
                     parts.push(Part::Plain {
-                        wire: value.as_bytes().to_vec(),
+                        wire: Zeroizing::new(value.as_bytes().to_vec()),
                         // Typed by the user, and may well be a password: never logged either.
                         log: REDACTED.to_owned(),
                     });
@@ -360,23 +381,46 @@ impl VariableResolver<'_> {
                 }
             }
         }
-        let mut wire = Vec::new();
+        // Fetch the passwords before the output buffer exists, then size it exactly: a growing
+        // `Vec` would leave unwiped copies of the secret behind in its old allocations (12-4).
+        let mut passwords = Vec::new();
+        for part in &parts {
+            if let Part::Vault(credential) = part {
+                passwords.push(self.secrets.password(*credential).map_err(|source| {
+                    ResolveError::Secret {
+                        credential: *credential,
+                        source,
+                    }
+                })?);
+            }
+        }
+        let size = parts
+            .iter()
+            .map(|part| match part {
+                Part::Plain { wire, .. } => wire.len(),
+                Part::Vault(_) => 0,
+            })
+            .sum::<usize>()
+            + passwords
+                .iter()
+                .map(|password| password.expose_secret().len())
+                .sum::<usize>();
+        let mut wire = Vec::with_capacity(size);
         let mut log = String::new();
-        for part in parts {
+        let mut passwords = passwords.iter();
+        for part in &parts {
             match part {
                 Part::Plain {
                     wire: bytes,
                     log: text,
                 } => {
-                    wire.extend_from_slice(&bytes);
-                    log.push_str(&text);
+                    wire.extend_from_slice(bytes);
+                    log.push_str(text);
                 }
-                Part::Vault(credential) => {
-                    let password = self
-                        .secrets
-                        .password(credential)
-                        .map_err(|source| ResolveError::Secret { credential, source })?;
-                    wire.extend_from_slice(password.expose_secret().as_bytes());
+                Part::Vault(_) => {
+                    if let Some(password) = passwords.next() {
+                        wire.extend_from_slice(password.expose_secret().as_bytes());
+                    }
                     log.push_str(REDACTED);
                 }
             }
@@ -545,6 +589,49 @@ mod tests {
 
         assert_eq!(wire(&resolved), b"enable topsecret");
         assert_eq!(resolved.log_text(), "enable ***");
+    }
+
+    #[test]
+    fn prompt_answers_debug_shows_labels_but_never_values() {
+        let mut answers = PromptAnswers::default();
+        answers.set("Enable", "topsecret");
+        answers.set("VLAN", "10");
+
+        let debug = format!("{answers:?}");
+
+        assert_eq!(debug, r#"{"Enable": "***", "VLAN": "***"}"#);
+        assert!(!debug.contains("topsecret"), "debug output: {debug}");
+    }
+
+    /// 12-4: the answers are held in wiping types (a plain `String` here stops compiling).
+    #[test]
+    fn prompt_answers_are_held_in_zeroizing_buffers() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        let mut answers = PromptAnswers::default();
+        answers.set("Enable", "topsecret");
+        let stored = answers.answers.get("Enable").expect("stored");
+        assert_zeroize_on_drop(stored);
+        assert_eq!(stored.as_str(), "topsecret");
+        // Replacing an answer drops (and so wipes) the previous value.
+        answers.set("Enable", "other");
+        assert_eq!(answers.get("Enable"), Some("other"));
+    }
+
+    #[test]
+    fn several_vault_references_and_text_resolve_in_order_into_one_buffer() {
+        let credential = CredentialRef::random();
+        let vault = Vault::new(credential);
+        let text = format!("a{{vault:{0}}}-{{host}}-{{vault:{0}}}z", credential.0);
+
+        let resolved =
+            resolve_with(&text, &context(), &vault, &PromptAnswers::default()).expect("resolves");
+
+        assert_eq!(
+            String::from_utf8(wire(&resolved)).expect("utf8"),
+            format!("a{PASSWORD}-10.0.0.1-{PASSWORD}z")
+        );
+        assert_eq!(resolved.log_text(), "a***-10.0.0.1-***z");
+        assert_eq!(vault.reads(), 2);
     }
 
     #[test]

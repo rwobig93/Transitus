@@ -362,6 +362,8 @@ fn a_headless_run_has_no_tabs_and_no_vault() {
     let script = lab.script(
         "live.lua",
         r#"
+        -- transitus:capabilities
+        -- api = ["tabs:read", "tabs:write", "vault:list"]
         print(#transitus.tabs.list())
         local ok, err = pcall(transitus.tabs.send_text, { tab = 1, text = "x" })
         print(ok, string.find(tostring(err), "no tab 1 is open", 1, true) ~= nil)
@@ -383,7 +385,8 @@ fn with_nothing_serving_the_endpoint_the_run_is_headless() {
     lab.endpoint = Some(test_endpoint(lab.dir.path()));
     let script = lab.script(
         "folder.lua",
-        "print(transitus.folders.create{ name = 'Scheduled' }.name)",
+        "-- transitus:capabilities\n-- api = [\"sessions:write\"]\n\
+         print(transitus.folders.create{ name = 'Scheduled' }.name)",
     );
 
     let (exit, log) = lab.run(&[&script.to_string_lossy()]);
@@ -405,6 +408,8 @@ fn against_a_running_gui_every_call_goes_to_its_api_and_shows_up_at_once() {
     let script = lab.script(
         "live.lua",
         r#"
+        -- transitus:capabilities
+        -- api = ["sessions:write", "tabs:write"]
         local folder = transitus.folders.create{ name = "Live" }
         local session = transitus.sessions.create{
             folder = folder.id, name = "from-cli",
@@ -466,12 +471,16 @@ fn the_run_timeout_abandons_a_call_the_gui_is_still_waiting_on() {
     let lab = Lab::next_to(&gui);
     let script = lab.script(
         "wait.lua",
-        "transitus.tabs.wait_for{ tab = 1, pattern = 'never', timeout_ms = 600000 }",
+        "-- transitus:capabilities\n-- api = [\"tabs:read\"]\n\
+         transitus.tabs.wait_for{ tab = 1, pattern = 'never', timeout_ms = 600000 }",
     );
     let started = Instant::now();
 
     let (exit, log) = lab.run(&[&script.to_string_lossy(), "--timeout", "1"]);
-    let after = lab.script("after.lua", "print(#transitus.tabs.list())");
+    let after = lab.script(
+        "after.lua",
+        "-- transitus:capabilities\n-- api = [\"tabs:read\"]\nprint(#transitus.tabs.list())",
+    );
     let (next, next_log) = lab.run(&[&after.to_string_lossy()]);
 
     assert_eq!(exit, Exit::TimedOut, "{log}");
@@ -489,6 +498,7 @@ fn two_headless_runs_on_one_store_serialize_on_the_store_lock() {
     let holder = lab.script(
         "holder.lua",
         r#"-- transitus:capabilities
+-- api = ["sessions:write"]
 -- filesystem = ["signals"]
 transitus.folders.create{ name = "First" }
 transitus.fs.write{ path = "signals/started", text = "1" }
@@ -500,7 +510,11 @@ while not released do
 end
 "#,
     );
-    let second = lab.script("second.lua", "transitus.folders.create{ name = 'Second' }");
+    let second = lab.script(
+        "second.lua",
+        "-- transitus:capabilities\n-- api = [\"sessions:write\"]\n\
+         transitus.folders.create{ name = 'Second' }",
+    );
     let data = lab.data().to_string_lossy().into_owned();
     let first = std::thread::spawn({
         let (holder, data) = (holder.to_string_lossy().into_owned(), data.clone());
@@ -541,7 +555,11 @@ end
 #[test]
 fn a_held_store_lock_is_waited_for_up_to_lock_wait() {
     let lab = Lab::new();
-    let script = lab.script("one.lua", "transitus.folders.create{ name = 'One' }");
+    let script = lab.script(
+        "one.lua",
+        "-- transitus:capabilities\n-- api = [\"sessions:write\"]\n\
+         transitus.folders.create{ name = 'One' }",
+    );
     let data = lab.data().to_string_lossy().into_owned();
     let lock = StoreLock::acquire(&lab.data(), Duration::ZERO).expect("lock");
     let release = std::thread::spawn(move || {

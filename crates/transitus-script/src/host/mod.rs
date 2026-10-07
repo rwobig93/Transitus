@@ -12,12 +12,16 @@
 //! # Security
 //!
 //! This is the sandbox boundary for Lua and JavaScript (security.md section 1, "script sandbox
-//! escape"); Python is outside it by design (8-7). Engines start with no filesystem, process or
-//! network access. A manifest re-grants explicit allow-lists only - folders (canonicalized, so
-//! `..` and symlinks cannot leave them), programs, `host:port` endpoints and vault entries -
-//! and anything else fails with `PermissionDenied`. A vault secret reaches a script only
-//! through [`RunContext::resolve_secret`] for an entry its manifest lists, and engines hand it
-//! over as an opaque value that can be sent to a tab but not printed. Memory, steps and wall
+//! escape"); Python is outside it by design (8-7). Engines start with no filesystem, process,
+//! network or automation API access (only `api.version`). A manifest re-grants explicit
+//! allow-lists only - API scopes (12-2, the local API's [`crate::rpc::Scope`] vocabulary),
+//! folders (canonicalized, so `..` and symlinks cannot leave them), programs, `host:port`
+//! endpoints and vault entries - and anything else fails with `PermissionDenied`. An RDP drive
+//! share a script saves must also lie inside its folders. The API scopes are reach: see
+//! [`Manifest`] for what `sessions:write` and `tabs:write` hand over. A vault secret reaches a
+//! script only through [`RunContext::resolve_secret`] for an entry its manifest lists, and
+//! engines hand it over as an opaque value that can be sent to a tab but not printed. Memory,
+//! steps and wall
 //! clock are limited per run; the host enforces the wall clock and cancellation around every
 //! blocking call itself, since an engine's interrupt only fires between script operations
 //! (a single long native call, such as one huge string operation, runs to its end first).

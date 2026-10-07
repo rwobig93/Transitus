@@ -25,11 +25,11 @@ use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId,
 };
 
-use super::Message;
 use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
 use super::store::{EditorContext, References, jump_loops};
+use super::{Message, NAME_ID};
 use crate::panels::session_tree::validate_name;
 use crate::strings;
 
@@ -397,6 +397,7 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             general.name.clone(),
             move || {
                 text_input(strings::EDITOR_PLACEHOLDER_NAME, &name)
+                    .id(NAME_ID)
                     .on_input(|v| Message::Edit(Edit::Name(v)))
                     .into()
             },
@@ -465,7 +466,8 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         },
     ));
     if context.credentials.is_empty() {
-        content = content.push(text(strings::EDITOR_NO_CREDENTIALS).style(text::secondary));
+        content =
+            content.push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
     }
 
     if is_network {

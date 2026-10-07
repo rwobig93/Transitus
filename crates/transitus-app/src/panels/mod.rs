@@ -30,7 +30,10 @@
 //! panel when it becomes visible or hidden (docked, or shown as the overlay) and when it gains
 //! or loses focus. They run after each framework message and once from [`Panels::sync`], which
 //! `App::boot` calls so panels that start visible hear about it. A hook may return a `Task`,
-//! for example to focus a text input.
+//! for example to focus a text input. A panel that can take keyboard input implements
+//! `focus_changed(true)` with an `operation::focus` on its first control (give it an `Id`), or F6
+//! would leave no widget focused; losing focus needs no task. The framework marks the focused
+//! panel with a `>` before the title and a 2 px frame (`view::panel_header`, `focus_frame`).
 //!
 //! # What the framework guarantees
 //!
@@ -46,7 +49,15 @@
 //! |------|--------|
 //! | Ctrl+Alt+Left, Ctrl+Alt+Right, Ctrl+Alt+Down | Show or hide the left, right or bottom slot |
 //! | F6, Shift+F6 | Move focus to the next or previous panel, and out to the workspace |
+//! | Tab, Shift+Tab | While a panel has focus (not the workspace): move focus to the next or previous field, see `dialogs::focus` |
+//! | Ctrl+Alt+Shift+Left, Right | Move the divider of the focused, docked panel's side slot: the left slot grows towards the right and shrinks towards the left, the right slot the other way round |
+//! | Ctrl+Alt+Shift+Up, Down | The same for the bottom slot: Up grows it, Down shrinks it |
 //! | Escape | Close the auto-hide overlay |
+//!
+//! A resize step is [`RESIZE_STEP`] logical pixels, clamped like a drag, and acts on the slot of
+//! the panel F6 focused (a panel that is only an overlay has no divider). The chords of the
+//! toolbar and status bar (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP)
+//! are in `chrome_keys`.
 
 // 6-2: the button bar panel.
 pub mod button_bar_panel;
@@ -57,6 +68,9 @@ pub mod sftp_panel;
 pub mod state;
 // 6-1: the multi-session send panel.
 pub mod command_panel;
+#[cfg(test)]
+pub(crate) mod focus_probe;
+pub(crate) mod row_cues;
 mod view;
 
 use std::any::Any;
@@ -124,7 +138,33 @@ impl Slot {
             Slot::Bottom => position.y,
         }
     }
+
+    /// How moving the slot's divider towards `heading` changes its size: `1.0` grows it, `-1.0`
+    /// shrinks it, `None` when the divider does not move that way (a side slot's divider moves
+    /// left and right only, the bottom slot's up and down). Matches the drag: a left slot grows
+    /// as its divider moves right, the right and bottom slots as theirs move left and up.
+    fn resize_sign(self, heading: Heading) -> Option<f32> {
+        match (self, heading) {
+            (Slot::Left, Heading::Right) | (Slot::Right, Heading::Left) => Some(1.0),
+            (Slot::Left, Heading::Left) | (Slot::Right, Heading::Right) => Some(-1.0),
+            (Slot::Bottom, Heading::Up) => Some(1.0),
+            (Slot::Bottom, Heading::Down) => Some(-1.0),
+            _ => None,
+        }
+    }
 }
+
+/// The way a slot's divider is moved from the keyboard (the arrow key pressed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heading {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// How far one key press moves a slot's divider, in logical pixels.
+pub const RESIZE_STEP: f32 = 24.0;
 
 /// A stable, unique panel identifier, also the key of the panel's saved preferences.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -218,6 +258,8 @@ pub enum Message {
     PointerMoved(Point),
     /// The pointer button was released while a resize was in progress.
     ResizeEnded,
+    /// The resize shortcut moved the divider of the focused panel's slot by [`RESIZE_STEP`].
+    ResizeDivider(Heading),
 }
 
 /// The panels of the main window: the registered hosts plus the dock state around them.
@@ -316,6 +358,17 @@ impl<M: Send + 'static> Panels<M> {
         host.downcast_mut()
     }
 
+    /// Shows or hides the titles beside the icons of the left and right edge tabs and saves the
+    /// choice (12-56). The saved layout file can also set it (`edge_labels`).
+    #[allow(
+        dead_code,
+        reason = "the toggle for a settings screen row; the layout file sets it today"
+    )]
+    pub fn set_edge_labels(&mut self, on: bool) {
+        self.dock.set_edge_labels(on);
+        self.persist();
+    }
+
     /// The dock state, for reading which panels are docked, collapsed, focused or overlaid.
     #[allow(dead_code, reason = "API for panels that read the dock state")]
     pub fn dock(&self) -> &Dock {
@@ -346,6 +399,20 @@ impl<M: Send + 'static> Panels<M> {
             }
             Message::ResizeEnded => {
                 self.dock.end_resize();
+            }
+            Message::ResizeDivider(heading) => {
+                // The slot of the panel with keyboard focus, when that panel is docked: the
+                // keyboard has no pointer to say which divider it means.
+                let slot = self
+                    .dock
+                    .focus()
+                    .filter(|id| self.dock.is_docked(id))
+                    .and_then(|id| self.dock.slot_of(id));
+                if let Some(slot) = slot
+                    && let Some(sign) = slot.resize_sign(heading)
+                {
+                    self.dock.resize_by(slot, sign * RESIZE_STEP);
+                }
             }
         }
         self.persist();
@@ -440,28 +507,73 @@ enum Event {
     Focused(bool),
 }
 
+/// The panel framework's keyboard chords, without the Escape that closes an overlay (that one
+/// depends on whether a widget used the key). One definition: [`shortcut`] acts on it and the
+/// terminal's reserved keys (`reserved_keys`) ask it, so a chord added here is never also sent
+/// to a remote host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chord {
+    /// Move a slot's divider.
+    Resize(Heading),
+    /// Show or hide a slot.
+    ToggleSlot(Slot),
+    FocusNext,
+    FocusPrevious,
+}
+
+impl Chord {
+    /// The chord a key stands for; key repeat and focus status play no part.
+    pub fn of(key: &Key, modifiers: keyboard::Modifiers) -> Option<Self> {
+        let Key::Named(named) = key else { return None };
+        let slot_chord = modifiers.control() && modifiers.alt() && !modifiers.shift();
+        let resize_chord =
+            modifiers.control() && modifiers.alt() && modifiers.shift() && !modifiers.logo();
+        let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
+        match named {
+            Named::ArrowLeft if resize_chord => Some(Self::Resize(Heading::Left)),
+            Named::ArrowRight if resize_chord => Some(Self::Resize(Heading::Right)),
+            Named::ArrowUp if resize_chord => Some(Self::Resize(Heading::Up)),
+            Named::ArrowDown if resize_chord => Some(Self::Resize(Heading::Down)),
+            Named::ArrowLeft if slot_chord => Some(Self::ToggleSlot(Slot::Left)),
+            Named::ArrowRight if slot_chord => Some(Self::ToggleSlot(Slot::Right)),
+            Named::ArrowDown if slot_chord => Some(Self::ToggleSlot(Slot::Bottom)),
+            Named::F6 if plain && modifiers.shift() => Some(Self::FocusPrevious),
+            Named::F6 if plain => Some(Self::FocusNext),
+            _ => None,
+        }
+    }
+
+    fn message(self) -> Message {
+        match self {
+            Self::Resize(heading) => Message::ResizeDivider(heading),
+            Self::ToggleSlot(slot) => Message::ToggleSlot(slot),
+            Self::FocusNext => Message::FocusNext,
+            Self::FocusPrevious => Message::FocusPrevious,
+        }
+    }
+}
+
 /// The framework message a key press stands for, if any. Escape only counts when no widget
 /// used it (for example to leave a text input).
 pub fn shortcut(event: &keyboard::Event, status: event::Status) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
         modifiers,
-        repeat: false,
+        repeat,
         ..
     } = event
     else {
         return None;
     };
-    let Key::Named(named) = key else { return None };
-    let slot_chord = modifiers.control() && modifiers.alt() && !modifiers.shift();
+    if let Some(chord) = Chord::of(key, *modifiers) {
+        // Holding the resize chord keeps resizing; every other shortcut fires once per press.
+        return (!*repeat || matches!(chord, Chord::Resize(_))).then(|| chord.message());
+    }
     let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
-    match named {
-        Named::ArrowLeft if slot_chord => Some(Message::ToggleSlot(Slot::Left)),
-        Named::ArrowRight if slot_chord => Some(Message::ToggleSlot(Slot::Right)),
-        Named::ArrowDown if slot_chord => Some(Message::ToggleSlot(Slot::Bottom)),
-        Named::F6 if plain && modifiers.shift() => Some(Message::FocusPrevious),
-        Named::F6 if plain => Some(Message::FocusNext),
-        Named::Escape if plain && !modifiers.shift() && status == event::Status::Ignored => {
+    match key {
+        Key::Named(Named::Escape)
+            if !*repeat && plain && !modifiers.shift() && status == event::Status::Ignored =>
+        {
             Some(Message::DismissOverlay)
         }
         _ => None,
@@ -677,6 +789,68 @@ mod tests {
         );
     }
 
+    /// What F6 does to the real panels: each one it lands on gets a task that really focuses a
+    /// control in that panel's own view, and focus can come back with Shift+F6.
+    #[test]
+    fn f6_focus_lands_on_a_control_of_each_panel_and_shift_f6_returns() {
+        use super::button_bar_panel::ButtonBarPanel;
+        use super::command_panel::CommandPanel;
+        use super::focus_probe::{Probe, named};
+        use crate::automation::panel::ScriptsPanel;
+
+        // The control each panel focuses, by panel id. The button bar has no bars here, so its
+        // picker is empty (not focusable) and Import takes the focus.
+        let expected = |panel: &PanelId| match panel.as_str() {
+            "command-panel" => named("command-panel-input"),
+            "button-bars" => named("button-bars-import"),
+            "scripts" => named("scripts-refresh"),
+            other => panic!("unexpected panel {other}"),
+        };
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels
+            .register(CommandPanel::new(), Slot::Bottom)
+            .expect("command panel");
+        panels
+            .register(ButtonBarPanel::default(), Slot::Bottom)
+            .expect("button bars");
+        panels
+            .register(ScriptsPanel::default(), Slot::Bottom)
+            .expect("scripts");
+
+        // Runs the task a focus move returned against the view of the panel that now has focus.
+        let focused_control = |panels: &Panels<crate::app::Message>, task| {
+            let focus = panels.dock().focus().expect("a panel has focus").clone();
+            let view = match focus.as_str() {
+                "command-panel" => panels.host::<CommandPanel>(&focus).expect("host").view(),
+                "button-bars" => panels.host::<ButtonBarPanel>(&focus).expect("host").view(),
+                _ => panels.host::<ScriptsPanel>(&focus).expect("host").view(),
+            };
+            let mut probe = Probe::new(view);
+            probe.apply(task);
+            (focus, probe.focused())
+        };
+
+        let mut visited = Vec::new();
+        for _ in 0..3 {
+            let task = panels.update(Message::FocusNext);
+            let (focus, control) = focused_control(&panels, task);
+            assert_eq!(control, Some(expected(&focus)), "F6 onto {focus}");
+            visited.push(focus);
+        }
+        visited.sort();
+        visited.dedup();
+        assert_eq!(visited.len(), 3, "F6 visited every panel: {visited:?}");
+
+        // Next F6 leaves the panels for the workspace: no panel is focused.
+        let _ = panels.update(Message::FocusNext);
+        assert_eq!(panels.dock().focus(), None);
+
+        // Shift+F6 from the workspace comes back into the last panel, on its control.
+        let task = panels.update(Message::FocusPrevious);
+        let (focus, control) = focused_control(&panels, task);
+        assert_eq!(control, Some(expected(&focus)), "Shift+F6 onto {focus}");
+    }
+
     #[test]
     fn the_slot_shortcut_toggles_the_slot() {
         let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
@@ -770,6 +944,161 @@ mod tests {
             *repeat = true;
         }
         assert!(shortcut(&repeated, ignored).is_none());
+    }
+
+    fn resize_shortcut(key: Named) -> keyboard::Event {
+        press(
+            Key::Named(key),
+            Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+        )
+    }
+
+    fn size_of(panels: &Panels<()>, slot: Slot) -> f32 {
+        panels.dock().layout().slot(slot).size
+    }
+
+    #[test]
+    fn the_resize_shortcut_names_the_way_the_divider_moves() {
+        let ignored = event::Status::Ignored;
+        for (key, heading) in [
+            (Named::ArrowLeft, Heading::Left),
+            (Named::ArrowRight, Heading::Right),
+            (Named::ArrowUp, Heading::Up),
+            (Named::ArrowDown, Heading::Down),
+        ] {
+            let message = shortcut(&resize_shortcut(key), ignored).expect("resize chord");
+            assert!(
+                matches!(message, Message::ResizeDivider(h) if h == heading),
+                "{key:?} -> {message:?}"
+            );
+        }
+
+        // Ctrl+Alt+arrow still shows or hides the slot; the resize chord is not that.
+        assert!(matches!(
+            shortcut(&slot_shortcut(Named::ArrowLeft), ignored),
+            Some(Message::ToggleSlot(Slot::Left))
+        ));
+        assert!(shortcut(&slot_shortcut(Named::ArrowUp), ignored).is_none());
+        for modifiers in [
+            Modifiers::CTRL | Modifiers::SHIFT,
+            Modifiers::ALT | Modifiers::SHIFT,
+            Modifiers::SHIFT,
+            Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT | Modifiers::LOGO,
+        ] {
+            assert!(
+                shortcut(&press(Key::Named(Named::ArrowLeft), modifiers), ignored).is_none(),
+                "{modifiers:?}"
+            );
+        }
+
+        // Holding the chord keeps resizing; holding the slot chord does not toggle repeatedly.
+        let held = |mut event: keyboard::Event| {
+            if let keyboard::Event::KeyPressed { repeat, .. } = &mut event {
+                *repeat = true;
+            }
+            event
+        };
+        assert!(shortcut(&held(resize_shortcut(Named::ArrowRight)), ignored).is_some());
+        assert!(shortcut(&held(slot_shortcut(Named::ArrowRight)), ignored).is_none());
+    }
+
+    #[test]
+    fn the_resize_shortcut_moves_the_focused_panels_divider_like_a_drag() {
+        for (slot, grow, shrink, across) in [
+            (Slot::Left, Heading::Right, Heading::Left, Heading::Up),
+            (Slot::Right, Heading::Left, Heading::Right, Heading::Down),
+            (Slot::Bottom, Heading::Up, Heading::Down, Heading::Left),
+        ] {
+            let mut panels = panels_with(&[("tree", slot)]);
+            let _ = panels.update(Message::FocusNext);
+            let start = size_of(&panels, slot);
+
+            let _ = panels.update(Message::ResizeDivider(grow));
+            assert_eq!(
+                size_of(&panels, slot),
+                start + RESIZE_STEP,
+                "{slot:?} grows"
+            );
+            let _ = panels.update(Message::ResizeDivider(shrink));
+            let _ = panels.update(Message::ResizeDivider(shrink));
+            assert_eq!(
+                size_of(&panels, slot),
+                start - RESIZE_STEP,
+                "{slot:?} shrinks"
+            );
+            let _ = panels.update(Message::ResizeDivider(across));
+            assert_eq!(
+                size_of(&panels, slot),
+                start - RESIZE_STEP,
+                "{slot:?}: a divider does not move {across:?}"
+            );
+
+            // The same result as dragging the handle by one step the same way.
+            let mut dragged = panels_with(&[("tree", slot)]);
+            let _ = dragged.update(Message::ResizeStarted(slot));
+            let (from, to) = match slot {
+                Slot::Left => (100.0, 100.0 + RESIZE_STEP),
+                Slot::Right | Slot::Bottom => (100.0, 100.0 - RESIZE_STEP),
+            };
+            let _ = dragged.update(Message::PointerMoved(Point::new(from, from)));
+            let _ = dragged.update(Message::PointerMoved(Point::new(to, to)));
+            let _ = dragged.update(Message::ResizeEnded);
+            let mut stepped = panels_with(&[("tree", slot)]);
+            let _ = stepped.update(Message::FocusNext);
+            let _ = stepped.update(Message::ResizeDivider(grow));
+            assert_eq!(size_of(&stepped, slot), size_of(&dragged, slot), "{slot:?}");
+        }
+    }
+
+    #[test]
+    fn keyboard_resizing_stays_in_the_slot_bounds_and_is_saved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panels = panels_with(&[("tree", Slot::Left)]);
+        panels.load_persisted(dir.path());
+        let _ = panels.update(Message::FocusNext);
+        let saved = || {
+            LayoutStore::open(dir.path())
+                .expect("open")
+                .load()
+                .layout
+                .left
+                .size
+        };
+
+        let _ = panels.update(Message::ResizeDivider(Heading::Right));
+        assert_eq!(saved(), Slot::Left.default_size() + RESIZE_STEP);
+
+        for _ in 0..100 {
+            let _ = panels.update(Message::ResizeDivider(Heading::Right));
+        }
+        assert_eq!(size_of(&panels, Slot::Left), Slot::Left.max_size());
+        assert_eq!(saved(), Slot::Left.max_size());
+        for _ in 0..100 {
+            let _ = panels.update(Message::ResizeDivider(Heading::Left));
+        }
+        assert_eq!(size_of(&panels, Slot::Left), Slot::Left.min_size());
+    }
+
+    #[test]
+    fn the_resize_shortcut_needs_a_focused_panel_that_is_docked() {
+        // Nothing has keyboard focus: the keyboard cannot say which divider it means.
+        let mut panels = panels_with(&[("tree", Slot::Left)]);
+        let start = size_of(&panels, Slot::Left);
+        let _ = panels.update(Message::ResizeDivider(Heading::Right));
+        assert_eq!(size_of(&panels, Slot::Left), start);
+
+        // A focused panel that is only an overlay has no divider.
+        let _ = panels.update(Message::TogglePinned(id("tree")));
+        assert_eq!(panels.dock().plan(Slot::Left).overlay, Some(id("tree")));
+        let _ = panels.update(Message::ResizeDivider(Heading::Right));
+        assert_eq!(size_of(&panels, Slot::Left), start);
+
+        // Another slot's panel is left alone.
+        let mut two = panels_with(&[("tree", Slot::Left), ("log", Slot::Bottom)]);
+        let _ = two.update(Message::FocusNext);
+        let bottom = size_of(&two, Slot::Bottom);
+        let _ = two.update(Message::ResizeDivider(Heading::Up));
+        assert_eq!(size_of(&two, Slot::Bottom), bottom);
     }
 
     #[test]

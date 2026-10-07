@@ -55,7 +55,7 @@ mod ime;
 mod input;
 mod overlay;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ use clipboard::{
 use frame::{FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
 use glyph_atlas::{ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasFull, CellMetrics, GlyphAtlas};
 pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};
-use ime::{ImeEvent, ImeState, PreeditGlyph, PreeditOverlay};
+use ime::{ImeEvent, ImeReset, ImeState, ImeTrace, PreeditGlyph, PreeditOverlay, TraceKind};
 use input::{
     CellGeometry, Gesture, HistoryPoint, InputLayer, Key, KeyInput, KeyModes, Mods, MouseAction,
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, Span, SystemOpener,
@@ -158,10 +158,12 @@ pub struct TerminalTheme {
     pub cursor: Rgb,
     /// Straight RGBA drawn over selected cells.
     pub selection: [u8; 4],
+    /// The 16 ANSI colors a theme sets (high-contrast themes); `None` keeps xterm's.
+    pub ansi: Option<[Rgb; 16]>,
 }
 
 impl TerminalTheme {
-    /// Derives terminal colors from the app palette.
+    /// Derives terminal colors from the app palette (xterm's ANSI colors).
     pub fn from_palette(palette: &iced::theme::Palette) -> Self {
         let rgb = |color: iced::Color| {
             let [r, g, b, _] = color.into_rgba8();
@@ -173,6 +175,7 @@ impl TerminalTheme {
             foreground: rgb(palette.text),
             cursor: rgb(palette.text),
             selection: [r, g, b, 96],
+            ansi: None,
         }
     }
 }
@@ -184,6 +187,7 @@ impl Default for TerminalTheme {
             foreground: Rgb::new(229, 229, 229),
             cursor: Rgb::new(229, 229, 229),
             selection: [79, 140, 255, 96],
+            ansi: None,
         }
     }
 }
@@ -374,6 +378,11 @@ pub struct Terminal {
     input_config: InputConfig,
     window_focused: bool,
     ime: ImeState,
+    /// Lost keyboard focus mid-composition; the host hands the reset on (12-57).
+    ime_abandoned: bool,
+    /// The platform IME reset this terminal runs after taking focus (advanced by the widget's
+    /// redraws, hence the cell).
+    ime_reset: Cell<ImeReset>,
     gesture: Option<Gesture>,
     /// The grid selection the terminal made a block, with its columns.
     block: Option<(Selection, (usize, usize))>,
@@ -443,6 +452,8 @@ impl Terminal {
             input_config: InputConfig::default(),
             window_focused: true,
             ime: ImeState::default(),
+            ime_abandoned: false,
+            ime_reset: Cell::new(ImeReset::Idle),
             gesture: None,
             block: None,
             paste: None,
@@ -492,13 +503,27 @@ impl Terminal {
         self.highlight.get_mut()
     }
 
-    /// Parses all of `bytes` (in the parser's bounded chunks).
+    /// Parses all of `bytes` (in the parser's bounded chunks). Remote output goes through
+    /// [`Self::feed_step`] instead, so it cannot hold the UI thread.
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
             let consumed = self.parser.feed(rest);
             rest = &rest[consumed..];
         }
+        self.after_feed();
+    }
+
+    /// Parses the start of `bytes` with one bounded parser call (at most
+    /// `FEED_CHUNK_BYTES` and `FEED_WORK_BUDGET` of work, one frame or less) and returns the
+    /// bytes consumed; the caller passes the rest on a later UI message.
+    pub fn feed_step(&mut self, bytes: &[u8]) -> usize {
+        let consumed = self.parser.feed(bytes);
+        self.after_feed();
+        consumed
+    }
+
+    fn after_feed(&mut self) {
         // The parser does not track dirty rows: rescan the visible screen for highlights.
         self.highlight.get_mut().mark_screen_dirty();
         self.changed();
@@ -526,6 +551,48 @@ impl Terminal {
     /// the window's own focus is not part of it.
     pub fn is_focused(&self) -> bool {
         self.focused
+    }
+
+    /// After a focus change, makes the terminal that has keyboard focus reset the platform IME
+    /// when any of `terminals` lost focus mid-composition, so the abandoned composition cannot
+    /// continue or commit there (12-57, see `ime`). Hosts pass every terminal of one window
+    /// after each focus change. With no terminal focused nothing else is needed (no terminal
+    /// asks for the IME, so iced turns it off unless a text field takes it).
+    pub fn hand_over_ime<'a>(terminals: impl IntoIterator<Item = &'a mut Terminal>) {
+        let mut focused = None;
+        let mut abandoned = false;
+        for terminal in terminals {
+            abandoned |= std::mem::take(&mut terminal.ime_abandoned);
+            if terminal.focused && focused.is_none() {
+                focused = Some(terminal);
+            }
+        }
+        if abandoned && let Some(terminal) = focused {
+            terminal.reset_ime();
+        }
+    }
+
+    /// Starts a platform IME reset: the next redraw asks for no IME and IME events are dropped
+    /// until the one after it.
+    fn reset_ime(&mut self) {
+        if self.ime.clear() {
+            self.changed();
+        }
+        self.ime_reset.get_mut().arm();
+        ImeTrace::trace(self.id.0, TraceKind::ResetArmed);
+    }
+
+    /// Whether the widget may ask for the IME in the redraw stamped `now`; advances a reset.
+    fn ime_redraw(&self, now: Instant) -> bool {
+        let mut reset = self.ime_reset.get();
+        let ask = reset.redraw(now);
+        self.ime_reset.set(reset);
+        ask
+    }
+
+    /// Whether a platform IME reset is running (IME events are the abandoned composition's).
+    fn ime_resetting(&self) -> bool {
+        self.ime_reset.get().is_running()
     }
 
     /// Scrolls the viewport `delta` rows (negative = back into history); 0 rows back follows
@@ -704,6 +771,18 @@ impl Terminal {
         palette.set_base(ColorSlot::Background, theme.background);
         palette.set_base(ColorSlot::Foreground, theme.foreground);
         palette.set_base(ColorSlot::Cursor, theme.cursor);
+        // The ANSI colors are touched only when a theme sets them or one did before (then the
+        // xterm defaults come back); other themes leave the palette, and host OSC 4 edits, alone.
+        if theme.ansi.is_some() || self.theme.is_some_and(|previous| previous.ansi.is_some()) {
+            let xterm = transitus_term::osc::Palette::default();
+            for n in 0u8..16 {
+                let color = theme.ansi.map_or_else(
+                    || xterm.get(ColorSlot::Indexed(n)),
+                    |ansi| ansi[usize::from(n)],
+                );
+                palette.set_base(ColorSlot::Indexed(n), color);
+            }
+        }
         self.theme = Some(theme);
         self.changed();
     }
@@ -1086,19 +1165,39 @@ impl Terminal {
         self.focused && self.window_focused
     }
 
-    fn focus_changed(&mut self, before: bool) {
+    /// Applies a change of [`has_focus`](Self::has_focus) from `before`; returns whether it
+    /// abandoned a composition. The composition is discarded, never committed (see `ime`).
+    fn focus_changed(&mut self, before: bool) -> bool {
         self.changed();
         let now = self.has_focus();
         if now == before {
-            return;
+            return false;
         }
+        let mut abandoned = false;
         if !now {
             self.gesture = None;
-            self.ime.clear();
+            abandoned = self.ime.clear();
+            if !self.focused {
+                // Keyboard focus moved to another terminal or a panel, in a window that keeps
+                // the IME: the terminal taking focus must reset it (`hand_over_ime`), and so
+                // must one taking focus from this terminal before it finished its own reset.
+                // A window losing focus needs no hand-over: no terminal of it asks for the IME.
+                let resetting = self.ime_reset.replace(ImeReset::Idle).is_running();
+                self.ime_abandoned |= abandoned || resetting;
+            }
         }
+        ImeTrace::trace(
+            self.id.0,
+            if now {
+                TraceKind::FocusIn
+            } else {
+                TraceKind::FocusOut { abandoned }
+            },
+        );
         if self.parser.modes().focus_events {
             self.send_to_host(if now { FOCUS_IN } else { FOCUS_OUT });
         }
+        abandoned
     }
 
     /// Back to the live screen (typing, pasting and composing do this).
@@ -1672,6 +1771,45 @@ mod tests {
     }
 
     #[test]
+    fn a_rep_flood_is_parsed_in_bounded_steps() {
+        use transitus_term::parser::FEED_WORK_BUDGET;
+        let mut flood = b"X".to_vec();
+        while flood.len() < 24 * 1024 {
+            flood.extend_from_slice(b"\x1b[65535b");
+        }
+        flood.extend_from_slice(b"\r\nend");
+        let mut whole = terminal(50, 200);
+        whole.feed(&flood);
+
+        let mut stepped = terminal(50, 200);
+        let mut rest = &flood[..];
+        let mut steps = 0;
+        while !rest.is_empty() {
+            let consumed = stepped.feed_step(rest);
+            assert!(consumed > 0, "every step makes progress");
+            let work = stepped.parser().feed_work();
+            assert!(
+                work <= FEED_WORK_BUDGET + 200 * 4,
+                "step {steps} spent {work} units"
+            );
+            rest = &rest[consumed..];
+            steps += 1;
+        }
+        assert!(steps > 1, "the flood is split over several UI messages");
+        let text = |t: &Terminal| -> Vec<String> {
+            (0..50)
+                .map(|r| t.parser().grid().row(r).expect("row").text())
+                .collect()
+        };
+        assert_eq!(text(&whole), text(&stepped));
+        assert_eq!(
+            whole.parser().scrollback().len(),
+            stepped.parser().scrollback().len()
+        );
+        assert_eq!(stepped.parser().grid().row(49).expect("row").text(), "end");
+    }
+
+    #[test]
     fn a_static_frame_triggers_zero_rebuilds_and_zero_uploads() {
         let mut terminal = terminal(4, 20);
         terminal.feed(b"hello\r\nworld");
@@ -1907,18 +2045,27 @@ mod tests {
             ]
         );
         // The selection is one translucent quad over columns 3..10 of row 0, drawn after the
-        // (highlighted) cells; with the cursor hidden it is the only top quad.
-        let expected = overlay::OverlayInstance::solid(
-            3.0 * f32::from(m.width),
-            0.0,
-            7.0 * f32::from(m.width),
+        // (highlighted) cells, then its opaque outline (left, right, top and bottom edges, 12-53);
+        // with the cursor hidden these are the only top quads.
+        let (x, w) = (3.0 * f32::from(m.width), 7.0 * f32::from(m.width));
+        let (h, t) = (
             f32::from(m.height),
-            TerminalTheme::default().selection,
+            f32::from(m.underline_thickness).max(1.0),
         );
+        let outline = overlay::selection_outline_color([0, 0, 0, 255]);
+        let expected = [
+            overlay::OverlayInstance::solid(x, 0.0, w, h, TerminalTheme::default().selection),
+            overlay::OverlayInstance::solid(x, 0.0, t, h, outline),
+            overlay::OverlayInstance::solid(x + w - t, 0.0, t, h, outline),
+            overlay::OverlayInstance::solid(x, 0.0, w, t, outline),
+            overlay::OverlayInstance::solid(x, h - t, w, t, outline),
+        ];
         let mut packed = Vec::new();
-        expected.pack(&mut packed);
+        for quad in expected {
+            quad.pack(&mut packed);
+        }
         let underlay_bytes = overlay::OverlayInstance::STRIDE;
-        assert_eq!(primitive.overlay.top, 1);
+        assert_eq!(primitive.overlay.top, 5);
         assert_eq!(&primitive.overlay.bytes[underlay_bytes..], &packed[..]);
 
         // Neither overlay touched the grid.
@@ -2137,6 +2284,41 @@ mod tests {
         );
         terminal.ensure_frame();
         assert_eq!(terminal.lock_shared().underlay, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn a_theme_with_ansi_colors_reaches_the_palette_and_leaving_it_restores_xterm() {
+        let mut terminal = terminal(2, 10);
+        let sync = |terminal: &mut Terminal, theme: TerminalTheme| {
+            let widget = TerminalWidget {
+                terminal: &*terminal,
+                theme,
+            };
+            let message = widget.message(Kind::Sync(SyncRequest {
+                theme: Some(theme),
+                ..SyncRequest::default()
+            }));
+            terminal.update(message);
+        };
+        let ansi =
+            |terminal: &Terminal, n: u8| terminal.parser.palette().get(ColorSlot::Indexed(n));
+        let xterm_red = ansi(&terminal, 1);
+        let custom = TerminalTheme {
+            ansi: Some([Rgb::new(9, 8, 7); 16]),
+            ..TerminalTheme::default()
+        };
+
+        sync(&mut terminal, custom);
+        assert!((0..16).all(|n| ansi(&terminal, n) == Rgb::new(9, 8, 7)));
+        assert_eq!(
+            ansi(&terminal, 16),
+            Rgb::new(0, 0, 0),
+            "the cube is not touched"
+        );
+
+        sync(&mut terminal, TerminalTheme::default());
+        assert_eq!(ansi(&terminal, 1), xterm_red);
+        assert_eq!(ansi(&terminal, 15), Rgb::new(255, 255, 255));
     }
 
     #[test]
@@ -2723,6 +2905,110 @@ mod tests {
         send(&mut terminal, Kind::WindowFocus(false));
         send(&mut terminal, Kind::WindowFocus(true));
         assert_eq!(sink.take(), b"\x1b[I\x1b[O\x1b[I".to_vec());
+    }
+
+    fn compose(terminal: &mut Terminal, text: &str) {
+        send(
+            terminal,
+            Kind::Ime(ImeEvent::Preedit(text.to_owned(), None)),
+        );
+        assert!(terminal.ime.is_composing());
+    }
+
+    #[test]
+    fn a_focus_move_mid_composition_discards_it_and_hands_the_ime_reset_on() {
+        let (mut a, sink_a) = wired(2, 20, Box::new(EscapePolicy::default()));
+        let (mut b, sink_b) = wired(2, 20, Box::new(EscapePolicy::default()));
+        b.set_focused(false);
+        compose(&mut a, "\u{65e5}\u{672c}");
+
+        // What the workspace does when the user clicks pane B (settle()).
+        a.set_focused(false);
+        b.set_focused(true);
+        assert!(!a.ime.is_composing(), "the composition is discarded");
+        assert!(a.ime_abandoned);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert!(!a.ime_abandoned, "handed over once");
+        assert_eq!(
+            b.ime_reset.get(),
+            ImeReset::Armed,
+            "B resets the platform IME"
+        );
+        assert_eq!(a.ime_reset.get(), ImeReset::Idle);
+        assert!(
+            sink_a.take().is_empty() && sink_b.take().is_empty(),
+            "nothing committed"
+        );
+
+        // The reset survives a further move before B ever redrew: C takes it over.
+        let (mut c, _) = wired(2, 20, Box::new(EscapePolicy::default()));
+        c.set_focused(false);
+        b.set_focused(false);
+        c.set_focused(true);
+        Terminal::hand_over_ime([&mut a, &mut b, &mut c]);
+        assert_eq!(b.ime_reset.get(), ImeReset::Idle);
+        assert_eq!(c.ime_reset.get(), ImeReset::Armed);
+    }
+
+    #[test]
+    fn only_a_composition_abandoned_by_a_focus_move_resets_the_ime() {
+        let (mut a, _) = wired(2, 20, Box::new(EscapePolicy::default()));
+        let (mut b, _) = wired(2, 20, Box::new(EscapePolicy::default()));
+        b.set_focused(false);
+
+        // Moving focus without a composition: no reset.
+        a.set_focused(false);
+        b.set_focused(true);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert_eq!(b.ime_reset.get(), ImeReset::Idle);
+
+        // The window losing focus mid-composition clears the preedit but hands nothing over:
+        // single-pane focus out and back in keeps working as before.
+        compose(&mut b, "\u{3042}");
+        send(&mut b, Kind::WindowFocus(false));
+        assert!(!b.ime.is_composing());
+        send(&mut b, Kind::WindowFocus(true));
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert!(!b.ime_abandoned);
+        assert_eq!(b.ime_reset.get(), ImeReset::Idle);
+
+        // Focus going to a panel (no terminal focused): nothing to hand over to, and the flag
+        // does not linger to reset a later, unrelated focus change.
+        compose(&mut b, "\u{3042}");
+        b.set_focused(false);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert_eq!(
+            (a.ime_reset.get(), b.ime_reset.get()),
+            (ImeReset::Idle, ImeReset::Idle)
+        );
+        a.set_focused(true);
+        Terminal::hand_over_ime([&mut a, &mut b]);
+        assert_eq!(a.ime_reset.get(), ImeReset::Idle);
+    }
+
+    #[test]
+    fn the_workspace_hands_the_ime_reset_to_the_tab_it_switches_to() {
+        use crate::workspace::{self, Action, Workspace};
+
+        let policy = SharedEscapePolicy::new(EscapePolicy::default());
+        let mut workspace = Workspace::new(policy.clone());
+        let a = workspace.active_tab().expect("a terminal tab").id();
+        let b = workspace.open_terminal("b", None, Terminal::interim(policy));
+        let _ = workspace.update(workspace::Message::Action(Action::PreviousTab));
+        let terminal = workspace.terminal_mut(a).expect("terminal a");
+        assert!(terminal.is_focused());
+        let message = Message {
+            id: terminal.id,
+            kind: Kind::Ime(ImeEvent::Preedit("\u{65e5}".to_owned(), None)),
+        };
+        let _ = workspace.update(workspace::Message::Terminal(message));
+
+        let _ = workspace.update(workspace::Message::Action(Action::NextTab));
+        let b = workspace.terminal_mut(b).expect("terminal b");
+        assert!(b.is_focused());
+        assert_eq!(b.ime_reset.get(), ImeReset::Armed);
+        let a = workspace.terminal_mut(a).expect("terminal a");
+        assert!(!a.ime.is_composing() && !a.ime_abandoned);
     }
 
     #[test]

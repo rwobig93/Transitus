@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use transitus_ssh::sftp::{EntryKind, FileEntry};
 use transitus_ssh::transfer::paths::{display_safe, remote_join, remote_parent};
 
+use crate::widgets::key_select::SelectMove;
+
 /// Which pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -45,6 +47,15 @@ pub struct Pane {
     selected: Option<String>,
     load: Load,
     generation: u64,
+    /// The list's scroll offset and visible height as the view last reported them.
+    viewport: Option<Viewport>,
+}
+
+/// How far the list is scrolled and how tall its visible part is, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub offset: f32,
+    pub height: f32,
 }
 
 impl Pane {
@@ -58,6 +69,7 @@ impl Pane {
             selected: None,
             load: Load::Idle,
             generation: 0,
+            viewport: None,
         }
     }
 
@@ -131,6 +143,45 @@ impl Pane {
 
     pub fn entry(&self, name: &str) -> Option<&FileEntry> {
         self.entries.iter().find(|e| e.name == name)
+    }
+
+    /// Moves the selection one step among the first `limit` entries (the ones the view draws).
+    /// It stops at the ends; with nothing selected `Next` and `First` pick the first entry and
+    /// `Previous` and `Last` the last. Returns whether the selection changed.
+    pub fn move_selection(&mut self, step: SelectMove, limit: usize) -> bool {
+        let shown = &self.entries[..self.entries.len().min(limit)];
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|name| shown.iter().find(|e| e.name == name));
+        let Some(target) = step.target(shown, current).map(|e| e.name.clone()) else {
+            return false;
+        };
+        self.selected = Some(target);
+        true
+    }
+
+    /// Remembers what the view reported about the list's scroll position.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.viewport = Some(viewport);
+    }
+
+    /// The scroll offset that brings the selected row (`row_height` tall, rows start at the top
+    /// of the list) into view with the least movement, or `None` when it already is, nothing is
+    /// selected or the view has not reported its size yet.
+    pub fn reveal_offset(&self, row_height: f32) -> Option<f32> {
+        let viewport = self.viewport.filter(|v| v.height > 0.0)?;
+        let name = self.selected.as_deref()?;
+        let index = self.entries.iter().position(|e| e.name == name)?;
+        let top = index as f32 * row_height;
+        let bottom = top + row_height;
+        if top < viewport.offset {
+            Some(top)
+        } else if bottom > viewport.offset + viewport.height {
+            Some(bottom - viewport.height)
+        } else {
+            None
+        }
     }
 
     /// The folder above the shown one, if there is one.
@@ -390,6 +441,120 @@ mod tests {
         let ticket = pane.begin_load();
         pane.finish_load(ticket, Ok(listing("/", &[("b", EntryKind::File)])));
         assert_eq!(pane.selected(), None);
+    }
+
+    fn pane_with(names: &[&str]) -> Pane {
+        let mut pane = Pane::new(Side::Remote, "/");
+        let ticket = pane.begin_load();
+        let entries: Vec<_> = names.iter().map(|n| (*n, EntryKind::File)).collect();
+        pane.finish_load(ticket, Ok(listing("/", &entries)));
+        pane
+    }
+
+    #[test]
+    fn the_selection_steps_through_the_entries_and_stops_at_the_ends() {
+        let mut pane = pane_with(&["a", "b", "c"]);
+
+        assert!(pane.move_selection(SelectMove::Next, 10));
+        assert_eq!(
+            pane.selected(),
+            Some("a"),
+            "nothing selected: Down picks the first"
+        );
+        assert!(pane.move_selection(SelectMove::Next, 10));
+        assert!(pane.move_selection(SelectMove::Next, 10));
+        assert_eq!(pane.selected(), Some("c"));
+        assert!(
+            !pane.move_selection(SelectMove::Next, 10),
+            "no wrap past the end"
+        );
+        assert_eq!(pane.selected(), Some("c"));
+        assert!(pane.move_selection(SelectMove::Previous, 10));
+        assert_eq!(pane.selected(), Some("b"));
+        assert!(pane.move_selection(SelectMove::First, 10));
+        assert_eq!(pane.selected(), Some("a"));
+        assert!(
+            !pane.move_selection(SelectMove::Previous, 10),
+            "no wrap past the start"
+        );
+        assert!(pane.move_selection(SelectMove::Last, 10));
+        assert_eq!(pane.selected(), Some("c"));
+    }
+
+    #[test]
+    fn up_with_nothing_selected_picks_the_last_entry_and_an_empty_pane_stays_empty() {
+        let mut pane = pane_with(&["a", "b"]);
+        assert!(pane.move_selection(SelectMove::Previous, 10));
+        assert_eq!(pane.selected(), Some("b"));
+
+        let mut empty = pane_with(&[]);
+        for step in [SelectMove::Next, SelectMove::Last, SelectMove::Previous] {
+            assert!(!empty.move_selection(step, 10));
+        }
+        assert_eq!(empty.selected(), None);
+    }
+
+    #[test]
+    fn the_selection_never_moves_onto_a_row_the_view_does_not_draw() {
+        let mut pane = pane_with(&["a", "b", "c", "d"]);
+
+        assert!(pane.move_selection(SelectMove::Last, 2));
+        assert_eq!(pane.selected(), Some("b"));
+        assert!(!pane.move_selection(SelectMove::Next, 2));
+        assert_eq!(pane.selected(), Some("b"));
+    }
+
+    #[test]
+    fn scrolling_reveals_a_selected_row_with_the_least_movement() {
+        let mut pane = pane_with(&["a", "b", "c", "d", "e", "f"]);
+        // Three rows of 10 fit; the list is scrolled down by one row.
+        pane.set_viewport(Viewport {
+            offset: 10.0,
+            height: 30.0,
+        });
+
+        pane.select("a");
+        assert_eq!(
+            pane.reveal_offset(10.0),
+            Some(0.0),
+            "above the view: align to the top"
+        );
+        pane.select("b");
+        assert_eq!(pane.reveal_offset(10.0), None, "the first visible row");
+        pane.select("d");
+        assert_eq!(pane.reveal_offset(10.0), None, "the last visible row");
+        pane.select("e");
+        assert_eq!(
+            pane.reveal_offset(10.0),
+            Some(20.0),
+            "below the view: align to the bottom"
+        );
+        pane.select("f");
+        assert_eq!(pane.reveal_offset(10.0), Some(30.0));
+    }
+
+    #[test]
+    fn nothing_scrolls_before_the_view_reported_its_size_or_without_a_selection() {
+        let mut pane = pane_with(&["a", "b"]);
+        pane.select("b");
+        assert_eq!(pane.reveal_offset(10.0), None, "no viewport yet");
+
+        pane.set_viewport(Viewport {
+            offset: 0.0,
+            height: 0.0,
+        });
+        assert_eq!(
+            pane.reveal_offset(10.0),
+            None,
+            "a zero-height viewport is unknown"
+        );
+
+        let mut none = pane_with(&["a"]);
+        none.set_viewport(Viewport {
+            offset: 0.0,
+            height: 5.0,
+        });
+        assert_eq!(none.reveal_offset(10.0), None, "nothing selected");
     }
 
     #[test]

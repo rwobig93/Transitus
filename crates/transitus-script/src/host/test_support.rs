@@ -4,16 +4,18 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
+use transitus_core::model::{ButtonBarId, CredentialRef, FolderId, SessionId};
 use transitus_core::settings::LockedFields;
 
-use super::{EngineRegistry, Limits, LogSink, MemoryLog, RunRequest, ScriptHost};
+use super::{EngineRegistry, Limits, LogSink, MANIFEST_MARKER, MemoryLog, RunRequest, ScriptHost};
 use crate::api::{
-    Api, ApiError, CancelToken, ErrorKind, Host, HostFuture, ScreenText, ScriptError, TabId,
-    TabInfo, WaitMatch, WaitPattern,
+    Api, ApiError, CancelToken, ErrorKind, Host, HostFuture, Request, ScreenText, ScriptError,
+    TabId, TabInfo, WaitMatch, WaitPattern,
 };
+use crate::rpc::Scope;
 
 /// The password [`FakeHost`] returns for its one vault entry.
 pub const SECRET: &str = "hunter2-s3cret";
@@ -134,4 +136,363 @@ pub fn write_script(dir: &Path, name: &str, source: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, source).expect("write script");
     path
+}
+
+/// 12-2: the manifest block granting `scopes` (and the `extra` TOML lines) in a language whose
+/// comments start with `comment`.
+pub fn manifest(comment: &str, scopes: &[Scope], extra: &[&str]) -> String {
+    let scopes = scopes
+        .iter()
+        .map(|scope| format!("\"{scope}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut block = format!("{comment} {MANIFEST_MARKER}\n{comment} api = [{scopes}]\n");
+    for line in extra {
+        block.push_str(&format!("{comment} {line}\n"));
+    }
+    block
+}
+
+/// 12-2: one call of every API method but `api.version`, with valid params, and the scope it
+/// needs; `folder` and `session` name a saved folder and Telnet session. The engine tests check
+/// it covers [`Request::METHODS`], so a new method needs a case here.
+pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Value, Scope)> {
+    let telnet = json!({
+        "protocol": "Telnet", "host": "127.0.0.1", "port": 25, "terminal_type": "xterm",
+    });
+    let (folder, session) = (folder.0.to_string(), session.0.to_string());
+    let bar = ButtonBarId::random().0.to_string();
+    vec![
+        ("sessions.list", Value::Null, Scope::SessionsRead),
+        (
+            "sessions.get",
+            json!({ "id": session }),
+            Scope::SessionsRead,
+        ),
+        ("folders.list", Value::Null, Scope::SessionsRead),
+        (
+            "profiles.list",
+            json!({ "kind": "color" }),
+            Scope::SessionsRead,
+        ),
+        ("button_bars.list", Value::Null, Scope::SessionsRead),
+        (
+            "sessions.create",
+            json!({ "name": "tcp", "folder": folder, "protocol": telnet }),
+            Scope::SessionsWrite,
+        ),
+        (
+            "sessions.update",
+            json!({ "session": {
+                "id": session, "name": "renamed", "folder": folder, "tags": ["t"],
+                "protocol": telnet,
+            } }),
+            Scope::SessionsWrite,
+        ),
+        (
+            "sessions.move",
+            json!({ "id": session, "folder": folder }),
+            Scope::SessionsWrite,
+        ),
+        (
+            "folders.create",
+            json!({ "name": "new" }),
+            Scope::SessionsWrite,
+        ),
+        (
+            "folders.rename",
+            json!({ "id": folder, "name": "renamed" }),
+            Scope::SessionsWrite,
+        ),
+        (
+            "folders.move",
+            json!({ "id": folder }),
+            Scope::SessionsWrite,
+        ),
+        ("tabs.list", Value::Null, Scope::TabsRead),
+        ("tabs.read_screen", json!({ "tab": 1 }), Scope::TabsRead),
+        (
+            "tabs.read_scrollback",
+            json!({ "tab": 1, "lines": 10 }),
+            Scope::TabsRead,
+        ),
+        (
+            "tabs.wait_for",
+            json!({ "tab": 1, "pattern": "$ ", "timeout_ms": 50 }),
+            Scope::TabsRead,
+        ),
+        (
+            "sessions.connect",
+            json!({ "id": session }),
+            Scope::TabsWrite,
+        ),
+        ("tabs.disconnect", json!({ "tab": 1 }), Scope::TabsWrite),
+        (
+            "tabs.send_text",
+            json!({ "tab": 1, "text": "x" }),
+            Scope::TabsWrite,
+        ),
+        (
+            "tabs.send_keys",
+            json!({ "tab": 1, "keys": ["enter"] }),
+            Scope::TabsWrite,
+        ),
+        (
+            "broadcast.send",
+            json!({ "target": { "kind": "tabs", "tabs": [1] }, "text": "x" }),
+            Scope::TabsWrite,
+        ),
+        (
+            "button_bars.invoke",
+            json!({ "tab": 1, "bar": bar, "button": 0 }),
+            Scope::TabsWrite,
+        ),
+        ("vault.list", Value::Null, Scope::VaultList),
+        // Deletes last, so the granted runs reach the session and folder first.
+        (
+            "sessions.delete",
+            json!({ "id": session }),
+            Scope::SessionsWrite,
+        ),
+        (
+            "folders.delete",
+            json!({ "id": folder }),
+            Scope::SessionsWrite,
+        ),
+    ]
+}
+
+/// Fails unless `cases` has one entry for every API method but `api.version`.
+pub fn assert_cases_cover_the_api(cases: &[(&'static str, Value, Scope)]) {
+    let mut covered: Vec<_> = cases.iter().map(|(method, _, _)| *method).collect();
+    covered.push("api.version");
+    covered.sort_unstable();
+    let mut all: Vec<_> = Request::METHODS.iter().map(|info| info.name).collect();
+    all.sort_unstable();
+    assert_eq!(covered, all);
+}
+
+/// `value` as a Lua expression (an empty array would read back as an object, so the cases
+/// have none).
+pub fn lua_literal(value: &Value) -> String {
+    match value {
+        Value::Null => "nil".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => format!("{text:?}"),
+        Value::Array(items) => {
+            let items: Vec<_> = items.iter().map(lua_literal).collect();
+            format!("{{ {} }}", items.join(", "))
+        }
+        Value::Object(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| format!("[{key:?}] = {}", lua_literal(value)))
+                .collect();
+            format!("{{ {} }}", fields.join(", "))
+        }
+    }
+}
+
+impl Fixture {
+    /// Saves a folder and a Telnet session in it through the API (not a script).
+    pub fn saved_telnet_session(&self) -> (FolderId, SessionId) {
+        let folder = self.call("folders.create", json!({ "name": "lab" }));
+        let session = self.call(
+            "sessions.create",
+            json!({
+                "name": "core-sw1", "folder": folder["id"],
+                "protocol": { "protocol": "Telnet", "host": "10.0.0.1", "port": 23,
+                              "terminal_type": "xterm" },
+            }),
+        );
+        let id = |value: &Value| value["id"].as_str().expect("id").parse().expect("uuid");
+        (FolderId(id(&folder)), SessionId(id(&session)))
+    }
+
+    /// Calls the API directly, as the owner.
+    pub fn call(&self, method: &str, params: Value) -> Value {
+        let request = Request::from_json(method, params).expect("request");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(self.api.call(request, &CancelToken::new()))
+            .expect("call")
+    }
+
+    /// The saved sessions, as the API lists them.
+    pub fn sessions(&self) -> Vec<Value> {
+        let listed = self.call("sessions.list", Value::Null);
+        listed.as_array().expect("array").clone()
+    }
+
+    /// Fails unless the store still holds only the session of [`Fixture::saved_telnet_session`]
+    /// as saved, and nothing was sent to a tab.
+    pub fn assert_untouched(&self, session: SessionId) {
+        let sessions = self.sessions();
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        assert_eq!(sessions[0]["id"], json!(session.0.to_string()));
+        assert_eq!(sessions[0]["name"], "core-sw1");
+        assert_eq!(sessions[0]["protocol"]["host"], "10.0.0.1");
+        assert!(self.sent_text().is_empty(), "{:?}", self.sent_text());
+    }
+}
+
+/// 12-2: an RDP session config sharing `drive` as a folder.
+pub fn rdp_with_drive(drive: &Path) -> Value {
+    json!({
+        "protocol": "Rdp", "host": "server.example", "port": 3389, "display": {},
+        "channels": { "drive": { "path": drive } },
+    })
+}
+
+/// An in-process language as the shared 12-2 API gating tests drive it, so Lua and JavaScript
+/// are held to the same cases.
+pub struct Lang {
+    /// What starts a line comment.
+    pub comment: &'static str,
+    /// The script statement calling `method` with `params` (`null` meaning none).
+    pub call: fn(&str, &Value) -> String,
+    /// Runs a script in the fixture's folder.
+    pub run: fn(&Fixture, &str) -> Result<(), ScriptError>,
+}
+
+impl Lang {
+    fn manifest(&self, scopes: &[Scope], extra: &[&str]) -> String {
+        manifest(self.comment, scopes, extra)
+    }
+
+    fn denied(&self, fixture: &Fixture, source: &str) -> ScriptError {
+        let err = (self.run)(fixture, source).expect_err(source);
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{source}: {err}");
+        err
+    }
+
+    /// Every method but `api.version` is denied with no scope and with every scope but its
+    /// own, naming the missing scope, and leaves the store and tabs alone; its own scope lets
+    /// it through.
+    pub fn assert_every_method_needs_its_scope(&self) {
+        let fixture = Fixture::new();
+        let (folder, session) = fixture.saved_telnet_session();
+        let cases = api_cases(folder, session);
+        assert_cases_cover_the_api(&cases);
+
+        (self.run)(&fixture, &(self.call)("api.version", &Value::Null)).expect("no scope");
+        for (method, params, scope) in &cases {
+            let call = (self.call)(method, params);
+            let others: Vec<_> = Scope::ALL
+                .into_iter()
+                .filter(|other| other != scope)
+                .collect();
+            for granted in [&[][..], &others] {
+                let source = format!("{}{call}", self.manifest(granted, &[]));
+                let err = self.denied(&fixture, &source);
+                assert!(err.message.contains(scope.as_str()), "{source}: {err}");
+            }
+        }
+        fixture.assert_untouched(session);
+
+        for (method, params, scope) in &cases {
+            let source = format!(
+                "{}{}",
+                self.manifest(&[*scope], &[]),
+                (self.call)(method, params)
+            );
+            if let Err(err) = (self.run)(&fixture, &source) {
+                assert_ne!(err.kind, ErrorKind::PermissionDenied, "{source}: {err}");
+            }
+        }
+    }
+
+    /// S-02's network bypass: a script with no manifest, or read-only scopes, cannot save a
+    /// Telnet session to an endpoint of its choosing, connect a session or type into a tab.
+    pub fn assert_a_telnet_session_is_no_tcp_client(&self) {
+        let fixture = Fixture::new();
+        let (folder, session) = fixture.saved_telnet_session();
+        let telnet = json!({
+            "protocol": "Telnet", "host": "127.0.0.1", "port": 25, "terminal_type": "xterm",
+        });
+        let steps = [
+            (self.call)(
+                "sessions.create",
+                &json!({ "name": "smtp", "folder": folder.0.to_string(), "protocol": telnet }),
+            ),
+            (self.call)("sessions.connect", &json!({ "id": session.0.to_string() })),
+            (self.call)("tabs.send_text", &json!({ "tab": 1, "text": "HELO x\r\n" })),
+        ];
+        let read_only = self.manifest(&[Scope::SessionsRead, Scope::TabsRead], &[]);
+        let network = self.manifest(&[], &["network = [\"127.0.0.1:25\"]"]);
+
+        for header in [String::new(), read_only, network] {
+            for step in &steps {
+                self.denied(&fixture, &format!("{header}{step}"));
+            }
+        }
+
+        fixture.assert_untouched(session);
+    }
+
+    /// S-02's filesystem bypass: an RDP drive share a script saves must be an absolute folder
+    /// inside its filesystem grant, on create and on update, on top of `sessions:write`.
+    pub fn assert_a_drive_share_needs_a_filesystem_grant(&self) {
+        let fixture = Fixture::new();
+        let (folder, session) = fixture.saved_telnet_session();
+        let root = fixture.dir.path().to_owned();
+        std::fs::create_dir(root.join("share")).expect("share");
+        std::fs::create_dir(root.join("secret")).expect("secret");
+        let folder = folder.0.to_string();
+        let create = |drive: &Path| {
+            (self.call)(
+                "sessions.create",
+                &json!({ "name": "desk", "folder": folder, "protocol": rdp_with_drive(drive) }),
+            )
+        };
+        let update = |drive: &Path| {
+            (self.call)(
+                "sessions.update",
+                &json!({ "session": {
+                    "id": session.0.to_string(), "name": "core-sw1", "folder": folder,
+                    "tags": ["t"], "protocol": rdp_with_drive(drive),
+                } }),
+            )
+        };
+        let share = "filesystem = [\"share\"]";
+        let no_scope = self.manifest(&[], &[share]);
+        let no_grant = self.manifest(&[Scope::SessionsWrite], &[]);
+        let granted = self.manifest(&[Scope::SessionsWrite], &[share]);
+
+        for source in [
+            format!("{no_scope}{}", create(&root.join("share"))),
+            format!("{no_grant}{}", create(&root.join("share"))),
+            format!("{no_grant}{}", create(&root.join("secret"))),
+            format!("{granted}{}", create(&root.join("secret"))),
+            format!(
+                "{granted}{}",
+                create(&root.join("share").join("..").join("secret"))
+            ),
+            format!("{granted}{}", create(&root)),
+            format!("{granted}{}", create(Path::new("share"))),
+            format!("{granted}{}", update(&root.join("secret"))),
+        ] {
+            self.denied(&fixture, &source);
+        }
+        fixture.assert_untouched(session);
+
+        (self.run)(
+            &fixture,
+            &format!("{granted}{}", create(&root.join("share"))),
+        )
+        .expect("a granted folder");
+        let shared: Vec<_> = fixture
+            .sessions()
+            .into_iter()
+            .filter_map(|saved| {
+                saved["protocol"]["channels"]["drive"]["path"]
+                    .as_str()
+                    .map(PathBuf::from)
+            })
+            .collect();
+        assert_eq!(shared, [root.join("share")]);
+    }
 }

@@ -1,0 +1,35 @@
+# Semgrep baseline
+
+Audience: maintainers triaging a failing `sast:semgrep-rust` job
+
+`ci/semgrep.yml` runs `scripts/semgrep.sh`, which scans the tree with Semgrep OSS and fails on any finding that `ci/semgrep-baseline.json` does not list. This file explains the baseline; the design and the pins are in [docs/dev/ci-security.md](../docs/dev/ci-security.md)
+
+## How a finding is matched
+
+A finding is keyed by rule name (the last dotted segment of the Semgrep check id, for example `current-exe`) and file path, with an accepted count per pair. Lines are not part of the key, so moving code inside a file does not disturb it. More findings of a rule in a file than the baseline lists fails the job; fewer prints a note to lower the entry. `unsafe-usage` is informational: a new file or a higher count is printed, not failed, because every `unsafe` block already needs a SAFETY comment in review
+
+## Triage on 2026-10-01 (120 findings, Semgrep 1.178.0, semgrep-rules `a84ff9c`)
+
+Seeded from the 11-1 security review (117 findings, all accepted or false positives); the two differ only through the ruleset (a pinned semgrep-rules checkout instead of the registry packs) and the ignore file (`tests/` is no longer scanned)
+
+| Rule | Count | Disposition | Reason |
+|---|---|---|---|
+| `unsafe-usage` | 103 | Accept (informational) | 11 reviewed FFI files plus one bench and a perf helper (the Windows high-contrast query, 2 blocks); every block has a SAFETY comment; GSSAPI signatures checked against RFC 2744 |
+| `current-exe` | 7 | Accept | Portable-mode detection, updater and script launchers locate the running binary; same-user only, never a trust decision; one site is a unit test |
+| `temp-dir` | 4 | Accept | Three unit tests, and the Python run directory (random name, 0700, create-new) |
+| `args-os` | 2 | False positive | Command-line parsing of the program's own arguments |
+| `insecure-hashes` | 1 | Accept | SHA-1 is mandated by the RA2 VNC security type |
+| `missing-user-entrypoint` | 3 | Accept | CI-only test-server images (xrdp, wayvnc, x11vnc), never shipped |
+| `arbitrary-sleep` | 1 | False positive | 20 ms retry while the Windows named pipe of the local API is busy, at most 50 times |
+| `private-key` | 1 | False positive | PEM header names in doc comments, no key material |
+
+## When the job fails
+
+1. Read the `NEW FINDING` lines; the job log also prints the JSON entries to add
+2. Fix the code if the finding is real
+3. Otherwise triage it: add the rule and file to `ci/semgrep-baseline.json` with a `disposition` and a `reason`, and a row or a changed count to the table above, in the same merge request that adds the code
+4. Never raise a count only to make the job green; a finding without a reason in the baseline does not belong there
+
+## Updating the pins
+
+Change `CI_SEMGREP_IMAGE`, `SEMGREP_RULES_COMMIT` and `SEMGREP_RULES_SHA256` together in `ci/semgrep.yml`, run `scripts/semgrep.sh --docker` (about five to ten minutes on Windows; it streams the tree into the container without `target/`, which makes a bind-mounted scan stall for tens of minutes), triage every difference and update the baseline in the same merge request

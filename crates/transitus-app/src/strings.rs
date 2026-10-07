@@ -140,6 +140,9 @@ pub fn theme_error(error: &ThemeError) -> String {
         ThemeError::DuplicateId(id) => {
             format!("`id` = `{id}` is already used by another theme file")
         }
+        ThemeError::AnsiCount(count) => {
+            format!("`[terminal] ansi` must list exactly 16 colors, not {count}")
+        }
     }
 }
 
@@ -149,6 +152,9 @@ pub const fn theme_choice_label(choice: ThemeChoice) -> &'static str {
         ThemeChoice::Dark => "Dark",
         ThemeChoice::Light => "Light",
         ThemeChoice::System => "Follow system",
+        ThemeChoice::HighContrastDark => "High contrast dark",
+        ThemeChoice::HighContrastLight => "High contrast light",
+        ThemeChoice::SystemHighContrast => "Follow system, including high contrast",
     }
 }
 
@@ -357,6 +363,9 @@ pub const TREE_LOADING: &str = "Loading sessions...";
 pub const TREE_EMPTY: &str = "No sessions yet. Create a folder to start.";
 pub const TREE_NO_MATCHES: &str = "Nothing matches the search";
 pub const TREE_DROP_TOP_LEVEL: &str = "Drop here for the top level";
+pub const TREE_DROP_ACCEPT: &str = " (move here)";
+pub const TREE_DROP_REFUSE: &str = " (not allowed)";
+pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
 pub const TREE_DELETE_CONFIRM: &str = "Delete";
 pub const TREE_DELETE_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
@@ -573,7 +582,8 @@ pub const WORKSPACE_NEW_TERMINAL: &str = "New terminal";
 pub const TILE_LABEL_PLACEHOLDER: &str = "Tile name";
 
 // Tab bar and tile controls: a short glyph for the button, a hint for its tooltip
-pub const TAB_CLOSE: &str = "x";
+pub const TAB_CLOSE_GLYPH: &str = "x";
+pub const TAB_CLOSE_HINT: &str = "Close tab";
 pub const TAB_NEW_GLYPH: &str = "+";
 pub const TAB_NEW_HINT: &str = "New tab (Ctrl+Shift+T)";
 pub const TILE_SPLIT_RIGHT_GLYPH: &str = "|";
@@ -588,6 +598,10 @@ pub const TILE_RESTORE_GLYPH: &str = "][";
 pub const TILE_RESTORE_HINT: &str = "Restore (Ctrl+Shift+X)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
+
+// State cues that do not depend on color (12-52)
+/// Leading text of the selected tab, profile entry or script run, and of the focused tile.
+pub const SELECTED_MARKER: &str = "> ";
 
 // Saved layout
 pub const WORKSPACE_RESTORE: &str = "Restore";
@@ -1997,7 +2011,7 @@ mod tests {
 
     #[test]
     fn enum_labels_are_non_empty_and_distinct() {
-        let themes = [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System];
+        let themes = ThemeChoice::ALL;
         let policies = [Osc52Policy::Allow, Osc52Policy::Prompt, Osc52Policy::Deny];
         let verdicts = [Verdict::Allow, Verdict::Confirm, Verdict::Deny];
         let regions = Region::ALL;

@@ -72,8 +72,10 @@ pub fn dimension_from_byte(raw: u8) -> usize {
 /// Most cells a fuzz-selected window may have. The grid accepts up to 4096 x 4096, but
 /// filling and re-wrapping all 16.7 million cells of one takes seconds (about 8 s for a
 /// resize in a release build) and even 262144 cells cost about 25 ms per resize, which
-/// would starve the fuzzer; long or wide windows stay reachable, just not both at once.
-pub const MAX_CELLS: usize = 1 << 16;
+/// would starve the fuzzer; long or wide windows stay reachable, just not both at once. The
+/// limit was 65536 cells until 12-3 (S-14: `grid_ops` ran 5 exec/s); a window of 16384 cells
+/// still allows 4096 x 4 and 4 x 4096 and the 128 x 128 square.
+pub const MAX_CELLS: usize = 1 << 14;
 
 /// Requested `rows` x `cols` reduced (columns first) so the area fits [`MAX_CELLS`].
 pub fn bounded_size(rows: usize, cols: usize) -> (usize, usize) {
@@ -93,9 +95,10 @@ mod tests {
     fn bounded_size_keeps_small_and_thin_windows() {
         assert_eq!(bounded_size(24, 80), (24, 80));
         assert_eq!(bounded_size(0, 0), (0, 0));
-        assert_eq!(bounded_size(4096, 16), (4096, 16));
+        assert_eq!(bounded_size(4096, 4), (4096, 4));
+        assert_eq!(bounded_size(4096, 16), (4096, 4));
         assert_eq!(bounded_size(2, 4800), (2, 4800));
-        assert_eq!(bounded_size(4800, 4800), (4800, 16));
+        assert_eq!(bounded_size(4800, 4800), (4800, 4));
     }
 
     #[test]

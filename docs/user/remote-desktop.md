@@ -1,0 +1,107 @@
+# Remote desktop: RDP and VNC
+
+Audience: end users who open Windows or Linux desktops over RDP or VNC
+
+RDP and VNC sessions open as a tab that shows the remote desktop. They use the same session tree, tabs and tiles as terminal sessions, but they are not terminals: the [multi-session send panel](broadcast.md), [button bars](button-bars.md) and the SFTP panel do not reach them
+
+## Quickstart: connect with RDP
+
+1. Create an RDP session (**New session**, protocol **RDP**, host, port 3389) or use quick connect with **RDP**
+2. Double-click the session. A dialog asks for the account in the form `user`, `DOMAIN\user` or `user@domain`, and the password
+3. Choose where the desktop goes: the tab (default), full screen on your monitors, or spanned across them. The choice is remembered for this run
+4. If the server's certificate is not trusted by your computer, compare its fingerprint with the one the server's administrator gives you, then choose **Trust and remember**
+5. The desktop appears in the tab. Click into it, or press Ctrl+Shift+K while its tile has focus, to give it the keyboard
+
+## Keyboard
+
+A remote desktop only receives keys while it holds the keyboard. The status bar says which it is in words: **Keyboard captured: Ctrl+Shift+K releases it** or **Keyboard not captured: click the display or press Ctrl+Shift+K**
+
+- Take it: click into the desktop, or move to its tile with Alt+Shift+Arrow keys and press Ctrl+Shift+K
+- Give it back: press Ctrl+Shift+K again, press F6 to move to a panel, switch tile or tab (Alt+Shift+Arrow keys, Ctrl+Tab), or click outside the desktop. Keys the remote side holds are released
+- The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
+- The remote side still sees the Ctrl and Shift key presses of a shortcut, but not the letter
+- The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen
+
+After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the keyboard again
+
+## RDP
+
+### Settings
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
+| Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
+| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection. 0 turns auto-reconnect off |
+| Clipboard | Off | Off, to the server only, from the server only, or both. Text only |
+| Shared folder | None | One local folder, shared with the server as a drive. See below |
+| Smart card reader | None | One local reader, redirected to the server. See below |
+
+The desktop resolution follows the size of the tab or window. The user name you type is remembered for this run of Transitus only; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+
+### Server certificates
+
+Transitus checks the server certificate against your operating system's trust store first, then against certificates you chose to trust before (`rdp/certificates` in the data folder, one SHA-256 fingerprint per server). RDP servers usually present a self-signed certificate, so the first connection asks. The dialog shows who it was issued to and by, its expiry and its SHA-256 fingerprint. **Reject** does not connect. **Trust for this session** accepts it once. **Trust and remember** pins it
+
+If a pinned server presents a different certificate later, you get a changed-certificate prompt with both fingerprints. An administrator can remove the option to accept a changed identity ([policy](../admin/changed-identity-policy.md))
+
+### Clipboard, shared folder and smart card
+
+Nothing is shared unless the session says so, and an administrator can turn each of the three off for every session
+
+- **Clipboard** exchanges plain text only, in the directions you pick. Files are never copied through the clipboard. Text is limited to 16 MiB
+- **Shared folder** makes one folder visible to the server as a drive. The server, and anyone signed in on it, can read, change and delete every file in that folder and its subfolders while the session is connected, so share a folder made for this. A whole disk cannot be shared, links inside the folder that point elsewhere are refused, and you must confirm the share in the dialog. A standing warning shows while a folder is shared
+- **Smart card reader** lets the server use the card in that reader. The server asks for the PIN itself, and a server that tries wrong PINs can block the card. Redirect a reader only to a server you trust. Smart card sign-in through NLA is not supported; the session can instead turn NLA off for itself to sign in at the server's own screen, which shows a warning. See [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md) for the administrator's view
+
+### Several monitors
+
+In the connect dialog choose **Show the desktop full screen on monitors** and tick the local monitors to use, or **Span the selected monitors as one remote monitor**. The tab then stays as the session's handle with its status bar, disconnect and reconnect, and the desktop appears in one full-screen window per monitor. Closing any of those windows, or pressing Ctrl+Alt+Enter in one, closes the group and disconnects the session
+
+### Limits
+
+- A session with a jump host or proxy is not connected, and an app-wide custom proxy is refused too, because connecting directly would bypass them
+- Only the clipboard, one shared folder and one smart card reader can be configured for redirection
+
+## VNC
+
+### Quickstart
+
+1. Create a VNC session (protocol **VNC**, port 5900) or use quick connect with **VNC**
+2. Double-click it. If the server needs a password, the tab asks for it, or uses the session's vault credential
+3. If the server presents an unknown TLS certificate or RA2 key, compare the fingerprint, then choose **Trust and remember**
+
+### Settings
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection |
+| Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way |
+| VeNCrypt Plain (no TLS) | Off | Sends the password in clear text; stays off unless you opt in |
+| Open view only | Off | No keyboard, pointer or clipboard is sent |
+| Scaling | Sharp (whole factors) | Or **Fit to tab**, or **Actual size** |
+| Clipboard | Off | Off, to the server only, from the server only, or both |
+
+The tab's bar shows the connection state, the negotiated security and a **View only / Interactive** switch, and it reconnects with backoff after a transient loss. Sessions with no authentication, classic VNC password authentication or Plain VeNCrypt show a standing warning that the screen, keystrokes and clipboard can be read on the network, and password exchanges using DES or MD5 get a legacy-cryptography warning. Prefer VeNCrypt with TLS or a [jump host](sessions.md#jump-hosts-and-proxies)
+
+### Server identities
+
+Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a prompt with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the prompt keeps the old pin and does not reconnect. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md))
+
+### Several screens
+
+For a server with several screens, **Split screens** shows one screen per window on your monitors, **Span** returns to the single view, and **Fit remote to monitors** asks the server to resize its screens to your monitors' sizes. Servers that do not report screens are split into side-by-side columns. Ctrl+Alt+Enter in a screen window returns to the tab
+
+### Limits
+
+- A restored tab layout shows a VNC tab as a placeholder: it is not reconnected
+- The remote desktop is not resized when you resize the tab, except through **Fit remote to monitors**
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "RDP through a proxy or jump host is not available yet" | The session has a jump host or proxy | Clear it for RDP sessions, or reach the host another way |
+| RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
+| Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
+| Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |
+| VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |

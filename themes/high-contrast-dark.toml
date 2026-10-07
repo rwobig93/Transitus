@@ -1,0 +1,20 @@
+# Built-in Transitus high-contrast dark theme: white on black, every palette color and every
+# terminal color at 7:1 or more against the page (WCAG AAA). Same shape as themes/dark.toml plus
+# the optional [terminal] table; crates/transitus-app/src/contrast.rs holds the floors.
+id = "high-contrast-dark"
+name = "High contrast dark"
+
+[palette]
+background = "#000000"
+text = "#ffffff"
+primary = "#6cb6ff"
+success = "#3ddc84"
+warning = "#ffd400"
+danger = "#ff6b6b"
+
+# The 16 ANSI colors, black to bright white. Black (0) is a light grey because the page is black.
+[terminal]
+ansi = [
+    "#999999", "#ff6b6b", "#3ddc84", "#ffd400", "#6cb6ff", "#ff80ff", "#40e0e0", "#e6e6e6",
+    "#b3b3b3", "#ff8c8c", "#7dffb0", "#ffe566", "#9fd0ff", "#ffa6ff", "#80f0f0", "#ffffff",
+]

@@ -16,15 +16,14 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
-use iced::widget::{
-    button, column, container, mouse_area, responsive, row, space, stack, text, tooltip,
-};
+use iced::widget::{button, column, container, mouse_area, responsive, row, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
 
 use super::Message;
 use super::content::{Tab, TabId};
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::strings;
+use crate::widgets::named_button::named_icon_button;
 use crate::widgets::terminal::TerminalTheme;
 
 pub use pane_grid::Pane;
@@ -338,6 +337,10 @@ pub struct GridContext<'a> {
 
 const SPACING: f32 = 4.0;
 const MIN_TILE_SIZE: f32 = 80.0;
+/// Border of a tile, and the thicker one of the focused tile (with the title bar marker it is
+/// the non-color cue of focus, 12-52).
+const BORDER_WIDTH: f32 = 1.0;
+const FOCUSED_BORDER_WIDTH: f32 = 2.0;
 const RESIZE_LEEWAY: f32 = 6.0;
 
 /// Draws the tiles: a tab bar and controls per tile, the active tab's content as the body, and
@@ -403,7 +406,7 @@ fn body<'a>(
 fn empty_tile<'a>(pane: Pane) -> Element<'a, Message> {
     container(
         column![
-            text(strings::WORKSPACE_EMPTY_TILE).style(text::secondary),
+            text(strings::WORKSPACE_EMPTY_TILE).style(crate::theme::secondary_text),
             button(text(strings::WORKSPACE_NEW_TERMINAL)).on_press(Message::NewTab(pane)),
         ]
         .spacing(8)
@@ -514,17 +517,11 @@ fn icon_button<'a>(
     hint: &'static str,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    tooltip(
-        button(text(glyph).size(13))
-            .padding([2, 6])
-            .style(button::text)
-            .on_press_maybe(on_press),
-        container(text(hint).size(12))
-            .padding([2, 6])
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
-    .into()
+    named_icon_button(glyph, hint, on_press)
+        .size(13.0)
+        .padding([2.0, 6.0])
+        .style(button::text)
+        .into()
 }
 
 fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
@@ -543,15 +540,15 @@ fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
 
 fn content_style(theme: &Theme, focused: bool) -> container::Style {
     let palette = theme.extended_palette();
-    let color = if focused {
-        palette.primary.strong.color
+    let (color, width) = if focused {
+        (palette.primary.strong.color, FOCUSED_BORDER_WIDTH)
     } else {
-        palette.background.strong.color
+        (palette.background.strong.color, BORDER_WIDTH)
     };
     container::Style {
         border: Border {
             color,
-            width: 1.0,
+            width,
             radius: 2.0.into(),
         },
         ..container::Style::default()
@@ -1028,5 +1025,110 @@ mod tests {
         drop(view(&tiling, &ctx(Some(&drag), None)));
         tiling.toggle_maximize(second);
         drop(view(&tiling, &ctx(None, None)));
+    }
+
+    /// The `(glyph, name)` of every control of a tile's title bar, in order.
+    fn control_names(maximized: bool, multiple: bool) -> Vec<(String, String)> {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let pane = Tiling::new().focus();
+        collect::<ControlName, Message>(controls(pane, maximized, multiple))
+            .into_iter()
+            .map(|control| (control.glyph, control.name))
+            .collect()
+    }
+
+    fn pair(glyph: &str, name: &str) -> (String, String) {
+        (glyph.to_owned(), name.to_owned())
+    }
+
+    #[test]
+    fn every_tile_control_carries_a_name_that_is_not_its_glyph() {
+        let all = [
+            pair(strings::TAB_NEW_GLYPH, strings::TAB_NEW_HINT),
+            pair(
+                strings::TILE_SPLIT_RIGHT_GLYPH,
+                strings::TILE_SPLIT_RIGHT_HINT,
+            ),
+            pair(
+                strings::TILE_SPLIT_DOWN_GLYPH,
+                strings::TILE_SPLIT_DOWN_HINT,
+            ),
+            pair(strings::TILE_RENAME_GLYPH, strings::TILE_RENAME_HINT),
+        ];
+        let close = pair(strings::TILE_CLOSE_GLYPH, strings::TILE_CLOSE_HINT);
+
+        let single = control_names(false, false);
+        assert_eq!(single, [all.to_vec(), vec![close.clone()]].concat());
+
+        let maximize = pair(strings::TILE_MAXIMIZE_GLYPH, strings::TILE_MAXIMIZE_HINT);
+        let restore = pair(strings::TILE_RESTORE_GLYPH, strings::TILE_RESTORE_HINT);
+        assert_eq!(
+            control_names(false, true),
+            [all.to_vec(), vec![maximize, close.clone()]].concat()
+        );
+        assert_eq!(
+            control_names(true, true),
+            [all.to_vec(), vec![restore, close]].concat()
+        );
+        for (glyph, name) in control_names(false, true) {
+            assert!(name.len() > glyph.len(), "{glyph:?} is named {name:?}");
+        }
+    }
+
+    #[test]
+    fn the_focused_tile_has_a_thicker_border_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let focused = content_style(&theme, true).border;
+            let idle = content_style(&theme, false).border;
+
+            assert_eq!(focused.width, FOCUSED_BORDER_WIDTH, "{}", app_theme.id);
+            assert!(focused.width >= 2.0, "{}: 2 px or more", app_theme.id);
+            assert!(focused.width > idle.width, "{}", app_theme.id);
+
+            // The focused border is the focus ring color, held to the selection floor against
+            // the page by the contrast tests; here it must also differ from the idle border.
+            let page = theme.extended_palette().background.base.color;
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                crate::contrast::Floors::HIGH_CONTRAST
+            } else {
+                crate::contrast::Floors::BUILT_IN
+            };
+            assert!(
+                focused.color.relative_contrast(page) >= floors.selection,
+                "{}: focused border contrast",
+                app_theme.id
+            );
+            assert_ne!(focused.color, idle.color, "{}", app_theme.id);
+        }
+    }
+
+    /// The focused tile's title bar is led by the marker and the others are not.
+    #[test]
+    fn only_the_focused_tile_title_bar_carries_the_marker() {
+        use crate::widgets::selection_cue::{Shape, probe::cues};
+
+        let mut tiling = Tiling::new();
+        let first = tiling.focus();
+        let second = tiling.split(first, Axis::Vertical).expect("split");
+        let ctx = GridContext {
+            theme: TerminalTheme::default(),
+            drag: None,
+            renaming: None,
+        };
+
+        assert_eq!(tiling.focus(), second);
+        assert_eq!(
+            cues(view(&tiling, &ctx)),
+            [(Shape::Marker, false), (Shape::Marker, true)]
+        );
+
+        tiling.set_focus(first);
+        assert_eq!(
+            cues(view(&tiling, &ctx)),
+            [(Shape::Marker, true), (Shape::Marker, false)]
+        );
     }
 }

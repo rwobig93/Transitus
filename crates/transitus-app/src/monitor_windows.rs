@@ -162,6 +162,9 @@ impl MonitorWindows {
             };
             let mut display = RemoteDisplay::new(screen.framebuffer);
             display.set_scale_mode(screen.scale);
+            // No workspace or panels in these windows to act on the app's chords: they all
+            // go to the remote desktop (Ctrl+Alt+Enter still leaves full screen).
+            display.pass_app_chords();
             display
                 .input_mut()
                 .set_desktop_origin(screen.origin.0, screen.origin.1);
@@ -350,6 +353,24 @@ mod tests {
             ]
         );
         assert_eq!(monitors.describe(ids[0]).map(|d| d.0), Some(tab));
+    }
+
+    /// 12-49: a monitor window has no workspace or panels to act on the app's chords, so its
+    /// display sends them to the remote desktop (a tab's display keeps them, see
+    /// `widgets::remote_display`).
+    #[test]
+    fn monitor_window_displays_send_the_apps_chords_to_the_remote_desktop() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let (group, _ids) = open(&mut registry, &mut monitors, TabId::test(1));
+        let displays = monitors.displays_mut(group);
+        assert_eq!(displays.len(), 2);
+        assert!(
+            displays
+                .iter()
+                .all(|display| !display.reserves_app_chords())
+        );
+        assert!(RemoteDisplay::blank().reserves_app_chords());
     }
 
     #[test]

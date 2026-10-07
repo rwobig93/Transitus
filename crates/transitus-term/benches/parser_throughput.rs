@@ -20,9 +20,43 @@
 //! ```
 //!
 //! Plain ASCII measured slower than the mixed stream: every byte of it is a printed
-//! character, while part of the mixed stream is escape bytes that print nothing. This points
-//! at per-character grid work (not escape parsing) as the cost to look at first; it was not
-//! profiled here.
+//! character, while part of the mixed stream is escape bytes that print nothing. Profiled
+//! in 12-20 (Linux `perf`, then callgrind for instruction counts): the cost was spread over
+//! the per-character path (`print_char`, `Grid::print`, `Row::put`, a few reallocations per
+//! row), not one hot spot, and `vte` itself decodes 1 GB/s. The fix is structural. Printable
+//! ASCII is queued in a `PlainRun` and written to the cursor row in one go (see the parser's
+//! "Plain text runs" docs); scrolled rows reuse their allocation and the evicted history
+//! row's; grapheme segmentation is skipped between characters that cannot cluster (ASCII,
+//! kana, CJK, ...) and the `AttrTable` checks its last four values before hashing. After
+//! (2026-10-02, same host and command, quiet host, `-- parser/`):
+//!
+//! ```text
+//! parser/mixed_100mib        time: [1.8730 s 1.9069 s 1.9529 s]  thrpt: [53.694 MB/s 54.992 MB/s 55.987 MB/s]
+//! parser/plain_ascii_100mib  time: [778.71 ms 799.20 ms 821.22 ms]  thrpt: [127.69 MB/s 131.21 MB/s 134.66 MB/s]
+//! ```
+//!
+//! (The same command with the host loaded by parallel builds read 40.8-45.0 and 78.0-95.8
+//! MB/s; this host is shared, so compare runs taken back to back.) The per-chunk numbers of
+//! `perf_review` (`scripts/perf-review/run.sh term`, 64 MiB streams, median of 3 runs) went
+//! from 18.2 and 13.7 MB/s to 54-56 and 128-136 MB/s.
+//!
+//! `parser_costly` (12-1) feeds one 64 KiB chunk of sequences whose cost is out of proportion
+//! to their size on a 50x200 window: REP (`X` + `CSI 65535 b`), REP in insert mode with a
+//! wide character, DECALN and combining marks. Before 12-1 one `feed` call parsed the chunk
+//! whole: 3.7 s, 7.0 s, 2.1 s and 13.7 s (a throwaway release measurement, 2026-10-01). Now
+//! REP stops at the end of the line, DECALN copies one row, clusters stop at
+//! `MAX_CLUSTER_BYTES`, and each call returns after `FEED_WORK_BUDGET`; the whole chunk takes
+//! (2026-10-01, same host and command, `-- parser_costly`, host loaded by parallel builds):
+//!
+//! ```text
+//! parser_costly/rep_64kib           time: [74.928 ms 93.598 ms 119.50 ms]
+//! parser_costly/rep_irm_wide_64kib  time: [133.62 ms 146.94 ms 161.85 ms]
+//! parser_costly/decaln_64kib        time: [67.172 ms 70.211 ms 73.303 ms]
+//! parser_costly/combining_64kib     time: [44.994 ms 50.649 ms 54.707 ms]
+//! ```
+//!
+//! spread over 5-120 calls averaging 1-10 ms each (worst single call seen: 14 ms, with the
+//! host loaded).
 
 use std::fmt::Write as _;
 use std::hint::black_box;
@@ -135,8 +169,12 @@ fn stream(line: fn(usize, &mut String)) -> Vec<u8> {
 }
 
 fn new_parser() -> TermParser {
+    sized_parser(24, 80)
+}
+
+fn sized_parser(rows: usize, cols: usize) -> TermParser {
     TermParser::new(
-        Grid::new(24, 80),
+        Grid::new(rows, cols),
         Scrollback::new(ScrollbackConfig::default()),
         Box::new(DenyAll),
         Box::new(NullReply),
@@ -175,5 +213,45 @@ fn bench_parser(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_parser);
+/// 64 KiB of `unit` after `prefix`: one pump chunk of a hostile or broken host (12-1).
+fn costly(prefix: &[u8], unit: &[u8]) -> Vec<u8> {
+    let mut out = prefix.to_vec();
+    while out.len() + unit.len() <= 64 * 1024 {
+        out.extend_from_slice(unit);
+    }
+    out
+}
+
+/// One 64 KiB chunk of sequences that cost far more than their size, fed to completion on a
+/// 50x200 window (see the module docs for numbers before and after the work budget).
+fn bench_costly(c: &mut Criterion) {
+    let mut group = c.benchmark_group("parser_costly");
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(4));
+    for (name, data) in [
+        ("rep_64kib", costly(b"X", b"\x1b[65535b")),
+        (
+            "rep_irm_wide_64kib",
+            costly("\x1b[4h\u{4e2d}".as_bytes(), b"\x1b[65535b"),
+        ),
+        ("decaln_64kib", costly(b"", b"\x1b#8")),
+        ("combining_64kib", costly(b"e", "\u{301}".as_bytes())),
+    ] {
+        group.throughput(Throughput::BytesDecimal(data.len() as u64));
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || sized_parser(50, 200),
+                |mut parser| {
+                    feed_all(&mut parser, black_box(&data));
+                    parser
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_parser, bench_costly);
 criterion_main!(benches);

@@ -15,6 +15,11 @@ use iced::{Alignment, Border, Color, Element, Length, Point, Size, Theme, window
 use super::Message;
 use super::content::{Tab, TabId};
 use crate::strings;
+use crate::widgets::named_button::named_icon_button;
+use crate::widgets::selection_cue::{marked, underlined};
+
+/// Text size of tab titles and of the markers beside them.
+const TAB_TEXT_SIZE: f32 = 13.0;
 
 /// Pixels the pointer must travel from where the drag started before it counts as a drag, so a
 /// plain click never shows the drop layers.
@@ -378,18 +383,23 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
     for (index, tab) in tile.tabs().iter().enumerate() {
         let active = index == tile.active_index();
         let hovered = ctx.hover_slot == Some(index);
-        let close = button(text(strings::TAB_CLOSE).size(12))
-            .padding([0, 4])
-            .style(button::text)
-            .on_press(Message::CloseTab(tab.id()));
+        let close = named_icon_button(
+            strings::TAB_CLOSE_GLYPH,
+            strings::TAB_CLOSE_HINT,
+            Some(Message::CloseTab(tab.id())),
+        )
+        .size(12.0)
+        .padding([0.0, 4.0])
+        .style(button::text);
         let title = container(text(tab.title()).size(13).wrapping(text::Wrapping::None))
             .max_width(160)
             .clip(true);
+        let title = marked(title, active, TAB_TEXT_SIZE);
         let body = container(row![title, close].spacing(6).align_y(Alignment::Center))
             .padding([3, 8])
             .style(move |theme: &Theme| tab_style(theme, active, hovered));
 
-        let mut area = mouse_area(body)
+        let mut area = mouse_area(underlined(body, active))
             .on_press(Message::TabPressed(pane, tab.id()))
             .on_middle_press(Message::CloseTab(tab.id()));
         if ctx.dragging {
@@ -402,16 +412,17 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         bar = bar.push(area);
     }
 
-    container(bar).width(Length::Shrink).padding([0, 2]).into()
+    // The focused tile leads its title bar with the marker, so focus does not rest on the
+    // border color alone.
+    container(marked(bar, ctx.focused, TAB_TEXT_SIZE))
+        .width(Length::Shrink)
+        .padding([0, 2])
+        .into()
 }
 
 fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
     let palette = theme.extended_palette();
-    let pair = if active {
-        palette.background.strong
-    } else {
-        palette.background.weak
-    };
+    let pair = crate::theme::Derived::tab_fill(theme, active);
     let (color, width) = if drop_slot {
         (palette.primary.strong.color, 2.0)
     } else {
@@ -433,6 +444,92 @@ fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
 mod tests {
     use super::super::content::{Content, LiveTracker};
     use super::*;
+
+    #[test]
+    fn active_and_inactive_tabs_differ_by_the_contrast_floor_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let fill = |active| match tab_style(&theme, active, false).background {
+                Some(iced::Background::Color(color)) => color,
+                other => panic!("tab fill is a color, got {other:?}"),
+            };
+
+            let ratio = fill(true).relative_contrast(fill(false));
+
+            assert!(
+                ratio >= crate::theme::floor::TAB,
+                "{}: active vs inactive tab fill {ratio:.2}",
+                app_theme.id
+            );
+        }
+    }
+
+    /// The selection cues of the tab bar of a three tab tile, in tree order.
+    fn bar_cues(focused: bool, active: usize) -> Vec<(crate::widgets::selection_cue::Shape, bool)> {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        tile.set_active_index(active);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            focused,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+        crate::widgets::selection_cue::probe::cues(tab_bar(pane, &tile, &ctx))
+    }
+
+    #[test]
+    fn the_active_tab_has_a_marker_and_an_underline_the_others_lack() {
+        use crate::widgets::selection_cue::Shape::{Bar, Marker};
+
+        // The tile marker first, then a bar and a marker per tab.
+        assert_eq!(
+            bar_cues(false, 1),
+            [
+                (Marker, false),
+                (Bar, false),
+                (Marker, false),
+                (Bar, true),
+                (Marker, true),
+                (Bar, false),
+                (Marker, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_tab_close_button_carries_a_name() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let tracker = LiveTracker::default();
+        let tile = tile_of(&tracker, &["a", "b"]);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+
+        let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
+
+        let close = ControlName {
+            glyph: strings::TAB_CLOSE_GLYPH.to_owned(),
+            name: strings::TAB_CLOSE_HINT.to_owned(),
+            labelled: false,
+        };
+        assert_eq!(names, [close.clone(), close]);
+    }
+
+    #[test]
+    fn the_focused_tile_marks_its_title_bar() {
+        use crate::widgets::selection_cue::Shape::Marker;
+
+        assert_eq!(bar_cues(true, 0)[0], (Marker, true));
+        assert_eq!(bar_cues(false, 0)[0], (Marker, false));
+    }
 
     fn tab(tracker: &LiveTracker, title: &str) -> Tab {
         Tab::new(

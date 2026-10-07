@@ -1,4 +1,4 @@
-# cargo-fuzz project for Transitus (3-5 terminal targets, 7-7 RFB decoder targets).
+# cargo-fuzz project for Transitus (3-5 terminal targets, 7-7 RFB decoder targets, 12-3 protocol targets).
 #
 # Deliberately NOT a member of the root workspace: the empty `[workspace]` table below makes
 # this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, deny, all scoped to
@@ -30,6 +30,33 @@ transitus-rfb = { path = "../crates/transitus-rfb" }
 # in step with crates/transitus-ssh/Cargo.toml.
 thiserror = "2.0.21"
 transitus-import = { path = "../crates/transitus-import" }
+# 12-3: the protocol targets (ssh_*, transfer_names, telnet_session, rdp_smartcard_decode). The
+# sans-IO parsers of transitus-ssh and transitus-rdp are compiled in by `#[path]` (see src/lib.rs)
+# so the fuzz build carries only what those files import: russh for the known_hosts key types
+# (not its pcsc / hidapi / FIDO / PKCS#11 siblings in transitus-ssh), tokio for the I/O traits,
+# and the three IronRDP wire crates (not the connector, TLS or session crates). Keep each version
+# and feature set in step with the owning crate's Cargo.toml.
+base64ct = { version = "1.8.3", features = ["alloc"] }
+hmac = "0.13.0"
+ironrdp-core = "0.2.1"
+ironrdp-pdu = "0.9.0"
+ironrdp-rdpdr = "0.7.0"
+russh = { version = "0.63.3", default-features = false, features = ["flate2", "ring", "rsa"] }
+sha1 = "0.11.0"
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1.44"
+transitus-core = { path = "../crates/transitus-core" }
+# transitus-telnet is light (tokio, tokio-util, core, proto) and has a public `fuzz_session`.
+transitus-telnet = { path = "../crates/transitus-telnet" }
+transitus-vault = { path = "../crates/transitus-vault" }
+zeroize = "1.9.0"
+
+# The unit tests of the files compiled in by `#[path]` come along into `cargo test`; these are the
+# dev-dependencies they use in their own crates (not built for the fuzz binaries).
+[dev-dependencies]
+rand = "0.10.3"
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-util"] }
 
 [workspace]
 
@@ -72,7 +99,7 @@ test = false
 doc = false
 bench = false
 
-# --- 7-6: ExtendedDesktopSize screen layouts (not scheduled; select with `--target rfb_desktop_layout`)
+# --- 7-6: ExtendedDesktopSize screen layouts (scheduled by ci/fuzz-protocols.yml since 12-3)
 
 [[bin]]
 name = "rfb_desktop_layout"
@@ -81,8 +108,8 @@ test = false
 doc = false
 bench = false
 
-# --- 5-12: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build; not
-# scheduled by ci/fuzz-scheduled.yml, select it with `cargo xtask fuzz --target scp_parser`)
+# --- 5-12: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build;
+# scheduled by ci/fuzz-protocols.yml since 12-3, select it with `cargo xtask fuzz --target scp_parser`)
 
 [[bin]]
 name = "scp_parser"
@@ -117,6 +144,58 @@ bench = false
 [[bin]]
 name = "import_remmina"
 path = "fuzz_targets/import_remmina.rs"
+test = false
+doc = false
+bench = false
+
+# --- 12-3: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz-protocols.yml;
+# input formats in src/<target>.rs, how each parser is reached in fuzz/README.md)
+
+[[bin]]
+name = "ssh_known_hosts"
+path = "fuzz_targets/ssh_known_hosts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_proxy"
+path = "fuzz_targets/ssh_proxy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_socks"
+path = "fuzz_targets/ssh_socks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_x11"
+path = "fuzz_targets/ssh_x11.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transfer_names"
+path = "fuzz_targets/transfer_names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "telnet_session"
+path = "fuzz_targets/telnet_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_smartcard_decode"
+path = "fuzz_targets/rdp_smartcard_decode.rs"
 test = false
 doc = false
 bench = false

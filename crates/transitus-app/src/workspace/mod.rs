@@ -68,10 +68,35 @@
 //! | Ctrl+Shift+E / Ctrl+Shift+O | Split the focused tile side by side / one above the other |
 //! | Ctrl+Shift+X | Maximize / restore the focused tile |
 //! | Ctrl+Shift+L | Rename (label) the focused tile |
+//! | Ctrl+Shift+K | Remote display in the focused tile: take the keyboard, or give it back when it has it (12-49) |
 //! | Alt+Shift+Arrows | Move focus to the tile in that direction |
 //! | Escape | Cancel a tab drag or a label edit |
 //!
 //! Ctrl+Alt+arrows and F6/Shift+F6 belong to the panel framework and are never used here.
+//!
+//! Every chord above is reserved: a focused terminal does not send it to the host, even though
+//! tmux or vim bind some (Ctrl+Tab, Ctrl+Shift+T). `chord_action` is the one definition and
+//! `reserved_keys` the one list the terminal asks (12-51).
+//!
+//! # Under a modal dialog (12-43)
+//!
+//! While the host says a modal dialog is open ([`Workspace::set_modal`]) the workspace owns no
+//! keyboard: no terminal is focused (so none takes keys, IME events or Tab, or asks for the
+//! IME), a remote display gives the keyboard back, the shortcuts above and the label edit's
+//! Escape are not listened for, and a shortcut or typed terminal input still in flight is
+//! dropped. iced's modal backdrop only stops mouse presses, so this is what keeps a key typed
+//! into a dialog (a password, a host-key answer) from reaching a session underneath. When the
+//! last modal closes the focused tile's terminal gets the keyboard back without a click; a
+//! remote display takes it by a click or Ctrl+Shift+K, never by itself.
+//!
+//! # Keyboard and remote displays (12-49)
+//!
+//! A remote display holds the keyboard only after a click into it or Ctrl+Shift+K while its
+//! tile has focus (`Action::DisplayKeyboard`; a keyboard-only user reaches the tile with
+//! Alt+Shift+Arrows). The same chord gives the keyboard back, and so do F6, a tile change and
+//! Ctrl+Tab. While the display holds it, every reserved chord above still acts here and is not
+//! sent to the remote side (see `widgets::remote_display`); the tab's bar says so in words
+//! (`widgets::remote_display::cue`). The chord's own modifiers are not sent on a claim.
 
 // The workspace API is complete before its consumers (4-7, 5-11, 7-1) land, so parts of it
 // are unused until then.
@@ -88,7 +113,7 @@ use std::time::Duration;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::pane_grid::{self, Axis, Direction};
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
 use transitus_term::security_gate::SharedEscapePolicy;
 
@@ -100,6 +125,7 @@ pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
 use crate::windows::FromWindow;
@@ -159,6 +185,9 @@ pub enum Action {
     Split(Axis),
     ToggleMaximize,
     Rename,
+    /// Ctrl+Shift+K: the remote display of the focused tile takes the keyboard, or gives it
+    /// back when it holds it. Does nothing for a terminal tile.
+    DisplayKeyboard,
 }
 
 /// Every event the workspace reacts to. Routed by `App::update` to [`Workspace::update`].
@@ -205,6 +234,8 @@ impl Message {
             Self::Terminal(message) => message.is_focus_request(),
             Self::Focus(_) | Self::TabPressed(..) => true,
             Self::RemoteDisplay(message) => message.claims_keyboard(),
+            // It may hand a display the keyboard a focused panel held.
+            Self::Action(Action::DisplayKeyboard) => true,
             _ => false,
         }
     }
@@ -243,6 +274,9 @@ pub struct Workspace {
     /// Whether this workspace may hold keyboard focus at all; false while a panel of its window
     /// has focus ([`set_keyboard_focus`](Self::set_keyboard_focus)).
     keyboard: bool,
+    /// A modal dialog is open somewhere in the app ([`set_modal`](Self::set_modal)): the
+    /// workspace holds no keyboard and acts on no key, whatever `keyboard` says.
+    modal: bool,
 }
 
 impl Workspace {
@@ -282,6 +316,7 @@ impl Workspace {
             events: Vec::new(),
             persistence: Persistence::default(),
             keyboard: true,
+            modal: false,
         }
     }
 
@@ -394,8 +429,33 @@ impl Workspace {
         }
     }
 
+    /// Whether keys typed in the window reach this workspace: no panel has focus and no modal
+    /// dialog is open.
     pub fn has_keyboard_focus(&self) -> bool {
-        self.keyboard
+        self.keyboard && !self.modal
+    }
+
+    /// A modal dialog opened (`true`) or the last one closed (see the module docs, "Under a
+    /// modal dialog"). Opening unfocuses every terminal and releases a remote display's
+    /// keyboard; closing gives the focused tile's terminal the keyboard back unless a panel has
+    /// it ([`set_keyboard_focus`](Self::set_keyboard_focus)). The tile focus is kept throughout.
+    pub fn set_modal(&mut self, modal: bool) {
+        if self.modal != modal {
+            self.modal = modal;
+            self.settle();
+        }
+    }
+
+    /// Whether `message` must not act while a modal is open: a shortcut, or what the user
+    /// typed for a terminal (keys, an IME commit or preedit, a paste) that was published before
+    /// the terminal lost focus. A key that races the dialog's appearance is dropped rather
+    /// than sent to a session.
+    fn blocked_by_modal(message: &Message) -> bool {
+        match message {
+            Message::Action(_) => true,
+            Message::Terminal(message) => message.carries_user_input(),
+            _ => false,
+        }
     }
 
     /// The escape-sequence policy every terminal of this workspace is created with.
@@ -497,6 +557,10 @@ impl Workspace {
     // ---- Update ----
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.modal && Self::blocked_by_modal(&message) {
+            tracing::debug!("workspace input dropped: a modal dialog owns the keyboard");
+            return Task::none();
+        }
         // Terminal traffic (hover, sync) and drag tracking never change the layout.
         let layout_changed = !matches!(
             message,
@@ -627,7 +691,7 @@ impl Workspace {
             self.drag = None;
         }
         let focus = self.tiling.focus();
-        let keyboard = self.keyboard;
+        let keyboard = self.has_keyboard_focus();
         let mut released = Vec::new();
         for (pane, tile) in self.tiling.tiles_mut() {
             let active = tile.active_index();
@@ -636,8 +700,8 @@ impl Workspace {
                 let id = tab.id();
                 match tab.content_mut() {
                     Content::Terminal(terminal) => terminal.set_focused(focused),
-                    // A display only takes the keyboard by a click; it loses it with its tile
-                    // (so a terminal never types along with it).
+                    // A display only takes the keyboard by a click or its claim chord; it
+                    // loses it with its tile (so a terminal never types along with it).
                     Content::RemoteDisplay(display) if !focused => {
                         if let Some(event) = display.release_keyboard() {
                             released.push(Event::RemoteDisplay { tab: id, event });
@@ -648,6 +712,11 @@ impl Workspace {
             }
         }
         self.events.extend(released);
+        Terminal::hand_over_ime(
+            self.tiling
+                .tabs_mut()
+                .filter_map(|tab| tab.content_mut().terminal_mut()),
+        );
     }
 
     /// Hands a display widget message to its display. A click into a display focuses its
@@ -800,8 +869,38 @@ impl Workspace {
             Action::Split(axis) => self.split(focus, axis),
             Action::ToggleMaximize => self.tiling.toggle_maximize(focus),
             Action::Rename => return self.begin_rename(focus),
+            Action::DisplayKeyboard => return self.toggle_display_keyboard(),
         }
         Task::none()
+    }
+
+    /// The claim path of [`Action::DisplayKeyboard`]: the focused tile's display takes the
+    /// keyboard through the same routing as a click (so the tab's chrome is told), or releases
+    /// it, reporting the keys it lets go of like a tile change does.
+    fn toggle_display_keyboard(&mut self) -> Task<Message> {
+        let Some((tab, display)) = self
+            .tiling
+            .focused_tile()
+            .and_then(Tile::active_tab)
+            .and_then(|tab| Some((tab.id(), tab.content().display()?)))
+        else {
+            return Task::none();
+        };
+        if display.has_keyboard() {
+            let event = self
+                .tiling
+                .tab_mut(tab)
+                .and_then(|tab| tab.content_mut().display_mut())
+                .and_then(RemoteDisplay::release_keyboard);
+            if let Some(event) = event {
+                self.events.push(Event::RemoteDisplay { tab, event });
+            }
+            return Task::none();
+        }
+        // The chord's modifiers (Ctrl+Shift) stay local: Windows reads a Ctrl+Shift press and
+        // release as its input language switch. The first modifier report re-syncs the rest.
+        let claim = display.claim_message(transitus_display::Modifiers::default());
+        self.route_display(claim)
     }
 
     fn begin_rename(&mut self, pane: Pane) -> Task<Message> {
@@ -913,6 +1012,9 @@ impl Workspace {
             .into()
     }
 
+    /// The restore offer or layout problem. Its buttons are focusable but the offer never takes
+    /// focus by itself (a terminal that has the keyboard keeps it); Tab reaches them once a
+    /// panel has focus (F6), as everywhere else in the main window.
     fn banner(&self) -> Option<Element<'_, Message>> {
         let content: Element<'_, Message> = if let Some(offer) = &self.persistence.offer {
             row![
@@ -921,8 +1023,8 @@ impl Workspace {
                     offer.tile_count()
                 )),
                 space::horizontal(),
-                button(text(strings::WORKSPACE_RESTORE)).on_press(Message::RestoreAccepted),
-                button(text(strings::WORKSPACE_RESTORE_DISMISS))
+                key_button(text(strings::WORKSPACE_RESTORE)).on_press(Message::RestoreAccepted),
+                key_button(text(strings::WORKSPACE_RESTORE_DISMISS))
                     .on_press(Message::RestoreDismissed),
             ]
             .spacing(8)
@@ -942,19 +1044,23 @@ impl Workspace {
 
     // ---- Subscription ----
 
-    /// Keyboard shortcuts always; pointer tracking while a tab is pressed; Escape while a
-    /// label is edited; the debounce timer while a divider move is unsaved.
+    /// Keyboard shortcuts unless a modal is open; pointer tracking while a tab is pressed;
+    /// Escape while a label is edited (not under a modal); the debounce timer while a divider
+    /// move is unsaved. A drag keeps its listener under a modal so its release still ends it.
     ///
     /// Every message carries the window whose event produced it (see [`FromWindow`]): the host
     /// runs one workspace per window and hands each only its own window's messages. The
     /// release that ends a tab drag and the debounce timer carry `None`, so they reach the
     /// workspace wherever the pointer was released.
     pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
-        let mut subscriptions = vec![event::listen_with(key_event)];
+        let mut subscriptions = Vec::new();
+        if !self.modal {
+            subscriptions.push(event::listen_with(key_event));
+        }
         if self.drag.is_some() {
             subscriptions.push(event::listen_with(drag_event));
         }
-        if self.rename.is_some() {
+        if self.rename.is_some() && !self.modal {
             subscriptions.push(event::listen_with(rename_event));
         }
         if self.persistence.resize_dirty {
@@ -997,7 +1103,8 @@ fn dev_demo_enabled() -> bool {
     std::env::var_os("TRANSITUS_DEV_TERMINAL_DEMO").is_some_and(|value| value == "1")
 }
 
-/// The action a key press stands for, if any. See the module docs for the table.
+/// The action a key press stands for, if any. See the module docs for the table. Key repeat
+/// never counts: holding the keys must not open tab after tab.
 pub fn shortcut(event: &keyboard::Event) -> Option<Action> {
     let keyboard::Event::KeyPressed {
         key,
@@ -1008,6 +1115,13 @@ pub fn shortcut(event: &keyboard::Event) -> Option<Action> {
     else {
         return None;
     };
+    chord_action(key, *modifiers)
+}
+
+/// The action a key with these modifiers is the chord of, whether pressed or repeated. The one
+/// definition of the workspace chords: [`shortcut`] acts on it and the terminal's reserved keys
+/// (`reserved_keys`) ask it, so a chord added here is never also sent to a remote host.
+pub fn chord_action(key: &Key, modifiers: keyboard::Modifiers) -> Option<Action> {
     let chord = modifiers.control() && modifiers.shift() && !modifiers.alt() && !modifiers.logo();
     let focus_chord =
         modifiers.alt() && modifiers.shift() && !modifiers.control() && !modifiers.logo();
@@ -1020,6 +1134,7 @@ pub fn shortcut(event: &keyboard::Event) -> Option<Action> {
             "o" => Some(Action::Split(Axis::Horizontal)),
             "x" => Some(Action::ToggleMaximize),
             "l" => Some(Action::Rename),
+            "k" => Some(Action::DisplayKeyboard),
             _ => None,
         },
         Key::Named(Named::Tab) if tab_chord && modifiers.shift() => Some(Action::PreviousTab),
@@ -1085,6 +1200,83 @@ fn rename_event(
             Some((Some(window), Message::RenameCancel))
         }
         _ => None,
+    }
+}
+
+/// Test helpers for what a subscription does with real events (shared with `app` tests).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::task::{Context, Poll, Waker};
+
+    use iced::advanced::subscription::{self, into_recipes};
+    use iced::futures::{StreamExt, stream};
+    use iced::keyboard::key::{self, Named};
+    use iced::keyboard::{self, Key, Location, Modifiers};
+    use iced::{Subscription, event, window};
+
+    /// Hands `events` (as happening in `window`, uncaptured) to every listener of
+    /// `subscription` and returns what they produced. Timers produce nothing here.
+    pub fn deliver<T: 'static>(
+        subscription: Subscription<T>,
+        window: window::Id,
+        events: &[iced::Event],
+    ) -> Vec<T> {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut produced = Vec::new();
+        for recipe in into_recipes(subscription) {
+            let interactions: Vec<_> = events
+                .iter()
+                .cloned()
+                .map(|event| subscription::Event::Interaction {
+                    window,
+                    event,
+                    status: event::Status::Ignored,
+                })
+                .collect();
+            let input = stream::iter(interactions).boxed();
+            let mut output = recipe.stream(input);
+            while let Poll::Ready(Some(item)) = output.poll_next_unpin(&mut context) {
+                produced.push(item);
+            }
+        }
+        produced
+    }
+
+    /// A key press of `key` with `modifiers`, typing `text`.
+    pub fn key_press(key: Key, modifiers: Modifiers, text: Option<&str>) -> iced::Event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    /// Ctrl+Shift+W: closes the active tab.
+    pub fn close_tab_chord() -> iced::Event {
+        key_press(
+            Key::Character("w".into()),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            None,
+        )
+    }
+
+    /// The letter `x`, typed.
+    pub fn typed_x() -> iced::Event {
+        key_press(Key::Character("x".into()), Modifiers::empty(), Some("x"))
+    }
+
+    /// Enter, typed.
+    pub fn enter() -> iced::Event {
+        key_press(Key::Named(Named::Enter), Modifiers::empty(), Some("\r"))
+    }
+
+    /// An IME commit of `text` (what a CJK input method sends when a word is chosen).
+    pub fn ime_commit(text: &str) -> iced::Event {
+        iced::Event::InputMethod(iced::advanced::input_method::Event::Commit(text.to_owned()))
     }
 }
 
@@ -1743,6 +1935,37 @@ mod tests {
         assert_eq!(relaunched.tiling.splits()[0].ratio, 0.3);
     }
 
+    /// The restore offer is reached by Tab and answered with Enter or Space, and it never takes
+    /// focus by itself: it is a question nobody asked in this session, and a terminal that has
+    /// the keyboard keeps it.
+    #[test]
+    fn the_restore_offer_works_from_the_keyboard_and_does_not_take_focus() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(arranged(dir.path()));
+        let mut relaunched = Workspace::new(policy());
+        relaunched.load_persisted(dir.path());
+
+        for key in [Named::Enter, Named::Space] {
+            let banner = relaunched.banner().expect("the offer is shown");
+            let mut probe = Probe::new(banner);
+            assert_eq!(probe.focused_position(), None, "the offer takes no focus");
+            let pressed: Vec<String> = probe
+                .activate_each(key)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect();
+            assert_eq!(
+                pressed,
+                ["[RestoreAccepted]", "[RestoreDismissed]"],
+                "{key:?}"
+            );
+        }
+    }
+
     #[test]
     fn dismissing_the_offer_starts_fresh_and_saves_the_fresh_layout() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1901,6 +2124,8 @@ mod tests {
         assert_eq!(chord("o"), Some(Action::Split(Axis::Horizontal)));
         assert_eq!(chord("x"), Some(Action::ToggleMaximize));
         assert_eq!(chord("l"), Some(Action::Rename));
+        assert_eq!(chord("k"), Some(Action::DisplayKeyboard));
+        assert_eq!(chord("K"), Some(Action::DisplayKeyboard));
         assert_eq!(chord("q"), None);
     }
 
@@ -2118,5 +2343,395 @@ mod tests {
         assert!(Message::TabPressed(pane, TabId::test(1)).claims_keyboard());
         assert!(!Message::PersistTick.claims_keyboard());
         assert!(!Message::Action(Action::NextTab).claims_keyboard());
+    }
+
+    // ---- Under a modal dialog (12-43) ----
+
+    use std::sync::{Arc, Mutex};
+
+    use super::test_support::{close_tab_chord, deliver, enter, ime_commit, typed_x};
+    use crate::dialogs;
+    use crate::dialogs::keys::harness::Ui;
+    use crate::widgets::terminal::InputSink;
+
+    /// Records what a terminal would write to its session.
+    #[derive(Clone, Default)]
+    struct Sent(Arc<Mutex<Vec<u8>>>);
+
+    impl Sent {
+        fn bytes(&self) -> Vec<u8> {
+            self.0.lock().expect("recorder").clone()
+        }
+    }
+
+    impl InputSink for Sent {
+        fn send(&mut self, bytes: &[u8]) {
+            self.0.lock().expect("recorder").extend_from_slice(bytes);
+        }
+    }
+
+    fn active_terminal_focused(workspace: &Workspace) -> bool {
+        workspace
+            .active_tab()
+            .and_then(|tab| tab.content().terminal())
+            .is_some_and(Terminal::is_focused)
+    }
+
+    /// Draws `workspace` (under a dialog that has no focused field when `modal`), sends
+    /// `events` to it and hands every message it published back to it, as iced would.
+    fn type_into(workspace: &mut Workspace, modal: bool, events: &[iced::Event]) {
+        let messages = published(workspace, modal, events);
+        for message in messages {
+            send(workspace, message);
+        }
+    }
+
+    fn published(workspace: &Workspace, modal: bool, events: &[iced::Event]) -> Vec<Message> {
+        let view = workspace.view(TerminalTheme::default());
+        let view = if modal {
+            dialogs::modal(view, text("Trust this host key?").into())
+        } else {
+            view
+        };
+        Ui::new(view).send(events, None)
+    }
+
+    #[test]
+    fn keys_and_ime_typed_under_a_modal_never_reach_the_session() {
+        let mut workspace = with_terminals(1, 1);
+        let tab = workspace.active_tab().map(Tab::id).expect("tab");
+        let sent = Sent::default();
+        workspace
+            .terminal_mut(tab)
+            .expect("terminal")
+            .set_input_sink(Box::new(sent.clone()));
+        // Typed just before the dialog appears, handled just after it: still in flight.
+        let in_flight = published(&workspace, false, &[typed_x()]);
+        assert!(
+            in_flight.iter().any(|message| matches!(
+                message,
+                Message::Terminal(message) if message.carries_user_input()
+            )),
+            "the harness reaches the terminal"
+        );
+
+        workspace.set_modal(true);
+        assert!(!workspace.has_keyboard_focus());
+        assert!(!active_terminal_focused(&workspace));
+        type_into(&mut workspace, true, &[typed_x(), enter(), ime_commit("x")]);
+        for message in in_flight {
+            send(&mut workspace, message);
+        }
+        assert_eq!(
+            sent.bytes(),
+            b"",
+            "nothing typed under the dialog reached the session"
+        );
+
+        workspace.set_modal(false);
+        assert!(
+            active_terminal_focused(&workspace),
+            "the terminal has the keyboard back without a click"
+        );
+        type_into(&mut workspace, false, &[typed_x(), ime_commit("y")]);
+        assert_eq!(sent.bytes(), b"xy");
+    }
+
+    #[test]
+    fn shortcuts_and_the_label_escape_are_not_listened_for_under_a_modal() {
+        let mut workspace = with_terminals(1, 2);
+        let window = window::Id::unique();
+        let escape = iced::Event::Keyboard(press(Key::Named(Named::Escape), Modifiers::empty()));
+        let pane = workspace.focused_pane();
+        let _ = workspace.update(Message::BeginRename(pane));
+        let heard = |workspace: &Workspace| {
+            deliver(
+                workspace.subscription(),
+                window,
+                &[close_tab_chord(), escape.clone()],
+            )
+            .len()
+        };
+        assert_eq!(heard(&workspace), 2, "Ctrl+Shift+W and the rename's Escape");
+
+        workspace.set_modal(true);
+        assert_eq!(heard(&workspace), 0);
+        // A shortcut that was already on its way does nothing either.
+        send(&mut workspace, Message::Action(Action::CloseTab));
+        assert_eq!(workspace.tabs().count(), 2);
+        send(&mut workspace, Message::Action(Action::NewTab));
+        assert_eq!(workspace.tabs().count(), 2);
+
+        workspace.set_modal(false);
+        assert_eq!(heard(&workspace), 2);
+        send(&mut workspace, Message::Action(Action::CloseTab));
+        assert_eq!(workspace.tabs().count(), 1);
+    }
+
+    #[test]
+    fn closing_the_modal_leaves_the_keyboard_with_a_focused_panel() {
+        let mut workspace = with_terminals(2, 1);
+        let focused_tile = workspace.focused_pane();
+        workspace.set_keyboard_focus(false);
+        workspace.set_modal(true);
+        workspace.set_modal(false);
+        assert!(!workspace.has_keyboard_focus(), "the panel still has it");
+        assert!(!active_terminal_focused(&workspace));
+
+        workspace.set_keyboard_focus(true);
+        assert!(active_terminal_focused(&workspace));
+        assert_eq!(workspace.focused_pane(), focused_tile, "the same tile");
+    }
+
+    #[test]
+    fn a_remote_display_gives_up_the_keyboard_under_a_modal() {
+        let mut workspace = empty();
+        let tab = workspace.open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let has_keyboard = |workspace: &mut Workspace| {
+            workspace
+                .display_mut(tab)
+                .is_some_and(|display| display.has_keyboard())
+        };
+        let click = workspace
+            .display_mut(tab)
+            .map(|display| display.click_message())
+            .expect("display");
+        send(&mut workspace, Message::RemoteDisplay(click.clone()));
+        assert!(has_keyboard(&mut workspace));
+
+        workspace.set_modal(true);
+        assert!(!has_keyboard(&mut workspace));
+        send(&mut workspace, Message::RemoteDisplay(click));
+        assert!(
+            !has_keyboard(&mut workspace),
+            "a click that reaches it under the dialog does not take the keyboard"
+        );
+    }
+
+    // ---- Keyboard entry of a remote display (12-49) ----
+
+    /// A display tab with a counting chrome in the left tile and a terminal tile to its right
+    /// (focused). Returns the workspace, the display tab, the display's tile and the
+    /// terminal's tile.
+    fn display_beside_terminal() -> (
+        Workspace,
+        TabId,
+        Pane,
+        Pane,
+        std::rc::Rc<std::cell::Cell<u32>>,
+    ) {
+        let mut workspace = empty();
+        let tab = workspace.open_content(
+            "desk",
+            None,
+            Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+        );
+        let gained = std::rc::Rc::new(std::cell::Cell::new(0));
+        assert!(workspace.attach_chrome(
+            tab,
+            Box::new(CountingChrome {
+                updates: std::rc::Rc::default(),
+                gained: gained.clone(),
+            })
+        ));
+        let display_pane = workspace.tiling.focus();
+        send(&mut workspace, Message::Split(display_pane, Axis::Vertical));
+        let terminal_pane = workspace.tiling.focus();
+        assert_ne!(display_pane, terminal_pane);
+        (workspace, tab, display_pane, terminal_pane, gained)
+    }
+
+    fn display_holds_keyboard(workspace: &mut Workspace, tab: TabId) -> bool {
+        workspace
+            .display_mut(tab)
+            .is_some_and(|display| display.has_keyboard())
+    }
+
+    /// Ctrl+Shift+K as the subscription turns it into messages (every window's listeners).
+    fn claim_chord_messages(workspace: &Workspace) -> Vec<Message> {
+        let chord = test_support::key_press(
+            Key::Character("k".into()),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            None,
+        );
+        deliver(workspace.subscription(), window::Id::unique(), &[chord])
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect()
+    }
+
+    fn input_event(tab: TabId, scancode: transitus_display::Scancode, pressed: bool) -> Event {
+        Event::RemoteDisplay {
+            tab,
+            event: remote_display::Event::Input(vec![transitus_display::RemoteInputEvent::Key(
+                transitus_display::KeyEvent {
+                    scancode: Some(scancode),
+                    text: None,
+                    pressed,
+                },
+            )]),
+        }
+    }
+
+    /// A keyboard-only user moves to the display tile, takes the keyboard with the chord the
+    /// real subscription listens for, types, and gives it back with the same chord. Nothing is
+    /// sent before the claim, the chrome hears of it once and everything held is released.
+    #[test]
+    fn ctrl_shift_k_takes_the_keyboard_for_the_focused_display_and_gives_it_back() {
+        use transitus_display::{LocalInput, Scancode};
+
+        let (mut workspace, tab, display_pane, _terminal, gained) = display_beside_terminal();
+        send(&mut workspace, Message::Focus(display_pane));
+        assert!(
+            !display_holds_keyboard(&mut workspace, tab),
+            "focus alone is not the keyboard"
+        );
+        let key = |workspace: &mut Workspace, scancode| {
+            let display = workspace.display_mut(tab).expect("display");
+            Message::RemoteDisplay(display.input_message(LocalInput::KeyPressed {
+                scancode: Some(scancode),
+                text: None,
+                repeat: false,
+            }))
+        };
+        let early = key(&mut workspace, Scancode::ALT_LEFT);
+        send(&mut workspace, early);
+        assert_eq!(
+            workspace.take_events(),
+            [],
+            "no keys are sent before the claim"
+        );
+
+        // The chord is heard, and claims the keyboard.
+        let heard = claim_chord_messages(&workspace);
+        assert!(matches!(
+            heard[..],
+            [Message::Action(Action::DisplayKeyboard)]
+        ));
+        assert!(
+            heard[0].claims_keyboard(),
+            "it takes the keyboard from a panel too"
+        );
+        for message in heard {
+            send(&mut workspace, message);
+        }
+        assert!(display_holds_keyboard(&mut workspace, tab));
+        assert_eq!(
+            gained.get(),
+            1,
+            "the chrome hears of the claim like of a click"
+        );
+        assert_eq!(
+            workspace.take_events(),
+            [],
+            "the chord's own modifiers are not sent on the claim"
+        );
+
+        // Modifiers re-sync as they do after a click: the next report presses what is held.
+        let shift = {
+            let display = workspace.display_mut(tab).expect("display");
+            Message::RemoteDisplay(display.input_message(LocalInput::Modifiers(
+                transitus_display::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            )))
+        };
+        send(&mut workspace, shift);
+        assert_eq!(
+            workspace.take_events(),
+            [input_event(tab, Scancode::SHIFT_LEFT, true)]
+        );
+
+        // The same chord gives it back and lets go of what the remote side holds.
+        for message in claim_chord_messages(&workspace) {
+            send(&mut workspace, message);
+        }
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+        assert_eq!(
+            workspace.take_events(),
+            [input_event(tab, Scancode::SHIFT_LEFT, false)]
+        );
+        assert_eq!(gained.get(), 1);
+
+        // And it can be taken again.
+        for message in claim_chord_messages(&workspace) {
+            send(&mut workspace, message);
+        }
+        assert!(display_holds_keyboard(&mut workspace, tab));
+        assert_eq!(gained.get(), 2);
+    }
+
+    /// The other ways out keep working with a claimed display: moving to another tile releases
+    /// it like a click elsewhere, and a focused panel (F6) takes the keyboard from it.
+    #[test]
+    fn a_claimed_display_releases_by_tile_focus_change_and_panel_focus() {
+        use transitus_display::{LocalInput, Scancode};
+
+        let (mut workspace, tab, display_pane, terminal_pane, _) = display_beside_terminal();
+        send(&mut workspace, Message::Focus(display_pane));
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(display_holds_keyboard(&mut workspace, tab));
+        let ctrl = {
+            let display = workspace.display_mut(tab).expect("display");
+            Message::RemoteDisplay(display.input_message(LocalInput::KeyPressed {
+                scancode: Some(Scancode::CONTROL_LEFT),
+                text: None,
+                repeat: false,
+            }))
+        };
+        send(&mut workspace, ctrl);
+        workspace.take_events();
+
+        send(&mut workspace, Message::Focus(terminal_pane));
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+        assert_eq!(
+            workspace.take_events(),
+            [input_event(tab, Scancode::CONTROL_LEFT, false)],
+            "a tile change lets go of the held key"
+        );
+
+        // Claim again, then a panel takes the keyboard (F6).
+        send(&mut workspace, Message::Focus(display_pane));
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(display_holds_keyboard(&mut workspace, tab));
+        workspace.set_keyboard_focus(false);
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+    }
+
+    /// From a focused panel the chord hands the keyboard to the display (the host moves the
+    /// panel focus on `claims_keyboard`); on a terminal tile or under a dialog it does nothing.
+    #[test]
+    fn the_claim_chord_works_from_a_panel_and_does_nothing_on_a_terminal_or_under_a_modal() {
+        let (mut workspace, tab, display_pane, terminal_pane, gained) = display_beside_terminal();
+        send(&mut workspace, Message::Focus(display_pane));
+        workspace.set_keyboard_focus(false);
+        assert!(!workspace.has_keyboard_focus());
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(workspace.has_keyboard_focus());
+        assert!(display_holds_keyboard(&mut workspace, tab));
+        assert_eq!(gained.get(), 1);
+
+        // The chord again gives it back.
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+
+        // A modal dialog owns the keyboard: the chord is dropped.
+        workspace.set_modal(true);
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+        assert_eq!(gained.get(), 1);
+        workspace.set_modal(false);
+
+        // A terminal tile: nothing to claim, nothing happens.
+        send(&mut workspace, Message::Focus(terminal_pane));
+        send(&mut workspace, Message::Action(Action::DisplayKeyboard));
+        assert!(!display_holds_keyboard(&mut workspace, tab));
+        assert!(active_terminal_focused(&workspace));
+        assert_eq!(workspace.take_events(), []);
     }
 }

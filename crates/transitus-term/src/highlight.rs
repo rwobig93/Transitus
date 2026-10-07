@@ -291,7 +291,14 @@ impl CompiledRule {
         }
         let regex = Regex::builder()
             .syntax(syntax::Config::new().nest_limit(NEST_LIMIT))
-            .configure(Regex::config().nfa_size_limit(Some(RULE_NFA_LIMIT)))
+            // A rule only runs once the set scan has seen it match, so a
+            // literal prefilter finds nothing the DFA would not; on lines of
+            // a few dozen bytes its setup cost outweighs the skipping.
+            .configure(
+                Regex::config()
+                    .nfa_size_limit(Some(RULE_NFA_LIMIT))
+                    .auto_prefilter(false),
+            )
             .build(&rule.pattern)
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -355,6 +362,12 @@ impl CompiledProfile {
 
     /// Like [`spans_in`](Self::spans_in) but reusing `scratch` and `out`.
     pub fn match_line(&self, text: &str, scratch: &mut MatchScratch, out: &mut Vec<TextSpan>) {
+        self.match_text(text.as_bytes(), scratch, out);
+    }
+
+    /// `text` must be valid UTF-8 (the engine only passes `str` bytes or
+    /// ASCII), so offsets stay on character boundaries.
+    fn match_text(&self, text: &[u8], scratch: &mut MatchScratch, out: &mut Vec<TextSpan>) {
         out.clear();
         scratch.candidates.clear();
         let Some(set) = &self.set else { return };
@@ -366,7 +379,9 @@ impl CompiledProfile {
             slot => slot.insert(PatternSet::new(self.rules.len())),
         };
         set.which_overlapping_matches(&Input::new(text), patset);
-        'rules: for pid in patset.iter() {
+        // `take` stops the walk over the profile's rule slots at the last hit
+        // instead of probing every remaining slot.
+        'rules: for pid in patset.iter().take(patset.len()) {
             let rule = pid.as_usize();
             for m in self.rules[rule].regex.find_iter(text) {
                 if m.is_empty() {
@@ -518,7 +533,14 @@ pub struct EngineStats {
 
 #[derive(Debug, Default)]
 struct LineScratch {
+    /// The row's text when it holds anything beyond plain single-column
+    /// ASCII (`ascii` false).
     text: String,
+    /// The row's text when every column is one single-byte, single-column
+    /// character (`ascii` true): byte offsets equal column numbers and
+    /// `byte_cols` is not built. This is the common case for device output.
+    plain: Vec<u8>,
+    ascii: bool,
     /// Column range of the grapheme covering each byte of `text`.
     byte_cols: Vec<(u16, u16)>,
     matcher: MatchScratch,
@@ -528,12 +550,23 @@ struct LineScratch {
 impl LineScratch {
     fn scan(&mut self, profile: &CompiledProfile, row: &Row) -> Vec<HighlightSpan> {
         self.load(row);
-        profile.match_line(&self.text, &mut self.matcher, &mut self.matches);
+        let haystack = if self.ascii {
+            self.plain.as_slice()
+        } else {
+            self.text.as_bytes()
+        };
+        if haystack.is_empty() {
+            return Vec::new();
+        }
+        profile.match_text(haystack, &mut self.matcher, &mut self.matches);
         self.matches
             .iter()
             .map(|m| HighlightSpan {
-                cols: usize::from(self.byte_cols[m.start].0)
-                    ..usize::from(self.byte_cols[m.end - 1].1),
+                cols: if self.ascii {
+                    m.start..m.end
+                } else {
+                    usize::from(self.byte_cols[m.start].0)..usize::from(self.byte_cols[m.end - 1].1)
+                },
                 rule: m.rule,
                 overlay: profile.rules[m.rule].overlay,
             })
@@ -541,8 +574,6 @@ impl LineScratch {
     }
 
     fn load(&mut self, row: &Row) {
-        self.text.clear();
-        self.byte_cols.clear();
         // Same extent as `Row::push_text`: wrapped rows include their
         // unstored trailing blanks, minus a wide-character padding column.
         let end = if row.is_wrapped() {
@@ -550,6 +581,23 @@ impl LineScratch {
         } else {
             row.len()
         };
+        // Fast path: one byte per column; unstored columns of a wrapped row
+        // read as blanks.
+        let stored = &row.cells()[..end.min(row.len())];
+        self.plain.clear();
+        self.plain.resize(end, b' ');
+        let mut seen = 0u32;
+        for (cell, dst) in stored.iter().zip(&mut self.plain) {
+            let probe = cell.ascii_probe();
+            seen |= probe;
+            *dst = probe as u8;
+        }
+        self.ascii = seen <= 0x7f;
+        if self.ascii {
+            return;
+        }
+        self.text.clear();
+        self.byte_cols.clear();
         for col in 0..end {
             let before = self.text.len();
             match row.grapheme(col) {

@@ -19,13 +19,21 @@ use transitus_term::scrollback::Scrollback;
 use transitus_term::selection::{Anchor, Selection};
 
 use crate::reader::{Reader, bounded_size};
-use crate::{assert_grid_consistent, scrollback_config};
+use crate::{assert_grid_consistent, assert_grid_cursor_consistent, scrollback_config};
+
+/// Operations between full consistency passes (see [`GridOpsCase::execute`]).
+const FULL_CHECK_EVERY: usize = 16;
 
 /// Maximum operations decoded per input.
-pub const MAX_OPS: usize = 4096;
+pub const MAX_OPS: usize = 256;
 
-/// Characters written (and 4 units per linefeed) allowed per input.
-pub const WORK_BUDGET: usize = 1 << 17;
+/// Work units one input may spend: a character written is one unit, a linefeed or scroll four,
+/// and a resize or reflow one unit per eight cells it re-lays out ([`State::reflow_cost`]). The
+/// 5-exec/s finding of the 11-1 campaign (S-14) was repeated resizes and full reflows of a
+/// scrollback the same input had just filled, none of which were charged; an operation the
+/// budget cannot pay for is skipped, so inputs stay in the low milliseconds and a scheduled run
+/// reaches far more of them.
+pub const WORK_BUDGET: usize = 1 << 13;
 
 /// Operation opcodes. Argument notes use `dim` for [`Reader::dimension`], `count` for
 /// [`Reader::count`], `u16`/`u8` for raw integers and `text` for a length-prefixed byte
@@ -176,12 +184,19 @@ impl<'a> GridOpsCase<'a> {
             budget: WORK_BUDGET,
         };
         let mut reader = Reader::new(self.ops);
-        for _ in 0..MAX_OPS {
+        for step in 0..MAX_OPS {
             if reader.is_exhausted() {
                 break;
             }
-            state.apply(Op::from_byte(reader.u8()), &mut reader);
-            assert_grid_consistent(&state.grid);
+            let op = Op::from_byte(reader.u8());
+            state.apply(op, &mut reader);
+            // The full check walks every visible row (thousands in a tall window), so it runs
+            // after the operations that change the row count and otherwise every few steps.
+            if step % FULL_CHECK_EVERY == 0 || matches!(op, Op::Resize | Op::SwapAlt) {
+                assert_grid_consistent(&state.grid);
+            } else {
+                assert_grid_cursor_consistent(&state.grid);
+            }
             state.assert_scrollback_within_limits();
         }
         state.finish();
@@ -207,6 +222,20 @@ impl State {
         let granted = want.min(self.budget);
         self.budget -= granted;
         granted
+    }
+
+    /// Pays for all of `want` units or none: `true` when the operation may run.
+    fn spend_all(&mut self, want: usize) -> bool {
+        if want > self.budget {
+            return false;
+        }
+        self.budget -= want;
+        true
+    }
+
+    /// Units to re-wrap up to `rows` history rows to `cols` columns (one per eight cells).
+    fn reflow_cost(&self, cols: usize, rows: usize) -> usize {
+        self.sb.len().min(rows).saturating_mul(cols) / 8
     }
 
     fn char_from(reader: &mut Reader<'_>, plane: bool) -> char {
@@ -327,13 +356,26 @@ impl State {
             }
             Op::Resize => {
                 let (rows, cols) = bounded_size(r.dimension(), r.dimension());
-                let _ = self.grid.resize(&mut self.sb, rows, cols);
+                // The history is re-wrapped to the new width (now or in later steps).
+                // Per-row allocations dominate in a tall window (under the sanitizer, thousands
+                // of allocations cost milliseconds), cells in a wide one.
+                let (rows_c, cols_c) = (rows.clamp(1, 4096), cols.clamp(1, 4096));
+                let cost = (rows_c * cols_c / 8).max(rows_c) + self.reflow_cost(cols_c, usize::MAX);
+                if self.spend_all(cost) {
+                    let _ = self.grid.resize(&mut self.sb, rows, cols);
+                }
             }
             Op::ReflowStep => {
                 let n = r.count();
-                let _ = self.grid.reflow_step(&mut self.sb, n);
+                if self.spend_all(self.reflow_cost(self.grid.cols(), n)) {
+                    let _ = self.grid.reflow_step(&mut self.sb, n);
+                }
             }
-            Op::FinishReflow => self.finish_reflow(),
+            Op::FinishReflow => {
+                if self.spend_all(self.reflow_cost(self.grid.cols(), usize::MAX)) {
+                    self.finish_reflow();
+                }
+            }
             Op::SetSelection => {
                 let first = self.sb.first_abs();
                 let start = Anchor::new(first + u64::from(r.u16()), r.count());
@@ -408,6 +450,29 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prints the time of one run per seed: `cargo test --release --manifest-path
+    /// fuzz/Cargo.toml --lib seed_timing -- --ignored --nocapture`. A run under the fuzzer's
+    /// sanitizers costs 20 to 40 times as much, so keep every seed in the low milliseconds
+    /// (S-14: the budget in [`WORK_BUDGET`] exists because they were not).
+    #[test]
+    #[ignore = "prints timings"]
+    fn seed_timing() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/grid_ops");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let data = std::fs::read(&path).unwrap();
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                run(&data);
+            }
+            eprintln!(
+                "{:?}: {:?} per run",
+                path.file_name().unwrap(),
+                start.elapsed() / 20
+            );
+        }
+    }
 
     #[test]
     fn opcodes_match_table_positions() {

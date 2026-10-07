@@ -795,6 +795,12 @@ impl Selection {
         self.selected = rows[range].iter().map(|row| row.node).collect();
     }
 
+    /// Makes `node` the anchor of the next range when there is none, without selecting it. The
+    /// keyboard uses this so Shift+arrow ranges start at the current row.
+    pub fn ensure_anchor(&mut self, node: NodeId) {
+        self.anchor.get_or_insert(node);
+    }
+
     pub fn contains(&self, node: NodeId) -> bool {
         self.selected.contains(&node)
     }
@@ -857,6 +863,68 @@ pub fn visible_window(
         .saturating_add(overscan)
         .min(total);
     start..end
+}
+
+// ---- keyboard navigation ----
+
+/// How the current row moves for Up, Down, Home and End.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Up,
+    Down,
+    First,
+    Last,
+}
+
+impl Step {
+    /// The row this step lands on, out of `total` rows, starting from `current`. The ends stop
+    /// the movement (no wrap). With no current row, Down and First land on the first row and
+    /// Up and Last on the last. `None` when there are no rows.
+    pub fn target(self, current: Option<usize>, total: usize) -> Option<usize> {
+        let last = total.checked_sub(1)?;
+        Some(match (self, current) {
+            (Self::First | Self::Down, None) => 0,
+            (Self::Last | Self::Up, None) => last,
+            (Self::First, Some(_)) => 0,
+            (Self::Last, Some(_)) => last,
+            (Self::Up, Some(index)) => index.min(last).saturating_sub(1),
+            (Self::Down, Some(index)) => index.saturating_add(1).min(last),
+        })
+    }
+}
+
+/// The row of the folder that contains the row at `index`: the closest row above it that is
+/// nested less deeply. `None` for a top-level row.
+pub fn parent_row(rows: &[Row], index: usize) -> Option<usize> {
+    let depth = rows.get(index)?.depth;
+    rows[..index].iter().rposition(|row| row.depth < depth)
+}
+
+/// The first child of the folder at `index`, when it is expanded and has one.
+pub fn first_child_row(rows: &[Row], index: usize) -> Option<usize> {
+    let folder = rows.get(index)?;
+    let child = rows.get(index.checked_add(1)?)?;
+    (folder.expanded && folder.has_children && child.depth > folder.depth).then_some(index + 1)
+}
+
+/// The scroll offset that brings row `index` fully into a viewport of `viewport_height` that is
+/// scrolled to `offset_y`, moving as little as possible. `None` when it is in view already.
+pub fn reveal_offset(
+    index: usize,
+    row_height: f32,
+    offset_y: f32,
+    viewport_height: f32,
+) -> Option<f32> {
+    let top = index as f32 * row_height;
+    let bottom = top + row_height;
+    if top < offset_y {
+        Some(top)
+    } else if bottom > offset_y + viewport_height {
+        // A viewport shorter than a row would push the row's top out of view: keep the top.
+        Some((bottom - viewport_height).min(top).max(0.0))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1408,6 +1476,114 @@ mod tests {
         assert!(
             indexed.as_secs() < 5 && narrow_time.as_secs() < 5 && broad_time.as_secs() < 5,
             "indexing or filtering 10 000 sessions took seconds: {indexed:?} {narrow_time:?} {broad_time:?}"
+        );
+    }
+
+    // ---- keyboard navigation ----
+
+    #[test]
+    fn a_step_moves_one_row_and_stops_at_both_ends() {
+        assert_eq!(Step::Down.target(Some(0), 3), Some(1));
+        assert_eq!(
+            Step::Down.target(Some(2), 3),
+            Some(2),
+            "no wrap past the end"
+        );
+        assert_eq!(Step::Up.target(Some(2), 3), Some(1));
+        assert_eq!(
+            Step::Up.target(Some(0), 3),
+            Some(0),
+            "no wrap past the start"
+        );
+        assert_eq!(Step::First.target(Some(2), 3), Some(0));
+        assert_eq!(Step::Last.target(Some(0), 3), Some(2));
+        assert_eq!(
+            Step::Down.target(Some(9), 3),
+            Some(2),
+            "a stale index is pulled back"
+        );
+    }
+
+    #[test]
+    fn a_step_without_a_current_row_starts_at_the_nearer_end() {
+        assert_eq!(Step::Down.target(None, 4), Some(0));
+        assert_eq!(Step::First.target(None, 4), Some(0));
+        assert_eq!(Step::Up.target(None, 4), Some(3));
+        assert_eq!(Step::Last.target(None, 4), Some(3));
+        for step in [Step::Up, Step::Down, Step::First, Step::Last] {
+            assert_eq!(step.target(Some(0), 0), None, "{step:?} on an empty list");
+            assert_eq!(step.target(None, 0), None);
+        }
+    }
+
+    #[test]
+    fn the_parent_and_first_child_rows_follow_the_nesting() {
+        let f = fixture();
+        let rows = f.model.rows();
+        let at = |node: NodeId| rows.iter().position(|row| row.node == node).expect("row");
+        let lab = at(NodeId::Folder(f.lab.id));
+        let core = at(NodeId::Folder(f.core.id));
+        let edge = at(NodeId::Folder(f.edge.id));
+        let sw1 = at(NodeId::Session(f.sw1.id));
+        let sw2 = at(NodeId::Session(f.sw2.id));
+        let cloud = at(NodeId::Folder(f.cloud.id));
+
+        assert_eq!(
+            parent_row(&rows, sw2),
+            Some(core),
+            "the nearest shallower row above"
+        );
+        assert_eq!(parent_row(&rows, sw1), Some(core));
+        assert_eq!(
+            parent_row(&rows, edge),
+            Some(lab),
+            "skips the deeper rows between"
+        );
+        assert_eq!(parent_row(&rows, core), Some(lab));
+        assert_eq!(parent_row(&rows, lab), None, "top level has no parent");
+        assert_eq!(parent_row(&rows, cloud), None);
+        assert_eq!(parent_row(&rows, rows.len()), None);
+
+        assert_eq!(first_child_row(&rows, lab), Some(lab + 1));
+        assert_eq!(first_child_row(&rows, core), Some(sw1));
+        assert_eq!(
+            first_child_row(&rows, edge),
+            None,
+            "an empty folder has no child"
+        );
+        assert_eq!(first_child_row(&rows, sw1), None, "a session has none");
+    }
+
+    #[test]
+    fn a_collapsed_folder_has_no_child_row_to_enter() {
+        let mut f = fixture();
+        f.model.toggle_collapsed(f.lab.id);
+        let rows = f.model.rows();
+        let lab = rows
+            .iter()
+            .position(|row| row.node == NodeId::Folder(f.lab.id))
+            .expect("lab");
+        assert_eq!(first_child_row(&rows, lab), None);
+    }
+
+    #[test]
+    fn revealing_a_row_scrolls_the_least_that_shows_it() {
+        // 24 px rows in a 100 px viewport scrolled to 48 show 48..148: rows 2 to 5 whole.
+        let reveal = |index| reveal_offset(index, 24.0, 48.0, 100.0);
+        assert_eq!(reveal(2), None, "the top row is fully in view");
+        assert_eq!(reveal(5), None, "the last whole row (120..144) is in view");
+        assert_eq!(reveal(1), Some(24.0), "above: its top becomes the offset");
+        assert_eq!(reveal(0), Some(0.0));
+        assert_eq!(
+            reveal(6),
+            Some(168.0 - 100.0),
+            "below: its bottom meets the viewport's bottom"
+        );
+        assert_eq!(reveal(100), Some(100.0 * 24.0 + 24.0 - 100.0));
+        assert_eq!(
+            reveal_offset(3, 24.0, 0.0, 10.0),
+            Some(72.0),
+            "a viewport shorter than a row keeps the row's top in view"
         );
     }
 }

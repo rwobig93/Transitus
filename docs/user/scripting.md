@@ -1,0 +1,98 @@
+# Scripting
+
+Audience: end users who automate Transitus with Lua, JavaScript or Python scripts
+
+Scripts create and organise sessions, open connections, type into terminals and wait for output. You run them from the **Scripts** panel, from a [button bar](button-bars.md) button, or from the [command line and a scheduler](cli-and-scheduler.md). Worked examples are in [Script examples and the Python client](../scripting-examples.md)
+
+## Quickstart: run your first script
+
+1. Open the **Scripts** panel (the **Sc** tab at the bottom edge). It shows the scripts folder, which is `scripts` in the data folder
+2. Save this as `hello.lua` in that folder
+
+   ```lua
+   -- transitus:capabilities
+   -- api = ["sessions:read"]
+   print("sessions: " .. #transitus.sessions.list())
+   ```
+
+   The first two lines are its [manifest](#capabilities-what-a-script-may-touch): they let it read the saved sessions
+
+3. Choose **Refresh**. `hello.lua` appears in the list
+4. Choose **Run**. The row reads `hello.lua - running`, then `hello.lua - finished`, and the output `sessions: 12` appears in its log below
+5. **Cancel** stops a running script. **Dismiss** removes a finished run's row
+
+An empty library shows `No scripts yet: put .lua, .js or .py files in the scripts folder and press Refresh`. Sub-folders are listed too, up to eight levels, and a script is named by its path below the folder, for example `network/backup.lua`. Symbolic links are not followed
+
+## Languages
+
+| Extension | Engine | Notes |
+| --- | --- | --- |
+| `.lua`, `.luau` | Luau, in its sandbox mode | No `io`, `package`, `debug`, `require` or `loadstring`. `os` has only clock and date functions. `print` writes to the run's log |
+| `.js` | QuickJS | Every API call returns a Promise, so use `async` functions and `await`. `console.log` writes to the run's log |
+| `.py` | Python, in a separate process | Needs Python 3.11 or newer: the interpreter bundled in the package, or one on your system. It reaches Transitus only through the local automation API. Not sandboxed |
+
+Lua and JavaScript run inside Transitus under limits the same for both: 64 MiB of memory, one billion interpreter steps, and one hour of wall-clock time including waits. A script that passes a limit is stopped with an error. Python runs in its own process with an operating system limit on it instead
+
+Python scripts need the local automation API. If it is off, the Scripts panel says `Python scripts reach Transitus only through the local automation API, which is not running: turn it on under Settings - Automation`
+
+## The API
+
+The global `transitus` object has these groups. Every call takes a table (Lua) or an object (JavaScript) of named parameters:
+
+| Group | Calls |
+| --- | --- |
+| `transitus.api` | `version` |
+| `transitus.sessions` | `list`, `get`, `create`, `update`, `move`, `delete`, `connect` |
+| `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
+| `transitus.profiles` | `list` by kind: `color`, `highlight`, `keepalive`, `ssh_config` |
+| `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` |
+| `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md) |
+| `transitus.button_bars` | `list`, `invoke` |
+| `transitus.vault` | `list` entry ids. Secrets are never returned by the API |
+
+`tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments, so scripts that need arguments run through `transitus-cli run-script --arg KEY=VALUE`
+
+The exact names and types are generated from the API model: `crates/transitus-script/typings/api.d.ts` for JavaScript, `api.luals.lua` for Lua language servers and `api.pyi` for Python, in the same folder, and `crates/transitus-script/schema/api.v1.json` as JSON Schema
+
+## Capabilities: what a script may touch
+
+A script gets nothing but `transitus.api.version` unless its manifest asks for more. The manifest is a comment block at the top of the script, right after a `transitus:capabilities` line, written in TOML:
+
+```lua
+-- transitus:capabilities
+-- api = ["sessions:read", "tabs:write"]
+-- filesystem = ["reports"]
+-- exec = ["/usr/bin/ping"]
+-- network = ["intranet.example:8080"]
+-- vault = ["6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10"]
+```
+
+| Key | Grants | Through |
+| --- | --- | --- |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `tabs:read`, `tabs:write`, `vault:list` | The [API](#the-api) groups |
+| `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
+| `exec` | Run exactly the listed programs | `transitus.process.exec` |
+| `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |
+| `vault` | Read the secret of the listed vault entries | `transitus.vault.resolve` |
+
+Everything is denied unless listed, and asking for anything else is an error rather than a prompt. An unknown key in the manifest is an error, so a typo cannot widen what a script may do. Paths are resolved before the check, so `..` and symbolic links cannot reach outside the granted folders. Reads, command output and network replies are capped at 4 MiB. A vault secret reaches the script as an opaque value that prints as `<secret>` and never reaches the log. Resolving one needs an unlocked vault, which the app cannot open yet (see [Vault](vault.md))
+
+The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into every open tab, including SSH sessions you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path. What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](../scripting-examples.md#api-scopes-and-the-sandbox)
+
+Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](../scripting-examples.md#the-python-client)
+
+## The local automation API
+
+Transitus serves the same API to programs on your machine over a per-user named pipe on Windows, or a Unix socket in `$XDG_RUNTIME_DIR` on Linux. It is on by default and is switched under **Settings - Automation - Local automation API**. Access is limited to your user by the operating system and by a token kept in your OS keyring; Python scripts get a short-lived token limited to their manifest's scopes. An administrator can turn it off: see [Local API policy](../admin/local-api-policy.md)
+
+Script output goes to the Scripts panel only, never to the application log, and a run's log is capped in lines and line length
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "The scripts folder could not be read: ..." | The folder is not readable | Check permissions on the `scripts` folder |
+| "Scripting is not available: the automation API could not be opened" | The stores could not be opened | Check the data folder and restart |
+| `permission_denied` error in a script | The manifest does not grant what the script uses, for example ``needs the `sessions:read` API scope`` | Add the entry or scope to `transitus:capabilities` |
+| `the script exceeded its time limit` (or memory, or instruction limit) | A run passed one of the limits | Simplify the script, or give waits a `timeout_ms` |
+| `... is locked by the administrator policy` | The write changes a locked field | Leave that field unchanged |

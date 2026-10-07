@@ -11,8 +11,8 @@
 //!    `Panels(panels::Message)`.
 //! 3. Add one field to [`App`] holding your module's state, and initialise it in
 //!    [`App::with_parts`].
-//! 4. Add one arm to the `match` in [`App::update`] that hands the message to your module and
-//!    maps the returned `Task` back, for example
+//! 4. Add one arm to the `match` in [`App::route`] (called by [`App::update`]) that hands the
+//!    message to your module and maps the returned `Task` back, for example
 //!    `Message::Panels(m) => self.panels.update(m).map(Message::Panels)`.
 //! 5. Render it by setting the region you own in [`App::view`]'s [`layout::Slots`], for example
 //!    `left: Some(self.panels.view().map(Message::Panels))`; a region left unset shows a
@@ -29,6 +29,16 @@
 //! Session-list mode. [`App::view`] and [`App::title`] dispatch on the window's role: the main
 //! window gets the toolbar, panels and status bar, a workspace window only its own workspace.
 //! Everything window-related routes through [`Message::Windows`].
+//!
+//! # Modal dialogs own the keyboard (12-43)
+//!
+//! While any modal is open ([`App::modal_open`]: the session editor, the profile editors, a
+//! session or an RDP prompt) every workspace in every window holds no keyboard (see the
+//! `workspace` module docs) and the panel and chrome shortcuts (`panels`, `chrome_keys`) are
+//! not listened for (a chrome chord already in flight is dropped too). [`App::update`]
+//! re-derives this after every message, so no dialog has to remember to; closing the last
+//! modal hands the keyboard back to the focused tile's terminal. iced's modal backdrop stops
+//! mouse presses only, so this is what keeps keys typed into a dialog from a live session.
 //!
 //! # Security
 //!
@@ -50,9 +60,12 @@ use transitus_vault::Vault;
 
 use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
+use crate::chrome_keys::{self, Chord};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
+use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
 use crate::layout::{self, Screen};
+use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
 use crate::panels::session_tree::{self, SessionTree};
@@ -67,7 +80,7 @@ use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::widgets::terminal::TerminalTheme;
-use crate::window_modes::{self, WindowModes};
+use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
 use crate::workspace;
 
@@ -111,6 +124,12 @@ pub enum Message {
     Rdp(rdp_session::Message),
     /// Scripting (8-2): automation host calls, script runs and the scripts panel.
     Automation(automation::Message),
+    /// Tab or Shift+Tab pressed while a dialog, the settings screen or a panel owns the
+    /// keyboard (12-40): moves focus between its fields.
+    Focus(FocusMove),
+    /// A chrome shortcut (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP)
+    /// pressed in a window (12-44).
+    Chrome(Option<window::Id>, Chord),
 }
 
 /// The application state.
@@ -119,6 +138,8 @@ pub struct App {
     settings: SettingsModel,
     themes: ThemeCatalog,
     system_mode: Mode,
+    /// The OS high-contrast setting; read only while `ThemeChoice::SystemHighContrast` is chosen.
+    system_contrast: SystemContrast,
     /// One clone per terminal; updated whenever the settings change so open terminals follow.
     escape_policy: SharedEscapePolicy,
     session_lock: SessionLock,
@@ -252,6 +273,7 @@ impl App {
             settings,
             themes,
             system_mode: Mode::None,
+            system_contrast: SystemContrast::default(),
             session_lock: SessionLock::new(vault),
             panels,
             session_editor: SessionEditor::default(),
@@ -265,7 +287,25 @@ impl App {
         (app, open.map(Message::Windows))
     }
 
+    /// Routes `message` ([`App::route`]), then re-derives who owns the keyboard: any message
+    /// may open or close a modal dialog (see the module docs).
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.route(message);
+        Task::batch([task, self.sync_modal_keyboard()])
+    }
+
+    /// Takes the keyboard from every workspace while a modal is open and gives it back when the
+    /// last one closes; hands on what that released (a remote display's held keys).
+    fn sync_modal_keyboard(&mut self) -> Task<Message> {
+        if self.windows.set_modal(self.modal_open()) {
+            self.after_windows_changed()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Hands `message` to the module that owns it. See the module docs for adding an arm.
+    fn route(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Layout(message) => layout::update(&mut self.screen, message),
             Message::Settings(message) => {
@@ -275,9 +315,17 @@ impl App {
                     self.sync_local_api();
                 }
                 self.escape_policy.set(self.settings.escape_policy());
+                self.refresh_system_contrast();
                 if let Some(mode) = self.settings.take_window_mode_request() {
-                    self.windows.request_mode(mode, &mut self.settings);
-                    return self.after_windows_changed();
+                    let decision = self.windows.request_mode(mode, &mut self.settings);
+                    let changed = self.after_windows_changed();
+                    // The question that closes tabs takes keyboard focus; nothing else does.
+                    return match decision {
+                        ModeDecision::NeedsConfirmation { .. } => {
+                            Task::batch([changed, window_modes::focus_question()])
+                        }
+                        _ => changed,
+                    };
                 }
             }
             Message::SessionLock(message) => self.session_lock.update(message),
@@ -287,7 +335,10 @@ impl App {
                 return Task::batch([task, sessions]);
             }
             Message::SessionTree(message) => return self.route_session_tree(message),
-            Message::SystemThemeMode(mode) => self.system_mode = mode,
+            Message::SystemThemeMode(mode) => {
+                self.system_mode = mode;
+                self.refresh_system_contrast();
+            }
             Message::Windows(message) => {
                 // A click into the main window's workspace takes the keyboard from its panels.
                 let claimed = if message.claims_keyboard_of(self.windows.main_window()) {
@@ -302,8 +353,18 @@ impl App {
                 let sessions = self.after_windows_changed();
                 return Task::batch([claimed, task.map(Message::Windows), sessions]);
             }
-            Message::SessionEditor(message) => self.session_editor.update(message),
-            Message::ProfileEditors(message) => self.profile_editors.update(message),
+            Message::SessionEditor(message) => {
+                return self
+                    .session_editor
+                    .update(message)
+                    .map(Message::SessionEditor);
+            }
+            Message::ProfileEditors(message) => {
+                return self
+                    .profile_editors
+                    .update(message)
+                    .map(Message::ProfileEditors);
+            }
             Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
                 let task = self.session_sftp.toggle(
@@ -357,6 +418,11 @@ impl App {
                 let effects = self.rdp.update(message, &mut self.windows);
                 return self.rdp_effects(effects, opens_tabs);
             }
+            Message::Focus(focus) => return focus.task(),
+            Message::Chrome(window, chord) => {
+                let window = window.unwrap_or_else(|| self.windows.main_window());
+                return self.route_chord(window, chord);
+            }
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -382,6 +448,52 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Runs a chrome shortcut (12-44) the way the matching toolbar or status bar button would.
+    /// Dropped while a modal dialog is open (12-43): a chord already in flight when the dialog
+    /// opened must not act on what is behind it.
+    fn route_chord(&mut self, window: window::Id, chord: Chord) -> Task<Message> {
+        if self.modal_open()
+            || (chord.is_main_window_only() && window != self.windows.main_window())
+        {
+            return Task::none();
+        }
+        match chord {
+            Chord::Settings => self.route(Message::Layout(layout::Message::Show(Screen::Settings))),
+            Chord::Workspace => {
+                let shown = self.route(Message::Layout(layout::Message::Show(Screen::Workspace)));
+                // The keyboard goes back to the workspace's terminal, as when it is clicked.
+                let claimed = self.panels.focus_workspace();
+                let sessions = self.after_windows_changed();
+                Task::batch([shown, claimed, sessions])
+            }
+            Chord::ProfileEditors => self.route(Message::ProfileEditors(
+                profile_editors::Message::Open(profile_editors::ProfileType::Color),
+            )),
+            Chord::Reconnect | Chord::Disconnect | Chord::Sftp => chord
+                .bar_action()
+                .and_then(|action| self.bar_message(window, action))
+                .map_or_else(Task::none, |message| self.route(message)),
+        }
+    }
+
+    /// The message of the status bar button `action` in `window`, when the bar of the session
+    /// in its active tab offers that button right now.
+    fn bar_message(&self, window: window::Id, action: BarAction) -> Option<Message> {
+        let tab = self.windows.workspace(window)?.active_tab()?.id();
+        let sftp_open = self.session_sftp.is_open(tab);
+        if self
+            .sessions
+            .offered_actions(tab, sftp_open)
+            .contains(&action)
+        {
+            Some(Message::Session(session::Message::Bar(tab, action)))
+        } else if self.rdp.offered_actions(tab).contains(&action) {
+            Some(Message::Rdp(rdp_session::Message::Bar(tab, action)))
+        } else {
+            None
+        }
     }
 
     /// Starts or stops the local API server for the settings and the policy (8-3); a server
@@ -577,7 +689,7 @@ impl App {
     /// Draws window `window`: the main window with its toolbar, panels and status bar, a
     /// workspace window with only its tabs.
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
-        let theme = TerminalTheme::from_palette(&self.active_theme().iced().palette());
+        let theme = self.active_theme().terminal_theme();
         match self.windows.role(window) {
             Some(WindowRole::Main) => {
                 let main = self.main_view(theme);
@@ -698,20 +810,72 @@ impl App {
         // Tab shortcuts of the main window only apply while its workspace is showing, not over
         // the settings screen; other windows always have theirs.
         let main_workspace_shown = self.screen == Screen::Workspace;
-        // The panels live in the main window, so keys pressed in other windows are not theirs.
-        let panels = windows::scoped(self.panels.subscription(), self.windows.main_window())
-            .map(|(_, message)| Message::Panels(message));
+        // The workspaces drop their own shortcuts under a modal (`WindowModes::set_modal`).
         Subscription::batch([
             system::theme_changes().map(Message::SystemThemeMode),
-            panels,
+            self.panels_subscription(),
+            self.chrome_subscription(),
             self.sftp_subscription(),
             self.session_tree_subscription(),
+            FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
+                .map(Message::Focus),
             self.windows
                 .subscription(main_workspace_shown)
                 .map(Message::Windows),
             time::every(session_lock::TICK_INTERVAL)
                 .map(|_| Message::SessionLock(session_lock::Message::Tick)),
         ])
+    }
+
+    /// The panel framework's shortcuts (F6, Ctrl+Alt+arrows, Escape) and resize drag. The panels
+    /// live in the main window, so keys pressed in other windows are not theirs. Under a modal
+    /// only a resize drag's pointer tracking is kept, so its release still ends it: F6 must not
+    /// move focus to a panel behind a dialog.
+    fn panels_subscription(&self) -> Subscription<Message> {
+        let panels = windows::scoped(self.panels.subscription(), self.windows.main_window());
+        if self.modal_open() {
+            panels.filter_map(|(_, message)| {
+                matches!(
+                    message,
+                    panels::Message::PointerMoved(_) | panels::Message::ResizeEnded
+                )
+                .then_some(Message::Panels(message))
+            })
+        } else {
+            panels.map(|(_, message)| Message::Panels(message))
+        }
+    }
+
+    /// The chrome chords of every window (Settings, Workspace, Profile editors, Reconnect,
+    /// Disconnect, SFTP), not listened for while a modal dialog is open.
+    fn chrome_subscription(&self) -> Subscription<Message> {
+        if self.modal_open() {
+            return Subscription::none();
+        }
+        chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
+    }
+
+    /// Whether a modal dialog is open: the session editor, the profile editors, or a session
+    /// or RDP prompt.
+    fn modal_open(&self) -> bool {
+        self.session_editor.is_open()
+            || self.profile_editors.is_open()
+            || self.sessions.has_prompt()
+            || self.rdp.has_prompt()
+    }
+
+    /// Who receives the keyboard: decides whether Tab moves focus here or goes to the
+    /// terminal (see `dialogs::focus`).
+    fn keyboard_owner(&self) -> KeyboardOwner {
+        if self.modal_open() {
+            KeyboardOwner::Modal
+        } else if self.screen == Screen::Settings {
+            KeyboardOwner::Screen
+        } else if self.panels.dock().focus().is_some() {
+            KeyboardOwner::Panel
+        } else {
+            KeyboardOwner::Workspace
+        }
     }
 
     /// Gives the session tree its store; returns the task that loads it.
@@ -826,8 +990,17 @@ impl App {
     }
 
     fn active_theme(&self) -> &theme::AppTheme {
-        self.themes
-            .resolve(self.settings.effective().theme, self.system_mode)
+        self.themes.resolve(
+            self.settings.effective().theme,
+            self.system_mode,
+            self.system_contrast,
+        )
+    }
+
+    /// Re-reads the OS high-contrast setting if the chosen theme follows it.
+    fn refresh_system_contrast(&mut self) {
+        self.system_contrast
+            .refresh(self.settings.effective().theme);
     }
 
     /// Opens a VNC tab when `action` connects a VNC session (7-9); `None` for anything else.
@@ -927,6 +1100,59 @@ mod tests {
 
         assert_ne!(background(&app), dark);
         assert_eq!(app.active_theme().id, theme::LIGHT_ID);
+    }
+
+    #[test]
+    fn choosing_a_high_contrast_theme_changes_the_page_and_the_terminal_colors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert_eq!(app.active_theme().terminal_theme().ansi, None);
+
+        for (choice, id, page) in [
+            (
+                ThemeChoice::HighContrastDark,
+                theme::HIGH_CONTRAST_DARK_ID,
+                Color::BLACK,
+            ),
+            (
+                ThemeChoice::HighContrastLight,
+                theme::HIGH_CONTRAST_LIGHT_ID,
+                Color::WHITE,
+            ),
+        ] {
+            let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+                choice,
+            )));
+
+            assert_eq!(app.active_theme().id, id);
+            assert_eq!(background(&app), page);
+            assert!(app.active_theme().terminal_theme().ansi.is_some());
+            assert_eq!(app.settings.effective().theme, choice, "the choice is kept");
+        }
+    }
+
+    #[test]
+    fn the_os_contrast_is_read_only_after_opting_in_to_follow_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.system_contrast = SystemContrast::HighLight;
+
+        // Any other choice drops a stale reading instead of keeping it.
+        let _ = app.update(Message::SystemThemeMode(Mode::Dark));
+        assert_eq!(app.system_contrast, SystemContrast::Normal);
+        assert_eq!(app.active_theme().id, theme::DARK_ID);
+
+        // Opting in reads the OS; this machine's answer is whatever it is, and the theme follows
+        // that answer rather than a fixed one.
+        let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+            ThemeChoice::SystemHighContrast,
+        )));
+        let expected = app.themes.resolve(
+            ThemeChoice::SystemHighContrast,
+            app.system_mode,
+            SystemContrast::detect(),
+        );
+        assert_eq!(app.active_theme().id, expected.id);
     }
 
     #[test]
@@ -1055,6 +1281,266 @@ mod tests {
             app.screen = screen;
             drop(app.view(app.windows.main_window()));
         }
+    }
+
+    // ---- Tab focus traversal (12-40) ----
+
+    #[test]
+    fn tab_belongs_to_the_terminal_unless_a_modal_the_settings_screen_or_a_panel_owns_the_keyboard()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        let main = app.windows.main_window();
+        let scope = |app: &App| FocusKeys::scope(app.keyboard_owner());
+
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        assert_eq!(scope(&app), None, "the terminal gets Tab");
+        drop(app.subscription());
+
+        app.screen = Screen::Settings;
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Screen);
+        assert!(scope(&app).is_some());
+        app.screen = Screen::Workspace;
+
+        let _ = app.panels.update(panels::Message::FocusNext);
+        assert!(app.panels.dock().focus().is_some(), "F6 focused a panel");
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+        assert!(scope(&app).is_some());
+        let _ = app.panels.focus_workspace();
+        assert_eq!(
+            app.keyboard_owner(),
+            KeyboardOwner::Workspace,
+            "clicking back into the workspace returns Tab to the terminal"
+        );
+
+        let _ = app.session_tree_action(session_tree::Action::NewSession { folder: None });
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
+        drop(app.view(main));
+        drop(app.subscription());
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+
+        let _ = app.session_tree_action(session_tree::Action::Connect(
+            transitus_core::model::SessionId::random(),
+        ));
+        assert!(app.sessions.has_prompt());
+        assert_eq!(
+            app.keyboard_owner(),
+            KeyboardOwner::Modal,
+            "a session prompt is a modal too"
+        );
+    }
+
+    #[test]
+    fn the_focus_message_runs_a_focus_operation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        for focus in [FocusMove::Next, FocusMove::Previous] {
+            assert_eq!(app.update(Message::Focus(focus)).units(), 1, "{focus:?}");
+        }
+    }
+
+    // ---- Chrome shortcuts (12-44) ----
+
+    fn chord_press(letter: &str) -> iced::Event {
+        use crate::workspace::test_support::key_press;
+        key_press(
+            iced::keyboard::Key::Character(letter.into()),
+            iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::SHIFT,
+            None,
+        )
+    }
+
+    fn heard_chords(app: &App, window: window::Id, letter: &str) -> Vec<String> {
+        crate::workspace::test_support::deliver(
+            app.chrome_subscription(),
+            window,
+            &[chord_press(letter)],
+        )
+        .into_iter()
+        .map(|message| format!("{message:?}"))
+        .collect()
+    }
+
+    #[test]
+    fn the_chrome_chords_are_heard_in_every_window_and_do_what_the_toolbar_buttons_do() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        let main = app.windows.main_window();
+
+        // Heard, and tagged with the window they were pressed in.
+        let heard = heard_chords(&app, main, "p");
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert!(heard[0].starts_with("Chrome(Some("), "{heard:?}");
+        assert!(heard[0].ends_with("Settings)"), "{heard:?}");
+        let elsewhere = window::Id::unique();
+        assert!(!heard_chords(&app, elsewhere, "r").is_empty());
+
+        assert_eq!(app.screen, Screen::Workspace);
+        let _ = app.update(Message::Chrome(Some(main), Chord::Settings));
+        assert_eq!(app.screen, Screen::Settings, "Ctrl+Shift+P shows settings");
+        let _ = app.update(Message::Chrome(Some(main), Chord::Workspace));
+        assert_eq!(app.screen, Screen::Workspace, "Ctrl+Shift+B goes back");
+
+        assert!(!app.profile_editors.is_open());
+        let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
+        assert!(app.profile_editors.is_open(), "Ctrl+Shift+A opens them");
+    }
+
+    #[test]
+    fn the_workspace_chord_hands_the_keyboard_back_to_the_terminal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Panels(panels::Message::FocusNext));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+        assert!(!main_terminal_focused(&app));
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::Workspace));
+
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+        assert!(main_terminal_focused(&app));
+    }
+
+    #[test]
+    fn the_chrome_chords_are_not_heard_or_acted_on_while_a_modal_is_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        let main = app.windows.main_window();
+        assert!(!heard_chords(&app, main, "p").is_empty());
+
+        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+        assert!(app.modal_open());
+        assert!(heard_chords(&app, main, "p").is_empty(), "not listened for");
+
+        // One that was already in flight when the dialog opened.
+        let _ = app.update(Message::Chrome(Some(main), Chord::Settings));
+        assert_eq!(
+            app.screen,
+            Screen::Workspace,
+            "a dropped chord does nothing"
+        );
+        let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
+        assert!(!app.profile_editors.is_open());
+
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert!(!heard_chords(&app, main, "p").is_empty(), "heard again");
+    }
+
+    #[test]
+    fn the_settings_workspace_and_profile_chords_belong_to_the_main_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+
+        let other = window::Id::unique();
+        let _ = app.update(Message::Chrome(Some(other), Chord::Settings));
+        let _ = app.update(Message::Chrome(Some(other), Chord::ProfileEditors));
+
+        assert_eq!(app.screen, Screen::Workspace);
+        assert!(!app.profile_editors.is_open());
+    }
+
+    #[test]
+    fn a_session_chord_does_nothing_without_a_session_whose_bar_offers_the_action() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+
+        for action in [BarAction::Reconnect, BarAction::Disconnect, BarAction::Sftp] {
+            assert!(app.bar_message(main, action).is_none(), "{action:?}");
+        }
+        for chord in [Chord::Reconnect, Chord::Disconnect, Chord::Sftp] {
+            assert_eq!(
+                app.update(Message::Chrome(Some(main), chord)).units(),
+                0,
+                "{chord:?}: no session, no task"
+            );
+        }
+    }
+
+    // ---- Modal keyboard isolation (12-43) ----
+
+    fn main_terminal_focused(app: &App) -> bool {
+        app.windows
+            .main_workspace()
+            .and_then(crate::workspace::Workspace::active_tab)
+            .and_then(|tab| tab.content().terminal())
+            .is_some_and(crate::widgets::terminal::Terminal::is_focused)
+    }
+
+    fn main_tabs(app: &App) -> usize {
+        app.windows
+            .main_workspace()
+            .map_or(0, |workspace| workspace.tabs().count())
+    }
+
+    #[test]
+    fn a_modal_silences_the_workspace_and_panel_shortcuts_until_it_closes() {
+        use crate::workspace::test_support::{close_tab_chord, deliver, key_press};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        let main = app.windows.main_window();
+        let f6 = key_press(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::F6),
+            iced::keyboard::Modifiers::empty(),
+            None,
+        );
+        let heard = |app: &App| {
+            let panels = deliver(app.panels_subscription(), main, std::slice::from_ref(&f6));
+            let workspace = app.windows.main_workspace().expect("central");
+            let shortcuts = deliver(workspace.subscription(), main, &[close_tab_chord()]);
+            (panels.len(), shortcuts.len())
+        };
+        assert!(main_terminal_focused(&app));
+        assert_eq!(heard(&app), (1, 1), "F6 and Ctrl+Shift+W are heard");
+
+        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+        assert!(app.session_editor.is_open());
+        assert!(!main_terminal_focused(&app));
+        assert!(
+            app.windows
+                .workspaces()
+                .all(|(_, workspace)| !workspace.has_keyboard_focus())
+        );
+        assert_eq!(heard(&app), (0, 0), "nothing acts behind the dialog");
+        let tabs = main_tabs(&app);
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            crate::workspace::Message::Action(crate::workspace::Action::CloseTab),
+        )));
+        assert_eq!(main_tabs(&app), tabs, "a shortcut in flight is dropped");
+
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert!(!app.session_editor.is_open());
+        assert!(
+            main_terminal_focused(&app),
+            "closing hands the keyboard back without a click"
+        );
+        assert_eq!(heard(&app), (1, 1));
+    }
+
+    #[test]
+    fn a_connection_prompt_takes_the_keyboard_like_the_editors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        assert!(!app.modal_open());
+
+        // What a double click in the tree runs (`route_session_tree`); then any message, here
+        // an unrelated one, re-derives the keyboard owner.
+        let _ = app.session_tree_action(session_tree::Action::Connect(
+            transitus_core::model::SessionId::random(),
+        ));
+        let _ = app.update(Message::SystemThemeMode(Mode::None));
+
+        assert!(app.sessions.has_prompt(), "a prompt is up");
+        assert!(!main_terminal_focused(&app));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
     }
 
     // ---- Windows (4-7) ----

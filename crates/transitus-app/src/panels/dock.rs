@@ -23,6 +23,8 @@ use super::{PanelId, Slot};
 
 /// Thickness of the edge strip that holds the tabs of non-docked panels.
 pub const STRIP_THICKNESS: f32 = 26.0;
+/// Width of a left or right edge strip that shows each tab's title beside its icon.
+pub const LABELLED_STRIP_WIDTH: f32 = 112.0;
 
 /// Why a registration was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,9 +63,26 @@ pub struct SlotPlan {
     pub size: f32,
     /// The overlay panel if it belongs to this slot.
     pub overlay: Option<PanelId>,
+    /// The layout asks for titles beside the icons of the edge tabs.
+    pub edge_labels: bool,
 }
 
 impl SlotPlan {
+    /// Whether the edge tabs show their titles: always in the bottom strip, which is wide
+    /// enough, and in the left and right ones when the layout asks.
+    pub fn labelled(&self) -> bool {
+        self.slot == Slot::Bottom || self.edge_labels
+    }
+
+    /// Thickness of the edge strip: the icon-only thickness, or [`LABELLED_STRIP_WIDTH`] for a
+    /// left or right strip that shows titles.
+    pub fn strip_thickness(&self) -> f32 {
+        match self.slot {
+            Slot::Left | Slot::Right if self.edge_labels => LABELLED_STRIP_WIDTH,
+            Slot::Left | Slot::Right | Slot::Bottom => STRIP_THICKNESS,
+        }
+    }
+
     /// Space the slot takes from the window: the docked area plus the strip. The overlay is
     /// deliberately not counted.
     pub fn extent(&self) -> f32 {
@@ -75,7 +94,7 @@ impl SlotPlan {
         let strip = if self.tabs.is_empty() {
             0.0
         } else {
-            STRIP_THICKNESS
+            self.strip_thickness()
         };
         docked + strip
     }
@@ -236,7 +255,14 @@ impl Dock {
             tabs,
             size: self.layout.slot(slot).size,
             overlay,
+            edge_labels: self.layout.edge_labels,
         }
+    }
+
+    /// Turns the titles beside the icons of the left and right edge tabs on or off.
+    #[allow(dead_code, reason = "called through Panels::set_edge_labels")]
+    pub fn set_edge_labels(&mut self, on: bool) {
+        self.layout.edge_labels = on;
     }
 
     /// Pins (docks) or unpins (auto-hides) `id`. Pinning also expands the panel and shows its
@@ -383,6 +409,20 @@ impl Dock {
         // edge means "as small as allowed".
         let size = (drag.start_size + signed).clamp(slot.min_size(), slot.max_size());
         self.layout.slot_mut(slot).size = size;
+    }
+
+    /// Grows (positive `delta`) or shrinks `slot`'s docked area by `delta` logical pixels, the
+    /// keyboard's counterpart of a drag, clamped to the slot's bounds. Does nothing while a
+    /// drag is in progress or when no panel is docked in the slot. Returns whether the size
+    /// changed.
+    pub fn resize_by(&mut self, slot: Slot, delta: f32) -> bool {
+        if self.drag.is_some() || !delta.is_finite() || self.plan(slot).docked.is_empty() {
+            return false;
+        }
+        let current = self.layout.slot(slot).size;
+        let size = (current + delta).clamp(slot.min_size(), slot.max_size());
+        self.layout.slot_mut(slot).size = size;
+        size != current
     }
 
     /// Ends the drag; returns whether one was in progress.

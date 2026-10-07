@@ -35,6 +35,18 @@
 //! - The subscriptions (timer, drag release, file drop) are shared by all SFTP panels and owned
 //!   by [`SftpHost`], because an iced subscription cannot carry a per-panel id.
 //!
+//! # Keyboard
+//!
+//! Each pane's list is a focusable region ([`pane_keys`]), reached with Tab between the path box
+//! and the transfer buttons. With it focused: Up, Down, Home and End move the selection (the
+//! panel scrolls to keep it in view), Enter opens a folder, Backspace goes up, Left and Right
+//! move focus to the local or the server list, and F5 or Ctrl+Enter send the selection to the
+//! other pane. Every key becomes a [`Message`] the mouse paths use too (`Transfer` is the
+//! Upload and Download button's message and what a drag release sends), so a keyboard transfer
+//! is planned by the same `plan_upload`/`plan_download` and the same conflict policy as a
+//! dragged one. The buttons (including the queue's Cancel, Retry and Remove) are focusable
+//! `key_button`s and the conflict policy a `key_select`.
+//!
 //! # Permissions
 //!
 //! The server pane shows POSIX modes and can change them (chmod, octal). The local pane shows
@@ -47,6 +59,7 @@
 //! downloaded name can never leave the chosen folder (see `transitus_ssh::transfer::paths`).
 
 mod browser;
+mod pane_keys;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -55,8 +68,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::widget::{
-    button, column, container, mouse_area, pick_list, progress_bar, row, scrollable, space, text,
-    text_input,
+    self, column, container, mouse_area, progress_bar, row, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme, event, mouse, time, window};
 use transitus_ssh::sftp::mode::{self, ModeError};
@@ -67,11 +79,14 @@ use transitus_ssh::transfer::{
     TransferQueue, TransferRequest, TransferState,
 };
 
-use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, format_mtime};
+use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
 pub use self::browser::{Listing, Side};
-use super::{PanelHost, PanelId, Panels, RegisterError, Slot};
+use self::pane_keys::{PaneCommand, pane_keys};
+use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
+use crate::widgets::key_button::key_button;
+use crate::widgets::key_select::{SelectMove, key_select};
 use crate::windows::FromWindow;
-use crate::{app, strings};
+use crate::{app, strings, theme};
 
 /// Panels of every session share this prefix; the rest is the session's [`SftpKey`].
 const PANEL_ID_PREFIX: &str = "sftp:";
@@ -163,6 +178,14 @@ pub enum Message {
     Pressed(Side, String),
     /// A row was double-clicked (opens a folder).
     Activated(Side, String),
+    /// The keyboard moved the selection of this pane.
+    Moved(Side, SelectMove),
+    /// The keyboard opened the selected entry of this pane (a folder opens, a file does not).
+    OpenSelected(Side),
+    /// The keyboard moved focus to this pane's list (handled by `update`: it is a widget task).
+    FocusPane(Side),
+    /// A pane's list scrolled: its offset and visible height.
+    Scrolled(Side, f32, f32),
     /// Send the selection of this pane to the other one.
     Transfer(Side),
     DragEntered(Side),
@@ -326,6 +349,8 @@ pub struct SftpPanel {
     /// Jobs whose end has been handled (pane refresh), so it happens once.
     seen: HashSet<TransferId>,
     visible: bool,
+    /// A pane whose selection the keyboard moved: `update` scrolls it into view.
+    reveal: Option<Side>,
 }
 
 impl SftpPanel {
@@ -349,6 +374,7 @@ impl SftpPanel {
             notice: None,
             seen: HashSet::new(),
             visible: true,
+            reveal: None,
         };
         panel.server.begin_load();
         let effects = vec![Effect::ResolveHome, panel.load(Side::Local, local_path)];
@@ -391,12 +417,18 @@ impl SftpPanel {
         TransferOptions::default().with_conflict(self.conflict)
     }
 
-    /// The effect that sends the selected entry of `from` to the other pane.
+    /// The effect that sends the selected entry of `from` to the other pane. The Upload and
+    /// Download buttons, a drag release and the keyboard all come through here.
     fn transfer_selected(&mut self, from: Side) -> Vec<Effect> {
         let Some(name) = self.pane(from).selected().map(ToOwned::to_owned) else {
             self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
             return Vec::new();
         };
+        // Until the server folder is known there is nothing to upload into (the Upload button
+        // is disabled for the same reason).
+        if from == Side::Local && self.server.path().is_empty() {
+            return Vec::new();
+        }
         let options = self.options();
         match from {
             Side::Local => vec![Effect::PlanUpload {
@@ -459,16 +491,28 @@ impl SftpPanel {
             }
             Message::Activated(side, name) => {
                 self.drag = None;
-                let opens = self
-                    .pane(side)
-                    .entry(&name)
-                    .is_some_and(|e| matches!(e.kind, EntryKind::Dir | EntryKind::Symlink));
-                if opens {
-                    let path = self.pane(side).child(&name);
-                    vec![self.load(side, path)]
-                } else {
-                    Vec::new()
+                self.open_entry(side, &name)
+            }
+            Message::Moved(side, step) => {
+                if self.pane_mut(side).move_selection(step, MAX_ROWS) {
+                    if side == Side::Remote {
+                        self.sync_chmod_field();
+                    }
+                    self.reveal = Some(side);
                 }
+                Vec::new()
+            }
+            Message::OpenSelected(side) => {
+                match self.pane(side).selected().map(ToOwned::to_owned) {
+                    Some(name) => self.open_entry(side, &name),
+                    None => Vec::new(),
+                }
+            }
+            Message::FocusPane(_) => Vec::new(),
+            Message::Scrolled(side, offset, height) => {
+                self.pane_mut(side)
+                    .set_viewport(Viewport { offset, height });
+                Vec::new()
             }
             Message::Transfer(side) => self.transfer_selected(side),
             Message::DragEntered(side) => {
@@ -545,6 +589,20 @@ impl SftpPanel {
                 self.notice = None;
                 Vec::new()
             }
+        }
+    }
+
+    /// Opens `name` in the pane when it is a folder (or a link, which may lead to one).
+    fn open_entry(&mut self, side: Side, name: &str) -> Vec<Effect> {
+        let opens = self
+            .pane(side)
+            .entry(name)
+            .is_some_and(|e| matches!(e.kind, EntryKind::Dir | EntryKind::Symlink));
+        if opens {
+            let path = self.pane(side).child(name);
+            vec![self.load(side, path)]
+        } else {
+            Vec::new()
         }
     }
 
@@ -669,8 +727,26 @@ impl SftpPanel {
 
     /// Applies `message` and starts what it asks for.
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::FocusPane(side) = message {
+            return widget::operation::focus(self.list_id(side));
+        }
         let effects = self.step(message);
-        self.tasks(effects)
+        let scroll = self.reveal_task();
+        Task::batch([self.tasks(effects), scroll])
+    }
+
+    /// Scrolls the pane the keyboard just moved so the selected row is visible.
+    fn reveal_task(&mut self) -> Task<Message> {
+        let Some(side) = self.reveal.take() else {
+            return Task::none();
+        };
+        match self.pane(side).reveal_offset(ROW_HEIGHT) {
+            Some(y) => widget::operation::scroll_to(
+                self.scroll_id(side),
+                scrollable::AbsoluteOffset { x: 0.0, y },
+            ),
+            None => Task::none(),
+        }
     }
 }
 
@@ -686,19 +762,47 @@ fn within_remote(dir: &str, path: &str) -> bool {
 
 // --- View ---
 
+/// A small button the keyboard reaches: Tab focuses it and Enter or Space press it.
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
+    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([1.0, 6.0])
-        .style(button::secondary)
+        .style(iced::widget::button::secondary)
         .on_press_maybe(on_press)
         .into()
 }
 
+/// The message a pane's key command stands for. Transfers, opening and going up are the
+/// messages the mouse paths send, so the keyboard cannot reach anything they do not.
+fn command_message(side: Side, command: PaneCommand) -> Message {
+    match command {
+        PaneCommand::Step(step) => Message::Moved(side, step),
+        PaneCommand::Open => Message::OpenSelected(side),
+        PaneCommand::Parent => Message::Up(side),
+        PaneCommand::Transfer => Message::Transfer(side),
+        PaneCommand::ToPane(target) => Message::FocusPane(target),
+    }
+}
+
 fn row_style(theme: &Theme, selected: bool) -> container::Style {
-    let palette = theme.extended_palette();
     container::Style {
-        background: selected.then_some(iced::Background::Color(palette.primary.weak.color)),
+        background: selected.then_some(iced::Background::Color(
+            theme::Derived::selected_row(theme).color,
+        )),
         ..container::Style::default()
+    }
+}
+
+/// The line under a pane's list. While `target` (a dragged entry would land here) it says so in
+/// words, so the drop target is not marked by its fill alone; otherwise it reports the load.
+fn status_words(pane: &Pane, target: bool) -> String {
+    if let Some(words) = row_cues::pane_drop_label(target) {
+        return words.to_owned();
+    }
+    match pane.load() {
+        Load::Loading => strings::SFTP_LOADING.to_owned(),
+        Load::Failed(reason) => reason.clone(),
+        Load::Idle if pane.entries().is_empty() => strings::SFTP_EMPTY_FOLDER.to_owned(),
+        Load::Idle => strings::sftp_item_count(pane.entries().len()),
     }
 }
 
@@ -721,19 +825,23 @@ impl SftpPanel {
         .spacing(GAP)
         .height(Length::Fill);
 
-        let mut body = column![
-            row![
-                container(panes).width(Length::FillPortion(3)),
-                self.queue_view().width(Length::FillPortion(2)),
-            ]
-            .spacing(GAP)
-            .height(Length::Fill)
+        let body = row![
+            container(panes).width(Length::FillPortion(3)),
+            self.queue_view().width(Length::FillPortion(2)),
         ]
-        .spacing(GAP);
-        if let Some(notice) = &self.notice {
-            body = column![self.notice_bar(notice), body].spacing(GAP);
-        }
-        container(body).padding(GAP).into()
+        .spacing(GAP)
+        .height(Length::Fill);
+        // The notice slot is always the first child, empty or not: the widget tree keeps its
+        // shape when a notice appears, so the focused list or button keeps its focus (an F5
+        // transfer posts a notice at once). The empty slot must not be zero-sized: a column
+        // drops void children, which would shift every other child's widget state by one.
+        let notice: Element<'_, Message> = match &self.notice {
+            Some(notice) => container(self.notice_bar(notice))
+                .padding(iced::Padding::ZERO.bottom(GAP))
+                .into(),
+            None => space::vertical().height(Length::Shrink).into(),
+        };
+        container(column![notice, body]).padding(GAP).into()
     }
 
     fn notice_bar<'a>(&'a self, notice: &'a str) -> Element<'a, Message> {
@@ -751,6 +859,35 @@ impl SftpPanel {
         .into()
     }
 
+    /// The id of `side`'s path input; per panel, since several SFTP panels can be on screen.
+    fn path_input_id(&self, side: Side) -> widget::Id {
+        self.pane_id("path", side)
+    }
+
+    /// The id of `side`'s focusable file list.
+    fn list_id(&self, side: Side) -> widget::Id {
+        self.pane_id("list", side)
+    }
+
+    /// The id of the scrollable inside `side`'s file list.
+    fn scroll_id(&self, side: Side) -> widget::Id {
+        self.pane_id("scroll", side)
+    }
+
+    fn pane_id(&self, part: &str, side: Side) -> widget::Id {
+        let side = match side {
+            Side::Local => "local",
+            Side::Remote => "remote",
+        };
+        widget::Id::from(format!("sftp-{part}-{side}-{}", self.id))
+    }
+
+    /// Whether a drag is over `side` that started in the other pane.
+    fn is_drop_target(&self, side: Side) -> bool {
+        self.drag
+            .is_some_and(|drag| drag.hover == Some(side) && drag.from != side)
+    }
+
     fn pane_view(&self, side: Side) -> Element<'_, Message> {
         let pane = self.pane(side);
         let heading = match side {
@@ -760,6 +897,7 @@ impl SftpPanel {
         let bar = row![
             small_button(strings::SFTP_UP, pane.parent().map(|_| Message::Up(side))),
             text_input(strings::SFTP_PATH_PLACEHOLDER, pane.input())
+                .id(self.path_input_id(side))
                 .on_input(move |input| Message::PathEdited(side, input))
                 .on_submit(Message::PathSubmitted(side))
                 .size(TEXT_SIZE)
@@ -785,7 +923,12 @@ impl SftpPanel {
                 .width(MODIFIED_WIDTH),
         ]
         .spacing(GAP)
-        .padding([0.0, GAP]);
+        // The rows start with the selection bar, so the headings start that far in too.
+        .padding(iced::Padding {
+            left: GAP + row_cues::SELECTION_BAR_WIDTH,
+            right: GAP,
+            ..iced::Padding::ZERO
+        });
 
         let shown = pane.entries().len().min(MAX_ROWS);
         let rows = pane.entries()[..shown]
@@ -797,34 +940,40 @@ impl SftpPanel {
             list = list.push(
                 text(strings::sftp_rows_hidden(pane.entries().len() - shown))
                     .size(SMALL_TEXT_SIZE)
-                    .style(text::secondary),
+                    .style(theme::secondary_text),
             );
         }
 
-        let status: Element<'_, Message> = match pane.load() {
-            Load::Loading => text(strings::SFTP_LOADING)
-                .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
-                .into(),
-            Load::Failed(reason) => text(reason.as_str())
-                .size(SMALL_TEXT_SIZE)
-                .style(text::danger)
-                .into(),
-            Load::Idle if pane.entries().is_empty() => text(strings::SFTP_EMPTY_FOLDER)
-                .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
-                .into(),
-            Load::Idle => text(strings::sftp_item_count(pane.entries().len()))
-                .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
-                .into(),
-        };
+        // The pane a dragged entry would land in says so in words, not only in the fill.
+        let target = self.is_drop_target(side);
+        let status: Element<'_, Message> = text(status_words(pane, target))
+            .size(SMALL_TEXT_SIZE)
+            .style(match pane.load() {
+                _ if target => text::base,
+                Load::Failed(_) => text::danger,
+                _ => theme::secondary_text,
+            })
+            .into();
+
+        let list = pane_keys(
+            scrollable(list)
+                .id(self.scroll_id(side))
+                .on_scroll(move |viewport| {
+                    Message::Scrolled(side, viewport.absolute_offset().y, viewport.bounds().height)
+                })
+                .height(Length::Fill)
+                .width(Length::Fill),
+            move |command| command_message(side, command),
+        )
+        .id(self.list_id(side));
 
         let mut content = column![
-            text(heading).size(SMALL_TEXT_SIZE).style(text::secondary),
+            text(heading)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
             bar,
             header,
-            scrollable(list).height(Length::Fill).width(Length::Fill),
+            list,
             status,
         ]
         .spacing(GAP)
@@ -833,9 +982,6 @@ impl SftpPanel {
             content = content.push(self.chmod_bar());
         }
 
-        let target = self
-            .drag
-            .is_some_and(|drag| drag.hover == Some(side) && drag.from != side);
         let framed = container(content)
             .padding(GAP)
             .width(Length::FillPortion(1))
@@ -888,10 +1034,18 @@ impl SftpPanel {
         ]
         .spacing(GAP)
         .align_y(Alignment::Center);
+        // A selected row also carries a bar at its left edge, not only the fill.
+        let line = row![
+            row_cues::selection_bar(selected),
+            container(line)
+                .padding([0.0, GAP])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        ];
         mouse_area(
             container(line)
                 .height(ROW_HEIGHT)
-                .padding([0.0, GAP])
                 .width(Length::Fill)
                 .clip(true)
                 .style(move |theme: &Theme| row_style(theme, selected)),
@@ -924,7 +1078,7 @@ impl SftpPanel {
                         .unwrap_or_default()
                 )
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary),
+                .style(theme::secondary_text),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center),
@@ -954,7 +1108,7 @@ impl SftpPanel {
                 can_download.then_some(Message::Transfer(Side::Remote))
             ),
             text(strings::SFTP_CONFLICT_LABEL).size(SMALL_TEXT_SIZE),
-            pick_list(
+            key_select(
                 PolicyChoice::ALL,
                 Some(PolicyChoice(self.conflict)),
                 Message::ConflictChosen
@@ -973,7 +1127,7 @@ impl SftpPanel {
         let heading = row![
             text(strings::SFTP_QUEUE_HEADING)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(theme::secondary_text)
                 .width(Length::Fill),
             small_button(
                 strings::SFTP_CLEAR_FINISHED,
@@ -985,7 +1139,7 @@ impl SftpPanel {
         let list: Element<'_, Message> = if jobs.is_empty() {
             text(strings::SFTP_QUEUE_EMPTY)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(theme::secondary_text)
                 .into()
         } else {
             scrollable(column(jobs.iter().map(job_row).collect::<Vec<_>>()).spacing(GAP))
@@ -1052,7 +1206,7 @@ fn job_row(job: &TransferJob) -> Element<'static, Message> {
             .size(SMALL_TEXT_SIZE)
             .style(match job.state {
                 TransferState::Failed(_) => text::danger,
-                _ => text::secondary,
+                _ => theme::secondary_text,
             }),
     ]
     .spacing(GAP)
@@ -1083,6 +1237,15 @@ impl PanelHost<app::Message> for SftpPanel {
         let id = self.id.clone();
         self.content()
             .map(move |message| app::Message::Sftp(Event::Panel(id.clone(), message)))
+    }
+
+    /// F6 puts the cursor in the local path input, the first control of the panel.
+    fn focus_changed(&mut self, focused: bool) -> Task<app::Message> {
+        if focused {
+            widget::operation::focus(self.path_input_id(Side::Local))
+        } else {
+            Task::none()
+        }
     }
 
     fn visibility_changed(&mut self, visible: bool) -> Task<app::Message> {
@@ -1284,6 +1447,25 @@ mod tests {
 
     use super::*;
     use crate::panels;
+
+    #[test]
+    fn a_selected_row_stands_out_from_the_page_in_every_built_in_theme() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let Some(iced::Background::Color(fill)) = row_style(&theme, true).background else {
+                panic!("a selected row has a color fill");
+            };
+
+            let ratio = fill.relative_contrast(theme.palette().background);
+
+            assert!(
+                ratio >= crate::theme::floor::SELECTION,
+                "{}: selected row fill {ratio:.2}",
+                app_theme.id
+            );
+            assert!(row_style(&theme, false).background.is_none());
+        }
+    }
 
     /// A panel on an in-memory server and a scratch local folder, with helpers that run its
     /// effects the way iced's tasks would.
@@ -1582,6 +1764,61 @@ mod tests {
         assert!(jobs(&rig).is_empty());
         rig.send(Message::DismissNotice).await;
         assert_eq!(rig.panel.notice(), None);
+    }
+
+    #[tokio::test]
+    async fn a_selected_row_carries_a_bar_at_its_left_edge_and_an_unselected_one_does_not() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.fs.add_file("/srv/b.txt", b"b");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let bar = row_cues::paint::rgb8(row_cues::selection_bar_color(&theme));
+            let paint = |name: &str| {
+                let entry = rig
+                    .panel
+                    .pane(Side::Remote)
+                    .entry(name)
+                    .expect("the entry is listed");
+                row_cues::paint::render(
+                    rig.panel.entry_row(Side::Remote, entry),
+                    &theme,
+                    iced::Size::new(400, ROW_HEIGHT as u32),
+                    theme.palette().background,
+                )
+            };
+            let (selected, other) = (paint("a.txt"), paint("b.txt"));
+            for y in [2, ROW_HEIGHT as u32 / 2, ROW_HEIGHT as u32 - 2] {
+                assert_eq!(selected.rgb(1, y), bar, "{}: bar at y {y}", app_theme.id);
+                assert_ne!(other.rgb(1, y), bar, "{}: no bar at y {y}", app_theme.id);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_pane_a_drag_would_land_in_says_so_in_words() {
+        let mut rig = Rig::new().await;
+        std::fs::write(rig.local_file("drag.txt"), b"dragged").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        let idle = status_words(rig.panel.pane(Side::Remote), false);
+        assert_ne!(idle, strings::SFTP_DROP_HERE, "no drag, the load status");
+
+        rig.send(Message::Pressed(Side::Local, "drag.txt".to_owned()))
+            .await;
+        assert!(!rig.panel.is_drop_target(Side::Remote), "not over it yet");
+        rig.panel.step(Message::DragEntered(Side::Remote));
+        assert!(rig.panel.is_drop_target(Side::Remote));
+        assert!(
+            !rig.panel.is_drop_target(Side::Local),
+            "the pane the drag started in is no target"
+        );
+        let words = status_words(rig.panel.pane(Side::Remote), true);
+        assert_eq!(words, strings::SFTP_DROP_HERE);
     }
 
     #[tokio::test]
@@ -2142,6 +2379,483 @@ mod tests {
         let mut empty = SftpHost::default();
         assert_eq!(empty.drop_target(&panels), None);
         drop(empty.update(&mut panels, Event::FileDropped(PathBuf::from("x"))));
+    }
+
+    #[tokio::test]
+    async fn focusing_a_panel_lands_in_its_own_local_path_input() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut one = Rig::new().await;
+        let mut other = Rig::new().await;
+        other.panel.id = SftpKey::new("other").panel_id();
+
+        let gained = PanelHost::focus_changed(&mut one.panel, true);
+        let lost = PanelHost::focus_changed(&mut one.panel, false);
+        let mut probe = Probe::new(PanelHost::view(&one.panel));
+        assert_eq!(probe.focused(), None, "nothing is focused before the hook");
+        assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
+        assert_eq!(probe.apply(gained), 1);
+        assert_eq!(
+            probe.focused(),
+            Some(named(format!(
+                "sftp-path-local-{}",
+                SftpKey::new("one").panel_id()
+            )))
+        );
+
+        // Another panel's hook finds nothing here: ids are per panel, so two panels on screen
+        // never steal each other's focus.
+        let foreign = PanelHost::focus_changed(&mut other.panel, true);
+        let mut probe = Probe::new(PanelHost::view(&one.panel));
+        probe.apply(foreign);
+        assert_eq!(probe.focused(), None);
+    }
+
+    // ---- Keyboard: the panel's own view, driven by real key events ----
+
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{self, Modifiers};
+    use iced_runtime::user_interface::Cache;
+
+    use crate::dialogs::keys::harness::Ui;
+
+    fn key_event(pressed: bool, named: Named, modifiers: Modifiers, repeat: bool) -> iced::Event {
+        let key = keyboard::Key::Named(named);
+        let physical_key =
+            keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified);
+        iced::Event::Keyboard(if pressed {
+            keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key,
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat,
+            }
+        } else {
+            keyboard::Event::KeyReleased {
+                modified_key: key.clone(),
+                key,
+                physical_key,
+                location: keyboard::Location::Standard,
+                modifiers,
+            }
+        })
+    }
+
+    /// A key pressed and released once.
+    fn tap(named: Named) -> [iced::Event; 2] {
+        tap_with(named, Modifiers::empty())
+    }
+
+    fn tap_with(named: Named, modifiers: Modifiers) -> [iced::Event; 2] {
+        [
+            key_event(true, named, modifiers, false),
+            key_event(false, named, modifiers, false),
+        ]
+    }
+
+    /// Sends key events to the panel's real view and feeds what it publishes back, keeping the
+    /// widget state (focus) between frames the way iced does.
+    #[derive(Default)]
+    struct Keyboard {
+        cache: Cache,
+    }
+
+    impl Keyboard {
+        fn ui<'a>(&mut self, rig: &'a Rig) -> Ui<'a, Message> {
+            Ui::rebuild(rig.panel.content(), std::mem::take(&mut self.cache))
+        }
+
+        /// Tabs until `side`'s list has focus.
+        fn focus_list(&mut self, rig: &Rig, side: Side) {
+            let mut ui = self.ui(rig);
+            let want = format!("{:?}", rig.panel.list_id(side));
+            for _ in 0..24 {
+                if ui.focused().as_deref() == Some(want.as_str()) {
+                    break;
+                }
+                ui.tab();
+            }
+            assert_eq!(
+                ui.focused().as_deref(),
+                Some(want.as_str()),
+                "Tab reaches the list"
+            );
+            self.cache = ui.into_cache();
+        }
+
+        /// Sends the events and delivers every message they published to the panel.
+        async fn send(&mut self, rig: &mut Rig, events: &[iced::Event]) -> Vec<Message> {
+            let mut ui = self.ui(rig);
+            let messages = ui.send(events, None);
+            self.cache = ui.into_cache();
+            for message in messages.clone() {
+                rig.send(message).await;
+            }
+            messages
+        }
+    }
+
+    #[tokio::test]
+    async fn the_keyboard_browses_selects_opens_and_goes_up() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/docs/inner.txt", b"i");
+        rig.fs.add_file("/srv/zed.txt", b"z");
+        rig.open_remote("/srv").await;
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Remote);
+        let selected = |rig: &Rig| rig.panel.pane(Side::Remote).selected().map(str::to_owned);
+
+        keys.send(
+            &mut rig,
+            &[key_event(true, Named::ArrowDown, Modifiers::empty(), false)],
+        )
+        .await;
+        assert_eq!(
+            selected(&rig).as_deref(),
+            Some("docs"),
+            "Down picks the first row"
+        );
+        keys.send(&mut rig, &tap(Named::ArrowDown)).await;
+        assert_eq!(selected(&rig).as_deref(), Some("zed.txt"));
+        assert_eq!(
+            rig.panel.chmod, "0644",
+            "the chmod field follows the keyboard selection"
+        );
+        keys.send(&mut rig, &tap(Named::ArrowDown)).await;
+        assert_eq!(
+            selected(&rig).as_deref(),
+            Some("zed.txt"),
+            "stops at the end"
+        );
+        keys.send(&mut rig, &tap(Named::Home)).await;
+        assert_eq!(selected(&rig).as_deref(), Some("docs"));
+        keys.send(&mut rig, &tap(Named::End)).await;
+        assert_eq!(selected(&rig).as_deref(), Some("zed.txt"));
+
+        keys.send(&mut rig, &tap(Named::Enter)).await;
+        assert_eq!(
+            rig.panel.remote_path(),
+            "/srv",
+            "Enter does not open a file"
+        );
+        keys.send(&mut rig, &tap(Named::ArrowUp)).await;
+        keys.send(&mut rig, &tap(Named::Enter)).await;
+        assert_eq!(
+            rig.panel.remote_path(),
+            "/srv/docs",
+            "Enter opens the folder"
+        );
+        assert_eq!(rig.names(Side::Remote), ["inner.txt"]);
+
+        keys.send(&mut rig, &tap(Named::Backspace)).await;
+        assert_eq!(rig.panel.remote_path(), "/srv", "Backspace goes up");
+    }
+
+    #[tokio::test]
+    async fn left_and_right_ask_for_the_other_list_and_the_task_lands_there() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut rig = Rig::new().await;
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Local);
+
+        let right = keys.send(&mut rig, &tap(Named::ArrowRight)).await;
+        assert!(
+            matches!(right.as_slice(), [Message::FocusPane(Side::Remote)]),
+            "{right:?}"
+        );
+        keys.focus_list(&rig, Side::Remote);
+        let left = keys.send(&mut rig, &tap(Named::ArrowLeft)).await;
+        assert!(
+            matches!(left.as_slice(), [Message::FocusPane(Side::Local)]),
+            "{left:?}"
+        );
+
+        let focus = rig.panel.update(Message::FocusPane(Side::Remote));
+        let mut probe = Probe::new(rig.panel.content());
+        assert_eq!(probe.apply(focus), 1);
+        assert_eq!(
+            probe.focused(),
+            Some(named(rig.panel.list_id(Side::Remote))),
+            "the task focuses the server list"
+        );
+    }
+
+    #[tokio::test]
+    async fn tab_reaches_each_list_between_its_path_box_and_the_buttons() {
+        let rig = Rig::new().await;
+        let mut keys = Keyboard::default();
+        let mut ui = keys.ui(&rig);
+
+        let order: Vec<String> = ui
+            .focusables()
+            .into_iter()
+            .filter_map(|(id, _)| id)
+            .collect();
+
+        let at = |id: widget::Id| {
+            let id = format!("{id:?}");
+            order
+                .iter()
+                .position(|seen| *seen == id)
+                .expect("focusable")
+        };
+        let (local_path, local_list) = (
+            at(rig.panel.path_input_id(Side::Local)),
+            at(rig.panel.list_id(Side::Local)),
+        );
+        let (remote_path, remote_list) = (
+            at(rig.panel.path_input_id(Side::Remote)),
+            at(rig.panel.list_id(Side::Remote)),
+        );
+        assert!(local_path < local_list && local_list < remote_path);
+        assert!(remote_path < remote_list);
+    }
+
+    #[tokio::test]
+    async fn f5_and_ctrl_enter_transfer_the_selection_through_the_normal_plan() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/hello.txt", b"from the server");
+        std::fs::write(rig.local_file("up.txt"), b"from here").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        let mut keys = Keyboard::default();
+
+        // Download: server list, F5.
+        rig.send(Message::Pressed(Side::Remote, "hello.txt".to_owned()))
+            .await;
+        keys.focus_list(&rig, Side::Remote);
+        let sent = keys.send(&mut rig, &tap(Named::F5)).await;
+        assert!(
+            matches!(sent.as_slice(), [Message::Transfer(Side::Remote)]),
+            "{sent:?}"
+        );
+        rig.finish_transfers().await;
+        assert_eq!(
+            std::fs::read(rig.local_file("hello.txt")).unwrap(),
+            b"from the server"
+        );
+
+        // Upload: local list, Ctrl+Enter.
+        rig.send(Message::Pressed(Side::Local, "up.txt".to_owned()))
+            .await;
+        keys.focus_list(&rig, Side::Local);
+        let sent = keys
+            .send(&mut rig, &tap_with(Named::Enter, Modifiers::CTRL))
+            .await;
+        assert!(
+            matches!(sent.as_slice(), [Message::Transfer(Side::Local)]),
+            "{sent:?}"
+        );
+        rig.finish_transfers().await;
+        assert_eq!(rig.fs.contents("/srv/up.txt").unwrap(), b"from here");
+        let directions: Vec<_> = jobs(&rig).iter().map(|job| job.direction).collect();
+        assert_eq!(
+            directions,
+            [TransferDirection::Download, TransferDirection::Upload]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_keyboard_transfer_never_overwrites_unless_the_policy_says_so() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/f.txt", b"remote");
+        std::fs::write(rig.local_file("f.txt"), b"local").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "f.txt".to_owned()))
+            .await;
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Remote);
+
+        keys.send(&mut rig, &tap(Named::F5)).await;
+        rig.finish_transfers().await;
+        assert!(
+            matches!(jobs(&rig)[0].state, TransferState::Failed(_)),
+            "the default refuses"
+        );
+        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"local");
+
+        rig.send(Message::ConflictChosen(PolicyChoice(ConflictPolicy::Skip)))
+            .await;
+        keys.send(&mut rig, &tap(Named::F5)).await;
+        rig.finish_transfers().await;
+        assert_eq!(jobs(&rig)[1].state, TransferState::Skipped);
+        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"local");
+
+        rig.send(Message::ConflictChosen(PolicyChoice(
+            ConflictPolicy::Overwrite,
+        )))
+        .await;
+        keys.send(&mut rig, &tap(Named::F5)).await;
+        rig.finish_transfers().await;
+        assert_eq!(jobs(&rig)[2].state, TransferState::Completed);
+        assert_eq!(std::fs::read(rig.local_file("f.txt")).unwrap(), b"remote");
+    }
+
+    #[tokio::test]
+    async fn a_held_f5_queues_one_transfer_and_names_a_server_can_not_send_stay_out() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/dir/fine.txt", b"ok");
+        rig.fs.add_file("/srv/dir/CON", b"device");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "dir".to_owned()))
+            .await;
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Remote);
+
+        let none = Modifiers::empty();
+        let sent = keys
+            .send(
+                &mut rig,
+                &[
+                    key_event(true, Named::F5, none, false),
+                    key_event(true, Named::F5, none, true),
+                    key_event(true, Named::F5, none, true),
+                    key_event(false, Named::F5, none, false),
+                ],
+            )
+            .await;
+        rig.finish_transfers().await;
+
+        assert_eq!(
+            sent.len(),
+            1,
+            "key repeat never starts another transfer: {sent:?}"
+        );
+        assert_eq!(jobs(&rig).len(), 1, "only fine.txt: CON is a device name");
+        assert!(
+            rig.panel
+                .notice()
+                .is_some_and(|n| n.starts_with("Left out CON"))
+        );
+    }
+
+    #[tokio::test]
+    async fn transfer_keys_without_a_selection_say_so_and_start_nothing() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.fs.add_file("/srv/b.txt", b"b");
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Remote);
+
+        keys.send(&mut rig, &tap(Named::F5)).await;
+
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_NOTHING_SELECTED));
+        assert!(jobs(&rig).is_empty());
+
+        // The notice appearing and going away must not cost the list its focus: an F5 posts
+        // one at once, and the keyboard user keeps working in the same list.
+        rig.open_remote("/srv").await;
+        keys.send(&mut rig, &tap(Named::ArrowDown)).await;
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("a.txt"));
+        rig.send(Message::DismissNotice).await;
+        assert_eq!(rig.panel.notice(), None);
+        keys.send(&mut rig, &tap(Named::ArrowDown)).await;
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("b.txt"));
+    }
+
+    #[tokio::test]
+    async fn an_upload_waits_until_the_server_folder_is_known() {
+        let fs = MemoryFs::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+        let queue = sftp_queue(&fs);
+        let (mut panel, mut effects) = SftpPanel::new(spec("early", &fs, &queue, dir.path()));
+        // Only the local listing arrives; the server's start folder is still unknown.
+        let local = effects.pop().expect("the local listing");
+        let listed = run_effect(local, panel.remote.clone()).await;
+        panel.step(listed);
+        panel.step(Message::Pressed(Side::Local, "a.txt".to_owned()));
+
+        assert!(panel.step(Message::Transfer(Side::Local)).is_empty());
+        assert!(queue.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn moving_the_selection_scrolls_the_row_into_view_only_when_needed() {
+        use crate::panels::focus_probe::Probe;
+
+        let mut rig = Rig::new().await;
+        for i in 0..30 {
+            rig.fs.add_file(&format!("/many/f{i:02}"), b"");
+        }
+        rig.open_remote("/many").await;
+        // A viewport of three rows, as the list would report it.
+        drop(
+            rig.panel
+                .update(Message::Scrolled(Side::Remote, 0.0, 3.0 * ROW_HEIGHT)),
+        );
+        let scrolls = |rig: &mut Rig, message: Message| {
+            let task = rig.panel.update(message);
+            Probe::new(rig.panel.content()).apply(task)
+        };
+
+        assert_eq!(
+            scrolls(&mut rig, Message::Moved(Side::Remote, SelectMove::First)),
+            0,
+            "row 0 shows"
+        );
+        assert_eq!(
+            scrolls(&mut rig, Message::Moved(Side::Remote, SelectMove::Next)),
+            0
+        );
+        assert_eq!(
+            scrolls(&mut rig, Message::Moved(Side::Remote, SelectMove::Next)),
+            0,
+            "row 2 is the last shown"
+        );
+        assert_eq!(
+            scrolls(&mut rig, Message::Moved(Side::Remote, SelectMove::Next)),
+            1,
+            "row 3 needs a scroll"
+        );
+        assert_eq!(
+            scrolls(&mut rig, Message::Moved(Side::Remote, SelectMove::Last)),
+            1
+        );
+        assert_eq!(
+            scrolls(&mut rig, Message::Moved(Side::Remote, SelectMove::Next)),
+            0,
+            "the end of the list does not move"
+        );
+        assert_eq!(rig.panel.pane(Side::Remote).selected(), Some("f29"));
+    }
+
+    #[tokio::test]
+    async fn the_queue_buttons_take_focus_and_enter_cancels_a_running_transfer() {
+        let fs = MemoryFs::new();
+        let dir = tempfile::tempdir().unwrap();
+        let queue = TransferQueue::current();
+        queue.register_backend(TransferProtocol::Sftp, Arc::new(Hold));
+        let id = queue
+            .enqueue(TransferRequest::upload(TransferProtocol::Sftp, "a", "/a"))
+            .unwrap();
+        while queue.job(id).unwrap().state != TransferState::Running {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (panel, _effects) = SftpPanel::new(spec("queue", &fs, &queue, dir.path()));
+        let rig = Rig { panel, fs, dir };
+        let mut keys = Keyboard::default();
+
+        let mut cancelled = false;
+        let mut ui = keys.ui(&rig);
+        for _ in 0..24 {
+            ui.tab();
+            let sent = ui.send(&tap(Named::Space), None);
+            cancelled |= sent
+                .iter()
+                .any(|message| matches!(message, Message::Cancel(job) if *job == id));
+        }
+        queue.cancel_all();
+
+        assert!(
+            cancelled,
+            "Tab reaches the Cancel button and Space presses it"
+        );
     }
 
     #[tokio::test]

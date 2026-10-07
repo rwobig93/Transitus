@@ -48,3 +48,7 @@ dev-only-features = ["transitus-vault/test-util"]
 # release depends on sspi >= 0.22 (see vendor/ironrdp-connector/Cargo.toml).
 [patch.crates-io]
 ironrdp-connector = { path = "vendor/ironrdp-connector" }
+
+# Dependencies build without debug info to keep target/ small; workspace crates keep full debug info.
+[profile.dev.package."*"]
+debug = false

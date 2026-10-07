@@ -3,10 +3,12 @@
 //! by [`super::dock::Dock`], where it is tested.
 
 use iced::widget::{button, column, container, mouse_area, row, space, stack, text, tooltip};
-use iced::{Alignment, Element, Length, alignment, mouse};
+use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
 
-use super::dock::{STRIP_THICKNESS, SlotPlan, Tab, TabKind};
+use super::dock::{SlotPlan, Tab, TabKind};
 use super::{Message, PanelHost, PanelId, Panels, Slot};
+use crate::widgets::key_button::key_button;
+use crate::widgets::named_button::named_icon_button;
 use crate::{layout, strings};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
@@ -98,17 +100,17 @@ impl<M: Clone + Send + 'static> Panels<M> {
             .tabs
             .iter()
             .filter_map(|tab| Some((tab, self.host_ref(&tab.id)?)))
-            .map(|(tab, host)| tab_button(plan.slot, tab, host, wrap));
+            .map(|(tab, host)| tab_button(plan.slot, tab, host, plan.labelled(), wrap));
         match plan.slot {
             Slot::Left | Slot::Right => container(column(tabs).spacing(PADDING))
-                .width(STRIP_THICKNESS)
+                .width(plan.strip_thickness())
                 .height(Length::Fill)
                 .padding(2.0)
                 .style(container::bordered_box)
                 .into(),
             Slot::Bottom => container(row(tabs).spacing(PADDING))
                 .width(Length::Fill)
-                .height(STRIP_THICKNESS)
+                .height(plan.strip_thickness())
                 .padding(2.0)
                 .style(container::bordered_box)
                 .into(),
@@ -148,38 +150,100 @@ impl<M: Clone + Send + 'static> Panels<M> {
     ) -> Element<'a, M> {
         let id = host.id();
         let focused = self.dock.focus() == Some(&id);
-        let title = text(host.title())
-            .size(HEADER_TEXT_SIZE)
-            .width(Length::Fill)
-            .style(if focused {
-                text::primary
-            } else {
-                text::default
-            });
         let (pin_label, close_label) = if docked {
             (strings::PANEL_UNPIN, strings::PANEL_COLLAPSE)
         } else {
             (strings::PANEL_PIN, strings::PANEL_HIDE)
         };
-        let header = row![
-            title,
-            header_button(pin_label, wrap(Message::TogglePinned(id.clone()))),
-            header_button(close_label, wrap(Message::ToggleCollapsed(id))),
-        ]
+        let header = panel_header(
+            host.title(),
+            focused,
+            [
+                header_button(pin_label, wrap(Message::TogglePinned(id.clone()))),
+                header_button(close_label, wrap(Message::ToggleCollapsed(id))),
+            ],
+        );
+
+        focus_frame(
+            column![
+                header,
+                container(host.view())
+                    .padding(PADDING)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
+            focused,
+        )
+    }
+}
+
+/// Leading marker on the focused panel's title. A shape, so the focused panel is identifiable
+/// without color (monochrome display, color blindness).
+pub(super) const FOCUS_MARKER: &str = "> ";
+/// Width of the frame drawn around the focused panel, in logical pixels.
+pub(super) const FOCUS_FRAME_WIDTH: f32 = 2.0;
+
+/// The header text of a panel: the title, led by [`FOCUS_MARKER`] while the panel has focus.
+pub(super) fn header_title(title: &str, focused: bool) -> String {
+    if focused {
+        format!("{FOCUS_MARKER}{title}")
+    } else {
+        title.to_owned()
+    }
+}
+
+/// The header row shared by every panel: the title (marked and colored while `focused`) and the
+/// `actions` buttons on its right.
+pub(super) fn panel_header<'a, M: 'a>(
+    title: &str,
+    focused: bool,
+    actions: impl IntoIterator<Item = Element<'a, M>>,
+) -> Element<'a, M> {
+    let title = text(header_title(title, focused))
+        .size(HEADER_TEXT_SIZE)
+        .width(Length::Fill)
+        .style(if focused {
+            text::primary
+        } else {
+            text::default
+        });
+    row![title]
+        .extend(actions)
         .spacing(PADDING)
         .padding(PADDING)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .into()
+}
 
-        column![
-            header,
-            container(host.view())
-                .padding(PADDING)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        ]
+/// Wraps a panel in the frame that marks keyboard focus: [`FOCUS_FRAME_WIDTH`] thick while
+/// focused, transparent but the same size otherwise, so focus moving does not shift the layout.
+pub(super) fn focus_frame<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    focused: bool,
+) -> Element<'a, M> {
+    container(content)
+        .padding(FOCUS_FRAME_WIDTH)
         .width(Length::Fill)
         .height(Length::Fill)
+        .style(move |theme: &Theme| focus_frame_style(theme, focused))
         .into()
+}
+
+fn focus_frame_style(theme: &Theme, focused: bool) -> container::Style {
+    let color = if focused {
+        theme.extended_palette().primary.strong.color
+    } else {
+        Color::TRANSPARENT
+    };
+    container::Style {
+        border: Border {
+            color,
+            width: FOCUS_FRAME_WIDTH,
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
     }
 }
 
@@ -192,17 +256,20 @@ fn fill<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
 }
 
 fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<'a, M> {
-    button(text(label).size(TAB_TEXT_SIZE))
+    key_button(text(label).size(TAB_TEXT_SIZE))
         .padding([1.0, PADDING])
         .style(button::text)
         .on_press(message)
         .into()
 }
 
+/// An edge tab: the panel's icon, its title as the name of the control (hover tooltip, and a tip
+/// while the tab has keyboard focus), and the title drawn beside the icon when `labelled`.
 fn tab_button<'a, M: Clone + Send + 'static>(
     slot: Slot,
     tab: &Tab,
     host: &'a dyn PanelHost<M>,
+    labelled: bool,
     wrap: fn(Message) -> M,
 ) -> Element<'a, M> {
     let style = if tab.open || tab.kind == TabKind::Collapsed {
@@ -210,26 +277,26 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     } else {
         button::secondary
     };
-    let label = match slot {
-        Slot::Left | Slot::Right => host.icon().to_owned(),
-        Slot::Bottom => format!("{} {}", host.icon(), host.title()),
-    };
-    let tab_button = button(text(label).size(TAB_TEXT_SIZE).center())
-        .padding([1.0, PADDING])
-        .style(style)
-        .on_press(wrap(Message::TabClicked(tab.id.clone())));
     let position = match slot {
         Slot::Left => tooltip::Position::Right,
         Slot::Right => tooltip::Position::Left,
         Slot::Bottom => tooltip::Position::Top,
     };
-    tooltip(
-        tab_button,
-        container(text(host.title()).size(TAB_TEXT_SIZE))
-            .padding(PADDING)
-            .style(container::bordered_box),
-        position,
+    named_icon_button(
+        host.icon(),
+        host.title(),
+        Some(wrap(Message::TabClicked(tab.id.clone()))),
     )
+    .labelled(labelled)
+    .size(TAB_TEXT_SIZE)
+    .padding([1.0, PADDING])
+    .width(if labelled && slot != Slot::Bottom {
+        Length::Fill
+    } else {
+        Length::Shrink
+    })
+    .position(position)
+    .style(style)
     .into()
 }
 
@@ -253,4 +320,189 @@ fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Eleme
         .on_press(wrap(Message::ResizeStarted(slot)))
         .interaction(cursor)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ThemeCatalog, floor};
+    use crate::widgets::named_button::ControlName;
+
+    /// A panel with nothing in it, for the framework's own chrome.
+    struct Blank(&'static str);
+
+    impl PanelHost<Message> for Blank {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "B"
+        }
+        fn slots(&self) -> &[Slot] {
+            &Slot::ALL
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+    }
+
+    fn debug(rows: Vec<Vec<Message>>) -> Vec<String> {
+        rows.into_iter()
+            .map(|messages| format!("{messages:?}"))
+            .collect()
+    }
+
+    /// Tab reaches every button of the panel chrome and Enter or Space presses it: the pin and
+    /// collapse buttons of a docked panel's header, and the edge tab of a collapsed one.
+    #[test]
+    fn the_header_buttons_and_edge_tabs_are_reached_by_tab_and_pressed_by_enter_and_space() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        let _ = panels.update(Message::ToggleCollapsed(PanelId::new("log")));
+        let mut slots = layout::Slots::default();
+        panels.fill_slots(&mut slots, |message| message);
+
+        for key in [Named::Enter, Named::Space] {
+            let left = slots.left.take().expect("left slot");
+            let pressed = debug(Probe::new(left).activate_each(key));
+            assert_eq!(
+                pressed,
+                [
+                    "[TogglePinned(PanelId(\"tree\"))]",
+                    "[ToggleCollapsed(PanelId(\"tree\"))]"
+                ],
+                "{key:?}"
+            );
+
+            let bottom = slots.bottom.take().expect("bottom slot");
+            let pressed = debug(Probe::new(bottom).activate_each(key));
+            assert_eq!(pressed, ["[TabClicked(PanelId(\"log\"))]"], "{key:?}");
+
+            // `fill_slots` made fresh elements for the next key.
+            slots = layout::Slots::default();
+            panels.fill_slots(&mut slots, |message| message);
+        }
+    }
+
+    /// Panels `tree` (left), `log` (bottom) and `side` (right), all collapsed to edge tabs.
+    fn collapsed_panels() -> Panels<Message> {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Blank("tree"), Slot::Left).expect("left");
+        panels.register(Blank("log"), Slot::Bottom).expect("bottom");
+        panels.register(Blank("side"), Slot::Right).expect("right");
+        for id in ["tree", "log", "side"] {
+            let _ = panels.update(Message::ToggleCollapsed(PanelId::new(id)));
+        }
+        panels
+    }
+
+    /// The name of every control in each edge strip: `(left, right, bottom)`.
+    fn strip_names(panels: &Panels<Message>) -> [Vec<ControlName>; 3] {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut slots = layout::Slots::default();
+        panels.fill_slots(&mut slots, |message| message);
+        let names = |slot: Option<Element<'_, Message>>| {
+            collect::<ControlName, Message>(slot.expect("a strip"))
+        };
+        [
+            names(slots.left.take()),
+            names(slots.right.take()),
+            names(slots.bottom.take()),
+        ]
+    }
+
+    fn name(name: &str, labelled: bool) -> ControlName {
+        ControlName {
+            glyph: "B".to_owned(),
+            name: name.to_owned(),
+            labelled,
+        }
+    }
+
+    #[test]
+    fn every_edge_tab_carries_its_panel_title_as_its_name() {
+        let panels = collapsed_panels();
+
+        let [left, right, bottom] = strip_names(&panels);
+
+        // The left and right strips are icon only by default, the bottom one shows both.
+        assert_eq!(left, [name("tree", false)]);
+        assert_eq!(right, [name("side", false)]);
+        assert_eq!(bottom, [name("log", true)]);
+    }
+
+    #[test]
+    fn the_edge_label_layout_flag_shows_titles_on_the_side_strips_and_widens_them() {
+        let mut panels = collapsed_panels();
+        let icon_only = panels.dock().plan(Slot::Left).extent();
+        assert_eq!(icon_only, super::super::dock::STRIP_THICKNESS);
+
+        panels.set_edge_labels(true);
+
+        let [left, right, bottom] = strip_names(&panels);
+        assert_eq!(left, [name("tree", true)]);
+        assert_eq!(right, [name("side", true)]);
+        assert_eq!(bottom, [name("log", true)]);
+        for slot in [Slot::Left, Slot::Right] {
+            assert_eq!(
+                panels.dock().plan(slot).extent(),
+                super::super::dock::LABELLED_STRIP_WIDTH,
+                "{slot:?} makes room for the titles"
+            );
+        }
+        assert_eq!(
+            panels.dock().plan(Slot::Bottom).extent(),
+            super::super::dock::STRIP_THICKNESS,
+            "the bottom strip keeps its height"
+        );
+    }
+
+    #[test]
+    fn the_focused_header_differs_in_its_text_not_only_its_color() {
+        assert_eq!(header_title("Commands", false), "Commands");
+        assert_eq!(header_title("Commands", true), "> Commands");
+        assert_ne!(
+            header_title("Commands", true),
+            header_title("Commands", false)
+        );
+    }
+
+    #[test]
+    fn the_focus_frame_is_drawn_only_around_the_focused_panel_and_never_moves_the_layout() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let focused = focus_frame_style(&theme, true).border;
+            let idle = focus_frame_style(&theme, false).border;
+
+            assert_eq!(focused.width, FOCUS_FRAME_WIDTH, "{}", app_theme.id);
+            assert_eq!(idle.width, focused.width, "{}: same size", app_theme.id);
+            assert!(focused.color.a > 0.99, "{}: visible", app_theme.id);
+            assert_eq!(idle.color.a, 0.0, "{}: invisible", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn the_focus_frame_stands_out_from_the_page_in_every_built_in_theme() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let frame = focus_frame_style(&theme, true).border.color;
+            let page = theme.extended_palette().background.base.color;
+            let ratio = frame.relative_contrast(page);
+
+            assert!(
+                ratio >= floor::SELECTION,
+                "{}: focus frame contrast {ratio:.2}",
+                app_theme.id
+            );
+        }
+    }
 }

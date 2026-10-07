@@ -19,6 +19,7 @@ use crate::gate::{ClipboardRead, ClipboardWrite, Query};
 use crate::grid::Grid;
 use crate::parser::{Performer, TermEvent};
 use crate::scrollback::Scrollback;
+use crate::work::LinkCost;
 
 /// A 24-bit color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -223,6 +224,17 @@ pub(crate) struct HyperlinkStore {
 impl HyperlinkStore {
     fn set_active(&mut self, link: Option<Hyperlink>) {
         self.active = link.map(Arc::new);
+    }
+
+    /// What [`Self::on_print`] costs per printed cell in the current state.
+    pub(crate) fn print_cost(&self) -> LinkCost {
+        if self.active.is_some() {
+            LinkCost::Open
+        } else if self.rows.is_empty() {
+            LinkCost::None
+        } else {
+            LinkCost::Ranges
+        }
     }
 
     /// Records (or, without an active link, clears) the range of the cell

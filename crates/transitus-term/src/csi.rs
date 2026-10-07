@@ -242,6 +242,8 @@ fn color_sgr(color: Color, base: u16, out: &mut String) {
 impl Performer {
     pub(crate) fn csi(&mut self, params: &Params, intermediates: &[u8], action: char) {
         let args = Args(params);
+        let cost = self.csi_cost(&args, intermediates, action);
+        self.work.charge(cost);
         match (intermediates, action) {
             ([], '@') => {
                 let fill = self.fill();
@@ -340,6 +342,21 @@ impl Performer {
             ([], 'u') => self.restore_cursor(),
             ([], 't') => self.window_op(args.raw(0).unwrap_or(0)),
             _ => {}
+        }
+    }
+
+    /// Work estimate for a CSI sequence (see `work.rs`); REP is charged per
+    /// printed character instead.
+    fn csi_cost(&self, args: &Args<'_>, intermediates: &[u8], action: char) -> usize {
+        let costs = self.costs();
+        match (intermediates, action) {
+            ([], '@' | 'P' | 'X' | 'I' | 'Z') | ([] | [b'?'], 'K') => costs.row(),
+            ([] | [b'?'], 'J') => costs.rows(usize::MAX),
+            ([], 'S') => args.count(0).min(self.grid.rows()) * costs.history_row(),
+            ([], 'T' | 'L' | 'M') => costs.rows(args.count(0)),
+            ([b'?'], 'h' | 'l') => costs.new_screen(),
+            ([], 'b') => 0,
+            _ => 1,
         }
     }
 
@@ -450,12 +467,17 @@ impl Performer {
         self.grid.erase_in_line(mode, fill);
     }
 
-    /// REP: repeats the last printed character, capped at one screenful.
+    /// REP: repeats the last printed character up to the end of the line, as
+    /// VTE does (`Terminal::REP` clamps to `column_count - cursor.col`; at a
+    /// pending wrap that is one character, on the next line). xterm repeats
+    /// any count across lines; the earlier cap of one screenful let eight
+    /// bytes cost rows x cols prints (12-1). ncurses only emits REP for runs
+    /// within one line.
     fn repeat_last(&mut self, n: usize) {
         let Some(c) = self.last_char else {
             return;
         };
-        let n = n.min(self.grid.rows() * self.grid.cols());
+        let n = n.min(self.grid.cols() - self.grid.cursor().col);
         for _ in 0..n {
             self.print_char(c);
         }

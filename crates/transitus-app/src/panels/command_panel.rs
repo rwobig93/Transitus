@@ -19,8 +19,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 
-use iced::widget::{button, checkbox, column, pick_list, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::widget::{self, button, column, row, scrollable, text, text_input};
+use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{BroadcastPrefs, LineEnding, SendMode, SendTarget, TargetContext};
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
@@ -29,6 +29,8 @@ use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::widgets::key_check::key_check;
+use crate::widgets::key_select::key_select;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
@@ -36,6 +38,8 @@ use crate::workspace::TabId;
 const PREFS_FILE: &str = "command-panel.toml";
 /// Rotating backups kept for the preferences and for each group file.
 const BACKUPS: usize = 3;
+/// The command input, the control that takes keyboard focus when the panel is focused (F6).
+const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
 const GAP: f32 = 4.0;
@@ -470,7 +474,7 @@ impl CommandPanel {
     fn content(&self) -> Element<'_, Message> {
         let targets = self.targets();
         let mut options = row![
-            pick_list(
+            key_select(
                 self.choices(),
                 Some(self.choice.clone()),
                 Message::TargetChosen
@@ -480,14 +484,14 @@ impl CommandPanel {
         .spacing(GAP)
         .align_y(Alignment::Center);
         options = options.push(
-            checkbox(self.raw)
+            key_check(self.raw)
                 .label(strings::COMMAND_RAW_KEYS)
                 .text_size(SMALL_TEXT_SIZE)
                 .on_toggle(Message::RawToggled),
         );
         if !self.raw {
             options = options.push(
-                pick_list(
+                key_select(
                     LineEnding::ALL.map(Ending).to_vec(),
                     Some(Ending(self.prefs.line_ending)),
                     |ending| Message::EndingChosen(ending.0),
@@ -496,7 +500,7 @@ impl CommandPanel {
             );
         }
         options = options.push(
-            pick_list(
+            key_select(
                 self.prefs.history.entries().to_vec(),
                 None::<String>,
                 |line| Message::HistoryChosen(Typed(line)),
@@ -511,6 +515,7 @@ impl CommandPanel {
 
         let input = row![
             text_input(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
+                .id(INPUT_ID)
                 .on_input(|text| Message::InputChanged(Typed(text)))
                 .on_submit(Message::Send)
                 .size(TEXT_SIZE)
@@ -540,7 +545,7 @@ impl CommandPanel {
             panel = panel.push(
                 text(notice.clone())
                     .size(SMALL_TEXT_SIZE)
-                    .style(text::secondary),
+                    .style(crate::theme::secondary_text),
             );
         }
         panel = panel.push(self.group_row()).push(self.tab_rows(&targets));
@@ -574,7 +579,7 @@ impl CommandPanel {
         if self.open.rows.is_empty() {
             return text(strings::COMMAND_NO_TABS)
                 .size(SMALL_TEXT_SIZE)
-                .style(text::secondary)
+                .style(crate::theme::secondary_text)
                 .into();
         }
         column(self.open.rows.iter().map(|tab| {
@@ -587,11 +592,11 @@ impl CommandPanel {
             row![
                 text(mark).size(TEXT_SIZE),
                 text(tab.title.as_str()).size(TEXT_SIZE).width(Length::Fill),
-                checkbox(self.selected.contains(&id))
+                key_check(self.selected.contains(&id))
                     .label(strings::COMMAND_TAB_SELECT)
                     .text_size(SMALL_TEXT_SIZE)
                     .on_toggle(move |on| Message::Selected(id, on)),
-                checkbox(self.excluded.contains(&id))
+                key_check(self.excluded.contains(&id))
                     .label(strings::COMMAND_TAB_EXCLUDE)
                     .text_size(SMALL_TEXT_SIZE)
                     .on_toggle(move |on| Message::Excluded(id, on)),
@@ -632,6 +637,14 @@ impl PanelHost<crate::app::Message> for CommandPanel {
 
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content().map(crate::app::Message::CommandPanel)
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
+        if focused {
+            widget::operation::focus(INPUT_ID)
+        } else {
+            Task::none()
+        }
     }
 }
 
@@ -969,5 +982,21 @@ mod tests {
         let _ = panel.update(Message::RawToggled(true));
         drop(panel.content());
         drop(CommandPanel::new().content());
+    }
+
+    #[test]
+    fn focusing_the_panel_puts_keyboard_focus_in_the_command_input() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let (mut panel, ..) = fake_tabs(1);
+        let gained = PanelHost::focus_changed(&mut panel, true);
+        let lost = PanelHost::focus_changed(&mut panel, false);
+
+        let mut probe = Probe::new(PanelHost::view(&panel));
+        assert_eq!(probe.focused(), None, "nothing is focused before the hook");
+        assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
+        assert_eq!(probe.focused(), None);
+        assert_eq!(probe.apply(gained), 1);
+        assert_eq!(probe.focused(), Some(named("command-panel-input")));
     }
 }

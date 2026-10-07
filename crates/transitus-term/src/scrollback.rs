@@ -42,6 +42,8 @@ pub struct Scrollback {
     bytes: usize,
     lines: usize,
     evicted: u64,
+    /// The row evicted last, kept for its allocation (see [`Self::commit`]).
+    spare: Option<Row>,
 }
 
 impl Scrollback {
@@ -53,6 +55,7 @@ impl Scrollback {
             bytes: 0,
             lines: 0,
             evicted: 0,
+            spare: None,
         }
     }
 
@@ -134,6 +137,23 @@ impl Scrollback {
         row.compact();
         self.account_add(&row);
         self.rows.push_back(row);
+        self.enforce();
+    }
+
+    /// [`Self::push`] for a row of the live screen: moves its content into
+    /// history and leaves `live` blank at `width`, keeping its allocation. The
+    /// history row reuses the allocation of the row evicted last, so a full
+    /// scrollback scrolling steadily asks the allocator for nothing.
+    pub(crate) fn commit(&mut self, live: &mut Row, width: usize) {
+        if live.has_clusters() {
+            let full = std::mem::replace(live, Row::new(width));
+            self.push(full);
+            return;
+        }
+        let mut stored = self.spare.take().unwrap_or_default();
+        stored.take_compact_from(live, width);
+        self.account_add(&stored);
+        self.rows.push_back(stored);
         self.enforce();
     }
 
@@ -229,6 +249,7 @@ impl Scrollback {
             };
             self.account_sub(&row);
             self.evicted += 1;
+            self.spare = Some(row);
         }
     }
 }

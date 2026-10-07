@@ -449,6 +449,7 @@ mod tests {
                 folders: Vec::new(),
             })
             .expect("outside delete");
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut changes = Vec::new();
         while changes.is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));

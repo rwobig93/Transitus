@@ -19,3 +19,17 @@ accepted = [
     "BSL-1.0",
     "CC0-1.0",
 ]
+
+# 11-4: scope the dependency graph like deny.toml's [graph] does (the platforms the product
+# ships on, and no dev-dependencies) so the notices list what is distributed. Without this,
+# cargo-about also resolves crates that are never built into a release and fails on their
+# licenses: jpeg-encoder (a transitus-rfb test dependency, "AND IJG") and webpki-root-certs
+# (a wasm32-only rustls-platform-verifier dependency, CDLA-Permissive-2.0), which made
+# `cargo xtask third-party-notices` and every `cargo xtask package` fail. Keep `targets` in step
+# with deny.toml.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+ignore-dev-dependencies = true

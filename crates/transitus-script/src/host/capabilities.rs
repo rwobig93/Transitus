@@ -3,9 +3,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, ProtocolConfig};
 
-use crate::api::{ApiError, ErrorKind, SecretGrant};
+use crate::api::{ApiError, ErrorKind, Request, SecretGrant};
+use crate::rpc::Scope;
 
 /// The line that opens a capability manifest, after the language's comment prefix.
 pub const MANIFEST_MARKER: &str = "transitus:capabilities";
@@ -15,17 +16,39 @@ pub const MANIFEST_MARKER: &str = "transitus:capabilities";
 ///
 /// ```lua
 /// -- transitus:capabilities
+/// -- api = ["sessions:read", "tabs:write"]
 /// -- filesystem = ["reports"]
 /// -- exec = ["/usr/bin/ping"]
 /// -- network = ["intranet.example:8080"]
 /// -- vault = ["6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10"]
 /// ```
 ///
-/// A key left out grants nothing; an unknown key is an error rather than ignored, so a typo
-/// never silently changes what a script may do.
+/// A key left out grants nothing; an unknown key or an unknown API scope is an error rather
+/// than ignored, so a typo never silently changes what a script may do.
+///
+/// # API scopes (12-2)
+///
+/// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
+/// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
+/// `tabs:read`, `tabs:write`, `vault:list`); every method but `api.version` needs the scope
+/// [`Scope::required_for`] names. No `api` key grants no scope. The decision, and what the
+/// scopes do not contain:
+/// - Default none, like Python: an API call is reach (`sessions.create` plus `sessions.connect`
+///   of a Telnet session is a TCP client; `tabs.send_text` types into the user's SSH tabs), so
+///   it must be declared like `network` or `filesystem` is.
+/// - An RDP drive share a script saves (`sessions.create`/`sessions.update`) must be an
+///   absolute folder inside the run's `filesystem` grant, since it hands that folder to a
+///   server; this holds on top of `sessions:write` and of the admin `SessionPolicy` lock.
+/// - `sessions.connect` is not matched against `network`: saved sessions are endpoints the
+///   user (or a script holding `sessions:write`) chose, and a folder-wide run must reach them.
+///   So `sessions:write` with `tabs:write` amounts to network reach through saved sessions,
+///   and `tabs:write` alone to typing into every open tab; the manifest is where that shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    /// Automation API scopes the script may use (see the type's docs).
+    #[serde(default)]
+    pub api: Vec<Scope>,
     /// Directories or files the script may read and write, with everything below them;
     /// relative entries are relative to the script's folder.
     #[serde(default)]
@@ -116,6 +139,8 @@ impl Endpoint {
 /// unless listed; asking for anything else is a `PermissionDenied` error, never a prompt.
 #[derive(Clone, Debug, Default)]
 pub struct Capabilities {
+    /// Each scope once, in [`Scope::ALL`] order.
+    api: Vec<Scope>,
     /// Canonical paths, so `..` and symlinks cannot reach around them.
     filesystem: Vec<PathBuf>,
     exec: Vec<String>,
@@ -147,7 +172,12 @@ impl Capabilities {
             .iter()
             .map(|entry| Endpoint::parse(entry))
             .collect::<Result<_, _>>()?;
+        let api = Scope::ALL
+            .into_iter()
+            .filter(|scope| manifest.api.contains(scope))
+            .collect();
         Ok(Self {
+            api,
             filesystem,
             exec: manifest.exec.clone(),
             network,
@@ -180,14 +210,71 @@ impl Capabilities {
             }
             Err(err) => return Err(ApiError::from(err)),
         };
-        if self
-            .filesystem
-            .iter()
-            .any(|root| canonical.starts_with(root))
-        {
+        if self.inside_filesystem(&canonical) {
             Ok(canonical)
         } else {
             Err(outside(requested))
+        }
+    }
+
+    fn inside_filesystem(&self, canonical: &Path) -> bool {
+        self.filesystem
+            .iter()
+            .any(|root| canonical.starts_with(root))
+    }
+
+    /// The API scopes the run holds, in [`Scope::ALL`] order.
+    pub fn scopes(&self) -> &[Scope] {
+        &self.api
+    }
+
+    /// Fails unless the run may make `request`: it needs the API scope
+    /// [`Scope::required_for`] names, and an RDP drive share it saves must pass
+    /// [`Capabilities::check_drive_share`]. Every in-process API call goes through it
+    /// ([`super::RunContext::call`]), whether the API is local or forwarded.
+    pub fn check_request(&self, request: &Request) -> Result<(), ApiError> {
+        if let Some(scope) = Scope::required_for(request)
+            && !self.api.contains(&scope)
+        {
+            return Err(ApiError::denied(format!(
+                "`{}` needs the `{scope}` API scope, which the script's manifest does not \
+                 grant (add it to `api` under transitus:capabilities)",
+                request.method()
+            )));
+        }
+        if let Some(ProtocolConfig::Rdp(rdp)) = saved_protocol(request)
+            && let Some(drive) = &rdp.channels.drive
+        {
+            self.check_drive_share(&drive.path)?;
+        }
+        Ok(())
+    }
+
+    /// Fails unless the script may share `folder` with an RDP server: it must be an absolute
+    /// path (the RDP client resolves a relative one against its own working folder, not the
+    /// script's) to an existing folder inside the run's filesystem grant.
+    pub fn check_drive_share(&self, folder: &Path) -> Result<(), ApiError> {
+        let shown = folder.display().to_string();
+        if self.filesystem.is_empty() {
+            return Err(ApiError::denied(
+                "the script has no filesystem capability, so it cannot share a folder over RDP",
+            ));
+        }
+        if !folder.is_absolute() {
+            return Err(ApiError::denied(format!(
+                "the RDP drive share `{shown}` is not an absolute path; a script may only share \
+                 a folder of its filesystem capability by its absolute path"
+            )));
+        }
+        let canonical = fs::canonicalize(folder).map_err(|err| {
+            ApiError::denied(format!(
+                "the RDP drive share `{shown}` cannot be used: {err}"
+            ))
+        })?;
+        if self.inside_filesystem(&canonical) {
+            Ok(())
+        } else {
+            Err(outside(&shown))
         }
     }
 
@@ -225,6 +312,40 @@ impl Capabilities {
     }
 }
 
+/// The protocol settings `request` saves, if it saves a session. Exhaustive on purpose, like
+/// [`Scope::required_for`]: a new method does not compile until it is placed here, so one that
+/// stores a session cannot skip [`Capabilities::check_request`]'s drive share check.
+fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
+    use Request as R;
+    match request {
+        R::CreateSession(params) => Some(&params.protocol),
+        R::UpdateSession(params) => Some(&params.session.protocol),
+        R::Version(_)
+        | R::ListSessions(_)
+        | R::GetSession(_)
+        | R::MoveSession(_)
+        | R::DeleteSession(_)
+        | R::Connect(_)
+        | R::ListFolders(_)
+        | R::CreateFolder(_)
+        | R::RenameFolder(_)
+        | R::MoveFolder(_)
+        | R::DeleteFolder(_)
+        | R::ListProfiles(_)
+        | R::ListTabs(_)
+        | R::Disconnect(_)
+        | R::SendText(_)
+        | R::SendKeys(_)
+        | R::ReadScreen(_)
+        | R::ReadScrollback(_)
+        | R::WaitFor(_)
+        | R::Broadcast(_)
+        | R::ListButtonBars(_)
+        | R::InvokeButton(_)
+        | R::ListVault(_) => None,
+    }
+}
+
 fn outside(requested: &str) -> ApiError {
     ApiError::new(
         ErrorKind::PermissionDenied,
@@ -257,6 +378,33 @@ mod tests {
         assert!(caps.check_exec("ls").is_err());
         assert!(caps.check_network("example.com", 80).is_err());
         assert!(!caps.allows(CredentialRef::random()));
+        assert!(caps.scopes().is_empty());
+        let version = Request::from_json("api.version", serde_json::Value::Null).expect("req");
+        let list = Request::from_json("tabs.list", serde_json::Value::Null).expect("req");
+        assert!(caps.check_request(&version).is_ok());
+        let err = caps.check_request(&list).expect_err("no scope");
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+        assert!(err.message.contains("tabs:read"), "{err}");
+    }
+
+    #[test]
+    fn api_scopes_are_read_ordered_and_an_unknown_scope_is_an_error() {
+        let source = "-- transitus:capabilities\n\
+                      -- api = [\"tabs:write\", \"sessions:read\", \"tabs:write\"]\n";
+
+        let manifest = Manifest::parse(source, "--").expect("parsed");
+        let caps = Capabilities::grant(&manifest, Path::new(".")).expect("granted");
+
+        assert_eq!(caps.scopes(), [Scope::SessionsRead, Scope::TabsWrite]);
+        for entry in [
+            "api = [\"vault:read\"]",
+            "api = \"sessions:read\"",
+            "apis = []",
+        ] {
+            let source = format!("-- {MANIFEST_MARKER}\n-- {entry}\n");
+            let err = Manifest::parse(&source, "--").expect_err(entry);
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{entry}: {err}");
+        }
     }
 
     #[test]

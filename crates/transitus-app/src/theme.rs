@@ -1,4 +1,5 @@
-//! Theme system: a dark built-in default, a light built-in, and user theme files.
+//! Theme system: a dark built-in default, a light built-in, two high-contrast built-ins and user
+//! theme files.
 //!
 //! A theme is a small TOML file (`themes/dark.toml` is the reference shape):
 //!
@@ -13,19 +14,29 @@
 //! success = "#4caf78"
 //! warning = "#e0a030"
 //! danger = "#e05561"
+//!
+//! [terminal]           # optional: the terminal's 16 ANSI colors, black to bright white
+//! ansi = ["#000000", ...]   # exactly 16 entries; without it the terminal keeps xterm's
 //! ```
 //!
 //! Unknown keys are rejected so a typo cannot silently fall back to a default color.
 //!
 //! # Loading and errors
 //!
-//! [`ThemeCatalog::load`] starts from the two built-ins (embedded at build time from the
+//! [`ThemeCatalog::load`] starts from the four built-ins (embedded at build time from the
 //! repository's `themes/` directory) and adds every `*.toml` file in the user themes directory
 //! (`<config dir>/themes`). A file that fails to read or validate is never applied and never
 //! replaced by a silent fallback: it is recorded in [`ThemeCatalog::errors`] so the settings
 //! screen can show it. A user theme whose `id` equals a built-in's replaces that built-in; this
-//! is how a user theme is selected today, because `UserSettings::theme` only offers
-//! Dark/Light/System (there is no setting that names another theme).
+//! is how a user theme is selected today, because `UserSettings::theme` only offers the built-in
+//! choices (there is no setting that names another theme).
+//!
+//! # High contrast
+//!
+//! `high-contrast-dark` and `high-contrast-light` are selectable choices, and
+//! `ThemeChoice::SystemHighContrast` switches to them while the OS high-contrast setting is on
+//! (`crate::os_contrast`). A theme whose body text reaches [`floor::HIGH_BODY_RATIO`] on its page
+//! is held to the stricter `floor::HIGH_*` levels by [`Derived`], whatever its origin.
 //!
 //! # Font
 //!
@@ -35,18 +46,31 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use iced::theme::{Mode, Palette};
+use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
 use serde::Deserialize;
 use transitus_core::settings::ThemeChoice;
+use transitus_term::osc::Rgb;
+
+use crate::os_contrast::SystemContrast;
+use crate::widgets::terminal::TerminalTheme;
 
 /// Id of the built-in dark theme, the default.
 pub const DARK_ID: &str = "dark";
 /// Id of the built-in light theme.
 pub const LIGHT_ID: &str = "light";
+/// Id of the built-in high-contrast dark theme.
+pub const HIGH_CONTRAST_DARK_ID: &str = "high-contrast-dark";
+/// Id of the built-in high-contrast light theme.
+pub const HIGH_CONTRAST_LIGHT_ID: &str = "high-contrast-light";
 
 const DARK_TOML: &str = include_str!("../../../themes/dark.toml");
 const LIGHT_TOML: &str = include_str!("../../../themes/light.toml");
+const HIGH_CONTRAST_DARK_TOML: &str = include_str!("../../../themes/high-contrast-dark.toml");
+const HIGH_CONTRAST_LIGHT_TOML: &str = include_str!("../../../themes/high-contrast-light.toml");
+
+/// Number of colors in a theme's `[terminal] ansi` list.
+const ANSI_COLORS: usize = 16;
 
 /// Sub-directory of the config directory that user theme files are read from.
 const USER_THEMES_DIR: &str = "themes";
@@ -66,10 +90,15 @@ pub const FONT_FILES: [&[u8]; 2] = [
 pub enum ThemeError {
     Read(std::io::Error),
     Parse(toml::de::Error),
-    InvalidColor { field: &'static str, value: String },
+    InvalidColor {
+        field: &'static str,
+        value: String,
+    },
     InvalidId(String),
     EmptyName,
     DuplicateId(String),
+    /// `[terminal] ansi` does not list exactly 16 colors.
+    AnsiCount(usize),
 }
 
 impl From<toml::de::Error> for ThemeError {
@@ -91,6 +120,13 @@ struct ThemeFile {
     id: String,
     name: String,
     palette: PaletteFile,
+    terminal: Option<TerminalFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalFile {
+    ansi: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +146,8 @@ pub struct AppTheme {
     pub id: String,
     pub name: String,
     iced: iced::Theme,
+    /// The terminal's ANSI colors when the theme sets them (`[terminal] ansi`).
+    ansi: Option<[Rgb; ANSI_COLORS]>,
 }
 
 impl AppTheme {
@@ -131,11 +169,17 @@ impl AppTheme {
             warning: parse_color("warning", &p.warning)?,
             danger: parse_color("danger", &p.danger)?,
         };
+        let ansi = file
+            .terminal
+            .as_ref()
+            .map(|terminal| parse_ansi(&terminal.ansi))
+            .transpose()?;
         let iced = iced::Theme::custom(file.name.clone(), palette);
         Ok(Self {
             id: file.id,
             name: file.name,
             iced,
+            ansi,
         })
     }
 
@@ -143,6 +187,33 @@ impl AppTheme {
     pub fn iced(&self) -> iced::Theme {
         self.iced.clone()
     }
+
+    /// The terminal colors of this theme: the palette's background, text and primary, plus the
+    /// theme's own ANSI colors when it has any.
+    pub fn terminal_theme(&self) -> TerminalTheme {
+        TerminalTheme {
+            ansi: self.ansi,
+            ..TerminalTheme::from_palette(&self.iced.palette())
+        }
+    }
+
+    /// The 16 ANSI colors the theme sets, if any.
+    #[cfg(test)]
+    pub fn ansi(&self) -> Option<&[Rgb; ANSI_COLORS]> {
+        self.ansi.as_ref()
+    }
+}
+
+fn parse_ansi(values: &[String]) -> Result<[Rgb; ANSI_COLORS], ThemeError> {
+    if values.len() != ANSI_COLORS {
+        return Err(ThemeError::AnsiCount(values.len()));
+    }
+    let mut ansi = [Rgb::default(); ANSI_COLORS];
+    for (slot, value) in ansi.iter_mut().zip(values) {
+        let [r, g, b, _] = parse_color("terminal.ansi", value)?.into_rgba8();
+        *slot = Rgb::new(r, g, b);
+    }
+    Ok(ansi)
 }
 
 fn is_valid_id(id: &str) -> bool {
@@ -165,6 +236,137 @@ fn parse_color(field: &'static str, value: &str) -> Result<Color, ThemeError> {
     Ok(Color::from_rgb8(channel(0)?, channel(2)?, channel(4)?))
 }
 
+/// Contrast floors (WCAG 2.1 ratios) the app holds its derived colors to; `crate::contrast`
+/// checks them for every built-in theme.
+pub mod floor {
+    /// Text that carries meaning: body, secondary, success, warning and danger text.
+    pub const TEXT: f32 = 4.5;
+    /// Fills that mark state, such as the selected row, against the page.
+    pub const SELECTION: f32 = 3.0;
+    /// Active against inactive tab fill (the active tab also has a non-color cue).
+    pub const TAB: f32 = 1.5;
+
+    /// Body text against the page from which a theme counts as high contrast. The built-in
+    /// themes sit near 12 (dark) and 15 (light); black on white is 21.
+    pub const HIGH_BODY_RATIO: f32 = 18.0;
+    /// [`TEXT`] for a high-contrast theme (WCAG AAA).
+    pub const HIGH_TEXT: f32 = 7.0;
+    /// [`TAB`] for a high-contrast theme; its active tab is inverted, far above this.
+    pub const HIGH_TAB: f32 = 3.0;
+}
+
+/// The floors [`Derived`] works to for one theme: the normal ones, or the high-contrast ones for
+/// a theme whose body text reaches [`floor::HIGH_BODY_RATIO`] on its page. The selection floor is
+/// the same for both: text stays the body color on the selected fill, which caps the fill at
+/// about 3:1 against a black or white page while keeping that text above 4.5:1.
+#[derive(Clone, Copy)]
+struct Level {
+    text: f32,
+    tab: f32,
+    high: bool,
+}
+
+impl Level {
+    fn of(theme: &iced::Theme) -> Self {
+        let palette = theme.palette();
+        if palette.text.relative_contrast(palette.background) >= floor::HIGH_BODY_RATIO {
+            Self {
+                text: floor::HIGH_TEXT,
+                tab: floor::HIGH_TAB,
+                high: true,
+            }
+        } else {
+            Self {
+                text: floor::TEXT,
+                tab: floor::TAB,
+                high: false,
+            }
+        }
+    }
+}
+
+/// Colors the app derives on top of iced's extended palette where iced's own derivation falls
+/// short of [`floor`]. Each search starts at iced's value and moves only as far as needed, so a
+/// palette that already clears its floor keeps iced's look.
+///
+/// iced derives `secondary`, `background.weak/strong` and `primary.weak` from the page color
+/// alone (`secondary.base` is also the fill of `button::secondary`), so the six palette colors
+/// cannot lift them independently.
+pub struct Derived;
+
+impl Derived {
+    /// Steps of the search from the start color to its target.
+    const STEPS: u8 = 50;
+    /// Headroom above a floor so rounding in the renderer cannot dip below it.
+    const MARGIN: f32 = 0.05;
+
+    /// The first color on the line from `start` to `target` that satisfies `ok`, else `target`.
+    fn toward(start: Color, target: Color, ok: impl Fn(Color) -> bool) -> Color {
+        (0..=Self::STEPS)
+            .map(|step| palette::mix(start, target, f32::from(step) / f32::from(Self::STEPS)))
+            .find(|&color| ok(color))
+            .unwrap_or(target)
+    }
+
+    /// Secondary text (hints, notes, column headings): `secondary.base` moved toward the body
+    /// text color until it reaches [`floor::TEXT`] on the page ([`floor::HIGH_TEXT`] in a
+    /// high-contrast theme).
+    pub fn secondary_text(theme: &iced::Theme) -> Color {
+        let palette = theme.palette();
+        let min = Level::of(theme).text + Self::MARGIN;
+        Self::toward(
+            theme.extended_palette().secondary.base.color,
+            palette.text,
+            |color| color.relative_contrast(palette.background) >= min,
+        )
+    }
+
+    /// The fill of a selected list row: `primary.weak` moved toward `primary` until it reaches
+    /// [`floor::SELECTION`] on the page, paired with the body text color.
+    pub fn selected_row(theme: &iced::Theme) -> palette::Pair {
+        let palette = theme.palette();
+        let fill = Self::toward(
+            theme.extended_palette().primary.weak.color,
+            palette.primary,
+            |color| color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN,
+        );
+        palette::Pair::new(fill, palette.text)
+    }
+
+    /// The fill of a tab: `background.weak` when inactive, and when active `background.strong`
+    /// moved toward `background.strongest`, and on past it toward the text color, until it is
+    /// [`floor::TAB`] apart from the inactive fill. In a high-contrast theme the active tab is
+    /// inverted instead: the body text color as the fill, the page color as its text.
+    pub fn tab_fill(theme: &iced::Theme, active: bool) -> palette::Pair {
+        let background = &theme.extended_palette().background;
+        if !active {
+            return background.weak;
+        }
+        let level = Level::of(theme);
+        if level.high {
+            let palette = theme.palette();
+            return palette::Pair::new(palette.text, palette.background);
+        }
+        let inactive = background.weak.color;
+        let apart = |color: Color| color.relative_contrast(inactive) >= level.tab + Self::MARGIN;
+        let strongest = background.strongest.color;
+        let fill = Self::toward(background.strong.color, strongest, apart);
+        let fill = if apart(fill) {
+            fill
+        } else {
+            Self::toward(strongest, theme.palette().text, apart)
+        };
+        palette::Pair::new(fill, background.strong.text)
+    }
+}
+
+/// `text::secondary` with the contrast floor applied; use it for every secondary text.
+pub fn secondary_text(theme: &iced::Theme) -> iced::widget::text::Style {
+    iced::widget::text::Style {
+        color: Some(Derived::secondary_text(theme)),
+    }
+}
+
 /// Every theme available to the app plus the user theme files that were rejected.
 #[derive(Debug)]
 pub struct ThemeCatalog {
@@ -173,11 +375,16 @@ pub struct ThemeCatalog {
 }
 
 impl ThemeCatalog {
-    /// The two built-in themes only.
+    /// The four built-in themes only.
     pub fn builtin() -> Self {
         let parse = |source| AppTheme::parse(source).expect("built-in theme is valid");
         Self {
-            themes: vec![parse(DARK_TOML), parse(LIGHT_TOML)],
+            themes: vec![
+                parse(DARK_TOML),
+                parse(LIGHT_TOML),
+                parse(HIGH_CONTRAST_DARK_TOML),
+                parse(HIGH_CONTRAST_LIGHT_TOML),
+            ],
             errors: Vec::new(),
         }
     }
@@ -245,12 +452,35 @@ impl ThemeCatalog {
         &self.themes
     }
 
-    /// The theme to render with for `choice`; `system` is the OS light/dark mode, used only for
-    /// [`ThemeChoice::System`] (unknown mode counts as dark, the default).
-    pub fn resolve(&self, choice: ThemeChoice, system: Mode) -> &AppTheme {
-        let id = match (choice, system) {
-            (ThemeChoice::Light, _) | (ThemeChoice::System, Mode::Light) => LIGHT_ID,
-            (ThemeChoice::Dark, _) | (ThemeChoice::System, _) => DARK_ID,
+    /// The theme to render with for `choice`. `system` is the OS light/dark mode, used by the two
+    /// system choices (unknown counts as dark, the default); `contrast` is the OS high-contrast
+    /// setting, used only by [`ThemeChoice::SystemHighContrast`].
+    pub fn resolve(
+        &self,
+        choice: ThemeChoice,
+        system: Mode,
+        contrast: SystemContrast,
+    ) -> &AppTheme {
+        let by_mode = |mode| {
+            if mode == Mode::Light {
+                LIGHT_ID
+            } else {
+                DARK_ID
+            }
+        };
+        let id = match choice {
+            ThemeChoice::Dark => DARK_ID,
+            ThemeChoice::Light => LIGHT_ID,
+            ThemeChoice::HighContrastDark => HIGH_CONTRAST_DARK_ID,
+            ThemeChoice::HighContrastLight => HIGH_CONTRAST_LIGHT_ID,
+            ThemeChoice::System => by_mode(system),
+            ThemeChoice::SystemHighContrast => match contrast {
+                SystemContrast::Normal => by_mode(system),
+                SystemContrast::HighDark => HIGH_CONTRAST_DARK_ID,
+                SystemContrast::HighLight => HIGH_CONTRAST_LIGHT_ID,
+                SystemContrast::High if system == Mode::Light => HIGH_CONTRAST_LIGHT_ID,
+                SystemContrast::High => HIGH_CONTRAST_DARK_ID,
+            },
         };
         self.themes
             .iter()
@@ -275,8 +505,8 @@ mod tests {
     fn builtin_dark_and_light_render_different_colors() {
         let catalog = ThemeCatalog::builtin();
 
-        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None);
-        let light = catalog.resolve(ThemeChoice::Light, Mode::None);
+        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal);
+        let light = catalog.resolve(ThemeChoice::Light, Mode::None, SystemContrast::Normal);
 
         assert_eq!(dark.id, DARK_ID);
         assert_eq!(light.id, LIGHT_ID);
@@ -294,14 +524,171 @@ mod tests {
         let catalog = ThemeCatalog::builtin();
 
         assert_eq!(
-            catalog.resolve(ThemeChoice::System, Mode::Light).id,
+            catalog
+                .resolve(ThemeChoice::System, Mode::Light, SystemContrast::Normal)
+                .id,
             LIGHT_ID
         );
-        assert_eq!(catalog.resolve(ThemeChoice::System, Mode::Dark).id, DARK_ID);
-        assert_eq!(catalog.resolve(ThemeChoice::System, Mode::None).id, DARK_ID);
+        assert_eq!(
+            catalog
+                .resolve(ThemeChoice::System, Mode::Dark, SystemContrast::Normal)
+                .id,
+            DARK_ID
+        );
+        assert_eq!(
+            catalog
+                .resolve(ThemeChoice::System, Mode::None, SystemContrast::Normal)
+                .id,
+            DARK_ID
+        );
         // An explicit choice ignores the OS mode.
-        assert_eq!(catalog.resolve(ThemeChoice::Dark, Mode::Light).id, DARK_ID);
-        assert_eq!(catalog.resolve(ThemeChoice::Light, Mode::Dark).id, LIGHT_ID);
+        assert_eq!(
+            catalog
+                .resolve(ThemeChoice::Dark, Mode::Light, SystemContrast::Normal)
+                .id,
+            DARK_ID
+        );
+        assert_eq!(
+            catalog
+                .resolve(ThemeChoice::Light, Mode::Dark, SystemContrast::Normal)
+                .id,
+            LIGHT_ID
+        );
+    }
+
+    #[test]
+    fn the_high_contrast_choices_resolve_to_their_themes_whatever_the_os_says() {
+        let catalog = ThemeCatalog::builtin();
+        let modes = [Mode::None, Mode::Light, Mode::Dark];
+        let contrasts = [
+            SystemContrast::Normal,
+            SystemContrast::HighDark,
+            SystemContrast::HighLight,
+            SystemContrast::High,
+        ];
+        for mode in modes {
+            for contrast in contrasts {
+                let dark = catalog.resolve(ThemeChoice::HighContrastDark, mode, contrast);
+                let light = catalog.resolve(ThemeChoice::HighContrastLight, mode, contrast);
+                assert_eq!(dark.id, HIGH_CONTRAST_DARK_ID);
+                assert_eq!(light.id, HIGH_CONTRAST_LIGHT_ID);
+                // The plain choices ignore the contrast setting.
+                assert_eq!(
+                    catalog.resolve(ThemeChoice::Dark, mode, contrast).id,
+                    DARK_ID
+                );
+                assert_eq!(
+                    catalog.resolve(ThemeChoice::Light, mode, contrast).id,
+                    LIGHT_ID
+                );
+                let follows_light_dark = catalog.resolve(ThemeChoice::System, mode, contrast);
+                assert!(follows_light_dark.id == DARK_ID || follows_light_dark.id == LIGHT_ID);
+            }
+        }
+    }
+
+    #[test]
+    fn follow_system_with_high_contrast_switches_only_while_the_os_is_in_high_contrast() {
+        let catalog = ThemeCatalog::builtin();
+        let choice = ThemeChoice::SystemHighContrast;
+        let id = |mode, contrast| catalog.resolve(choice, mode, contrast).id.as_str();
+
+        // Off: behaves like `System`.
+        assert_eq!(id(Mode::Light, SystemContrast::Normal), LIGHT_ID);
+        assert_eq!(id(Mode::Dark, SystemContrast::Normal), DARK_ID);
+        assert_eq!(id(Mode::None, SystemContrast::Normal), DARK_ID);
+        // On with a known brightness: that flavour, whatever the light/dark mode.
+        assert_eq!(
+            id(Mode::Light, SystemContrast::HighDark),
+            HIGH_CONTRAST_DARK_ID
+        );
+        assert_eq!(
+            id(Mode::Dark, SystemContrast::HighLight),
+            HIGH_CONTRAST_LIGHT_ID
+        );
+        // On with an unknown brightness: the light/dark mode picks, unknown counts as dark.
+        assert_eq!(
+            id(Mode::Light, SystemContrast::High),
+            HIGH_CONTRAST_LIGHT_ID
+        );
+        assert_eq!(id(Mode::Dark, SystemContrast::High), HIGH_CONTRAST_DARK_ID);
+        assert_eq!(id(Mode::None, SystemContrast::High), HIGH_CONTRAST_DARK_ID);
+    }
+
+    #[test]
+    fn the_high_contrast_files_are_high_contrast_themes_with_their_own_terminal_colors() {
+        let catalog = ThemeCatalog::builtin();
+
+        for (choice, dark) in [
+            (ThemeChoice::HighContrastDark, true),
+            (ThemeChoice::HighContrastLight, false),
+        ] {
+            let theme = catalog.resolve(choice, Mode::None, SystemContrast::Normal);
+            let palette = theme.iced().palette();
+            let (page, text) = if dark {
+                (Color::BLACK, Color::WHITE)
+            } else {
+                (Color::WHITE, Color::BLACK)
+            };
+            assert_eq!(palette.background, page, "{}", theme.id);
+            assert_eq!(palette.text, text, "{}", theme.id);
+            assert!(Level::of(&theme.iced()).high, "{}", theme.id);
+            assert_eq!(theme.terminal_theme().ansi.as_ref(), theme.ansi());
+            assert!(
+                theme.ansi().is_some(),
+                "{} has a terminal profile",
+                theme.id
+            );
+        }
+        for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let theme = catalog.resolve(choice, Mode::None, SystemContrast::Normal);
+            assert!(!Level::of(&theme.iced()).high, "{}", theme.id);
+            assert_eq!(
+                theme.terminal_theme().ansi,
+                None,
+                "{} keeps xterm colors",
+                theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_terminal_table_must_list_exactly_sixteen_valid_colors() {
+        let with = |colors: &str| {
+            format!(
+                "{}[terminal]\nansi = [{colors}]\n",
+                theme_toml("mine", "#102030")
+            )
+        };
+        let sixteen = vec!["\"#112233\""; 16].join(", ");
+
+        let theme = AppTheme::parse(&with(&sixteen)).expect("sixteen colors");
+        assert_eq!(theme.ansi().expect("ansi")[0], Rgb::new(0x11, 0x22, 0x33));
+        assert!(
+            AppTheme::parse(&theme_toml("mine", "#102030"))
+                .expect("no table")
+                .ansi()
+                .is_none()
+        );
+
+        let fifteen = vec!["\"#112233\""; 15].join(", ");
+        assert!(matches!(
+            AppTheme::parse(&with(&fifteen)),
+            Err(ThemeError::AnsiCount(15))
+        ));
+        let bad = sixteen.replacen("#112233", "teal", 1);
+        assert!(matches!(
+            AppTheme::parse(&with(&bad)),
+            Err(ThemeError::InvalidColor {
+                field: "terminal.ansi",
+                ..
+            })
+        ));
+        let unknown = format!("{}extra = 1\n", with(&sixteen));
+        assert!(matches!(
+            AppTheme::parse(&unknown),
+            Err(ThemeError::Parse(_))
+        ));
     }
 
     #[test]
@@ -364,7 +751,7 @@ mod tests {
         let catalog = ThemeCatalog::load(dir.path());
 
         assert!(catalog.errors.is_empty());
-        assert_eq!(catalog.themes().len(), 2);
+        assert_eq!(catalog.themes().len(), 4);
     }
 
     #[test]
@@ -384,11 +771,11 @@ mod tests {
         let builtin = ThemeCatalog::builtin();
         assert_eq!(
             catalog
-                .resolve(ThemeChoice::Dark, Mode::None)
+                .resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal)
                 .iced()
                 .palette(),
             builtin
-                .resolve(ThemeChoice::Dark, Mode::None)
+                .resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal)
                 .iced()
                 .palette()
         );
@@ -405,12 +792,12 @@ mod tests {
 
         let catalog = ThemeCatalog::load(dir.path());
 
-        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None);
+        let dark = catalog.resolve(ThemeChoice::Dark, Mode::None, SystemContrast::Normal);
         assert_eq!(dark.iced().palette().background, Color::from_rgb8(1, 2, 3));
         assert_eq!(
             catalog.themes().len(),
-            3,
-            "dark, light and the first `solar`"
+            5,
+            "the four built-ins and the first `solar`"
         );
         let solar = catalog
             .themes()

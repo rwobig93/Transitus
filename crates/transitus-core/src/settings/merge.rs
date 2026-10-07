@@ -11,6 +11,9 @@ use super::user_settings::{
     LogLevel, Osc52Policy, ProxyMode, ThemeChoice, UpdateMode, UserSettings, WindowMode,
 };
 
+/// Update check interval used when no admin policy sets one (10-1).
+pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
+
 /// Resolves one field's effective value and lock state against
 /// `policy > user > default` precedence: `policy`'s value wins and marks
 /// the field locked when present; otherwise `user`'s value applies when
@@ -47,6 +50,12 @@ pub struct EffectiveSettings {
     /// The admin policy forbids accepting a changed server identity (7-16); `false` when
     /// unmanaged, so users may update as before.
     pub forbid_changed_identity_update: bool,
+
+    /// Update checks are allowed (10-1); `false` only when the admin policy turned them off.
+    pub updates_enabled: bool,
+    /// Hours between background update checks (10-1): the policy value, else
+    /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
+    pub update_check_interval_hours: u32,
 }
 
 /// Per-field `true` when an admin policy locked that field (i.e. the
@@ -74,6 +83,11 @@ pub struct LockedFields {
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
+
+    /// The admin policy manages `updates_enabled` (10-1).
+    pub updates_enabled: bool,
+    /// The admin policy manages `update_check_interval_hours` (10-1).
+    pub update_check_interval_hours: bool,
 }
 
 /// Resolves `policy > user > default` precedence for every settings field.
@@ -147,6 +161,12 @@ pub fn resolve_settings(
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
 
+    // 10-1: not a user setting; only an explicit `false` stops checks.
+    let updates_enabled = policy.updates_enabled != Some(false);
+    let update_check_interval_hours = policy
+        .update_check_interval_hours
+        .unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS);
+
     (
         EffectiveSettings {
             theme,
@@ -161,6 +181,8 @@ pub fn resolve_settings(
             rdp_channels,
 
             forbid_changed_identity_update,
+            updates_enabled,
+            update_check_interval_hours,
         },
         LockedFields {
             theme: theme_locked,
@@ -178,6 +200,8 @@ pub fn resolve_settings(
             rdp_smartcard_nla_fallback: rdp_smartcard_nla_fallback_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
+            updates_enabled: policy.updates_enabled.is_some(),
+            update_check_interval_hours: policy.update_check_interval_hours.is_some(),
         },
     )
 }
@@ -359,6 +383,37 @@ mod tests {
             assert_eq!(effective.forbid_changed_identity_update, forbidden);
             assert_eq!(locked.forbid_changed_identity_update, managed);
         }
+    }
+
+    /// 10-1: checks are on every 24 hours unless the policy turns them off or sets an interval.
+    #[test]
+    fn update_checks_default_on_and_the_policy_can_stop_or_retime_them() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(effective.updates_enabled);
+        assert_eq!(
+            effective.update_check_interval_hours,
+            DEFAULT_UPDATE_CHECK_INTERVAL_HOURS
+        );
+        assert!(!locked.updates_enabled && !locked.update_check_interval_hours);
+
+        let policy = AdminPolicy {
+            updates_enabled: Some(false),
+            update_check_interval_hours: Some(6),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.updates_enabled);
+        assert_eq!(effective.update_check_interval_hours, 6);
+        assert!(locked.updates_enabled && locked.update_check_interval_hours);
+
+        let policy = AdminPolicy {
+            updates_enabled: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.updates_enabled);
+        assert!(locked.updates_enabled);
     }
 
     /// Acceptance criterion: an admin policy `Osc52Policy::Deny` overrides

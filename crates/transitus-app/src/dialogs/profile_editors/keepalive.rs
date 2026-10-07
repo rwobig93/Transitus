@@ -10,12 +10,14 @@
 
 use std::time::Duration;
 
-use iced::widget::{checkbox, column, pick_list, row, text, text_input};
+use iced::widget::{column, row, text, text_input};
 use iced::{Element, Length};
 use transitus_core::model::{CustomKeepalive, KeepaliveProfile, KeepaliveSequence};
 
 use super::shell::ProfileEditor;
 use crate::strings;
+use crate::widgets::key_check::key_check;
+use crate::widgets::key_select::key_select;
 
 /// The shortest interval a probe may have.
 pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -346,12 +348,12 @@ impl ProfileEditor for KeepaliveEditor {
         };
 
         let protocol = column![
-            checkbox(draft.protocol_on)
+            key_check(draft.protocol_on)
                 .label(strings::KEEPALIVE_PROTOCOL)
                 .on_toggle(Edit::Protocol),
             text(strings::KEEPALIVE_PROTOCOL_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(2);
         let mut protocol_fields = column![].spacing(6);
@@ -371,12 +373,12 @@ impl ProfileEditor for KeepaliveEditor {
         }
 
         let tcp = column![
-            checkbox(draft.tcp_on)
+            key_check(draft.tcp_on)
                 .label(strings::KEEPALIVE_TCP)
                 .on_toggle(Edit::Tcp),
             text(strings::KEEPALIVE_TCP_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(2);
         let mut tcp_fields = column![].spacing(6);
@@ -388,12 +390,12 @@ impl ProfileEditor for KeepaliveEditor {
         }
 
         let custom = column![
-            checkbox(draft.custom_on)
+            key_check(draft.custom_on)
                 .label(strings::KEEPALIVE_CUSTOM)
                 .on_toggle(Edit::Custom),
             text(strings::KEEPALIVE_CUSTOM_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(2);
         let mut custom_fields = column![].spacing(6);
@@ -401,7 +403,7 @@ impl ProfileEditor for KeepaliveEditor {
             custom_fields = custom_fields
                 .push(field(
                     strings::KEEPALIVE_PAYLOAD_KIND,
-                    pick_list(PayloadKind::ALL, Some(draft.kind), Edit::CustomKind)
+                    key_select(PayloadKind::ALL, Some(draft.kind), Edit::CustomKind)
                         .width(Length::Fill)
                         .into(),
                 ))

@@ -127,6 +127,8 @@ async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
     std::fs::write(
         &script,
         r#"
+        -- transitus:capabilities
+        -- api = ["tabs:read", "tabs:write"]
         local tab = transitus.tabs.list()[1]
         assert(tab.kind == "terminal" and tab.state.state == "connected")
         transitus.tabs.send_text{ tab = tab.id, text = "show version\r" }

@@ -71,18 +71,50 @@ The client only sends the token to a server run by you:
 - Bundled: every package that ships the Python interpreter (`python-runtime/`) ships this package next to it as `python-client/transitus/`, and the Python runner puts it first on `sys.path`, so `import transitus` works without an install
 - Stubs: `examples/python/transitus/api.pyi` is a copy of `crates/transitus-script/typings/api.pyi`. `scripts/regenerate-api.sh` refreshes both after an API change, and a client test fails when the copy is stale
 
-Python scripts are not sandboxed the way Lua and JavaScript scripts are. A Python script can do anything your user can do: read and write files, run programs, open connections. The only limit on what it can do to Transitus is the scopes of its token, which the server checks. So its manifest may only list API scopes, for example `# api = ["sessions:read"]`; the `filesystem`, `exec`, `network` and `vault` grants of Lua and JavaScript are rejected, since nothing could enforce them
+## API scopes and the sandbox
+
+Every script, in any of the three languages, reaches the automation API only with the scopes its manifest lists in `api`. The scopes are the same ones the local API's tokens carry:
+
+| Scope | Allows |
+| --- | --- |
+| `sessions:read` | List and read saved sessions, folders, profiles and button bars |
+| `sessions:write` | Create, change, move and delete saved sessions and folders |
+| `tabs:read` | List tabs, read their screen and scrollback, wait for text |
+| `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
+| `vault:list` | List vault entry ids (never secrets) |
+
+`api.version` needs no scope. A script without an `api` key gets no scope, and a call it makes without the scope fails with `permission_denied` naming the missing scope. An unknown scope is a manifest error, so a typo never widens what a script may do
+
+| | Lua and JavaScript | Python |
+| --- | --- | --- |
+| Where it runs | Inside Transitus, sandboxed | Its own process, not sandboxed |
+| Manifest keys | `api`, `filesystem`, `exec`, `network`, `vault` | `api` only |
+| API scopes checked by | The script host, before every call, whether the run is in the GUI, headless or forwarded by `transitus-cli` to a running Transitus | The local API server, through the run's short-lived token |
+| Files, programs, connections | Only the listed folders, programs and `host:port` endpoints | Anything your user can do |
+
+What the Lua and JavaScript sandbox contains:
+
+- No file, program or network access except the listed `filesystem`, `exec` and `network` entries, and no automation API call except the listed `api` scopes
+- An RDP drive share a script saves with `sessions.create` or `sessions.update` must be the absolute path of a folder inside its `filesystem` grant, even with `sessions:write`. This also applies when a script writes back a session that already shares a folder. An administrator lock on drive redirection still applies on top
+
+What the API scopes hand over, so grant them like `network` or `filesystem`:
+
+- `tabs:write` types into every open tab, including SSH sessions you are logged in to, and connects any saved session
+- `sessions:write` with `tabs:write` reaches any host: a script can save a session to a host of its choosing and connect it. The `network` grant is not checked on `sessions.connect`, because saved sessions are endpoints you chose and a run over a folder must reach them
+- `sessions:write` can turn on clipboard or smart card redirection in an RDP session it saves, unless an administrator locks them
+
+Python scripts are not sandboxed. A Python script can do anything your user can do: read and write files, run programs, open connections. The only limit on what it can do to Transitus is the scopes of its token, which the server checks. So its manifest may only list API scopes, for example `# api = ["sessions:read"]`; the `filesystem`, `exec`, `network` and `vault` grants of Lua and JavaScript are rejected, since nothing could enforce them
 
 ## Examples
 
 | File | Language | What it does | Capability manifest | Runs in CI |
 | --- | --- | --- | --- | --- |
-| `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `filesystem = ["data"]` | Yes, through `transitus-cli` |
-| `examples/lua/run-command-on-folder.lua` | Lua | Runs a command on every session of a folder, waits for the prompt with a timeout, writes the output to `output/<folder>.txt` | `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
-| `examples/js/update-jump-host.js` | JavaScript | Sets a jump host on the SSH sessions whose name contains a text; lists the changes unless `apply=true` | none | Yes, through `transitus-cli` |
+| `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `api = ["sessions:read", "sessions:write"]`, `filesystem = ["data"]` | Yes, through `transitus-cli` |
+| `examples/lua/run-command-on-folder.lua` | Lua | Runs a command on every session of a folder, waits for the prompt with a timeout, writes the output to `output/<folder>.txt` | `api = ["sessions:read", "tabs:read", "tabs:write"]`, `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
+| `examples/js/update-jump-host.js` | JavaScript | Sets a jump host on the SSH sessions whose name contains a text; lists the changes unless `apply=true` | `api = ["sessions:read", "sessions:write"]` | Yes, through `transitus-cli` |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
 
-Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network` or `vault`, and the filesystem grants are single folders next to the script
+Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network`, `vault` or `vault:list`, only the folder runner may type into tabs, and the filesystem grants are single folders next to the script
 
 Arguments are passed to a script as `transitus.args`, for example `folder=Lab` (`--arg folder=Lab` with `transitus-cli`). Every `wait_for` call needs `timeout_ms`; a call without it is rejected
 
@@ -105,7 +137,8 @@ Run it without `apply=true` first to see which sessions would change, then with 
 | `NotRunningError` | No Transitus serves the endpoint | Start Transitus, and check the local API is not turned off in the settings or by the administrator policy |
 | `UntrustedServerError` | The endpoint is not provably yours | Do not send the token there; on Linux check the owner and mode (0700) of `$XDG_RUNTIME_DIR/transitus` |
 | `RpcError` with code -32001 | The token is wrong, expired or revoked; the connection is closed | Use the current token |
-| `RpcError` with code -32002 | The token lacks the scope the call needs | Use a token with that scope |
+| `RpcError` with code -32002 | The token lacks the scope the call needs | Use a token with that scope; for a script run by Transitus, add the scope to its `api` list |
+| `permission_denied` naming a scope in a Lua or JavaScript script | The manifest's `api` list lacks it | Add the scope to `api` under `transitus:capabilities` |
 | `TransitusError: no token` | Neither `token=` nor `TRANSITUS_API_TOKEN_FILE` is set | Set one of them |
 
 ## Development

@@ -5,12 +5,17 @@
 
 mod app;
 mod automation;
+mod chrome_keys;
+#[cfg(test)]
+mod contrast;
 mod dialogs;
 mod layout;
 mod monitor_windows;
 mod monitors;
+mod os_contrast;
 mod panels;
 mod rdp_session;
+mod reserved_keys;
 mod run_script;
 mod session;
 mod session_lock;

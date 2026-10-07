@@ -8,6 +8,14 @@
 //! through the workspace ([`TabMessage`] inside a `ChromeMessage`, routed by display id);
 //! connection events come through the app's VNC hub (`super::Message`, routed by tab id).
 //! Closing the tab drops the tab and with it this chrome, which aborts its connection task.
+//!
+//! # Keyboard
+//!
+//! The identity question can be answered without a mouse (the contract is in `dialogs`):
+//! Reject (Close for a changed identity) has focus when the question appears, Escape and Enter
+//! both answer it, and Tab moves between the buttons, so accepting means focusing an accept
+//! button and pressing it. The question is a tab body, not a modal, so the app gives Tab to the
+//! remote display; [`ModalKeys::with_tab_traversal`] moves focus inside the question instead.
 
 use std::sync::Arc;
 
@@ -33,9 +41,11 @@ use super::connect::Recipe;
 use super::input::{Outbound, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::{Hub, Message, Reply};
+use crate::dialogs::ModalKeys;
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
-use crate::widgets::remote_display::{self, RemoteDisplay};
+use crate::widgets::key_button::key_button;
+use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
 
 /// The name of a VNC tab in the saved layout; a restored one is a placeholder (no reconnect on
@@ -44,6 +54,9 @@ pub const KIND: &str = "vnc";
 
 /// Longest desktop name shown.
 const MAX_NAME: usize = 80;
+
+/// The Reject (or Close) button of the identity question: focused when the question appears.
+const REJECT_ID: &str = "vnc-identity-reject";
 
 /// A message for the VNC tab whose display has [`id`](TabMessage::id).
 #[derive(Clone, Debug)]
@@ -91,9 +104,8 @@ struct IdentityPrompt {
 }
 
 /// The buttons of the changed-identity prompt, in display order and with what each answers.
-/// Close comes first and is the primary button (iced buttons take no keyboard focus, so the
-/// default is expressed as position and style); accepting is never the default and there is
-/// no trust-once for a changed identity.
+/// Close comes first, is the primary button and has focus (Enter and Escape answer it too);
+/// accepting is never the default and there is no trust-once for a changed identity.
 const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
     (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
     (strings::VNC_CHANGED_UPDATE, TrustDecision::AcceptAndStore),
@@ -505,20 +517,24 @@ impl VncTab {
 
     /// The server's identity needs the user (TLS certificate or RA2 key not trusted yet, or
     /// changed from the pinned `previous` fingerprint).
+    ///
+    /// The task focuses the question's Reject button (a no-op when the tab is not on screen).
     pub fn on_identity(
         &mut self,
         generation: u64,
         identity: PresentedIdentity,
         previous: Option<Fingerprint>,
         reply: Reply<TrustDecision>,
-    ) {
-        if generation == self.generation {
-            self.prompt = Some(IdentityPrompt {
-                identity,
-                previous,
-                reply,
-            });
+    ) -> Task<Message> {
+        if generation != self.generation {
+            return Task::none();
         }
+        self.prompt = Some(IdentityPrompt {
+            identity,
+            previous,
+            reply,
+        });
+        iced::widget::operation::focus(REJECT_ID)
     }
 
     // ---- UI (through the workspace) ----
@@ -674,26 +690,43 @@ impl VncTab {
             // The screens are in their own windows (7-6); drawing the desktop here as well
             // would only upload it twice.
             let server = source == SplitSource::ServerReported;
-            container(text(strings::vnc_split_summary(windows, server)).style(text::secondary))
-                .center(Length::Fill)
-                .into()
-        } else if self.info.is_some()
-            && matches!(
-                self.state,
-                TabState::Connected | TabState::Reconnecting { .. }
+            container(
+                text(strings::vnc_split_summary(windows, server))
+                    .style(crate::theme::secondary_text),
             )
-        {
+            .center(Length::Fill)
+            .into()
+        } else if self.shows_display() {
             display.view().map(workspace::Message::RemoteDisplay)
         } else if matches!(self.state, TabState::Closed { .. }) && self.recipe_needs_password() {
             self.password_view().map(wrap)
         } else {
-            container(text(self.summary()).style(text::secondary))
+            container(text(self.summary()).style(crate::theme::secondary_text))
                 .center(Length::Fill)
                 .into()
         };
-        column![self.bar().map(wrap), body]
+        column![self.bar(self.keyboard_cue(display)).map(wrap), body]
             .height(Length::Fill)
             .into()
+    }
+
+    /// Whether the body is the remote display: connected (or reconnecting) with no question
+    /// open and the screens not in their own windows.
+    fn shows_display(&self) -> bool {
+        self.prompt.is_none()
+            && self.split_shown.is_none()
+            && self.info.is_some()
+            && matches!(
+                self.state,
+                TabState::Connected | TabState::Reconnecting { .. }
+            )
+    }
+
+    /// The keyboard cue of the bar (12-49): whether `display` holds the keyboard, shown while
+    /// the display is. `None` when the body is something else, where "click the display" would
+    /// mislead.
+    fn keyboard_cue(&self, display: &RemoteDisplay) -> Option<bool> {
+        self.shows_display().then(|| display.has_keyboard())
     }
 
     /// The multi-monitor buttons of the bar (7-6): split when connected, span and fit (when
@@ -750,14 +783,14 @@ impl VncTab {
         strings::vnc_summary(&state, &route, detail.as_deref())
     }
 
-    fn bar(&self) -> Element<'_, TabMessage> {
+    fn bar(&self, keyboard: Option<bool>) -> Element<'_, TabMessage> {
         let closed = matches!(self.state, TabState::Closed { .. } | TabState::Idle);
         let action = if closed {
-            button(text(strings::SESSION_RECONNECT).size(12))
+            key_button(text(strings::SESSION_RECONNECT).size(12))
                 .padding([1, 8])
                 .on_press(self.message(Action::Reconnect))
         } else {
-            button(text(strings::SESSION_DISCONNECT).size(12))
+            key_button(text(strings::SESSION_DISCONNECT).size(12))
                 .padding([1, 8])
                 .style(button::secondary)
                 .on_press(self.message(Action::Disconnect))
@@ -767,7 +800,7 @@ impl VncTab {
         } else {
             strings::VNC_VIEW_ONLY
         };
-        let toggle = button(text(mode).size(12))
+        let toggle = key_button(text(mode).size(12))
             .padding([1, 8])
             .style(button::secondary)
             .on_press(self.message(Action::ViewOnly(!self.view_only)));
@@ -776,7 +809,7 @@ impl VncTab {
             .align_y(Alignment::Center);
         for (label, request) in self.monitor_buttons() {
             summary = summary.push(
-                button(text(label).size(12))
+                key_button(text(label).size(12))
                     .padding([1, 8])
                     .style(button::secondary)
                     .on_press(self.message(Action::Monitors(request))),
@@ -784,6 +817,9 @@ impl VncTab {
         }
         let summary = summary.push(toggle).push(action);
         let mut lines = column![summary].spacing(2);
+        if let Some(captured) = keyboard {
+            lines = lines.push(cue::view(captured));
+        }
         for warning in self.warnings() {
             lines = lines.push(text(warning).size(13).style(text::danger));
         }
@@ -821,11 +857,15 @@ impl VncTab {
             } else {
                 button::danger
             };
-            buttons = buttons.push(
-                button(text(label))
-                    .style(style)
-                    .on_press(self.message(Action::Trust(decision))),
-            );
+            let choice = key_button(text(label))
+                .style(style)
+                .on_press(self.message(Action::Trust(decision)));
+            // Close comes first: it is what has focus (updating is never the default).
+            buttons = buttons.push(if index == 0 {
+                choice.id(REJECT_ID)
+            } else {
+                choice
+            });
         }
         let mut lines = column![
             text(shown.title).size(16),
@@ -844,7 +884,25 @@ impl VncTab {
         container(lines).center(Length::Fill).into()
     }
 
+    /// The identity question with its keyboard: Escape and Enter both answer Reject (Close on a
+    /// changed identity), so accepting needs focus on an accept button and a deliberate press.
+    /// The question is a tab body, not a modal, so the app leaves Tab to the display: the
+    /// wrapper moves focus between the question's buttons itself.
     fn identity_view<'a>(&'a self, prompt: &'a IdentityPrompt) -> Element<'a, TabMessage> {
+        let scope = if prompt.previous.is_some() {
+            "vnc-changed-identity"
+        } else {
+            "vnc-identity"
+        };
+        let reject = self.message(Action::Trust(TrustDecision::Reject));
+        ModalKeys::new(scope)
+            .cancel(reject.clone())
+            .default_action(reject)
+            .with_tab_traversal()
+            .wrap(self.identity_question(prompt))
+    }
+
+    fn identity_question<'a>(&'a self, prompt: &'a IdentityPrompt) -> Element<'a, TabMessage> {
         if let Some(changed) = prompt.changed_text() {
             return self.changed_view(changed);
         }
@@ -863,15 +921,19 @@ impl VncTab {
             lines = lines.push(text(strings::vnc_identity_chain_error(error)).size(13));
         }
         lines = lines.push(text(strings::VNC_IDENTITY_CHECK).size(13));
+        // Reject first: it is what has focus and what Enter and Escape answer. The accepting
+        // buttons are plain secondary ones, reached with Tab.
         let buttons = row![
-            button(text(strings::VNC_TRUST_STORE))
-                .on_press(self.message(Action::Trust(TrustDecision::AcceptAndStore))),
-            button(text(strings::VNC_TRUST_ONCE))
+            key_button(text(strings::VNC_TRUST_REJECT))
+                .id(REJECT_ID)
+                .style(button::primary)
+                .on_press(self.message(Action::Trust(TrustDecision::Reject))),
+            key_button(text(strings::VNC_TRUST_ONCE))
                 .style(button::secondary)
                 .on_press(self.message(Action::Trust(TrustDecision::AcceptOnce))),
-            button(text(strings::VNC_TRUST_REJECT))
-                .style(button::danger)
-                .on_press(self.message(Action::Trust(TrustDecision::Reject))),
+            key_button(text(strings::VNC_TRUST_STORE))
+                .style(button::secondary)
+                .on_press(self.message(Action::Trust(TrustDecision::AcceptAndStore))),
         ]
         .spacing(8);
         container(lines.push(buttons)).center(Length::Fill).into()
@@ -888,11 +950,11 @@ impl VncTab {
             .on_submit(self.message(Action::Reconnect))
             .width(280);
         let form = column![
-            text(self.summary()).style(text::secondary),
+            text(self.summary()).style(crate::theme::secondary_text),
             row![text(strings::VNC_PASSWORD_LABEL), input]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            button(text(strings::VNC_CONNECT)).on_press(self.message(Action::Reconnect)),
+            key_button(text(strings::VNC_CONNECT)).on_press(self.message(Action::Reconnect)),
         ]
         .spacing(10)
         .max_width(640);
@@ -1129,7 +1191,7 @@ mod tests {
         };
         assert_eq!(*shown, *identity);
         assert_eq!(routed, previous, "the previous fingerprint reaches the tab");
-        tab.on_identity(generation, *shown, routed, reply);
+        let _ = tab.on_identity(generation, *shown, routed, reply);
         assert!(tab.prompt.is_some());
         answer
     }
@@ -1254,5 +1316,201 @@ mod tests {
             y: 1,
         }]);
         assert_eq!(tab.state, TabState::Idle);
+    }
+
+    // ---- keyboard (12-42) ----
+
+    use iced::keyboard::key::Named;
+
+    use crate::dialogs::keys::harness::{Ui, press, release};
+
+    /// The answers the question published, as the names their actions debug-print to.
+    fn answers(messages: &[TabMessage]) -> Vec<String> {
+        messages.iter().map(|m| format!("{:?}", m.action)).collect()
+    }
+
+    fn question(previous: Option<Fingerprint>) -> IdentityPrompt {
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        IdentityPrompt {
+            identity: presented(b"new"),
+            previous,
+            reply: Reply::new(tx),
+        }
+    }
+
+    fn tab_key() -> iced::Event {
+        press(Named::Tab, false)
+    }
+
+    #[test]
+    fn an_unknown_identity_is_rejected_by_enter_and_by_escape_and_starts_on_reject() {
+        let (tab, _hub) = tab();
+        let prompt = question(None);
+        for (focused, keys) in [
+            (true, "enter"),
+            (true, "space"),
+            (false, "enter"),
+            (true, "escape"),
+            (false, "escape"),
+        ] {
+            let mut ui = Ui::new(tab.identity_view(&prompt));
+            if focused {
+                ui.focus(REJECT_ID);
+                assert_eq!(ui.focused(), Some(Ui::<TabMessage>::named(REJECT_ID)));
+            }
+            let sent = match keys {
+                "enter" => ui.tap(Named::Enter),
+                "space" => ui.tap(Named::Space),
+                _ => ui.send(&[press(Named::Escape, false)], None),
+            };
+            assert_eq!(
+                answers(&sent),
+                ["Trust(Reject)"],
+                "{keys}, focused {focused}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepting_an_unknown_identity_needs_tab_to_an_accept_button_and_a_press() {
+        // The question is a tab body: the app leaves Tab to the display, so the question
+        // moves focus itself.
+        let (tab, _hub) = tab();
+        let prompt = question(None);
+        let mut ui = Ui::new(tab.identity_view(&prompt));
+        ui.focus(REJECT_ID);
+        ui.send(&[tab_key()], None);
+        assert_eq!(ui.focused_position(), Some(1));
+        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(AcceptOnce)"]);
+        ui.send(&[tab_key()], None);
+        assert_eq!(ui.focused_position(), Some(2));
+        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(AcceptAndStore)"]);
+    }
+
+    #[test]
+    fn no_amount_of_enter_or_escape_accepts_an_identity() {
+        let (tab, _hub) = tab();
+        for previous in [None, Some(Fingerprint::of(b"old"))] {
+            let prompt = question(previous);
+            let mut ui = Ui::new(tab.identity_view(&prompt));
+            let mut all = ui.tap(Named::Enter);
+            ui.focus(REJECT_ID);
+            all.extend(ui.tap(Named::Enter));
+            all.extend(ui.tap(Named::Enter));
+            all.extend(ui.send(&[press(Named::Escape, false)], None));
+            assert!(!all.is_empty());
+            assert!(
+                answers(&all).iter().all(|m| m == "Trust(Reject)"),
+                "{:?}",
+                answers(&all)
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_identity_starts_on_close_and_updating_is_only_a_deliberate_press() {
+        let (tab, _hub) = tab();
+        let prompt = question(Some(Fingerprint::of(b"old")));
+        let mut ui = Ui::new(tab.identity_view(&prompt));
+        ui.focus(REJECT_ID);
+        assert_eq!(ui.focused_position(), Some(0), "Close comes first");
+        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(Reject)"]);
+        ui.send(&[tab_key()], None);
+        assert_eq!(answers(&ui.tap(Named::Enter)), ["Trust(AcceptAndStore)"]);
+
+        let (tab, _hub) = tab_with_policy(true);
+        let mut ui = Ui::new(tab.identity_view(&prompt));
+        assert_eq!(ui.focusables().len(), 1, "under the policy: Close only");
+    }
+
+    #[test]
+    fn an_enter_held_down_from_before_the_question_cannot_answer_it() {
+        let (tab, _hub) = tab();
+        let prompt = question(None);
+        let mut ui = Ui::new(tab.identity_view(&prompt));
+        ui.focus(REJECT_ID);
+        let mut events: Vec<iced::Event> = (0..20).map(|_| press(Named::Enter, true)).collect();
+        events.push(release(Named::Enter));
+        assert!(ui.send(&events, None).is_empty());
+    }
+
+    #[test]
+    fn an_arriving_question_asks_for_focus_unless_it_belongs_to_an_older_connection() {
+        let (mut tab, _hub) = tab();
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let current = tab.on_identity(0, presented(b"cert"), None, Reply::new(tx));
+        assert_eq!(current.units(), 1, "Reject gets focus");
+        assert!(tab.prompt.is_some());
+
+        let (tab_two, _hub) = tab_with_policy(false);
+        let mut tab_two = tab_two;
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let stale = tab_two.on_identity(9, presented(b"cert"), None, Reply::new(tx));
+        assert_eq!(stale.units(), 0);
+        assert!(tab_two.prompt.is_none(), "a stale question is dropped");
+    }
+
+    /// Tabs to every control of the bar and presses Enter on it; the actions that published.
+    fn press_every_bar_button(tab: &VncTab, keyboard: Option<bool>) -> Vec<String> {
+        let mut ui = Ui::new(tab.bar(keyboard));
+        let count = ui.focusables().len();
+        let mut pressed = Vec::new();
+        for _ in 0..count {
+            ui.tab();
+            pressed.extend(answers(&ui.tap(Named::Enter)));
+        }
+        pressed
+    }
+
+    /// 12-44: the bar's buttons take focus and answer Enter, so a keyboard-only user can
+    /// reconnect or disconnect without the chord, switch view only and split the screens.
+    #[test]
+    fn every_bar_button_is_reached_by_tab_and_pressed_by_enter() {
+        let (mut tab, _hub) = tab();
+        assert_eq!(
+            press_every_bar_button(&tab, None),
+            ["ViewOnly(true)", "Reconnect"],
+            "a closed tab offers Reconnect"
+        );
+
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        let pressed = press_every_bar_button(&tab, Some(false));
+        assert_eq!(pressed.len(), 3, "{pressed:?}");
+        assert!(pressed[0].starts_with("Monitors("), "{pressed:?}");
+        assert_eq!(pressed[1..], ["ViewOnly(true)", "Disconnect"]);
+    }
+
+    /// 12-49: the bar says whether the display holds the keyboard while the display is the tab
+    /// body, and says nothing where the display is not on screen.
+    #[test]
+    fn the_bar_shows_whether_the_display_holds_the_keyboard_only_while_it_shows_the_display() {
+        let (mut tab, _hub) = tab();
+        let mut display = RemoteDisplay::blank();
+        assert_eq!(tab.keyboard_cue(&display), None, "not connected yet");
+
+        connected(&mut tab, NegotiatedSecurity::VncAuth);
+        assert_eq!(tab.keyboard_cue(&display), Some(false));
+        let _ = display.update(display.claim_message(transitus_display::Modifiers::default()));
+        assert_eq!(tab.keyboard_cue(&display), Some(true), "captured");
+        let _ = display.release_keyboard();
+        assert_eq!(tab.keyboard_cue(&display), Some(false), "released");
+
+        // The words are what the bar draws.
+        assert!(cue::text_for(true).contains("captured"));
+        drop(tab.view(&display));
+
+        tab.prompt = Some(question(None));
+        assert_eq!(
+            tab.keyboard_cue(&display),
+            None,
+            "a question replaces the display"
+        );
+        tab.prompt = None;
+        tab.split_shown = Some((SplitSource::ServerReported, 2));
+        assert_eq!(
+            tab.keyboard_cue(&display),
+            None,
+            "the screens are in their own windows"
+        );
     }
 }

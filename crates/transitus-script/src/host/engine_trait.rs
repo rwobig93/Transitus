@@ -129,13 +129,16 @@ impl<'a> RunContext<'a> {
             .chain(System::METHODS.iter().copied())
     }
 
-    /// Runs method `method` (one of [`RunContext::methods`]) with its JSON params.
+    /// Runs method `method` (one of [`RunContext::methods`]) with its JSON params. This is the
+    /// one dispatch point of every in-process engine: API requests need the run's API scope
+    /// ([`Capabilities::check_request`]) before they reach the local or forwarded backend.
     pub fn call(&self, method: &str, params: Value) -> Result<Value, ApiError> {
         self.budget.check().map_err(stopped)?;
         if System::METHODS.contains(&method) {
             return System::new(self.capabilities, self.budget).call(method, params);
         }
         let request = Request::from_json(method, params)?;
+        self.capabilities.check_request(&request)?;
         self.bounded(self.api.call(request, self.budget.cancel_token()))
     }
 

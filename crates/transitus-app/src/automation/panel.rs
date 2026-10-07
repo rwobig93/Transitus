@@ -4,16 +4,20 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, row, scrollable, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{self, button, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length, Task};
 use transitus_script::api::CancelToken;
 use transitus_script::host::{LibraryScript, LogStream};
 
 use super::RunEvent;
 use crate::panels::{PanelHost, PanelId, Slot};
 use crate::strings::{self, ScriptRunState};
+use crate::widgets::key_button::{KeyButton, key_button};
+use crate::widgets::selection_cue::marked;
 
 const PANEL_ID: &str = "scripts";
+/// The Refresh button, the control that takes keyboard focus when the panel is focused (F6).
+const REFRESH_ID: widget::Id = widget::Id::new("scripts-refresh");
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
 /// Runs kept in the list; the oldest finished ones go first.
@@ -124,7 +128,7 @@ impl ScriptsPanel {
         let mut body = column![
             row![
                 text(folder).size(TEXT_SIZE).width(Length::Fill),
-                small_button(strings::SCRIPTS_REFRESH, Some(Message::Refresh)),
+                key_small(strings::SCRIPTS_REFRESH, Some(Message::Refresh)).id(REFRESH_ID),
             ]
             .spacing(GAP)
             .align_y(Alignment::Center)
@@ -182,9 +186,10 @@ impl ScriptsPanel {
         let runs = self.runs.iter().rev().map(|run| {
             let label = strings::scripts_run_label(&run.name, run.state);
             let cancel = (run.state == ScriptRunState::Running).then_some(Message::Cancel(run.id));
+            let chosen = self.selected == Some(run.id);
             row![
-                button(text(label).size(TEXT_SIZE))
-                    .style(if self.selected == Some(run.id) {
+                key_button(marked(text(label).size(TEXT_SIZE), chosen, TEXT_SIZE))
+                    .style(if chosen {
                         button::primary
                     } else {
                         button::text
@@ -222,12 +227,15 @@ impl ScriptsPanel {
     }
 }
 
-fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(TEXT_SIZE))
+fn key_small<'a>(label: &str, on_press: Option<Message>) -> KeyButton<'a, Message> {
+    key_button(text(label.to_owned()).size(TEXT_SIZE))
         .padding([2.0, 6.0])
         .style(button::secondary)
         .on_press_maybe(on_press)
-        .into()
+}
+
+fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
+    key_small(label, on_press).into()
 }
 
 impl PanelHost<crate::app::Message> for ScriptsPanel {
@@ -250,5 +258,85 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content()
             .map(|message| crate::app::Message::Automation(super::Message::Panel(message)))
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
+        if focused {
+            widget::operation::focus(REFRESH_ID)
+        } else {
+            Task::none()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::focus_probe::{Probe, named};
+
+    /// Every control of the panel, including the run list's select buttons, is reached by Tab
+    /// and pressed by Enter or Space.
+    #[test]
+    fn every_scripts_panel_control_works_from_the_keyboard() {
+        use iced::keyboard::key::Named;
+        use transitus_script::api::EngineId;
+
+        let mut panel = ScriptsPanel::default();
+        panel.set_library(
+            Path::new("scripts"),
+            vec![LibraryScript {
+                name: "backup.lua".to_owned(),
+                path: PathBuf::from("scripts/backup.lua"),
+                engine: EngineId::Lua,
+            }],
+        );
+        panel.set_notice("a notice".to_owned());
+        panel.started(RunId(7), "backup.lua".to_owned(), CancelToken::new());
+
+        for key in [Named::Enter, Named::Space] {
+            let pressed: Vec<String> = Probe::new(panel.content())
+                .activate_each(key)
+                .into_iter()
+                .map(|messages| format!("{messages:?}"))
+                .collect();
+            assert_eq!(
+                pressed,
+                [
+                    "[Refresh]",
+                    "[DismissNotice]",
+                    "[Run(\"backup.lua\")]",
+                    "[Select(RunId(7))]",
+                    "[Cancel(RunId(7))]",
+                ],
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_selected_run_has_a_marker_the_others_lack() {
+        use crate::widgets::selection_cue::{Shape, probe::flags};
+
+        let mut panel = ScriptsPanel::default();
+        panel.started(RunId(1), "one.lua".to_owned(), CancelToken::new());
+        panel.started(RunId(2), "two.lua".to_owned(), CancelToken::new());
+
+        // The list shows the newest run first.
+        assert_eq!(flags(panel.content(), Shape::Marker), [true, false]);
+        panel.update(Message::Select(RunId(1)));
+        assert_eq!(flags(panel.content(), Shape::Marker), [false, true]);
+    }
+
+    #[test]
+    fn focusing_the_panel_lands_on_the_refresh_button() {
+        let mut panel = ScriptsPanel::default();
+        let gained = PanelHost::focus_changed(&mut panel, true);
+        let lost = PanelHost::focus_changed(&mut panel, false);
+
+        let mut probe = Probe::new(PanelHost::view(&panel));
+        assert_eq!(probe.focused(), None, "nothing is focused before the hook");
+        assert_eq!(probe.apply(lost), 0, "losing focus does not touch widgets");
+        assert_eq!(probe.apply(gained), 1);
+        assert_eq!(probe.focused(), Some(named("scripts-refresh")));
     }
 }

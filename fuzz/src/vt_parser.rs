@@ -31,6 +31,14 @@ pub const HEADER_LEN: usize = 4;
 /// re-wrapping (a fuzzer-induced timeout is not a finding).
 const MAX_RESIZES: usize = 64;
 
+/// Scrollback bytes the interleaved resizes may re-wrap per input. A width change re-wraps
+/// all history, and a few bytes can fill it (DECALN plus `CSI 65535 S` on a 1x4096 window
+/// pushes 4096 cells per 11 bytes; before 12-1 REP pushed a screenful per 8 bytes), so 64
+/// resizes of a full default scrollback (32 MiB) ran past the 10 s timeout. Resizes are
+/// user-driven in the app, where reflow is chunked; the bound keeps the fuzzer on parser
+/// work. Inputs still run to the end, only without further resizes.
+const MAX_REFLOW_BYTES: usize = 64 << 20;
+
 /// Feed pieces allowed per input.
 const MAX_CHUNKS: usize = 512;
 
@@ -96,6 +104,7 @@ impl<'a> VtParserCase<'a> {
         };
         let mut mix = (u64::from(self.flags) << 24) | self.stream.len() as u64;
         let mut resizes = 0;
+        let mut reflow_bytes = 0;
         for piece in self.stream.chunks(chunk) {
             let mut rest = piece;
             while !rest.is_empty() {
@@ -115,8 +124,9 @@ impl<'a> VtParserCase<'a> {
                     .fold(mix, |acc, b| acc.rotate_left(5) ^ u64::from(*b))
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15)
                     .wrapping_add(1);
-                if mix >> 61 == 0 {
+                if mix >> 61 == 0 && reflow_bytes < MAX_REFLOW_BYTES {
                     resizes += 1;
+                    reflow_bytes += parser.scrollback().byte_size();
                     let (rows, cols) = bounded_size(
                         dimension_from_byte((mix >> 8) as u8),
                         dimension_from_byte((mix >> 16) as u8),

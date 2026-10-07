@@ -481,10 +481,7 @@ impl VncSessions {
                 previous,
                 reply,
                 ..
-            } => {
-                vnc.on_identity(generation, *identity, previous, reply);
-                Task::none()
-            }
+            } => vnc.on_identity(generation, *identity, previous, reply),
             Message::ClipboardReceived {
                 generation, result, ..
             } => vnc.on_clipboard_received(generation, result),

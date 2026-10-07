@@ -59,6 +59,29 @@ impl PolicyIssue {
         );
         issues.push(issue);
     }
+
+    /// Records that a policy file or directory was not honored because
+    /// filesystem trust checks failed (owner or mode). `key` says what was
+    /// skipped (`"policy directory"` or `"policy file"`), `source` is its path.
+    fn record_untrusted(
+        issues: &mut Vec<Self>,
+        source: impl Into<String>,
+        key: &str,
+        reason: impl Into<String>,
+    ) {
+        let issue = Self {
+            source: source.into(),
+            key: key.to_string(),
+            value: String::new(),
+            reason: reason.into(),
+        };
+        tracing::warn!(
+            source = %issue.source,
+            reason = %issue.reason,
+            "admin policy: untrusted {key} ignored"
+        );
+        issues.push(issue);
+    }
 }
 
 /// Validates a port DWORD/integer without truncating it: `0` and anything
@@ -116,6 +139,31 @@ pub struct AdminPolicy {
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
     /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
     pub forbid_changed_identity_update: Option<bool>,
+
+    /// Update checks (10-1): `Some(false)` stops Transitus from contacting the update server at
+    /// all and locks that state; `Some(true)` or absent leaves checks on (the default).
+    pub updates_enabled: Option<bool>,
+    /// Hours between background update checks, within
+    /// [`MIN_UPDATE_CHECK_INTERVAL_HOURS`]..=[`MAX_UPDATE_CHECK_INTERVAL_HOURS`]; absent means
+    /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`](super::DEFAULT_UPDATE_CHECK_INTERVAL_HOURS).
+    pub update_check_interval_hours: Option<u32>,
+}
+
+/// Shortest update check interval an admin policy may set (hours).
+pub const MIN_UPDATE_CHECK_INTERVAL_HOURS: u32 = 1;
+/// Longest update check interval an admin policy may set (hours; 30 days).
+pub const MAX_UPDATE_CHECK_INTERVAL_HOURS: u32 = 720;
+
+/// Validates an update check interval without clamping it: out-of-range values are rejected so
+/// a typo cannot silently become a different schedule.
+fn validate_check_interval_hours(raw: u32) -> Result<u32, String> {
+    if (MIN_UPDATE_CHECK_INTERVAL_HOURS..=MAX_UPDATE_CHECK_INTERVAL_HOURS).contains(&raw) {
+        Ok(raw)
+    } else {
+        Err(format!(
+            "interval must be {MIN_UPDATE_CHECK_INTERVAL_HOURS}-{MAX_UPDATE_CHECK_INTERVAL_HOURS} hours, got {raw}"
+        ))
+    }
 }
 
 impl AdminPolicy {
@@ -180,6 +228,11 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.forbid_changed_identity_update,
             overlay.forbid_changed_identity_update,
         ),
+        updates_enabled: merge_field(base.updates_enabled, overlay.updates_enabled),
+        update_check_interval_hours: merge_field(
+            base.update_check_interval_hours,
+            overlay.update_check_interval_hours,
+        ),
     }
 }
 
@@ -202,6 +255,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_smartcard_redirection",
     "rdp_smartcard_nla_fallback",
     "forbid_changed_identity_update",
+    "updates_enabled",
+    "update_check_interval_hours",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -355,6 +410,27 @@ fn build_admin_policy_from_toml(
         "forbid_changed_identity_update",
     );
 
+    let updates_enabled = toml_field::<bool>(&mut table, &mut issues, source, "updates_enabled");
+    let update_check_interval_hours = toml_field::<u32>(
+        &mut table,
+        &mut issues,
+        source,
+        "update_check_interval_hours",
+    )
+    .and_then(|hours| match validate_check_interval_hours(hours) {
+        Ok(hours) => Some(hours),
+        Err(reason) => {
+            PolicyIssue::record(
+                &mut issues,
+                source,
+                "update_check_interval_hours",
+                hours.to_string(),
+                reason,
+            );
+            None
+        }
+    });
+
     (
         AdminPolicy {
             theme,
@@ -372,6 +448,8 @@ fn build_admin_policy_from_toml(
             rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
+            updates_enabled,
+            update_check_interval_hours,
         },
         issues,
     )
@@ -401,11 +479,23 @@ fn parse_policy_toml(
 /// file that fails to parse as TOML at all is skipped (with a warning)
 /// rather than aborting the whole load; a file that parses but has
 /// individual invalid/unknown keys still contributes its other valid keys.
-/// No ownership check is performed here - see [`load_from_directory`] for
-/// the unix entry point that adds one. `pub` (and not `cfg(unix)`-gated) so
-/// the Linux reader's I/O is unit-testable by pointing it at a tempdir on
-/// any host OS, per this item's testability requirement.
+/// No ownership or mode check is performed here - see
+/// [`load_from_directory`] for the unix entry point that adds them. `pub`
+/// (and not `cfg(unix)`-gated) so the Linux reader's I/O is unit-testable by
+/// pointing it at a tempdir on any host OS, per this item's testability
+/// requirement.
 pub fn merge_policy_files(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
+    merge_policy_files_checked(dir, &|_| None)
+}
+
+/// [`merge_policy_files`] with a per-file trust gate: `untrusted` returns
+/// `Some(reason)` for a file that must not be honored, which is then skipped
+/// and reported as a [`PolicyIssue`] (and a warning) naming the file, while
+/// the remaining files still apply.
+fn merge_policy_files_checked(
+    dir: &Path,
+    untrusted: &dyn Fn(&Path) -> Option<String>,
+) -> (AdminPolicy, Vec<PolicyIssue>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => return (AdminPolicy::default(), Vec::new()),
@@ -423,6 +513,10 @@ pub fn merge_policy_files(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
 
     for path in paths {
         let source = path.display().to_string();
+        if let Some(reason) = untrusted(&path) {
+            PolicyIssue::record_untrusted(&mut issues, source, "policy file", reason);
+            continue;
+        }
         let raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(_) => {
@@ -448,35 +542,67 @@ pub fn merge_policy_files(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
     (policy, issues)
 }
 
-/// `true` when `dir`'s owning uid is `0` (root). Unix-only - ownership in
-/// this sense has no equivalent on Windows, which uses the registry
-/// instead of a filesystem policy directory.
+/// Mode bits that let someone other than the owner change a path: group
+/// write and world write. Any of them set makes a policy path untrusted.
 #[cfg(unix)]
-fn directory_is_root_owned(dir: &Path) -> bool {
+const GROUP_OR_WORLD_WRITABLE: u32 = 0o022;
+
+/// Why `meta` cannot be trusted as a policy path, or `None` when it is of
+/// the expected type (`type_ok`, described by `expected` for the message),
+/// owned by root (uid 0) and not group- or world-writable. Unix-only - these
+/// ownership and mode bits have no equivalent on Windows, which uses the
+/// registry instead of a filesystem policy directory.
+#[cfg(unix)]
+fn untrusted_reason(meta: &std::fs::Metadata, type_ok: bool, expected: &str) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
 
-    std::fs::metadata(dir)
-        .map(|meta| meta.uid() == 0)
-        .unwrap_or(false)
+    if !type_ok {
+        Some(format!("not {expected}"))
+    } else if meta.uid() != 0 {
+        Some(format!("not owned by root (uid {})", meta.uid()))
+    } else if meta.mode() & GROUP_OR_WORLD_WRITABLE != 0 {
+        Some(format!(
+            "writable by group or others (mode {:04o})",
+            meta.mode() & 0o7777
+        ))
+    } else {
+        None
+    }
 }
 
-/// unix entry point: honors `dir` only when it exists and its ownership
-/// check passes (best-effort - see module docs and
-/// `temp/research/security.md` section 10). A directory that fails or is
-/// unsupported for the check is logged and ignored rather than trusted.
+/// unix entry point: honors `dir` only when it exists, is a directory owned
+/// by root and is not group- or world-writable (best-effort - see module
+/// docs and `temp/research/security.md` section 10). Within a trusted
+/// directory each `*.toml` file must also be a regular file owned by root
+/// and not group- or world-writable; a file that is not is skipped
+/// individually, so one bad file does not drop the rest of the policy.
+/// Anything ignored is logged and reported as a [`PolicyIssue`], never
+/// silently treated as "no policy".
 #[cfg(unix)]
 pub fn load_from_directory(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
     if !dir.exists() {
         return (AdminPolicy::default(), Vec::new());
     }
-    if !directory_is_root_owned(dir) {
-        tracing::warn!(
-            dir = %dir.display(),
-            "admin policy directory is not root-owned, ignoring"
+    // `metadata` follows symlinks, so this checks the directory that is
+    // actually read, not a link to it.
+    let dir_reason = match std::fs::metadata(dir) {
+        Ok(meta) => untrusted_reason(&meta, meta.is_dir(), "a directory"),
+        Err(err) => Some(format!("cannot read directory metadata: {err}")),
+    };
+    if let Some(reason) = dir_reason {
+        let mut issues = Vec::new();
+        PolicyIssue::record_untrusted(
+            &mut issues,
+            dir.display().to_string(),
+            "policy directory",
+            reason,
         );
-        return (AdminPolicy::default(), Vec::new());
+        return (AdminPolicy::default(), issues);
     }
-    merge_policy_files(dir)
+    merge_policy_files_checked(dir, &|path| match std::fs::symlink_metadata(path) {
+        Ok(meta) => untrusted_reason(&meta, meta.is_file(), "a regular file"),
+        Err(err) => Some(format!("cannot read file metadata: {err}")),
+    })
 }
 
 /// Reads a single named value from an admin policy source, abstracted so
@@ -691,7 +817,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// (DWORDs, 0 turns the channel off), `RdpSmartCardRedirection` (DWORD, likewise),
 /// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
-/// allows it; other values are rejected).
+/// allows it; other values are rejected), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
+/// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
+/// values are rejected).
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -700,6 +828,9 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         "Dark" => Some(ThemeChoice::Dark),
         "Light" => Some(ThemeChoice::Light),
         "System" => Some(ThemeChoice::System),
+        "HighContrastDark" => Some(ThemeChoice::HighContrastDark),
+        "HighContrastLight" => Some(ThemeChoice::HighContrastLight),
+        "SystemHighContrast" => Some(ThemeChoice::SystemHighContrast),
         _ => None,
     });
 
@@ -761,6 +892,25 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let forbid_changed_identity_update =
         registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
 
+    // 10-1: 0 stops update checks entirely, so only 0 or 1 is understood.
+    let updates_enabled = registry_flag(source, &mut issues, "UpdatesEnabled");
+    let update_check_interval_hours =
+        source.dword("UpdateCheckIntervalHours").and_then(
+            |raw| match validate_check_interval_hours(raw) {
+                Ok(hours) => Some(hours),
+                Err(reason) => {
+                    PolicyIssue::record(
+                        &mut issues,
+                        "registry",
+                        "UpdateCheckIntervalHours",
+                        raw.to_string(),
+                        reason,
+                    );
+                    None
+                }
+            },
+        );
+
     (
         AdminPolicy {
             theme,
@@ -778,6 +928,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
+            updates_enabled,
+            update_check_interval_hours,
         },
         issues,
     )
@@ -1021,6 +1173,63 @@ mod tests {
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
     }
 
+    /// 10-1: `UpdatesEnabled` is a strict 0/1 DWORD and a TOML boolean, like `LocalApiEnabled`.
+    #[test]
+    fn updates_enabled_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("UpdatesEnabled", value)]),
+            })
+        };
+        assert_eq!(registry(0).0.updates_enabled, Some(false));
+        assert_eq!(registry(1).0.updates_enabled, Some(true));
+        let (policy, issues) = registry(2);
+        assert_eq!(policy.updates_enabled, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "UpdatesEnabled");
+
+        let (policy, issues) =
+            parse_policy_toml("updates_enabled = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.updates_enabled, Some(false));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("updates_enabled = 0\n", "test.toml").expect("toml");
+        assert_eq!(policy.updates_enabled, None);
+        assert_eq!(issues[0].key, "updates_enabled");
+    }
+
+    /// 10-1: the interval is accepted only within 1-720 hours, never clamped.
+    #[test]
+    fn update_check_interval_is_range_checked_in_registry_and_toml() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("UpdateCheckIntervalHours", value)]),
+            })
+        };
+        assert_eq!(registry(1).0.update_check_interval_hours, Some(1));
+        assert_eq!(registry(720).0.update_check_interval_hours, Some(720));
+        for bad in [0, 721, u32::MAX] {
+            let (policy, issues) = registry(bad);
+            assert_eq!(policy.update_check_interval_hours, None, "{bad}");
+            assert_eq!(issues[0].key, "UpdateCheckIntervalHours");
+        }
+
+        let toml = |raw: &str| parse_policy_toml(raw, "test.toml").expect("toml");
+        assert_eq!(
+            toml("update_check_interval_hours = 6\n")
+                .0
+                .update_check_interval_hours,
+            Some(6)
+        );
+        for bad in ["0", "721", "-3", "\"daily\""] {
+            let (policy, issues) = toml(&format!("update_check_interval_hours = {bad}\n"));
+            assert_eq!(policy.update_check_interval_hours, None, "{bad}");
+            assert_eq!(issues[0].key, "update_check_interval_hours");
+        }
+    }
+
     /// 8-3: DWORD 0 turns the local API off; a mistyped value is reported and stays unmanaged.
     #[test]
     fn local_api_enabled_maps_from_a_dword_of_0_or_1_only() {
@@ -1070,6 +1279,54 @@ mod tests {
         assert_eq!(issues[0].source, "registry");
         assert_eq!(issues[0].key, "Osc52Policy");
         assert_eq!(issues[0].value, "deny");
+    }
+
+    /// The high-contrast theme names are accepted from both admin sources, and a name this build
+    /// does not know is still reported rather than falling back to a theme (policy is strict,
+    /// unlike the user settings file).
+    #[test]
+    fn admin_policy_accepts_the_high_contrast_themes_and_still_rejects_unknown_names() {
+        let cases = [
+            ("HighContrastDark", ThemeChoice::HighContrastDark),
+            ("HighContrastLight", ThemeChoice::HighContrastLight),
+            ("SystemHighContrast", ThemeChoice::SystemHighContrast),
+        ];
+        for (name, expected) in cases {
+            let source = MockSource {
+                strings: HashMap::from([("Theme", name.to_string())]),
+                dwords: HashMap::new(),
+            };
+            let (policy, issues) = map_registry_policy(&source);
+            assert_eq!(policy.theme, Some(expected), "registry {name}");
+            assert!(issues.is_empty());
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("10-theme.toml"),
+                format!("theme = \"{name}\"\n"),
+            )
+            .expect("write");
+            let (policy, issues) = merge_policy_files(dir.path());
+            assert_eq!(policy.theme, Some(expected), "toml {name}");
+            assert!(issues.is_empty(), "{issues:?}");
+        }
+
+        let source = MockSource {
+            strings: HashMap::from([("Theme", "HighContrast".to_string())]),
+            dwords: HashMap::new(),
+        };
+        let (policy, issues) = map_registry_policy(&source);
+        assert_eq!(policy.theme, None);
+        assert_eq!(issues.len(), 1);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-theme.toml"),
+            "theme = \"HighContrast\"\n",
+        )
+        .expect("write");
+        let (policy, issues) = merge_policy_files(dir.path());
+        assert_eq!(policy.theme, None);
+        assert_eq!(issues.len(), 1);
     }
 
     /// Acceptance criterion: an out-of-range install-window DWORD (hour
@@ -1315,6 +1572,163 @@ mod tests {
         let (policy, issues) = load_from_directory(dir.path());
 
         assert_eq!(policy, AdminPolicy::default());
-        assert!(issues.is_empty());
+        assert_eq!(
+            issues.len(),
+            1,
+            "an ignored directory is reported: {issues:?}"
+        );
+        assert_eq!(issues[0].key, "policy directory");
+        assert!(issues[0].reason.contains("not owned by root"));
+    }
+
+    /// uid used to stand in for an unprivileged user when the tests run as root.
+    #[cfg(unix)]
+    const NON_ROOT_UID: u32 = 65534;
+
+    /// Makes a tempdir for the trust-check tests, or `None` (after saying so)
+    /// when the process is not root: those tests need a root-owned directory,
+    /// which an unprivileged user cannot create. CI Linux jobs run as root.
+    #[cfg(unix)]
+    fn root_owned_tempdir(test: &str) -> Option<tempfile::TempDir> {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        if std::fs::metadata(dir.path())
+            .expect("tempdir metadata")
+            .uid()
+            != 0
+        {
+            eprintln!("SKIPPED {test}: needs root to create a root-owned directory");
+            return None;
+        }
+        Some(dir)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("set permissions");
+    }
+
+    /// A root-owned directory that other users can write to lets them add or
+    /// replace policy files, so it is ignored and reported, whether the extra
+    /// write bit is group or world. The same directory at 0755 is honored.
+    #[test]
+    #[cfg(unix)]
+    fn writable_policy_directory_is_ignored() {
+        let Some(dir) = root_owned_tempdir("writable_policy_directory_is_ignored") else {
+            return;
+        };
+        std::fs::write(
+            dir.path().join("10-policy.toml"),
+            "session_logging_default = true\n",
+        )
+        .expect("write policy file");
+
+        set_mode(dir.path(), 0o755);
+        let (policy, issues) = load_from_directory(dir.path());
+        assert_eq!(policy.session_logging_default, Some(true));
+        assert!(issues.is_empty(), "{issues:?}");
+
+        for mode in [0o777, 0o775, 0o757] {
+            set_mode(dir.path(), mode);
+            let (policy, issues) = load_from_directory(dir.path());
+            assert_eq!(policy, AdminPolicy::default(), "mode {mode:o}");
+            assert_eq!(issues.len(), 1, "mode {mode:o}: {issues:?}");
+            assert_eq!(issues[0].key, "policy directory");
+            assert!(
+                issues[0].reason.contains("writable by group or others"),
+                "mode {mode:o}: {issues:?}"
+            );
+        }
+    }
+
+    /// One untrusted file is skipped and reported by name while its
+    /// root-owned siblings still apply: a file owned by another user, a
+    /// group-writable and a world-writable file, and a symlink to a good file.
+    #[test]
+    #[cfg(unix)]
+    fn untrusted_policy_files_are_skipped_while_trusted_siblings_apply() {
+        let Some(dir) = root_owned_tempdir("untrusted_policy_files_are_skipped") else {
+            return;
+        };
+        set_mode(dir.path(), 0o755);
+        let write = |name: &str, body: &str, mode: u32| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).expect("write policy file");
+            set_mode(&path, mode);
+            path
+        };
+
+        write("10-good.toml", "session_logging_default = true\n", 0o644);
+        let foreign = write("20-foreign-owner.toml", "theme = \"Light\"\n", 0o644);
+        std::os::unix::fs::chown(&foreign, Some(NON_ROOT_UID), Some(NON_ROOT_UID))
+            .expect("chown policy file to non-root uid");
+        write(
+            "30-group-writable.toml",
+            "window_mode = \"SessionList\"\n",
+            0o664,
+        );
+        write(
+            "40-world-writable.toml",
+            "osc52_policy = \"Allow\"\n",
+            0o666,
+        );
+        let target = write("target.txt", "updates_enabled = false\n", 0o644);
+        std::os::unix::fs::symlink(&target, dir.path().join("50-symlink.toml"))
+            .expect("symlink policy file");
+        write("60-good-too.toml", "local_api_enabled = false\n", 0o640);
+
+        let (policy, issues) = load_from_directory(dir.path());
+
+        assert_eq!(policy.session_logging_default, Some(true));
+        assert_eq!(policy.local_api_enabled, Some(false));
+        assert_eq!(policy.theme, None, "foreign-owned file must be ignored");
+        assert_eq!(
+            policy.window_mode, None,
+            "group-writable file must be ignored"
+        );
+        assert_eq!(
+            policy.osc52_policy, None,
+            "world-writable file must be ignored"
+        );
+        assert_eq!(
+            policy.updates_enabled, None,
+            "symlinked file must be ignored"
+        );
+
+        let mut skipped: Vec<(String, &str)> = issues
+            .iter()
+            .map(|issue| {
+                let name = Path::new(&issue.source)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .expect("issue source is a file path")
+                    .to_string();
+                (name, issue.key.as_str())
+            })
+            .collect();
+        skipped.sort();
+        assert_eq!(
+            skipped,
+            [
+                ("20-foreign-owner.toml".to_string(), "policy file"),
+                ("30-group-writable.toml".to_string(), "policy file"),
+                ("40-world-writable.toml".to_string(), "policy file"),
+                ("50-symlink.toml".to_string(), "policy file"),
+            ]
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.reason.contains("not owned by root"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.reason.contains("not a regular file"))
+        );
     }
 }

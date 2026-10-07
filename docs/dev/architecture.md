@@ -1,0 +1,122 @@
+# Architecture
+
+Audience: developers who read, extend or review the Transitus code
+
+Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`), a console client (`transitus-cli`), and a set of library crates that hold the domain model, protocols and tooling. The dependency direction is one way: the GUI depends on everything, protocols depend on a small shared base, and nothing depends on the GUI
+
+## Crates
+
+| Path | What lives there |
+| --- | --- |
+| `crates/transitus-core` | Domain model (sessions, folders, profiles, button bars, broadcast groups), TOML storage with atomic writes, backups, a cross-process lock and a polling watcher, settings and the admin policy overlay, redacting logging and `Secret<T>`, `AppPaths` and portable mode, the pure broadcast and variable logic |
+| `crates/transitus-vault` | Credential vault: random data key, key slots wrapped by an Argon2id master password or the OS keyring, XChaCha20-Poly1305 entries. See the [vault page](../user/vault.md) |
+| `crates/transitus-smartcard` | Shared PC/SC and PKCS#11 service, module discovery, the PIN prompt trait |
+| `crates/transitus-term` | Terminal engine: grid, scrollback, reflow, Unicode width, VT parser, the escape-sequence security gate, session logging, the regex highlight engine |
+| `crates/transitus-proto` | The `Transport` trait, connection lifecycle and reconnect, the keepalive scheduler, a reusable `MockTransport` |
+| `crates/transitus-ssh` | russh client: pluggable authentication (agent, keys, FIDO, smart card, Kerberos), host key verification, algorithm profiles, jump and proxy chains, port and X11 forwarding, SFTP and SCP |
+| `crates/transitus-telnet`, `crates/transitus-serial` | Telnet with its own IAC handling, and serial over tokio-serial |
+| `crates/transitus-display` | Protocol-neutral framebuffer, scaling, input mapping and clipboard bridge shared by RDP and VNC |
+| `crates/transitus-rdp` | RDP client on IronRDP: TLS and pinned certificates, NLA, channels (clipboard, drive, smart card), multi-monitor |
+| `crates/transitus-rfb` | Own RFB (VNC) client: handshake, security types, decoders, pseudo-encodings, screen layouts |
+| `crates/transitus-script` | Automation API model, script host with Lua (Luau) and JavaScript (QuickJS) engines, out-of-process Python runner, local JSON-RPC server |
+| `crates/transitus-import` | Native encrypted export and import, and the SecureCRT, PuTTY and Remmina importers |
+| `crates/transitus-update` | Update check: release feed client, manifest parser, proxy plan, scheduler. No signature check or install yet |
+| `crates/transitus-app` | The `transitus` GUI binary |
+| `crates/transitus-cli` | The `transitus-cli` binary and library: headless `run-script` |
+| `xtask/`, `scripts/` | Build, test, package, version and release logic, and thin shell wrappers |
+| `ci/`, `.gitlab-ci.yml` | CI image and per-concern job files |
+| `packaging/` | Per-format package assets, the pinned Python runtime manifest, the minisign public keys |
+| `fuzz/` | cargo-fuzz targets. Its own workspace, outside `cargo xtask ci` |
+| `vendor/ironrdp-connector` | A patched IronRDP connector, until an upstream release carries the fix (see `Cargo.toml`) |
+| `examples/` | Lua, JavaScript and Python examples and the pure-Python `transitus` client package |
+| `docs/` | User, admin and developer documentation |
+
+`transitus-import`, `transitus-update` and `transitus-smartcard` are not dependencies of `transitus-app` itself: import and update are libraries that no part of the app calls yet, and smart cards reach the app through `transitus-ssh` and `transitus-rdp`
+
+Each crate's `lib.rs` and module docs describe its contract and internals; start there. `cargo doc --workspace --no-deps --open` renders them
+
+## Layers
+
+```text
+transitus (GUI)              transitus-cli
+   |                              |
+   +-- app shell: panels, workspace, dialogs, windows
+   +-- session integration: SSH, Telnet, serial, RDP, VNC tabs
+   +-- automation: GuiHost, local API, Scripts panel
+        |
+protocol crates: ssh, telnet, serial, rdp, rfb, script, import, update
+        |
+shared: proto (Transport), display, term, smartcard, vault
+        |
+core: model, storage, settings and policy, logging, paths
+```
+
+Everything below the GUI is plain Rust without iced, so it is tested without a window. The GUI keeps its logic in plain types (`Tiling`, `TreeModel`, the editor forms) and uses iced only for thin views
+
+## How things fit together
+
+### Storage and settings
+
+Entities are one TOML file each under typed folders (`sessions/<id>.toml`, `profiles/color/...`), written through a temp file and rename under a file lock, with rotating backups and a fallback to the newest valid backup when a file is corrupt. Several processes (the GUI and `transitus-cli`) can share a folder. The effective settings are `policy > user > default`: an admin policy (registry on Windows, `/etc/transitus/policy.d` on Linux) is read-only and marks the fields it sets as locked. The UI greys out locked fields, but the protection is where settings are resolved, never in the UI
+
+### Sessions and transports
+
+A connection is a `Transport` (`transitus-proto`) driven by a `ConnectionLifecycle`. Sessions are created from a `ConnectSpec`, resolved from a saved session or a quick connect, with its proxy chain. `session::transports` is the one place that turns a spec into SSH, Telnet or serial, with the auth registry, algorithm profile and keepalive. The terminal tab pumps bytes through bounded queues. RDP and VNC tabs are remote display tabs (`Content::RemoteDisplay`) that share one widget and differ in a protocol-specific `Chrome`
+
+### Terminal engine
+
+`transitus-term` parses with `vte`, keeps a grid and reflow-aware scrollback, and asks a `SecurityGate` before acting on host-initiated sequences that touch the user's machine (clipboard, title report, query replies, links). The widget in `transitus-app` draws the grid on the GPU with a glyph atlas. Highlighting is a separate overlay layer and never alters cells
+
+### Automation
+
+The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispatcher and a `Host` trait for what only the live GUI can answer (tabs, connecting). The GUI implements `Host` with `GuiHost`; the CLI implements an `ApiBackend` that is either local (headless stores) or a forward to a running GUI over the local JSON-RPC server. Lua and JavaScript engines run in process under limits and a capability manifest; Python runs out of process with a scoped token. The schema, editor typings and Python stubs are generated from the model
+
+### Threads
+
+The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and each script run have a thread of their own, and report back through channels as messages. Long operations such as store loads and connects run as iced `Task`s so that `update` does not block
+
+## Security seams
+
+| Seam | Where | What it guarantees |
+| --- | --- | --- |
+| `SecurityGate` | `transitus-term/src/gate.rs`, `security_gate.rs` | Host-initiated actions are decided by policy, bounded and fail closed |
+| `Secret<T>` and `ResolvedString` | `transitus-core` | A secret prints and serialises as `[REDACTED]`, and is wiped on drop |
+| Admin policy overlay | `transitus-core/src/settings/` | Policy wins over user settings and is enforced at resolution time |
+| `HostKeyVerifier`, certificate and identity pins | `transitus-ssh`, `transitus-rdp`, `transitus-rfb` | Nothing is trusted silently; a changed identity is refused unless the user verifies it, and an admin can remove that option |
+| Capability manifest and scoped tokens | `transitus-script` | A script gets only what it lists; the local API checks a token on every connection |
+| Untrusted-input parsers | SCP wire codec, importers, SOCKS and proxy replies, known_hosts, X11 setup, transfer names, Telnet, RDP smart card IOCTLs, VT parser, RFB decoders | Bounded, fail closed, fuzzed |
+
+### Secret copies we cannot wipe
+
+Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus code holds are wrapped in `Secret` or `Zeroizing`, so they are wiped when dropped. Copies that live in a dependency stay behind until the allocator reuses the memory. These are accepted residuals, and locking them in memory (mlock) is out of scope for such short-lived copies:
+
+- iced `text_input` keeps its own `String` of what is typed, and iced clones messages carrying typed text
+- russh and ssh-key parse buffers, including keyboard-interactive answers handed to russh
+- the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (reported upstream; Transitus never `Debug`-prints the connector)
+- ctap-hid-fido2 copies the FIDO PIN into unwiped buffers
+- `read_frame` in the local API grows a `Vec` for each request line, so a realloc can leave an earlier, unwiped copy of an `rpc.authenticate` line
+
+## Extension seams
+
+| To add | Do this |
+| --- | --- |
+| A GUI feature | Follow the six steps in the docs of [`app.rs`](../../crates/transitus-app/src/app.rs): own module and `Message`, one variant, one field, one arm, one slot in the view. Items add; they do not restructure existing arms |
+| A panel | Implement `PanelHost` and register it in `App::with_parts` (see [`panels/mod.rs`](../../crates/transitus-app/src/panels/mod.rs)) |
+| A session protocol option | Add the field to the model, then in `session_editor/protocol_tabs.rs` the four places its docs list |
+| A profile type | Implement `ProfileKind` and `ProfileEditor`, add one line to `profile_types!` |
+| An automation API method | Add one line to the `methods!` list in `transitus-script/src/api/request.rs`, implement it in the service, then run [`scripts/regenerate-api.sh`](../../scripts/regenerate-api.sh) and commit the regenerated schema, typings and Python stubs. A test fails when they drift |
+| A remote display protocol | Produce a `SharedFramebuffer` and consume `RemoteInputEvent`s through `transitus-display`, and attach a `Chrome` to the tab |
+| An importer | Implement `Importer` so it returns an `ImportBundle` without touching storage, and add a fuzz target |
+| A xtask command | One `XtaskCommand` struct per file under `xtask/src/commands/`, one variant in `cli.rs` and one arm in `dispatch` |
+
+## User-facing text and i18n
+
+Transitus is English only. Every user-facing string of the GUI lives in one module, [`crates/transitus-app/src/strings.rs`](../../crates/transitus-app/src/strings.rs): a `const`, or a `fn` when it takes arguments or depends on an enum. This is the seam a future i18n framework would replace without touching call sites. No translation is shipped, and nothing here implies one. The rules:
+
+- Widget code never passes a string literal to `text(...)`, `button(...)`, `checkbox(...)`, `toggler(...)`, `text_input(...)`, `Text::new(...)` or `tooltip(...)`. A test in `strings.rs` scans the crate and fails if one does
+- A label that depends on an enum is a `match` without a wildcard arm, so a new variant does not compile until it has a string
+- Log messages, TOML keys and other developer-facing text are not user text and stay where they are used
+
+## Testing approach
+
+Plain types carry the behaviour and have unit tests; the iced glue is thin. Protocol crates test against in-process servers (an in-process russh and SFTP server, mock RFB servers, a fake serial backend) and a reusable `MockTransport`. Real-server interop (OpenSSH, MIT Kerberos, xrdp, x11vnc, wayvnc) runs in Docker from `scripts/` and in scheduled CI jobs. Parsers of untrusted input have cargo-fuzz targets. See [Build, test and package](build.md)

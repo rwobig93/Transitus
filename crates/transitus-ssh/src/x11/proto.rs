@@ -15,7 +15,7 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-use super::X11Error;
+use super::error::X11Error;
 
 /// The only authorization protocol supported (and advertised to the remote host).
 pub const MIT_MAGIC_COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";

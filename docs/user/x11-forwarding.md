@@ -4,6 +4,8 @@ Audience: end users who want to run graphical programs on an SSH host and see th
 
 X11 forwarding is off by default and is turned on per session. When it is on, a graphical program started in the SSH session opens its window on your local screen
 
+Status: the forwarding engine described here is implemented, but the session dialog has no X11 setting yet, so the app cannot turn it on for a session. Not yet implemented in the window; see [Forwarding](forwarding.md#status). The steps below describe the behaviour once it can be enabled
+
 ## Quickstart
 
 1. Have a local X server running (see [Local X server](#local-x-server))

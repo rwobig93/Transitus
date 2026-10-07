@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- English (en-US) strings for transitus.admx. Install into the en-US folder next to it. -->
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Transitus</displayName>
+  <description>Administrative settings for the Transitus terminal, serial, SSH, Telnet, RDP and VNC client.</description>
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_Transitus">Transitus builds that read the admin policy</string>
+
+      <string id="Cat_Transitus">Transitus</string>
+      <string id="Cat_Transitus_Help">Settings that administrators can lock for every user of this computer. A setting that is Not configured stays under the user's control. Each setting writes one value under HKLM\Software\Policies\Transitus.</string>
+      <string id="Cat_RemoteDesktop">Remote desktop</string>
+      <string id="Cat_Updates">Updates</string>
+
+      <string id="Theme">Color theme</string>
+      <string id="Theme_Help">Locks the color theme.
+
+If you enable this setting, Transitus uses the selected theme and users cannot change it.
+
+If you disable or do not configure this setting, users choose their own theme.</string>
+      <string id="Theme_Dark">Dark</string>
+      <string id="Theme_Light">Light</string>
+      <string id="Theme_System">Follow the system</string>
+      <string id="Theme_HighContrastDark">High contrast dark</string>
+      <string id="Theme_HighContrastLight">High contrast light</string>
+      <string id="Theme_SystemHighContrast">Follow the system, including high contrast</string>
+
+      <string id="WindowMode">Window mode</string>
+      <string id="WindowMode_Help">Locks whether Transitus opens to one central workspace or to a session-list-first layout.
+
+If you enable this setting, Transitus uses the selected mode and users cannot change it.
+
+If you disable or do not configure this setting, users choose their own mode.</string>
+      <string id="WindowMode_Central">Central workspace</string>
+      <string id="WindowMode_SessionList">Session list</string>
+
+      <string id="SessionLoggingDefault">Session transcript logging</string>
+      <string id="SessionLoggingDefault_Help">Controls whether Transitus may record terminal session transcripts.
+
+If you enable this setting, transcript logging is on by default for new sessions.
+
+If you disable this setting, transcript logging is forbidden for every session and cannot be turned on.
+
+If you do not configure this setting, transcript logging is off by default and users may turn it on per session.</string>
+
+      <string id="Osc52Policy">Terminal clipboard write (OSC 52)</string>
+      <string id="Osc52Policy_Help">Controls whether a program running in a terminal session may write to the clipboard with the OSC 52 escape sequence. Reading the clipboard from a terminal is always denied.
+
+If you enable this setting, Transitus applies the selected behavior and users cannot change it. Deny blocks every write, Prompt asks before every write, Allow writes plain text silently and still asks for binary or control-character data.
+
+If you disable or do not configure this setting, users choose their own behavior (the default is Allow).</string>
+      <string id="Osc52Policy_Deny">Deny</string>
+      <string id="Osc52Policy_Prompt">Prompt</string>
+      <string id="Osc52Policy_Allow">Allow</string>
+
+      <string id="LocalApiEnabled">Local automation API</string>
+      <string id="LocalApiEnabled_Help">Controls the local JSON-RPC API that scripts and command-line tools use to drive a running Transitus.
+
+If you enable this setting, the API is on and users cannot turn it off.
+
+If you disable this setting, the API server does not start, whatever the user chose. Python scripts, which need the API, do not run.
+
+If you do not configure this setting, the API is on by default and users may turn it off.</string>
+
+      <string id="Proxy">Default proxy</string>
+      <string id="Proxy_Help">Sets the app-wide proxy that new connections and update checks go through.
+
+If you enable this setting, the selected proxy applies and users cannot change it. The per-session jump host field is locked too, because it could route around the proxy. With System, sessions connect directly and update checks follow the system proxy settings. With Custom, the kind, host and port below are required; the host must not be empty and the port must be 1 to 65535. A policy proxy carries no credentials.
+
+If you disable or do not configure this setting, users choose their own proxy.</string>
+      <string id="Proxy_Mode_System">System</string>
+      <string id="Proxy_Mode_Custom">Custom</string>
+      <string id="Proxy_Kind_Http">HTTP</string>
+      <string id="Proxy_Kind_Socks">SOCKS</string>
+
+      <string id="LogLevel">Log level</string>
+      <string id="LogLevel_Help">Sets how much detail Transitus writes to its diagnostic log.
+
+Note: this build parses and validates this setting but does not apply it yet; start-up logging uses Info.
+
+If you enable this setting, the selected level is locked. If you disable or do not configure it, the default (Info) applies.</string>
+      <string id="LogLevel_Error">Error</string>
+      <string id="LogLevel_Warn">Warn</string>
+      <string id="LogLevel_Info">Info</string>
+      <string id="LogLevel_Debug">Debug</string>
+      <string id="LogLevel_Trace">Trace</string>
+
+      <string id="Pkcs11ModulePath">PKCS#11 module for smart cards</string>
+      <string id="Pkcs11ModulePath_Help">Locks the PKCS#11 module that SSH smart card authentication uses.
+
+If you enable this setting, Transitus uses the module at the given path and users cannot change it. Leaving the path empty locks automatic discovery of the platform's default module.
+
+If you disable or do not configure this setting, users may choose a module path or leave automatic discovery on.</string>
+
+      <string id="ForbidChangedIdentityUpdate">Changed server identities</string>
+      <string id="ForbidChangedIdentityUpdate_Help">Controls whether users may accept a server identity that changed since it was first trusted (a different SSH host key, or a different VNC or RDP certificate).
+
+If you enable this setting, the accept option is removed from the prompts and the protocol layers refuse to accept a changed identity. Unknown identities on a first connection still prompt as usual.
+
+If you disable this setting, users may update a changed identity.
+
+If you do not configure this setting, users may update a changed identity.</string>
+
+      <string id="RdpClipboard">RDP clipboard sharing</string>
+      <string id="RdpClipboard_Help">Controls clipboard sharing in Remote Desktop sessions.
+
+If you disable this setting, clipboard sharing is off in every session and the per-session option is locked off.
+
+If you enable or do not configure this setting, each session decides.</string>
+
+      <string id="RdpDriveRedirection">RDP drive redirection</string>
+      <string id="RdpDriveRedirection_Help">Controls shared folder (drive) redirection in Remote Desktop sessions.
+
+If you disable this setting, drive redirection is off in every session and the per-session option is locked off.
+
+If you enable or do not configure this setting, each session decides.</string>
+
+      <string id="RdpSmartCardRedirection">RDP smart card redirection</string>
+      <string id="RdpSmartCardRedirection_Help">Controls smart card reader redirection in Remote Desktop sessions.
+
+If you disable this setting, smart card redirection is off in every session and the per-session option is locked off.
+
+If you enable or do not configure this setting, each session decides.</string>
+
+      <string id="RdpSmartCardNlaFallback">RDP smart card sign-in without NLA</string>
+      <string id="RdpSmartCardNlaFallback_Help">Controls whether a Remote Desktop session may turn off Network Level Authentication so the user can sign in with a smart card at the server's sign-in screen.
+
+If you disable this setting, the option is forbidden: a session asking for it keeps NLA, and the per-session option is locked off.
+
+If you enable or do not configure this setting, each session decides.</string>
+
+      <string id="UpdatesEnabled">Update checks</string>
+      <string id="UpdatesEnabled_Help">Controls whether Transitus looks for new releases.
+
+Note: in-app update checks are not active in this build. The setting is parsed and enforced by the update engine and takes effect once the app uses it.
+
+If you disable this setting, Transitus makes no request to the update server and refuses to install updates.
+
+If you enable this setting, checks stay on and users cannot turn them off.
+
+If you do not configure this setting, checks are on.</string>
+
+      <string id="UpdateCheckIntervalHours">Update check interval</string>
+      <string id="UpdateCheckIntervalHours_Help">Sets the number of hours between background update checks, from 1 to 720. The default is 24.
+
+Note: in-app update checks are not active in this build; the setting takes effect once the app uses it.
+
+If you do not configure or disable this setting, Transitus checks every 24 hours.</string>
+
+      <string id="UpdateMode">Update mode</string>
+      <string id="UpdateMode_Help">Sets whether updates are only announced or are also installed automatically.
+
+Note: in-app updates are not active in this build; the setting takes effect once the app uses it.
+
+If you enable this setting and choose Notify, Transitus only announces new releases. If you choose Auto, Transitus also installs an update inside the daily install window (local time, every day, may cross midnight; the same start and end time means the whole day) and only while no session is open. A per-machine MSI install and a Debian package are never installed without a person: the first needs an elevation prompt, the second needs root. The four window values are used only for Auto.
+
+If you disable or do not configure this setting, the default (Notify) applies.</string>
+      <string id="UpdateMode_Notify">Notify only</string>
+      <string id="UpdateMode_Auto">Install automatically</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="Theme">
+        <dropdownList refId="Theme_Value" noSort="true" defaultItem="0">Theme:</dropdownList>
+      </presentation>
+      <presentation id="WindowMode">
+        <dropdownList refId="WindowMode_Value" noSort="true" defaultItem="0">Window mode:</dropdownList>
+      </presentation>
+      <presentation id="Osc52Policy">
+        <dropdownList refId="Osc52Policy_Value" noSort="true" defaultItem="2">Clipboard write:</dropdownList>
+      </presentation>
+      <presentation id="Proxy">
+        <dropdownList refId="Proxy_Mode" noSort="true" defaultItem="0">Proxy mode:</dropdownList>
+        <dropdownList refId="Proxy_Kind" noSort="true" defaultItem="0">Proxy kind (Custom only):</dropdownList>
+        <textBox refId="Proxy_Host">
+          <label>Proxy host (Custom only):</label>
+        </textBox>
+        <decimalTextBox refId="Proxy_Port" defaultValue="3128" spin="false">Proxy port (Custom only):</decimalTextBox>
+      </presentation>
+      <presentation id="LogLevel">
+        <dropdownList refId="LogLevel_Value" noSort="true" defaultItem="2">Log level:</dropdownList>
+      </presentation>
+      <presentation id="Pkcs11ModulePath">
+        <textBox refId="Pkcs11ModulePath_Value">
+          <label>Module path (empty locks automatic discovery):</label>
+        </textBox>
+      </presentation>
+      <presentation id="UpdateCheckIntervalHours">
+        <decimalTextBox refId="UpdateCheckIntervalHours_Value" defaultValue="24">Hours between checks (1 to 720):</decimalTextBox>
+      </presentation>
+      <presentation id="UpdateMode">
+        <dropdownList refId="UpdateMode_Value" noSort="true" defaultItem="0">Update mode:</dropdownList>
+        <decimalTextBox refId="UpdateInstallWindowStartHour_Value" defaultValue="1">Install window start, hour (0 to 23):</decimalTextBox>
+        <decimalTextBox refId="UpdateInstallWindowStartMinute_Value" defaultValue="0">Install window start, minute (0 to 59):</decimalTextBox>
+        <decimalTextBox refId="UpdateInstallWindowEndHour_Value" defaultValue="3">Install window end, hour (0 to 23):</decimalTextBox>
+        <decimalTextBox refId="UpdateInstallWindowEndMinute_Value" defaultValue="0">Install window end, minute (0 to 59):</decimalTextBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

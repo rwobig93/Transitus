@@ -9,7 +9,7 @@
 
 use transitus_term::grid::{Cursor, Grid, Row};
 use transitus_term::scrollback::{Scrollback, ScrollbackConfig};
-use transitus_term::selection::Selection;
+use transitus_term::selection::{Anchor, Selection};
 
 /// Minimal test driver: `\n` is CR+LF, everything else is printed.
 struct Term {
@@ -460,6 +460,22 @@ fn selection_across_lines_survives_reflow() {
             Some(expected),
             "{cols} cols"
         );
+    }
+}
+
+/// Found by the `grid_ops` fuzz target (12-3): an anchor on a soft-wrapped continuation row with
+/// a grapheme index near `usize::MAX` overflowed the sum with the graphemes of the rows before it
+/// while the rewrap located the anchor.
+#[test]
+fn selection_anchor_with_a_huge_grapheme_index_survives_reflow() {
+    let mut term = Term::new(6, 20);
+    term.feed(&"w".repeat(45));
+    let first = term.grid.abs_row(&term.sb, 0);
+    let start = Anchor::new(first + 1, usize::MAX);
+    let end = Anchor::new(first + 2, usize::MAX - 1);
+    term.grid.set_selection(Some(Selection::new(start, end)));
+    for cols in [7, 50, 3, 20] {
+        term.resize(6, cols);
     }
 }
 

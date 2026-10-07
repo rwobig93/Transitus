@@ -26,6 +26,7 @@ This installs (or repairs, if re-run):
 - the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --global wix` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
 - WiX v5 as a global `dotnet` tool
 - `git-cliff`, downloaded as a pinned, sha256-verified release binary
+- the weekly `Transitus CI target cleanup` scheduled task (see [Stale target cleanup](#5-stale-target-cleanup))
 
 The script is idempotent: re-running it after a partial or failed run only performs the steps still needed, and does not reinstall tools already at the pinned version
 
@@ -74,6 +75,43 @@ Get the registration token from the project's **Settings > CI/CD > Runners** pag
 - In GitLab, **Settings > CI/CD > Runners** should show the new runner online with the `windows` tag
 - Trigger (or wait for) a pipeline job tagged `windows` and confirm it picks up this runner and its build succeeds
 
+## 5. Stale target cleanup
+
+The setup script registers a weekly scheduled task, `Transitus CI target cleanup`, as a backstop for jobs cancelled or killed before their own `after_script` target cleanup ran. It runs as `NT AUTHORITY\SYSTEM` every Sunday at 03:00 (and at the next start if the host was off) and removes `<builds-root>\*\*\applications\transitus\target` directories where nothing was written in the last 2 days. Other projects' build directories and the Cargo registry are never touched
+
+- The sweep script is written by the setup script to `C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1`; each run appends to `cleanup-stale-targets.log` next to it
+- The builds root defaults to `C:\GitLab-Runner\builds`; pass `-BuildsRoot` to the setup script if the runner uses another directory
+- Activity is judged from the newest write time of the `target` directory and its entries two levels down, so a target with a build in progress is kept
+- Paths are built only from the fixed builds root and the literal `applications\transitus\target` suffix, and anything reached through a junction or symlink is skipped
+- Re-running the setup script rewrites the script and re-registers the task only when either differs; otherwise it reports the task as already present and up to date
+
+Install or update the task (elevated PowerShell, from a checkout of this repository):
+
+```powershell
+scripts\setup-windows-runner.ps1
+```
+
+Preview what the sweep would remove, without deleting anything:
+
+```powershell
+C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1 -WhatIf
+```
+
+Run the task on demand, then read the result:
+
+```powershell
+Start-ScheduledTask -TaskName "Transitus CI target cleanup"
+Get-ScheduledTaskInfo -TaskName "Transitus CI target cleanup"
+Get-Content C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.log -Tail 20
+```
+
+Remove the task (and optionally its script and log):
+
+```powershell
+Unregister-ScheduledTask -TaskName "Transitus CI target cleanup" -Confirm:$false
+Remove-Item C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1, C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.log
+```
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -82,3 +120,4 @@ Get the registration token from the project's **Settings > CI/CD > Runners** pag
 | `wix` not found after setup | `dotnet` tools directory not yet on the current shell's `PATH` | Open a new shell; the script adds it to the user `PATH` permanently |
 | `winget install` fails with a source/agreement prompt | First-ever `winget` run on the host needs the source agreements accepted interactively once | Run any `winget install` command manually once, accept the prompt, then re-run the setup script |
 | Setup script reports a Rust channel mismatch after a `rust-toolchain.toml` bump | The runner host has a stale toolchain | Re-run `scripts\setup-windows-runner.ps1`; it calls `rustup show` from the repo root, which installs whatever channel the checked-out `rust-toolchain.toml` currently pins |
+| Cleanup task registration fails with access denied | The setup script was not run from an elevated session | Re-run `scripts\setup-windows-runner.ps1` in an elevated PowerShell |

@@ -40,6 +40,8 @@ use crate::workspace::{self, Content, TabId};
 
 const SERIAL_PORT: &str = "COM-TEST";
 
+mod perf_review;
+
 fn system(
     verifier: Arc<dyn HostKeyVerifier>,
     hub: PromptHub,
@@ -470,17 +472,76 @@ async fn a_terminal_resize_reaches_the_transport_without_losing_output() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn costly_output_is_parsed_over_several_ui_messages() {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport));
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+    let generation = h.sessions.generation(tab).expect("entry");
+
+    let mut flood = b"X".to_vec();
+    while flood.len() < 60 * 1024 {
+        flood.extend_from_slice(b"\x1b[65535b");
+    }
+    flood.extend_from_slice(b"\r\ndone");
+    let event = super::pump::PumpEvent::Output(super::pump::Chunk(flood));
+    let _ = h.sessions.update(
+        Message::Pump {
+            tab,
+            generation,
+            event,
+        },
+        &h.effective,
+        &h.locked,
+        &mut h.windows,
+    );
+    assert!(
+        h.sessions.pending_output(tab) > 0,
+        "one message parses only part of a costly chunk"
+    );
+    assert!(!screen(&mut h, tab).contains("done"));
+
+    let mut drains = 0;
+    while h.sessions.pending_output(tab) > 0 {
+        let _ = h.sessions.update(
+            Message::Drain { tab },
+            &h.effective,
+            &h.locked,
+            &mut h.windows,
+        );
+        drains += 1;
+        assert!(drains < 1_000, "the backlog drains");
+    }
+    assert!(screen(&mut h, tab).contains("done"), "nothing is lost");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
     let transport = RecordingTransport::new();
     let mut h = Harness::new(Recording(transport.clone()));
     let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
     states_until(&mut h, tab, is_connected).await;
     let tasks: TaskProbe = h.sessions.task_probe(tab).expect("live");
+    // The keyboard shortcuts act on what the bar offers: Disconnect while connected.
+    assert_eq!(
+        h.sessions.offered_actions(tab, false),
+        [BarAction::Disconnect]
+    );
+    assert!(
+        h.sessions
+            .offered_actions(TabId::test(u64::MAX), false)
+            .is_empty()
+    );
 
     bar(&mut h, tab, BarAction::Disconnect);
     assert_eq!(
         state(&h, tab),
         ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+    );
+    assert_eq!(
+        h.sessions.offered_actions(tab, false),
+        [BarAction::Reconnect],
+        "Reconnect once disconnected"
     );
     assert!(!h.sessions.send(tab, b"x"), "nothing to send to");
     wait_until(|| tasks.active() == 0).await;

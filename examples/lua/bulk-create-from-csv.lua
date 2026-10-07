@@ -1,4 +1,5 @@
 -- transitus:capabilities
+-- api = ["sessions:read", "sessions:write"]
 -- filesystem = ["data"]
 
 -- Creates one SSH session per row of a CSV file (name,host,port,profile) in a folder, and

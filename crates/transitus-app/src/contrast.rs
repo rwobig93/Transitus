@@ -1,0 +1,327 @@
+//! Test-only contrast checks shared by every theme test (plan items 12-55 and 12-54).
+//!
+//! [`checks`] measures the pairs the UI actually draws (body, secondary, state text; selected
+//! row, tab and disabled fills) for one theme; [`assert_floors`] fails, naming every pair that
+//! is below its floor. A high-contrast theme reuses both with its own [`Floors`].
+//!
+//! Ratios are WCAG 2.1 (`iced::Color::relative_contrast`) computed from iced's extended palette
+//! plus [`Derived`], not measured from pixels.
+
+use iced::{Color, Theme};
+
+use crate::theme::{AppTheme, Derived, floor};
+
+/// The minimum ratio each kind of pair must reach.
+#[derive(Clone, Copy, Debug)]
+pub struct Floors {
+    pub text: f32,
+    pub selection: f32,
+    /// Body text on the selected row's fill.
+    pub selected_text: f32,
+    pub tab: f32,
+    pub disabled: f32,
+}
+
+impl Floors {
+    /// The floors the built-in themes are held to (WCAG 2.1 AA).
+    pub const BUILT_IN: Self = Self {
+        text: floor::TEXT,
+        selection: floor::SELECTION,
+        selected_text: floor::SELECTION,
+        tab: floor::TAB,
+        // Disabled text is exempt from WCAG but should stay legible.
+        disabled: 3.0,
+    };
+
+    /// The floors the high-contrast themes are held to, chosen before measuring: text at WCAG
+    /// AAA (7), the selected row and focus ring at the 3:1 non-text level but with text on the
+    /// selected fill at AA (4.5, the most a pure black or white body color can keep on a fill
+    /// that is itself 3:1 from the page), an inverted active tab. Disabled text stays at 3:1: iced
+    /// draws it at half alpha, which caps it at 3.98:1 on a white page whatever the palette, and
+    /// WCAG exempts it.
+    pub const HIGH_CONTRAST: Self = Self {
+        text: floor::HIGH_TEXT,
+        selection: floor::SELECTION,
+        selected_text: floor::TEXT,
+        tab: floor::HIGH_TAB,
+        disabled: 3.0,
+    };
+}
+
+/// One measured pair: what it is, its ratio and the lowest ratio it may have.
+#[derive(Clone, Debug)]
+pub struct Check {
+    pub name: &'static str,
+    pub ratio: f32,
+    pub min: f32,
+}
+
+impl Check {
+    pub fn passes(&self) -> bool {
+        self.ratio >= self.min
+    }
+}
+
+/// Every pair of `theme`, measured against `floors`.
+pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
+    let palette = theme.palette();
+    let page = palette.background;
+    let on_page = |name, color: Color, min| Check {
+        name,
+        ratio: color.relative_contrast(page),
+        min,
+    };
+    let selected = Derived::selected_row(theme);
+    let (inactive, active) = (
+        Derived::tab_fill(theme, false),
+        Derived::tab_fill(theme, true),
+    );
+    // Disabled text is the text color at half alpha over the page; iced blends in gamma space.
+    let half = |page: f32, text: f32| (page + text) / 2.0;
+    let disabled = Color::from_rgb(
+        half(page.r, palette.text.r),
+        half(page.g, palette.text.g),
+        half(page.b, palette.text.b),
+    );
+    vec![
+        on_page("body text", palette.text, floors.text),
+        on_page("primary text", palette.primary, floors.text),
+        on_page(
+            "secondary text",
+            Derived::secondary_text(theme),
+            floors.text,
+        ),
+        on_page("success text", palette.success, floors.text),
+        on_page("warning text", palette.warning, floors.text),
+        on_page("danger text", palette.danger, floors.text),
+        on_page("disabled text", disabled, floors.disabled),
+        on_page(
+            "focus ring",
+            theme.extended_palette().primary.strong.color,
+            floors.selection,
+        ),
+        on_page("selected row fill", selected.color, floors.selection),
+        Check {
+            name: "text on selected row",
+            ratio: selected.text.relative_contrast(selected.color),
+            min: floors.selected_text,
+        },
+        Check {
+            name: "active vs inactive tab fill",
+            ratio: active.color.relative_contrast(inactive.color),
+            min: floors.tab,
+        },
+        Check {
+            name: "text on active tab",
+            ratio: active.text.relative_contrast(active.color),
+            min: floors.text,
+        },
+    ]
+}
+
+/// The pairs of `theme` that are below their floor, as `name: ratio < min` lines.
+pub fn failures(theme: &Theme, floors: &Floors) -> Vec<String> {
+    checks(theme, floors)
+        .iter()
+        .filter(|check| !check.passes())
+        .map(|check| format!("{}: {:.2} < {:.2}", check.name, check.ratio, check.min))
+        .collect()
+}
+
+/// Panics, naming `label` and every pair below its floor, unless `theme` meets `floors`.
+pub fn assert_floors(label: &str, theme: &Theme, floors: &Floors) {
+    let failures = failures(theme, floors);
+    assert!(
+        failures.is_empty(),
+        "{label} is below its contrast floors:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
+/// The ANSI colors of `theme` (when it sets any) that are below `floors.text` against its page,
+/// as `ansi N: ratio < min` lines.
+pub fn terminal_failures(theme: &AppTheme, floors: &Floors) -> Vec<String> {
+    let page = theme.iced().palette().background;
+    let Some(ansi) = theme.ansi() else {
+        return Vec::new();
+    };
+    ansi.iter()
+        .enumerate()
+        .filter_map(|(n, rgb)| {
+            let ratio = Color::from_rgb8(rgb.r, rgb.g, rgb.b).relative_contrast(page);
+            (ratio < floors.text).then(|| format!("ansi {n}: {ratio:.2} < {:.2}", floors.text))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{HIGH_CONTRAST_DARK_ID, HIGH_CONTRAST_LIGHT_ID, ThemeCatalog};
+
+    /// The built-in themes that are not high contrast.
+    fn plain(catalog: &ThemeCatalog) -> impl Iterator<Item = &AppTheme> {
+        catalog
+            .themes()
+            .iter()
+            .filter(|t| !t.id.starts_with("high-contrast"))
+    }
+
+    fn high_contrast(catalog: &ThemeCatalog) -> impl Iterator<Item = &AppTheme> {
+        catalog
+            .themes()
+            .iter()
+            .filter(|t| t.id.starts_with("high-contrast"))
+    }
+
+    fn ratio(theme: &AppTheme, name: &str) -> f32 {
+        checks(&theme.iced(), &Floors::HIGH_CONTRAST)
+            .iter()
+            .find(|check| check.name == name)
+            .unwrap_or_else(|| panic!("no check named {name}"))
+            .ratio
+    }
+
+    #[test]
+    fn built_in_themes_meet_the_contrast_floors() {
+        let catalog = ThemeCatalog::builtin();
+        assert_eq!(
+            catalog.themes().len(),
+            4,
+            "dark, light and two high contrast"
+        );
+        assert_eq!(plain(&catalog).count(), 2);
+        for app_theme in plain(&catalog) {
+            assert_floors(&app_theme.id, &app_theme.iced(), &Floors::BUILT_IN);
+        }
+    }
+
+    #[test]
+    fn high_contrast_themes_meet_the_stricter_floors_including_the_terminal_colors() {
+        let catalog = ThemeCatalog::builtin();
+        let ids: Vec<_> = high_contrast(&catalog).map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, [HIGH_CONTRAST_DARK_ID, HIGH_CONTRAST_LIGHT_ID]);
+
+        for app_theme in high_contrast(&catalog) {
+            assert_floors(&app_theme.id, &app_theme.iced(), &Floors::HIGH_CONTRAST);
+            let failures = terminal_failures(app_theme, &Floors::HIGH_CONTRAST);
+            assert!(failures.is_empty(), "{}: {failures:?}", app_theme.id);
+            assert!(app_theme.ansi().is_some());
+        }
+    }
+
+    /// The measured table for the high-contrast themes, pinned so a palette edit that weakens a
+    /// pair shows up as a diff here and not only as a floor failure. Values are WCAG ratios
+    /// against the page, rounded down to one decimal.
+    #[test]
+    fn high_contrast_ratio_table_is_reproduced() {
+        let catalog = ThemeCatalog::builtin();
+        let by_id = |id: &str| {
+            catalog
+                .themes()
+                .iter()
+                .find(|t| t.id == id)
+                .expect("built-in theme")
+        };
+        let dark = by_id(HIGH_CONTRAST_DARK_ID);
+        let light = by_id(HIGH_CONTRAST_LIGHT_ID);
+
+        // Body text is the extreme: white on black and black on white.
+        assert!((ratio(dark, "body text") - 21.0).abs() < 0.01);
+        assert!((ratio(light, "body text") - 21.0).abs() < 0.01);
+        // The inverted active tab is the body color on the page.
+        assert!((ratio(dark, "text on active tab") - 21.0).abs() < 0.01);
+        assert!((ratio(light, "text on active tab") - 21.0).abs() < 0.01);
+        // Hues (palette and focus ring): each at or above its documented minimum.
+        for (theme, name, min) in [
+            (dark, "primary text", 9.7),
+            (dark, "success text", 11.7),
+            (dark, "warning text", 14.6),
+            (dark, "danger text", 7.5),
+            (light, "primary text", 8.9),
+            (light, "success text", 7.4),
+            (light, "warning text", 7.4),
+            (light, "danger text", 7.3),
+        ] {
+            let measured = ratio(theme, name);
+            assert!(
+                measured >= min,
+                "{} {name}: {measured:.2} < {min}",
+                theme.id
+            );
+        }
+        // Derived colors reach the stricter text level.
+        for theme in [dark, light] {
+            assert!(ratio(theme, "secondary text") >= 7.0, "{}", theme.id);
+            assert!(ratio(theme, "selected row fill") >= 3.0, "{}", theme.id);
+            assert!(ratio(theme, "text on selected row") >= 4.5, "{}", theme.id);
+        }
+    }
+
+    #[test]
+    fn the_built_in_light_and_dark_themes_do_not_meet_the_high_contrast_floors() {
+        // The stricter floors are not just the normal ones: they tell the themes apart.
+        let catalog = ThemeCatalog::builtin();
+        for app_theme in plain(&catalog) {
+            assert!(
+                !failures(&app_theme.iced(), &Floors::HIGH_CONTRAST).is_empty(),
+                "{}",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_weakened_high_contrast_palette_or_terminal_profile_is_caught() {
+        // Dim grey text on black: far below 7:1 although a normal theme could use it.
+        let dim = AppTheme::parse(
+            "id = \"dim\"\nname = \"Dim\"\n[palette]\nbackground = \"#000000\"\n\
+             text = \"#ffffff\"\nprimary = \"#6cb6ff\"\nsuccess = \"#3ddc84\"\n\
+             warning = \"#ffd400\"\ndanger = \"#7a0000\"\n[terminal]\nansi = [\
+             \"#111111\", \"#ff6b6b\", \"#3ddc84\", \"#ffd400\", \"#6cb6ff\", \"#ff80ff\", \
+             \"#40e0e0\", \"#e6e6e6\", \"#b3b3b3\", \"#ff8c8c\", \"#7dffb0\", \"#ffe566\", \
+             \"#9fd0ff\", \"#ffa6ff\", \"#80f0f0\", \"#ffffff\"]\n",
+        )
+        .expect("valid theme");
+
+        let failures = failures(&dim.iced(), &Floors::HIGH_CONTRAST);
+        assert!(
+            failures.iter().any(|f| f.starts_with("danger text")),
+            "{failures:?}"
+        );
+        let terminal = terminal_failures(&dim, &Floors::HIGH_CONTRAST);
+        assert_eq!(terminal.len(), 1, "{terminal:?}");
+        assert!(terminal[0].starts_with("ansi 0:"));
+    }
+
+    #[test]
+    fn a_pair_below_its_floor_is_reported_by_name() {
+        // A palette whose text barely differs from its background cannot meet any floor.
+        let palette = iced::theme::Palette {
+            background: Color::from_rgb8(0x80, 0x80, 0x80),
+            text: Color::from_rgb8(0x88, 0x88, 0x88),
+            ..iced::theme::Palette::DARK
+        };
+        let theme = Theme::custom("flat", palette);
+
+        let failures = failures(&theme, &Floors::BUILT_IN);
+
+        assert!(
+            failures.iter().any(|f| f.starts_with("body text")),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn raising_a_floor_fails_a_theme_that_met_the_lower_one() {
+        let catalog = ThemeCatalog::builtin();
+        let strict = Floors {
+            text: 21.0,
+            ..Floors::BUILT_IN
+        };
+
+        for app_theme in catalog.themes() {
+            assert!(!failures(&app_theme.iced(), &strict).is_empty());
+        }
+    }
+}

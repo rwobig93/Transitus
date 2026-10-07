@@ -17,7 +17,7 @@
 //!
 //! Reordering uses Up and Down buttons, as in the highlight editor.
 
-use iced::widget::{Column, button, checkbox, column, container, pick_list, row, text};
+use iced::widget::{Column, button, column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::SshConfigProfile;
 use transitus_ssh::algorithms::{
@@ -27,6 +27,9 @@ use transitus_ssh::profile::AlgorithmProfile;
 
 use super::shell::ProfileEditor;
 use crate::strings;
+use crate::widgets::key_button::key_button;
+use crate::widgets::key_check::key_check;
+use crate::widgets::key_select::key_select;
 
 /// The lists the editor offers, in display order. Compression is the profile's flag, not a list.
 pub const LISTS: [AlgorithmKind; 4] = [
@@ -343,10 +346,10 @@ impl ProfileEditor for SshConfigEditor {
         let mut content = column![
             text(strings::SSH_ORDER_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
             text(strings::SSH_STRICT_KEX_NOTE)
                 .size(12)
-                .style(text::secondary),
+                .style(crate::theme::secondary_text),
         ]
         .spacing(6);
         if self.shows_legacy_banner() {
@@ -368,23 +371,23 @@ impl ProfileEditor for SshConfigEditor {
         content
             .push(
                 column![
-                    checkbox(self.draft.compression)
+                    key_check(self.draft.compression)
                         .label(strings::SSH_COMPRESSION)
                         .on_toggle(Edit::Compression),
                     text(strings::SSH_COMPRESSION_NOTE)
                         .size(12)
-                        .style(text::secondary),
+                        .style(crate::theme::secondary_text),
                 ]
                 .spacing(2),
             )
             .push(
                 column![
-                    checkbox(self.draft.allow_legacy)
+                    key_check(self.draft.allow_legacy)
                         .label(strings::SSH_ALLOW_LEGACY)
                         .on_toggle(Edit::AllowLegacy),
                     text(strings::SSH_ALLOW_LEGACY_NOTE)
                         .size(12)
-                        .style(text::secondary),
+                        .style(crate::theme::secondary_text),
                 ]
                 .spacing(2),
             )
@@ -411,13 +414,13 @@ impl SshConfigEditor {
         for (index, name) in names.iter().enumerate() {
             let line = row![
                 text(name.as_str()).width(Length::Fill),
-                button(text(strings::SSH_MOVE_UP))
+                key_button(text(strings::SSH_MOVE_UP))
                     .on_press_maybe((index > 0).then_some(Edit::MoveUp(kind, index)))
                     .style(button::secondary),
-                button(text(strings::SSH_MOVE_DOWN))
+                key_button(text(strings::SSH_MOVE_DOWN))
                     .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(kind, index)))
                     .style(button::secondary),
-                button(text(strings::SSH_REMOVE))
+                key_button(text(strings::SSH_REMOVE))
                     .on_press(Edit::Remove(kind, index))
                     .style(button::danger),
             ]
@@ -444,7 +447,7 @@ impl SshConfigEditor {
         let options: Vec<AddChoice> = self.available(kind).into_iter().map(AddChoice).collect();
         section
             .push(
-                pick_list(options, None::<AddChoice>, move |choice| {
+                key_select(options, None::<AddChoice>, move |choice| {
                     Edit::Add(kind, choice.0.name)
                 })
                 .placeholder(strings::SSH_ADD_PLACEHOLDER)

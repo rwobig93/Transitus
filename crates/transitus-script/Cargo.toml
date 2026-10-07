@@ -24,6 +24,8 @@ uuid = { version = "1.26.1", features = ["serde"] }
 getrandom = "0.4.3"
 keyring = "4.2.0"
 subtle = "2.6.1"
+# 12-4: wipes the bearer token copy read from the wire (the version the other crates use).
+zeroize = "1.9.0"
 # 8-2: the Lua engine - Luau (built from source by luau0-src, needs a C++ compiler) for its
 # sandbox mode, memory limit and interrupt callback; `serde` converts API params and results.
 mlua = { version = "0.12.1", features = ["luau", "serde"] }

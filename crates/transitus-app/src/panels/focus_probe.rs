@@ -1,0 +1,185 @@
+//! Test helper: builds a panel's real `view()` on a headless renderer, runs the widget
+//! operations of a hook's [`Task`] against it (as the iced runtime would) and reports which
+//! widget ended up with keyboard focus. Lets a test prove that `focus_changed(true)` really
+//! lands on a control of the panel, not only that some task was returned.
+
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
+
+use iced::advanced::renderer::Headless;
+use iced::advanced::widget::operation::{Outcome, focusable};
+use iced::advanced::widget::{Id, Operation};
+use iced::futures::StreamExt;
+use iced::{Element, Font, Pixels, Rectangle, Size, Task, Theme};
+use iced_runtime::Action;
+use iced_runtime::task::into_stream;
+use iced_runtime::user_interface::{Cache, UserInterface};
+
+/// A built panel view and the renderer it was built with.
+pub struct Probe<'a, M> {
+    ui: UserInterface<'a, M, Theme, iced::Renderer>,
+    renderer: iced::Renderer,
+}
+
+#[derive(Default)]
+struct Seen {
+    seen: Vec<(Option<Id>, bool)>,
+}
+
+impl Operation for Seen {
+    fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn focusable::Focusable) {
+        self.seen.push((id.cloned(), state.is_focused()));
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
+
+fn renderer() -> iced::Renderer {
+    let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
+        Font::default(),
+        Pixels(16.0),
+        Some("tiny-skia"),
+    ));
+    let mut context = Context::from_waker(Waker::noop());
+    match creating.poll(&mut context) {
+        Poll::Ready(renderer) => renderer.expect("the software renderer"),
+        Poll::Pending => panic!("the software renderer waited on something"),
+    }
+}
+
+impl<'a, M: 'a> Probe<'a, M> {
+    pub fn new(view: Element<'a, M, Theme, iced::Renderer>) -> Self {
+        let mut renderer = renderer();
+        let ui = UserInterface::build(
+            view,
+            Size::new(900.0, 700.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        Self { ui, renderer }
+    }
+
+    /// Runs every widget operation `task` starts that is ready at once; other effects are
+    /// ignored. Returns how many operations ran.
+    pub fn apply<T: Send + 'static>(&mut self, task: Task<T>) -> usize {
+        let Some(mut stream) = into_stream(task) else {
+            return 0;
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        let mut ran = 0;
+        loop {
+            let next = std::pin::pin!(stream.next());
+            match next.poll(&mut context) {
+                Poll::Ready(Some(Action::Widget(mut operation))) => {
+                    loop {
+                        self.ui.operate(&self.renderer, operation.as_mut());
+                        match operation.finish() {
+                            Outcome::Chain(next) => operation = next,
+                            _ => break,
+                        }
+                    }
+                    ran += 1;
+                }
+                Poll::Ready(Some(_)) => {}
+                Poll::Ready(None) | Poll::Pending => return ran,
+            }
+        }
+    }
+
+    /// Runs `operation` over the built view, for tests that read what widgets report.
+    pub fn operate(&mut self, operation: &mut dyn Operation) {
+        self.ui.operate(&self.renderer, operation);
+    }
+
+    /// The id (as [`named`] prints it) of the focused widget.
+    pub fn focused(&mut self) -> Option<String> {
+        let mut seen = Seen::default();
+        self.ui.operate(&self.renderer, &mut seen);
+        seen.seen
+            .into_iter()
+            .find(|(_, focused)| *focused)
+            .and_then(|(id, _)| id)
+            .map(|id| format!("{id:?}"))
+    }
+}
+
+impl<'a, M: 'a> Probe<'a, M> {
+    /// How many widgets take keyboard focus.
+    pub fn focusable_count(&mut self) -> usize {
+        let mut seen = Seen::default();
+        self.ui.operate(&self.renderer, &mut seen);
+        seen.seen.len()
+    }
+
+    /// The position, in focus order, of the focused widget.
+    pub fn focused_position(&mut self) -> Option<usize> {
+        let mut seen = Seen::default();
+        self.ui.operate(&self.renderer, &mut seen);
+        seen.seen.iter().position(|(_, focused)| *focused)
+    }
+
+    /// Feeds `events` to the view and returns the messages they produced.
+    pub fn send(&mut self, events: &[iced::Event]) -> Vec<M> {
+        let mut messages = Vec::new();
+        self.ui.update(
+            events,
+            iced::mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
+    /// Tabs to each focusable widget in turn (`focus_next`, as the Tab key does) and taps `key`
+    /// on it (a press then a release); returns the messages each tap produced, in focus order.
+    /// Panics when `focus_next` does not land on the next widget in order, so a control the
+    /// keyboard cannot reach fails the test instead of being skipped.
+    pub fn activate_each(&mut self, key: iced::keyboard::key::Named) -> Vec<Vec<M>> {
+        let count = self.focusable_count();
+        (0..count)
+            .map(|index| {
+                self.apply(iced::widget::operation::focus_next::<()>());
+                assert_eq!(
+                    self.focused_position(),
+                    Some(index),
+                    "focus_next reaches focusable {index} of {count}"
+                );
+                self.send(&[key_event(true, key), key_event(false, key)])
+            })
+            .collect()
+    }
+}
+
+fn key_event(pressed: bool, key: iced::keyboard::key::Named) -> iced::Event {
+    use iced::keyboard;
+    let key = keyboard::Key::Named(key);
+    let physical_key =
+        keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified);
+    iced::Event::Keyboard(if pressed {
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key,
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        }
+    } else {
+        keyboard::Event::KeyReleased {
+            key: key.clone(),
+            modified_key: key,
+            physical_key,
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+        }
+    })
+}
+
+/// How an id prints, to compare with [`Probe::focused`].
+pub fn named(id: impl Into<Id>) -> String {
+    format!("{:?}", id.into())
+}

@@ -40,7 +40,7 @@
 # Fuzzing needs a nightly toolchain (sanitizer flags) and cargo-fuzz, which publishes no prebuilt
 # binaries (built from source, about 1 minute). Baking both into the CI image would add several
 # hundred MB (a second toolchain) to the image every other job pulls, force an image rebuild and
-# a new digest pin (`CI_LINUX_IMAGE` is still an unresolved placeholder), and only a scheduled
+# a new digest pin, and only a scheduled
 # job uses them. Installing per run costs a few minutes once a day at most and keeps this item
 # self-contained; the nightly is pinned to a dated release for reproducibility. If the schedule
 # ever runs more often than daily, move both into the Dockerfile as a clearly commented block.

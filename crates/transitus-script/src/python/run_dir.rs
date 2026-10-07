@@ -120,7 +120,13 @@ mod tests {
     fn the_directory_and_its_files_are_owner_only() {
         let dir = RunDir::create().expect("create");
         let file = dir.write("token", b"abc").expect("write");
-        let user = std::env::var("USERNAME").expect("USERNAME");
+        // icacls and whoami both print the domain-qualified account; %USERNAME% differs under SYSTEM.
+        let whoami = std::process::Command::new("whoami")
+            .output()
+            .expect("whoami");
+        let user = String::from_utf8_lossy(&whoami.stdout)
+            .trim()
+            .to_lowercase();
 
         for path in [dir.path(), file.as_path()] {
             let output = std::process::Command::new("icacls")
@@ -130,7 +136,7 @@ mod tests {
             let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
             let aces: Vec<&str> = text.lines().filter(|line| line.contains(":(")).collect();
             assert_eq!(aces.len(), 1, "{text}");
-            assert!(aces[0].contains(&user.to_lowercase()), "{text}");
+            assert!(aces[0].contains(&user), "{text}");
         }
     }
 

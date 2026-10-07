@@ -16,7 +16,11 @@
 //!   are the ones the display control layout would carry, so both agree. xrdp 0.9 ignores a
 //!   display control layout of the current desktop size, which is why the monitors have to
 //!   travel with the connect.
-//! - **Fallback:** a layout whose bounding box exceeds 8192 px sends no monitor data. The
+//! - **Fallback:** a layout whose bounding box exceeds 8192 px sends no monitor data, and
+//!   neither does a connection to a server that did not set EXTENDED_CLIENT_DATA_SUPPORTED in
+//!   its RDP Negotiation Response (MS-RDPBCGR 2.2.1.2.1; a client must not send extended client
+//!   data to it, 2.2.1.3.6): the session drops the monitors and shrinks the connect desktop
+//!   right after the Connection Confirm (`RdpConfig::settle_monitors`). The
 //!   session then connects with the primary monitor alone and switches to the layout as soon
 //!   as display control opens: the desktop grows to the bounding box in a Deactivate-Reactivate
 //!   sequence. Until then (and for good on a server without display control: before Windows
@@ -109,13 +113,21 @@ impl MultiMonitor {
     }
 
     /// The desktop to connect with (see the module docs): the bounding box of the announced
-    /// monitors, else the primary monitor (the bounding box in span mode), at the primary
-    /// monitor's scale.
+    /// monitors, else [`Self::fallback_desktop`], at the primary monitor's scale.
     pub fn connect_desktop(&self, scale_override: Option<u32>) -> DesktopLayout {
         let monitors = self.connect_monitors(scale_override);
-        let size = if !monitors.is_empty() {
-            bounding_box(&monitors)
-        } else if self.span {
+        if monitors.is_empty() {
+            self.fallback_desktop(scale_override)
+        } else {
+            self.desktop_of(bounding_box(&monitors), scale_override)
+        }
+    }
+
+    /// The desktop of a connection that announces no monitors: the primary monitor (the
+    /// bounding box in span mode). It is also the one to connect with when the server did not
+    /// accept extended client data, and the display control layout then follows.
+    pub fn fallback_desktop(&self, scale_override: Option<u32>) -> DesktopLayout {
+        let size = if self.span {
             self.layout.size()
         } else {
             let primary = self.layout.primary();
@@ -503,9 +515,18 @@ mod tests {
         assert_eq!((desktop.width, desktop.height), (8192, 300));
     }
 
-    /// The Client Core Data the connector builds for `config`, decoded from its Connect Initial.
+    /// The GCC blocks the connector builds for `config` toward a server that set
+    /// EXTENDED_CLIENT_DATA_SUPPORTED, decoded from its Connect Initial.
     fn client_blocks(
         config: ironrdp_connector::Config,
+    ) -> ironrdp_connector::ConnectorResult<ironrdp_pdu::gcc::ClientGccBlocks> {
+        client_blocks_for(config, true)
+    }
+
+    /// The same toward a server that did (`extended_client_data`) or did not set the flag.
+    fn client_blocks_for(
+        config: ironrdp_connector::Config,
+        extended_client_data: bool,
     ) -> ironrdp_connector::ConnectorResult<ironrdp_pdu::gcc::ClientGccBlocks> {
         use ironrdp_connector::{ClientConnector, Sequence as _};
         use ironrdp_core::{WriteBuf, decode};
@@ -516,11 +537,19 @@ mod tests {
         let mut out = WriteBuf::new();
         connector.step(&[], &mut out)?;
         let confirm = encode_vec(&X224(ConnectionConfirm::Response {
-            flags: ResponseFlags::empty(),
+            flags: if extended_client_data {
+                ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED
+            } else {
+                ResponseFlags::empty()
+            },
             protocol: SecurityProtocol::SSL,
         }))
         .expect("confirm");
         connector.step(&confirm, &mut out)?;
+        assert_eq!(
+            connector.extended_client_data_supported(),
+            extended_client_data
+        );
         connector.mark_security_upgrade_as_done();
         out.clear();
         connector.step(&[], &mut out)?;
@@ -586,6 +615,102 @@ mod tests {
                 (Orientation::Portrait, 125, 100),
             ]
         );
+    }
+
+    fn announces_layout_support(blocks: &ironrdp_pdu::gcc::ClientGccBlocks) -> bool {
+        use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
+
+        blocks
+            .core
+            .optional_data
+            .early_capability_flags
+            .expect("early capability flags")
+            .contains(ClientEarlyCapabilityFlags::SUPPORT_MONITOR_LAYOUT_PDU)
+    }
+
+    #[test]
+    fn monitor_blocks_come_with_the_monitor_layout_early_capability_flag() {
+        let multi = MultiMonitor::new(mixed(), false);
+        let desktop = multi.connect_desktop(None);
+        let config = tls_config(Some(multi)).connector_config(desktop, None);
+        let blocks = client_blocks_for(config, true).expect("blocks");
+        assert!(blocks.monitor.is_some() && blocks.monitor_extended.is_some());
+        assert!(announces_layout_support(&blocks));
+
+        let plain = tls_config(None).connector_config(DesktopLayout::default(), None);
+        let blocks = client_blocks_for(plain, true).expect("blocks");
+        assert!(!announces_layout_support(&blocks), "no monitors, no flag");
+    }
+
+    #[test]
+    fn a_server_without_extended_client_data_gets_no_monitor_blocks() {
+        let multi = MultiMonitor::new(mixed(), false);
+        let desktop = multi.connect_desktop(None);
+        let config = tls_config(Some(multi)).connector_config(desktop, None);
+        assert_eq!(config.desktop_monitors.len(), 3);
+
+        // Even with the monitors still in the config, nothing goes out.
+        let blocks = client_blocks_for(config, false).expect("blocks");
+        assert!(blocks.monitor.is_none() && blocks.monitor_extended.is_none());
+        assert!(!announces_layout_support(&blocks));
+
+        // A bad list is refused whatever the server supports.
+        let mut bad = tls_config(None).connector_config(DesktopLayout::default(), None);
+        bad.desktop_monitors = vec![DesktopMonitor {
+            left: 0,
+            top: 0,
+            width: 800,
+            height: 600,
+            primary: false,
+            desktop_scale_factor: 100,
+        }];
+        assert!(client_blocks_for(bad, false).is_err());
+    }
+
+    #[test]
+    fn without_extended_client_data_the_session_connects_with_the_primary_alone() {
+        let multi = MultiMonitor::new(mixed(), false);
+        let desktop = multi.connect_desktop(None);
+        let session = tls_config(Some(multi));
+        let announced = session.connector_config(desktop, None);
+        assert_eq!(
+            (announced.desktop_size.width, announced.desktop_size.height),
+            (6242, 2560)
+        );
+
+        // The server took extended client data: the monitors and the bounding box stay.
+        let mut kept = announced.clone();
+        assert!(session.settle_monitors(&mut kept, true, None));
+        assert_eq!(kept.desktop_monitors.len(), 3);
+        assert_eq!(kept.desktop_size, announced.desktop_size);
+        let blocks = client_blocks_for(kept, true).expect("blocks");
+        assert!(blocks.monitor.is_some() && announces_layout_support(&blocks));
+
+        // It did not: the pre-announcement path, the primary alone and the display control
+        // layout once that channel opens.
+        let mut fallback = announced;
+        assert!(!session.settle_monitors(&mut fallback, false, None));
+        assert!(fallback.desktop_monitors.is_empty());
+        assert_eq!(
+            (fallback.desktop_size.width, fallback.desktop_size.height),
+            (2880, 1800)
+        );
+        assert_eq!(fallback.desktop_scale_factor, 150);
+        let blocks = client_blocks_for(fallback, false).expect("blocks");
+        assert!(blocks.monitor.is_none() && blocks.monitor_extended.is_none());
+        assert_eq!(
+            (blocks.core.desktop_width, blocks.core.desktop_height),
+            (2880, 1800)
+        );
+        assert!(!announces_layout_support(&blocks));
+    }
+
+    #[test]
+    fn sessions_without_announced_monitors_leave_the_settings_alone() {
+        let mut config = tls_config(None).connector_config(DesktopLayout::default(), None);
+        let before = config.desktop_size;
+        assert!(!tls_config(None).settle_monitors(&mut config, false, None));
+        assert_eq!(config.desktop_size, before);
     }
 
     #[test]

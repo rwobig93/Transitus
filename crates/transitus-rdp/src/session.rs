@@ -397,6 +397,9 @@ struct Active {
     activation: ironrdp_connector::connection_activation::ConnectionActivationFactory,
     /// Set by the display control channel when the server's capabilities arrive.
     display_control: Arc<AtomicBool>,
+    /// The connection sent the monitor layout to the server (the server took extended client
+    /// data), so the display control layout would repeat it.
+    monitors_announced: bool,
 }
 
 /// The real [`Driver`]: IronRDP over the dialled stream.
@@ -464,6 +467,12 @@ impl RdpDriver {
         let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
             .await
             .map_err(connector_error)?;
+        let extended_client_data = connector.extended_client_data_supported();
+        let monitors_announced = self.config.settle_monitors(
+            &mut connector.config,
+            extended_client_data,
+            cx.negotiator.scale_override(),
+        );
         let (stream, leftover) = framed.into_inner();
         let (tls, certificate) = self
             .trust
@@ -509,6 +518,7 @@ impl RdpDriver {
             image,
             activation: result.activation_factory,
             display_control,
+            monitors_announced,
         });
         cx.emit(RdpEvent::Connected(ConnectionInfo {
             security: self.config.security_in_use(),
@@ -792,7 +802,7 @@ impl RdpDriver {
                 // announced the monitors at connect time (see multimonitor).
                 let scale_override = cx.negotiator.scale_override();
                 if let Some(monitors) = &self.config.monitors
-                    && monitors.connect_monitors(scale_override).is_empty()
+                    && !active.monitors_announced
                     && let Err(err) = send_monitor_layout(active, monitors, scale_override).await
                 {
                     return Ended::Lost(err);

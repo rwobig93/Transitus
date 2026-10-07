@@ -276,6 +276,9 @@ pub struct Config {
     ///
     /// Empty sends no monitor data. Otherwise at most 16 monitors, exactly one of
     /// them primary at (0, 0); `desktop_size` is then the size of their bounding box.
+    /// They are sent only to a server that set EXTENDED_CLIENT_DATA_SUPPORTED
+    /// ([`ClientConnector::extended_client_data_supported`], known after the Connection
+    /// Confirm): change `desktop_size` to match before the Connect Initial if it did not.
     pub desktop_monitors: Vec<DesktopMonitor>,
 }
 

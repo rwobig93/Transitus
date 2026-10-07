@@ -132,6 +132,35 @@ impl RdpConfig {
         }
     }
 
+    /// Settles the monitor data of `config` once the server's RDP Negotiation Response is known
+    /// (`extended_client_data`: it set EXTENDED_CLIENT_DATA_SUPPORTED). A server without it gets
+    /// no monitor blocks (MS-RDPBCGR 2.2.1.3.6), so the monitors are dropped and the desktop
+    /// shrinks to [`MultiMonitor::fallback_desktop`]: the display control layout follows once
+    /// that channel opens. Returns whether the monitors are announced.
+    pub(crate) fn settle_monitors(
+        &self,
+        config: &mut ironrdp_connector::Config,
+        extended_client_data: bool,
+        scale_override: Option<u32>,
+    ) -> bool {
+        if config.desktop_monitors.is_empty() {
+            return false;
+        }
+        if extended_client_data {
+            return true;
+        }
+        config.desktop_monitors.clear();
+        if let Some(monitors) = &self.monitors {
+            let desktop = monitors.fallback_desktop(scale_override);
+            config.desktop_size = DesktopSize {
+                width: desktop.width,
+                height: desktop.height,
+            };
+            config.desktop_scale_factor = desktop.scale_percent;
+        }
+        false
+    }
+
     /// The IronRDP connector settings. NLA offers only CredSSP (HYBRID/HYBRID_EX), so a
     /// server that picks plain TLS fails the negotiation instead of silently downgrading;
     /// the TLS-only opt-out offers only TLS and logs on through the server's own screen

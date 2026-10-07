@@ -101,6 +101,15 @@ If you disable this setting, users may update a changed identity.
 
 If you do not configure this setting, users may update a changed identity.</string>
 
+      <string id="EscapeStrictMode">Terminal escape sequence strict mode</string>
+      <string id="EscapeStrictMode_Help">Controls whether a program in a terminal may make Transitus answer it or touch the clipboard.
+
+If you enable this setting, every host-initiated reply (title reports, DECRQSS and color queries) and clipboard action (OSC 52) is denied in every terminal, and users cannot change it. The Settings screen shows the row as locked.
+
+If you disable this setting, strict mode is off and locked off, and terminals keep the validated replies and the user's OSC 52 choice.
+
+If you do not configure this setting, strict mode is off and the user's OSC 52 choice applies.</string>
+
       <string id="RdpClipboard">RDP clipboard sharing</string>
       <string id="RdpClipboard_Help">Controls clipboard sharing in Remote Desktop sessions.
 

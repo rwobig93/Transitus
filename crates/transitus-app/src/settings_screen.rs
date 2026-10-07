@@ -37,10 +37,6 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 
-/// `admin_strict` for [`EscapePolicy::from_settings`]: no admin strict-mode policy field exists
-/// yet, so it is always off.
-const ADMIN_STRICT: bool = false;
-
 /// The install window offered when the user first picks Automatic: 02:00 to 04:00.
 const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
     start_hour: 2,
@@ -58,6 +54,8 @@ pub enum RowId {
     Osc52Read,
     TitleReport,
     TerminalReplies,
+    /// Listed only while the administrator manages strict mode.
+    EscapeStrict,
     Hyperlinks,
     Pkcs11Module,
     LocalApi,
@@ -504,7 +502,11 @@ impl SettingsModel {
     /// The escape-sequence policy for the current settings; the terminals' shared policy is
     /// updated from this after every change.
     pub fn escape_policy(&self) -> EscapePolicy {
-        EscapePolicy::from_settings(&self.effective, &self.locked, ADMIN_STRICT)
+        EscapePolicy::from_settings(
+            &self.effective,
+            &self.locked,
+            self.effective.escape_strict_mode,
+        )
     }
 
     fn is_editable(&self, row: RowId) -> bool {
@@ -531,6 +533,7 @@ impl SettingsModel {
                 self.locked.update_mode
             }
             RowId::UpdateInterval => self.locked.update_check_interval_hours,
+            RowId::EscapeStrict => return RowState::AdminLocked,
             RowId::UpdatesOff => return RowState::AdminLocked,
             RowId::UpdateVersion | RowId::UpdateInstallType | RowId::UpdateLastCheck => {
                 return RowState::Fixed;
@@ -654,6 +657,14 @@ impl SettingsModel {
             ),
         ]
         .into_iter()
+        .chain(self.locked.escape_strict_mode.then(|| {
+            row(
+                RowId::EscapeStrict,
+                strings::LABEL_ESCAPE_STRICT,
+                strings::on_off_label(self.effective.escape_strict_mode).to_owned(),
+                Some(strings::MANAGED_BY_ADMINISTRATOR),
+            )
+        }))
         .chain(self.update_rows())
         .collect()
     }
@@ -890,6 +901,7 @@ impl SettingsModel {
                     RowId::Osc52Read,
                     RowId::TitleReport,
                     RowId::TerminalReplies,
+                    RowId::EscapeStrict,
                     RowId::Hyperlinks,
                 ],
             ))
@@ -1199,6 +1211,50 @@ mod tests {
         model.effective.osc52_policy = Osc52Policy::Deny;
         model.locked.osc52_policy = true;
         assert!(model.escape_policy().is_osc52_enforced_deny());
+    }
+
+    #[test]
+    fn the_strict_mode_row_shows_only_while_the_administrator_manages_it() {
+        let (model, _dir) = model_with(LockedFields::default());
+        assert!(
+            model.rows().iter().all(|row| row.id != RowId::EscapeStrict),
+            "an unmanaged setting has no row"
+        );
+        assert!(!model.escape_policy().is_strict());
+
+        for strict in [true, false] {
+            let (mut model, _dir) = model_with(LockedFields {
+                escape_strict_mode: true,
+                ..LockedFields::default()
+            });
+            model.effective.escape_strict_mode = strict;
+
+            let row = find(&model, RowId::EscapeStrict);
+
+            assert_eq!(row.state, RowState::AdminLocked);
+            assert_eq!(row.label, strings::LABEL_ESCAPE_STRICT);
+            assert_eq!(row.value, strings::on_off_label(strict));
+            assert_eq!(row.note, Some(strings::MANAGED_BY_ADMINISTRATOR));
+            assert!(!model.is_editable(RowId::EscapeStrict));
+            assert_eq!(model.escape_policy().is_strict(), strict);
+        }
+    }
+
+    #[test]
+    fn strict_mode_shows_the_terminal_replies_denied_and_osc52_enforced() {
+        let (mut model, _dir) = model_with(LockedFields {
+            escape_strict_mode: true,
+            ..LockedFields::default()
+        });
+        model.effective.escape_strict_mode = true;
+
+        assert_eq!(
+            find(&model, RowId::TerminalReplies).value,
+            strings::verdict_label(Verdict::Deny)
+        );
+        let osc52 = find(&model, RowId::Osc52Write);
+        assert_eq!(osc52.state, RowState::AdminLocked);
+        assert_eq!(osc52.value, strings::osc52_policy_label(Osc52Policy::Deny));
     }
 
     #[test]

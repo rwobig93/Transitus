@@ -99,6 +99,8 @@ pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 pub const LOCKED_BADGE: &str = "Locked";
 pub const LOCKED_BY_POLICY: &str = "Locked by administrator policy";
 pub const ENFORCED_BY_ADMINISTRATOR: &str = "Enforced by administrator";
+pub const LABEL_ESCAPE_STRICT: &str = "Escape sequence strict mode";
+pub const MANAGED_BY_ADMINISTRATOR: &str = "Managed by your administrator";
 
 // Settings screen: errors
 pub fn settings_load_failed(reason: &str) -> String {

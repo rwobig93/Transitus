@@ -147,6 +147,11 @@ pub struct AdminPolicy {
     /// [`MIN_UPDATE_CHECK_INTERVAL_HOURS`]..=[`MAX_UPDATE_CHECK_INTERVAL_HOURS`]; absent means
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`](super::DEFAULT_UPDATE_CHECK_INTERVAL_HOURS).
     pub update_check_interval_hours: Option<u32>,
+
+    /// Terminal escape-sequence strict mode: `Some(true)` denies every host-initiated reply and
+    /// clipboard action in every terminal and locks the setting; `Some(false)` locks it off;
+    /// absent leaves terminals on the validated defaults.
+    pub escape_strict_mode: Option<bool>,
 }
 
 /// Shortest update check interval an admin policy may set (hours).
@@ -233,6 +238,7 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.update_check_interval_hours,
             overlay.update_check_interval_hours,
         ),
+        escape_strict_mode: merge_field(base.escape_strict_mode, overlay.escape_strict_mode),
     }
 }
 
@@ -257,6 +263,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "forbid_changed_identity_update",
     "updates_enabled",
     "update_check_interval_hours",
+    "escape_strict_mode",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -431,6 +438,9 @@ fn build_admin_policy_from_toml(
         }
     });
 
+    let escape_strict_mode =
+        toml_field::<bool>(&mut table, &mut issues, source, "escape_strict_mode");
+
     (
         AdminPolicy {
             theme,
@@ -450,6 +460,7 @@ fn build_admin_policy_from_toml(
             forbid_changed_identity_update,
             updates_enabled,
             update_check_interval_hours,
+            escape_strict_mode,
         },
         issues,
     )
@@ -908,7 +919,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
 /// allows it; other values are rejected), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
 /// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
-/// values are rejected).
+/// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
+/// off; other values are rejected).
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -995,6 +1007,9 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             }
         });
 
+    // Strict mode switches terminal behaviour off, so only DWORD 0 or 1 is understood.
+    let escape_strict_mode = registry_flag(source, &mut issues, "EscapeStrictMode");
+
     (
         AdminPolicy {
             theme,
@@ -1014,6 +1029,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             forbid_changed_identity_update,
             updates_enabled,
             update_check_interval_hours,
+            escape_strict_mode,
         },
         issues,
     )
@@ -1424,6 +1440,80 @@ mod tests {
         assert_eq!(policy.forbid_changed_identity_update, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
+    }
+
+    #[test]
+    fn escape_strict_mode_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("EscapeStrictMode", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(registry(Some(1)).0.escape_strict_mode, Some(true));
+        assert_eq!(registry(Some(0)).0.escape_strict_mode, Some(false));
+        let (absent, issues) = registry(None);
+        assert_eq!(absent.escape_strict_mode, None);
+        assert!(issues.is_empty());
+        let (policy, issues) = registry(Some(2));
+        assert_eq!(
+            policy.escape_strict_mode, None,
+            "an invalid value stays unmanaged"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "EscapeStrictMode");
+
+        let (policy, issues) =
+            parse_policy_toml("escape_strict_mode = true\n", "test.toml").expect("toml");
+        assert_eq!(policy.escape_strict_mode, Some(true));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("escape_strict_mode = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.escape_strict_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "escape_strict_mode");
+    }
+
+    #[test]
+    fn a_registry_string_for_escape_strict_mode_is_rejected() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("EscapeStrictMode", "1".to_string())]),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(policy.escape_strict_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "EscapeStrictMode");
+    }
+
+    #[test]
+    fn a_later_policy_file_overrides_escape_strict_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-base.toml"),
+            "escape_strict_mode = true\n",
+        )
+        .expect("write base");
+        let (policy, _) = merge_policy_files(dir.path());
+        assert_eq!(policy.escape_strict_mode, Some(true));
+
+        std::fs::write(
+            dir.path().join("20-override.toml"),
+            "escape_strict_mode = false\n",
+        )
+        .expect("write override");
+        let (policy, issues) = merge_policy_files(dir.path());
+        assert_eq!(policy.escape_strict_mode, Some(false));
+        assert!(issues.is_empty());
+
+        std::fs::write(dir.path().join("30-other.toml"), "theme = \"Dark\"\n").expect("write");
+        let (policy, _) = merge_policy_files(dir.path());
+        assert_eq!(
+            policy.escape_strict_mode,
+            Some(false),
+            "a file that leaves the key out does not unset it"
+        );
     }
 
     /// 10-1: `UpdatesEnabled` is a strict 0/1 DWORD and a TOML boolean, like `LocalApiEnabled`.

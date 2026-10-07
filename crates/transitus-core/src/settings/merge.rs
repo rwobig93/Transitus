@@ -60,6 +60,9 @@ pub struct EffectiveSettings {
     /// Hours between background update checks (10-1): the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
+    /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
+    /// validated defaults.
+    pub escape_strict_mode: bool,
 }
 
 /// Per-field `true` when an admin policy locked that field (i.e. the
@@ -94,6 +97,8 @@ pub struct LockedFields {
     pub background_checks: bool,
     /// The admin policy manages `update_check_interval_hours` (10-1).
     pub update_check_interval_hours: bool,
+    /// The admin policy manages `escape_strict_mode`.
+    pub escape_strict_mode: bool,
 }
 
 /// Resolves `policy > user > default` precedence for every settings field.
@@ -197,6 +202,7 @@ pub fn resolve_settings(
             updates_enabled,
             background_checks,
             update_check_interval_hours,
+            escape_strict_mode: policy.escape_strict_mode == Some(true),
         },
         LockedFields {
             theme: theme_locked,
@@ -217,6 +223,7 @@ pub fn resolve_settings(
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
             update_check_interval_hours: policy.update_check_interval_hours.is_some(),
+            escape_strict_mode: policy.escape_strict_mode.is_some(),
         },
     )
 }
@@ -398,6 +405,33 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_changed_identity_update, forbidden);
             assert_eq!(locked.forbid_changed_identity_update, managed);
+        }
+    }
+
+    /// Strict mode is off unless the policy says `true`; `false` is managed (locked) but strict
+    /// nowhere, and the lock covers no other field.
+    #[test]
+    fn escape_strict_mode_is_off_unless_the_policy_turns_it_on() {
+        let default = UserSettings::default();
+        for (value, strict, managed) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let policy = AdminPolicy {
+                escape_strict_mode: value,
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.escape_strict_mode, strict, "{value:?}");
+            assert_eq!(
+                locked,
+                LockedFields {
+                    escape_strict_mode: managed,
+                    ..LockedFields::default()
+                },
+                "{value:?}"
+            );
         }
     }
 

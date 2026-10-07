@@ -1262,6 +1262,30 @@ mod tests {
     }
 
     #[test]
+    fn a_strict_policy_loaded_at_start_reaches_the_shared_escape_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut effective = SettingsModel::load(dir.path()).effective().clone();
+        effective.escape_strict_mode = true;
+        let locked = LockedFields {
+            escape_strict_mode: true,
+            ..LockedFields::default()
+        };
+        let settings =
+            SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
+
+        let (app, _) = App::with_parts(settings, ThemeCatalog::builtin(), None);
+
+        assert!(app.escape_policy.get().is_strict());
+        let plain = tempfile::tempdir().expect("tempdir");
+        assert!(
+            !app_in(&plain, LockedFields::default())
+                .escape_policy
+                .get()
+                .is_strict()
+        );
+    }
+
+    #[test]
     fn a_settings_change_reaches_the_shared_escape_policy() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());

@@ -321,6 +321,38 @@ fn strict_mode_denies_every_host_reply() {
     );
 }
 
+#[test]
+fn a_policy_strict_value_reaches_the_terminal_and_silences_every_reply() {
+    let user = UserSettings {
+        osc52_policy: Osc52Policy::Allow,
+        ..UserSettings::default()
+    };
+    let resolve = |escape_strict_mode| {
+        let admin = AdminPolicy {
+            escape_strict_mode,
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&admin, Some(&user), &UserSettings::default());
+        EscapePolicy::from_settings(&effective, &locked, effective.escape_strict_mode)
+    };
+    let queries = "\x1bP$qm\x1b\\\x1b]11;?\x07\x1b[21t\x1b]52;c;aGk=\x07";
+
+    let mut strict = Term::new(resolve(Some(true)));
+    strict.feed(queries);
+    assert!(strict.take_replies().is_empty());
+    assert!(strict.events().is_empty());
+
+    for unmanaged_or_off in [None, Some(false)] {
+        let mut open = Term::new(resolve(unmanaged_or_off));
+        open.feed(queries);
+        assert!(
+            !open.take_replies().is_empty(),
+            "{unmanaged_or_off:?} leaves replies on"
+        );
+        assert!(!open.events().is_empty(), "{unmanaged_or_off:?}");
+    }
+}
+
 // OSC 8
 
 #[test]

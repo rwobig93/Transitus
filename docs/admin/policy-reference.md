@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-16 settings, 23 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+17 settings, 24 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -45,6 +45,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Update checks | `UpdatesEnabled` (DWORD) | `updates_enabled` | `0` or `1`, `false` or `true` | on |
 | Update check interval | `UpdateCheckIntervalHours` (DWORD) | `update_check_interval_hours` | `1` to `720` | `24` |
 | Update mode | `UpdateMode` (string), plus four `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
+| Terminal escape sequence strict mode | `EscapeStrictMode` (DWORD) | `escape_strict_mode` | `0` or `1`, `false` or `true` | off |
 
 Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
 
@@ -65,6 +66,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
 | Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window, see below | Yes |
+| Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings screen then shows a locked "Escape sequence strict mode" row | Yes |
 
 ### Proxy values
 
@@ -155,7 +157,7 @@ How the template maps to the registry values
 
 - Enabled or Disabled on a switch writes the DWORD 1 or 0 (for example Disabled on "Local automation API" writes `LocalApiEnabled` = 0). Not configured removes the value
 - A setting that picks a value (theme, proxy, update mode and so on) writes its value when Enabled. Disabled and Not configured both write nothing
-- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. All 23 registry value names, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. A unit test in `policy.rs` fails when the template's value names, the ADML string references or the names on this page drift from `policy.rs`, so change them together
+- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. All 24 registry value names, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. A unit test in `policy.rs` fails when the template's value names, the ADML string references or the names on this page drift from `policy.rs`, so change them together
 
 There is no ADMX for Linux, and no Intune or MDM policy mapping is shipped
 
@@ -168,7 +170,6 @@ These are enforced inside the code but have no registry value or TOML key, so an
 | Legacy SSH algorithms | The SSH layer can forbid every legacy-flagged profile (`AlgorithmPolicy`), but the app always passes the default (nothing forbidden), and nothing reads policy for it. Legacy algorithms are opt-in per algorithm profile and show a warning |
 | SSH port forwarding | `ForwardPolicy` exists in `transitus-ssh` and the app does not use it |
 | Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value. Session transcript logging has its own switch, `SessionLoggingDefault` |
-| Terminal strict mode | A fixed `false` in the app (`ADMIN_STRICT` in `settings_screen.rs`) |
 | OSC 52 read, window title report, terminal replies | Always denied or validated, not configurable |
 | Kerberos credential delegation | Off by default and chosen per session |
 | Install scope of the MSI | Chosen with `msiexec` properties at install time, see [deployment.md](deployment.md) |

@@ -115,6 +115,20 @@ impl StoredEntity for EntryRecord {
 pub(crate) trait EntryCipher: Send + Sync {
     fn encrypt(&self, dek: &Dek, entry: &VaultEntry) -> Result<EntryRecord>;
     fn decrypt(&self, dek: &Dek, record: &EntryRecord) -> Result<VaultEntry>;
+
+    /// Decrypts with the first of `deks` that authenticates the record (during a key
+    /// rotation an entry is under either DEK). Only a failed authentication moves on to the
+    /// next key; any other error is returned as is.
+    fn decrypt_with_any(&self, deks: &[&Dek], record: &EntryRecord) -> Result<VaultEntry> {
+        let mut result = Err(VaultError::Decrypt);
+        for dek in deks {
+            result = self.decrypt(dek, record);
+            if !matches!(result, Err(VaultError::Decrypt)) {
+                break;
+            }
+        }
+        result
+    }
 }
 
 pub(crate) struct XChaChaEntryCipher;

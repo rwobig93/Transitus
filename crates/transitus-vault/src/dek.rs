@@ -27,6 +27,68 @@ impl Dek {
     }
 }
 
+/// The DEKs of an unlocked vault: the current one and, while a rotation is unfinished, the
+/// one it moves to. Each carries its id from the vault file (`None` for a vault's original
+/// DEK), so a process can tell that another one rotated the key under it. Dropping the ring
+/// or replacing a key zeroizes it.
+pub(crate) struct DekRing {
+    current: Dek,
+    current_id: Option<Uuid>,
+    pending: Option<(Uuid, Dek)>,
+}
+
+impl DekRing {
+    pub(crate) fn new(
+        current: Dek,
+        current_id: Option<Uuid>,
+        pending: Option<(Uuid, Dek)>,
+    ) -> Self {
+        Self {
+            current,
+            current_id,
+            pending,
+        }
+    }
+
+    pub(crate) fn current(&self) -> &Dek {
+        &self.current
+    }
+
+    pub(crate) fn pending(&self) -> Option<(Uuid, &Dek)> {
+        self.pending.as_ref().map(|(id, dek)| (*id, dek))
+    }
+
+    /// `(current, pending)` ids, compared with the vault file's.
+    pub(crate) fn ids(&self) -> (Option<Uuid>, Option<Uuid>) {
+        (self.current_id, self.pending.as_ref().map(|(id, _)| *id))
+    }
+
+    /// New ciphertext goes under the pending DEK during a rotation, so the rotation never
+    /// has to revisit it.
+    pub(crate) fn write_key(&self) -> &Dek {
+        self.pending().map_or(&self.current, |(_, dek)| dek)
+    }
+
+    /// Every DEK an entry may currently be encrypted under.
+    pub(crate) fn read_keys(&self) -> Vec<&Dek> {
+        std::iter::once(&self.current)
+            .chain(self.pending.as_ref().map(|(_, dek)| dek))
+            .collect()
+    }
+
+    pub(crate) fn set_pending(&mut self, id: Uuid, dek: Dek) {
+        self.pending = Some((id, dek));
+    }
+
+    /// Makes the pending DEK current; the old one is zeroized as it is dropped.
+    pub(crate) fn commit(&mut self) {
+        if let Some((id, dek)) = self.pending.take() {
+            self.current = dek;
+            self.current_id = Some(id);
+        }
+    }
+}
+
 /// A DEK encrypted under one key-encryption key: header (vault id, slot, KDF parameters and
 /// salt when password-derived, nonce) plus ciphertext. Safe to persist.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

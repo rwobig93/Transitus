@@ -9,7 +9,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | Path | What lives there |
 | --- | --- |
 | `crates/transitus-core` | Domain model (sessions, folders, profiles, button bars, broadcast groups), TOML storage with atomic writes, backups, a cross-process lock and a polling watcher, settings and the admin policy overlay, redacting logging and `Secret<T>`, `AppPaths` and portable mode, the pure broadcast and variable logic |
-| `crates/transitus-vault` | Credential vault: random data key, key slots wrapped by an Argon2id master password or the OS keyring, XChaCha20-Poly1305 entries. See the [vault page](../user/vault.md) |
+| `crates/transitus-vault` | Credential vault: random data key, key slots wrapped by an Argon2id master password or the OS keyring, XChaCha20-Poly1305 entries, crash-safe data key rotation. See the [vault page](../user/vault.md) |
 | `crates/transitus-smartcard` | Shared PC/SC and PKCS#11 service, module discovery, the PIN prompt trait |
 | `crates/transitus-term` | Terminal engine: grid, scrollback, reflow, Unicode width, VT parser, the escape-sequence security gate, session logging, the regex highlight engine |
 | `crates/transitus-proto` | The `Transport` trait, connection lifecycle and reconnect, the keepalive scheduler, a reusable `MockTransport` |
@@ -86,6 +86,7 @@ The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and e
 | --- | --- | --- |
 | `SecurityGate` | `transitus-term/src/gate.rs`, `security_gate.rs` | Host-initiated actions are decided by policy, bounded and fail closed |
 | `Secret<T>` and `ResolvedString` | `transitus-core` | A secret prints and serialises as `[REDACTED]`, and is wiped on drop |
+| `Vault::rotate_dek` | `transitus-vault/src/rotate.rs` (protocol in the module docs) | A new data key re-encrypts every entry and is wrapped for every slot, entry backups are purged, and the old key opens nothing in the folder afterwards. A crash at any step leaves every entry readable with any slot and a re-run finishes it; entry writes share the `vault.toml` lock and refuse a stale key (`KeyChanged`). Copies made before the rotation keep their own snapshot |
 | Admin policy overlay | `transitus-core/src/settings/` | Policy wins over user settings and is enforced at resolution time |
 | `HostKeyVerifier`, certificate and identity pins | `transitus-ssh`, `transitus-rdp`, `transitus-rfb` | Nothing is trusted silently; a changed identity is refused unless the user verifies it, and an admin can remove that option |
 | Capability manifest and scoped tokens | `transitus-script` | A script gets only what it lists; the local API checks a token on every connection |

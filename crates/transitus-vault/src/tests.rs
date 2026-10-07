@@ -1,13 +1,17 @@
+use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
-use transitus_core::storage::TypedStore;
+use transitus_core::storage::{LoadError, SingletonStore, TypedStore, Versioned};
 use uuid::Uuid;
 
 use crate::entry::{EntryCipher, EntryRecord, XChaChaEntryCipher};
+use crate::rotate::Step;
 use crate::test_support::{CountingCipher, MemoryKeyring, memory_keyring_kek, password_kek};
 use crate::{
     Dek, EntryKind, KekProvider, KeyringKek, MasterPasswordKek, Slot, UnattendedKeyringKek, Vault,
@@ -632,4 +636,513 @@ fn failed_switch_kek_keeps_the_old_key_source() {
 fn vault_can_be_shared_across_threads() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Vault>();
+}
+
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    files_under(dir)
+        .into_iter()
+        .map(|file| {
+            let bytes = fs::read(&file).expect("read");
+            (file, bytes)
+        })
+        .collect()
+}
+
+/// Every base64 ciphertext field in the folder: entries, their backups and the key slots.
+fn ciphertexts_under(dir: &Path) -> Vec<String> {
+    files_under(dir)
+        .iter()
+        .flat_map(|file| {
+            fs::read_to_string(file)
+                .expect("read")
+                .lines()
+                .filter_map(|line| line.strip_prefix("ciphertext = "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn entry_backups(dir: &Path) -> usize {
+    fs::read_dir(dir.join("entries").join(".backups")).map_or(0, |files| files.count())
+}
+
+/// A vault with a password slot and an enrolled unattended slot, holding `n` entries that
+/// were each saved twice, so every entry has a backup holding an earlier value.
+fn two_slot_vault(
+    dir: &Path,
+    n: usize,
+) -> (
+    Vault,
+    MasterPasswordKek,
+    UnattendedKeyringKek,
+    Vec<(CredentialRef, String)>,
+) {
+    let password = password_kek("master");
+    let mut vault = Vault::create(dir, &password).expect("create");
+    let unattended =
+        UnattendedKeyringKek::with_store(Box::new(MemoryKeyring::default()), vault.id());
+    unattended.provision().expect("provision");
+    vault.enroll(&unattended).expect("enroll");
+    let expected = (0..n)
+        .map(|i| {
+            let mut entry = password_entry(&format!("earlier-{i}"));
+            vault.put_entry(&entry).expect("put");
+            entry.kind = EntryKind::Password(Secret::new(format!("secret-{i}")));
+            vault.put_entry(&entry).expect("re-put");
+            (entry.id, format!("secret-{i}"))
+        })
+        .collect();
+    (vault, password, unattended, expected)
+}
+
+/// Opens `dir` from disk, as after a crash, and checks every entry decrypts to its value.
+fn assert_all_readable(
+    dir: &Path,
+    provider: &dyn KekProvider,
+    expected: &[(CredentialRef, String)],
+) {
+    let mut vault = Vault::open(dir).expect("open");
+    vault.unlock(provider).expect("unlock");
+    assert_eq!(vault.list_entries().expect("list").len(), expected.len());
+    for (id, secret) in expected {
+        let loaded = vault.get_entry(*id).expect("every entry decrypts");
+        assert!(!loaded.used_backup());
+        assert_eq!(password_of(loaded.value()), secret);
+    }
+}
+
+/// An attacker's view: `old_vault_file` (an earlier copy of `vault.toml`) next to the
+/// current entry files, unlocked with a secret that was valid for that copy. Returns how
+/// many entries it decrypts; anything other than an authentication failure panics.
+fn entries_opened_by_old_copy(
+    dir: &Path,
+    old_vault_file: &[u8],
+    old: &dyn KekProvider,
+    ids: &[CredentialRef],
+) -> usize {
+    let copy = tempfile::tempdir().expect("tempdir");
+    fs::write(copy.path().join(crate::VAULT_FILE), old_vault_file).expect("write");
+    fs::create_dir_all(copy.path().join("entries")).expect("mkdir");
+    for id in ids {
+        fs::copy(entry_file(dir, *id), entry_file(copy.path(), *id)).expect("copy");
+    }
+    let mut vault = Vault::open(copy.path()).expect("open the old copy");
+    vault
+        .unlock(old)
+        .expect("the old copy still unlocks with its own secret");
+    ids.iter()
+        .filter(|id| match vault.get_entry(**id) {
+            Ok(_) => true,
+            Err(VaultError::Decrypt) => false,
+            Err(err) => panic!("unexpected error {err}"),
+        })
+        .count()
+}
+
+fn ids_of(expected: &[(CredentialRef, String)]) -> Vec<CredentialRef> {
+    expected.iter().map(|(id, _)| *id).collect()
+}
+
+/// Rotation re-encrypts every entry (0, 1 and many), and afterwards nothing in the folder -
+/// entries, backups, key slots - is a ciphertext from before it, so a pre-rotation copy of
+/// `vault.toml` with the same master password decrypts no current entry.
+#[test]
+fn rotate_dek_re_encrypts_every_entry_and_leaves_no_old_ciphertext() {
+    for n in [0, 1, 50] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut vault, password, unattended, expected) = two_slot_vault(dir.path(), n);
+        let old_vault_file = fs::read(dir.path().join(crate::VAULT_FILE)).expect("read");
+        let old_ciphertexts = ciphertexts_under(dir.path());
+        let dek_before = vault.dek_bytes();
+        assert_eq!(entry_backups(dir.path()), n, "every entry has a backup");
+
+        vault.rotate_dek(&[&password, &unattended]).expect("rotate");
+
+        assert_ne!(vault.dek_bytes(), dek_before);
+        assert!(!vault.rotation_pending().expect("pending"));
+        for provider in [&password as &dyn KekProvider, &unattended] {
+            assert_all_readable(dir.path(), provider, &expected);
+        }
+        assert_eq!(entry_backups(dir.path()), 0, "old-DEK backups are purged");
+        let current = ciphertexts_under(dir.path());
+        assert!(
+            old_ciphertexts.iter().all(|old| !current.contains(old)),
+            "{n} entries: a pre-rotation ciphertext is still on disk"
+        );
+        let ids = ids_of(&expected);
+        assert_eq!(
+            entries_opened_by_old_copy(dir.path(), &old_vault_file, &password, &ids),
+            0
+        );
+    }
+}
+
+/// Fault injection between every persisted step: whatever the step, the folder unlocks
+/// with every key source and decrypts every entry, and calling `rotate_dek` again finishes
+/// the job (including entries written while the rotation was pending).
+#[test]
+fn a_crash_after_any_rotation_step_loses_nothing_and_a_retry_finishes() {
+    let crash_points = [
+        Step::Prepared,
+        Step::Reencrypted(1),
+        Step::Reencrypted(2),
+        Step::Reencrypted(3),
+        Step::Purged,
+        Step::Committed,
+    ];
+    for crash_at in crash_points {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut vault, password, unattended, mut expected) = two_slot_vault(dir.path(), 3);
+        let old_vault_file = fs::read(dir.path().join(crate::VAULT_FILE)).expect("read");
+
+        let result = vault.rotate_dek_with(&[&password, &unattended], &mut |step| {
+            if step == crash_at {
+                Err(io::Error::other("simulated crash").into())
+            } else {
+                Ok(())
+            }
+        });
+
+        assert!(result.is_err(), "{crash_at:?}");
+        for (id, secret) in &expected {
+            let entry = vault
+                .get_entry(*id)
+                .expect("the failed process still reads");
+            assert_eq!(password_of(entry.value()), secret);
+        }
+        drop(vault);
+        for provider in [&password as &dyn KekProvider, &unattended] {
+            assert_all_readable(dir.path(), provider, &expected);
+        }
+        let mut reopened = Vault::open(dir.path()).expect("open");
+        assert_eq!(
+            reopened.rotation_pending().expect("pending"),
+            crash_at != Step::Committed,
+            "{crash_at:?}"
+        );
+        reopened.unlock(&unattended).expect("unlock");
+        let added = password_entry("added-mid-rotation");
+        reopened
+            .put_entry(&added)
+            .expect("writes work while pending");
+        expected.push((added.id, "added-mid-rotation".to_owned()));
+
+        reopened
+            .rotate_dek(&[&password, &unattended])
+            .expect("a retry finishes");
+
+        assert!(!reopened.rotation_pending().expect("pending"));
+        for provider in [&password as &dyn KekProvider, &unattended] {
+            assert_all_readable(dir.path(), provider, &expected);
+        }
+        assert_eq!(entry_backups(dir.path()), 0, "{crash_at:?}");
+        let ids = ids_of(&expected);
+        assert_eq!(
+            entries_opened_by_old_copy(dir.path(), &old_vault_file, &password, &ids),
+            0,
+            "{crash_at:?}"
+        );
+    }
+}
+
+/// Revoking a slot alone leaves its secret useful against an earlier `vault.toml` copy and
+/// the current entries; a rotation afterwards cuts it off.
+#[test]
+fn revoke_then_rotate_makes_the_revoked_secret_useless_against_current_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut vault, password, unattended, expected) = two_slot_vault(dir.path(), 2);
+    let ids = ids_of(&expected);
+    let with_unattended = fs::read(dir.path().join(crate::VAULT_FILE)).expect("read");
+
+    vault.revoke(Slot::Unattended).expect("revoke");
+    assert_eq!(
+        entries_opened_by_old_copy(dir.path(), &with_unattended, &unattended, &ids),
+        2,
+        "revoke alone does not protect against an old copy"
+    );
+
+    vault.rotate_dek(&[&password]).expect("rotate");
+
+    assert_eq!(
+        entries_opened_by_old_copy(dir.path(), &with_unattended, &unattended, &ids),
+        0
+    );
+    assert_all_readable(dir.path(), &password, &expected);
+}
+
+#[test]
+fn rotation_with_an_uncovered_slot_changes_nothing_on_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut vault, password, _unattended, _) = two_slot_vault(dir.path(), 2);
+    let before = snapshot(dir.path());
+    let dek_before = vault.dek_bytes();
+
+    assert!(matches!(
+        vault.rotate_dek(&[&password]),
+        Err(VaultError::SlotNotCovered(Slot::Unattended))
+    ));
+
+    assert_eq!(snapshot(dir.path()), before);
+    assert_eq!(vault.dek_bytes(), dek_before);
+    assert!(!vault.rotation_pending().expect("pending"));
+}
+
+#[test]
+fn rotation_with_a_wrong_or_misplaced_provider_changes_nothing_on_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let password = password_kek("master");
+    let mut vault = Vault::create(dir.path(), &password).expect("create");
+    vault.put_entry(&password_entry("a")).expect("put");
+    let keyring = memory_keyring_kek(vault.id());
+    keyring.provision().expect("provision");
+    let unattended =
+        UnattendedKeyringKek::with_store(Box::new(MemoryKeyring::default()), vault.id());
+    unattended.provision().expect("provision");
+    let wrong = password_kek("not the master");
+    let before = snapshot(dir.path());
+
+    let rejected = |vault: &mut Vault, providers: &[&dyn KekProvider]| {
+        let err = vault.rotate_dek(providers).expect_err("must fail");
+        assert_eq!(snapshot(dir.path()), before);
+        err
+    };
+
+    assert!(matches!(
+        rejected(&mut vault, &[&wrong]),
+        VaultError::Decrypt
+    ));
+    assert!(matches!(
+        rejected(&mut vault, &[&keyring]),
+        VaultError::MalformedHeader(_)
+    ));
+    assert!(matches!(
+        rejected(&mut vault, &[&password, &unattended]),
+        VaultError::SlotMissing(Slot::Unattended)
+    ));
+    let mut locked = Vault::open(dir.path()).expect("open");
+    assert!(matches!(
+        rejected(&mut locked, &[&password]),
+        VaultError::Locked
+    ));
+}
+
+/// A process that unlocked before another one rotated holds a DEK that no longer opens
+/// anything; it must not write under it.
+#[test]
+fn a_process_unlocked_before_a_rotation_cannot_write_under_the_old_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ids = vault_with_entries(dir.path(), 1);
+    let password = password_kek("master");
+    let mut rotator = Vault::open(dir.path()).expect("open");
+    rotator.unlock(&password).expect("unlock");
+    let mut stale = Vault::open(dir.path()).expect("open");
+    stale.unlock(&password).expect("unlock");
+    let unattended =
+        UnattendedKeyringKek::with_store(Box::new(MemoryKeyring::default()), stale.id());
+    unattended.provision().expect("provision");
+
+    rotator.rotate_dek(&[&password]).expect("rotate");
+    let before = snapshot(dir.path());
+
+    assert!(matches!(
+        stale.put_entry(&password_entry("lost")),
+        Err(VaultError::KeyChanged)
+    ));
+    assert!(matches!(
+        stale.enroll(&unattended),
+        Err(VaultError::KeyChanged)
+    ));
+    assert!(matches!(
+        stale.rotate_dek(&[&password]),
+        Err(VaultError::KeyChanged)
+    ));
+    assert_eq!(snapshot(dir.path()), before);
+
+    stale.unlock(&password).expect("unlock again");
+    let entry = password_entry("after re-unlock");
+    stale.put_entry(&entry).expect("put");
+    assert_eq!(
+        password_of(rotator.get_entry(entry.id).expect("get").value()),
+        "after re-unlock"
+    );
+    assert_eq!(
+        password_of(rotator.get_entry(ids[0]).expect("get").value()),
+        "secret-0"
+    );
+}
+
+/// Another process writing and deleting entries between the rotation's steps: a writer
+/// that unlocked mid-rotation writes under the new DEK, a stale one is refused, and a
+/// deleted entry is not written back.
+#[test]
+fn entries_changed_by_another_process_during_a_rotation_stay_consistent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut vault, password, unattended, expected) = two_slot_vault(dir.path(), 3);
+    let mut stale = Vault::open(dir.path()).expect("open");
+    stale.unlock(&password).expect("unlock");
+    let mut other = Vault::open(dir.path()).expect("open");
+    let added = password_entry("added");
+    let deleted = expected[1].0;
+
+    vault
+        .rotate_dek_with(&[&password, &unattended], &mut |step| {
+            match step {
+                Step::Prepared => {
+                    other.unlock(&password)?;
+                    assert!(matches!(
+                        stale.put_entry(&password_entry("lost")),
+                        Err(VaultError::KeyChanged)
+                    ));
+                }
+                Step::Reencrypted(1) => {
+                    other.delete_entry(deleted)?;
+                    other.put_entry(&added)?;
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .expect("rotate");
+
+    let mut remaining: Vec<_> = expected
+        .into_iter()
+        .filter(|(id, _)| *id != deleted)
+        .collect();
+    remaining.push((added.id, "added".to_owned()));
+    assert_all_readable(dir.path(), &password, &remaining);
+    assert!(!entry_file(dir.path(), deleted).exists());
+}
+
+/// While a rotation is unfinished its block must cover exactly the current slots, so slot
+/// changes wait for it.
+#[test]
+fn slot_changes_are_refused_while_a_rotation_is_pending() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut vault, password, unattended, expected) = two_slot_vault(dir.path(), 1);
+    let keyring = memory_keyring_kek(vault.id());
+    keyring.provision().expect("provision");
+    let crash = vault.rotate_dek_with(&[&password, &unattended], &mut |step| match step {
+        Step::Prepared => Err(io::Error::other("simulated crash").into()),
+        _ => Ok(()),
+    });
+    assert!(crash.is_err());
+    let before = snapshot(dir.path());
+
+    assert!(matches!(
+        vault.revoke(Slot::Unattended),
+        Err(VaultError::RotationPending)
+    ));
+    assert!(matches!(
+        vault.switch_kek(&password, &keyring),
+        Err(VaultError::RotationPending)
+    ));
+    assert_eq!(snapshot(dir.path()), before);
+
+    vault.rotate_dek(&[&password, &unattended]).expect("finish");
+    vault
+        .revoke(Slot::Unattended)
+        .expect("revoke after the rotation");
+    assert_all_readable(dir.path(), &password, &expected);
+}
+
+/// `vault.toml` and an entry exactly as written before key rotation existed.
+const FIXTURE_VAULT: &str = r#"schema_version = 1
+vault_id = "b5966dbd-717b-48f6-9a52-9c0cb7e75d58"
+
+[[slots]]
+slot = "interactive"
+
+[slots.dek]
+header = "VFhWSAABAQK1lm29cXtI9ppSnAy3511YAQAAAAgAAAABAAAAAblUtEgjgYVMZm3BPbtDbGLwmOoGwvp0yF7JaBNQjYW0e3uT/HOlM1A="
+ciphertext = "twJeYeOOv5XmXfoAItYwVc17Paba89R3PC1a1vp8mD4bmVW5nwdgWVGNMoygL6Ic"
+"#;
+const FIXTURE_ENTRY_ID: &str = "b589b4b4-1804-4d1d-a234-5bb868cf7adb";
+const FIXTURE_ENTRY: &str = r#"schema_version = 1
+id = "b589b4b4-1804-4d1d-a234-5bb868cf7adb"
+
+[sealed]
+header = "VFhWSAABAQG1ibS0GARNHaI0W7hoz3rbAMEEvh9qmHLsqpswxNm8PYQ3ajcor4E6Bw=="
+ciphertext = "XXCmfkXN8D//cddnj72gqNq/6EmxfjU9OSZIXy08nsksb0c="
+"#;
+
+#[test]
+fn a_vault_written_before_rotation_existed_opens_and_rotates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join(crate::VAULT_FILE), FIXTURE_VAULT).expect("write");
+    fs::create_dir_all(dir.path().join("entries")).expect("mkdir");
+    let id = CredentialRef(Uuid::parse_str(FIXTURE_ENTRY_ID).expect("uuid"));
+    fs::write(entry_file(dir.path(), id), FIXTURE_ENTRY).expect("write");
+    let expected = [(id, "fixture-secret".to_owned())];
+    assert_all_readable(dir.path(), &password_kek("master"), &expected);
+
+    let mut vault = Vault::open(dir.path()).expect("open");
+    assert!(!vault.rotation_pending().expect("pending"));
+    vault.unlock(&password_kek("master")).expect("unlock");
+    vault
+        .rotate_dek(&[&password_kek("master")])
+        .expect("rotate");
+
+    assert_all_readable(dir.path(), &password_kek("master"), &expected);
+    assert_eq!(
+        entries_opened_by_old_copy(
+            dir.path(),
+            FIXTURE_VAULT.as_bytes(),
+            &password_kek("master"),
+            &[id]
+        ),
+        0
+    );
+}
+
+/// The `vault.toml` shape of builds without key rotation.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyVaultFile {
+    schema_version: u32,
+    vault_id: Uuid,
+    slots: Vec<LegacySlot>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacySlot {
+    slot: Slot,
+    dek: crate::WrappedDek,
+}
+
+impl Versioned for LegacyVaultFile {
+    const SCHEMA_VERSION: u32 = 1;
+
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+fn loads_in_an_older_build(dir: &Path) -> bool {
+    let store = SingletonStore::<LegacyVaultFile>::open(dir, crate::VAULT_FILE, 0).expect("open");
+    match store.load() {
+        Ok(_) => true,
+        Err(LoadError::CorruptNoBackup { .. }) => false,
+        Err(err) => panic!("unexpected error {err}"),
+    }
+}
+
+/// A never-rotated vault keeps the format older builds read; once a rotation starts they
+/// refuse the file (fail closed) instead of ignoring the block and writing under the old DEK.
+#[test]
+fn older_builds_read_unrotated_vaults_and_refuse_rotating_or_rotated_ones() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut vault, password, unattended, _) = two_slot_vault(dir.path(), 1);
+    assert!(loads_in_an_older_build(dir.path()));
+
+    let crash = vault.rotate_dek_with(&[&password, &unattended], &mut |step| match step {
+        Step::Prepared => Err(io::Error::other("simulated crash").into()),
+        _ => Ok(()),
+    });
+    assert!(crash.is_err());
+    assert!(!loads_in_an_older_build(dir.path()));
+
+    vault.rotate_dek(&[&password, &unattended]).expect("finish");
+    assert!(!loads_in_an_older_build(dir.path()));
 }

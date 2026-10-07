@@ -3,13 +3,16 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use transitus_core::model::CredentialRef;
-use transitus_core::storage::{LoadError, Loaded, SingletonStore, TypedStore, Versioned};
+use transitus_core::storage::{
+    FileLock, LoadError, Loaded, SingletonStore, StoreError, TypedStore, Versioned,
+};
 use uuid::Uuid;
 
-use crate::dek::{self, Dek, WrappedDek};
+use crate::dek::{self, Dek, DekRing, WrappedDek};
 use crate::entry::{EntryCipher, EntryRecord, VaultEntry, XChaChaEntryCipher};
 use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
+use crate::rotate::PendingRotation;
 
 /// File holding the vault id and every key slot's wrapped DEK.
 pub const VAULT_FILE: &str = "vault.toml";
@@ -21,34 +24,58 @@ const VAULT_FILE_BACKUPS: usize = 0;
 
 /// Entry files keep rotating backups on [`Vault::put_entry`] so a corrupt entry file can
 /// fall back to its previous version ([`Vault::get_entry`] reports that as
-/// [`Loaded::FromBackup`]). Trade-off: the DEK never rotates, so up to this many superseded
-/// ciphertexts (e.g. a changed password's old value) stay decryptable by anyone who later
-/// obtains the DEK. [`Vault::delete_entry`] purges them, so a deleted credential leaves
-/// nothing behind; full protection for superseded values needs DEK rotation.
+/// [`Loaded::FromBackup`]). Trade-off: up to this many superseded ciphertexts (e.g. a
+/// changed password's old value) stay decryptable by anyone who later obtains the DEK.
+/// [`Vault::delete_entry`] purges one entry's, so a deleted credential leaves nothing
+/// behind; [`Vault::rotate_dek`] purges all of them and replaces the DEK.
 const ENTRY_BACKUPS: usize = 5;
 
+/// Same wait as the store's own lock, which guards single writes only.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `dek_id` and `rotation` are omitted while unset, so a vault that was never rotated keeps
+/// the exact format older builds write (see the format note in `rotate.rs`).
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VaultFile {
+pub(crate) struct VaultFile {
     schema_version: u32,
     vault_id: Uuid,
-    slots: Vec<SlotRecord>,
+    /// Id of the current DEK; absent until the first rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dek_id: Option<Uuid>,
+    pub(crate) slots: Vec<SlotRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rotation: Option<PendingRotation>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SlotRecord {
-    slot: Slot,
-    dek: WrappedDek,
+pub(crate) struct SlotRecord {
+    pub(crate) slot: Slot,
+    pub(crate) dek: WrappedDek,
+}
+
+impl SlotRecord {
+    pub(crate) fn find(records: &[SlotRecord], slot: Slot) -> Option<&SlotRecord> {
+        records.iter().find(|record| record.slot == slot)
+    }
 }
 
 impl VaultFile {
-    fn slot(&self, slot: Slot) -> Option<&SlotRecord> {
-        self.slots.iter().find(|record| record.slot == slot)
+    pub(crate) fn slot(&self, slot: Slot) -> Option<&SlotRecord> {
+        SlotRecord::find(&self.slots, slot)
     }
 
     fn slot_mut(&mut self, slot: Slot) -> Option<&mut SlotRecord> {
         self.slots.iter_mut().find(|record| record.slot == slot)
+    }
+
+    /// `(current, pending)` DEK ids, compared with [`DekRing::ids`].
+    fn key_ids(&self) -> (Option<Uuid>, Option<Uuid>) {
+        (
+            self.dek_id,
+            self.rotation.as_ref().map(|rotation| rotation.dek_id),
+        )
     }
 }
 
@@ -77,13 +104,14 @@ impl Versioned for VaultFile {
 ///
 /// Every change to `vault.toml` is a load-modify-write under the store's cross-process lock
 /// ([`SingletonStore::update`]), so the GUI and headless CLI never lose each other's slot
-/// changes.
+/// changes. Entry writes and deletes hold the same lock, so they cannot interleave with a
+/// [`Vault::rotate_dek`] in another process.
 pub struct Vault {
-    id: Uuid,
+    pub(crate) id: Uuid,
     file: SingletonStore<VaultFile>,
-    entries: TypedStore<EntryRecord>,
-    cipher: Box<dyn EntryCipher>,
-    dek: Option<Dek>,
+    pub(crate) entries: TypedStore<EntryRecord>,
+    pub(crate) cipher: Box<dyn EntryCipher>,
+    pub(crate) keys: Option<DekRing>,
     last_activity: Instant,
 }
 
@@ -108,10 +136,12 @@ impl Vault {
             let new_file = VaultFile {
                 schema_version: VaultFile::SCHEMA_VERSION,
                 vault_id,
+                dek_id: None,
                 slots: vec![SlotRecord {
                     slot: provider.slot(),
                     dek: wrapped,
                 }],
+                rotation: None,
             };
             Ok((new_file, ()))
         })?;
@@ -121,7 +151,7 @@ impl Vault {
             file,
             entries,
             cipher: Box::new(XChaChaEntryCipher),
-            dek: Some(dek),
+            keys: Some(DekRing::new(dek, None, None)),
             last_activity: Instant::now(),
         })
     }
@@ -136,7 +166,7 @@ impl Vault {
             file,
             entries,
             cipher: Box::new(XChaChaEntryCipher),
-            dek: None,
+            keys: None,
             last_activity: Instant::now(),
         })
     }
@@ -158,7 +188,7 @@ impl Vault {
 
     /// Re-reads the vault file so slot changes made by another process (GUI vs headless
     /// CLI) are seen, and checks it still belongs to this vault.
-    fn reload(&self) -> Result<VaultFile> {
+    pub(crate) fn reload(&self) -> Result<VaultFile> {
         let file = Self::load(&self.file)?;
         self.check_owner(&file)?;
         Ok(file)
@@ -174,7 +204,10 @@ impl Vault {
 
     /// Applies `change` to the current vault file and writes it back, all under the store's
     /// cross-process lock. An error from `change` writes nothing.
-    fn update_file<R>(&self, change: impl FnOnce(&mut VaultFile) -> Result<R>) -> Result<R> {
+    pub(crate) fn update_file<R>(
+        &self,
+        change: impl FnOnce(&mut VaultFile) -> Result<R>,
+    ) -> Result<R> {
         self.file.update(|current| {
             let mut file = current.ok_or(VaultError::NotInitialized)?.into_value();
             self.check_owner(&file)?;
@@ -183,9 +216,43 @@ impl Vault {
         })
     }
 
+    /// [`Vault::update_file`] for slot changes: refused while a key rotation is unfinished
+    /// (its block would not cover the change) and when another process rotated the DEK
+    /// since this one unlocked.
+    fn update_slots<R>(&self, change: impl FnOnce(&mut VaultFile) -> Result<R>) -> Result<R> {
+        self.update_file(|file| {
+            if file.rotation.is_some() {
+                return Err(VaultError::RotationPending);
+            }
+            self.check_keys(file)?;
+            change(file)
+        })
+    }
+
+    /// The in-memory DEKs must be the ones `file` names, or this process would write under
+    /// a key another process has rotated away.
+    pub(crate) fn check_keys(&self, file: &VaultFile) -> Result<()> {
+        if self.unlocked()?.ids() == file.key_ids() {
+            Ok(())
+        } else {
+            Err(VaultError::KeyChanged)
+        }
+    }
+
+    /// The vault directory's cross-process lock, the one [`SingletonStore::update`] takes
+    /// for `vault.toml`. Not re-entrant: never call `update_file` while holding it.
+    pub(crate) fn vault_lock(&self) -> Result<FileLock> {
+        let dir = self.file.path().parent().unwrap_or_else(|| Path::new("."));
+        Ok(FileLock::acquire_timeout(dir, LOCK_TIMEOUT).map_err(StoreError::from)?)
+    }
+
     /// Wraps and immediately unwraps again, so a provider that cannot open what it wrote
     /// (e.g. a keyring that silently dropped the entry) never gets persisted.
-    fn wrap_checked(provider: &dyn KekProvider, dek: &Dek, vault_id: Uuid) -> Result<WrappedDek> {
+    pub(crate) fn wrap_checked(
+        provider: &dyn KekProvider,
+        dek: &Dek,
+        vault_id: Uuid,
+    ) -> Result<WrappedDek> {
         let wrapped = provider.wrap_dek(dek, vault_id)?;
         if !provider.unwrap_dek(&wrapped)?.same_as(dek) {
             return Err(VaultError::RewrapMismatch);
@@ -193,8 +260,8 @@ impl Vault {
         Ok(wrapped)
     }
 
-    fn unlocked_dek(&self) -> Result<&Dek> {
-        self.dek.as_ref().ok_or(VaultError::Locked)
+    pub(crate) fn unlocked(&self) -> Result<&DekRing> {
+        self.keys.as_ref().ok_or(VaultError::Locked)
     }
 
     pub fn id(&self) -> Uuid {
@@ -202,30 +269,52 @@ impl Vault {
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.dek.is_some()
+        self.keys.is_some()
     }
 
     /// Unwraps the DEK from `provider`'s key slot. Only the DEK is decrypted; no entry is.
+    /// While a key rotation is unfinished the slot's pending DEK is unwrapped too, so every
+    /// entry stays readable ([`Vault::rotation_pending`]).
     pub fn unlock(&mut self, provider: &dyn KekProvider) -> Result<()> {
         let file = self.reload()?;
-        let record = file
-            .slot(provider.slot())
-            .ok_or(VaultError::SlotMissing(provider.slot()))?;
-        if record.dek.vault_id()? != self.id {
+        let slot = provider.slot();
+        let record = file.slot(slot).ok_or(VaultError::SlotMissing(slot))?;
+        let current = self.unwrap_own(provider, &record.dek)?;
+        let pending = match &file.rotation {
+            None => None,
+            Some(rotation) => {
+                let record = SlotRecord::find(&rotation.slots, slot).ok_or(
+                    VaultError::MalformedHeader("unfinished rotation lacks this key slot"),
+                )?;
+                tracing::warn!(vault_id = %self.id, "vault has an unfinished data key rotation");
+                Some((rotation.dek_id, self.unwrap_own(provider, &record.dek)?))
+            }
+        };
+        self.keys = Some(DekRing::new(current, file.dek_id, pending));
+        self.last_activity = Instant::now();
+        tracing::info!(vault_id = %self.id, %slot, "vault unlocked");
+        Ok(())
+    }
+
+    fn unwrap_own(&self, provider: &dyn KekProvider, wrapped: &WrappedDek) -> Result<Dek> {
+        if wrapped.vault_id()? != self.id {
             return Err(VaultError::MalformedHeader(
                 "key slot belongs to another vault",
             ));
         }
-        self.dek = Some(provider.unwrap_dek(&record.dek)?);
-        self.last_activity = Instant::now();
-        tracing::info!(vault_id = %self.id, slot = %provider.slot(), "vault unlocked");
-        Ok(())
+        provider.unwrap_dek(wrapped)
     }
 
-    /// Drops (and thereby zeroizes) the in-memory DEK. Idempotent. Call from idle timeout
+    /// Whether a [`Vault::rotate_dek`] was interrupted; works while locked. Until it is
+    /// finished, slot changes are refused and older builds cannot open the vault.
+    pub fn rotation_pending(&self) -> Result<bool> {
+        Ok(self.reload()?.rotation.is_some())
+    }
+
+    /// Drops (and thereby zeroizes) the in-memory DEKs. Idempotent. Call from idle timeout
     /// and OS suspend / screen-lock handlers.
     pub fn lock(&mut self) {
-        if self.dek.take().is_some() {
+        if self.keys.take().is_some() {
             tracing::info!(vault_id = %self.id, "vault locked");
         }
     }
@@ -234,7 +323,7 @@ impl Vault {
     /// unreadable and its newest valid backup was used, so the credential may be stale (an
     /// earlier value); callers should surface that to the user.
     pub fn get_entry(&self, id: CredentialRef) -> Result<Loaded<VaultEntry>> {
-        let dek = self.unlocked_dek()?;
+        let keys = self.unlocked()?;
         let loaded = match self.entries.load(id) {
             Ok(loaded) => loaded,
             Err(LoadError::NotFound(_)) => return Err(VaultError::EntryNotFound(id)),
@@ -247,15 +336,19 @@ impl Vault {
             if record.id() != id {
                 return Err(VaultError::EntryIdMismatch);
             }
-            self.cipher.decrypt(dek, &record)
+            self.cipher.decrypt_with_any(&keys.read_keys(), &record)
         })
     }
 
     /// Encrypts `entry` under the DEK with a fresh nonce and writes it atomically. The
     /// persisted type can only hold ciphertext. The superseded version is kept as a backup
-    /// (see `ENTRY_BACKUPS`).
+    /// (see `ENTRY_BACKUPS`). Fails with [`VaultError::KeyChanged`], writing nothing, when
+    /// another process rotated the DEK since this one unlocked.
     pub fn put_entry(&mut self, entry: &VaultEntry) -> Result<()> {
-        let record = self.cipher.encrypt(self.unlocked_dek()?, entry)?;
+        let keys = self.unlocked()?;
+        let _lock = self.vault_lock()?;
+        self.check_keys(&self.reload()?)?;
+        let record = self.cipher.encrypt(keys.write_key(), entry)?;
         self.entries.save(&record)?;
         Ok(())
     }
@@ -263,7 +356,9 @@ impl Vault {
     /// Deletes the entry and every backup of it, so no ciphertext of a deleted credential
     /// stays on disk.
     pub fn delete_entry(&mut self, id: CredentialRef) -> Result<()> {
-        self.unlocked_dek()?;
+        self.unlocked()?;
+        // A rotation in another process must not write the entry back after this.
+        let _lock = self.vault_lock()?;
         self.entries.purge(id)?;
         Ok(())
     }
@@ -291,11 +386,12 @@ impl Vault {
     /// been written and read back from disk; if that cannot be confirmed the old material is
     /// kept and a warning logged, so a failed switch never leaves the slot unopenable.
     ///
-    /// Without a DEK rotation, anyone holding an earlier copy of `vault.toml` plus the old
-    /// secret (e.g. a leaked old master password) can still unwrap the DEK from that copy -
-    /// the same limit as [`Vault::revoke`].
+    /// The DEK itself does not change, so anyone holding an earlier copy of `vault.toml` plus
+    /// the old secret (e.g. a leaked old master password) can still unwrap it from that copy
+    /// and decrypt the current entries - the same limit as [`Vault::revoke`]. Follow with
+    /// [`Vault::rotate_dek`] to cut that copy off.
     pub fn switch_kek(&mut self, old: &dyn KekProvider, new: &dyn KekProvider) -> Result<()> {
-        let current = self.unlocked_dek()?;
+        let current = self.unlocked()?.current();
         if old.slot() != new.slot() {
             return Err(VaultError::SlotMismatch);
         }
@@ -303,7 +399,7 @@ impl Vault {
             return Err(VaultError::SameKekSource);
         }
         let slot = old.slot();
-        let rewrapped = self.update_file(|file| {
+        let rewrapped = self.update_slots(|file| {
             let record = file.slot_mut(slot).ok_or(VaultError::SlotMissing(slot))?;
             let (rewrapped, unwrapped) = dek::rewrap_verified(old, new, &record.dek)?;
             if !unwrapped.same_as(current) {
@@ -341,8 +437,8 @@ impl Vault {
     /// [`Vault::switch_kek`] to change an existing slot's source.
     pub fn enroll(&mut self, provider: &dyn KekProvider) -> Result<()> {
         let slot = provider.slot();
-        let wrapped = Self::wrap_checked(provider, self.unlocked_dek()?, self.id)?;
-        self.update_file(|file| {
+        let wrapped = Self::wrap_checked(provider, self.unlocked()?.current(), self.id)?;
+        self.update_slots(|file| {
             if file.slot(slot).is_some() {
                 return Err(VaultError::SlotOccupied(slot));
             }
@@ -356,10 +452,11 @@ impl Vault {
     /// Removes a key slot so its KEK no longer opens this vault file. Refuses to remove the
     /// last slot. Deleting the slot's keyring entry is the provider's
     /// [`KekProvider::retire`]. Anyone who copied the vault file earlier can still use the
-    /// revoked KEK against that copy; full revocation needs a DEK rotation.
+    /// revoked KEK against that copy and the current entries; a following
+    /// [`Vault::rotate_dek`] makes it useless against everything written after it.
     pub fn revoke(&mut self, slot: Slot) -> Result<()> {
-        self.unlocked_dek()?;
-        self.update_file(|file| {
+        self.unlocked()?;
+        self.update_slots(|file| {
             if file.slot(slot).is_none() {
                 return Err(VaultError::SlotMissing(slot));
             }
@@ -407,6 +504,8 @@ impl Vault {
 
     #[cfg(test)]
     pub(crate) fn dek_bytes(&self) -> Option<[u8; crate::key::KEY_LEN]> {
-        self.dek.as_ref().map(|dek| *dek.key().as_bytes())
+        self.keys
+            .as_ref()
+            .map(|keys| *keys.current().key().as_bytes())
     }
 }

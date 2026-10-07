@@ -30,6 +30,7 @@ mod headless;
 mod kdf;
 mod kek;
 mod key;
+mod rotate;
 mod sealing;
 mod vault;
 

@@ -39,6 +39,7 @@ mod system;
 pub(crate) mod test_support;
 
 pub use backend::{ApiBackend, BackendFuture};
+pub(crate) use capabilities::manifest_block;
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest};
 pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
 pub use library::{LibraryScript, ScriptLibrary};

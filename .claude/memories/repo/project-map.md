@@ -95,7 +95,6 @@ No prose, no exhaustive file listings.
 - scripts/vnc-e2e.sh - local Docker run of the ci/vnc-interop.yml cases
 - scripts/fuzz-docker.sh - run/check/test/seeds of fuzz/ in the rust:1.98.1 container (named volumes, FUZZ_TARGET_VOLUME); wraps `cargo xtask fuzz`
 - scripts/rdp-smartcard-e2e.sh - smart card redirection test vs xrdp with vsmartcard in a Linux client container
-- scripts/perf-review/ - 11-2 perf harness: run.{sh,ps1} (term/script/app/idle), run-vnc.sh, run-rdp.sh (PERF_RDP_DRIVER x11perf default / xsetroot; RDP decode cost is upstream RLGR, see 12-24), run-linux.sh, python-startup.sh; shared rust/perf_support.rs (RSS/CPU + PERF lines) is `#[path]`-included by the ignored `perf_review` tests in transitus-{term,script,rfb,rdp}/tests and transitus-app session/tests/perf_review.rs; idle suite = 12-25 idle-CPU breakdown (polling harness vs event-driven); thresholds and results in temp/performance-review/report.md
 - scripts/ime-review/ - 12-58 manual IME review: run.{ps1,sh} print the input method environment, write results-template.md and start the app with TRANSITUS_DEBUG_IME=1 (ImeTrace in widgets/terminal/ime.rs, Ctrl+Shift+F12 dumps); runbook docs/dev/ime-review.md
 - scripts/{regenerate-api,python-client-tests,script-examples-smoke}.sh - regenerate API schema/typings; Python client tests vs rpc_fixture (--docker); Lua/JS examples through the CLI (ci/script-examples.yml)
 - .cargo/config.toml - `cargo xtask` alias (runs xtask from target/xtask)

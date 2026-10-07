@@ -2,8 +2,7 @@
 # Linux Docker runner (tag `general`, image $CI_LINUX_IMAGE from the root file) and the
 # Windows shell runner (tag `windows`, see docs/dev/windows-runner.md). Every job drives
 # `cargo xtask` through scripts/xtask.sh or scripts/xtask.ps1 so CI and developers run the
-# exact same code path - the one documented exception is `cargo audit`, called directly
-# (in the `deny:linux` job) because xtask has no `audit` subcommand yet.
+# exact same code path.
 #
 # GitLab Secret Detection is included below.
 
@@ -155,15 +154,11 @@ deny:linux:
     - .rules_mr_main_schedule
   stage: security
   script:
-    # xtask has no `audit` subcommand (owned by no phase-1 item yet), so cargo-audit is called
-    # directly rather than through scripts/xtask.sh, unlike every other step here. Ignored
-    # advisories come from the checked-in `.cargo/audit.toml`, which cargo-audit reads relative
-    # to the working directory (the repository root here); keep it in sync with deny.toml.
     # Both gates always run, so one failure does not hide the other.
     - |
       status=0
       bash scripts/xtask.sh deny || status=1
-      cargo audit || status=1
+      bash scripts/xtask.sh audit || status=1
       exit "$status"
 
 # --- build (reachability smoke check; full packaging is owned by 1-7) ------------------------

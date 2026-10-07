@@ -3068,6 +3068,7 @@ name = "transitus-core"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "semver",
  "serde",
  "tempfile",
  "thiserror",

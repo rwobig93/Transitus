@@ -1,11 +1,13 @@
 # cargo-fuzz project for Transitus (3-5 terminal targets, 7-7 RFB decoder targets, 12-3 protocol targets).
 #
 # Deliberately NOT a member of the root workspace: the empty `[workspace]` table below makes
-# this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, deny, all scoped to
-# the root workspace) never builds, lints or scans it. It needs a nightly toolchain and
+# this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, all scoped to the root
+# workspace) never builds or lints it. It needs a nightly toolchain and
 # `cargo-fuzz`, so it is built and run only through `cargo xtask fuzz` (CI: ci/fuzz.yml).
-# Consequences: this directory has its own `Cargo.lock` (committed, for reproducible runs) and
-# `cargo-deny` / `cargo-audit` do not see `libfuzzer-sys` (licence `(MIT OR Apache-2.0) AND NCSA`).
+# Consequences: this directory has its own `Cargo.lock` (committed, for reproducible runs), and
+# the root `deny.toml` licence check would reject `libfuzzer-sys` (`(MIT OR Apache-2.0) AND NCSA`),
+# so `cargo xtask deny` checks this lockfile with `fuzz/deny.toml` (no licenses) and `cargo xtask
+# audit` scans it too.
 #
 # Versions confirmed on crates.io 2026-09-28: cargo-fuzz 0.13.2, libfuzzer-sys 0.4.13.
 # Rule from 3-2: never enable `vte/std` from any crate in this graph; it breaks the

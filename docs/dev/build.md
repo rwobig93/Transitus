@@ -65,6 +65,7 @@ The full list, with every pinned tool version and checksum, is [`ci/linux/Docker
 | --- | --- | --- |
 | `cargo-nextest` | `cargo xtask test` (it falls back to `cargo test` with a warning) | `cargo install --locked cargo-nextest` |
 | `cargo-deny` | `cargo xtask deny` | `cargo install --locked cargo-deny` |
+| `cargo-audit` | `cargo xtask audit` | `cargo install --locked cargo-audit` |
 | `cargo-about` | `cargo xtask third-party-notices` and every `package` | `cargo install --locked cargo-about --features cli` |
 | `git-cliff` | `changelog` and `release-notes` | `cargo install --locked git-cliff` |
 | `cargo-deb`, WiX, `linuxdeploy`, `appimagetool` | The deb, MSI and AppImage packages | See the packaging section |
@@ -82,7 +83,8 @@ Run them as `cargo xtask <command>`
 | `fmt-check` | `cargo fmt --all -- --check` |
 | `lint` | Checks that dev-only features are not enabled outside `[dev-dependencies]`, then `cargo clippy --workspace --all-targets -- -D warnings` |
 | `test` | `cargo nextest run --workspace` |
-| `deny` | `cargo deny check`: advisories, bans, licenses and sources |
+| `deny` | `cargo deny check`: advisories, bans, licenses and sources, then advisories, sources and bans of the `fuzz/` workspace (`fuzz/deny.toml`; no license check, because libfuzzer-sys is NCSA) |
+| `audit` | `cargo audit` on `Cargo.lock` and on `fuzz/Cargo.lock`. Needs `cargo-audit` and network access. Not part of `ci` |
 | `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
 | `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
 | `version next` | The next version from Conventional Commits |

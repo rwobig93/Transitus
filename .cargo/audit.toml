@@ -8,8 +8,10 @@
 [advisories]
 ignore = [
     # rsa: Marvin timing side-channel, no fix upstream. Needed by russh for RSA host key
-    # verification and RSA user-key signing (and later IronRDP); the SSH client only signs
-    # locally and verifies server signatures, no network-observable RSA decryption.
+    # verification and RSA user-key signing, and by the RA2 VNC security type; the client signs
+    # locally and verifies server signatures, and RA2 decrypts a single server-supplied
+    # ciphertext per connection with a fresh blinded key, so no decryption oracle is offered to a
+    # network attacker.
     "RUSTSEC-2023-0071",
     # paste is unmaintained; only reachable through metal (Apple-only, via wgpu-hal), which
     # deny.toml's `[graph] targets` excludes but cargo-audit cannot (see the note above). Absent

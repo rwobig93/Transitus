@@ -5,6 +5,7 @@
 //! unit rather than a free function, so `cargo xtask ci` and the standalone
 //! `cargo xtask <stage>` invocations share exactly one code path each.
 
+mod audit;
 mod changelog;
 mod ci;
 mod commit_lint;
@@ -19,6 +20,7 @@ mod test;
 mod third_party_notices;
 mod version;
 
+pub use audit::AuditCommand;
 pub use changelog::ChangelogCommand;
 pub use ci::CiCommand;
 pub use commit_lint::CommitLintCommand;
@@ -56,6 +58,7 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
         Command::Lint => Box::new(LintCommand),
         Command::Test => Box::new(TestCommand),
         Command::Deny => Box::new(DenyCommand),
+        Command::Audit => Box::new(AuditCommand),
         Command::Fuzz {
             targets,
             seconds,
@@ -118,8 +121,17 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
 /// process's own, and returns an error if the child fails to spawn or
 /// exits non-zero.
 pub(crate) fn run_streaming(program: &str, args: &[&str]) -> Result<()> {
-    let status = Process::new(program)
-        .args(args)
+    run_streaming_in(None, program, args)
+}
+
+/// [`run_streaming`] with an explicit working directory (`None` inherits this process's).
+pub(crate) fn run_streaming_in(dir: Option<&Path>, program: &str, args: &[&str]) -> Result<()> {
+    let mut process = Process::new(program);
+    process.args(args);
+    if let Some(dir) = dir {
+        process.current_dir(dir);
+    }
+    let status = process
         .status()
         .with_context(|| format!("failed to spawn `{program} {}`", args.join(" ")))?;
 

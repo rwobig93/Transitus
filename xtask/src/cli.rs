@@ -28,8 +28,12 @@ pub enum Command {
     Lint,
     /// Run the workspace test suite (`cargo nextest`, falling back to `cargo test`).
     Test,
-    /// Run `cargo deny check` (advisories, bans, licenses, sources).
+    /// Run `cargo deny check` (advisories, bans, licenses, sources) on the workspace, then
+    /// advisories, sources and bans on the `fuzz/` workspace.
     Deny,
+    /// Run `cargo audit` on `Cargo.lock` and `fuzz/Cargo.lock` (needs `cargo-audit` and
+    /// network access; not part of `ci`).
+    Audit,
     /// Build and run the cargo-fuzz targets in `fuzz/` for a bounded time
     /// (needs a nightly toolchain and `cargo-fuzz`; not part of `ci`).
     Fuzz {

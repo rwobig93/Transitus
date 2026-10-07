@@ -137,6 +137,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "import_securecrt_xml"
+path = "fuzz_targets/import_securecrt_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "import_putty"
 path = "fuzz_targets/import_putty.rs"
 test = false

@@ -2,7 +2,7 @@
 
 Audience: developers running, extending or triaging the cargo-fuzz targets
 
-The `fuzz/` directory is a cargo-fuzz project with eighteen targets: two for the terminal engine, three for the RFB decoders, one for RFB screen layouts, one for the SCP wire codec, four for the import parsers and seven for the SSH, Telnet and RDP protocol parsers. It is its own Cargo workspace (not a member of the root one), so `cargo xtask ci` never builds or lints it; it needs a nightly toolchain and `cargo-fuzz`
+The `fuzz/` directory is a cargo-fuzz project with nineteen targets: two for the terminal engine, three for the RFB decoders, one for RFB screen layouts, one for the SCP wire codec, five for the import parsers and seven for the SSH, Telnet and RDP protocol parsers. It is its own Cargo workspace (not a member of the root one), so `cargo xtask ci` never builds or lints it; it needs a nightly toolchain and `cargo-fuzz`
 
 | Target | Input | Code under test | Source |
 |---|---|---|---|
@@ -13,6 +13,7 @@ The `fuzz/` directory is a cargo-fuzz project with eighteen targets: two for the
 | `scp_parser` | 2 header bytes (feed chunk size, directories and limits flags, requested name) + the byte stream of an SCP peer | `C`/`D`/`E`/`T` record parser, acknowledgement decoder, download sink decoder and remote path quoting in `transitus-ssh` (`src/scp/wire/`) | [src/scp_parser.rs](src/scp_parser.rs) |
 | `import_native` | arbitrary bytes, read as an export file and as a decrypted payload | `Envelope::parse` and `ImportBundle::from_payload` in `transitus-import`; never the Argon2 derivation. A decoded payload must validate | [src/import_native.rs](src/import_native.rs) |
 | `import_securecrt` | one SecureCRT session `.ini` file | `SecureCrtImporter::parse`; a bundle must validate | [src/import_securecrt.rs](src/import_securecrt.rs) |
+| `import_securecrt_xml` | one SecureCRT "Export Settings" XML file | `SecureCrtImporter::parse_xml`; a bundle must validate | [src/import_securecrt_xml.rs](src/import_securecrt_xml.rs) |
 | `import_putty` | 1 mode byte (modulo 5) + `.reg` export, session file, `PortForwardings` value, `sshhostkeys` file or session name | `PuttyImporter` (`read`), `PortForward::parse_list`, `PuttyHostKey::parse_file` / `known_hosts_line`, `SessionName::decode` | [src/import_putty.rs](src/import_putty.rs) |
 | `import_remmina` | 1 mode byte (modulo 3) + `.remmina` profile, `remmina.pref`, or a pref and a profile split by a NUL byte | `RemminaImporter::parse` (with and without password decryption), `RemminaSecret::from_pref` | [src/import_remmina.rs](src/import_remmina.rs) |
 | `ssh_known_hosts` | 1 mode byte (modulo 3) + a known_hosts file, or 2 bytes port + host name | `parse_known_hosts`, host pattern matching against a reference glob, the entry formatter the TOFU path writes with (a written name is exactly one entry for exactly that name), hashed hosts | [src/ssh_known_hosts.rs](src/ssh_known_hosts.rs) |
@@ -77,7 +78,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v transitus-fuzz-target:
 ## How a run works
 
 - `xtask fuzz` passes three corpus directories to libFuzzer: the work corpus (`$CARGO_TARGET_DIR/fuzz-corpus/<target>`, where new inputs are written), the committed seeds in `corpus/<target>/` (never modified) and `regressions/<target>/` when it exists
-- Limits per input: 10 s timeout, 2048 MiB resident memory, 128 KiB input length. One scheduled CI job, `fuzz:scheduled`, runs every target for 120 s each (18 targets, job timeout 60 minutes); its tuning knobs and the list of targets to keep in step with `fuzz/Cargo.toml` are described in [ci/fuzz.yml](../ci/fuzz.yml)
+- Limits per input: 10 s timeout, 2048 MiB resident memory, 128 KiB input length. One scheduled CI job, `fuzz:scheduled`, runs every target for 120 s each (19 targets, job timeout 60 minutes); its tuning knobs and the list of targets to keep in step with `fuzz/Cargo.toml` are described in [ci/fuzz.yml](../ci/fuzz.yml)
 - A crash, timeout or memory-limit hit writes the reproducer to `artifacts/<target>/` (ignored by git) and fails the run
 
 ## Triage a finding

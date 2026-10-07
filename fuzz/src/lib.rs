@@ -20,6 +20,7 @@ pub mod import_native;
 pub mod import_putty;
 pub mod import_remmina;
 pub mod import_securecrt;
+pub mod import_securecrt_xml;
 pub mod rdp_smartcard_decode;
 pub mod ssh_known_hosts;
 pub mod ssh_proxy;

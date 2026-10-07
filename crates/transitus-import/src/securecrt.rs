@@ -22,6 +22,11 @@
 //! Passwords are never decrypted: password and login-script fields are reported as unmapped by
 //! name, and their values are dropped while parsing. Transitus has no username or port-forward
 //! fields on a session, so `Username` and the port-forward tables are unmapped too.
+//!
+//! The XML file of SecureCRT's "Export Settings" is read by [`xml`] into the same entries, so the
+//! mapping and the unmapped report are shared.
+
+mod xml;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -38,6 +43,8 @@ use transitus_vault::{EntryKind, VaultEntry};
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
 use crate::importer::{Importer, UnmappedField};
+
+use self::xml::XmlExport;
 
 /// Largest single session file; real ones are a few KiB to a few tens of KiB.
 const MAX_FILE_LEN: usize = 1024 * 1024;
@@ -114,6 +121,30 @@ impl SecureCrtImporter {
         walk.folder(&start, &mut Vec::new())?;
         walk.collector.finish()
     }
+
+    /// Reads the XML file of SecureCRT's "Export Settings" (every session below its `Sessions`
+    /// key, folders kept). Pure and bounded like [`Importer::parse`]: DTDs are refused, and the
+    /// input size, node count, nesting, key count and text length are capped.
+    pub fn parse_xml(&self, bytes: &[u8]) -> Result<ImportBundle> {
+        let mut collector = Collector::new(&self.root_name);
+        XmlExport::new(&mut collector, self.max_entries).read(bytes)?;
+        collector.finish()
+    }
+
+    /// Reads one file, choosing XML or a session `.ini` file by its first bytes. A session file
+    /// is named after the file, as [`Self::import_dir`] does.
+    pub fn import_file(&self, file: &Path) -> Result<ImportBundle> {
+        let bytes = read_bounded(file, xml::MAX_XML_LEN)?;
+        if xml::looks_like_xml(&bytes) {
+            return self.parse_xml(&bytes);
+        }
+        let stem = file.file_stem().and_then(|stem| stem.to_str());
+        let mut collector = Collector::new(&self.root_name);
+        collector
+            .add(&[], stem, &bytes)
+            .map_err(|error| Collector::labelled(error, &[], stem.unwrap_or("session")))?;
+        collector.finish()
+    }
 }
 
 impl Importer for SecureCrtImporter {
@@ -126,6 +157,15 @@ impl Importer for SecureCrtImporter {
 
 fn invalid(message: impl Into<String>) -> ImportError {
     ImportError::Invalid(message.into())
+}
+
+/// The first `limit` bytes of a file, plus one byte when it is longer, so callers can refuse it.
+fn read_bounded(file: &Path, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Recursive reader of a `Sessions` tree.
@@ -181,10 +221,7 @@ impl Walk {
     }
 
     fn file(&mut self, file: &Path, folders: &[String], name: &str) -> Result<()> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(file)?
-            .take(MAX_FILE_LEN as u64 + 1)
-            .read_to_end(&mut bytes)?;
+        let bytes = read_bounded(file, MAX_FILE_LEN)?;
         self.total_len += bytes.len();
         if self.total_len > MAX_TOTAL_LEN {
             return Err(ImportError::TooLarge {
@@ -197,12 +234,7 @@ impl Walk {
             .unwrap_or(name);
         self.collector
             .add(folders, Some(stem), &bytes)
-            .map_err(|error| match error {
-                ImportError::Invalid(message) => {
-                    invalid(format!("{}: {message}", Collector::label(folders, stem)))
-                }
-                other => other,
-            })
+            .map_err(|error| Collector::labelled(error, folders, stem))
     }
 }
 
@@ -231,11 +263,24 @@ impl Collector {
             .join("/")
     }
 
+    /// Puts the item label in front of an invalid-input message.
+    fn labelled(error: ImportError, folders: &[String], name: &str) -> ImportError {
+        match error {
+            ImportError::Invalid(message) => {
+                invalid(format!("{}: {message}", Self::label(folders, name)))
+            }
+            other => other,
+        }
+    }
+
     /// Adds the session in `bytes`, living in the SecureCRT folder `folders`, named `name` (the
     /// file stem; the host when absent).
     fn add(&mut self, folders: &[String], name: Option<&str>, bytes: &[u8]) -> Result<()> {
-        let ini = IniFile::parse(bytes)?;
-        let Some(mapped) = MappedSession::from_ini(&ini)? else {
+        self.add_ini(folders, name, &IniFile::parse(bytes)?)
+    }
+
+    fn add_ini(&mut self, folders: &[String], name: Option<&str>, ini: &IniFile) -> Result<()> {
+        let Some(mapped) = MappedSession::from_ini(ini)? else {
             let label = Self::label(folders, name.unwrap_or("session"));
             return self.report(&label, ["Protocol Name".to_owned()]);
         };
@@ -358,11 +403,16 @@ impl IniFile {
                 "the file ends inside a multi-line value (truncated)",
             ));
         }
-        let mut seen = HashSet::with_capacity(ini.entries.len());
-        if let Some(entry) = ini.entries.iter().find(|e| !seen.insert(e.name.as_str())) {
+        ini.check_unique()?;
+        Ok(ini)
+    }
+
+    fn check_unique(&self) -> Result<()> {
+        let mut seen = HashSet::with_capacity(self.entries.len());
+        if let Some(entry) = self.entries.iter().find(|e| !seen.insert(e.name.as_str())) {
             return Err(invalid(format!("key `{}` appears twice", entry.name)));
         }
-        Ok(ini)
+        Ok(())
     }
 
     fn line(&mut self, line: &str, pending: &mut Option<Pending>) -> Result<(), &'static str> {

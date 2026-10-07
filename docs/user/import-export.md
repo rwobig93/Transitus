@@ -34,7 +34,7 @@ Applying is all or nothing: if a write fails, everything written so far is rolle
 
 ### SecureCRT
 
-Reads the session `.ini` files under `Config/Sessions`, in the same folders as the session manager, and builds SSH2, Telnet and serial sessions. Passwords are never decrypted: password and login-script fields are reported as not imported and their values are dropped. The user name and port-forward tables are reported too, because Transitus sessions do not store them. The `RDP` protocol key and a few authentication and parity values are assumptions that were not checked against real files. A file that looks cut off is refused
+Reads the session `.ini` files under `Config/Sessions`, in the same folders as the session manager, and builds SSH2, Telnet and serial sessions. It also reads the single XML file of SecureCRT's **Tools > Export Settings**: every session below its `Sessions` key is imported with its folders, and the rest of the export (global options, button bars, host keys) is ignored. Both formats give the same sessions and the same report. Passwords are never decrypted: password and login-script fields are reported as not imported and their values are dropped. The user name and port-forward tables are reported too, because Transitus sessions do not store them. The `RDP` protocol key and a few authentication and parity values are assumptions that were not checked against real files. The XML layout was also not checked against an export from a real SecureCRT: numbers are read as plain decimal, and a number written as eight hex digits is refused rather than guessed. A file that looks cut off, has a document type declaration or is malformed is refused
 
 ### PuTTY
 

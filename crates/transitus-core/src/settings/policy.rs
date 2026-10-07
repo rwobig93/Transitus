@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 use super::user_settings::ProxyKind;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyConfig, ProxyMode, ThemeChoice, TimeWindow, UpdateMode, WindowMode,
+    LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
+    UpdateMode, WindowMode,
 };
 
 /// One admin policy value that was present but invalid: rejected (the
@@ -152,6 +153,12 @@ pub struct AdminPolicy {
     /// clipboard action in every terminal and locks the setting; `Some(false)` locks it off;
     /// absent leaves terminals on the validated defaults.
     pub escape_strict_mode: Option<bool>,
+
+    /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
+    /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
+    /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
+    /// field wins over the user's value and locks it; an unset one is left to the user.
+    pub ssh_host_key: SshHostKeySettings,
 }
 
 /// Shortest update check interval an admin policy may set (hours).
@@ -239,6 +246,17 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             overlay.update_check_interval_hours,
         ),
         escape_strict_mode: merge_field(base.escape_strict_mode, overlay.escape_strict_mode),
+        ssh_host_key: SshHostKeySettings {
+            tofu: merge_field(base.ssh_host_key.tofu, overlay.ssh_host_key.tofu),
+            strict_kex_required: merge_field(
+                base.ssh_host_key.strict_kex_required,
+                overlay.ssh_host_key.strict_kex_required,
+            ),
+            allow_legacy_hostkey_algos: merge_field(
+                base.ssh_host_key.allow_legacy_hostkey_algos,
+                overlay.ssh_host_key.allow_legacy_hostkey_algos,
+            ),
+        },
     }
 }
 
@@ -264,6 +282,9 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "updates_enabled",
     "update_check_interval_hours",
     "escape_strict_mode",
+    "ssh_host_key_tofu",
+    "ssh_strict_kex_required",
+    "ssh_allow_legacy_host_key_algorithms",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -441,6 +462,22 @@ fn build_admin_policy_from_toml(
     let escape_strict_mode =
         toml_field::<bool>(&mut table, &mut issues, source, "escape_strict_mode");
 
+    let ssh_host_key = SshHostKeySettings {
+        tofu: toml_field::<bool>(&mut table, &mut issues, source, "ssh_host_key_tofu"),
+        strict_kex_required: toml_field::<bool>(
+            &mut table,
+            &mut issues,
+            source,
+            "ssh_strict_kex_required",
+        ),
+        allow_legacy_hostkey_algos: toml_field::<bool>(
+            &mut table,
+            &mut issues,
+            source,
+            "ssh_allow_legacy_host_key_algorithms",
+        ),
+    };
+
     (
         AdminPolicy {
             theme,
@@ -461,6 +498,7 @@ fn build_admin_policy_from_toml(
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
+            ssh_host_key,
         },
         issues,
     )
@@ -920,7 +958,10 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// allows it; other values are rejected), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
 /// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
 /// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
-/// off; other values are rejected).
+/// off; other values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
+/// locks the prompt on), `SshStrictKexRequired` (DWORD, 1 refuses servers without strict KEX)
+/// and `SshAllowLegacyHostKeyAlgorithms` (DWORD, 0 forbids legacy host key algorithms, 1 allows
+/// them); other values of the three are rejected.
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -1010,6 +1051,17 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     // Strict mode switches terminal behaviour off, so only DWORD 0 or 1 is understood.
     let escape_strict_mode = registry_flag(source, &mut issues, "EscapeStrictMode");
 
+    // Host key checks are security switches too: only DWORD 0 or 1 is understood.
+    let ssh_host_key = SshHostKeySettings {
+        tofu: registry_flag(source, &mut issues, "SshHostKeyTofu"),
+        strict_kex_required: registry_flag(source, &mut issues, "SshStrictKexRequired"),
+        allow_legacy_hostkey_algos: registry_flag(
+            source,
+            &mut issues,
+            "SshAllowLegacyHostKeyAlgorithms",
+        ),
+    };
+
     (
         AdminPolicy {
             theme,
@@ -1030,6 +1082,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
+            ssh_host_key,
         },
         issues,
     )
@@ -1514,6 +1567,96 @@ mod tests {
             Some(false),
             "a file that leaves the key out does not unset it"
         );
+    }
+
+    const SSH_HOST_KEY_KEYS: [(&str, &str); 3] = [
+        ("SshHostKeyTofu", "ssh_host_key_tofu"),
+        ("SshStrictKexRequired", "ssh_strict_kex_required"),
+        (
+            "SshAllowLegacyHostKeyAlgorithms",
+            "ssh_allow_legacy_host_key_algorithms",
+        ),
+    ];
+
+    fn host_key_fields(policy: &AdminPolicy) -> [Option<bool>; 3] {
+        [
+            policy.ssh_host_key.tofu,
+            policy.ssh_host_key.strict_kex_required,
+            policy.ssh_host_key.allow_legacy_hostkey_algos,
+        ]
+    }
+
+    /// Each host key switch maps from its own DWORD of 0 or 1 and its own TOML boolean, and
+    /// setting one leaves the other two unmanaged.
+    #[test]
+    fn ssh_host_key_switches_map_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        for (position, (value, key)) in SSH_HOST_KEY_KEYS.into_iter().enumerate() {
+            for (dword, expected) in [(0, Some(false)), (1, Some(true))] {
+                let (policy, issues) = map_registry_policy(&MockSource {
+                    strings: HashMap::new(),
+                    dwords: HashMap::from([(value, dword)]),
+                });
+                let mut want = [None; 3];
+                want[position] = expected;
+                assert_eq!(host_key_fields(&policy), want, "{value}={dword}");
+                assert!(issues.is_empty());
+            }
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([(value, 2)]),
+            });
+            assert_eq!(host_key_fields(&policy), [None; 3], "{value}=2 is rejected");
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, value);
+
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::from([(value, "1".to_string())]),
+                dwords: HashMap::new(),
+            });
+            assert_eq!(host_key_fields(&policy), [None; 3]);
+            assert_eq!(issues[0].key, value);
+
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = false\n"), "test.toml").expect("toml");
+            let mut want = [None; 3];
+            want[position] = Some(false);
+            assert_eq!(host_key_fields(&policy), want, "{key}");
+            assert!(issues.is_empty(), "a known key");
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = 1\n"), "test.toml").expect("toml");
+            assert_eq!(host_key_fields(&policy), [None; 3]);
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, key);
+        }
+    }
+
+    /// A later policy file overrides a host key key it sets, per key, and never unsets one it
+    /// leaves out.
+    #[test]
+    fn a_later_policy_file_overrides_the_ssh_host_key_keys_one_by_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-base.toml"),
+            "ssh_host_key_tofu = false\nssh_strict_kex_required = true\n",
+        )
+        .expect("write base");
+        std::fs::write(
+            dir.path().join("20-override.toml"),
+            "ssh_host_key_tofu = true\nssh_allow_legacy_host_key_algorithms = false\n",
+        )
+        .expect("write override");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(
+            policy.ssh_host_key,
+            SshHostKeySettings {
+                tofu: Some(true),
+                strict_kex_required: Some(true),
+                allow_legacy_hostkey_algos: Some(false),
+            }
+        );
+        assert!(issues.is_empty());
     }
 
     /// 10-1: `UpdatesEnabled` is a strict 0/1 DWORD and a TOML boolean, like `LocalApiEnabled`.

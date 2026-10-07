@@ -1217,3 +1217,130 @@ async fn the_sftp_panel_downloads_a_file_over_scp_in_scp_mode() {
         bytes
     );
 }
+
+/// Answers every unknown host key with "accept once" and counts the questions.
+#[derive(Default)]
+struct AcceptingPrompter {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl transitus_ssh::hostkey::HostKeyPrompter for AcceptingPrompter {
+    fn confirm_new_host_key<'a>(
+        &'a self,
+        _request: &'a transitus_ssh::hostkey::HostKeyPromptRequest,
+    ) -> transitus_ssh::BoxFuture<'a, transitus_ssh::hostkey::HostKeyPromptResponse> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { transitus_ssh::hostkey::HostKeyPromptResponse::AcceptOnce })
+    }
+}
+
+fn host_key_settings(
+    user: transitus_core::settings::SshHostKeySettings,
+    admin: transitus_core::settings::SshHostKeySettings,
+) -> transitus_core::settings::EffectiveSettings {
+    let user = transitus_core::settings::UserSettings {
+        ssh_host_key: user,
+        ..Default::default()
+    };
+    let policy = transitus_core::settings::AdminPolicy {
+        ssh_host_key: admin,
+        ..Default::default()
+    };
+    transitus_core::settings::resolve_settings(&policy, Some(&user), &Default::default()).0
+}
+
+/// What a verifier built from `effective` does with a host it has never seen, and how many
+/// times it asked the user first.
+async fn unknown_host_decision(
+    effective: &transitus_core::settings::EffectiveSettings,
+) -> (transitus_ssh::verifier::HostKeyDecision, usize) {
+    use transitus_ssh::hostkey::KnownHostsVerifier;
+    use transitus_ssh::known_hosts::KnownHostsStore;
+    use transitus_ssh::russh::keys::ssh_key::Algorithm;
+    use transitus_ssh::russh::keys::{PrivateKey, PublicKeyOrCertificate};
+    use transitus_ssh::verifier::HostKeyContext;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
+        dir.path(),
+    )));
+    let prompter = Arc::new(AcceptingPrompter::default());
+    let verifier = KnownHostsVerifier::new(store, prompter.clone())
+        .with_policy(Sessions::host_key_policy(effective));
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+    let context = HostKeyContext {
+        host: "router".into(),
+        port: 22,
+    };
+    let decision = bounded(verifier.verify(
+        &context,
+        &PublicKeyOrCertificate::from(key.public_key().clone()),
+    ))
+    .await;
+    (
+        decision,
+        prompter.asked.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+#[tokio::test]
+async fn the_admin_host_key_policy_refuses_unknown_hosts_and_the_user_value_applies_when_it_is_silent()
+ {
+    use transitus_core::settings::SshHostKeySettings as Layer;
+    use transitus_ssh::verifier::HostKeyDecision;
+
+    let tofu = |value| Layer {
+        tofu: value,
+        ..Layer::default()
+    };
+
+    let (decision, asked) = unknown_host_decision(&host_key_settings(tofu(None), tofu(None))).await;
+    assert_eq!((decision, asked), (HostKeyDecision::Accept, 1), "default");
+
+    let (decision, asked) =
+        unknown_host_decision(&host_key_settings(tofu(None), tofu(Some(false)))).await;
+    assert!(matches!(decision, HostKeyDecision::Reject { .. }), "admin");
+    assert_eq!(asked, 0, "refused without asking");
+
+    let (decision, asked) =
+        unknown_host_decision(&host_key_settings(tofu(Some(false)), tofu(None))).await;
+    assert!(matches!(decision, HostKeyDecision::Reject { .. }), "user");
+    assert_eq!(asked, 0);
+
+    let (decision, asked) =
+        unknown_host_decision(&host_key_settings(tofu(Some(false)), tofu(Some(true)))).await;
+    assert_eq!(
+        (decision, asked),
+        (HostKeyDecision::Accept, 1),
+        "admin wins"
+    );
+}
+
+#[test]
+fn the_strict_kex_and_legacy_host_key_choices_reach_the_verifier_policy() {
+    use transitus_core::settings::SshHostKeySettings as Layer;
+    use transitus_ssh::hostkey::HostKeyPolicy;
+
+    let user = Layer {
+        tofu: Some(false),
+        strict_kex_required: Some(true),
+        allow_legacy_hostkey_algos: Some(true),
+    };
+    let admin = Layer {
+        allow_legacy_hostkey_algos: Some(false),
+        ..Layer::default()
+    };
+
+    assert_eq!(
+        Sessions::host_key_policy(&host_key_settings(user, admin)),
+        HostKeyPolicy {
+            tofu: false,
+            strict_kex_required: true,
+            allow_legacy_hostkey_algos: false,
+        }
+    );
+    assert_eq!(
+        Sessions::host_key_policy(&host_key_settings(Layer::default(), Layer::default())),
+        HostKeyPolicy::default()
+    );
+}

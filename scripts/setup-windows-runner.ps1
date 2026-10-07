@@ -33,12 +33,13 @@ from the exact asset downloaded on 2026-10-05 (it matches the digest GitHub list
 asset); re-verify against the release page if you bump CargoAboutVersion.
 
 .PARAMETER WixVersion
-WiX .NET tool version to install. Pinned to the v5 branch (not v6+, which carries an Open
+WiX .NET tool version to install into <ToolsRoot>\wix (a dotnet tool path on the machine PATH, so the
+runner service running as SYSTEM can resolve `wix`). Pinned to the v5 branch (not v6+, which carries an Open
 Source Maintenance Fee above US$10k revenue - see temp/research/stack-validation.md).
 
 .PARAMETER ToolsRoot
-Directory this script installs its own downloaded tools (git-cliff, cargo-about and the stale target
-cleanup script) into.
+Directory this script installs its own downloaded tools (git-cliff, cargo-about, the WiX dotnet tool
+and the stale target cleanup script) into.
 
 .PARAMETER BuildsRoot
 GitLab Runner builds directory the scheduled "Transitus CI target cleanup" task sweeps. Only
@@ -541,26 +542,27 @@ class WindowsRunnerSetup {
 				return $false
 			}
 
-			$installed = dotnet tool list --global 2>$null | Select-String -Pattern "^wix\s"
+			# Tool path under ToolsRoot on the machine PATH, not --global: the runner service runs as SYSTEM and cannot see the setup user's profile or user PATH
+			$installDir = Join-Path $this.ToolsRoot "wix"
+			$installed = if ($hasDotNetSdk) { dotnet tool list --tool-path $installDir 2>$null | Select-String -Pattern "^wix\s" } else { $null }
 			$hasPinnedVersion = $installed -and ($installed.ToString() -match [regex]::Escape($this.WixVersion))
 
 			if ($hasPinnedVersion) {
-				[Logger]::Logger.LogPause("wix $($this.WixVersion) already installed")
+				[Logger]::Logger.LogPause("wix $($this.WixVersion) already installed in $installDir")
 			} else {
 				$verb = if ($installed) { "update" } else { "install" }
-				[Logger]::Logger.LogLoading("Running: dotnet tool $verb --global wix --version $($this.WixVersion)")
+				[Logger]::Logger.LogLoading("Running: dotnet tool $verb --tool-path $installDir wix --version $($this.WixVersion)")
 				if ($this.DryRun) {
-					[Logger]::Logger.LogDisplay("[WhatIf] Would run: dotnet tool $verb --global wix --version $($this.WixVersion)", "DarkGray")
+					[Logger]::Logger.LogDisplay("[WhatIf] Would run: dotnet tool $verb --tool-path $installDir wix --version $($this.WixVersion)", "DarkGray")
 				} else {
-					dotnet tool $verb --global wix --version $this.WixVersion
+					dotnet tool $verb --tool-path $installDir wix --version $this.WixVersion
 					if ($LASTEXITCODE -ne 0) {
-						throw "dotnet tool $verb --global wix failed with exit code $LASTEXITCODE"
+						throw "dotnet tool $verb --tool-path wix failed with exit code $LASTEXITCODE"
 					}
 				}
 			}
 
-			$dotnetToolsDir = Join-Path $env:USERPROFILE ".dotnet\tools"
-			return [PathEnvironment]::EnsureOnPath($dotnetToolsDir, [System.EnvironmentVariableTarget]::User, $this.DryRun)
+			return [PathEnvironment]::EnsureOnPath($installDir, [System.EnvironmentVariableTarget]::Machine, $this.DryRun)
 		} catch {
 			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
 			return $false

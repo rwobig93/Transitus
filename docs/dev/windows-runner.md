@@ -24,8 +24,8 @@ This installs (or repairs, if re-run):
 
 - `rustup` and the Rust channel pinned in `rust-toolchain.toml`, plus its `clippy`/`rustfmt` components
 - the Visual Studio Build Tools C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), and adds the resolved MSVC toolset's `bin\Hostx64\x64` directory to the machine `PATH` so `cl.exe` is directly resolvable without a Developer Command Prompt
-- the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --global wix` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
-- WiX v5 as a global `dotnet` tool
+- the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --tool-path` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
+- WiX v5 as a `dotnet` tool installed with `--tool-path` into the machine tools folder (`C:\ProgramData\transitus-ci\tools\wix`), which is added to the machine `PATH` so the runner service (running as `NT AUTHORITY\SYSTEM`) can resolve `wix`; an existing `--global` install in a user profile is left alone
 - `git-cliff`, downloaded as a pinned, sha256-verified release binary
 - `cargo-about`, downloaded as a pinned, sha256-verified release binary (`cargo xtask package` runs `cargo about generate` for the third-party notices, so both `package:zip` and `package:msi` need it)
 - the weekly `Transitus CI target cleanup` scheduled task (see [Stale target cleanup](#5-stale-target-cleanup))
@@ -120,7 +120,7 @@ Remove-Item C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1, C:\Prog
 | Symptom | Cause | Fix |
 |---|---|---|
 | `cl` not found after setup | New MSVC PATH entry not yet picked up by the current shell/service | Open a new shell, or restart the `gitlab-runner` service |
-| `wix` not found after setup | `dotnet` tools directory not yet on the current shell's `PATH` | Open a new shell; the script adds it to the user `PATH` permanently |
+| `wix` not found after setup, or the MSI job fails with "failed to spawn `wix`" | The machine tools folder `...\transitus-ci\tools\wix` is not yet on the current shell's or service's `PATH`, or WiX was only installed with `--global` in a user profile, which the SYSTEM service cannot see | Re-run the setup script, then open a new shell and restart the `gitlab-runner` service; the script adds the folder to the machine `PATH` permanently |
 | `winget install` fails with a source/agreement prompt | First-ever `winget` run on the host needs the source agreements accepted interactively once | Run any `winget install` command manually once, accept the prompt, then re-run the setup script |
 | Setup script reports a Rust channel mismatch after a `rust-toolchain.toml` bump | The runner host has a stale toolchain | Re-run `scripts\setup-windows-runner.ps1`; it calls `rustup show` from the repo root, which installs whatever channel the checked-out `rust-toolchain.toml` currently pins |
 | Cleanup task registration fails with access denied | The setup script was not run from an elevated session | Re-run `scripts\setup-windows-runner.ps1` in an elevated PowerShell |

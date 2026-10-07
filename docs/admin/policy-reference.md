@@ -19,7 +19,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 - Policy is read when Transitus starts and again each time a user saves a setting in the Settings screen. Restart Transitus after changing policy to be sure all of it applies, because other parts of the app only read it at start-up
 - Absent means unmanaged: the user stays free to choose. Several settings are allow switches (`RdpClipboard`, `ForbidChangedIdentityUpdate` and similar): only the restricting value changes behaviour, the other value leaves the choice to the user
 - An invalid value is never guessed at. It is rejected, the setting stays unmanaged, and the problem is listed under "Administrator policy problems" in the Settings screen and written to the log. Enum names are case-sensitive exact names, DWORDs and ports are range-checked and never truncated
-- Windows: only `HKLM` is read, never `HKCU`. A value of the wrong registry type (a DWORD where a string is expected, or the reverse) is treated as absent without a reported problem, so create string values as `REG_SZ` and flags as `REG_DWORD`
+- Windows: only `HKLM` is read, never `HKCU`. A value of the wrong registry type (a DWORD where a string is expected, or the reverse) is rejected and listed as a problem like any other invalid value, so create string values as `REG_SZ` and flags as `REG_DWORD`
 - Linux: every `*.toml` file directly inside the directory is read in file name order, and a later file overrides an earlier one per top-level key (a table such as `[proxy]` is replaced as a whole, not merged). A key that is not in the table below (a typo) is reported as a problem. A file that is not valid TOML is skipped entirely with a warning in the log and no entry in the Settings screen
 - Linux trust checks: Transitus ignores the whole directory unless it is a directory owned by root (uid 0) that is not writable by group or others (mode `0755` or stricter, no `g+w` or `o+w`). Inside a trusted directory it skips each `*.toml` file that is not a regular file (a symlink counts as not regular), is not owned by root, or is writable by group or others, and still applies the other files. Every ignored directory or file is written to the log and listed under "Administrator policy problems" in the Settings screen with the reason, so a rejected file never silently counts as "no policy" (see [Linux files](#linux-files))
 
@@ -37,16 +37,16 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Default proxy | `ProxyMode` (string), plus `ProxyKind`, `ProxyHost`, `ProxyPort` | `proxy` | `System`, or `Custom` with kind, host and port | `System` |
 | Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` (applied at start-up, restart to change) |
 | PKCS#11 module | `Pkcs11ModulePath` (string) | `pkcs11_module_path` | a file path | auto-discovery |
-| RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or any other number, `false` or `true` | allowed |
-| RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or any other number, `false` or `true` | allowed |
-| RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or any other number, `false` or `true` | allowed |
-| RDP smart card sign-in without NLA | `RdpSmartCardNlaFallback` (DWORD) | `rdp_smartcard_nla_fallback` | `0` or any other number, `false` or `true` | allowed |
+| RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or `1`, `false` or `true` | allowed |
+| RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or `1`, `false` or `true` | allowed |
+| RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or `1`, `false` or `true` | allowed |
+| RDP smart card sign-in without NLA | `RdpSmartCardNlaFallback` (DWORD) | `rdp_smartcard_nla_fallback` | `0` or `1`, `false` or `true` | allowed |
 | Changed server identities | `ForbidChangedIdentityUpdate` (DWORD) | `forbid_changed_identity_update` | `0` or `1`, `false` or `true` | users may update |
 | Update checks | `UpdatesEnabled` (DWORD) | `updates_enabled` | `0` or `1`, `false` or `true` | on |
 | Update check interval | `UpdateCheckIntervalHours` (DWORD) | `update_check_interval_hours` | `1` to `720` | `24` |
 | Update mode | `UpdateMode` (string), plus four `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
 
-Strictness differs by setting, on purpose. `LocalApiEnabled`, `ForbidChangedIdentityUpdate` and `UpdatesEnabled` are security switches: a DWORD other than 0 or 1 is rejected. `SessionLoggingDefault` and the four `Rdp*` values read any non-zero DWORD as on. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
+Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
 
 ### What each setting does
 
@@ -86,7 +86,7 @@ A policy proxy carries no credentials
 | `UpdateInstallWindowStartHour`, `UpdateInstallWindowStartMinute` (DWORD) | `install_window.start_hour`, `start_minute` | Window start, local time, hour 0 to 23, minute 0 to 59 |
 | `UpdateInstallWindowEndHour`, `UpdateInstallWindowEndMinute` (DWORD) | `install_window.end_hour`, `end_minute` | Window end, exclusive |
 
-The four window values are only read for `Auto`, and a missing one counts as 0. The window repeats every day (there is no day-of-week setting) and may cross midnight. A start equal to the end means the whole day. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
+The four window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead). The window repeats every day (there is no day-of-week setting) and may cross midnight. A start equal to the end means the whole day. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
 
 ## Examples
 
@@ -155,7 +155,7 @@ How the template maps to the registry values
 
 - Enabled or Disabled on a switch writes the DWORD 1 or 0 (for example Disabled on "Local automation API" writes `LocalApiEnabled` = 0). Not configured removes the value
 - A setting that picks a value (theme, proxy, update mode and so on) writes its value when Enabled. Disabled and Not configured both write nothing
-- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. All 23 registry value names, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. The template has no automated drift check: change it together with `policy.rs`
+- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. All 23 registry value names, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. A unit test in `policy.rs` fails when the template's value names, the ADML string references or the names on this page drift from `policy.rs`, so change them together
 
 There is no ADMX for Linux, and no Intune or MDM policy mapping is shipped
 

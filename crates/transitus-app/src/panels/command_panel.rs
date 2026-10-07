@@ -38,7 +38,7 @@ use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
 /// The panel's preferences file in the config directory.
-const PREFS_FILE: &str = "command-panel.toml";
+pub(crate) const PREFS_FILE: &str = "command-panel.toml";
 /// Rotating backups kept for the preferences and for each group file.
 const BACKUPS: usize = 3;
 /// The command input, the control that takes keyboard focus when the panel is focused (F6).

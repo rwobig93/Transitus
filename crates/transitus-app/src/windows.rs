@@ -371,6 +371,18 @@ impl WindowRegistry {
             .map(|(id, _)| *id)
     }
 
+    /// The windows that are not closing, most recently focused first; windows that never had
+    /// focus follow in opening order.
+    pub fn recent_first(&self) -> Vec<window::Id> {
+        let mut open: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|(_, info)| info.lifecycle != Lifecycle::Closing)
+            .collect();
+        open.sort_by_key(|(_, info)| std::cmp::Reverse(info.last_focused));
+        open.into_iter().map(|(id, _)| *id).collect()
+    }
+
     // ---- iced glue ----
 
     /// Applies a lifecycle message. Opening a window queries its scale factor and monitor;
@@ -577,6 +589,28 @@ mod tests {
         let _ = event(&mut registry, a, window::Event::Focused);
         let closed = event(&mut registry, a, window::Event::Closed).closed;
         assert_eq!(closed.and_then(|c| c.refocus), Some(main));
+    }
+
+    #[test]
+    fn windows_are_listed_by_recent_focus_then_opening_order() {
+        let (mut registry, ids) = registry_with(&[
+            WindowRole::Main,
+            WindowRole::Workspace,
+            WindowRole::Workspace,
+            WindowRole::Workspace,
+        ]);
+        for id in [ids[2], ids[1]] {
+            let _ = event(&mut registry, id, window::Event::Focused);
+        }
+        assert_eq!(
+            registry.recent_first(),
+            [ids[1], ids[2], ids[0], ids[3]],
+            "never-focused windows keep their opening order"
+        );
+
+        let _ = event(&mut registry, ids[1], window::Event::Closed);
+        let _ = event(&mut registry, ids[3], window::Event::Focused);
+        assert_eq!(registry.recent_first(), [ids[3], ids[2], ids[0]]);
     }
 
     #[test]

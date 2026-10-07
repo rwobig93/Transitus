@@ -13,12 +13,18 @@
 //!
 //! # Sending
 //!
-//! The target is the active tab of the main window when it is a connected session; the panel
-//! never sends anywhere else (targeting several sessions is 6-1's surface). A click resolves
-//! variables and writes through [`SendSink`] (`Sessions::send`, the same path as typing). A
-//! string with `{delay:...}` is sent chunk by chunk: each chunk is resolved when it is written,
-//! and a [`Message::Resume`] task carries the rest across the pause. Strings with prompts first
-//! ask for the values in the panel, once per click.
+//! The target is the session tab the user is working in: the active tab of the focused window,
+//! else of the window used most recently ([`ActiveSession::follow`]). The "Send to" list can
+//! point a click at a broadcast group instead (the groups of the send panel, resolved to the
+//! open tabs at click time; more sessions than the send panel's confirmation threshold wait for
+//! a confirmation). A click resolves variables once per target session and writes through
+//! [`SendSink`] (`Sessions::send`, the same path as typing); targets that are not connected are
+//! skipped and named in the notice. A string with `{delay:...}` is sent chunk by chunk: each
+//! chunk is resolved when it is written, and a [`Message::Resume`] task carries the rest across
+//! the pause. Strings with prompts first ask for the values in the panel, once per click.
+//!
+//! [`ButtonBarPanel::invoke`] runs a button against a given tab for the automation API, through
+//! the same code; it cannot answer prompts, so a button with prompts is refused.
 //!
 //! # Security
 //!
@@ -33,18 +39,23 @@
 //! There is no bar editor yet: bars arrive through Import (an exported bar copied to the
 //! clipboard) and leave through Export.
 
+use std::collections::HashSet;
+use std::iter;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iced::widget::{self, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
+use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
 use transitus_core::button_bar::{
     BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, NoScriptEngine, ScriptHooks,
     Segment,
 };
 use transitus_core::logging::Secret;
-use transitus_core::model::{ButtonBar, ButtonBarId, CredentialRef, SessionId};
+use transitus_core::model::{
+    BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, CredentialRef, SessionId,
+};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, SecretError, SecretSource, SessionContext,
@@ -53,12 +64,14 @@ use transitus_core::variables::{
 use transitus_vault::{EntryKind, Vault, VaultError};
 use zeroize::Zeroizing;
 
+use super::command_panel::{OpenTabs, PREFS_FILE};
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
 use crate::widgets::key_button::{KeyButton, key_button};
 use crate::widgets::key_select::key_select;
+use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
 const PANEL_ID: &str = "button-bars";
@@ -68,6 +81,8 @@ const PICKER_ID: widget::Id = widget::Id::new("button-bars-picker");
 const IMPORT_ID: widget::Id = widget::Id::new("button-bars-import");
 /// Rotating backups kept per bar, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
+/// Rotating backups of the broadcast stores opened for reading.
+const BROADCAST_BACKUPS: usize = 3;
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
 
@@ -75,11 +90,18 @@ const GAP: f32 = 4.0;
 pub trait SendSink {
     /// False when the tab is gone, not connected, or its input queue is full.
     fn send(&self, tab: TabId, bytes: &[u8]) -> bool;
+
+    /// The session behind `tab`, `None` when it is not a session tab.
+    fn session(&self, tab: TabId) -> Option<ActiveSession>;
 }
 
 impl SendSink for Sessions {
     fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
         Sessions::send(self, tab, bytes)
+    }
+
+    fn session(&self, tab: TabId) -> Option<ActiveSession> {
+        ActiveSession::from_sessions(tab, self)
     }
 }
 
@@ -114,6 +136,34 @@ pub struct ActiveSession {
 }
 
 impl ActiveSession {
+    /// The session the user is working in: the active session tab of the window that has
+    /// focus, else of the window used most recently, else any session tab of those windows.
+    pub fn follow(windows: &WindowModes, sessions: &Sessions) -> Option<Self> {
+        let tab = Self::follow_tab(windows, |tab| sessions.spec(tab).is_some())?;
+        Self::from_sessions(tab, sessions)
+    }
+
+    fn follow_tab(windows: &WindowModes, is_session: impl Fn(TabId) -> bool) -> Option<TabId> {
+        let recent: Vec<_> = windows
+            .registry()
+            .recent_first()
+            .into_iter()
+            .filter_map(|window| windows.workspace(window))
+            .collect();
+        recent
+            .iter()
+            .filter_map(|workspace| workspace.active_tab())
+            .map(|tab| tab.id())
+            .find(|tab| is_session(*tab))
+            .or_else(|| {
+                recent
+                    .iter()
+                    .flat_map(|workspace| workspace.tabs())
+                    .map(|tab| tab.id())
+                    .find(|tab| is_session(*tab))
+            })
+    }
+
     /// The session behind `tab`, or `None` when the tab is not a session tab.
     pub fn from_sessions(tab: TabId, sessions: &Sessions) -> Option<Self> {
         let spec = sessions.spec(tab)?;
@@ -151,6 +201,21 @@ pub struct SendPlan {
     next: usize,
 }
 
+impl SendPlan {
+    /// A send of `text` to `session`, every prompt at its default and the clock read now.
+    fn new(session: &ActiveSession, text: EscapedString) -> Self {
+        let mut context = session.context.clone();
+        context.now = DateTime::now();
+        Self {
+            tab: session.tab,
+            context,
+            answers: PromptAnswers::defaults(&text.prompts()),
+            text,
+            next: 0,
+        }
+    }
+}
+
 impl std::fmt::Debug for SendPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SendPlan")
@@ -161,13 +226,77 @@ impl std::fmt::Debug for SendPlan {
     }
 }
 
-/// The prompt form shown before a send.
+/// One string going to several sessions: a plan per connected target, resolved against that
+/// target's own session.
+#[derive(Debug)]
+pub struct GroupSend {
+    plans: Vec<SendPlan>,
+    /// The names of the targets that were skipped for not being connected.
+    not_connected: Vec<String>,
+}
+
+impl GroupSend {
+    pub fn plan(text: &EscapedString, targets: &[ActiveSession]) -> Self {
+        let (connected, others): (Vec<_>, Vec<_>) =
+            targets.iter().partition(|target| target.connected);
+        Self {
+            plans: connected
+                .into_iter()
+                .map(|target| SendPlan::new(target, text.clone()))
+                .collect(),
+            not_connected: others
+                .into_iter()
+                .map(|target| target.context.session.clone())
+                .collect(),
+        }
+    }
+
+    /// Whether the send reaches more sessions than the send panel lets through unasked.
+    fn needs_confirmation(&self, prefs: &BroadcastPrefs) -> bool {
+        prefs.needs_confirmation(self.plans.len())
+    }
+
+    /// Whether the click is worth a notice: a single connected target needs none.
+    fn is_reported(&self) -> bool {
+        self.plans.len() != 1 || !self.not_connected.is_empty()
+    }
+}
+
+/// Why [`ButtonBarPanel::invoke`] did not run the button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InvokeError {
+    NoSuchBar,
+    NoSuchButton,
+    NoSuchTab,
+    NotConnected,
+    /// The button asks for values, which a script cannot give.
+    NeedsInput,
+    Failed(String),
+}
+
+/// The prompt or confirmation form shown before a send.
 struct Pending {
     button: String,
     prompts: Vec<PromptSpec>,
     /// Typed answers, which may be passwords; wiped when the form ends (12-4).
     values: Vec<Zeroizing<String>>,
-    plan: SendPlan,
+    send: GroupSend,
+    /// Whether the user must confirm the number of sessions after answering the prompts.
+    confirm: bool,
+}
+
+/// Where a click goes: the session the bar follows, or a broadcast group.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SendChoice {
+    #[default]
+    ThisSession,
+    Group(BroadcastGroupId, String),
+}
+
+impl std::fmt::Display for SendChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&strings::button_bars_send_to_label(self))
+    }
 }
 
 /// An entry of the bar switcher.
@@ -188,11 +317,14 @@ pub enum Message {
     /// A button of the shown bar, by position.
     Pressed(usize),
     BarPicked(BarChoice),
+    SendToPicked(SendChoice),
     UseDefault,
     MakeDefault,
     /// A prompt value changed (may be a password: never printed, see `Debug`).
     PromptEdited(usize, String),
     PromptSubmitted,
+    /// The send to several sessions was confirmed.
+    Confirmed,
     PromptCancelled,
     /// A delay in a string elapsed; write the rest.
     Resume(SendPlan),
@@ -207,10 +339,12 @@ impl std::fmt::Debug for Message {
         match self {
             Self::Pressed(index) => f.debug_tuple("Pressed").field(index).finish(),
             Self::BarPicked(choice) => f.debug_tuple("BarPicked").field(choice).finish(),
+            Self::SendToPicked(choice) => f.debug_tuple("SendToPicked").field(choice).finish(),
             Self::UseDefault => f.write_str("UseDefault"),
             Self::MakeDefault => f.write_str("MakeDefault"),
             Self::PromptEdited(index, _) => write!(f, "PromptEdited({index}, <redacted>)"),
             Self::PromptSubmitted => f.write_str("PromptSubmitted"),
+            Self::Confirmed => f.write_str("Confirmed"),
             Self::PromptCancelled => f.write_str("PromptCancelled"),
             Self::Resume(plan) => f.debug_tuple("Resume").field(plan).finish(),
             Self::Export => f.write_str("Export"),
@@ -227,11 +361,22 @@ struct Repo {
     assignments: SingletonStore<BarAssignments>,
 }
 
+/// The send panel's stores, read to send to a group: its groups and its confirmation threshold.
+struct BroadcastRepo {
+    groups: TypedStore<BroadcastGroup>,
+    prefs: SingletonStore<BroadcastPrefs>,
+}
+
 pub struct ButtonBarPanel {
     repo: Option<Repo>,
+    broadcast: Option<BroadcastRepo>,
     bars: Vec<ButtonBar>,
     assignments: BarAssignments,
     active: Option<ActiveSession>,
+    /// The open session tabs, to resolve a group to tabs.
+    open: OpenTabs,
+    groups: Vec<BroadcastGroup>,
+    send_to: SendChoice,
     secrets: Box<dyn SecretSource>,
     hooks: Box<dyn ScriptHooks>,
     pending: Option<Pending>,
@@ -242,9 +387,13 @@ impl Default for ButtonBarPanel {
     fn default() -> Self {
         Self {
             repo: None,
+            broadcast: None,
             bars: Vec::new(),
             assignments: BarAssignments::new(),
             active: None,
+            open: OpenTabs::default(),
+            groups: Vec::new(),
+            send_to: SendChoice::default(),
             secrets: Box::new(VaultSecrets(None)),
             hooks: Box::new(NoScriptEngine),
             pending: None,
@@ -259,9 +408,18 @@ impl ButtonBarPanel {
     }
 
     /// Opens the bar stores under `data_dir` and reads every bar; `vault` is where vault
-    /// references resolve.
-    pub fn open(&mut self, data_dir: &Path, vault: Option<Arc<Mutex<Vault>>>) {
+    /// references resolve. The send panel's groups (`data_dir`) and confirmation threshold
+    /// (`config_dir`) are read for sends to a group.
+    pub fn open(&mut self, config_dir: &Path, data_dir: &Path, vault: Option<Arc<Mutex<Vault>>>) {
         self.secrets = Box::new(VaultSecrets(vault));
+        self.broadcast = TypedStore::open(data_dir, BROADCAST_BACKUPS)
+            .and_then(|groups| {
+                SingletonStore::open(config_dir, PREFS_FILE, BROADCAST_BACKUPS)
+                    .map(|prefs| BroadcastRepo { groups, prefs })
+            })
+            .map_err(|err| tracing::warn!(error = %err, "the broadcast stores could not be opened"))
+            .ok();
+        self.refresh_groups();
         let repo = TypedStore::open(data_dir, MAX_BACKUPS).and_then(|bars| {
             SingletonStore::open(data_dir, BarAssignments::FILE_NAME, MAX_BACKUPS)
                 .map(|assignments| Repo { bars, assignments })
@@ -311,6 +469,51 @@ impl ButtonBarPanel {
         self.active = active;
     }
 
+    /// The open session tabs a group resolves against.
+    pub fn set_open(&mut self, open: OpenTabs) {
+        self.open = open;
+    }
+
+    /// Reads the send panel's groups again; a chosen group that is gone falls back to the
+    /// session.
+    pub fn refresh_groups(&mut self) {
+        let Some(repo) = &self.broadcast else {
+            return;
+        };
+        self.groups = repo
+            .groups
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| repo.groups.load(id).ok())
+            .map(|loaded| loaded.into_value())
+            .collect();
+        self.groups.sort_by(|a, b| a.name.cmp(&b.name));
+        if let SendChoice::Group(id, _) = &self.send_to
+            && !self.groups.iter().any(|group| group.id == *id)
+        {
+            self.send_to = SendChoice::ThisSession;
+        }
+    }
+
+    /// The send panel's preferences as saved; the defaults when they cannot be read.
+    fn broadcast_prefs(&self) -> BroadcastPrefs {
+        self.broadcast
+            .as_ref()
+            .and_then(|repo| repo.prefs.load().ok())
+            .map(|loaded| loaded.into_value().sanitized())
+            .unwrap_or_default()
+    }
+
+    /// The sessions of group `id` that are open, connected or not.
+    fn group_members(&self, id: BroadcastGroupId, sink: &dyn SendSink) -> Vec<ActiveSession> {
+        SendTarget::Group(id)
+            .resolve(&self.open.context, &self.groups, &HashSet::new())
+            .into_iter()
+            .filter_map(|tab| sink.session(tab))
+            .collect()
+    }
+
     /// The bar the active session shows: its override, else the default, else the first bar.
     pub fn shown(&self) -> Option<&ButtonBar> {
         let session = self.active.as_ref().and_then(|active| active.session);
@@ -335,6 +538,7 @@ impl ButtonBarPanel {
                 }
                 self.save_assignments();
             }
+            Message::SendToPicked(choice) => self.send_to = choice,
             Message::UseDefault => {
                 if let Some(session) = self.active.as_ref().and_then(|active| active.session) {
                     self.assignments.clear_override(session);
@@ -358,12 +562,27 @@ impl ButtonBarPanel {
                 }
             }
             Message::PromptSubmitted => {
-                if let Some(pending) = self.pending.take() {
-                    let mut plan = pending.plan;
-                    for (prompt, value) in pending.prompts.iter().zip(&pending.values) {
-                        plan.answers.set(&prompt.label, value);
+                if let Some(mut pending) = self.pending.take() {
+                    for plan in &mut pending.send.plans {
+                        for (prompt, value) in pending.prompts.iter().zip(&pending.values) {
+                            plan.answers.set(&prompt.label, value);
+                        }
                     }
-                    return self.run(plan, sink);
+                    if pending.confirm {
+                        // The answers are in the plans; the form now only asks to go on.
+                        pending.prompts.clear();
+                        pending.values.clear();
+                        self.pending = Some(pending);
+                    } else {
+                        return self.deliver(pending.send, sink);
+                    }
+                }
+            }
+            Message::Confirmed => {
+                if self.pending.as_ref().is_some_and(|p| p.prompts.is_empty())
+                    && let Some(pending) = self.pending.take()
+                {
+                    return self.deliver(pending.send, sink);
                 }
             }
             Message::PromptCancelled => self.pending = None,
@@ -388,59 +607,143 @@ impl ButtonBarPanel {
                 }
                 Task::none()
             }
+            ButtonAction::SendString(text) => self.press_string(button.label, text, sink),
+        }
+    }
+
+    /// Sends `text` to the sessions the "Send to" choice names, after any prompts and, for a
+    /// group, the confirmation.
+    fn press_string(
+        &mut self,
+        label: String,
+        text: EscapedString,
+        sink: &dyn SendSink,
+    ) -> Task<Message> {
+        self.refresh_groups();
+        let members = match &self.send_to {
+            SendChoice::ThisSession => self.active.iter().cloned().collect(),
+            SendChoice::Group(id, _) => self.group_members(*id, sink),
+        };
+        let send = GroupSend::plan(&text, &members);
+        if send.plans.is_empty() {
+            self.notice = Some(match &self.send_to {
+                SendChoice::ThisSession => strings::BUTTON_BARS_NO_SESSION.to_owned(),
+                SendChoice::Group(..) if members.is_empty() => {
+                    strings::BUTTON_BARS_GROUP_NOT_OPEN.to_owned()
+                }
+                SendChoice::Group(..) => {
+                    strings::button_bars_group_sent(0, &send.not_connected, None)
+                }
+            });
+            return Task::none();
+        }
+        let confirm = matches!(self.send_to, SendChoice::Group(..))
+            && send.needs_confirmation(&self.broadcast_prefs());
+        let prompts = text.prompts();
+        if prompts.is_empty() && !confirm {
+            return self.deliver(send, sink);
+        }
+        self.pending = Some(Pending {
+            button: label,
+            values: prompts
+                .iter()
+                .map(|prompt| Zeroizing::new(prompt.default.clone()))
+                .collect(),
+            prompts,
+            send,
+            confirm,
+        });
+        Task::none()
+    }
+
+    /// Runs the button `index` of bar `bar` against `tab` for the automation API. The task
+    /// carries the part of a string after a delay.
+    pub fn invoke(
+        &mut self,
+        tab: TabId,
+        bar: ButtonBarId,
+        index: u32,
+        sink: &dyn SendSink,
+    ) -> Result<Task<Message>, InvokeError> {
+        let button = self
+            .bars
+            .iter()
+            .find(|candidate| candidate.id == bar)
+            .ok_or(InvokeError::NoSuchBar)?
+            .buttons
+            .get(index as usize)
+            .ok_or(InvokeError::NoSuchButton)?
+            .clone();
+        let session = sink.session(tab).ok_or(InvokeError::NoSuchTab)?;
+        match button.action {
+            ButtonAction::RunScriptHook(hook) => self
+                .hooks
+                .run(&hook)
+                .map(|()| Task::none())
+                .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err))),
             ButtonAction::SendString(text) => {
-                let Some(active) = self.active.as_ref().filter(|active| active.connected) else {
-                    self.notice = Some(strings::BUTTON_BARS_NO_SESSION.to_owned());
-                    return Task::none();
-                };
-                let mut context = active.context.clone();
-                context.now = DateTime::now();
-                let prompts = text.prompts();
-                let plan = SendPlan {
-                    tab: active.tab,
-                    context,
-                    answers: PromptAnswers::defaults(&prompts),
-                    text,
-                    next: 0,
-                };
-                if prompts.is_empty() {
-                    self.run(plan, sink)
-                } else {
-                    self.pending = Some(Pending {
-                        button: button.label,
-                        values: prompts
-                            .iter()
-                            .map(|prompt| Zeroizing::new(prompt.default.clone()))
-                            .collect(),
-                        prompts,
-                        plan,
-                    });
-                    Task::none()
+                if !session.connected {
+                    return Err(InvokeError::NotConnected);
+                }
+                if !text.prompts().is_empty() {
+                    return Err(InvokeError::NeedsInput);
+                }
+                self.advance(&SendPlan::new(&session, text), sink)
+                    .map_err(InvokeError::Failed)
+            }
+        }
+    }
+
+    /// Starts every plan of `send` and reports how it went when more than one session is
+    /// involved or one was skipped.
+    fn deliver(&mut self, send: GroupSend, sink: &dyn SendSink) -> Task<Message> {
+        let (mut tasks, mut failure, mut failed) = (Vec::new(), None, 0);
+        for plan in &send.plans {
+            match self.advance(plan, sink) {
+                Ok(task) => tasks.push(task),
+                Err(err) => {
+                    failed += 1;
+                    failure = Some(err);
                 }
             }
         }
+        self.notice = if send.is_reported() {
+            Some(strings::button_bars_group_sent(
+                send.plans.len() - failed,
+                &send.not_connected,
+                failure.as_deref(),
+            ))
+        } else {
+            failure
+        };
+        Task::batch(tasks)
     }
 
     /// Writes the plan's chunks from `plan.next`; a delay ends the call with the task that
     /// resumes after it.
     fn run(&mut self, plan: SendPlan, sink: &dyn SendSink) -> Task<Message> {
+        match self.advance(&plan, sink) {
+            Ok(task) => task,
+            Err(notice) => {
+                self.notice = Some(notice);
+                Task::none()
+            }
+        }
+    }
+
+    fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Task<Message>, String> {
         let chunks = plan.text.chunks();
         for (index, chunk) in chunks.iter().enumerate().skip(plan.next) {
             match chunk {
                 Chunk::Delay(delay) => {
                     let mut resume = plan.clone();
                     resume.next = index + 1;
-                    return sleep(*delay, resume);
+                    return Ok(sleep(*delay, resume));
                 }
-                Chunk::Write(segments) => {
-                    if let Err(notice) = self.write(&plan, segments, sink) {
-                        self.notice = Some(notice);
-                        return Task::none();
-                    }
-                }
+                Chunk::Write(segments) => self.write(plan, segments, sink)?,
             }
         }
-        Task::none()
+        Ok(Task::none())
     }
 
     /// Resolves `segments` and hands them to the session; the only place a secret is read.
@@ -562,6 +865,9 @@ impl ButtonBarPanel {
             );
         }
         body = match (&self.pending, self.shown()) {
+            (Some(pending), _) if pending.prompts.is_empty() => {
+                body.push(Self::confirm_form(pending))
+            }
             (Some(pending), _) => body.push(Self::prompt_form(pending)),
             (None, Some(bar)) => body.push(self.buttons(bar)),
             (None, None) => body.push(text(strings::BUTTON_BARS_EMPTY).size(TEXT_SIZE)),
@@ -587,12 +893,29 @@ impl ButtonBarPanel {
             .and_then(|active| active.session)
             .is_some_and(|session| self.assignments.has_override(session));
         let shown = self.shown().is_some();
+        let mut send_to = row![].spacing(GAP).align_y(Alignment::Center);
+        if !self.groups.is_empty() {
+            let options = iter::once(SendChoice::ThisSession)
+                .chain(
+                    self.groups
+                        .iter()
+                        .map(|group| SendChoice::Group(group.id, group.name.clone())),
+                )
+                .collect::<Vec<_>>();
+            send_to = send_to
+                .push(text(strings::BUTTON_BARS_SEND_TO).size(TEXT_SIZE))
+                .push(
+                    key_select(options, Some(self.send_to.clone()), Message::SendToPicked)
+                        .text_size(TEXT_SIZE),
+                );
+        }
         row![
             key_select(choices, selected, Message::BarPicked)
                 .id(PICKER_ID)
                 .placeholder(strings::BUTTON_BARS_CHOOSE)
                 .text_size(TEXT_SIZE)
                 .width(Length::Fill),
+            send_to,
             small_button(
                 strings::BUTTON_BARS_USE_DEFAULT,
                 has_override.then_some(Message::UseDefault)
@@ -617,7 +940,9 @@ impl ButtonBarPanel {
         if bar.buttons.is_empty() {
             return text(strings::BUTTON_BARS_EMPTY_BAR).size(TEXT_SIZE).into();
         }
-        let connected = self.active.as_ref().is_some_and(|active| active.connected);
+        // A group is resolved when clicked, so its click can always say why nothing was sent.
+        let connected = matches!(self.send_to, SendChoice::Group(..))
+            || self.active.as_ref().is_some_and(|active| active.connected);
         let buttons = bar.buttons.iter().enumerate().map(|(index, entry)| {
             // A script hook needs no session; a string needs a connected one.
             let enabled = matches!(entry.action, ButtonAction::RunScriptHook(_)) || connected;
@@ -626,6 +951,23 @@ impl ButtonBarPanel {
         scrollable(row(buttons).spacing(GAP).width(Length::Fill).wrap())
             .height(Length::Fill)
             .into()
+    }
+
+    fn confirm_form(pending: &Pending) -> Element<'_, Message> {
+        column![
+            text(strings::button_bars_confirm_title(
+                &pending.button,
+                pending.send.plans.len()
+            ))
+            .size(TEXT_SIZE),
+            row![
+                small_button(strings::BUTTON_BARS_SEND, Some(Message::Confirmed)),
+                small_button(strings::BUTTON_BARS_CANCEL, Some(Message::PromptCancelled)),
+            ]
+            .spacing(GAP),
+        ]
+        .spacing(GAP)
+        .into()
     }
 
     fn prompt_form(pending: &Pending) -> Element<'_, Message> {
@@ -717,19 +1059,45 @@ mod tests {
 
     #[derive(Default)]
     struct Recorder {
-        writes: RefCell<Vec<Vec<u8>>>,
+        writes: RefCell<Vec<(TabId, Vec<u8>)>>,
+        /// The sessions the sink knows besides whatever the test pushes.
+        sessions: Vec<ActiveSession>,
     }
 
     impl Recorder {
+        fn with_sessions(sessions: Vec<ActiveSession>) -> Self {
+            Self {
+                sessions,
+                ..Self::default()
+            }
+        }
+
         fn written(&self) -> Vec<u8> {
-            self.writes.borrow().concat()
+            self.writes
+                .borrow()
+                .iter()
+                .flat_map(|(_, bytes)| bytes.clone())
+                .collect()
+        }
+
+        fn written_to(&self, tab: TabId) -> Vec<u8> {
+            self.writes
+                .borrow()
+                .iter()
+                .filter(|(to, _)| *to == tab)
+                .flat_map(|(_, bytes)| bytes.clone())
+                .collect()
         }
     }
 
     impl SendSink for Recorder {
-        fn send(&self, _tab: TabId, bytes: &[u8]) -> bool {
-            self.writes.borrow_mut().push(bytes.to_vec());
+        fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
+            self.writes.borrow_mut().push((tab, bytes.to_vec()));
             true
+        }
+
+        fn session(&self, tab: TabId) -> Option<ActiveSession> {
+            self.sessions.iter().find(|s| s.tab == tab).cloned()
         }
     }
 
@@ -781,7 +1149,7 @@ mod tests {
 
     fn panel_with(dir: &tempfile::TempDir, bars: Vec<ButtonBar>) -> ButtonBarPanel {
         let mut panel = ButtonBarPanel::default();
-        panel.open(dir.path(), None);
+        panel.open(dir.path(), dir.path(), None);
         for bar in bars {
             panel.save_bar(&bar).expect("save bar");
             panel.bars.push(bar);
@@ -1046,7 +1414,7 @@ mod tests {
         panel.save_assignments();
 
         let mut reopened = ButtonBarPanel::default();
-        reopened.open(dir.path(), None);
+        reopened.open(dir.path(), dir.path(), None);
         reopened.set_active(Some(active(Some(session))));
 
         assert_eq!(reopened.shown().map(|bar| bar.id), Some(lab_id));
@@ -1110,6 +1478,480 @@ mod tests {
                 .as_deref()
                 .is_some_and(|notice| notice.contains("backup") && notice.contains("Not imported"))
         );
+    }
+
+    fn member(n: u64, name: &str, session: SessionId, connected: bool) -> ActiveSession {
+        let mut member = active(Some(session));
+        member.tab = TabId::test(n);
+        member.connected = connected;
+        member.context.session = name.into();
+        member.context.host = Some(format!("10.0.0.{n}"));
+        member
+    }
+
+    /// A panel whose "Send to" is a saved group of `group_sessions`, with `members` open.
+    fn group_panel(
+        dir: &tempfile::TempDir,
+        bars: Vec<ButtonBar>,
+        members: &[ActiveSession],
+        group_sessions: &[SessionId],
+    ) -> ButtonBarPanel {
+        let mut panel = panel_with(dir, bars);
+        let group = BroadcastGroup {
+            id: BroadcastGroupId::random(),
+            name: "Core".into(),
+            session_ids: group_sessions.to_vec(),
+            schema_version: BroadcastGroup::SCHEMA_VERSION,
+        };
+        TypedStore::<BroadcastGroup>::open(dir.path(), 3)
+            .expect("group store")
+            .save(&group)
+            .expect("save group");
+        let mut open = OpenTabs::default();
+        open.context.saved_sessions = members
+            .iter()
+            .filter_map(|member| Some((member.tab, member.session?)))
+            .collect();
+        panel.set_open(open);
+        panel.refresh_groups();
+        let _ = panel.update(
+            Message::SendToPicked(SendChoice::Group(group.id, group.name)),
+            &Recorder::default(),
+        );
+        panel
+    }
+
+    fn set_threshold(dir: &tempfile::TempDir, threshold: usize) {
+        SingletonStore::<BroadcastPrefs>::open(dir.path(), PREFS_FILE, 3)
+            .expect("prefs store")
+            .save(&BroadcastPrefs {
+                confirm_threshold: threshold,
+                ..BroadcastPrefs::default()
+            })
+            .expect("save prefs");
+    }
+
+    #[test]
+    fn a_group_plan_has_one_plan_per_connected_target_and_names_the_rest() {
+        let text = EscapedString::parse("ping {host}\\r").expect("parses");
+        let targets = [
+            member(1, "sw1", SessionId::random(), true),
+            member(2, "sw2", SessionId::random(), false),
+            member(3, "sw3", SessionId::random(), true),
+        ];
+
+        let send = GroupSend::plan(&text, &targets);
+
+        assert_eq!(
+            send.plans.iter().map(|plan| plan.tab).collect::<Vec<_>>(),
+            [TabId::test(1), TabId::test(3)]
+        );
+        assert_eq!(send.not_connected, ["sw2"]);
+        let prefs = |confirm_threshold| BroadcastPrefs {
+            confirm_threshold,
+            ..BroadcastPrefs::default()
+        };
+        assert!(
+            !send.needs_confirmation(&prefs(2)),
+            "two sessions are not more than two"
+        );
+        assert!(
+            send.needs_confirmation(&prefs(1)),
+            "the disconnected target does not count, the two connected ones do"
+        );
+    }
+
+    #[test]
+    fn a_group_click_resolves_the_string_per_session_and_skips_the_disconnected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ids: Vec<_> = (0..4).map(|_| SessionId::random()).collect();
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+            member(3, "sw3", ids[2], false),
+        ];
+        // The group also names a saved session that has no open tab, and a tab is open that
+        // the group does not name.
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("ping {host} {session}\\r"))])],
+            &members,
+            &[ids[0], ids[1], ids[2], ids[3]],
+        );
+        let outsider = member(4, "sw4", SessionId::random(), true);
+        let sink = Recorder::with_sessions(vec![
+            members[0].clone(),
+            members[1].clone(),
+            members[2].clone(),
+            outsider,
+        ]);
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(sink.written_to(TabId::test(1)), b"ping 10.0.0.1 sw1\r");
+        assert_eq!(sink.written_to(TabId::test(2)), b"ping 10.0.0.2 sw2\r");
+        assert!(sink.written_to(TabId::test(3)).is_empty());
+        assert!(sink.written_to(TabId::test(4)).is_empty());
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some("Sent to 2 sessions; not connected: sw3")
+        );
+    }
+
+    #[test]
+    fn a_group_with_no_open_session_sends_nothing_and_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("ping"))])],
+            &[],
+            &[SessionId::random()],
+        );
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::BUTTON_BARS_GROUP_NOT_OPEN)
+        );
+    }
+
+    #[test]
+    fn more_sessions_than_the_threshold_wait_for_a_confirmation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 1);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("ping\\r"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert!(
+            sink.written().is_empty(),
+            "nothing is sent before the answer"
+        );
+        assert!(panel.pending.is_some());
+        let _ = panel.update(Message::PromptCancelled, &sink);
+        assert!(sink.written().is_empty() && panel.pending.is_none());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel.update(Message::Confirmed, &sink);
+        assert_eq!(sink.written_to(TabId::test(1)), b"ping\r");
+        assert_eq!(sink.written_to(TabId::test(2)), b"ping\r");
+        assert!(panel.pending.is_none());
+    }
+
+    #[test]
+    fn a_group_at_the_threshold_is_sent_without_asking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 2);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("ping"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(panel.pending.is_none());
+        assert_eq!(sink.written(), b"pingping");
+    }
+
+    #[test]
+    fn a_group_prompt_is_asked_once_and_confirmed_before_it_reaches_every_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 1);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            member(2, "sw2", ids[1], true),
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Net", &[("VLAN", send("vlan {prompt:Id|10} {host}"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        assert_eq!(panel.pending.as_ref().map(|p| p.prompts.len()), Some(1));
+        let _ = panel.update(Message::PromptEdited(0, "42".into()), &sink);
+        let _ = panel.update(Message::PromptSubmitted, &sink);
+        assert!(sink.written().is_empty(), "the count is still to confirm");
+        let pending = panel.pending.as_ref().expect("asks to confirm");
+        assert!(pending.prompts.is_empty() && pending.values.is_empty());
+        let _ = panel.update(Message::Confirmed, &sink);
+
+        assert_eq!(sink.written_to(TabId::test(1)), b"vlan 42 10.0.0.1");
+        assert_eq!(sink.written_to(TabId::test(2)), b"vlan 42 10.0.0.2");
+    }
+
+    #[test]
+    fn a_confirmation_does_not_answer_a_prompt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Net", &[("V", send("{prompt:Id}"))])]);
+        panel.set_active(Some(active(None)));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+        let _ = panel.update(Message::Confirmed, &sink);
+
+        assert!(sink.written().is_empty());
+        assert!(panel.pending.is_some(), "the prompt is still open");
+    }
+
+    #[test]
+    fn a_deleted_group_falls_back_to_the_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = SessionId::random();
+        let mut panel = group_panel(
+            &dir,
+            Vec::new(),
+            &[member(1, "sw1", session, true)],
+            &[session],
+        );
+        assert!(matches!(panel.send_to, SendChoice::Group(..)));
+
+        let store = TypedStore::<BroadcastGroup>::open(dir.path(), 3).expect("group store");
+        for id in store.list().expect("list") {
+            store.delete(id).expect("delete");
+        }
+        panel.refresh_groups();
+
+        assert_eq!(panel.send_to, SendChoice::ThisSession);
+        assert!(panel.groups.is_empty());
+    }
+
+    /// A session window of Session-list mode or a tab of Central mode, as the bar sees them.
+    mod follow {
+        use iced::window;
+        use transitus_core::settings::WindowMode;
+        use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
+
+        use super::super::*;
+        use crate::settings_screen::SettingsModel;
+        use crate::window_modes;
+        use crate::windows;
+        use crate::workspace::Content;
+
+        struct Rig {
+            modes: WindowModes,
+            settings: SettingsModel,
+            _dir: tempfile::TempDir,
+        }
+
+        impl Rig {
+            fn new(mode: WindowMode) -> Self {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let settings = SettingsModel::load(dir.path());
+                let (mut modes, _open) =
+                    WindowModes::new(mode, SharedEscapePolicy::new(EscapePolicy::default()));
+                let main = modes.main_window();
+                if let Some(workspace) = modes.workspace_mut(main) {
+                    workspace.close_all();
+                    workspace.take_events();
+                }
+                Self {
+                    modes,
+                    settings,
+                    _dir: dir,
+                }
+            }
+
+            fn open(&mut self, title: &str) -> (window::Id, TabId) {
+                let content = Content::Placeholder { kind: "x".into() };
+                let (placement, _task) = self.modes.open_session(title, None, content);
+                (placement.window, placement.tab)
+            }
+
+            fn focus(&mut self, id: window::Id) {
+                let message = window_modes::Message::Window(windows::Message::Event(
+                    id,
+                    window::Event::Focused,
+                ));
+                let _ = self.modes.update(message, &mut self.settings);
+            }
+
+            fn target(&self, sessions: &[TabId]) -> Option<TabId> {
+                ActiveSession::follow_tab(&self.modes, |tab| sessions.contains(&tab))
+            }
+        }
+
+        #[test]
+        fn session_list_mode_follows_the_focused_session_window() {
+            let mut rig = Rig::new(WindowMode::SessionList);
+            let (first, a) = rig.open("a");
+            let (second, b) = rig.open("b");
+            assert!(rig.modes.main_workspace().is_none(), "the list has no tabs");
+
+            rig.focus(first);
+            assert_eq!(rig.target(&[a, b]), Some(a));
+            rig.focus(second);
+            assert_eq!(rig.target(&[a, b]), Some(b));
+            rig.focus(first);
+            assert_eq!(rig.target(&[a, b]), Some(a));
+        }
+
+        #[test]
+        fn focusing_the_window_without_tabs_keeps_the_last_used_session() {
+            let mut rig = Rig::new(WindowMode::SessionList);
+            let (first, a) = rig.open("a");
+            let (second, b) = rig.open("b");
+            rig.focus(first);
+            rig.focus(second);
+
+            let main = rig.modes.main_window();
+            rig.focus(main);
+
+            assert_eq!(rig.target(&[a, b]), Some(b), "the most recently used one");
+            assert_eq!(rig.target(&[]), None);
+        }
+
+        #[test]
+        fn a_focused_window_without_a_session_tab_gives_way_to_the_next_one() {
+            let mut rig = Rig::new(WindowMode::SessionList);
+            let (first, a) = rig.open("a");
+            let (second, _other) = rig.open("not a session");
+            rig.focus(first);
+            rig.focus(second);
+
+            assert_eq!(rig.target(&[a]), Some(a));
+        }
+
+        #[test]
+        fn central_mode_uses_a_session_tab_that_is_not_the_active_one() {
+            let mut rig = Rig::new(WindowMode::Central);
+            let (main, session) = rig.open("router");
+            let (_, _notes) = rig.open("notes");
+            rig.focus(main);
+
+            assert_eq!(rig.target(&[session]), Some(session));
+        }
+    }
+
+    #[test]
+    fn invoke_runs_a_button_of_any_bar_against_the_given_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("lab"))]);
+        let prod = bar(
+            "Prod",
+            &[("Up", send("up")), ("Ping", send("ping {host}\\r"))],
+        );
+        let prod_id = prod.id;
+        let mut panel = panel_with(&dir, vec![lab, prod]);
+        panel.set_active(Some(active(None)));
+        let other = member(2, "sw2", SessionId::random(), true);
+        let sink = Recorder::with_sessions(vec![active(None), other]);
+        assert_ne!(panel.shown().map(|bar| bar.id), Some(prod_id));
+
+        let _ = panel
+            .invoke(TabId::test(2), prod_id, 1, &sink)
+            .expect("invoked");
+
+        assert_eq!(sink.written_to(TabId::test(2)), b"ping 10.0.0.2\r");
+        assert!(sink.written_to(TabId::test(1)).is_empty());
+        assert_eq!(panel.notice, None, "a call is not a click");
+    }
+
+    #[test]
+    fn invoke_says_why_a_button_cannot_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ops = bar(
+            "Ops",
+            &[("Ping", send("ping")), ("Ask", send("{prompt:Id}"))],
+        );
+        let ops_id = ops.id;
+        let mut panel = panel_with(&dir, vec![ops]);
+        let offline = member(3, "sw3", SessionId::random(), false);
+        let sink = Recorder::with_sessions(vec![active(None), offline]);
+        let tab = TabId::test(1);
+
+        let mut invoke = |tab, bar, index| panel.invoke(tab, bar, index, &sink).err();
+
+        assert_eq!(
+            invoke(tab, ButtonBarId::random(), 0),
+            Some(InvokeError::NoSuchBar)
+        );
+        assert_eq!(invoke(tab, ops_id, 2), Some(InvokeError::NoSuchButton));
+        assert_eq!(
+            invoke(TabId::test(9), ops_id, 0),
+            Some(InvokeError::NoSuchTab)
+        );
+        assert_eq!(
+            invoke(TabId::test(3), ops_id, 0),
+            Some(InvokeError::NotConnected)
+        );
+        assert_eq!(invoke(tab, ops_id, 1), Some(InvokeError::NeedsInput));
+        assert!(sink.written().is_empty(), "a refused call writes nothing");
+    }
+
+    #[test]
+    fn invoke_writes_up_to_a_delay_and_hands_back_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seq = bar("Seq", &[("Seq", send("a{delay:1s}b"))]);
+        let seq_id = seq.id;
+        let mut panel = panel_with(&dir, vec![seq]);
+        let sink = Recorder::with_sessions(vec![active(None)]);
+
+        let _rest = panel
+            .invoke(TabId::test(1), seq_id, 0, &sink)
+            .expect("invoked");
+
+        assert_eq!(sink.written(), b"a");
+    }
+
+    #[test]
+    fn invoke_runs_a_script_hook_and_reports_a_failing_one() {
+        struct Recording(std::rc::Rc<RefCell<Vec<String>>>);
+        impl ScriptHooks for Recording {
+            fn is_registered(&self, _hook: &ScriptHookId) -> bool {
+                true
+            }
+            fn run(
+                &self,
+                hook: &ScriptHookId,
+            ) -> Result<(), transitus_core::button_bar::HookError> {
+                self.0.borrow_mut().push(hook.0.clone());
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hook = ButtonAction::RunScriptHook(ScriptHookId("backup.lua".into()));
+        let ops = bar("Ops", &[("Backup", hook)]);
+        let ops_id = ops.id;
+        let mut panel = panel_with(&dir, vec![ops]);
+        let sink = Recorder::with_sessions(vec![active(None)]);
+        let ran = std::rc::Rc::new(RefCell::new(Vec::new()));
+
+        assert!(matches!(
+            panel.invoke(TabId::test(1), ops_id, 0, &sink),
+            Err(InvokeError::Failed(reason)) if reason == "The script engine is not available"
+        ));
+        panel.set_hooks(Box::new(Recording(ran.clone())));
+        let _ = panel
+            .invoke(TabId::test(1), ops_id, 0, &sink)
+            .expect("hook runs");
+
+        assert_eq!(*ran.borrow(), ["backup.lua"]);
     }
 
     /// The widget that holds keyboard focus after the panel's `focus_changed(true)` task ran

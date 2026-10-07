@@ -22,6 +22,7 @@ use transitus_script::api::{
 use transitus_vault::{EntryKind, Vault, VaultError};
 
 use super::Event;
+use crate::panels::button_bar_panel::InvokeError;
 use crate::panels::command_panel::OpenTabs;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
@@ -66,6 +67,8 @@ pub enum HostCall {
     /// The recent scrollback and the screen as one text, for wait-for.
     Text(api::TabId, Answer<String>),
     Broadcast(SendTarget<api::TabId>, Bytes, Answer<Vec<api::TabId>>),
+    /// Answered by the automation update, which holds the button bar panel.
+    InvokeButton(api::TabId, ButtonBarId, u32, Answer<()>),
 }
 
 /// The UI state a [`HostCall`] is answered from, borrowed from the app for one call.
@@ -87,6 +90,12 @@ impl HostCall {
                 reply.send(Err(ApiError::new(
                     ErrorKind::Unavailable,
                     "connecting is handled by the app",
+                )));
+            }
+            Self::InvokeButton(.., reply) => {
+                reply.send(Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "button bars are handled by the app",
                 )));
             }
             Self::Disconnect(tab, reply) => {
@@ -157,7 +166,7 @@ impl Live<'_> {
     }
 
     /// A terminal tab, or the error for a missing or remote display tab.
-    fn terminal(&self, tab: api::TabId) -> Result<TabId, ApiError> {
+    pub fn terminal(&self, tab: api::TabId) -> Result<TabId, ApiError> {
         match self.find(tab)? {
             (id, TabKind::Terminal) => Ok(id),
             (_, TabKind::RemoteDisplay) => Err(ApiError::invalid(
@@ -346,6 +355,23 @@ impl GuiHost {
     }
 }
 
+impl From<InvokeError> for ApiError {
+    fn from(error: InvokeError) -> Self {
+        match error {
+            InvokeError::NoSuchBar => ApiError::not_found("no such button bar"),
+            InvokeError::NoSuchButton => ApiError::not_found("the bar has no such button"),
+            InvokeError::NoSuchTab => ApiError::not_found("the tab is not a session"),
+            InvokeError::NotConnected => {
+                ApiError::new(ErrorKind::Unavailable, "the tab is not connected")
+            }
+            InvokeError::NeedsInput => {
+                ApiError::invalid("the button asks for values, which a script cannot give")
+            }
+            InvokeError::Failed(reason) => ApiError::new(ErrorKind::Unavailable, reason),
+        }
+    }
+}
+
 fn gui_gone() -> ApiError {
     ApiError::new(ErrorKind::Unavailable, "the GUI is not answering")
 }
@@ -397,20 +423,8 @@ impl Host for GuiHost {
         self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), reply))
     }
 
-    fn invoke_button(
-        &self,
-        _tab: api::TabId,
-        _bar: ButtonBarId,
-        _index: u32,
-    ) -> HostFuture<'_, ()> {
-        // 6-2's panel runs only the shown bar against the active tab; there is no entry point
-        // for another tab yet.
-        Box::pin(async {
-            Err(ApiError::new(
-                ErrorKind::Unavailable,
-                "invoking a button from the API is not supported yet",
-            ))
-        })
+    fn invoke_button(&self, tab: api::TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()> {
+        self.ask(move |reply| HostCall::InvokeButton(tab, bar, index, reply))
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {

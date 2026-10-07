@@ -6,7 +6,7 @@ A button bar is a named row of buttons in the **Button bars** panel at the botto
 
 ## Status
 
-There is no bar editor yet. Bars come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. Scripts can list and click bars through the [automation API](scripting.md) but cannot create them
+There is no bar editor yet. Bars come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script cannot answer a prompt, so invoking a button whose string has a `{prompt:...}` fails with an invalid request error. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`
 
 ## Quickstart: import a bar and click it
 
@@ -32,7 +32,23 @@ There is no bar editor yet. Bars come into Transitus by **Import**, from text on
 4. Connect to a session and click **Show version**. The string is typed into the active session
 5. Click **Ping a host**. The panel asks for **Address** with `10.0.0.1` filled in. Answer it, then choose **Send**
 
-Buttons that send a string are enabled only when the active tab is a connected terminal session in the main window. The panel never sends anywhere else. To send to several sessions use [Send to several sessions](broadcast.md)
+Buttons that send a string are enabled only when the target is a connected terminal session. To type a free line into several sessions use [Send to several sessions](broadcast.md)
+
+## Which session a button sends to
+
+The panel follows the window you are working in. The target is the active tab of the window that has focus, when that tab is a terminal session. In Session list mode the main window holds no tabs, so while it has focus (for example when you click the panel) the target stays the session window you used last. If the active tab of that window is not a terminal session, the panel uses another terminal tab of the same window
+
+### Send to a group
+
+When you have saved [groups](broadcast.md) in the send panel, a **Send to** list appears next to the bar picker. **This session** is the default. Choose **Group: name** to make every string button send to all open, connected sessions of that group
+
+- Each session gets the string with its own `{host}`, `{port}`, `{user}` and `{session}`, and a `{delay}` pauses each session on its own
+- A `{prompt:...}` is asked once and the answer goes to every session
+- Sessions of the group that are open but not connected are skipped, and the notice names them, for example `Sent to 2 sessions; not connected: sw3`
+- A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (5 by default)
+- If no session of the group is open, nothing is sent and the notice says so
+
+Script buttons run once, whatever **Send to** says
 
 ## Which bar shows
 
@@ -73,5 +89,6 @@ A script button names a library script by its path below the scripts folder, for
 | "The clipboard has no text to import" | Empty clipboard | Copy the bar text first |
 | "Not a button bar file: ..." | The text is not valid bar TOML, or a string does not parse | Fix the line the message names |
 | "Button bar file format N is not supported" | Wrong `format` | Use `format = 1` |
-| Buttons are greyed out | The active tab is not a connected terminal session | Select a connected tab |
+| Buttons are greyed out | The target is not a connected terminal session | Select a connected tab, or choose a group in **Send to** |
+| "No session of the group is open" | None of the group's saved sessions has an open tab | Connect to a session of the group |
 | "Not imported: button ... runs the script hook ..., which is not available" | The script is not in the library | Put it in the scripts folder, press **Refresh** in the Scripts panel, then import again |

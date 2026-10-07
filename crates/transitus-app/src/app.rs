@@ -186,7 +186,11 @@ impl App {
             .panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         {
-            bars.open(paths.data_dir(), app.session_lock.vault());
+            bars.open(
+                paths.config_dir(),
+                paths.data_dir(),
+                app.session_lock.vault(),
+            );
         }
         app.session_editor.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
@@ -581,6 +585,10 @@ impl App {
     /// against what is open now.
     fn route_command_panel(&mut self, message: command_panel::Message) {
         self.refresh_command_panel();
+        let groups_change = matches!(
+            message,
+            command_panel::Message::SaveGroup | command_panel::Message::DeleteGroup
+        );
         let Some(panel) = self
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
@@ -589,6 +597,13 @@ impl App {
         };
         if let Some(dispatch) = panel.update(message) {
             panel.delivered(dispatch.deliver(&self.sessions));
+        }
+        if groups_change
+            && let Some(bars) = self
+                .panels
+                .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        {
+            bars.refresh_groups();
         }
     }
 
@@ -700,19 +715,17 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Tells the button bar panel which session its buttons send to: the active tab of the
-    /// main window, when it is a session tab.
+    /// Tells the button bar panel which session its buttons send to (the session tab of the
+    /// focused window, see [`ActiveSession::follow`]) and which session tabs are open.
     fn sync_button_bar(&mut self) {
-        let active = self
-            .windows
-            .main_workspace()
-            .and_then(|workspace| workspace.active_tab())
-            .and_then(|tab| ActiveSession::from_sessions(tab.id(), &self.sessions));
+        let active = ActiveSession::follow(&self.windows, &self.sessions);
+        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions);
         if let Some(bars) = self
             .panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         {
             bars.set_active(active);
+            bars.set_open(open);
         }
     }
 

@@ -1704,6 +1704,42 @@ pub fn button_bars_store_error(error: &dyn Display) -> String {
     format!("The button bars could not be saved: {error}")
 }
 
+// 17-44 button bar targets
+pub const BUTTON_BARS_SEND_TO: &str = "Send to";
+pub const BUTTON_BARS_GROUP_NOT_OPEN: &str = "No session of the group is open";
+
+pub fn button_bars_send_to_label(choice: &crate::panels::button_bar_panel::SendChoice) -> String {
+    use crate::panels::button_bar_panel::SendChoice;
+    match choice {
+        SendChoice::ThisSession => "This session".to_owned(),
+        SendChoice::Group(_, name) => format!("Group: {name}"),
+    }
+}
+
+pub fn button_bars_confirm_title(button: &str, sessions: usize) -> String {
+    format!("Send {button} to {sessions} sessions?")
+}
+
+/// The notice after a click that reached several sessions or skipped some; `failure` is the
+/// last reason a session did not take the text.
+pub fn button_bars_group_sent(
+    sent: usize,
+    not_connected: &[String],
+    failure: Option<&str>,
+) -> String {
+    let mut notice = match sent {
+        1 => "Sent to 1 session".to_owned(),
+        sent => format!("Sent to {sent} sessions"),
+    };
+    if !not_connected.is_empty() {
+        notice.push_str(&format!("; not connected: {}", not_connected.join(", ")));
+    }
+    if let Some(reason) = failure {
+        notice.push_str(&format!("; failed: {reason}"));
+    }
+    notice
+}
+
 // 7-1 remote display
 pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
 pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";

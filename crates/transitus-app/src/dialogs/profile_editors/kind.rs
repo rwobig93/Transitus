@@ -1,31 +1,46 @@
 //! What the shell needs to know about a profile type ([`ProfileKind`]) and how it reads and
 //! writes the stores ([`ProfileStore`]).
 //!
-//! Every profile type is one `TypedStore` of 2-2 under `profiles/<kind>`. The delete guard lives
-//! here, not in the view: [`ProfileStore::delete`] looks at the saved sessions as they are *now*
-//! and refuses to remove a profile a session still points at unless the caller names what those
-//! sessions use instead. A session file that cannot be read stops the delete too, since it might
-//! be the one that points at the profile.
+//! Every profile type is one `TypedStore` of 2-2 (the terminal and algorithm profiles under
+//! `profiles/<kind>`, button bars under `button-bars`). The delete guard lives here, not in the
+//! view: [`ProfileStore::delete`] asks the kind's [`Usage`] who uses the profile *now* (the saved
+//! sessions that point at it, or for a bar the sessions that have it as their override) and
+//! refuses to remove it while someone does, unless the caller names what those sessions use
+//! instead. A session file that cannot be read stops the delete too, since it might be the one
+//! that points at the profile.
 
 use std::fmt::Debug;
 use std::io;
+use std::marker::PhantomData;
 use std::path::Path;
 
+use transitus_core::button_bar::BarAssignments;
 use transitus_core::model::{
-    ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId, KeepaliveProfile,
-    KeepaliveProfileId, ProtocolConfig, Rgb, Session, SessionId, SshConfigProfile,
-    SshConfigProfileId,
+    ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile, HighlightProfileId,
+    KeepaliveProfile, KeepaliveProfileId, ProtocolConfig, Rgb, Session, SessionId,
+    SshConfigProfile, SshConfigProfileId,
 };
-use transitus_core::storage::{LoadError, StoreError, StoredEntity, TypedStore};
+use transitus_core::storage::{
+    LoadError, Loaded, SingletonStore, StoreError, StoredEntity, TypedStore,
+};
 use transitus_ssh::profile::AlgorithmProfile;
 
-use super::defaults::ProfileDefaults;
+use super::defaults::{BarDefaults, DefaultFor, FileDefaults, ProfileDefaults};
 
 /// Rotating backups kept per profile, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
 
 /// A profile type the shell can list, create, rename, delete and make the default.
 pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
+    /// Where the default of this kind is kept.
+    type Defaults: DefaultFor<Self>;
+
+    /// Who uses profiles of this kind, which the delete guard follows.
+    type Usage: Usage<Self>;
+
+    /// Whether the shell offers "Duplicate" (the kind then implements [`Self::duplicate`]).
+    const DUPLICABLE: bool = false;
+
     /// The name shown in lists.
     fn name(&self) -> &str;
 
@@ -48,13 +63,28 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
         false
     }
 
-    /// The saved default of this kind.
-    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id>;
+    /// A copy of this profile named `name` with fresh ids; only asked of a [`Self::DUPLICABLE`]
+    /// kind.
+    fn duplicate(&self, name: String) -> Self {
+        Self::blank(name)
+    }
 
-    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>);
+    /// The default of this kind in `defaults.toml`. A kind whose [`Self::Defaults`] is not
+    /// [`FileDefaults`] keeps this answer.
+    fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
+        let _ = defaults;
+        None
+    }
+
+    fn set_default_of(defaults: &mut ProfileDefaults, id: Option<Self::Id>) {
+        let _ = (defaults, id);
+    }
 }
 
 impl ProfileKind for ColorProfile {
+    type Defaults = FileDefaults;
+    type Usage = SessionUsage<Self>;
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -115,6 +145,9 @@ impl ProfileKind for ColorProfile {
 }
 
 impl ProfileKind for HighlightProfile {
+    type Defaults = FileDefaults;
+    type Usage = SessionUsage<Self>;
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -152,6 +185,9 @@ impl ProfileKind for HighlightProfile {
 }
 
 impl ProfileKind for KeepaliveProfile {
+    type Defaults = FileDefaults;
+    type Usage = SessionUsage<Self>;
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -195,6 +231,9 @@ impl ProfileKind for KeepaliveProfile {
 /// (`SshSessionConfig::algorithm_profile`), which is what the delete guard follows. A new one
 /// starts from the built-in "Modern" lists, so it validates as it is.
 impl ProfileKind for SshConfigProfile {
+    type Defaults = FileDefaults;
+    type Usage = SessionUsage<Self>;
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -244,6 +283,41 @@ impl ProfileKind for SshConfigProfile {
     }
 }
 
+/// A button bar. No session field points at one: the sessions that use a bar are the ones with
+/// it as their override in the bar assignments (see [`BarUsage`]), and the default bar is kept
+/// there too ([`BarDefaults`]).
+impl ProfileKind for ButtonBar {
+    type Defaults = BarDefaults;
+    type Usage = BarUsage;
+
+    const DUPLICABLE: bool = true;
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn blank(name: String) -> Self {
+        Self {
+            id: ButtonBarId::random(),
+            name,
+            buttons: Vec::new(),
+            schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    fn duplicate(&self, name: String) -> Self {
+        Self {
+            id: ButtonBarId::random(),
+            name,
+            ..self.clone()
+        }
+    }
+}
+
 /// A stored profile as the list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileEntry<Id> {
@@ -282,10 +356,148 @@ impl From<io::Error> for DeleteError {
     }
 }
 
-/// The profile store of one kind, and the sessions store the delete guard reads.
+impl From<LoadError> for DeleteError {
+    fn from(err: LoadError) -> Self {
+        Self::Failed(err.to_string())
+    }
+}
+
+/// Who uses the profiles of a kind, and how to point them somewhere else.
+pub trait Usage<P: ProfileKind>: Sized {
+    fn open(data_root: &Path) -> io::Result<Self>;
+
+    /// The saved sessions that use `id`, by name. `Err` when a file that could say is unreadable.
+    fn users(&self, id: P::Id) -> Result<Vec<Referrer>, DeleteError>;
+
+    /// Points everything that uses `id` at `to` (`None` is "use default").
+    fn reassign(&self, id: P::Id, to: Option<P::Id>) -> Result<(), DeleteError>;
+}
+
+/// Profiles that a field of a saved session points at ([`ProfileKind::referenced_by`]).
+pub struct SessionUsage<P> {
+    sessions: TypedStore<Session>,
+    kind: PhantomData<fn() -> P>,
+}
+
+impl<P: ProfileKind> SessionUsage<P> {
+    fn referencing(&self, id: P::Id) -> Result<Vec<Session>, DeleteError> {
+        let mut found = Vec::new();
+        for session_id in self.sessions.list()? {
+            let Ok(loaded) = self.sessions.load(session_id) else {
+                return Err(DeleteError::SessionsUnreadable);
+            };
+            let session = loaded.into_value();
+            if P::referenced_by(&session) == Some(id) {
+                found.push(session);
+            }
+        }
+        found.sort_by_cached_key(|session| session.name.to_lowercase());
+        Ok(found)
+    }
+}
+
+impl<P: ProfileKind> Usage<P> for SessionUsage<P> {
+    fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
+            kind: PhantomData,
+        })
+    }
+
+    fn users(&self, id: P::Id) -> Result<Vec<Referrer>, DeleteError> {
+        Ok(self
+            .referencing(id)?
+            .into_iter()
+            .map(|session| Referrer {
+                id: session.id,
+                name: session.name,
+            })
+            .collect())
+    }
+
+    fn reassign(&self, id: P::Id, to: Option<P::Id>) -> Result<(), DeleteError> {
+        for mut session in self.referencing(id)? {
+            if P::reassign(&mut session, to) {
+                self.sessions.save(&session)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The sessions that have a bar as their override in the bar assignments. Overrides of sessions
+/// that no longer exist are not users, but are reassigned all the same.
+pub struct BarUsage {
+    sessions: TypedStore<Session>,
+    assignments: SingletonStore<BarAssignments>,
+}
+
+impl BarUsage {
+    fn overrides_of(&self, id: ButtonBarId) -> Result<Vec<SessionId>, DeleteError> {
+        let assignments = match self.assignments.load() {
+            Ok(loaded) => loaded.into_value(),
+            Err(LoadError::NotFound(_)) => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        Ok(assignments
+            .overrides
+            .iter()
+            .filter(|entry| entry.bar == id)
+            .map(|entry| entry.session)
+            .collect())
+    }
+}
+
+impl Usage<ButtonBar> for BarUsage {
+    fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
+            assignments: SingletonStore::open(data_root, BarAssignments::FILE_NAME, MAX_BACKUPS)?,
+        })
+    }
+
+    fn users(&self, id: ButtonBarId) -> Result<Vec<Referrer>, DeleteError> {
+        let mut found = Vec::new();
+        for session in self.overrides_of(id)? {
+            match self.sessions.load(session) {
+                Ok(loaded) => found.push(Referrer {
+                    id: session,
+                    name: loaded.into_value().name,
+                }),
+                Err(LoadError::NotFound(_)) => {}
+                Err(_) => return Err(DeleteError::SessionsUnreadable),
+            }
+        }
+        found.sort_by_cached_key(|referrer| referrer.name.to_lowercase());
+        Ok(found)
+    }
+
+    fn reassign(&self, id: ButtonBarId, to: Option<ButtonBarId>) -> Result<(), DeleteError> {
+        if self.overrides_of(id)?.is_empty() {
+            return Ok(());
+        }
+        // Re-read under the store's lock, so a change another process made meanwhile is kept.
+        self.assignments.update(|stored| {
+            let mut next = stored
+                .map(Loaded::into_value)
+                .unwrap_or_else(BarAssignments::new);
+            match to {
+                Some(bar) => next
+                    .overrides
+                    .iter_mut()
+                    .filter(|entry| entry.bar == id)
+                    .for_each(|entry| entry.bar = bar),
+                None => next.overrides.retain(|entry| entry.bar != id),
+            }
+            Ok::<_, DeleteError>((next, ()))
+        })
+    }
+}
+
+/// The profile store of one kind, and the [`Usage`] the delete guard reads.
 pub struct ProfileStore<P: ProfileKind> {
     profiles: TypedStore<P>,
-    sessions: TypedStore<Session>,
+    usage: P::Usage,
 }
 
 impl<P: ProfileKind> ProfileStore<P> {
@@ -293,7 +505,7 @@ impl<P: ProfileKind> ProfileStore<P> {
     pub fn open(data_root: &Path) -> io::Result<Self> {
         Ok(Self {
             profiles: TypedStore::open(data_root, MAX_BACKUPS)?,
-            sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
+            usage: <P::Usage as Usage<P>>::open(data_root)?,
         })
     }
 
@@ -323,29 +535,7 @@ impl<P: ProfileKind> ProfileStore<P> {
 
     /// The saved sessions that use `id`, by name. `Err` when a session file cannot be read.
     pub fn referrers(&self, id: P::Id) -> Result<Vec<Referrer>, DeleteError> {
-        Ok(self
-            .referencing_sessions(id)?
-            .into_iter()
-            .map(|session| Referrer {
-                id: session.id,
-                name: session.name,
-            })
-            .collect())
-    }
-
-    fn referencing_sessions(&self, id: P::Id) -> Result<Vec<Session>, DeleteError> {
-        let mut found = Vec::new();
-        for session_id in self.sessions.list()? {
-            let Ok(loaded) = self.sessions.load(session_id) else {
-                return Err(DeleteError::SessionsUnreadable);
-            };
-            let session = loaded.into_value();
-            if P::referenced_by(&session) == Some(id) {
-                found.push(session);
-            }
-        }
-        found.sort_by_cached_key(|session| session.name.to_lowercase());
-        Ok(found)
+        self.usage.users(id)
     }
 
     /// Deletes profile `id`.
@@ -355,30 +545,21 @@ impl<P: ProfileKind> ProfileStore<P> {
     /// is pointed there first and the profile is removed last, so a failure part way leaves
     /// every session with a profile that exists and the delete can simply be retried.
     pub fn delete(&self, id: P::Id, reassign: Option<Option<P::Id>>) -> Result<(), DeleteError> {
-        let users = self.referencing_sessions(id)?;
+        let users = self.usage.users(id)?;
+        let mut to = None;
         if !users.is_empty() {
-            let Some(to) = reassign else {
-                return Err(DeleteError::Referenced(
-                    users
-                        .iter()
-                        .map(|session| Referrer {
-                            id: session.id,
-                            name: session.name.clone(),
-                        })
-                        .collect(),
-                ));
+            let Some(choice) = reassign else {
+                return Err(DeleteError::Referenced(users));
             };
-            if let Some(target) = to
+            if let Some(target) = choice
                 && (target == id || self.profiles.load(target).is_err())
             {
                 return Err(DeleteError::ReplacementInvalid);
             }
-            for mut session in users {
-                if P::reassign(&mut session, to) {
-                    self.sessions.save(&session)?;
-                }
-            }
+            to = choice;
         }
+        // Also with no users, so a stale reference (a bar override of a deleted session) goes.
+        self.usage.reassign(id, to)?;
         self.profiles.delete(id)?;
         Ok(())
     }

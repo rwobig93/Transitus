@@ -9,13 +9,19 @@
 //! it and construct that in `Env::open` (`shell.rs`) instead of [`FileDefaults`]: nothing else
 //! changes. Whatever reads "use default" at connect time (`transitus_core::model::resolve`
 //! callers) has to read the same source.
+//!
+//! The shell does not name [`DefaultProfiles`] but [`DefaultFor`], the default of one type, which
+//! [`ProfileKind::Defaults`] picks per type: [`FileDefaults`] for the profiles above, and
+//! [`BarDefaults`] for button bars, whose default is `BarAssignments::default_bar`.
 
 use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use transitus_core::button_bar::BarAssignments;
 use transitus_core::model::{
-    ColorProfileId, HighlightProfileId, KeepaliveProfileId, SshConfigProfileId,
+    ButtonBar, ButtonBarId, ColorProfileId, HighlightProfileId, KeepaliveProfileId,
+    SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, SingletonStore, StoreError, Versioned};
 
@@ -133,6 +139,69 @@ impl DefaultProfiles for FileDefaults {
             }
         };
         Ok(())
+    }
+}
+
+/// The default of one profile type, as the shell reads and writes it. [`FileDefaults`] serves
+/// every type that keeps its default in `defaults.toml`; a type that keeps it elsewhere has its
+/// own source ([`BarDefaults`]), chosen by [`ProfileKind::Defaults`].
+pub trait DefaultFor<P: ProfileKind>: Sized {
+    fn open_for(data_root: &Path) -> io::Result<Self>;
+
+    fn get(&self) -> Option<P::Id>;
+
+    /// Makes `id` the default; `None` leaves no default.
+    fn set(&mut self, id: Option<P::Id>) -> Result<(), DefaultsError>;
+}
+
+impl<P: ProfileKind> DefaultFor<P> for FileDefaults {
+    fn open_for(data_root: &Path) -> io::Result<Self> {
+        Self::open(data_root)
+    }
+
+    fn get(&self) -> Option<P::Id> {
+        self.default_id::<P>()
+    }
+
+    fn set(&mut self, id: Option<P::Id>) -> Result<(), DefaultsError> {
+        self.set_default::<P>(id)
+    }
+}
+
+/// The default button bar, which lives in the bar assignments next to the per-session overrides
+/// (the button bar panel reads it from there), not in `defaults.toml`.
+pub struct BarDefaults {
+    store: SingletonStore<BarAssignments>,
+}
+
+impl DefaultFor<ButtonBar> for BarDefaults {
+    fn open_for(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            store: SingletonStore::open(data_root, BarAssignments::FILE_NAME, MAX_BACKUPS)?,
+        })
+    }
+
+    fn get(&self) -> Option<ButtonBarId> {
+        // Read each time: the panel or another process may have changed it since the dialog opened.
+        match self.store.load() {
+            Ok(loaded) => loaded.value().default_bar,
+            Err(LoadError::NotFound(_)) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, "the default button bar could not be read");
+                None
+            }
+        }
+    }
+
+    fn set(&mut self, id: Option<ButtonBarId>) -> Result<(), DefaultsError> {
+        // Re-read under the store's lock, so the overrides saved meanwhile are kept.
+        self.store.update(|stored| {
+            let mut next = stored
+                .map(transitus_core::storage::Loaded::into_value)
+                .unwrap_or_else(BarAssignments::new);
+            next.default_bar = id;
+            Ok::<_, DefaultsError>((next, ()))
+        })
     }
 }
 

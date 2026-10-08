@@ -44,8 +44,11 @@
 //!
 //! # Creating bars
 //!
-//! There is no bar editor yet: bars arrive through Import (an exported bar copied to the
-//! clipboard) and leave through Export.
+//! "Edit bars..." opens the Button bar tab of the profile editors dialog, where bars are created,
+//! renamed, duplicated and deleted and the default bar is chosen (its buttons are not editable
+//! yet). The dialog writes the stores itself; [`Message::Reload`] reads them again when it
+//! closes, and the watcher would catch up within its poll anyway. Bars also arrive through
+//! Import (an exported bar copied to the clipboard) and leave through Export.
 
 use std::collections::HashSet;
 use std::iter;
@@ -346,6 +349,10 @@ pub enum Message {
     DismissNotice,
     /// Time to look for bars and assignments changed by another process.
     Tick,
+    /// Open the bar editor (a tab of the profile editors dialog); `App` handles it.
+    EditBars,
+    /// Read every bar and the assignments again, as the bar editor may have changed any of them.
+    Reload,
 }
 
 impl std::fmt::Debug for Message {
@@ -366,6 +373,8 @@ impl std::fmt::Debug for Message {
             Self::ClipboardRead(text) => f.debug_tuple("ClipboardRead").field(text).finish(),
             Self::DismissNotice => f.write_str("DismissNotice"),
             Self::Tick => f.write_str("Tick"),
+            Self::EditBars => f.write_str("EditBars"),
+            Self::Reload => f.write_str("Reload"),
         }
     }
 }
@@ -640,8 +649,32 @@ impl ButtonBarPanel {
         let Some(repo) = &mut self.repo else {
             return;
         };
+        let changes = repo.edits.bar_changes();
+        let assignments = repo.edits.assignments_changed(repo.assignments.path());
+        self.apply_changes(changes, assignments);
+    }
+
+    /// Reads every bar and the assignments again. The changes the watcher has seen so far and
+    /// the assignments' file stamp are taken as read, so what the bar editor saved is not
+    /// applied a second time.
+    fn reload(&mut self) {
+        let Some(repo) = &mut self.repo else {
+            return;
+        };
+        let _seen = repo.edits.bar_changes();
+        repo.edits.assignments_written(repo.assignments.path());
+        let listed = repo.bars.list().unwrap_or_default();
+        self.bars.retain(|bar| listed.contains(&bar.id));
+        let changes = listed.into_iter().map(StoreChange::Changed).collect();
+        self.apply_changes(changes, true);
+    }
+
+    fn apply_changes(&mut self, changes: Vec<StoreChange<ButtonBarId>>, assignments: bool) {
+        let Some(repo) = &self.repo else {
+            return;
+        };
         let mut unreadable = 0;
-        for change in repo.edits.bar_changes() {
+        for change in changes {
             match change {
                 StoreChange::Changed(id) => match repo.bars.load(id) {
                     Ok(loaded) if !loaded.used_backup() => {
@@ -660,7 +693,7 @@ impl ButtonBarPanel {
                 StoreChange::Removed(id) => self.bars.retain(|known| known.id != id),
             }
         }
-        if repo.edits.assignments_changed(repo.assignments.path()) {
+        if assignments {
             match repo.assignments.load() {
                 Ok(loaded) if !loaded.used_backup() => self.assignments = loaded.into_value(),
                 Err(LoadError::NotFound(_)) => self.assignments = BarAssignments::new(),
@@ -681,6 +714,9 @@ impl ButtonBarPanel {
     pub fn update(&mut self, message: Message, sink: &dyn SendSink) -> Task<Message> {
         match message {
             Message::Tick => self.reload_external(),
+            Message::Reload => self.reload(),
+            // `App` opens the dialog before the panel sees this.
+            Message::EditBars => {}
             Message::Pressed(index) => return self.press(index, sink),
             Message::BarPicked(choice) => {
                 match self.active.as_ref().and_then(|active| active.session) {
@@ -1084,6 +1120,7 @@ impl ButtonBarPanel {
                 shown.then_some(Message::Export)
             ),
             key_small(strings::BUTTON_BARS_IMPORT, Some(Message::Import)).id(IMPORT_ID),
+            small_button(strings::BUTTON_BARS_EDIT, Some(Message::EditBars)),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center)
@@ -2343,6 +2380,74 @@ mod tests {
 
         assert!(panel.notice.is_some());
         assert_eq!(panel.assignments.default_bar, Some(lab.id));
+    }
+
+    /// Creates a bar called `name` and makes it the default through the profile editors dialog,
+    /// as a user does after "Edit bars...", and closes the dialog.
+    fn create_default_bar_in_the_dialog(dir: &tempfile::TempDir, name: &str) {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::dialogs::profile_editors::{self as editors, ProfileEditors, ProfileType};
+
+        let mut dialog = ProfileEditors::default();
+        dialog.set_data_dir(dir.path());
+        let _ = dialog.update(editors::Message::Open(ProfileType::ButtonBar));
+        for message in [
+            ShellMessage::New,
+            ShellMessage::Name(name.to_owned()),
+            ShellMessage::Save,
+            ShellMessage::ToggleDefault,
+        ] {
+            let _ = dialog.update(editors::Message::ButtonBar(message));
+        }
+        let _ = dialog.update(editors::Message::Close);
+        assert!(!dialog.is_open(), "closed");
+    }
+
+    #[test]
+    fn a_bar_created_in_the_editor_shows_after_a_reload_and_is_not_read_back_as_external() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = shown_panel(&dir, &[]);
+        assert!(panel.shown().is_none());
+
+        create_default_bar_in_the_dialog(&dir, "Ops");
+        let _ = panel.update(Message::Reload, &Recorder::default());
+
+        assert_eq!(names(&panel), ["Ops"]);
+        assert_eq!(panel.shown().map(|bar| bar.name.as_str()), Some("Ops"));
+        assert_eq!(
+            panel.assignments.default_bar,
+            panel.shown().map(|bar| bar.id)
+        );
+        assert_eq!(panel.notice, None);
+
+        // The assignments the dialog wrote were taken as read: a tick does not read them again
+        // over this in-memory change, and the watcher finding the new bar file reports nothing.
+        panel.assignments.default_bar = None;
+        for _ in 0..10 {
+            std::thread::sleep(FAST_POLL);
+            let _ = panel.update(Message::Tick, &Recorder::default());
+        }
+        assert_eq!(panel.assignments.default_bar, None);
+        assert_eq!(names(&panel), ["Ops"]);
+        assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn a_reload_drops_the_bar_the_editor_deleted_and_the_default_it_cleared() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+        outside_bars(&dir).delete(lab.id).expect("delete");
+        let mut cleared = BarAssignments::new();
+        cleared.default_bar = None;
+        outside_assignments(&dir).save(&cleared).expect("clear");
+
+        let _ = panel.update(Message::Reload, &Recorder::default());
+
+        assert!(panel.bars.is_empty());
+        assert_eq!(panel.assignments.default_bar, None);
+        assert!(panel.shown().is_none());
     }
 
     #[test]

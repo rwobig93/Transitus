@@ -14,7 +14,7 @@ use iced::widget::{button, column, container, row, scrollable, space, text, text
 use iced::{Element, Length};
 use transitus_core::storage::StoredEntity;
 
-use super::defaults::{DefaultProfiles, FileDefaults};
+use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, ProfileStore, Referrer};
 use crate::strings;
 use crate::widgets::key_button::key_button;
@@ -76,18 +76,19 @@ pub trait ProfileEditor: Sized {
 }
 
 /// The stores a shell works on: one type of profile, and the defaults.
-pub struct Env<P: ProfileKind, D: DefaultProfiles = FileDefaults> {
+pub struct Env<P: ProfileKind> {
     pub store: ProfileStore<P>,
-    pub defaults: D,
+    pub defaults: P::Defaults,
 }
 
-impl<P: ProfileKind> Env<P, FileDefaults> {
-    /// The stores under `data_root`. This is where the default source is chosen; see the
-    /// `defaults` module for swapping it once `UserSettings` has the fields.
+impl<P: ProfileKind> Env<P> {
+    /// The stores under `data_root`. The default source is the kind's own
+    /// ([`ProfileKind::Defaults`]); see the `defaults` module for swapping `defaults.toml` once
+    /// `UserSettings` has the fields.
     pub fn open(data_root: &Path) -> io::Result<Self> {
         Ok(Self {
             store: ProfileStore::open(data_root)?,
-            defaults: FileDefaults::open(data_root)?,
+            defaults: <P::Defaults as DefaultFor<P>>::open_for(data_root)?,
         })
     }
 }
@@ -128,6 +129,8 @@ pub enum ShellMessage<Id, Edit> {
     Save,
     /// Makes the open profile the default of its type, or clears it when it already is.
     ToggleDefault,
+    /// Opens an unsaved copy of the open profile (a [`ProfileKind::DUPLICABLE`] kind only).
+    Duplicate,
     Delete,
     /// The profile the sessions that use the profile being deleted get instead.
     Replacement(Option<Id>),
@@ -142,6 +145,8 @@ pub enum ShellMessage<Id, Edit> {
 pub enum Nav<Id> {
     Select(Id),
     New,
+    /// A copy of the open stored profile.
+    Duplicate,
     Close,
 }
 
@@ -208,7 +213,7 @@ pub struct Shell<E: ProfileEditor> {
 
 impl<E: ProfileEditor> Shell<E> {
     /// Reads the list and the default.
-    pub fn open<D: DefaultProfiles>(env: &Env<E::Profile, D>) -> Self {
+    pub fn open(env: &Env<E::Profile>) -> Self {
         let mut shell = Self {
             entries: Vec::new(),
             default: None,
@@ -220,12 +225,12 @@ impl<E: ProfileEditor> Shell<E> {
         shell
     }
 
-    fn refresh<D: DefaultProfiles>(&mut self, env: &Env<E::Profile, D>) {
+    fn refresh(&mut self, env: &Env<E::Profile>) {
         match env.store.list() {
             Ok(entries) => self.entries = entries,
             Err(err) => self.notice = Some(Notice::Error(strings::profile_store_error(&err))),
         }
-        self.default = env.defaults.default_id::<E::Profile>();
+        self.default = env.defaults.get();
     }
 
     #[cfg(test)]
@@ -307,11 +312,7 @@ impl<E: ProfileEditor> Shell<E> {
         })
     }
 
-    pub fn update<D: DefaultProfiles>(
-        &mut self,
-        message: MessageOf<E>,
-        env: &mut Env<E::Profile, D>,
-    ) -> Outcome {
+    pub fn update(&mut self, message: MessageOf<E>, env: &mut Env<E::Profile>) -> Outcome {
         match message {
             ShellMessage::Select(id) => return self.navigate(Nav::Select(id), env),
             ShellMessage::New => return self.navigate(Nav::New, env),
@@ -329,6 +330,10 @@ impl<E: ProfileEditor> Shell<E> {
             }
             ShellMessage::Save => self.save(env),
             ShellMessage::ToggleDefault => self.toggle_default(env),
+            ShellMessage::Duplicate if E::Profile::DUPLICABLE => {
+                return self.navigate(Nav::Duplicate, env);
+            }
+            ShellMessage::Duplicate => {}
             ShellMessage::Delete => self.begin_delete(env),
             ShellMessage::Replacement(choice) => {
                 if let Some(Confirm::Delete(ask)) = self.confirm.as_mut() {
@@ -347,11 +352,7 @@ impl<E: ProfileEditor> Shell<E> {
     }
 
     /// Goes to `nav`, asking first when that would drop unsaved changes.
-    pub fn navigate<D: DefaultProfiles>(
-        &mut self,
-        nav: Nav<IdOf<E>>,
-        env: &Env<E::Profile, D>,
-    ) -> Outcome {
+    pub fn navigate(&mut self, nav: Nav<IdOf<E>>, env: &Env<E::Profile>) -> Outcome {
         if self.is_dirty() {
             self.confirm = Some(Confirm::Discard(nav));
             return Outcome::Stay;
@@ -359,11 +360,7 @@ impl<E: ProfileEditor> Shell<E> {
         self.perform(nav, env)
     }
 
-    fn perform<D: DefaultProfiles>(
-        &mut self,
-        nav: Nav<IdOf<E>>,
-        env: &Env<E::Profile, D>,
-    ) -> Outcome {
+    fn perform(&mut self, nav: Nav<IdOf<E>>, env: &Env<E::Profile>) -> Outcome {
         self.confirm = None;
         self.notice = None;
         match nav {
@@ -371,6 +368,19 @@ impl<E: ProfileEditor> Shell<E> {
             Nav::New => {
                 let blank = E::Profile::blank(E::new_profile_name().to_owned());
                 self.current = Some(Current::new(blank, true));
+            }
+            Nav::Duplicate => {
+                let copy = self
+                    .current
+                    .as_ref()
+                    .filter(|current| !current.is_new)
+                    .map(|current| {
+                        let name = self.copy_name(current.base.name());
+                        current.base.duplicate(name)
+                    });
+                if let Some(copy) = copy {
+                    self.current = Some(Current::new(copy, true));
+                }
             }
             Nav::Select(id) => match env.store.load(id) {
                 Ok(profile) => self.current = Some(Current::new(profile, false)),
@@ -383,7 +393,21 @@ impl<E: ProfileEditor> Shell<E> {
         Outcome::Stay
     }
 
-    fn save<D: DefaultProfiles>(&mut self, env: &Env<E::Profile, D>) {
+    /// "<name> copy", or with a number when that is taken, so a copy saves as it is.
+    fn copy_name(&self, name: &str) -> String {
+        (1..)
+            .map(|n| strings::profile_copy_name(name, n))
+            .find(|candidate| {
+                let lowered = candidate.to_lowercase();
+                !self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.name.to_lowercase() == lowered)
+            })
+            .unwrap_or_default()
+    }
+
+    fn save(&mut self, env: &Env<E::Profile>) {
         self.notice = None;
         let Some(current) = self.current.as_mut() else {
             return;
@@ -414,7 +438,7 @@ impl<E: ProfileEditor> Shell<E> {
         self.refresh(env);
     }
 
-    fn toggle_default<D: DefaultProfiles>(&mut self, env: &mut Env<E::Profile, D>) {
+    fn toggle_default(&mut self, env: &mut Env<E::Profile>) {
         self.notice = None;
         let Some(current) = self.current.as_ref().filter(|current| !current.is_new) else {
             return;
@@ -425,7 +449,7 @@ impl<E: ProfileEditor> Shell<E> {
         } else {
             (Some(id), Notice::DefaultSet)
         };
-        match env.defaults.set_default::<E::Profile>(next) {
+        match env.defaults.set(next) {
             Ok(()) => {
                 self.default = next;
                 self.notice = Some(notice);
@@ -434,7 +458,7 @@ impl<E: ProfileEditor> Shell<E> {
         }
     }
 
-    fn begin_delete<D: DefaultProfiles>(&mut self, env: &Env<E::Profile, D>) {
+    fn begin_delete(&mut self, env: &Env<E::Profile>) {
         self.notice = None;
         let Some(current) = self.current.as_ref() else {
             return;
@@ -458,7 +482,7 @@ impl<E: ProfileEditor> Shell<E> {
         }
     }
 
-    fn confirm_delete<D: DefaultProfiles>(&mut self, env: &mut Env<E::Profile, D>) {
+    fn confirm_delete(&mut self, env: &mut Env<E::Profile>) {
         let Some(Confirm::Delete(ask)) = self.confirm.as_mut() else {
             return;
         };
@@ -476,8 +500,8 @@ impl<E: ProfileEditor> Shell<E> {
                 self.confirm = None;
                 self.current = None;
                 self.notice = Some(Notice::Deleted);
-                if env.defaults.default_id::<E::Profile>() == Some(id)
-                    && let Err(err) = env.defaults.set_default::<E::Profile>(None)
+                if env.defaults.get() == Some(id)
+                    && let Err(err) = env.defaults.set(None)
                 {
                     self.notice = Some(Notice::Error(strings::profile_defaults_error(&err)));
                 }
@@ -628,20 +652,30 @@ impl<E: ProfileEditor> Shell<E> {
                 } else {
                     strings::PROFILES_SET_DEFAULT
                 };
-                row![
+                let mut actions = row![
                     key_button(text(strings::EDITOR_SAVE))
                         .id(SAVE_ID)
                         .on_press(ShellMessage::Save),
                     key_button(text(default_label))
                         .on_press_maybe((!current.is_new).then_some(ShellMessage::ToggleDefault))
                         .style(button::secondary),
-                    space::horizontal(),
-                    key_button(text(strings::PROFILES_DELETE))
-                        .on_press(ShellMessage::Delete)
-                        .style(button::danger),
                 ]
-                .spacing(8)
-                .into()
+                .spacing(8);
+                if E::Profile::DUPLICABLE {
+                    actions = actions.push(
+                        key_button(text(strings::PROFILES_DUPLICATE))
+                            .on_press_maybe((!current.is_new).then_some(ShellMessage::Duplicate))
+                            .style(button::secondary),
+                    );
+                }
+                actions
+                    .push(space::horizontal())
+                    .push(
+                        key_button(text(strings::PROFILES_DELETE))
+                            .on_press(ShellMessage::Delete)
+                            .style(button::danger),
+                    )
+                    .into()
             }
         }
     }

@@ -6,7 +6,7 @@ A button bar is a named row of buttons in the **Button bars** panel at the botto
 
 ## Status
 
-There is no bar editor yet. Bars come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script cannot answer a prompt, so invoking a button whose string has a `{prompt:...}` fails with an invalid request error. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`
+Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar cannot be edited in the app yet: they come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script cannot answer a prompt, so invoking a button whose string has a `{prompt:...}` fails with an invalid request error. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`
 
 ## Quickstart: import a bar and click it
 
@@ -60,6 +60,20 @@ Script buttons run once, whatever **Send to** says
 
 A quick connect session has no override, so it always shows the default bar. Assignments are kept in `button-bar-assignments.toml` in the data folder, so assigning a bar never rewrites a session file. **Export** copies the shown bar to the clipboard as TOML
 
+## Managing bars
+
+**Edit bars...** in the panel opens the **Button bar** tab of the profile editors dialog (also reachable from the **Profiles** toolbar button). The list on the left holds your bars
+
+| Action | Effect |
+| --- | --- |
+| **New profile** | Starts an empty bar. Give it a name and choose **Save** |
+| Rename | Select a bar, change the **Name**, choose **Save**. Names are not case sensitive and must be unique |
+| **Duplicate** | Opens an unsaved copy named `<name> copy` (`<name> copy 2` when that is taken) with the same buttons. Choose **Save** to keep it |
+| **Set as default** / **Remove default** | Makes the selected bar the default, the bar shown to every session without its own choice, or clears it |
+| **Delete** | Removes the bar after a confirmation |
+
+Deleting a bar that sessions use as their own choice names those sessions and asks what they show instead: **Use default** or another bar. Deleting the default bar leaves no default; the panel then shows the first bar by name. The panel updates when you close the dialog
+
 ## What a button string can contain
 
 | Syntax | Meaning |
@@ -85,7 +99,7 @@ A script button names a library script by its path below the scripts folder, for
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "No button bars yet. Copy an exported bar and use Import." | Nothing imported | Copy bar text to the clipboard and choose **Import** |
+| "No button bars yet. Use Edit bars to create one, or copy an exported bar and use Import." | No bar exists | Choose **Edit bars...** to create one, or copy bar text to the clipboard and choose **Import** |
 | "The clipboard has no text to import" | Empty clipboard | Copy the bar text first |
 | "Not a button bar file: ..." | The text is not valid bar TOML, or a string does not parse | Fix the line the message names |
 | "Button bar file format N is not supported" | Wrong `format` | Use `format = 1` |

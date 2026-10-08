@@ -1123,6 +1123,7 @@ pub const PROFILES_DISCARD_PROMPT: &str = "Discard your changes?";
 pub const PROFILES_SET_DEFAULT: &str = "Set as default";
 pub const PROFILES_CLEAR_DEFAULT: &str = "Remove default";
 pub const PROFILES_DELETE: &str = "Delete";
+pub const PROFILES_DUPLICATE: &str = "Duplicate";
 pub const PROFILES_REASSIGN_AND_DELETE: &str = "Reassign and delete";
 pub const PROFILES_REPLACE_WITH: &str = "Those sessions will use";
 
@@ -1206,6 +1207,7 @@ pub const fn profile_type_label(ty: ProfileType) -> &'static str {
         ProfileType::Highlight => "Highlight",
         ProfileType::Keepalive => "Keepalive",
         ProfileType::SshConfig => "SSH algorithms",
+        ProfileType::ButtonBar => "Button bar",
     }
 }
 
@@ -1262,6 +1264,15 @@ pub fn profile_notice(notice: &Notice) -> String {
         Notice::DefaultCleared => "There is no default profile now".to_owned(),
         Notice::Deleted => "Deleted".to_owned(),
         Notice::Error(text) => text.clone(),
+    }
+}
+
+/// The name of the `n`th copy of `name` (the first is plain "copy").
+pub fn profile_copy_name(name: &str, n: usize) -> String {
+    if n == 1 {
+        format!("{name} copy")
+    } else {
+        format!("{name} copy {n}")
     }
 }
 
@@ -1848,13 +1859,24 @@ pub fn command_group_members(members: usize, skipped: usize) -> String {
 // 6-2 button bars
 pub const BUTTON_BARS_TITLE: &str = "Button bars";
 pub const BUTTON_BARS_ICON: &str = "Bb";
-pub const BUTTON_BARS_EMPTY: &str = "No button bars yet. Copy an exported bar and use Import.";
+pub const BUTTON_BARS_EMPTY: &str =
+    "No button bars yet. Use Edit bars to create one, or copy an exported bar and use Import.";
 pub const BUTTON_BARS_EMPTY_BAR: &str = "This bar has no buttons";
 pub const BUTTON_BARS_CHOOSE: &str = "Choose a bar";
 pub const BUTTON_BARS_USE_DEFAULT: &str = "Use default";
 pub const BUTTON_BARS_MAKE_DEFAULT: &str = "Make default";
 pub const BUTTON_BARS_EXPORT: &str = "Export";
 pub const BUTTON_BARS_IMPORT: &str = "Import";
+pub const BUTTON_BARS_EDIT: &str = "Edit bars...";
+pub const BAR_NEW_NAME: &str = "New button bar";
+pub const BAR_BUTTONS_HEADING: &str = "Buttons";
+pub const BAR_BUTTONS_READ_ONLY: &str = "The buttons cannot be edited here yet";
+pub const BAR_ACTION_SENDS_TEXT: &str = "sends text";
+pub const BAR_ACTION_RUNS_SCRIPT: &str = "runs a script";
+
+pub fn bar_button_summary(label: &str, action: &str) -> String {
+    format!("{label} ({action})")
+}
 pub const BUTTON_BARS_DISMISS: &str = "Dismiss";
 pub const BUTTON_BARS_SEND: &str = "Send";
 pub const BUTTON_BARS_CANCEL: &str = "Cancel";

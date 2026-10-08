@@ -9,8 +9,8 @@
 //!   it until `UserSettings` has the fields; see that module's docs);
 //! - [`shell`] is the state and view shared by every type: the list, name, save, delete,
 //!   set-as-default and the unsaved-changes prompt, generic over [`shell::ProfileEditor`];
-//! - [`color`], [`highlight`], [`keepalive`] and [`ssh_config`] are the per-type editors;
-//!   [`color_import`] reads scheme files for [`color`];
+//! - [`color`], [`highlight`], [`keepalive`], [`ssh_config`] and [`button_bar`] are the per-type
+//!   editors; [`color_import`] reads scheme files for [`color`];
 //! - this file is the thin iced shell: [`ProfileEditors`] owns the open dialog and draws it as a
 //!   modal over the app.
 //!
@@ -41,6 +41,7 @@
 //! The rendering of colors and highlights in sessions (4-2, 3-4, 5-11), which read the defaults
 //! chosen here; per-session profile selectors (4-8), which only offer what is stored here.
 
+pub mod button_bar;
 pub mod color;
 pub mod color_import;
 pub mod defaults;
@@ -184,6 +185,7 @@ profile_types! {
     Highlight => highlight::HighlightEditor,
     Keepalive => keepalive::KeepaliveEditor,
     SshConfig => ssh_config::SshConfigEditor,
+    ButtonBar => button_bar::ButtonBarEditor,
 }
 
 enum State {
@@ -444,7 +446,7 @@ pub fn toolbar<'a>() -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::{ColorProfile, HighlightProfile, KeepaliveProfile};
+    use transitus_core::model::{ButtonBar, ColorProfile, HighlightProfile, KeepaliveProfile};
 
     use super::color::{self as color_editor, Slot};
     use super::defaults::{DefaultProfiles, FileDefaults};
@@ -833,6 +835,61 @@ mod tests {
             editors.update(Message::Close).units(),
             0,
             "nothing remembered, nothing to focus"
+        );
+    }
+
+    #[test]
+    fn the_button_bar_tab_creates_a_bar_and_enter_saves_it_from_the_keyboard() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        assert!(matches!(editors.open(), Some(Open::ButtonBar(_))));
+        assert!(
+            view(&editors).tap(Named::Enter).is_empty(),
+            "no bar open: nothing to save"
+        );
+
+        let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+        let sent = view(&editors).tap(Named::Enter);
+        assert_eq!(names(&sent), ["ButtonBar(Save)"]);
+        apply(&mut editors, sent);
+
+        let store = ProfileStore::<ButtonBar>::open(dir.path()).expect("open");
+        assert_eq!(
+            store.list().expect("list").len(),
+            1,
+            "saved from the keyboard"
+        );
+    }
+
+    #[test]
+    fn on_the_button_bar_tab_tab_reaches_duplicate_between_set_as_default_and_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::Save));
+        let id = ProfileStore::<ButtonBar>::open(dir.path())
+            .expect("open")
+            .list()
+            .expect("list")[0]
+            .id;
+        let _ = editors.update(Message::ButtonBar(ShellMessage::Select(id)));
+        let mut ui = view(&editors);
+
+        let count = ui.focusables().len();
+        // 5 tabs, "New", one list entry, the name field, Save, set-as-default, Duplicate,
+        // Delete, Close.
+        assert!(count >= 13, "found {count} focusable controls");
+        let mut seen = Vec::new();
+        for _ in 0..count {
+            ui.tab();
+            seen.push(ui.focused_position().expect("something has focus"));
+        }
+        assert_eq!(
+            seen,
+            (0..count).collect::<Vec<_>>(),
+            "in order, none skipped"
         );
     }
 

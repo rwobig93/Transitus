@@ -420,10 +420,17 @@ impl App {
                     .map(Message::SessionEditor);
             }
             Message::ProfileEditors(message) => {
-                return self
+                let was_open = self.profile_editors.is_open();
+                let task = self
                     .profile_editors
                     .update(message)
                     .map(Message::ProfileEditors);
+                if was_open && !self.profile_editors.is_open() {
+                    // The dialog may have changed bars or assignments.
+                    let reload = self.route(Message::ButtonBar(button_bar_panel::Message::Reload));
+                    return Task::batch([task, reload]);
+                }
+                return task;
             }
             Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
@@ -453,6 +460,11 @@ impl App {
                 return self.session_effects(effects);
             }
             Message::CommandPanel(message) => self.route_command_panel(message),
+            Message::ButtonBar(button_bar_panel::Message::EditBars) => {
+                return self.route(Message::ProfileEditors(profile_editors::Message::Open(
+                    profile_editors::ProfileType::ButtonBar,
+                )));
+            }
             Message::ButtonBar(message) => {
                 let Some(bars) = self
                     .panels
@@ -1610,6 +1622,40 @@ mod tests {
         assert!(!app.profile_editors.is_open());
         let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
         assert!(app.profile_editors.is_open(), "Ctrl+Shift+A opens them");
+    }
+
+    #[test]
+    fn edit_bars_opens_the_bar_tab_and_closing_the_dialog_reloads_the_panel() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        let shown = |app: &mut App| {
+            app.panels
+                .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                .expect("panel")
+                .shown()
+                .map(|bar| bar.name.clone())
+        };
+        app.panels
+            .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+            .expect("panel")
+            .open(dir.path(), dir.path(), None);
+
+        let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBars));
+        assert!(app.profile_editors.is_open());
+        for message in [ShellMessage::New, ShellMessage::Save] {
+            let _ = app.update(Message::ProfileEditors(
+                profile_editors::Message::ButtonBar(message),
+            ));
+        }
+        assert_eq!(shown(&mut app), None, "the watcher has not looked yet");
+
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+
+        assert!(!app.profile_editors.is_open());
+        assert_eq!(shown(&mut app).as_deref(), Some(strings::BAR_NEW_NAME));
     }
 
     #[test]

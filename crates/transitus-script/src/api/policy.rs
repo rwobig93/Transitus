@@ -1,5 +1,5 @@
-use transitus_core::model::{ProtocolConfig, RdpChannelSettings, Session};
-use transitus_core::settings::LockedFields;
+use transitus_core::model::Session;
+use transitus_core::settings::{LockedFields, LockedSessionField, changed_locked_fields};
 
 use super::error::ApiError;
 
@@ -19,47 +19,29 @@ impl SessionPolicy {
 
     /// Checks `next` against `previous` (`None` when creating).
     pub fn check(&self, previous: Option<&Session>, next: &Session) -> Result<(), ApiError> {
-        let before = previous.map(|session| &session.protocol);
-        let after = &next.protocol;
-        if self.locked.proxy && before.and_then(ProtocolConfig::proxy) != after.proxy() {
-            return Err(locked("the jump host or proxy"));
+        match changed_locked_fields(&self.locked, previous, next).first() {
+            Some(field) => Err(locked(*field)),
+            None => Ok(()),
         }
-        let (old, new) = (channels(before), channels(Some(after)));
-        if self.locked.rdp_clipboard && old.clipboard != new.clipboard {
-            return Err(locked("RDP clipboard sharing"));
-        }
-        if self.locked.rdp_drive_redirection && old.drive != new.drive {
-            return Err(locked("RDP drive redirection"));
-        }
-        let reader = |c: &RdpChannelSettings| c.smartcard.as_ref().map(|s| s.reader.clone());
-        if self.locked.rdp_smartcard_redirection && reader(&old) != reader(&new) {
-            return Err(locked("RDP smart card redirection"));
-        }
-        let sign_in =
-            |c: &RdpChannelSettings| c.smartcard.as_ref().is_some_and(|s| s.sign_in_without_nla);
-        if self.locked.rdp_smartcard_nla_fallback && sign_in(&old) != sign_in(&new) {
-            return Err(locked("RDP smart card sign-in without NLA"));
-        }
-        Ok(())
     }
 }
 
-fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
-    match protocol {
-        Some(ProtocolConfig::Rdp(rdp)) => rdp.channels.clone(),
-        _ => RdpChannelSettings::default(),
-    }
-}
-
-fn locked(field: &str) -> ApiError {
-    ApiError::denied(format!("{field} is locked by the administrator policy"))
+fn locked(field: LockedSessionField) -> ApiError {
+    let name = match field {
+        LockedSessionField::Proxy => "the jump host or proxy",
+        LockedSessionField::RdpClipboard => "RDP clipboard sharing",
+        LockedSessionField::RdpDrive => "RDP drive redirection",
+        LockedSessionField::RdpSmartCard => "RDP smart card redirection",
+        LockedSessionField::RdpSmartCardSignIn => "RDP smart card sign-in without NLA",
+    };
+    ApiError::denied(format!("{name} is locked by the administrator policy"))
 }
 
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        ClipboardSharing, FolderId, ProxyRef, RdpDisplaySettings, RdpSecurity, RdpSessionConfig,
-        SessionId, TerminalSettings,
+        ClipboardSharing, FolderId, ProtocolConfig, ProxyRef, RdpChannelSettings,
+        RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SessionId, TerminalSettings,
     };
 
     use super::*;
@@ -126,6 +108,25 @@ mod tests {
 
         assert_eq!(create.kind, ErrorKind::PermissionDenied);
         assert_eq!(update.kind, ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn the_denial_names_the_locked_field() {
+        let policy = SessionPolicy::new(LockedFields {
+            rdp_drive_redirection: true,
+            ..LockedFields::default()
+        });
+        let drive = RdpChannelSettings {
+            drive: Some(transitus_core::model::RdpDriveShare::new("/share")),
+            ..RdpChannelSettings::default()
+        };
+
+        let denied = policy.check(None, &rdp(drive, None)).expect_err("locked");
+
+        assert_eq!(
+            denied.message,
+            "RDP drive redirection is locked by the administrator policy"
+        );
     }
 
     #[test]

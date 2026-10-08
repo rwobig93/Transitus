@@ -22,15 +22,13 @@ use transitus_rfb::session::{
     ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
     SessionHandle, SessionOptions,
 };
-use transitus_ssh::jump::{
-    ChainConnector, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
-};
+use transitus_ssh::jump::{ChainConnector, JumpHop, ProxyChain, ProxyHop, SessionLookup};
 use transitus_vault::{EntryKind, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use super::multimonitor::{MonitorSplit, SplitSink};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
-use crate::session::spec::endpoint;
+use crate::session::spec::{endpoint, session_chain};
 
 /// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
@@ -48,28 +46,21 @@ pub struct VncTarget {
 }
 
 impl VncTarget {
-    /// `None` when `session` is not a VNC session. `lookup` resolves jump-host sessions.
+    /// `None` when `session` is not a VNC session. `lookup` resolves jump-host sessions;
+    /// `locked_proxy` (the policy locks the proxy) ignores the session's own jump host.
     pub fn from_session<L: SessionLookup + ?Sized>(
         session: &Session,
         lookup: &L,
         proxy: &ProxyMode,
+        locked_proxy: bool,
     ) -> Option<Result<Self, String>> {
         let ProtocolConfig::Vnc(config) = &session.protocol else {
             return None;
         };
-        let default_proxy = matches!(proxy, ProxyMode::Custom(_));
-        let chain = if config.proxy.is_some() || default_proxy {
-            // 5-4's resolution: jump sessions, cycle checks and the app-wide proxy.
-            match ProxyChain::resolve_with(
-                session.id,
-                lookup,
-                &ResolveOptions::from_proxy_mode(proxy),
-            ) {
-                Ok(chain) => (!chain.hops().is_empty()).then_some(chain),
-                Err(err) => return Some(Err(err.to_string())),
-            }
-        } else {
-            None
+        // 5-4's resolution: jump sessions, cycle checks and the app-wide proxy.
+        let chain = match session_chain(session, lookup, proxy, locked_proxy) {
+            Ok(chain) => chain,
+            Err(err) => return Some(Err(err.to_string())),
         };
         Some(Ok(Self {
             title: session.name.clone(),
@@ -417,7 +408,7 @@ mod tests {
         let store: HashMap<SessionId, Session> =
             [(jump.id, jump.clone()), (target.id, target.clone())].into();
 
-        let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System)
+        let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System, false)
             .expect("a VNC session")
             .expect("resolves");
         assert_eq!(resolved.route(), "bastion -> kvm");
@@ -429,12 +420,19 @@ mod tests {
             &vnc(None, VncSecurityPreference::Auto),
             &store,
             &ProxyMode::System,
+            false,
         )
         .unwrap()
         .unwrap();
         assert!(direct.chain.is_none());
         assert!(direct.registry().contains(19));
-        assert!(VncTarget::from_session(&jump, &store, &ProxyMode::System).is_none());
+        assert!(VncTarget::from_session(&jump, &store, &ProxyMode::System, false).is_none());
+
+        let locked = VncTarget::from_session(&target, &store, &ProxyMode::System, true)
+            .expect("a VNC session")
+            .expect("resolves");
+        assert!(locked.chain.is_none());
+        assert_eq!(locked.route(), "10.0.0.5:5901");
     }
 
     #[test]

@@ -16,7 +16,9 @@ use transitus_core::model::{
     SshConfigProfileId, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
-use transitus_ssh::jump::{JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup};
+use transitus_ssh::jump::{
+    ChainError, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
+};
 
 use super::status_bar::Protocol;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
@@ -81,13 +83,15 @@ impl ConnectSpec {
         }
     }
 
-    /// A saved session. `lookup` resolves jump-host sessions; `proxy` is the app-wide proxy.
+    /// A saved session. `lookup` resolves jump-host sessions; `proxy` is the app-wide proxy;
+    /// `locked_proxy` (the policy locks the proxy) ignores the session's own jump host.
     pub fn from_session<L: SessionLookup + ?Sized>(
         session: &Session,
         lookup: &L,
         proxy: &ProxyMode,
+        locked_proxy: bool,
     ) -> Result<Self, SpecError> {
-        let chain = || resolve_chain(session, lookup, proxy);
+        let chain = || resolve_chain(session, lookup, proxy, locked_proxy);
         let target = match &session.protocol {
             ProtocolConfig::Ssh(ssh) => Target::Ssh(SshTarget {
                 host: ssh.host.clone(),
@@ -245,15 +249,66 @@ fn resolve_chain<L: SessionLookup + ?Sized>(
     session: &Session,
     lookup: &L,
     proxy: &ProxyMode,
+    locked_proxy: bool,
 ) -> Result<Option<ProxyChain>, SpecError> {
+    session_chain(session, lookup, proxy, locked_proxy)
+        .map_err(|err| SpecError::Chain(err.to_string()))
+}
+
+/// The chain of saved `session`: its own jump hosts and proxy, then the app-wide `proxy`. While
+/// the admin policy locks the proxy (`locked_proxy`) the session's own jump hosts are ignored
+/// and only the app-wide proxy applies, so a session file edited outside the app cannot route
+/// around the administrator's proxy. `None` is a direct connection.
+pub fn session_chain<L: SessionLookup + ?Sized>(
+    session: &Session,
+    lookup: &L,
+    proxy: &ProxyMode,
+    locked_proxy: bool,
+) -> Result<Option<ProxyChain>, ChainError> {
+    let own = session.protocol.proxy().is_some();
+    if locked_proxy && own {
+        tracing::info!("a session's own jump host was ignored: the policy locks the proxy");
+    }
     let default_proxy = matches!(proxy, ProxyMode::Custom(_));
-    if session.protocol.proxy().is_none() && !default_proxy {
+    if (locked_proxy || !own) && !default_proxy {
         return Ok(None);
     }
-    let chain =
-        ProxyChain::resolve_with(session.id, lookup, &ResolveOptions::from_proxy_mode(proxy))
-            .map_err(|err| SpecError::Chain(err.to_string()))?;
+    let options = ResolveOptions::from_proxy_mode(proxy);
+    let chain = if locked_proxy {
+        let lookup = WithoutOwnProxy {
+            inner: lookup,
+            target: session.id,
+        };
+        ProxyChain::resolve_with(session.id, &lookup, &options)?
+    } else {
+        ProxyChain::resolve_with(session.id, lookup, &options)?
+    };
     Ok((!chain.hops().is_empty()).then_some(chain))
+}
+
+/// A lookup that hands out session `target` without its own jump host or proxy, wherever the
+/// chain resolution reads it from.
+struct WithoutOwnProxy<'a, L: ?Sized> {
+    inner: &'a L,
+    target: SessionId,
+}
+
+impl<L: SessionLookup + ?Sized> SessionLookup for WithoutOwnProxy<'_, L> {
+    fn session(&self, id: SessionId) -> Result<Option<Session>, ChainError> {
+        let mut session = self.inner.session(id)?;
+        if id == self.target
+            && let Some(session) = &mut session
+        {
+            match &mut session.protocol {
+                ProtocolConfig::Ssh(config) => config.proxy = None,
+                ProtocolConfig::Telnet(config) => config.proxy = None,
+                ProtocolConfig::Rdp(config) => config.proxy = None,
+                ProtocolConfig::Vnc(config) => config.proxy = None,
+                ProtocolConfig::Serial(_) => {}
+            }
+        }
+        Ok(session)
+    }
 }
 
 /// `host:port`, bracketing IPv6 literals.
@@ -365,7 +420,8 @@ mod tests {
     fn a_saved_ssh_session_needs_a_username_and_connects_directly() {
         let session = ssh_session("core", None);
         let spec =
-            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System).unwrap();
+            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                .unwrap();
 
         assert_eq!(spec.protocol(), Protocol::Ssh);
         assert!(spec.needs_username());
@@ -387,7 +443,8 @@ mod tests {
         };
 
         let spec =
-            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System).unwrap();
+            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                .unwrap();
 
         assert_eq!(spec.terminal, session.terminal);
     }
@@ -397,11 +454,75 @@ mod tests {
         let jump = ssh_session("bastion", None);
         let target = ssh_session("inner", Some(ProxyRef::Session(jump.id)));
 
-        let spec =
-            ConnectSpec::from_session(&target, &store(&[&jump, &target]), &ProxyMode::System)
-                .unwrap();
+        let spec = ConnectSpec::from_session(
+            &target,
+            &store(&[&jump, &target]),
+            &ProxyMode::System,
+            false,
+        )
+        .unwrap();
 
         assert_eq!(spec.route().as_deref(), Some("bastion -> inner"));
+    }
+
+    #[test]
+    fn a_locked_proxy_connects_without_the_jump_host_of_the_session() {
+        let jump = ssh_session("bastion", None);
+        let target = ssh_session("inner", Some(ProxyRef::Session(jump.id)));
+        let sessions = store(&[&jump, &target]);
+
+        let locked =
+            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, true).unwrap();
+        let open =
+            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, false).unwrap();
+
+        assert_eq!(locked.route(), None);
+        assert_eq!(open.route().as_deref(), Some("bastion -> inner"));
+    }
+
+    #[test]
+    fn a_locked_proxy_keeps_only_the_app_wide_proxy() {
+        let jump = ssh_session("bastion", None);
+        let target = ssh_session("inner", Some(ProxyRef::Session(jump.id)));
+        let sessions = store(&[&jump, &target]);
+        let app_proxy = ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Socks,
+            host: "socks.corp".into(),
+            port: 1080,
+            credential: None,
+        });
+
+        let locked = ConnectSpec::from_session(&target, &sessions, &app_proxy, true).unwrap();
+        let open = ConnectSpec::from_session(&target, &sessions, &app_proxy, false).unwrap();
+
+        let route = locked.route().expect("through the app proxy");
+        assert!(
+            route.contains("socks.corp") && !route.contains("bastion"),
+            "{route}"
+        );
+        assert!(open.route().expect("chain").contains("bastion"));
+    }
+
+    #[test]
+    fn a_locked_proxy_also_ignores_the_jump_host_stored_for_a_telnet_session() {
+        let jump = ssh_session("bastion", None);
+        let mut target = ssh_session("switch", None);
+        target.protocol = ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "switch.lan".into(),
+            port: 23,
+            terminal_type: "xterm".into(),
+            credential: None,
+            proxy: Some(ProxyRef::Session(jump.id)),
+        });
+        let sessions = store(&[&jump, &target]);
+
+        let locked =
+            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, true).unwrap();
+        let open =
+            ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, false).unwrap();
+
+        assert_eq!(locked.route(), None);
+        assert!(open.route().is_some());
     }
 
     #[test]
@@ -412,7 +533,7 @@ mod tests {
             ssh.proxy = Some(ProxyRef::Session(b.id));
         }
 
-        let error = ConnectSpec::from_session(&a, &store(&[&a, &b]), &ProxyMode::System)
+        let error = ConnectSpec::from_session(&a, &store(&[&a, &b]), &ProxyMode::System, false)
             .expect_err("cycle");
 
         assert!(matches!(error, SpecError::Chain(text) if text.contains("cycle")));
@@ -430,7 +551,8 @@ mod tests {
             flow_control: FlowControl::None,
             credential: None,
         });
-        let spec = ConnectSpec::from_session(&serial, &store(&[]), &ProxyMode::System).unwrap();
+        let spec =
+            ConnectSpec::from_session(&serial, &store(&[]), &ProxyMode::System, false).unwrap();
         assert_eq!(spec.protocol(), Protocol::Serial);
         assert!(!spec.needs_username());
         assert_eq!(spec.endpoint(), "COM3");

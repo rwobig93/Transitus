@@ -13,10 +13,12 @@
 //! explicit PKCS#11 module override, whether that came from the user or
 //! from a locking policy).
 
+mod locks;
 mod merge;
 mod policy;
 mod user_settings;
 
+pub use locks::{LockedSessionField, changed_locked_fields, locked_fields};
 pub use merge::{
     DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields, resolve_settings,
 };

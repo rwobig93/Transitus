@@ -35,7 +35,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
 
-An administrator policy can lock the jump host field (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only
+An administrator policy can lock the jump host field (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host is ignored when it connects and only the administrator's proxy applies
 
 ## Open, reconnect and close
 

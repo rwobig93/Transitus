@@ -207,7 +207,8 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
     );
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
 
     // The terminal sessions' real chain connector: pinned host key, prompted password.
     let system = SystemConnector {
@@ -230,6 +231,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         data_dir: Some(dir.path()),
         vault: Some(Arc::new(Mutex::new(vault))),
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &chains,
     };
@@ -307,12 +309,14 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
     let no_chains = |_: &str| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &no_chains,
     };
@@ -359,12 +363,14 @@ async fn open_focus_tab(
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
     let no_chains = |_: &str| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &no_chains,
     };
@@ -590,12 +596,14 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
     let no_chains = |_: &str| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &no_chains,
     };

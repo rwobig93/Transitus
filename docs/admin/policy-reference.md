@@ -60,7 +60,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Session transcript logging default | `0` forbids transcript logging for every session and locks it off. `1` makes it the default for new sessions | Yes |
 | OSC 52 clipboard write | `Deny` blocks a program in a terminal from writing the clipboard, `Prompt` asks every time, `Allow` writes plain text silently and still asks for binary or control-character payloads. Reading the clipboard from a terminal is always denied and is not a setting | Yes |
 | Local automation API | `0` stops the API server from starting and locks the toggle off, `1` locks it on. See [local-api-policy.md](local-api-policy.md) | Yes |
-| Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field | Yes |
+| Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field, and a session's own jump host is ignored when it connects while the policy locks the proxy (only the policy proxy applies, even for a session file edited outside the app) | Yes |
 | Log level | Intended diagnostic log verbosity | No: the value is parsed and validated, but start-up logging uses `Info` and does not read it |
 | PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |

@@ -422,7 +422,7 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
-        match self.saved_spec(id, effective) {
+        match self.saved_spec(id, effective, locked) {
             Ok(spec) => self.connect_spec(spec, None, effective, locked, windows),
             Err(error) => self.refuse(&error),
         }
@@ -446,6 +446,7 @@ impl Sessions {
         &self,
         id: SessionId,
         effective: &EffectiveSettings,
+        locked: &LockedFields,
     ) -> Result<ConnectSpec, SpecError> {
         let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
         let store = TypedStore::<Session>::open(dir, STORE_BACKUPS)
@@ -455,7 +456,7 @@ impl Sessions {
             Err(LoadError::NotFound(_)) => return Err(SpecError::NotFound),
             Err(err) => return Err(SpecError::Chain(err.to_string())),
         };
-        ConnectSpec::from_session(&session, &store, &effective.proxy)
+        ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)
     }
 
     fn refuse(&mut self, error: &SpecError) -> Effects {
@@ -1017,7 +1018,7 @@ impl Sessions {
         let mut effects = Effects::none();
         for (tab, key) in tabs {
             let spec = match key.parse::<SessionKey>() {
-                Ok(SessionKey::Saved(id)) => self.saved_spec(id, effective),
+                Ok(SessionKey::Saved(id)) => self.saved_spec(id, effective, locked),
                 Ok(SessionKey::Quick(quick)) => ConnectSpec::quick(&quick, &effective.proxy),
                 Err(()) => continue,
             };

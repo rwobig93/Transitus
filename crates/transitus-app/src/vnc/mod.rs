@@ -149,6 +149,8 @@ pub struct ConnectEnv<'a> {
     pub data_dir: Option<&'a Path>,
     pub vault: Option<Arc<Mutex<Vault>>>,
     pub proxy: &'a ProxyMode,
+    /// The admin policy locks the proxy: a session's own jump host is ignored.
+    pub locked_proxy: bool,
     /// Admin policy (7-16): the trust layer refuses a changed server identity and the prompt
     /// offers no update.
     pub forbid_changed_identity_update: bool,
@@ -224,7 +226,7 @@ impl VncSessions {
                 return None;
             }
         };
-        let target = VncTarget::from_session(&session, &store, env.proxy)?;
+        let target = VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)?;
         Some(self.open(target, env, windows))
     }
 

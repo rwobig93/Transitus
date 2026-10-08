@@ -704,6 +704,7 @@ impl App {
                 window,
                 event.clone(),
                 self.settings.effective(),
+                self.settings.locked(),
                 &mut self.windows,
             );
             tasks.push(Task::batch([
@@ -1041,7 +1042,10 @@ impl App {
             // quick connect has no saved session and connects to the host directly.
             // 7-2: an RDP session opens a remote display tab instead.
             session_tree::Action::Connect(id) => {
-                if let Some(effects) = self.rdp.connect_saved(id, self.settings.effective()) {
+                if let Some(effects) =
+                    self.rdp
+                        .connect_saved(id, self.settings.effective(), self.settings.locked())
+                {
                     return self.rdp_effects(effects, true);
                 }
                 let before = self.sessions.tabs().count();
@@ -1114,6 +1118,7 @@ impl App {
             data_dir: sessions.data_dir(),
             vault: self.session_lock.vault(),
             proxy: &self.settings.effective().proxy,
+            locked_proxy: self.settings.locked().proxy,
             forbid_changed_identity_update: self
                 .settings
                 .effective()

@@ -12,7 +12,7 @@
 //! a save changes.
 
 use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, TerminalSettings};
-use transitus_core::settings::LockedFields;
+use transitus_core::settings::{LockedFields, LockedSessionField, locked_fields};
 
 use super::general::{GeneralForm, JumpDraft};
 use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
@@ -104,26 +104,20 @@ impl FieldPolicy {
     /// it. The session logging default locks the per-session logging choice. The RDP channel
     /// switches (7-4) lock the matching channel fields.
     pub fn from_settings(locked: &LockedFields) -> Self {
-        let mut policy = Self::default();
-        if locked.proxy {
-            policy.locked.push(FieldId::Jump);
-        }
+        let mut fields: Vec<FieldId> = locked_fields(locked)
+            .into_iter()
+            .map(|field| match field {
+                LockedSessionField::Proxy => FieldId::Jump,
+                LockedSessionField::RdpClipboard => FieldId::RdpClipboard,
+                LockedSessionField::RdpDrive => FieldId::RdpDrive,
+                LockedSessionField::RdpSmartCard => FieldId::RdpSmartCard,
+                LockedSessionField::RdpSmartCardSignIn => FieldId::RdpSmartCardSignIn,
+            })
+            .collect();
         if locked.session_logging_default {
-            policy.locked.push(FieldId::SessionLogging);
+            fields.push(FieldId::SessionLogging);
         }
-        if locked.rdp_clipboard {
-            policy.locked.push(FieldId::RdpClipboard);
-        }
-        if locked.rdp_drive_redirection {
-            policy.locked.push(FieldId::RdpDrive);
-        }
-        if locked.rdp_smartcard_redirection {
-            policy.locked.push(FieldId::RdpSmartCard);
-        }
-        if locked.rdp_smartcard_nla_fallback {
-            policy.locked.push(FieldId::RdpSmartCardSignIn);
-        }
-        policy
+        Self { locked: fields }
     }
 
     /// A policy locking exactly `fields`, for tests.

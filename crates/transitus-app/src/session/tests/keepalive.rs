@@ -137,7 +137,7 @@ async fn ssh_through_a_jump_host_sends_the_custom_payload_when_idle_and_not_whil
     let target = saved("inner", ssh_config(port, Some(ProxyRef::Session(jump.id))));
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System)
+    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System, false)
         .expect("chain")
         .with_username("alice");
     let mut h = profiles.harness(Some(&server));

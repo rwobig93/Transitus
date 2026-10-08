@@ -50,7 +50,7 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
 }
 
 fn target(security: RdpSecurity) -> RdpTarget {
-    RdpTarget::from_session(&saved(rdp(security, None)), &ProxyMode::System)
+    RdpTarget::from_session(&saved(rdp(security, None)), &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -104,7 +104,7 @@ fn keys_round_trip_and_are_never_terminal_session_keys() {
 #[test]
 fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
     let session = saved(rdp(RdpSecurity::TlsOnly, None));
-    let target = RdpTarget::from_session(&session, &ProxyMode::System)
+    let target = RdpTarget::from_session(&session, &ProxyMode::System, false)
         .expect("RDP")
         .expect("connectable");
     assert_eq!(target.key, RdpKey::Saved(session.id));
@@ -127,7 +127,7 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
             proxy: None,
         },
     ));
-    assert!(RdpTarget::from_session(&telnet, &ProxyMode::System).is_none());
+    assert!(RdpTarget::from_session(&telnet, &ProxyMode::System, false).is_none());
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn sessions_behind_a_proxy_are_refused_instead_of_connected_directly() {
     let proxy = ProxyRef::http("proxy", 3128, None);
     let session = saved(rdp(RdpSecurity::Nla, Some(proxy)));
     assert!(matches!(
-        RdpTarget::from_session(&session, &ProxyMode::System),
+        RdpTarget::from_session(&session, &ProxyMode::System, false),
         Some(Err(_))
     ));
     let app_proxy = ProxyMode::Custom(ProxyConfig {
@@ -153,6 +153,27 @@ fn sessions_behind_a_proxy_are_refused_instead_of_connected_directly() {
     assert!(matches!(
         RdpTarget::quick(&quick, &ProxyMode::System),
         Some(Ok(_))
+    ));
+}
+
+#[test]
+fn a_locked_proxy_ignores_the_jump_host_of_the_session_but_not_the_app_wide_proxy() {
+    let proxy = ProxyRef::http("proxy", 3128, None);
+    let session = saved(rdp(RdpSecurity::Nla, Some(proxy)));
+    let app_proxy = ProxyMode::Custom(ProxyConfig {
+        kind: ProxyKind::Socks,
+        host: "proxy".into(),
+        port: 1080,
+        credential: None,
+    });
+
+    assert!(matches!(
+        RdpTarget::from_session(&session, &ProxyMode::System, true),
+        Some(Ok(_))
+    ));
+    assert!(matches!(
+        RdpTarget::from_session(&session, &app_proxy, true),
+        Some(Err(_))
     ));
 }
 
@@ -276,12 +297,13 @@ fn a_user_disconnect_is_final_and_closing_the_tab_forgets_the_session() {
 
     let window = windows.main_window();
     let dir = tempfile::tempdir().expect("tempdir");
-    let (effective, _, _) =
+    let (effective, locked, _) =
         transitus_core::settings::load_effective(dir.path()).expect("default settings");
     let _ = rdp.on_workspace_event(
         window,
         workspace::Event::TabClosed { tab, session: None },
         &effective,
+        &locked,
         &mut windows,
     );
     assert!(!rdp.contains(tab));
@@ -448,7 +470,7 @@ fn smartcard_session(dir: &Path, sign_in: bool) -> RdpTarget {
         .expect("store")
         .save(&session)
         .expect("save");
-    RdpTarget::from_session(&session, &ProxyMode::System)
+    RdpTarget::from_session(&session, &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -685,7 +707,7 @@ fn clipboard_session(dir: &Path, sharing: transitus_core::model::ClipboardSharin
         .expect("store")
         .save(&session)
         .expect("save");
-    RdpTarget::from_session(&session, &ProxyMode::System)
+    RdpTarget::from_session(&session, &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -695,7 +717,7 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
     use transitus_core::model::ClipboardSharing;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let (effective, _, _) =
+    let (effective, locked, _) =
         transitus_core::settings::load_effective(dir.path()).expect("default settings");
     let mut rdp = RdpSessions::default();
     rdp.open_system(dir.path(), None, false);
@@ -706,6 +728,7 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
             window,
             workspace::Event::KeyboardGained { tab },
             &effective,
+            &locked,
             windows,
         )
         .task

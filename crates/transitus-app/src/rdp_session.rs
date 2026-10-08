@@ -54,7 +54,7 @@ use transitus_core::model::{
     CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelGate,
     RdpChannelSettings, RdpSecurity, Session, SessionId,
 };
-use transitus_core::settings::{EffectiveSettings, ProxyMode};
+use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
@@ -138,12 +138,21 @@ pub struct RdpTarget {
 
 impl RdpTarget {
     /// The target of a saved session; `None` when it is not an RDP session, an error text when
-    /// it cannot be connected.
-    pub fn from_session(session: &Session, proxy: &ProxyMode) -> Option<Result<Self, String>> {
+    /// it cannot be connected. While the admin policy locks the proxy (`locked_proxy`) the
+    /// session's own proxy is ignored and only the app-wide `proxy` applies.
+    pub fn from_session(
+        session: &Session,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<Self, String>> {
         let ProtocolConfig::Rdp(rdp) = &session.protocol else {
             return None;
         };
-        if rdp.proxy.is_some() || matches!(proxy, ProxyMode::Custom(_)) {
+        if locked_proxy && rdp.proxy.is_some() {
+            tracing::info!("a session's own jump host was ignored: the policy locks the proxy");
+        }
+        let own_proxy = rdp.proxy.is_some() && !locked_proxy;
+        if own_proxy || matches!(proxy, ProxyMode::Custom(_)) {
             return Some(Err(strings::RDP_PROXY_UNSUPPORTED.to_owned()));
         }
         Some(Ok(Self {
@@ -405,9 +414,10 @@ impl RdpSessions {
         &mut self,
         id: SessionId,
         effective: &EffectiveSettings,
+        locked: &LockedFields,
     ) -> Option<Effects> {
         let session = self.load(id)?;
-        let target = RdpTarget::from_session(&session, &effective.proxy)?;
+        let target = RdpTarget::from_session(&session, &effective.proxy, locked.proxy)?;
         self.gate = effective.rdp_channels;
         Some(self.ask_account(target, None))
     }
@@ -901,6 +911,7 @@ impl RdpSessions {
         window: window::Id,
         event: workspace::Event,
         effective: &EffectiveSettings,
+        locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
         self.gate = effective.rdp_channels;
@@ -924,7 +935,9 @@ impl RdpSessions {
                 });
                 Effects::task(read.unwrap_or_else(Task::none))
             }
-            workspace::Event::LayoutRestored => self.restore(window, &effective.proxy, windows),
+            workspace::Event::LayoutRestored => {
+                self.restore(window, &effective.proxy, locked.proxy, windows)
+            }
             workspace::Event::TerminalResized { .. } | workspace::Event::TabDraggedOut { .. } => {
                 Effects::none()
             }
@@ -980,6 +993,7 @@ impl RdpSessions {
         &mut self,
         window: window::Id,
         proxy: &ProxyMode,
+        locked_proxy: bool,
         windows: &mut WindowModes,
     ) -> Effects {
         let keys: Vec<(TabId, RdpKey)> = windows
@@ -997,7 +1011,7 @@ impl RdpSessions {
             let target = match key {
                 RdpKey::Saved(id) => self
                     .load(id)
-                    .and_then(|session| RdpTarget::from_session(&session, proxy)),
+                    .and_then(|session| RdpTarget::from_session(&session, proxy, locked_proxy)),
                 RdpKey::Quick { host, port } => RdpTarget::quick(
                     &QuickConnect {
                         protocol: QuickProtocol::Rdp,

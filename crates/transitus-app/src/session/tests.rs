@@ -12,6 +12,7 @@ use transitus_core::model::{
     TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
+use transitus_core::storage::TypedStore;
 use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
 use transitus_proto::transport::ConnectTarget;
 use transitus_serial::fake::FakeBackend;
@@ -119,6 +120,7 @@ fn serial_spec() -> ConnectSpec {
         &session,
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
+        false,
     )
     .expect("serial spec")
 }
@@ -382,7 +384,7 @@ async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
     let target = saved("inner", ssh_config(port, Some(ProxyRef::Session(jump.id))));
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System)
+    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System, false)
         .expect("chain")
         .with_username("alice");
     let mut h = system_harness(Some(&server), FakeBackend::new());
@@ -429,7 +431,8 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
     );
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System).expect("chain");
+    let spec =
+        ConnectSpec::from_session(&target, &store, &ProxyMode::System, false).expect("chain");
     assert!(spec.needs_username(), "the jump host needs a login");
     let mut h = system_harness(Some(&ssh), FakeBackend::new());
 
@@ -460,6 +463,47 @@ impl Connector for Recording {
             None,
         ))
     }
+}
+
+/// Saves a Telnet session with a proxy of its own (as a hand-edited, imported or scripted file
+/// would carry it) and connects it through the registry with the policy proxy lock set or not.
+fn route_of_saved_proxy_session(locked_proxy: bool) -> Option<String> {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let target = saved(
+        "switch",
+        ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "switch.lan".into(),
+            port: 23,
+            terminal_type: "vt100".into(),
+            credential: None,
+            proxy: Some(ProxyRef::http("proxy.lan", 3128, None)),
+        }),
+    );
+    let store = TypedStore::<Session>::open(h.dir.path(), 5).expect("store");
+    store.save(&target).expect("save");
+    h.sessions.set_data_dir(h.dir.path());
+    h.locked.proxy = locked_proxy;
+
+    let before: Vec<TabId> = h.sessions.tabs().collect();
+    let _ = h
+        .sessions
+        .connect_saved(target.id, &h.effective, &h.locked, &mut h.windows);
+    let tab = h
+        .sessions
+        .tabs()
+        .find(|tab| !before.contains(tab))
+        .expect("a session tab opened");
+    h.sessions
+        .status(tab)
+        .and_then(|status| status.route())
+        .map(str::to_owned)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_session_is_connected_without_its_proxy_while_the_policy_locks_the_proxy() {
+    let open = route_of_saved_proxy_session(false).expect("through its own proxy");
+    assert!(open.contains("proxy.lan"), "{open}");
+    assert_eq!(route_of_saved_proxy_session(true), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

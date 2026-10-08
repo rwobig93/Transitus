@@ -418,6 +418,27 @@ pub struct AlgorithmPolicy {
     pub allowed_profiles: Option<Vec<SshConfigProfileId>>,
 }
 
+impl AlgorithmPolicy {
+    /// Checks `profile` against the policy: a saved profile through
+    /// [`ProfileLibrary::select`], and a session's inline override (its id is
+    /// [`INLINE_PROFILE_ID`], which an allowed list does not normally name) the same way.
+    pub fn check(&self, profile: &AlgorithmProfile) -> Result<(), SelectError> {
+        if self.forbid_legacy && profile.allow_legacy {
+            return Err(SelectError::LegacyForbidden {
+                profile: profile.name.clone(),
+            });
+        }
+        if let Some(allowed) = &self.allowed_profiles
+            && !allowed.contains(&profile.id)
+        {
+            return Err(SelectError::NotAllowed {
+                profile: profile.name.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
 impl From<&SshAlgorithmPolicy> for AlgorithmPolicy {
     fn from(policy: &SshAlgorithmPolicy) -> Self {
         Self {
@@ -533,18 +554,7 @@ impl ProfileLibrary {
     ) -> Result<&AlgorithmProfile, SelectError> {
         let id = session_override.or(default).unwrap_or(MODERN_PROFILE_ID);
         let profile = self.get(id).ok_or(SelectError::UnknownProfile(id))?;
-        if policy.forbid_legacy && profile.allow_legacy {
-            return Err(SelectError::LegacyForbidden {
-                profile: profile.name.clone(),
-            });
-        }
-        if let Some(allowed) = &policy.allowed_profiles
-            && !allowed.contains(&id)
-        {
-            return Err(SelectError::NotAllowed {
-                profile: profile.name.clone(),
-            });
-        }
+        policy.check(profile)?;
         Ok(profile)
     }
 }
@@ -615,6 +625,33 @@ mod tests {
         assert!(AlgorithmProfile::try_from(&legacy).is_ok());
 
         assert!(AlgorithmProfile::try_from(&InlineAlgorithms::default()).is_err());
+    }
+
+    #[test]
+    fn the_admin_policy_applies_to_an_inline_override_like_to_a_profile() {
+        let modern = AlgorithmProfile::try_from(&inline_of(&AlgorithmProfile::modern())).unwrap();
+        let legacy =
+            AlgorithmProfile::try_from(&inline_of(&AlgorithmProfile::legacy_network_gear()))
+                .unwrap();
+        let forbid = AlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: None,
+        };
+        assert_eq!(forbid.check(&modern), Ok(()));
+        assert!(matches!(
+            forbid.check(&legacy),
+            Err(SelectError::LegacyForbidden { profile }) if profile == AlgorithmProfile::INLINE_NAME
+        ));
+
+        let listed = AlgorithmPolicy {
+            forbid_legacy: false,
+            allowed_profiles: Some(vec![MODERN_PROFILE_ID, LEGACY_NETWORK_GEAR_PROFILE_ID]),
+        };
+        assert!(
+            matches!(listed.check(&modern), Err(SelectError::NotAllowed { .. })),
+            "the same algorithms as an allowed profile are still not that profile"
+        );
+        assert_eq!(listed.check(&AlgorithmProfile::modern()), Ok(()));
     }
 
     fn stored(name: &str) -> StoredProfile {

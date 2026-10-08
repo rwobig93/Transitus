@@ -423,6 +423,41 @@ async fn forwarding_uses_the_configured_screen_and_local_display_override() {
 }
 
 #[tokio::test]
+async fn a_deferred_forwarder_contacts_the_local_server_only_when_x11_is_requested() {
+    let x = FakeXServer::start_tcp(true, None).await;
+    let X11Endpoint::Tcp { port, .. } = &x.endpoint else {
+        unreachable!()
+    };
+    let server = TestServer::start(password_behavior()).await;
+    let config = server.config("alice");
+    let forwarder = X11Forwarder::deferred(
+        X11ForwardConfig {
+            display_override: Some(format!("tcp:127.0.0.1:{port}")),
+            ..X11ForwardConfig::default()
+        },
+        X11Environment::default(),
+        &config,
+    );
+    assert!(matches!(forwarder.availability(), Err(X11Error::Closed)));
+    assert!(x.setups().is_empty(), "nothing is contacted up front");
+
+    let client = connect_forwarded(&server, config, &forwarder).await;
+    let _session = open(&client, &shell_with(&forwarder)).await;
+
+    assert!(forwarder.availability().is_ok());
+    assert_eq!(requested_cookies(&server).len(), 1);
+    assert_eq!(x.state.lock().unwrap().generates, [1], "untrusted");
+    let mut remote = open_x11(&server).await.expect("x11 accepted").into_stream();
+    remote
+        .write_all(&setup_with(&requested_cookie(&server)))
+        .await
+        .unwrap();
+    let mut answer = [0u8; 8];
+    bounded(remote.read_exact(&mut answer)).await.unwrap();
+    assert_eq!(answer[0], 1, "relayed to the local server");
+}
+
+#[tokio::test]
 async fn trusted_forwarding_relays_the_users_cookie_after_a_warning_and_still_spoofs() {
     let x = FakeXServer::start_tcp(false, Some(REAL)).await;
     let server = TestServer::start(password_behavior()).await;

@@ -4,16 +4,16 @@ Audience: end users who want to run graphical programs on an SSH host and see th
 
 X11 forwarding is off by default and is turned on per session. When it is on, a graphical program started in the SSH session opens its window on your local screen
 
-Status: the forwarding engine described here is implemented and the **SSH** tab of the session dialog stores the X11 choice, but connecting does not use it yet; see [Forwarding](forwarding.md#status). The steps below describe the behaviour once connections use it
+Status: untrusted forwarding works when the session connects. Trusted forwarding needs a confirmation each time the session connects, which is not available yet: a session set to **Trusted** connects without X11 and its status bar says so; see [Forwarding](forwarding.md#limits)
 
 ## Quickstart
 
 1. Have a local X server running (see [Local X server](#local-x-server))
-2. Open the session, choose the **SSH** tab and set **X11 forwarding** to **Untrusted** (or **Trusted**)
+2. Open the session, choose the **SSH** tab and set **X11 forwarding** to **Untrusted**
 3. Connect, then start a graphical program on the host, for example `xclock`
 4. The window opens on your desktop
 
-If anything stops forwarding from working, the session still connects and a warning tells you why
+If anything stops forwarding from working, the session still connects and a warning in its status bar tells you why. Transitus looks for the local X server when the session connects, so starting the X server and reconnecting is enough
 
 ## Local X server
 
@@ -39,7 +39,7 @@ If the server cannot be reached, Transitus shows a warning naming the address it
 | Untrusted | Show windows and receive input for its own windows only - the X server blocks reading other windows and injecting keystrokes into them | Yes |
 | Trusted | Everything you can do in your X server: read the screen, capture keystrokes, control other windows | No |
 
-Trusted mode gives the remote host full access to your local X server for as long as the connection is open. Choose it only for hosts you fully control. Selecting it asks for an explicit confirmation, and a warning is shown each time a session uses it
+Trusted mode gives the remote host full access to your local X server for as long as the connection is open. Choose it only for hosts you fully control. It will need an explicit confirmation each time a session connects, and a warning is shown whenever a session uses it. That confirmation is not available yet, so a session set to **Trusted** connects without X11
 
 Untrusted mode needs the X SECURITY extension in your X server. Some servers do not have it, including XWayland. Without it the session runs with no X11 and a warning says untrusted forwarding is unavailable. Transitus never switches to trusted mode on its own
 

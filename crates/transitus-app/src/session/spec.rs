@@ -3,9 +3,8 @@
 //!
 //! # Model gaps
 //!
-//! The 2-1 model has no SSH username, no auth order, no forwards/X11/agent-forwarding
-//! settings and no per-session logging or keepalive choice. The username is asked for once per
-//! session key and kept in memory ([`ConnectSpec::with_username`]); the rest uses safe
+//! The 2-1 model has no SSH username and no auth order. The username is asked for once per
+//! session key and kept in memory ([`ConnectSpec::with_username`]); the auth order uses safe
 //! defaults (see `transports`).
 
 use std::fmt;
@@ -13,9 +12,10 @@ use std::str::FromStr;
 
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod,
-    SshConfigProfileId, TelnetSessionConfig, TerminalSettings, TransferMode,
+    SshConfigProfileId, SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
+use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
     ChainError, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
 };
@@ -37,6 +37,12 @@ pub struct SshTarget {
     pub transfer_mode: TransferMode,
     /// Jump hosts and proxies before the destination; `None` connects directly.
     pub chain: Option<ProxyChain>,
+    /// Forwards, agent and X11 forwarding, inline algorithms and Kerberos delegation; all off
+    /// for a quick connect.
+    pub options: SshSessionOptions,
+    /// What the policy allows the session's forwards: loopback binds only until the connect
+    /// path sets the effective policy ([`ConnectSpec::with_forward_policy`]).
+    pub forward_policy: ForwardPolicy,
 }
 
 /// The protocol-specific part of a [`ConnectSpec`].
@@ -102,6 +108,8 @@ impl ConnectSpec {
                 algorithm_profile: ssh.algorithm_profile,
                 transfer_mode: ssh.transfer_mode,
                 chain: chain()?,
+                options: ssh.options.clone(),
+                forward_policy: ForwardPolicy::LOOPBACK_ONLY,
             }),
             ProtocolConfig::Telnet(telnet) => Target::Telnet {
                 config: telnet.clone(),
@@ -144,6 +152,8 @@ impl ConnectSpec {
                 algorithm_profile: None,
                 transfer_mode: TransferMode::default(),
                 chain,
+                options: SshSessionOptions::default(),
+                forward_policy: ForwardPolicy::LOOPBACK_ONLY,
             }),
             QuickProtocol::Telnet => Target::Telnet {
                 config: TelnetSessionConfig {
@@ -193,6 +203,14 @@ impl ConnectSpec {
             Target::Telnet { username, .. } => username.as_deref(),
             Target::Serial(_) => None,
         }
+    }
+
+    /// Sets the forwarding policy an SSH target connects under.
+    pub fn with_forward_policy(mut self, policy: ForwardPolicy) -> Self {
+        if let Target::Ssh(ssh) = &mut self.target {
+            ssh.forward_policy = policy;
+        }
+        self
     }
 
     pub fn with_username(mut self, name: impl Into<String>) -> Self {
@@ -447,6 +465,55 @@ mod tests {
                 .unwrap();
 
         assert_eq!(spec.terminal, session.terminal);
+    }
+
+    fn ssh_target(spec: &ConnectSpec) -> &SshTarget {
+        match &spec.target {
+            Target::Ssh(ssh) => ssh,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_ssh_options_of_a_saved_session_reach_the_spec_under_a_loopback_policy() {
+        let mut session = ssh_session("core", None);
+        let options = SshSessionOptions {
+            agent_forwarding: true,
+            delegate_credentials: true,
+            forwards: vec![transitus_core::model::PortForwardSpec::Dynamic {
+                bind_addr: "127.0.0.1".into(),
+                bind_port: 1080,
+                allow_non_loopback_bind: false,
+                socks_auth_required: false,
+            }],
+            ..SshSessionOptions::default()
+        };
+        if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
+            ssh.options = options.clone();
+        }
+
+        let spec =
+            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                .unwrap();
+        assert_eq!(ssh_target(&spec).options, options);
+        assert_eq!(
+            ssh_target(&spec).forward_policy,
+            ForwardPolicy::LOOPBACK_ONLY
+        );
+
+        let spec = spec.with_forward_policy(ForwardPolicy::DISABLED);
+        assert_eq!(ssh_target(&spec).forward_policy, ForwardPolicy::DISABLED);
+
+        let quick = ConnectSpec::quick(
+            &QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                host: "h".into(),
+                port: 22,
+            },
+            &ProxyMode::System,
+        )
+        .unwrap();
+        assert!(ssh_target(&quick).options.is_default());
     }
 
     #[test]

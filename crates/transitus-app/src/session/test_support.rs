@@ -500,6 +500,57 @@ impl russh::server::Handler for ServerHandler {
         Ok(())
     }
 
+    /// Logs `x11-req:<protocol>:<cookie>:<screen>` and grants it.
+    async fn x11_request(
+        &mut self,
+        channel: ChannelId,
+        _single_connection: bool,
+        x11_auth_protocol: &str,
+        x11_auth_cookie: &str,
+        x11_screen_number: u32,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.log(format!(
+            "x11-req:{x11_auth_protocol}:{x11_auth_cookie}:{x11_screen_number}"
+        ));
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn agent_request(
+        &mut self,
+        _channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        self.log("agent-req");
+        Ok(true)
+    }
+
+    /// Grants every remote forward (logged as `tcpip-forward:<address>:<port>`), giving port 0
+    /// a fixed stand-in; nothing listens on it.
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        self.log(format!("tcpip-forward:{address}:{port}"));
+        if *port == 0 {
+            *port = 40_000;
+        }
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        self.log(format!("cancel-tcpip-forward:{address}:{port}"));
+        Ok(true)
+    }
+
     /// Relays `direct-tcpip` like `sshd` does for a jump host.
     async fn channel_open_direct_tcpip(
         &mut self,
@@ -524,6 +575,105 @@ impl russh::server::Handler for ServerHandler {
             Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
         }
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake local X server
+// ---------------------------------------------------------------------------------------------
+
+/// Major opcode the fake X server gives its SECURITY extension.
+const X_SECURITY_OPCODE: u8 = 130;
+
+/// A local X server on 127.0.0.1 that accepts any connection, offers the SECURITY extension and
+/// records the trust level of every authorization it generates (1 is untrusted).
+pub struct FakeXServer {
+    pub port: u16,
+    trust_levels: Arc<Mutex<Vec<u32>>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl FakeXServer {
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let trust_levels: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let recorded = trust_levels.clone();
+        let accept = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve_x(stream, recorded.clone()));
+            }
+        });
+        Self {
+            port,
+            trust_levels,
+            accept,
+        }
+    }
+
+    /// The trust level of each authorization generated so far.
+    pub fn trust_levels(&self) -> Vec<u32> {
+        self.trust_levels.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeXServer {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+/// Little-endian replies to QueryExtension (98) and SECURITY GenerateAuthorization; other
+/// requests are ignored.
+async fn serve_x(mut stream: tokio::net::TcpStream, trust_levels: Arc<Mutex<Vec<u32>>>) {
+    use tokio::io::AsyncReadExt;
+    use transitus_ssh::x11::proto;
+
+    if proto::read_setup_request(&mut stream).await.is_err()
+        || stream.write_all(&[1, 0, 11, 0, 0, 0, 0, 0]).await.is_err()
+    {
+        return;
+    }
+    let mut sequence = 0u16;
+    let mut buffer = [0u8; 4096];
+    loop {
+        let request = match stream.read(&mut buffer).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => &buffer[..n],
+        };
+        let mut reply = match (request[0], request[1]) {
+            (98, _) => {
+                sequence += 1;
+                let mut reply = vec![0u8; 32];
+                reply[8] = 1;
+                reply[9] = X_SECURITY_OPCODE;
+                reply
+            }
+            (X_SECURITY_OPCODE, 1) => {
+                sequence += 1;
+                let name_len = usize::from(u16::from_le_bytes([request[4], request[5]]));
+                let data_len = usize::from(u16::from_le_bytes([request[6], request[7]]));
+                let values = 12 + proto::pad4(name_len) + proto::pad4(data_len);
+                let trust = u32::from_le_bytes(
+                    request[values + 4..values + 8]
+                        .try_into()
+                        .expect("trust level"),
+                );
+                trust_levels.lock().unwrap().push(trust);
+                let mut reply = vec![0u8; 48];
+                reply[4..8].copy_from_slice(&4u32.to_le_bytes());
+                reply[8..12].copy_from_slice(&1u32.to_le_bytes());
+                reply[12..14].copy_from_slice(&16u16.to_le_bytes());
+                reply[32..48].copy_from_slice(&[0x5a; 16]);
+                reply
+            }
+            _ => continue,
+        };
+        reply[0] = 1;
+        reply[2..4].copy_from_slice(&sequence.to_le_bytes());
+        if stream.write_all(&reply).await.is_err() {
+            return;
+        }
     }
 }
 

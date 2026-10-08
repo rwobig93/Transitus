@@ -244,6 +244,28 @@ struct Plan {
 }
 
 impl Plan {
+    fn new(config: X11ForwardConfig, source: Source, connect: &SshConnectConfig) -> Self {
+        Self {
+            config,
+            source,
+            probe: connect.probe.clone(),
+            events: connect.events.clone(),
+        }
+    }
+
+    /// An arm that never accepts a channel, so the first `x11-req` builds a real one.
+    fn idle_arm(&self) -> Arm {
+        Arm {
+            state: Err(X11Error::Closed),
+            fake_cookie: Zeroizing::new([0u8; COOKIE_LEN]),
+            requested: AtomicBool::new(false),
+            closed: watch::channel(true).0,
+            active: AtomicUsize::new(0),
+            probe: self.probe.clone(),
+            events: self.events.clone(),
+        }
+    }
+
     /// Builds a fresh arm: resolves and checks the local server and, for untrusted mode,
     /// obtains the untrusted cookie. A problem is kept as the arm's state.
     async fn build_arm(&self) -> Arm {
@@ -379,14 +401,27 @@ impl X11Forwarder {
         Self::build(config, Source::Fixed(server), connect).await
     }
 
+    /// Like [`X11Forwarder::new`] without the up-front check, for callers that cannot wait: the
+    /// local server is resolved and contacted when a session first requests X11, and a problem
+    /// is reported then as a warning. Until that request [`availability`](Self::availability)
+    /// reports [`X11Error::Closed`].
+    pub fn deferred(
+        config: X11ForwardConfig,
+        environment: X11Environment,
+        connect: &SshConnectConfig,
+    ) -> Self {
+        let plan = Plan::new(config, Source::Environment(environment), connect);
+        let idle = Arc::new(plan.idle_arm());
+        Self::with_arm(plan, idle)
+    }
+
     async fn build(config: X11ForwardConfig, source: Source, connect: &SshConnectConfig) -> Self {
-        let plan = Plan {
-            config,
-            source,
-            probe: connect.probe.clone(),
-            events: connect.events.clone(),
-        };
+        let plan = Plan::new(config, source, connect);
         let first = Arc::new(plan.build_arm().await);
+        Self::with_arm(plan, first)
+    }
+
+    fn with_arm(plan: Plan, first: Arc<Arm>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 plan,

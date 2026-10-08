@@ -10,20 +10,24 @@
 //! - Reconnect: off for SSH and Telnet (a silent reconnect could hide a host key change),
 //!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting").
 //! - Keepalive: the session's keepalive profile, else the app's default (profile editors).
-//! - Algorithms: the session's SSH profile, else the default, else "Modern", checked against the
-//!   admin algorithm policy (see [`AlgorithmRules`]).
-//! - Auth: every available method, the session's auth method first (see [`AuthFactory`]).
-//! - No agent forwarding, X11 forwarding or port forwards: the model has no settings for them.
+//! - Algorithms: the session's custom algorithm set, else its SSH profile, else the default,
+//!   else "Modern", each checked against the admin algorithm policy (see [`AlgorithmRules`]).
+//! - Auth: every available method, the session's auth method first (see [`AuthFactory`]);
+//!   Kerberos delegation only when the session (or the jump host's session) asks for it.
+//! - Agent forwarding, untrusted X11 forwarding and port forwards as the session asks, for the
+//!   destination only; trusted X11 is not started (its confirmation does not exist yet). Port
+//!   forwards start on every connect through [`SessionForwards`].
 //! - SSH jump hosts use the destination's username (hops have no username in the model).
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
-    CredentialRef, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig, SshAuthMethod,
-    SshConfigProfile, SshConfigProfileId,
+    CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig,
+    SshAuthMethod, SshConfigProfile, SshConfigProfileId, X11Mode,
 };
 use transitus_core::storage::TypedStore;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
@@ -54,11 +58,14 @@ use transitus_ssh::signer::{KeySource, KeySpec, LocalKeySigner};
 use transitus_ssh::smartcard::SmartCardSigner;
 use transitus_ssh::transport::SshTransport;
 use transitus_ssh::verifier::HostKeyVerifier;
+use transitus_ssh::x11::{X11Environment, X11ForwardConfig, X11Forwarder};
 use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
 use transitus_vault::Vault;
 
+use super::forwards::SessionForwards;
 use super::pump::PumpSources;
 use super::spec::{ConnectSpec, SshTarget, Target};
+use super::status_bar::Warning;
 use crate::dialogs::profile_editors::defaults::{DefaultProfiles, FileDefaults};
 
 // ---------------------------------------------------------------------------------------------
@@ -132,22 +139,31 @@ impl<T: Transport> Transport for ErrorCapture<T> {
 // ---------------------------------------------------------------------------------------------
 
 /// The live SSH client of a session, held weakly: it never keeps a closed connection alive.
-/// 5-7 (SFTP) and 5-12 (SCP) open their channels on it.
-#[derive(Clone, Debug, Default)]
-pub struct ClientTap(Arc<Mutex<Weak<SshClient>>>);
+/// 5-7 (SFTP) and 5-12 (SCP) open their channels on it; port forwards follow it
+/// ([`ClientTap::subscribe`]).
+#[derive(Clone, Debug)]
+pub struct ClientTap(Arc<watch::Sender<Weak<SshClient>>>);
+
+impl Default for ClientTap {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(Weak::new()).0))
+    }
+}
 
 impl ClientTap {
     fn set(&self, client: Option<&Arc<SshClient>>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-            client.map_or_else(Weak::new, Arc::downgrade);
+        self.0
+            .send_replace(client.map_or_else(Weak::new, Arc::downgrade));
     }
 
     /// The client while the connection is up.
     pub fn get(&self) -> Option<Arc<SshClient>> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .upgrade()
+        self.0.borrow().upgrade()
+    }
+
+    /// Sees every client the tap publishes (each connect and close); ends with the last tap.
+    pub fn subscribe(&self) -> watch::Receiver<Weak<SshClient>> {
+        self.0.subscribe()
     }
 }
 
@@ -199,6 +215,10 @@ pub struct Launch {
     pub ssh_client: Option<ClientTap>,
     /// The algorithm profile's standing legacy warning (SSH).
     pub legacy: Option<LegacyReport>,
+    /// Standing warnings known before connecting (an option that cannot be used).
+    pub warnings: Vec<Warning>,
+    /// The session's port forwards, started by the registry on each connect (SSH).
+    pub forwards: Option<SessionForwards>,
     /// Break/DTR/RTS for serial sessions.
     pub serial: Option<SerialControl>,
     /// SSH live-resource counters (clients, channels, tasks), for leak tests.
@@ -229,6 +249,8 @@ impl Launch {
             errors,
             ssh_client: None,
             legacy: None,
+            warnings: Vec::new(),
+            forwards: None,
             serial: None,
             ssh_probe: None,
         }
@@ -334,14 +356,27 @@ impl AuthFactory {
         })
     }
 
+    /// The Kerberos backend a registry gets when the sources include Kerberos; it delegates
+    /// the ticket only when the session asks for it.
+    pub fn kerberos(&self, delegate_credentials: bool) -> Option<KerberosBackend> {
+        self.sources.kerberos.then(|| {
+            KerberosBackend::system(KerberosConfig {
+                delegate_credentials,
+                ..KerberosConfig::default()
+            })
+        })
+    }
+
     /// The registry: agent keys first (5-1), then the credential's key and the default key
-    /// files, security keys (5-13), smart cards (5-14), Kerberos (5-10), the stored password
-    /// and finally a password prompt. Without an unlocked vault a stored credential cannot be
-    /// read, so the password is asked for instead.
+    /// files, security keys (5-13), smart cards (5-14), Kerberos (5-10, delegating the ticket
+    /// when `delegate_credentials`), the stored password and finally a password prompt.
+    /// Without an unlocked vault a stored credential cannot be read, so the password is asked
+    /// for instead.
     pub fn registry(
         &self,
         method: &SshAuthMethod,
         credential: Option<CredentialRef>,
+        delegate_credentials: bool,
     ) -> AuthRegistry {
         let mut registry = AuthRegistry::standard(Self::order(method));
         let credentials = self.credentials();
@@ -381,8 +416,8 @@ impl AuthFactory {
         if self.sources.smart_card {
             self.register_smart_card(&mut registry);
         }
-        if self.sources.kerberos {
-            registry.register_gssapi(Arc::new(KerberosBackend::system(KerberosConfig::default())));
+        if let Some(kerberos) = self.kerberos(delegate_credentials) {
+            registry.register_gssapi(Arc::new(kerberos));
         }
         if let (Some(credential), Some(provider)) = (credential, credentials) {
             registry.register_password(PasswordSource::Credential {
@@ -502,6 +537,24 @@ impl ProfileSet {
             .select(self.ssh_default, session_override, &self.rules.profiles)
             .map_err(|err| err.to_string())
     }
+
+    /// The algorithms a session (or jump host) connects with: its custom set when it has one,
+    /// validated like a saved profile and under the same admin policy, else its profile.
+    pub fn algorithms(
+        &self,
+        profile: Option<SshConfigProfileId>,
+        custom: Option<&InlineAlgorithms>,
+    ) -> Result<Cow<'_, AlgorithmProfile>, String> {
+        let Some(custom) = custom else {
+            return self.ssh_profile(profile).map(Cow::Borrowed);
+        };
+        let custom = AlgorithmProfile::try_from(custom).map_err(|err| err.to_string())?;
+        self.rules
+            .profiles
+            .check(&custom)
+            .map_err(|err| err.to_string())?;
+        Ok(Cow::Owned(custom))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -528,15 +581,52 @@ impl SshShared {
         host: &str,
         port: u16,
         profile: Option<SshConfigProfileId>,
+        custom: Option<&InlineAlgorithms>,
     ) -> Result<SshConnectConfig, String> {
         let mut config = SshConnectConfig::new(host, port, self.username.clone());
         self.profiles
-            .ssh_profile(profile)?
+            .algorithms(profile, custom)?
             .apply_to(&mut config, &self.profiles.rules.host_keys)
             .map_err(|err| err.to_string())?;
         config.keepalive = self.keepalive.clone();
         config.events = self.events.clone();
         Ok(config)
+    }
+
+    /// The destination's config: its algorithms, agent and X11 forwarding.
+    fn destination_config(
+        &self,
+        host: &str,
+        port: u16,
+        destination: &Destination,
+    ) -> Result<SshConnectConfig, String> {
+        let mut config =
+            self.config(host, port, destination.profile, destination.custom.as_ref())?;
+        config.agent_forwarding = destination.agent_forwarding;
+        if let Some(x11) = &destination.x11 {
+            x11.attach(&mut config);
+        }
+        Ok(config)
+    }
+}
+
+/// What the destination of an SSH session asks for beyond what a jump host gets.
+#[derive(Clone, Default)]
+struct Destination {
+    profile: Option<SshConfigProfileId>,
+    custom: Option<InlineAlgorithms>,
+    agent_forwarding: bool,
+    /// Untrusted X11 forwarding; `None` when off or when it cannot be used.
+    x11: Option<X11Forwarder>,
+}
+
+impl Destination {
+    /// The session request with X11 forwarding when the destination has it.
+    fn request(&self, request: SessionRequest) -> SessionRequest {
+        match &self.x11 {
+            Some(x11) => request.with_x11(x11),
+            None => request,
+        }
     }
 }
 
@@ -553,10 +643,12 @@ impl ChainEnvironment for AppChainEnv {
                     &hop.host,
                     hop.port,
                     ssh.and_then(|ssh| ssh.algorithm_profile),
+                    ssh.and_then(|ssh| ssh.options.algorithm_override.as_ref()),
                 )
                 .map_err(HopSetupError)?;
             let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| ssh.auth_method.clone());
-            let registry = self.0.auth.registry(&method, hop.credential);
+            let delegate = ssh.is_some_and(|ssh| ssh.options.delegate_credentials);
+            let registry = self.0.auth.registry(&method, hop.credential, delegate);
             Ok(SshHopSetup::new(
                 config,
                 self.0.verifier.clone(),
@@ -583,7 +675,7 @@ pub struct ChainSshTransport {
     connector: ChainConnector,
     chain: ProxyChain,
     shared: SshShared,
-    profile: Option<SshConfigProfileId>,
+    destination: Destination,
     registry: AuthRegistry,
     request: SessionRequest,
     live: ClientSlot,
@@ -664,7 +756,7 @@ impl Transport for ChainSshTransport {
             };
             let config = self
                 .shared
-                .config(&host, port, self.profile)
+                .destination_config(&host, port, &self.destination)
                 .map_err(TransportError::Connect)?;
             let setup = SshHopSetup::new(
                 config,
@@ -865,21 +957,60 @@ impl SystemConnector {
             .clone()
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| "no username".to_owned())?;
+        let options = &ssh.options;
         let profiles = self.profiles(keepalive);
-        let legacy = profiles.ssh_profile(ssh.algorithm_profile)?.legacy_report();
+        let legacy = profiles
+            .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
+            .legacy_report();
         let shared = self.shared(&username, profiles);
-        let registry = self.env.auth.registry(&ssh.auth_method, ssh.credential);
-        let request = SessionRequest::shell(PtyRequest {
-            cols: u32::from(cols),
-            rows: u32::from(rows),
-            ..PtyRequest::default()
-        })
-        .inherit_locale();
+        let registry = self.env.auth.registry(
+            &ssh.auth_method,
+            ssh.credential,
+            options.delegate_credentials,
+        );
+        let mut destination = Destination {
+            profile: ssh.algorithm_profile,
+            custom: options.algorithm_override.clone(),
+            agent_forwarding: options.agent_forwarding,
+            x11: None,
+        };
+        // The direct connection's config; a chain builds the destination's on each connect.
+        let mut config = shared.destination_config(&ssh.host, ssh.port, &destination)?;
+        if ssh.chain.is_some() {
+            config.probe = self.env.chain_probe.clone();
+        }
+        let mut warnings = Vec::new();
+        match options.x11.mode {
+            X11Mode::Off => {}
+            X11Mode::Untrusted => {
+                // Trusted mode is never derived from this: it needs its own confirmation.
+                let x11 = X11Forwarder::deferred(
+                    X11ForwardConfig {
+                        trusted: false,
+                        trusted_confirmed: false,
+                        screen: options.x11.screen,
+                        display_override: options.x11.display_override.clone(),
+                    },
+                    X11Environment::from_process(),
+                    &config,
+                );
+                x11.attach(&mut config);
+                destination.x11 = Some(x11);
+            }
+            X11Mode::Trusted => warnings.push(Warning::X11TrustedNotConfirmed),
+        }
+        let request = destination.request(
+            SessionRequest::shell(PtyRequest {
+                cols: u32::from(cols),
+                rows: u32::from(rows),
+                ..PtyRequest::default()
+            })
+            .inherit_locale(),
+        );
         let ssh_events = shared.events.subscribe();
         let tap = ClientTap::default();
         let mut launch = match &ssh.chain {
             None => {
-                let config = shared.config(&ssh.host, ssh.port, ssh.algorithm_profile)?;
                 let probe = config.probe.clone();
                 let transport = SshTransport::new(
                     config,
@@ -905,7 +1036,7 @@ impl SystemConnector {
                 let transport = ChainSshTransport {
                     connector: self.chain_connector(shared.clone()),
                     chain: chain.clone(),
-                    profile: ssh.algorithm_profile,
+                    destination,
                     shared,
                     registry,
                     request,
@@ -927,8 +1058,14 @@ impl SystemConnector {
             }
         };
         launch.sources.ssh_events = Some(ssh_events);
+        launch.forwards = (!options.forwards.is_empty()).then(|| SessionForwards {
+            tap: tap.clone(),
+            specs: options.forwards.clone(),
+            policy: ssh.forward_policy,
+        });
         launch.ssh_client = Some(tap);
         launch.legacy = Some(legacy);
+        launch.warnings = warnings;
         Ok(launch)
     }
 
@@ -1070,15 +1207,128 @@ mod tests {
         assert_eq!(existing_files(None, &DEFAULT_KEYS).count(), 0);
     }
 
-    #[test]
-    fn a_prompt_only_registry_plans_password_after_none() {
-        let factory = AuthFactory {
-            sources: AuthSources::prompts_only(),
+    fn factory(sources: AuthSources) -> AuthFactory {
+        AuthFactory {
+            sources,
             vault: None,
             counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
             pkcs11_module: None,
-        };
-        let registry = factory.registry(&SshAuthMethod::Password, Some(CredentialRef::random()));
+        }
+    }
+
+    #[test]
+    fn kerberos_delegates_the_ticket_only_when_the_session_asks() {
+        let with_kerberos = factory(AuthSources {
+            kerberos: true,
+            ..AuthSources::prompts_only()
+        });
+        for delegate in [false, true] {
+            let backend = with_kerberos
+                .kerberos(delegate)
+                .expect("kerberos is a source");
+            assert_eq!(backend.config().delegate_credentials, delegate);
+        }
+        assert!(
+            factory(AuthSources::prompts_only())
+                .kerberos(true)
+                .is_none(),
+            "no Kerberos source, no backend"
+        );
+    }
+
+    fn custom(profile: &AlgorithmProfile) -> InlineAlgorithms {
+        let stored = profile.to_core();
+        InlineAlgorithms {
+            compression: stored.compression_enabled(),
+            kex: stored.kex,
+            host_key_algorithms: stored.host_key_algorithms,
+            ciphers: stored.ciphers,
+            macs: stored.macs,
+            allow_legacy: stored.allow_legacy,
+        }
+    }
+
+    fn under(policy: AlgorithmPolicy) -> ProfileSet {
+        ProfileSet {
+            rules: AlgorithmRules {
+                profiles: policy,
+                ..AlgorithmRules::default()
+            },
+            ..ProfileSet::default()
+        }
+    }
+
+    #[test]
+    fn a_custom_algorithm_set_wins_over_the_profile_and_is_validated() {
+        let profiles = ProfileSet::default();
+        let mut only_ctr = custom(&AlgorithmProfile::modern());
+        only_ctr.ciphers = vec!["aes256-ctr".into()];
+
+        let chosen = profiles
+            .algorithms(Some(LEGACY_PROFILE), Some(&only_ctr))
+            .expect("valid custom set");
+        assert_eq!(chosen.name, AlgorithmProfile::INLINE_NAME);
+        assert_eq!(chosen.cipher.len(), 1);
+
+        only_ctr.ciphers = vec!["rot13".into()];
+        let refused = profiles
+            .algorithms(None, Some(&only_ctr))
+            .expect_err("unknown cipher");
+        assert!(refused.contains("rot13"), "{refused}");
+    }
+
+    const LEGACY_PROFILE: SshConfigProfileId =
+        transitus_ssh::profile::LEGACY_NETWORK_GEAR_PROFILE_ID;
+
+    #[test]
+    fn a_custom_algorithm_set_cannot_bypass_a_policy_forbidding_legacy_algorithms() {
+        let profiles = under(AlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: None,
+        });
+        let legacy = custom(&AlgorithmProfile::legacy_network_gear());
+
+        let refused = profiles
+            .algorithms(None, Some(&legacy))
+            .expect_err("legacy custom set");
+        assert!(
+            refused.contains("forbids legacy SSH algorithms")
+                && refused.contains(AlgorithmProfile::INLINE_NAME),
+            "{refused}"
+        );
+        assert!(
+            profiles
+                .algorithms(None, Some(&custom(&AlgorithmProfile::modern())))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_custom_algorithm_set_cannot_bypass_the_allowed_profile_list() {
+        let profiles = under(AlgorithmPolicy {
+            forbid_legacy: false,
+            allowed_profiles: Some(vec![transitus_ssh::profile::MODERN_PROFILE_ID]),
+        });
+
+        let refused = profiles
+            .algorithms(None, Some(&custom(&AlgorithmProfile::modern())))
+            .expect_err("a custom set is not an allowed profile");
+        assert!(
+            refused.contains("does not allow SSH algorithm profile")
+                && refused.contains(AlgorithmProfile::INLINE_NAME),
+            "{refused}"
+        );
+        assert!(profiles.algorithms(None, None).is_ok(), "Modern is listed");
+    }
+
+    #[test]
+    fn a_prompt_only_registry_plans_password_after_none() {
+        let factory = factory(AuthSources::prompts_only());
+        let registry = factory.registry(
+            &SshAuthMethod::Password,
+            Some(CredentialRef::random()),
+            false,
+        );
         let kinds: Vec<AuthMethodKind> = registry.plan().iter().map(|m| m.kind()).collect();
         assert_eq!(
             kinds,

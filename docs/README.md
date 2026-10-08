@@ -67,9 +67,8 @@ These parts exist in the code but are not available from the app yet, or are onl
 | --- | --- |
 | Credential vault | The vault library is complete. The app has no create or unlock flow, so it runs without a vault and asks for passwords when connecting ([Vault](user/vault.md)) |
 | Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
-| Forwarding | Port, X11 and agent forwarding are implemented in the SSH engine. No session setting, panel or script call enables them ([Forwarding](user/forwarding.md)) |
+| Forwarding | Sessions start their port, untrusted X11 and agent forwarding when they connect. Trusted X11 and SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it, and the file browser always needs SFTP ([SFTP](user/sftp.md)) |
-| Custom algorithms, Kerberos delegation | The session dialog stores them, but a connection does not apply them yet ([Sessions](user/sessions.md)) |
 | Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |
 | RDP and VNC | RDP through a jump host or proxy is refused. VNC tabs are not restored with a saved layout, and VNC and RDP tabs are not reached by the send panel or button bars |
 | Settings | The theme choice offers only the built-in themes, and custom themes can only replace those by id |

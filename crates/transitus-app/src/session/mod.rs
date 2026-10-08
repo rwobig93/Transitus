@@ -41,6 +41,8 @@
 mod backlog;
 mod colors;
 pub mod connect;
+pub mod forward_policy;
+pub mod forwards;
 mod highlight;
 pub mod prompt;
 pub mod pump;
@@ -80,6 +82,7 @@ use transitus_vault::Vault;
 use self::backlog::OutputBacklog;
 use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
+use self::forwards::{ForwardDriver, ForwardEvent};
 use self::highlight::HighlightProfiles;
 use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
@@ -112,6 +115,12 @@ pub enum Message {
     },
     /// Parse the next piece of `tab`'s output backlog (one bounded parser call per message).
     Drain { tab: TabId },
+    /// What the port forwards of `tab`'s connection number `generation` did.
+    Forwards {
+        tab: TabId,
+        generation: u64,
+        event: ForwardEvent,
+    },
     /// A prompt from a connection task.
     Hub(HubEvent),
     /// The user answered the prompt dialog.
@@ -163,6 +172,8 @@ struct Live {
     errors: ErrorSlot,
     ssh_client: Option<ClientTap>,
     ssh_probe: Option<ResourceProbe>,
+    /// Runs the session's port forwards; dropping it stops them.
+    _forwards: Option<ForwardDriver>,
 }
 
 /// One session tab.
@@ -184,10 +195,12 @@ struct Entry {
 }
 
 impl Entry {
-    /// Ends the current connection (cancels the pump, which closes the transport).
+    /// Ends the current connection (cancels the pump, which closes the transport, and stops
+    /// the port forwards).
     fn stop(&mut self) {
         self.live = None;
         self.input.detach();
+        self.status.set_forwards(Vec::new());
     }
 }
 
@@ -217,6 +230,9 @@ pub struct Sessions {
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
+    /// Tests: port forward receivers kept instead of iced tasks.
+    #[cfg(test)]
+    collected_forwards: Vec<(TabId, u64, mpsc::Receiver<ForwardEvent>)>,
 }
 
 impl std::fmt::Debug for Sessions {
@@ -250,6 +266,8 @@ impl Sessions {
             },
             #[cfg(test)]
             collected: None,
+            #[cfg(test)]
+            collected_forwards: Vec::new(),
         }
     }
 
@@ -492,6 +510,7 @@ impl Sessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.log = self.log_settings(effective, locked);
+        let spec = spec.with_forward_policy(forward_policy::forward_policy(effective));
         let key = spec.key.to_string();
         let spec = match self.usernames.get(&key) {
             Some(name) if spec.needs_username() => spec.with_username(name.clone()),
@@ -662,27 +681,43 @@ impl Sessions {
         if let Some(report) = &launch.legacy {
             entry.status.apply_legacy_report(report);
         }
+        for warning in launch.warnings {
+            entry.status.warn(warning);
+        }
         entry.serial = launch.serial.clone();
         let receiver = entry.input.attach();
         let (pump, events) = Pump::spawn(launch.sources, receiver, self.tracker.as_ref());
+        let (driver, forward_events) = launch
+            .forwards
+            .map(|forwards| forwards.spawn(self.tracker.as_ref().map(LiveTracker::guard)))
+            .unzip();
         entry.live = Some(Live {
             pump,
             errors: launch.errors,
             ssh_client: launch.ssh_client,
             ssh_probe: launch.ssh_probe,
+            _forwards: driver,
         });
         #[cfg(test)]
         if let Some(collected) = &mut self.collected {
             collected.push((tab, generation, events));
+            self.collected_forwards
+                .extend(forward_events.map(|rx| (tab, generation, rx)));
             return Effects::none();
         }
-        Effects::task(Task::run(receiver_stream(events), move |event| {
-            Message::Pump {
+        let pump = Task::run(receiver_stream(events), move |event| Message::Pump {
+            tab,
+            generation,
+            event,
+        });
+        let forwards = forward_events.map_or_else(Task::none, |events| {
+            Task::run(receiver_stream(events), move |event| Message::Forwards {
                 tab,
                 generation,
                 event,
-            }
-        }))
+            })
+        });
+        Effects::task(Task::batch([pump, forwards]))
     }
 
     /// Tests: keep pump receivers for [`take_ready_pump_events`](Self::take_ready_pump_events)
@@ -711,6 +746,19 @@ impl Sessions {
                 }
             });
         }
+        self.collected_forwards.retain_mut(|(tab, generation, rx)| {
+            loop {
+                match rx.try_recv() {
+                    Ok(event) => messages.push(Message::Forwards {
+                        tab: *tab,
+                        generation: *generation,
+                        event,
+                    }),
+                    Err(mpsc::error::TryRecvError::Empty) => break true,
+                    Err(mpsc::error::TryRecvError::Disconnected) => break false,
+                }
+            }
+        });
         // Stands in for the `Message::Drain` tasks, which the test harness does not run.
         messages.extend(
             self.entries
@@ -767,6 +815,14 @@ impl Sessions {
                 event,
             } => self.on_pump(tab, generation, event, windows),
             Message::Drain { tab } => self.drain_output(tab, windows),
+            Message::Forwards {
+                tab,
+                generation,
+                event,
+            } => {
+                self.on_forwards(tab, generation, event);
+                Effects::none()
+            }
             Message::Hub(event) => {
                 let outcome = self.prompts.on_hub(event);
                 self.focus(outcome)
@@ -924,6 +980,22 @@ impl Sessions {
             }
         }
         Effects::none()
+    }
+
+    /// Shows what the port forwards of the tab's current connection did.
+    fn on_forwards(&mut self, tab: TabId, generation: u64, event: ForwardEvent) {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return;
+        };
+        if entry.generation != generation || entry.live.is_none() {
+            return;
+        }
+        match event {
+            ForwardEvent::Active(forwards) => entry.status.set_forwards(forwards),
+            ForwardEvent::Failed { forward, error } => {
+                entry.status.warn(Warning::Forward { forward, error });
+            }
+        }
     }
 
     /// Parses the next piece of `tab`'s backlog with one bounded parser call, returns the pump's

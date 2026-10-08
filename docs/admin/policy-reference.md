@@ -75,17 +75,18 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applied at start-up (restart to change) |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applied at start-up (restart to change) |
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applied at start-up (restart to change) |
-| SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applied at start-up (restart to change) |
+| SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applied at start-up (restart to change) |
 | SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applied at start-up (restart to change) |
 
 ### Allowed SSH profiles
 
-`SshAllowedProfiles` (Windows) and `ssh_allowed_profiles` (Linux) list the algorithm profiles sessions may use. A session whose profile is not listed fails to connect with a message naming the profile, and nothing falls back to another one. The list is checked against the profile a session ends up with: its own choice, else the default profile, else **Modern**, so a list that omits **Modern** also refuses every session that picks no profile
+`SshAllowedProfiles` (Windows) and `ssh_allowed_profiles` (Linux) list the algorithm profiles sessions may use. A session whose profile is not listed fails to connect with a message naming the profile, and nothing falls back to another one. The list is checked against the profile a session ends up with: its own choice, else the default profile, else **Modern**, so a list that omits **Modern** also refuses every session that picks no profile. A session with its own custom algorithm set counts as the profile **Session override**, which is refused unless its id is listed
 
 | Profile | Id |
 | --- | --- |
 | Modern (built in) | `7f2da8c1-5b3e-4c6a-9d10-000000000001` |
 | Legacy network gear (built in) | `7f2da8c1-5b3e-4c6a-9d10-000000000002` |
+| Session override (a session's custom algorithm set) | `7f2da8c1-5b3e-4c6a-9d10-000000000003` |
 | A saved profile | the file name (without `.toml`) under `profiles/ssh-config` in the data folder |
 
 - Windows: one `REG_SZ` with the ids separated by commas, for example `7f2da8c1-5b3e-4c6a-9d10-000000000001,7f2da8c1-5b3e-4c6a-9d10-000000000002`

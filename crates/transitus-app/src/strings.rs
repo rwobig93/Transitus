@@ -16,8 +16,8 @@ use std::fmt::Display;
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, DataBits, FlowControl, Parity, ProtocolConfig, SocksVersion, SshAuthMethod,
-    StopBits,
+    CredentialRef, DataBits, FlowControl, Parity, PortForwardSpec, ProtocolConfig, SocksVersion,
+    SshAuthMethod, StopBits,
 };
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
@@ -48,6 +48,7 @@ use crate::session::spec::SpecError;
 use crate::session::status_bar::{Protocol as SessionProtocol, Warning as SessionWarning};
 use crate::theme::ThemeError;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshWarning};
+use transitus_ssh::forward::ForwardKind as RunningForward;
 use transitus_ssh::prompt::PromptKind;
 
 // Application
@@ -1704,6 +1705,142 @@ pub fn session_banner(banner: &str) -> String {
     format!("Server banner: {banner}")
 }
 
+/// `address:port`, bracketing IPv6 literals; an empty server-side address is `*`.
+fn forward_listen(address: &str, port: impl Display) -> String {
+    match address {
+        "" => format!("*:{port}"),
+        address if address.contains(':') => format!("[{address}]:{port}"),
+        address => format!("{address}:{port}"),
+    }
+}
+
+/// One forward in the words of the status bar: `L 127.0.0.1:8080 -> db:5432`,
+/// `R localhost:9000 on the server -> web:80`, `D 127.0.0.1:1080`.
+fn forward_line(kind: char, listen: String, target: Option<String>, remote: bool) -> String {
+    let side = if remote { " on the server" } else { "" };
+    match target {
+        Some(target) => format!("{kind} {listen}{side} -> {target}"),
+        None => format!("{kind} {listen}{side}"),
+    }
+}
+
+/// A stored forward, for a warning about it (`auto` for a port the system picks).
+pub fn session_forward_spec(spec: &PortForwardSpec) -> String {
+    let port = |port: u16| {
+        if port == 0 {
+            "auto".to_owned()
+        } else {
+            port.to_string()
+        }
+    };
+    match spec {
+        PortForwardSpec::Local {
+            bind_addr,
+            bind_port,
+            remote_host,
+            remote_port,
+            ..
+        } => forward_line(
+            'L',
+            forward_listen(bind_addr, port(*bind_port)),
+            Some(session_endpoint(remote_host, *remote_port)),
+            false,
+        ),
+        PortForwardSpec::Remote {
+            remote_bind_addr,
+            remote_bind_port,
+            local_host,
+            local_port,
+            ..
+        } => forward_line(
+            'R',
+            forward_listen(remote_bind_addr, port(*remote_bind_port)),
+            Some(session_endpoint(local_host, *local_port)),
+            true,
+        ),
+        PortForwardSpec::Dynamic {
+            bind_addr,
+            bind_port,
+            ..
+        } => forward_line(
+            'D',
+            forward_listen(bind_addr, port(*bind_port)),
+            None,
+            false,
+        ),
+    }
+}
+
+/// A running forward in full, for the hover list of the status bar.
+pub fn session_forward_detail(kind: &RunningForward) -> String {
+    match kind {
+        RunningForward::Local {
+            bind_addr,
+            bind_port,
+            remote_host,
+            remote_port,
+        } => forward_line(
+            'L',
+            forward_listen(&bind_addr.to_string(), bind_port),
+            Some(session_endpoint(remote_host, *remote_port)),
+            false,
+        ),
+        RunningForward::Remote {
+            remote_bind_addr,
+            remote_bind_port,
+            local_host,
+            local_port,
+        } => forward_line(
+            'R',
+            forward_listen(remote_bind_addr, remote_bind_port),
+            Some(session_endpoint(local_host, *local_port)),
+            true,
+        ),
+        RunningForward::Dynamic {
+            bind_addr,
+            bind_port,
+        } => forward_line(
+            'D',
+            forward_listen(&bind_addr.to_string(), bind_port),
+            None,
+            false,
+        ),
+    }
+}
+
+/// The running forwards in one compact line: `Forwards: L 8080 -> db:5432, D 1080`.
+pub fn session_forwards(forwards: &[RunningForward]) -> String {
+    let short: Vec<String> = forwards
+        .iter()
+        .map(|forward| match forward {
+            RunningForward::Local {
+                bind_port,
+                remote_host,
+                remote_port,
+                ..
+            } => format!(
+                "L {bind_port} -> {}",
+                session_endpoint(remote_host, *remote_port)
+            ),
+            RunningForward::Remote {
+                remote_bind_port,
+                local_host,
+                local_port,
+                ..
+            } => format!(
+                "R {remote_bind_port} -> {}",
+                session_endpoint(local_host, *local_port)
+            ),
+            RunningForward::Dynamic { bind_port, .. } => format!("D {bind_port}"),
+        })
+        .collect();
+    format!("Forwards: {}", short.join(", "))
+}
+
+fn session_endpoint(host: &str, port: u16) -> String {
+    crate::session::spec::endpoint(host, port)
+}
+
 pub fn session_warning(warning: &SessionWarning) -> String {
     match warning {
         SessionWarning::Unencrypted { message } => format!("Warning: {message}"),
@@ -1716,6 +1853,12 @@ pub fn session_warning(warning: &SessionWarning) -> String {
         SessionWarning::SessionLog { error } => {
             format!("Warning: the session log stopped: {error}")
         }
+        SessionWarning::Forward { forward, error } => {
+            format!("Warning: the port forward {forward} did not start: {error}")
+        }
+        SessionWarning::X11TrustedNotConfirmed => "Warning: trusted X11 forwarding needs a \
+            confirmation that is not available yet, so this session runs without X11"
+            .to_owned(),
     }
 }
 

@@ -44,6 +44,7 @@ use crate::panels::{PanelId, Panels};
 use crate::workspace::{self, Content, TabId};
 
 mod keepalive;
+mod ssh_options;
 
 const SERIAL_PORT: &str = "COM-TEST";
 

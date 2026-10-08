@@ -229,6 +229,63 @@ async fn an_update_cannot_change_a_field_the_admin_policy_locks() {
 }
 
 #[tokio::test]
+async fn forbidding_ssh_forwarding_rejects_creating_and_updating_sessions_that_use_it() {
+    let locked = LockedFields {
+        ssh_agent_forwarding: true,
+        ssh_port_forwarding: true,
+        ..LockedFields::default()
+    };
+    let f = fixture_with(locked, FakeHost::default());
+    let folder = f.folder("Lab", None).await;
+    let with_options = |options: Value| {
+        let mut protocol = ssh_protocol();
+        protocol["options"] = options;
+        protocol
+    };
+
+    let refused = f
+        .call(
+            "sessions.create",
+            json!({
+                "name": "sw",
+                "folder": folder["id"],
+                "protocol": with_options(json!({ "agent_forwarding": true })),
+            }),
+        )
+        .await
+        .expect_err("locked");
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+    assert_eq!(
+        refused.message,
+        "SSH agent forwarding is locked by the administrator policy"
+    );
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "sw", "folder": folder["id"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("a session without forwarding is accepted");
+    let mut forwarded = created.clone();
+    forwarded["protocol"] = with_options(json!({ "forwards": [{
+        "kind": "local",
+        "bind_port": 8080,
+        "remote_host": "db",
+        "remote_port": 5432
+    }] }));
+    let err = f
+        .call("sessions.update", json!({ "session": forwarded }))
+        .await
+        .expect_err("locked");
+    assert_eq!(err.kind, ErrorKind::PermissionDenied);
+    assert_eq!(
+        err.message,
+        "SSH port forwarding is locked by the administrator policy"
+    );
+}
+
+#[tokio::test]
 async fn forbidding_rdp_without_nla_rejects_saving_a_tls_only_session() {
     let locked = LockedFields {
         rdp_allow_tls_only: true,

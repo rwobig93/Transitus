@@ -528,7 +528,9 @@ impl Sessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.log = self.log_settings(effective, locked);
-        let spec = spec.with_forward_policy(forward_policy::forward_policy(effective));
+        let spec = spec
+            .with_forward_policy(forward_policy::forward_policy(effective))
+            .with_forwarding_gate(&effective.ssh_forwarding_gate);
         let key = spec.key.to_string();
         let spec = match self.usernames.get(&key) {
             Some(name) if spec.needs_username() => spec.with_username(name.clone()),

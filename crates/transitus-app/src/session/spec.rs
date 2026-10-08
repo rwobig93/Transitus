@@ -11,8 +11,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use transitus_core::model::{
-    CredentialRef, ProtocolConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod,
-    SshConfigProfileId, SshSessionOptions, TelnetSessionConfig, TerminalSettings, TransferMode,
+    CredentialRef, ForwardingFeature, ProtocolConfig, SerialSessionConfig, Session, SessionId,
+    SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshSessionOptions, TelnetSessionConfig,
+    TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_ssh::forward::ForwardPolicy;
@@ -43,6 +44,9 @@ pub struct SshTarget {
     /// What the policy allows the session's forwards: loopback binds only until the connect
     /// path sets the effective policy ([`ConnectSpec::with_forward_policy`]).
     pub forward_policy: ForwardPolicy,
+    /// What the admin policy took out of [`Self::options`] when the connect path applied it
+    /// ([`ConnectSpec::with_forwarding_gate`]); each is shown as a standing notice.
+    pub denied: Vec<ForwardingFeature>,
 }
 
 /// The protocol-specific part of a [`ConnectSpec`].
@@ -110,6 +114,7 @@ impl ConnectSpec {
                 chain: chain()?,
                 options: ssh.options.clone(),
                 forward_policy: ForwardPolicy::LOOPBACK_ONLY,
+                denied: Vec::new(),
             }),
             ProtocolConfig::Telnet(telnet) => Target::Telnet {
                 config: telnet.clone(),
@@ -145,6 +150,7 @@ impl ConnectSpec {
                 chain,
                 options: SshSessionOptions::default(),
                 forward_policy: ForwardPolicy::LOOPBACK_ONLY,
+                denied: Vec::new(),
             }),
             QuickProtocol::Telnet => Target::Telnet {
                 config: TelnetSessionConfig {
@@ -200,6 +206,15 @@ impl ConnectSpec {
     pub fn with_forward_policy(mut self, policy: ForwardPolicy) -> Self {
         if let Target::Ssh(ssh) = &mut self.target {
             ssh.forward_policy = policy;
+        }
+        self
+    }
+
+    /// Removes the forwarding the gate turns off from an SSH target's options, so a stored
+    /// session, an import or a hand-edited file cannot use it, and records what it removed.
+    pub fn with_forwarding_gate(mut self, gate: &SshForwardingGate) -> Self {
+        if let Target::Ssh(ssh) = &mut self.target {
+            ssh.denied = gate.restrict(&mut ssh.options);
         }
         self
     }
@@ -530,6 +545,54 @@ mod tests {
         )
         .unwrap();
         assert!(ssh_target(&quick).options.is_default());
+    }
+
+    #[test]
+    fn the_forwarding_gate_strips_what_it_forbids_from_the_options_and_names_it() {
+        let mut session = ssh_session("core", None);
+        let options = SshSessionOptions {
+            agent_forwarding: true,
+            forwards: vec![transitus_core::model::PortForwardSpec::Dynamic {
+                bind_addr: "127.0.0.1".into(),
+                bind_port: 1080,
+                allow_non_loopback_bind: false,
+                socks_auth_required: false,
+            }],
+            delegate_credentials: true,
+            ..SshSessionOptions::default()
+        };
+        if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
+            ssh.options = options.clone();
+        }
+        let spec =
+            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                .unwrap();
+
+        let open = spec
+            .clone()
+            .with_forwarding_gate(&SshForwardingGate::default());
+        assert_eq!(ssh_target(&open).options, options);
+        assert!(ssh_target(&open).denied.is_empty());
+
+        let gate = SshForwardingGate {
+            port_forwarding: false,
+            agent: false,
+            ..SshForwardingGate::default()
+        };
+        let closed = spec.with_forwarding_gate(&gate);
+        let target = ssh_target(&closed);
+        assert!(target.options.forwards.is_empty() && !target.options.agent_forwarding);
+        assert!(
+            target.options.delegate_credentials,
+            "unrelated options stay"
+        );
+        assert_eq!(
+            target.denied,
+            [
+                ForwardingFeature::PortForwarding,
+                ForwardingFeature::AgentForwarding
+            ]
+        );
     }
 
     #[test]

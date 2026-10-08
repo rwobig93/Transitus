@@ -1004,7 +1004,11 @@ impl SystemConnector {
         if ssh.chain.is_some() {
             config.probe = self.env.chain_probe.clone();
         }
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<Warning> = ssh
+            .denied
+            .iter()
+            .map(|feature| Warning::ForwardingDenied(*feature))
+            .collect();
         match options.x11.mode {
             X11Mode::Off => {}
             X11Mode::Untrusted => {

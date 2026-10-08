@@ -142,6 +142,17 @@ pub struct AdminPolicy {
     /// choice to NLA and a TLS-only session is refused at connect time; `Some(true)` or absent
     /// leaves it to each session.
     pub rdp_allow_tls_only: Option<bool>,
+    /// SSH port forwarding: `Some(false)` forbids it - the editor locks the forwards, the
+    /// automation API refuses new ones and a session connects without any; `Some(true)` or
+    /// absent leaves it to each session.
+    pub ssh_port_forwarding: Option<bool>,
+    /// SSH forwards that listen beyond loopback: `Some(false)` forbids them, even with the
+    /// forward's own opt-in; `Some(true)` or absent leaves it to each forward.
+    pub ssh_non_loopback_binds: Option<bool>,
+    /// SSH agent forwarding, with the same meaning as `ssh_port_forwarding`.
+    pub ssh_agent_forwarding: Option<bool>,
+    /// SSH X11 forwarding (untrusted and trusted), with the same meaning as `ssh_port_forwarding`.
+    pub ssh_x11_forwarding: Option<bool>,
 
     /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
@@ -250,6 +261,13 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             overlay.rdp_smartcard_nla_fallback,
         ),
         rdp_allow_tls_only: merge_field(base.rdp_allow_tls_only, overlay.rdp_allow_tls_only),
+        ssh_port_forwarding: merge_field(base.ssh_port_forwarding, overlay.ssh_port_forwarding),
+        ssh_non_loopback_binds: merge_field(
+            base.ssh_non_loopback_binds,
+            overlay.ssh_non_loopback_binds,
+        ),
+        ssh_agent_forwarding: merge_field(base.ssh_agent_forwarding, overlay.ssh_agent_forwarding),
+        ssh_x11_forwarding: merge_field(base.ssh_x11_forwarding, overlay.ssh_x11_forwarding),
 
         forbid_changed_identity_update: merge_field(
             base.forbid_changed_identity_update,
@@ -299,6 +317,10 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_smartcard_redirection",
     "rdp_smartcard_nla_fallback",
     "rdp_allow_tls_only",
+    "ssh_port_forwarding",
+    "ssh_non_loopback_binds",
+    "ssh_agent_forwarding",
+    "ssh_x11_forwarding",
     "forbid_changed_identity_update",
     "ssh_forbid_legacy_algorithms",
     "ssh_allowed_profiles",
@@ -455,6 +477,14 @@ fn build_admin_policy_from_toml(
     );
     let rdp_allow_tls_only =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_allow_tls_only");
+    let ssh_port_forwarding =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_port_forwarding");
+    let ssh_non_loopback_binds =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_non_loopback_binds");
+    let ssh_agent_forwarding =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_agent_forwarding");
+    let ssh_x11_forwarding =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_x11_forwarding");
 
     let forbid_changed_identity_update = toml_field::<bool>(
         &mut table,
@@ -532,6 +562,10 @@ fn build_admin_policy_from_toml(
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
             rdp_allow_tls_only,
+            ssh_port_forwarding,
+            ssh_non_loopback_binds,
+            ssh_agent_forwarding,
+            ssh_x11_forwarding,
 
             forbid_changed_identity_update,
             ssh_forbid_legacy_algorithms,
@@ -1039,6 +1073,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `RdpSmartCardRedirection` (DWORD, likewise),
 /// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12; likewise),
 /// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
+/// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
+/// (DWORDs, 0 forbids that SSH forwarding, 1 leaves it allowed; other values are rejected),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
 /// allows it; other values are rejected), `SshForbidLegacyAlgorithms` (DWORD, 1 refuses every SSH
 /// algorithm profile that enables legacy algorithms, 0 allows them; other values are rejected),
@@ -1112,6 +1148,10 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_smartcard_redirection = registry_flag(source, &mut issues, "RdpSmartCardRedirection");
     let rdp_smartcard_nla_fallback = registry_flag(source, &mut issues, "RdpSmartCardNlaFallback");
     let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
+    let ssh_port_forwarding = registry_flag(source, &mut issues, "SshPortForwarding");
+    let ssh_non_loopback_binds = registry_flag(source, &mut issues, "SshNonLoopbackBinds");
+    let ssh_agent_forwarding = registry_flag(source, &mut issues, "SshAgentForwarding");
+    let ssh_x11_forwarding = registry_flag(source, &mut issues, "SshX11Forwarding");
 
     // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
     // and the field stays unmanaged (a mistyped value must not silently pick a side).
@@ -1172,6 +1212,10 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
             rdp_allow_tls_only,
+            ssh_port_forwarding,
+            ssh_non_loopback_binds,
+            ssh_agent_forwarding,
+            ssh_x11_forwarding,
 
             forbid_changed_identity_update,
             ssh_forbid_legacy_algorithms,
@@ -1431,6 +1475,52 @@ mod tests {
     }
 
     #[test]
+    fn each_ssh_forwarding_switch_is_its_own_field_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        type Field = fn(&AdminPolicy) -> Option<bool>;
+        let switches: [(&str, &str, Field); 4] = [
+            ("SshPortForwarding", "ssh_port_forwarding", |policy| {
+                policy.ssh_port_forwarding
+            }),
+            ("SshNonLoopbackBinds", "ssh_non_loopback_binds", |policy| {
+                policy.ssh_non_loopback_binds
+            }),
+            ("SshAgentForwarding", "ssh_agent_forwarding", |policy| {
+                policy.ssh_agent_forwarding
+            }),
+            ("SshX11Forwarding", "ssh_x11_forwarding", |policy| {
+                policy.ssh_x11_forwarding
+            }),
+        ];
+        for (name, key, field) in switches {
+            for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
+                let (policy, issues) = map_registry_policy(&MockSource {
+                    strings: HashMap::new(),
+                    dwords: HashMap::from([(name, value)]),
+                });
+                assert_eq!(field(&policy), expected, "{name} = {value}");
+                assert_eq!(issues.len(), usize::from(expected.is_none()), "{name}");
+                for (other, _, other_field) in switches {
+                    if other != name {
+                        assert_eq!(other_field(&policy), None, "{name} leaves {other} alone");
+                    }
+                }
+            }
+
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = false\n"), "test.toml").expect("toml");
+            assert_eq!(field(&policy), Some(false), "{key}");
+            assert!(issues.is_empty(), "{key} is a known key");
+            let merged = merge_admin_policy(AdminPolicy::default(), policy);
+            assert_eq!(field(&merged), Some(false), "{key} survives the merge");
+
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = 0\n"), "test.toml").expect("toml");
+            assert_eq!(field(&policy), None, "{key}: an integer is not a boolean");
+            assert_eq!(issues.len(), 1);
+        }
+    }
+
+    #[test]
     fn rdp_switches_accept_only_0_or_1_from_the_registry() {
         type Field = fn(&AdminPolicy) -> Option<bool>;
         let switches: [(&str, Field); 5] = [
@@ -1497,6 +1587,10 @@ mod tests {
             "RdpSmartCardRedirection",
             "RdpSmartCardNlaFallback",
             "RdpAllowTlsOnly",
+            "SshPortForwarding",
+            "SshNonLoopbackBinds",
+            "SshAgentForwarding",
+            "SshX11Forwarding",
             "ForbidChangedIdentityUpdate",
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",

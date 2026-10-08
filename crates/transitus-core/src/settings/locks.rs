@@ -2,7 +2,10 @@
 //! API and the connect path, so they cannot drift apart.
 
 use super::LockedFields;
-use crate::model::{ProtocolConfig, RdpChannelSettings, RdpSecurity, Session};
+use crate::model::{
+    PortForwardSpec, ProtocolConfig, RdpChannelSettings, RdpSecurity, Session, SshSessionOptions,
+    X11Mode,
+};
 
 /// A per-session field the admin policy can lock. A locked field keeps its stored value (its
 /// default for a new session); adding a variant makes every `match` on it fail to compile until
@@ -18,16 +21,28 @@ pub enum LockedSessionField {
     /// Running an RDP session without NLA; only a change to TLS only counts, so a session can
     /// always be saved with NLA.
     RdpTlsOnly,
+    /// Adding SSH port forwards; removing one is always allowed.
+    SshPortForwarding,
+    /// Adding an SSH forward that listens beyond loopback.
+    SshNonLoopbackBinds,
+    /// Turning SSH agent forwarding on.
+    SshAgentForwarding,
+    /// Turning SSH X11 forwarding on (or switching between its modes).
+    SshX11Forwarding,
 }
 
 impl LockedSessionField {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
         Self::Proxy,
         Self::RdpClipboard,
         Self::RdpDrive,
         Self::RdpSmartCard,
         Self::RdpSmartCardSignIn,
         Self::RdpTlsOnly,
+        Self::SshPortForwarding,
+        Self::SshNonLoopbackBinds,
+        Self::SshAgentForwarding,
+        Self::SshX11Forwarding,
     ];
 
     fn is_locked(self, locked: &LockedFields) -> bool {
@@ -38,6 +53,10 @@ impl LockedSessionField {
             Self::RdpSmartCard => locked.rdp_smartcard_redirection,
             Self::RdpSmartCardSignIn => locked.rdp_smartcard_nla_fallback,
             Self::RdpTlsOnly => locked.rdp_allow_tls_only,
+            Self::SshPortForwarding => locked.ssh_port_forwarding,
+            Self::SshNonLoopbackBinds => locked.ssh_non_loopback_binds,
+            Self::SshAgentForwarding => locked.ssh_agent_forwarding,
+            Self::SshX11Forwarding => locked.ssh_x11_forwarding,
         }
     }
 }
@@ -70,6 +89,8 @@ struct Edit<'a> {
     after: &'a ProtocolConfig,
     old: RdpChannelSettings,
     new: RdpChannelSettings,
+    old_ssh: SshSessionOptions,
+    new_ssh: SshSessionOptions,
 }
 
 impl<'a> Edit<'a> {
@@ -80,6 +101,8 @@ impl<'a> Edit<'a> {
             after: &next.protocol,
             old: channels(before),
             new: channels(Some(&next.protocol)),
+            old_ssh: ssh_options(before),
+            new_ssh: ssh_options(Some(&next.protocol)),
         }
     }
 
@@ -96,7 +119,26 @@ impl<'a> Edit<'a> {
                 security(Some(self.after)) == RdpSecurity::TlsOnly
                     && security(self.before) != RdpSecurity::TlsOnly
             }
+            LockedSessionField::SshPortForwarding => self.added_forward(|_| true),
+            LockedSessionField::SshNonLoopbackBinds => {
+                self.added_forward(PortForwardSpec::is_exposed)
+            }
+            LockedSessionField::SshAgentForwarding => {
+                self.new_ssh.agent_forwarding && !self.old_ssh.agent_forwarding
+            }
+            LockedSessionField::SshX11Forwarding => {
+                self.new_ssh.x11.mode != X11Mode::Off
+                    && self.new_ssh.x11.mode != self.old_ssh.x11.mode
+            }
         }
+    }
+
+    /// Whether the edit adds a forward matching `wanted` that the session did not have.
+    fn added_forward(&self, wanted: impl Fn(&PortForwardSpec) -> bool) -> bool {
+        self.new_ssh
+            .forwards
+            .iter()
+            .any(|forward| wanted(forward) && !self.old_ssh.forwards.contains(forward))
     }
 }
 
@@ -104,6 +146,13 @@ fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
     match protocol {
         Some(ProtocolConfig::Rdp(rdp)) => rdp.channels.clone(),
         _ => RdpChannelSettings::default(),
+    }
+}
+
+fn ssh_options(protocol: Option<&ProtocolConfig>) -> SshSessionOptions {
+    match protocol {
+        Some(ProtocolConfig::Ssh(ssh)) => ssh.options.clone(),
+        _ => SshSessionOptions::default(),
     }
 }
 
@@ -130,7 +179,8 @@ mod tests {
     use super::*;
     use crate::model::{
         ClipboardSharing, FolderId, ProxyRef, RdpDisplaySettings, RdpDriveShare, RdpSecurity,
-        RdpSessionConfig, RdpSmartCardShare, SessionId, TerminalSettings,
+        RdpSessionConfig, RdpSmartCardShare, SessionId, SshSessionConfig, TerminalSettings,
+        X11Settings,
     };
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
@@ -171,6 +221,10 @@ mod tests {
             rdp_smartcard_redirection: true,
             rdp_smartcard_nla_fallback: true,
             rdp_allow_tls_only: true,
+            ssh_port_forwarding: true,
+            ssh_non_loopback_binds: true,
+            ssh_agent_forwarding: true,
+            ssh_x11_forwarding: true,
             ..LockedFields::default()
         }
     }
@@ -233,6 +287,34 @@ mod tests {
                     ..LockedFields::default()
                 },
                 LockedSessionField::RdpTlsOnly,
+            ),
+            (
+                LockedFields {
+                    ssh_port_forwarding: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::SshPortForwarding,
+            ),
+            (
+                LockedFields {
+                    ssh_non_loopback_binds: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::SshNonLoopbackBinds,
+            ),
+            (
+                LockedFields {
+                    ssh_agent_forwarding: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::SshAgentForwarding,
+            ),
+            (
+                LockedFields {
+                    ssh_x11_forwarding: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::SshX11Forwarding,
             ),
         ];
         for (locked, field) in single {
@@ -317,6 +399,155 @@ mod tests {
         assert!(
             changed_locked_fields(&LockedFields::default(), Some(&nla), &stored_tls).is_empty()
         );
+    }
+
+    fn ssh(options: SshSessionOptions) -> Session {
+        Session {
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                options,
+                ..SshSessionConfig::default()
+            }),
+            ..rdp(RdpChannelSettings::default(), None)
+        }
+    }
+
+    fn forward(bind_addr: &str) -> PortForwardSpec {
+        PortForwardSpec::Local {
+            bind_addr: bind_addr.into(),
+            bind_port: 8080,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: true,
+        }
+    }
+
+    fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
+        SshSessionOptions {
+            forwards,
+            ..SshSessionOptions::default()
+        }
+    }
+
+    fn x11(mode: X11Mode) -> SshSessionOptions {
+        SshSessionOptions {
+            x11: X11Settings {
+                mode,
+                ..X11Settings::default()
+            },
+            ..SshSessionOptions::default()
+        }
+    }
+
+    #[test]
+    fn each_ssh_forwarding_lock_reports_only_what_turns_that_feature_on() {
+        let lock = |field| {
+            let mut locked = LockedFields::default();
+            match field {
+                LockedSessionField::SshPortForwarding => locked.ssh_port_forwarding = true,
+                LockedSessionField::SshNonLoopbackBinds => locked.ssh_non_loopback_binds = true,
+                LockedSessionField::SshAgentForwarding => locked.ssh_agent_forwarding = true,
+                LockedSessionField::SshX11Forwarding => locked.ssh_x11_forwarding = true,
+                _ => unreachable!("not an SSH forwarding lock"),
+            }
+            locked
+        };
+        let agent = SshSessionOptions {
+            agent_forwarding: true,
+            ..SshSessionOptions::default()
+        };
+        let cases = [
+            (
+                LockedSessionField::SshPortForwarding,
+                forwarding(vec![forward("127.0.0.1")]),
+            ),
+            (
+                LockedSessionField::SshNonLoopbackBinds,
+                forwarding(vec![forward("0.0.0.0")]),
+            ),
+            (LockedSessionField::SshAgentForwarding, agent),
+            (
+                LockedSessionField::SshX11Forwarding,
+                x11(X11Mode::Untrusted),
+            ),
+        ];
+        for (field, on) in cases {
+            let (off, on) = (ssh(SshSessionOptions::default()), ssh(on));
+            let only = lock(field);
+            let reported = changed_locked_fields(&only, Some(&off), &on);
+            assert_eq!(reported, [field], "{field:?} on a stored session");
+            assert_eq!(
+                changed_locked_fields(&only, None, &on),
+                [field],
+                "{field:?} on a new session"
+            );
+            assert!(
+                changed_locked_fields(&only, Some(&on), &off).is_empty(),
+                "{field:?}: turning it off is always allowed"
+            );
+            assert!(
+                changed_locked_fields(&only, Some(&on), &on).is_empty(),
+                "{field:?}: a stored value is not a change"
+            );
+            assert!(
+                changed_locked_fields(&LockedFields::default(), Some(&off), &on).is_empty(),
+                "{field:?}: unlocked"
+            );
+        }
+    }
+
+    #[test]
+    fn a_loopback_forward_passes_the_bind_lock_but_not_the_forwarding_lock() {
+        let both = LockedFields {
+            ssh_port_forwarding: true,
+            ssh_non_loopback_binds: true,
+            ..LockedFields::default()
+        };
+        let none = ssh(SshSessionOptions::default());
+        let loopback = ssh(forwarding(vec![forward("127.0.0.1")]));
+        let exposed = ssh(forwarding(vec![forward("0.0.0.0")]));
+
+        assert_eq!(
+            changed_locked_fields(&both, Some(&none), &loopback),
+            [LockedSessionField::SshPortForwarding]
+        );
+        assert_eq!(
+            changed_locked_fields(&both, Some(&none), &exposed),
+            [
+                LockedSessionField::SshPortForwarding,
+                LockedSessionField::SshNonLoopbackBinds
+            ]
+        );
+        let only_binds = LockedFields {
+            ssh_non_loopback_binds: true,
+            ..LockedFields::default()
+        };
+        assert!(changed_locked_fields(&only_binds, Some(&none), &loopback).is_empty());
+        assert!(
+            changed_locked_fields(&both, Some(&exposed), &exposed).is_empty(),
+            "a forward kept as stored is not new"
+        );
+        let more = ssh(forwarding(vec![forward("127.0.0.1"), forward("0.0.0.0")]));
+        assert_eq!(
+            changed_locked_fields(&only_binds, Some(&loopback), &more),
+            [LockedSessionField::SshNonLoopbackBinds]
+        );
+    }
+
+    #[test]
+    fn switching_the_x11_mode_counts_but_dropping_it_does_not() {
+        let locked = LockedFields {
+            ssh_x11_forwarding: true,
+            ..LockedFields::default()
+        };
+        let untrusted = ssh(x11(X11Mode::Untrusted));
+        let trusted = ssh(x11(X11Mode::Trusted));
+        let off = ssh(x11(X11Mode::Off));
+
+        assert_eq!(
+            changed_locked_fields(&locked, Some(&untrusted), &trusted),
+            [LockedSessionField::SshX11Forwarding]
+        );
+        assert!(changed_locked_fields(&locked, Some(&trusted), &off).is_empty());
     }
 
     #[test]

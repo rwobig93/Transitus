@@ -11,6 +11,7 @@
       <string id="Cat_Transitus_Help">Settings that administrators can lock for every user of this computer. A setting that is Not configured stays under the user's control. Each setting writes one value under HKLM\Software\Policies\Transitus.</string>
       <string id="Cat_RemoteDesktop">Remote desktop</string>
       <string id="Cat_Updates">Updates</string>
+      <string id="Cat_SshForwarding">SSH forwarding</string>
 
       <string id="Theme">Color theme</string>
       <string id="Theme_Help">Locks the color theme.
@@ -185,6 +186,34 @@ If you enable or do not configure this setting, each session decides.</string>
       <string id="RdpAllowTlsOnly_Help">Controls whether a Remote Desktop session may turn off Network Level Authentication and use TLS only, with the server's own sign-in screen after connecting.
 
 If you disable this setting, NLA is required: the per-session choice is locked to NLA, scripts cannot save a TLS-only session, and a TLS-only session already stored is refused when it connects until it is saved with NLA. This does not cover smart card sign-in without NLA; that is the RDP smart card sign-in without NLA setting.
+
+If you enable or do not configure this setting, each session decides.</string>
+
+      <string id="SshPortForwarding">SSH port forwarding</string>
+      <string id="SshPortForwarding_Help">Controls port forwarding (local, remote and dynamic SOCKS) in SSH sessions.
+
+If you disable this setting, SSH sessions connect without any port forward and say so in the status bar, the session editor locks the forwards, and scripts cannot add one.
+
+If you enable or do not configure this setting, each session decides.</string>
+
+      <string id="SshNonLoopbackBinds">SSH forwards beyond loopback</string>
+      <string id="SshNonLoopbackBinds_Help">Controls whether an SSH port forward may listen beyond loopback, which exposes it to other machines (a dynamic forward without SOCKS authentication becomes an open proxy).
+
+If you disable this setting, a forward that listens beyond loopback does not start even when the session allows it, the session editor refuses to save one, and scripts cannot add one. Forwards on loopback are not affected.
+
+If you enable or do not configure this setting, a forward beyond loopback still needs its own opt-in in the session.</string>
+
+      <string id="SshAgentForwarding">SSH agent forwarding</string>
+      <string id="SshAgentForwarding_Help">Controls agent forwarding in SSH sessions, which lets the remote host use the keys of the local agent while the session is open.
+
+If you disable this setting, SSH sessions connect without agent forwarding and say so in the status bar, the per-session option is locked, and scripts cannot turn it on.
+
+If you enable or do not configure this setting, each session decides.</string>
+
+      <string id="SshX11Forwarding">SSH X11 forwarding</string>
+      <string id="SshX11Forwarding_Help">Controls X11 forwarding (untrusted and trusted) in SSH sessions.
+
+If you disable this setting, SSH sessions connect without X11 forwarding and say so in the status bar, the per-session choice is locked, and scripts cannot turn it on.
 
 If you enable or do not configure this setting, each session decides.</string>
 

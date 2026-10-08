@@ -16,8 +16,8 @@ use std::fmt::Display;
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, DataBits, FlowControl, Parity, PortForwardSpec, ProtocolConfig, SocksVersion,
-    SshAuthMethod, StopBits,
+    CredentialRef, DataBits, FlowControl, ForwardingFeature, Parity, PortForwardSpec,
+    ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
 };
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
@@ -1113,8 +1113,14 @@ pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
             "Reachable from other machines: allow that below, or use a loopback address"
         }
         ForwardProblem::Duplicate => "Another forward already listens on this address and port",
+        ForwardProblem::NonLoopbackForbidden => {
+            "Your administrator does not allow forwards that listen beyond loopback: use a loopback address"
+        }
     }
 }
+
+pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
+    "Locked by your administrator: forwards may only listen on a loopback address";
 
 // Session editor: algorithms, Kerberos delegation and file transfer (17-73)
 pub const EDITOR_LABEL_SSH_ALGORITHMS: &str = "Custom algorithms";
@@ -1859,6 +1865,17 @@ pub fn session_warning(warning: &SessionWarning) -> String {
         SessionWarning::X11TrustedNotConfirmed => "Warning: trusted X11 forwarding needs a \
             confirmation that is not available yet, so this session runs without X11"
             .to_owned(),
+        SessionWarning::ForwardingDenied(feature) => forwarding_denied(*feature).to_owned(),
+    }
+}
+
+const fn forwarding_denied(feature: ForwardingFeature) -> &'static str {
+    match feature {
+        ForwardingFeature::PortForwarding => "Port forwarding is turned off by your administrator",
+        ForwardingFeature::AgentForwarding => {
+            "Agent forwarding is turned off by your administrator"
+        }
+        ForwardingFeature::X11Forwarding => "X11 forwarding is turned off by your administrator",
     }
 }
 

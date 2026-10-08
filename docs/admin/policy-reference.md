@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-22 settings, 29 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+27 settings, 34 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -42,6 +42,10 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or `1`, `false` or `true` | allowed |
 | RDP smart card sign-in without NLA | `RdpSmartCardNlaFallback` (DWORD) | `rdp_smartcard_nla_fallback` | `0` or `1`, `false` or `true` | allowed |
 | RDP sessions without NLA (TLS only) | `RdpAllowTlsOnly` (DWORD) | `rdp_allow_tls_only` | `0` or `1`, `false` or `true` | allowed |
+| SSH port forwarding | `SshPortForwarding` (DWORD) | `ssh_port_forwarding` | `0` or `1`, `false` or `true` | allowed |
+| SSH forwards beyond loopback | `SshNonLoopbackBinds` (DWORD) | `ssh_non_loopback_binds` | `0` or `1`, `false` or `true` | allowed, with the forward's own opt-in |
+| SSH agent forwarding | `SshAgentForwarding` (DWORD) | `ssh_agent_forwarding` | `0` or `1`, `false` or `true` | allowed |
+| SSH X11 forwarding | `SshX11Forwarding` (DWORD) | `ssh_x11_forwarding` | `0` or `1`, `false` or `true` | allowed |
 | Changed server identities | `ForbidChangedIdentityUpdate` (DWORD) | `forbid_changed_identity_update` | `0` or `1`, `false` or `true` | users may update |
 | Update checks | `UpdatesEnabled` (DWORD) | `updates_enabled` | `0` or `1`, `false` or `true` | on |
 | Update check interval | `UpdateCheckIntervalHours` (DWORD) | `update_check_interval_hours` | `1` to `720` | `24` |
@@ -69,6 +73,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
 | RDP sessions without NLA (TLS only) | `0` forbids them: the session editor locks the choice to NLA, scripts cannot save a TLS-only session and a stored TLS-only session is refused at connect time. See [rdp-nla-policy.md](rdp-nla-policy.md) | Yes |
+| SSH port forwarding, forwards beyond loopback, agent forwarding, X11 forwarding | `0` forbids that forwarding: a session connects without it and says so, the session editor locks it, scripts cannot turn it on. `1` leaves the choice to each session. See [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | Yes |
 | Changed server identities | `1` removes "accept the changed identity" from VNC, RDP and SSH host key prompts and refuses it in the protocol layers. See [changed-identity-policy.md](changed-identity-policy.md) | Yes |
 | Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
@@ -197,7 +202,6 @@ These are enforced inside the code but have no registry value or TOML key, so an
 | Control | State |
 | --- | --- |
 | Legacy SSH algorithms | The SSH layer can forbid every legacy-flagged profile (`AlgorithmPolicy`), but the app always passes the default (nothing forbidden), and nothing reads policy for it. Legacy algorithms are opt-in per algorithm profile and show a warning |
-| SSH port forwarding | `ForwardPolicy` exists in `transitus-ssh` and the app does not use it |
 | Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value. Session transcript logging has its own switch, `SessionLoggingDefault` |
 | OSC 52 read, window title report, terminal replies | Always denied or validated, not configurable |
 | Kerberos credential delegation | Off by default and chosen per session |

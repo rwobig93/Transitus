@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::model::{RdpChannelGate, SshConfigProfileId};
+use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
 
 use super::policy::AdminPolicy;
 use super::user_settings::{
@@ -58,6 +58,9 @@ pub struct EffectiveSettings {
     pub terminal_input: TerminalInputSettings,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
+    /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
+    /// an admin policy restricts it.
+    pub ssh_forwarding_gate: SshForwardingGate,
 
     /// The admin policy forbids accepting a changed server identity (7-16); `false` when
     /// unmanaged, so users may update as before.
@@ -109,6 +112,14 @@ pub struct LockedFields {
     pub rdp_smartcard_nla_fallback: bool,
     /// The admin policy forbids RDP sessions without NLA, likewise.
     pub rdp_allow_tls_only: bool,
+    /// The admin policy forbids SSH port forwarding, likewise.
+    pub ssh_port_forwarding: bool,
+    /// The admin policy forbids SSH forwards beyond loopback, likewise.
+    pub ssh_non_loopback_binds: bool,
+    /// The admin policy forbids SSH agent forwarding, likewise.
+    pub ssh_agent_forwarding: bool,
+    /// The admin policy forbids SSH X11 forwarding, likewise.
+    pub ssh_x11_forwarding: bool,
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
@@ -203,6 +214,18 @@ pub fn resolve_settings(
         tls_only: !rdp_tls_only_off,
     };
 
+    // Allow switches likewise: only a policy that turns a forwarding feature off changes anything.
+    let ssh_port_forwarding_off = policy.ssh_port_forwarding == Some(false);
+    let ssh_non_loopback_binds_off = policy.ssh_non_loopback_binds == Some(false);
+    let ssh_agent_forwarding_off = policy.ssh_agent_forwarding == Some(false);
+    let ssh_x11_forwarding_off = policy.ssh_x11_forwarding == Some(false);
+    let ssh_forwarding_gate = SshForwardingGate {
+        port_forwarding: !ssh_port_forwarding_off,
+        non_loopback_binds: !ssh_non_loopback_binds_off,
+        agent: !ssh_agent_forwarding_off,
+        x11: !ssh_x11_forwarding_off,
+    };
+
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
 
@@ -240,6 +263,7 @@ pub fn resolve_settings(
             pkcs11_module_path,
             terminal_input,
             rdp_channels,
+            ssh_forwarding_gate,
 
             forbid_changed_identity_update,
             ssh_algorithm_policy,
@@ -265,6 +289,10 @@ pub fn resolve_settings(
             rdp_smartcard_redirection: rdp_smartcard_off,
             rdp_smartcard_nla_fallback: rdp_smartcard_nla_fallback_off,
             rdp_allow_tls_only: rdp_tls_only_off,
+            ssh_port_forwarding: ssh_port_forwarding_off,
+            ssh_non_loopback_binds: ssh_non_loopback_binds_off,
+            ssh_agent_forwarding: ssh_agent_forwarding_off,
+            ssh_x11_forwarding: ssh_x11_forwarding_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
             ssh_algorithms: ssh_algorithms_locked,
@@ -449,6 +477,61 @@ mod tests {
         assert!(
             effective.rdp_channels.smartcard_nla_fallback && !locked.rdp_smartcard_nla_fallback
         );
+    }
+
+    /// Each SSH forwarding switch gates and locks only itself; `true` allows and locks nothing.
+    #[test]
+    fn a_policy_turning_an_ssh_forwarding_feature_off_gates_and_locks_only_that_feature() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(effective.ssh_forwarding_gate, SshForwardingGate::default());
+
+        let allowed = AdminPolicy {
+            ssh_port_forwarding: Some(true),
+            ssh_non_loopback_binds: Some(true),
+            ssh_agent_forwarding: Some(true),
+            ssh_x11_forwarding: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, allowed_locks) = resolve_settings(&allowed, None, &default);
+        assert_eq!(effective.ssh_forwarding_gate, SshForwardingGate::default());
+        assert_eq!(allowed_locks, locked, "allowing locks nothing");
+
+        type Forbid = fn(&mut AdminPolicy);
+        type Gate = fn(&SshForwardingGate) -> bool;
+        type Lock = fn(&LockedFields) -> bool;
+        let switches: [(Forbid, Gate, Lock); 4] = [
+            (
+                |policy| policy.ssh_port_forwarding = Some(false),
+                |gate| gate.port_forwarding,
+                |locked| locked.ssh_port_forwarding,
+            ),
+            (
+                |policy| policy.ssh_non_loopback_binds = Some(false),
+                |gate| gate.non_loopback_binds,
+                |locked| locked.ssh_non_loopback_binds,
+            ),
+            (
+                |policy| policy.ssh_agent_forwarding = Some(false),
+                |gate| gate.agent,
+                |locked| locked.ssh_agent_forwarding,
+            ),
+            (
+                |policy| policy.ssh_x11_forwarding = Some(false),
+                |gate| gate.x11,
+                |locked| locked.ssh_x11_forwarding,
+            ),
+        ];
+        for (index, (forbid, _, _)) in switches.iter().enumerate() {
+            let mut policy = AdminPolicy::default();
+            forbid(&mut policy);
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            for (other, (_, gate, lock)) in switches.iter().enumerate() {
+                let off = other == index;
+                assert_eq!(gate(&effective.ssh_forwarding_gate), !off, "gate {other}");
+                assert_eq!(lock(&locked), off, "lock {other}");
+            }
+        }
     }
 
     /// 8-3: a policy turning the local API off wins over a user who turned it on, and locks it.

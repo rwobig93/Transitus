@@ -17,6 +17,7 @@
 
 use iced::widget::{button, column, container, row, space, text, tooltip};
 use iced::{Alignment, Element, Length};
+use transitus_core::model::ForwardingFeature;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
 use transitus_ssh::forward::ForwardKind;
 use transitus_ssh::profile::{LegacyReport, legacy_in_use};
@@ -54,6 +55,8 @@ pub enum Warning {
     /// The session asks for trusted X11, whose per-connection confirmation does not exist yet;
     /// it connects without X11 rather than falling back to untrusted.
     X11TrustedNotConfirmed,
+    /// The admin policy turned a forwarding feature of the session off; it connects without it.
+    ForwardingDenied(ForwardingFeature),
 }
 
 impl Warning {

@@ -43,6 +43,7 @@ use crate::panels::sftp_panel::{SftpHost, SftpKey, SftpPanel};
 use crate::panels::{PanelId, Panels};
 use crate::workspace::{self, Content, TabId};
 
+mod forward_policy;
 mod keepalive;
 mod ssh_options;
 

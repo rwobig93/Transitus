@@ -23,6 +23,9 @@
     <category name="Transitus_Updates" displayName="$(string.Cat_Updates)">
       <parentCategory ref="Transitus" />
     </category>
+    <category name="Transitus_SshForwarding" displayName="$(string.Cat_SshForwarding)">
+      <parentCategory ref="Transitus" />
+    </category>
   </categories>
   <policies>
     <policy name="Theme" class="Machine" displayName="$(string.Theme)" explainText="$(string.Theme_Help)" presentation="$(presentation.Theme)" key="Software\Policies\Transitus">
@@ -305,6 +308,46 @@
     </policy>
     <policy name="RdpAllowTlsOnly" class="Machine" displayName="$(string.RdpAllowTlsOnly)" explainText="$(string.RdpAllowTlsOnly_Help)" key="Software\Policies\Transitus" valueName="RdpAllowTlsOnly">
       <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshPortForwarding" class="Machine" displayName="$(string.SshPortForwarding)" explainText="$(string.SshPortForwarding_Help)" key="Software\Policies\Transitus" valueName="SshPortForwarding">
+      <parentCategory ref="Transitus_SshForwarding" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshNonLoopbackBinds" class="Machine" displayName="$(string.SshNonLoopbackBinds)" explainText="$(string.SshNonLoopbackBinds_Help)" key="Software\Policies\Transitus" valueName="SshNonLoopbackBinds">
+      <parentCategory ref="Transitus_SshForwarding" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshAgentForwarding" class="Machine" displayName="$(string.SshAgentForwarding)" explainText="$(string.SshAgentForwarding_Help)" key="Software\Policies\Transitus" valueName="SshAgentForwarding">
+      <parentCategory ref="Transitus_SshForwarding" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshX11Forwarding" class="Machine" displayName="$(string.SshX11Forwarding)" explainText="$(string.SshX11Forwarding_Help)" key="Software\Policies\Transitus" valueName="SshX11Forwarding">
+      <parentCategory ref="Transitus_SshForwarding" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <enabledValue>
         <decimal value="1" />

@@ -44,7 +44,7 @@ Saving is blocked while a row has a problem, and the message appears under that 
 - **SOCKS5 is parsed defensively.** The dynamic forward's handshake is bounded and fails closed
 - **Limits.** Each forward carries at most 256 simultaneous connections and bounds the SOCKS handshake and the connect to the local target of a remote forward to 10 seconds each
 - **Cleanup.** The session ending for any reason (disconnect, reconnect, closed tab, lost connection) closes the forwards' listeners, tunnelled connections and channels
-- **Policy.** The administrator policy has no forwarding setting yet, so forwarding is allowed and a listen address beyond loopback still needs the row's own opt-in
+- **Policy.** An administrator can turn off port forwarding, forwards beyond loopback, agent forwarding and X11 forwarding. The session editor then shows that field with a lock and the stored value, and the session connects without the forbidden feature and says so in the status bar. See [SSH forwarding policy](../admin/ssh-forwarding-policy.md)
 
 X11 forwarding is untrusted by default, with a substitute cookie: see [X11 forwarding](x11-forwarding.md)
 

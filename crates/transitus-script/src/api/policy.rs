@@ -34,6 +34,10 @@ fn locked(field: LockedSessionField) -> ApiError {
         LockedSessionField::RdpSmartCard => "RDP smart card redirection",
         LockedSessionField::RdpSmartCardSignIn => "RDP smart card sign-in without NLA",
         LockedSessionField::RdpTlsOnly => "RDP without NLA",
+        LockedSessionField::SshPortForwarding => "SSH port forwarding",
+        LockedSessionField::SshNonLoopbackBinds => "SSH forwards beyond loopback",
+        LockedSessionField::SshAgentForwarding => "SSH agent forwarding",
+        LockedSessionField::SshX11Forwarding => "SSH X11 forwarding",
     };
     ApiError::denied(format!("{name} is locked by the administrator policy"))
 }
@@ -41,8 +45,9 @@ fn locked(field: LockedSessionField) -> ApiError {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        ClipboardSharing, FolderId, ProtocolConfig, ProxyRef, RdpChannelSettings,
-        RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SessionId, TerminalSettings,
+        ClipboardSharing, FolderId, PortForwardSpec, ProtocolConfig, ProxyRef, RdpChannelSettings,
+        RdpDisplaySettings, RdpSecurity, RdpSessionConfig, SessionId, SshSessionConfig,
+        SshSessionOptions, TerminalSettings, X11Mode, X11Settings,
     };
 
     use super::*;
@@ -109,6 +114,96 @@ mod tests {
             policy.check(Some(&tls_only_session()), &nla).is_ok(),
             "switching a stored TLS-only session to NLA is always allowed"
         );
+    }
+
+    fn ssh_session(options: SshSessionOptions) -> Session {
+        Session {
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                options,
+                ..SshSessionConfig::default()
+            }),
+            ..rdp(RdpChannelSettings::default(), None)
+        }
+    }
+
+    #[test]
+    fn each_ssh_forwarding_lock_rejects_turning_that_feature_on_with_its_own_message() {
+        let forward = |bind_addr: &str| PortForwardSpec::Local {
+            bind_addr: bind_addr.into(),
+            bind_port: 8080,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: true,
+        };
+        let cases = [
+            (
+                LockedFields {
+                    ssh_port_forwarding: true,
+                    ..LockedFields::default()
+                },
+                SshSessionOptions {
+                    forwards: vec![forward("127.0.0.1")],
+                    ..SshSessionOptions::default()
+                },
+                "SSH port forwarding",
+            ),
+            (
+                LockedFields {
+                    ssh_non_loopback_binds: true,
+                    ..LockedFields::default()
+                },
+                SshSessionOptions {
+                    forwards: vec![forward("0.0.0.0")],
+                    ..SshSessionOptions::default()
+                },
+                "SSH forwards beyond loopback",
+            ),
+            (
+                LockedFields {
+                    ssh_agent_forwarding: true,
+                    ..LockedFields::default()
+                },
+                SshSessionOptions {
+                    agent_forwarding: true,
+                    ..SshSessionOptions::default()
+                },
+                "SSH agent forwarding",
+            ),
+            (
+                LockedFields {
+                    ssh_x11_forwarding: true,
+                    ..LockedFields::default()
+                },
+                SshSessionOptions {
+                    x11: X11Settings {
+                        mode: X11Mode::Untrusted,
+                        ..X11Settings::default()
+                    },
+                    ..SshSessionOptions::default()
+                },
+                "SSH X11 forwarding",
+            ),
+        ];
+        for (locked, on, name) in cases {
+            let policy = SessionPolicy::new(locked);
+            let off = ssh_session(SshSessionOptions::default());
+            let on = ssh_session(on);
+
+            let created = policy.check(None, &on).expect_err(name);
+            let updated = policy.check(Some(&off), &on).expect_err(name);
+
+            assert_eq!(created.kind, ErrorKind::PermissionDenied);
+            assert_eq!(
+                updated.message,
+                format!("{name} is locked by the administrator policy")
+            );
+            assert!(policy.check(None, &off).is_ok(), "{name}: off is allowed");
+            assert!(
+                policy.check(Some(&on), &off).is_ok(),
+                "{name}: turning it off is always allowed"
+            );
+            assert!(SessionPolicy::default().check(Some(&off), &on).is_ok());
+        }
     }
 
     #[test]

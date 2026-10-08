@@ -49,6 +49,8 @@ pub enum FieldId {
     SshAuthMethod,
     SshProfile,
     Forwarding,
+    /// Not a row: locked while the policy forbids forwards that listen beyond loopback.
+    ForwardBinds,
     AgentForwarding,
     X11,
     SshAlgorithms,
@@ -144,6 +146,10 @@ impl FieldPolicy {
                 LockedSessionField::RdpSmartCard => FieldId::RdpSmartCard,
                 LockedSessionField::RdpSmartCardSignIn => FieldId::RdpSmartCardSignIn,
                 LockedSessionField::RdpTlsOnly => FieldId::RdpNla,
+                LockedSessionField::SshPortForwarding => FieldId::Forwarding,
+                LockedSessionField::SshNonLoopbackBinds => FieldId::ForwardBinds,
+                LockedSessionField::SshAgentForwarding => FieldId::AgentForwarding,
+                LockedSessionField::SshX11Forwarding => FieldId::X11,
             })
             .collect();
         if locked.session_logging_default {

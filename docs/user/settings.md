@@ -74,6 +74,21 @@ With background checks off, the mode and window rows say **Background checks are
 
 `settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
 
+### Proxy
+
+`proxy = "System"` is the default. SSH, Telnet, VNC and RDP connections then use the proxy of your system, read each time you connect: the `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `SOCKS_PROXY` and `NO_PROXY` environment variables, and on Windows the Internet Settings proxy when no variable is set. Local addresses and the hosts on the bypass list connect directly, and so does everything when no proxy is set. Update checks follow the same sources. Proxy auto-configuration scripts (PAC, WPAD) are not supported
+
+A proxy of your own replaces the system one for every connection
+
+```toml
+[proxy.Custom]
+kind = "Socks"
+host = "proxy.example.com"
+port = 1080
+```
+
+An administrator can lock the proxy, which also ignores the jump host saved in a session. [Proxy configuration](../admin/deployment.md#proxy-configuration) lists the exact rules
+
 ## Where files live
 
 | | Windows | Linux |

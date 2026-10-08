@@ -64,7 +64,7 @@ The server is told about all your monitors while connecting, so each window show
 
 ### Jump hosts and proxies
 
-An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), and every RDP session while an app-wide custom proxy is set, connects through that chain. The status bar shows the route as **via hop -> server**, and every reconnect opens the chain again. The SSH hops log in with your local user name and ask for what they need in the usual SSH dialogs. The server's certificate, NLA and Kerberos still refer to the RDP server, not to the last hop. A session whose chain cannot be opened does not connect directly
+An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), and every RDP session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the server, connects through that chain. The status bar shows the route as **via hop -> server**, and every reconnect opens the chain again. The SSH hops log in with your local user name and ask for what they need in the usual SSH dialogs. The server's certificate, NLA and Kerberos still refer to the RDP server, not to the last hop. A session whose chain cannot be opened does not connect directly
 
 ### Limits
 

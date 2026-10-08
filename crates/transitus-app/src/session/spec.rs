@@ -15,7 +15,7 @@ use transitus_core::model::{
     SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshSessionOptions, TelnetSessionConfig,
     TerminalSettings, TransferMode,
 };
-use transitus_core::settings::ProxyMode;
+use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
 use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
     ChainError, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
@@ -293,21 +293,54 @@ pub fn session_chain<L: SessionLookup + ?Sized>(
     if locked_proxy && own {
         tracing::info!("a session's own jump host was ignored: the policy locks the proxy");
     }
-    let default_proxy = matches!(proxy, ProxyMode::Custom(_));
-    if (locked_proxy || !own) && !default_proxy {
-        return Ok(None);
-    }
-    let options = ResolveOptions::from_proxy_mode(proxy);
-    let chain = if locked_proxy {
-        let lookup = WithoutOwnProxy {
-            inner: lookup,
-            target: session.id,
-        };
-        ProxyChain::resolve_with(session.id, &lookup, &options)?
-    } else {
-        ProxyChain::resolve_with(session.id, lookup, &options)?
+    let resolve = |options: &ResolveOptions| {
+        if locked_proxy {
+            let lookup = WithoutOwnProxy {
+                inner: lookup,
+                target: session.id,
+            };
+            ProxyChain::resolve_with(session.id, &lookup, options)
+        } else {
+            ProxyChain::resolve_with(session.id, lookup, options)
+        }
     };
+    // The app-wide proxy is dialled first, so the bypass list is checked against the first
+    // host of the session's own chain; one that already starts with a proxy gets no second one.
+    let own_chain = if locked_proxy || !own {
+        None
+    } else {
+        let chain = resolve(&ResolveOptions::default())?;
+        if matches!(chain.hops().first(), Some(JumpHop::Proxy(_))) {
+            return Ok(Some(chain));
+        }
+        Some(chain)
+    };
+    let first = match &own_chain {
+        Some(chain) => Some(match chain.hops().first() {
+            Some(hop) => (hop.host().to_owned(), hop.port()),
+            None => (chain.destination().host.clone(), chain.destination().port),
+        }),
+        None => network_destination(session),
+    };
+    let Some(default_proxy) = first.and_then(|(host, port)| app_wide_hop(proxy, &host, port))
+    else {
+        return Ok(own_chain.filter(|chain| !chain.hops().is_empty()));
+    };
+    let chain = resolve(&ResolveOptions {
+        default_proxy: Some(default_proxy),
+    })?;
     Ok((!chain.hops().is_empty()).then_some(chain))
+}
+
+/// Host and port a network session connects to; `None` for a serial port.
+fn network_destination(session: &Session) -> Option<(String, u16)> {
+    match &session.protocol {
+        ProtocolConfig::Ssh(c) => Some((c.host.clone(), c.port)),
+        ProtocolConfig::Telnet(c) => Some((c.host.clone(), c.port)),
+        ProtocolConfig::Rdp(c) => Some((c.host.clone(), c.port)),
+        ProtocolConfig::Vnc(c) => Some((c.host.clone(), c.port)),
+        ProtocolConfig::Serial(_) => None,
+    }
 }
 
 /// The chain of a quick connect to `host:port`, which has no saved session: only the app-wide
@@ -317,14 +350,64 @@ pub fn quick_chain(
     port: u16,
     proxy: &ProxyMode,
 ) -> Result<Option<ProxyChain>, ChainError> {
-    match proxy {
-        ProxyMode::System => Ok(None),
-        ProxyMode::Custom(config) => ProxyChain::new(
-            vec![JumpHop::Proxy(ProxyHop::from_config(config))],
-            host.to_owned(),
-            port,
-        )
-        .map(Some),
+    app_wide_hop(proxy, host, port)
+        .map(|config| {
+            ProxyChain::new(
+                vec![JumpHop::Proxy(ProxyHop::from_config(&config))],
+                host.to_owned(),
+                port,
+            )
+        })
+        .transpose()
+}
+
+/// The app-wide proxy for a connection that dials `host:port` first. `Custom` is that proxy for
+/// every target. `System` follows the operating system's proxy, read now so a change in the
+/// system settings applies to the next connection; its bypass list and loopback targets connect
+/// directly. The admin policy decides `Custom` upstream: when it locks `System`, discovery
+/// applies.
+pub fn app_wide_hop(mode: &ProxyMode, host: &str, port: u16) -> Option<ProxyConfig> {
+    match mode {
+        ProxyMode::Custom(config) => Some(config.clone()),
+        ProxyMode::System => detected_system_proxy().proxy_for(host, port),
+    }
+}
+
+#[cfg(not(test))]
+fn detected_system_proxy() -> SystemProxy {
+    SystemProxy::detect()
+}
+
+/// Tests never read the machine's proxy settings: they see none unless a test injects some.
+#[cfg(test)]
+fn detected_system_proxy() -> SystemProxy {
+    test_proxy::INJECTED.with(|injected| injected.borrow().clone())
+}
+
+#[cfg(test)]
+pub(crate) mod test_proxy {
+    use std::cell::RefCell;
+
+    use transitus_core::settings::SystemProxy;
+
+    thread_local! {
+        pub(super) static INJECTED: RefCell<SystemProxy> = RefCell::new(SystemProxy::default());
+    }
+
+    /// Makes the system proxy of this thread `proxy` until the guard drops.
+    pub(crate) struct Injected;
+
+    impl Injected {
+        pub(crate) fn new(proxy: SystemProxy) -> Self {
+            INJECTED.with(|injected| *injected.borrow_mut() = proxy);
+            Self
+        }
+    }
+
+    impl Drop for Injected {
+        fn drop(&mut self) {
+            INJECTED.with(|injected| *injected.borrow_mut() = SystemProxy::default());
+        }
     }
 }
 
@@ -771,6 +854,333 @@ mod tests {
             "quick:ssh:h:0",
         ] {
             assert!(bad.parse::<SessionKey>().is_err(), "{bad}");
+        }
+    }
+
+    /// The "System" proxy mode, with the operating system's settings injected.
+    mod system_proxy {
+        use transitus_core::model::{RdpSessionConfig, VncSessionConfig};
+
+        use super::*;
+        use crate::rdp_session::RdpTarget;
+        use crate::vnc::connect::VncTarget;
+
+        use super::super::test_proxy::Injected;
+
+        fn os(vars: &[(&str, &str)]) -> Injected {
+            let vars: HashMap<String, String> = vars
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+            Injected::new(SystemProxy::from_env(|name| vars.get(name).cloned()))
+        }
+
+        fn quick(protocol: QuickProtocol, host: &str, port: u16) -> QuickConnect {
+            QuickConnect {
+                protocol,
+                host: host.into(),
+                port,
+            }
+        }
+
+        fn with_protocol(name: &str, protocol: ProtocolConfig) -> Session {
+            Session {
+                protocol,
+                ..ssh_session(name, None)
+            }
+        }
+
+        fn rdp_session(host: &str) -> Session {
+            with_protocol(
+                "desk",
+                ProtocolConfig::Rdp(RdpSessionConfig {
+                    host: host.into(),
+                    port: 3389,
+                    display: Default::default(),
+                    credential: None,
+                    proxy: None,
+                    security: Default::default(),
+                    reconnect_attempts: 3,
+                    channels: Default::default(),
+                }),
+            )
+        }
+
+        fn vnc_session(host: &str) -> Session {
+            with_protocol(
+                "kvm",
+                ProtocolConfig::Vnc(VncSessionConfig {
+                    host: host.into(),
+                    port: 5901,
+                    display: Default::default(),
+                    credential: None,
+                    proxy: None,
+                }),
+            )
+        }
+
+        fn quick_route(protocol: QuickProtocol, host: &str, port: u16) -> Option<String> {
+            ConnectSpec::quick(&quick(protocol, host, port), &ProxyMode::System)
+                .unwrap()
+                .route()
+        }
+
+        #[test]
+        fn a_terminal_quick_connect_goes_through_the_http_proxy_of_the_system() {
+            let _os = os(&[("HTTPS_PROXY", "http://proxy.corp:3128")]);
+
+            let route = quick_route(QuickProtocol::Ssh, "db.example", 22).expect("proxied");
+
+            assert_eq!(route, "proxy.corp:3128 (HTTP CONNECT) -> db.example:22");
+        }
+
+        #[test]
+        fn a_socks_proxy_of_the_system_is_used_as_socks() {
+            let _os = os(&[("ALL_PROXY", "socks5h://gate.corp:1080")]);
+
+            let route = quick_route(QuickProtocol::Telnet, "switch.example", 23).unwrap();
+
+            assert!(route.starts_with("gate.corp:1080 (SOCKS5)"), "{route}");
+        }
+
+        #[test]
+        fn a_bypassed_host_and_loopback_connect_directly() {
+            let _os = os(&[
+                ("HTTPS_PROXY", "proxy.corp:3128"),
+                ("NO_PROXY", ".internal.example,10.0.0.0/8"),
+            ]);
+
+            assert_eq!(
+                quick_route(QuickProtocol::Ssh, "db.internal.example", 22),
+                None
+            );
+            assert_eq!(quick_route(QuickProtocol::Ssh, "10.9.9.9", 22), None);
+            assert_eq!(quick_route(QuickProtocol::Ssh, "localhost", 22), None);
+            assert_eq!(quick_route(QuickProtocol::Ssh, "127.0.0.1", 22), None);
+            assert_eq!(quick_route(QuickProtocol::Ssh, "::1", 22), None);
+            assert!(quick_route(QuickProtocol::Ssh, "db.public.example", 22).is_some());
+        }
+
+        #[test]
+        fn no_system_proxy_is_a_direct_connection() {
+            let _os = os(&[]);
+
+            assert_eq!(quick_route(QuickProtocol::Ssh, "db.example", 22), None);
+            let session = ssh_session("core", None);
+            let spec =
+                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                    .unwrap();
+            assert_eq!(spec.route(), None);
+        }
+
+        #[test]
+        fn a_saved_terminal_session_follows_the_system_proxy() {
+            let _os = os(&[("http_proxy", "proxy.corp:8080")]);
+            let session = ssh_session("core", None);
+
+            let spec =
+                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                    .unwrap();
+
+            assert_eq!(
+                spec.route().as_deref(),
+                Some("proxy.corp:8080 (HTTP CONNECT) -> core")
+            );
+        }
+
+        #[test]
+        fn the_system_proxy_is_dialled_first_and_checked_against_the_first_hop() {
+            let jump = ssh_session("bastion", None);
+            let target = ssh_session("inner", Some(ProxyRef::Session(jump.id)));
+            let sessions = store(&[&jump, &target]);
+            let route = |no_proxy: &str| {
+                let _os = os(&[("ALL_PROXY", "proxy.corp:3128"), ("NO_PROXY", no_proxy)]);
+                ConnectSpec::from_session(&target, &sessions, &ProxyMode::System, false)
+                    .unwrap()
+                    .route()
+                    .unwrap()
+            };
+
+            assert!(route("").starts_with("proxy.corp:3128 (HTTP CONNECT) -> bastion"));
+            // The jump host is on the bypass list; the final target alone being so is not enough.
+            assert_eq!(route("bastion.lan"), "bastion -> inner");
+            assert!(route("inner.lan").starts_with("proxy.corp:3128"));
+        }
+
+        #[test]
+        fn a_session_that_starts_with_its_own_proxy_gets_no_second_one() {
+            let _os = os(&[("ALL_PROXY", "proxy.corp:3128")]);
+            let mut session = ssh_session("core", None);
+            if let ProtocolConfig::Ssh(ssh) = &mut session.protocol {
+                ssh.proxy = Some(ProxyRef::Http {
+                    host: "own.corp".into(),
+                    port: 8080,
+                    credential: None,
+                    username: None,
+                });
+            }
+
+            let route =
+                ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System, false)
+                    .unwrap()
+                    .route()
+                    .unwrap();
+
+            assert!(
+                route.starts_with("own.corp:8080") && !route.contains("proxy.corp"),
+                "{route}"
+            );
+        }
+
+        #[test]
+        fn a_custom_proxy_ignores_the_system_and_proxies_even_loopback() {
+            let _os = os(&[("ALL_PROXY", "system.corp:3128"), ("NO_PROXY", "*")]);
+            let custom = ProxyMode::Custom(ProxyConfig {
+                kind: ProxyKind::Socks,
+                host: "custom.corp".into(),
+                port: 1080,
+                credential: None,
+            });
+
+            for host in ["db.example", "localhost"] {
+                let spec =
+                    ConnectSpec::quick(&quick(QuickProtocol::Ssh, host, 22), &custom).unwrap();
+                let route = spec.route().unwrap();
+                assert!(
+                    route.starts_with("custom.corp:1080") && !route.contains("system.corp"),
+                    "{route}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_policy_locked_to_system_applies_discovery_and_drops_the_session_jump_host() {
+            let _os = os(&[("ALL_PROXY", "proxy.corp:3128")]);
+            let jump = ssh_session("bastion", None);
+            let target = ssh_session("inner", Some(ProxyRef::Session(jump.id)));
+
+            let locked = ConnectSpec::from_session(
+                &target,
+                &store(&[&jump, &target]),
+                &ProxyMode::System,
+                true,
+            )
+            .unwrap();
+
+            assert_eq!(
+                locked.route().as_deref(),
+                Some("proxy.corp:3128 (HTTP CONNECT) -> inner")
+            );
+        }
+
+        #[test]
+        fn rdp_targets_follow_the_system_proxy() {
+            let _os = os(&[
+                ("HTTPS_PROXY", "proxy.corp:3128"),
+                ("NO_PROXY", "lan.example"),
+            ]);
+            let chain = |target: Option<Result<RdpTarget, String>>| {
+                target.expect("an RDP target").expect("connectable").chain
+            };
+            let session = rdp_session("win.example");
+            let only = store(&[&session]);
+
+            let saved = chain(RdpTarget::from_session(
+                &session,
+                &only,
+                &ProxyMode::System,
+                false,
+            ));
+            let quick_rdp = chain(RdpTarget::quick(
+                &quick(QuickProtocol::Rdp, "win.example", 3389),
+                &ProxyMode::System,
+            ));
+            let bypassed = chain(RdpTarget::quick(
+                &quick(QuickProtocol::Rdp, "pc.lan.example", 3389),
+                &ProxyMode::System,
+            ));
+            let loopback = chain(RdpTarget::quick(
+                &quick(QuickProtocol::Rdp, "127.0.0.1", 3389),
+                &ProxyMode::System,
+            ));
+
+            assert_eq!(
+                saved.expect("through the proxy").describe(),
+                "proxy.corp:3128 (HTTP CONNECT) -> desk"
+            );
+            assert_eq!(
+                quick_rdp.expect("through the proxy").describe(),
+                "proxy.corp:3128 (HTTP CONNECT) -> win.example:3389"
+            );
+            assert!(bypassed.is_none());
+            assert!(loopback.is_none());
+        }
+
+        #[test]
+        fn vnc_targets_follow_the_system_proxy() {
+            let _os = os(&[("SOCKS_PROXY", "socks.corp"), ("NO_PROXY", "lan.example")]);
+            let chain = |target: Option<Result<VncTarget, String>>| {
+                target.expect("a VNC target").expect("connectable").chain
+            };
+            let session = vnc_session("kvm.example");
+            let only = store(&[&session]);
+
+            let saved = chain(VncTarget::from_session(
+                &session,
+                &only,
+                &ProxyMode::System,
+                false,
+            ));
+            let quick_vnc = chain(VncTarget::quick(
+                &quick(QuickProtocol::Vnc, "kvm.example", 5900),
+                &ProxyMode::System,
+            ));
+            let bypassed = chain(VncTarget::quick(
+                &quick(QuickProtocol::Vnc, "kvm.lan.example", 5900),
+                &ProxyMode::System,
+            ));
+            let loopback = chain(VncTarget::quick(
+                &quick(QuickProtocol::Vnc, "localhost", 5900),
+                &ProxyMode::System,
+            ));
+
+            assert_eq!(
+                saved.expect("through the proxy").describe(),
+                "socks.corp:1080 (SOCKS5) -> kvm"
+            );
+            assert_eq!(
+                quick_vnc.expect("through the proxy").describe(),
+                "socks.corp:1080 (SOCKS5) -> kvm.example:5900"
+            );
+            assert!(bypassed.is_none());
+            assert!(loopback.is_none());
+        }
+
+        #[test]
+        fn nothing_configured_leaves_remote_desktops_direct() {
+            let _os = os(&[]);
+
+            let rdp = RdpTarget::quick(
+                &quick(QuickProtocol::Rdp, "win.example", 3389),
+                &ProxyMode::System,
+            )
+            .unwrap()
+            .unwrap();
+            let vnc = VncTarget::quick(
+                &quick(QuickProtocol::Vnc, "kvm.example", 5900),
+                &ProxyMode::System,
+            )
+            .unwrap()
+            .unwrap();
+
+            assert!(rdp.chain.is_none() && vnc.chain.is_none());
+        }
+
+        #[test]
+        fn the_injected_proxy_is_dropped_with_its_guard() {
+            drop(os(&[("ALL_PROXY", "proxy.corp:3128")]));
+
+            assert_eq!(quick_route(QuickProtocol::Ssh, "db.example", 22), None);
         }
     }
 }

@@ -16,6 +16,7 @@
 mod locks;
 mod merge;
 mod policy;
+mod system_proxy;
 mod user_settings;
 
 pub use locks::{LockedSessionField, changed_locked_fields, locked_fields};
@@ -28,6 +29,7 @@ pub use policy::{
     MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS, PolicyIssue,
     merge_policy_files,
 };
+pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
     TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError, UpdateMode, UserSettings,

@@ -66,7 +66,7 @@ If you do not configure this setting, the API is on by default and users may tur
       <string id="Proxy">Default proxy</string>
       <string id="Proxy_Help">Sets the app-wide proxy that new connections and update checks go through.
 
-If you enable this setting, the selected proxy applies and users cannot change it. The per-session jump host field is locked too, because it could route around the proxy. With System, sessions connect directly and update checks follow the system proxy settings. With Custom, the kind, host and port below are required; the host must not be empty and the port must be 1 to 65535. A policy proxy carries no credentials.
+If you enable this setting, the selected proxy applies and users cannot change it. The per-session jump host field is locked too, because it could route around the proxy. With System, sessions and update checks follow the system proxy settings. With Custom, the kind, host and port below are required; the host must not be empty and the port must be 1 to 65535. A policy proxy carries no credentials.
 
 If you disable or do not configure this setting, users choose their own proxy.</string>
       <string id="Proxy_Mode_System">System</string>

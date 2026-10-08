@@ -106,7 +106,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 
 | Windows value | TOML | Meaning |
 | --- | --- | --- |
-| `ProxyMode` = `System` | `proxy = "System"` | No policy proxy: sessions connect directly, update checks follow the system proxy |
+| `ProxyMode` = `System` | `proxy = "System"` | No policy proxy: sessions and update checks follow the system proxy, see [Proxy configuration](deployment.md#proxy-configuration) |
 | `ProxyMode` = `Custom` | `[proxy.Custom]` | Use the proxy below |
 | `ProxyKind` = `Http` or `Socks` (string, default `Http`) | `kind = "Http"` or `"Socks"` | Proxy protocol. Any other name rejects the whole proxy setting |
 | `ProxyHost` (string) | `host = "proxy.example.com"` | Required and not empty for `Custom` |

@@ -24,6 +24,8 @@ The **Send to sessions** panel, docked at the bottom, has one input box that sen
 
 Each tab row has an **Exclude** box. An excluded tab never receives a send, whatever the target, until you untick it
 
+While at least one **Select** box is ticked or a group is chosen, every tab that would receive a send shows a `»` after its title in the tab bar. Hover over it to read `Receives lines from the send panel`. The other targets do not mark tabs
+
 A send reaches only connected tabs. If some tabs are disconnected or their input queue is full, the notice reads, for example, `Sent to 2 sessions; 1 not connected or busy`
 
 ## Send modes

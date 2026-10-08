@@ -111,6 +111,7 @@ mod tab_scroll;
 mod tabs;
 mod tiling;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -503,6 +504,30 @@ impl Workspace {
     /// The terminal of tab `id`, for feeding output.
     pub fn terminal_mut(&mut self, id: TabId) -> Option<&mut Terminal> {
         self.tiling.tab_mut(id)?.content_mut().terminal_mut()
+    }
+
+    /// Shows the window title the host of tab `id` set beside the tab's own title (`None` or
+    /// empty clears it). It is cleaned on the way in and never saved with the layout.
+    pub fn set_tab_host_title(&mut self, id: TabId, title: Option<String>) {
+        if let Some(tab) = self.tiling.tab_mut(id) {
+            tab.set_host_title(title.as_deref());
+        }
+    }
+
+    /// Marks tab `id` as having rung the bell, unless it is the active tab of its tile.
+    pub fn ring_bell(&mut self, id: TabId) {
+        for (_, tile) in self.tiling.tiles_mut() {
+            if tile.ring_bell(id) {
+                break;
+            }
+        }
+    }
+
+    /// Marks exactly the tabs in `members` as receiving lines from the send panel.
+    pub fn set_broadcast_members(&mut self, members: &HashSet<TabId>) {
+        for tab in self.tiling.tabs_mut() {
+            tab.set_broadcast_member(members.contains(&tab.id()));
+        }
     }
 
     /// The remote display of tab `id` (7-2).
@@ -1373,6 +1398,69 @@ mod tests {
             .iter()
             .filter(|event| matches!(event, Event::TabClosed { .. }))
             .count()
+    }
+
+    fn tab_of(workspace: &Workspace, id: TabId) -> &Tab {
+        workspace.tabs().find(|tab| tab.id() == id).expect("a tab")
+    }
+
+    #[test]
+    fn a_host_title_is_set_cleaned_and_cleared_on_its_tab() {
+        let mut workspace = empty();
+        let tab = open(&mut workspace, "router");
+
+        workspace.set_tab_host_title(tab, Some("\x1b]0;\x07user@host".to_owned()));
+        assert_eq!(tab_of(&workspace, tab).host_title(), Some("]0;user@host"));
+        assert_eq!(tab_of(&workspace, tab).title(), "router");
+
+        workspace.set_tab_host_title(tab, Some("z".repeat(500)));
+        let shown = tab_of(&workspace, tab).host_title().map(str::len);
+        assert_eq!(shown, Some(content::MAX_HOST_TITLE_CHARS));
+
+        workspace.set_tab_host_title(tab, None);
+        assert_eq!(tab_of(&workspace, tab).host_title(), None);
+        workspace.set_tab_host_title(TabId::test(u64::MAX), Some("none".to_owned()));
+    }
+
+    #[test]
+    fn a_bell_marks_a_background_tab_until_it_is_shown() {
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        let second = open(&mut workspace, "b");
+
+        workspace.ring_bell(second);
+        assert!(
+            !tab_of(&workspace, second).bell(),
+            "the active tab is in view"
+        );
+
+        workspace.ring_bell(first);
+        workspace.ring_bell(first);
+        assert!(tab_of(&workspace, first).bell());
+
+        let pane = workspace.tiling.focus();
+        send(&mut workspace, Message::TabPressed(pane, first));
+        assert!(
+            !tab_of(&workspace, first).bell(),
+            "showing the tab answers the bell"
+        );
+    }
+
+    #[test]
+    fn broadcast_members_are_replaced_not_added_to() {
+        let mut workspace = empty();
+        let (a, b) = (open(&mut workspace, "a"), open(&mut workspace, "b"));
+        let marked =
+            |workspace: &Workspace| [a, b].map(|id| tab_of(workspace, id).broadcast_member());
+
+        workspace.set_broadcast_members(&HashSet::from([a]));
+        assert_eq!(marked(&workspace), [true, false]);
+
+        workspace.set_broadcast_members(&HashSet::from([b]));
+        assert_eq!(marked(&workspace), [false, true]);
+
+        workspace.set_broadcast_members(&HashSet::new());
+        assert_eq!(marked(&workspace), [false, false]);
     }
 
     /// `tabs` real terminals spread over `tiles` tiles.

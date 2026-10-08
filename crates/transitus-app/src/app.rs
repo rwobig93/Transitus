@@ -598,6 +598,7 @@ impl App {
         if let Some(dispatch) = panel.update(message) {
             panel.delivered(dispatch.deliver(&self.sessions));
         }
+        self.mark_broadcast_members();
         if groups_change
             && let Some(bars) = self
                 .panels
@@ -615,6 +616,22 @@ impl App {
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
         {
             panel.set_open(open);
+        }
+        self.mark_broadcast_members();
+    }
+
+    /// Has every window's tab bar mark the tabs the send panel would reach now.
+    fn mark_broadcast_members(&mut self) {
+        let members = self
+            .panels
+            .host::<CommandPanel>(&CommandPanel::panel_id())
+            .map(CommandPanel::member_tabs)
+            .unwrap_or_default();
+        let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();
+        for id in windows {
+            if let Some(workspace) = self.windows.workspace_mut(id) {
+                workspace.set_broadcast_members(&members);
+            }
         }
     }
 

@@ -324,6 +324,22 @@ impl CommandPanel {
             .resolve(&self.open.context, &self.groups, &self.excluded)
     }
 
+    /// The tabs the tab bars mark as receiving lines: what a send would reach, but only when the
+    /// user picked a set (a non-empty selection or a group). The default target, the current
+    /// tab, marks nothing.
+    pub fn member_tabs(&self) -> HashSet<TabId> {
+        let picked = match self.choice {
+            TargetChoice::Selected => !self.selected.is_empty(),
+            TargetChoice::Group(..) => true,
+            TargetChoice::Current | TargetChoice::Window | TargetChoice::Tiles => false,
+        };
+        if picked {
+            self.targets().into_iter().collect()
+        } else {
+            HashSet::new()
+        }
+    }
+
     fn mode(&self) -> SendMode {
         if self.raw {
             SendMode::Raw
@@ -947,6 +963,44 @@ mod tests {
             panel.targets().is_empty(),
             "a closed tab is dropped from the set"
         );
+    }
+
+    #[test]
+    fn only_a_picked_set_of_tabs_is_marked_as_receiving() {
+        let (mut panel, tabs, _) = fake_tabs(3);
+        let marked = |panel: &CommandPanel| {
+            let mut ids: Vec<TabId> = panel.member_tabs().into_iter().collect();
+            ids.sort();
+            ids
+        };
+
+        for choice in [
+            TargetChoice::Current,
+            TargetChoice::Window,
+            TargetChoice::Tiles,
+        ] {
+            let _ = panel.update(Message::TargetChosen(choice));
+            assert!(marked(&panel).is_empty(), "no one picked a set");
+        }
+
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Selected));
+        assert!(
+            marked(&panel).is_empty(),
+            "an empty selection marks nothing"
+        );
+
+        let _ = panel.update(Message::Selected(tabs[0], true));
+        let _ = panel.update(Message::Selected(tabs[2], true));
+        assert_eq!(marked(&panel), [tabs[0], tabs[2]]);
+
+        let _ = panel.update(Message::Excluded(tabs[0], true));
+        assert_eq!(marked(&panel), [tabs[2]], "an excluded tab is not marked");
+
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        let _ = panel.update(Message::GroupNameChanged("all".to_owned()));
+        let _ = panel.update(Message::SaveGroup);
+        assert!(matches!(panel.choice, TargetChoice::Group(..)));
+        assert_eq!(marked(&panel), [tabs[1], tabs[2]], "a group marks its tabs");
     }
 
     #[test]

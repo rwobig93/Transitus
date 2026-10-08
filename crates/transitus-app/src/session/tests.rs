@@ -520,6 +520,64 @@ async fn costly_output_is_parsed_over_several_ui_messages() {
     assert!(screen(&mut h, tab).contains("done"), "nothing is lost");
 }
 
+/// The host title and the bell flag of `tab`.
+fn host_marks(h: &Harness, tab: TabId) -> (Option<String>, bool) {
+    let window = h.windows.find_tab(tab).expect("tab window");
+    let tab = h
+        .windows
+        .workspace(window)
+        .expect("workspace")
+        .tabs()
+        .find(|candidate| candidate.id() == tab)
+        .expect("tab");
+    (tab.host_title().map(str::to_owned), tab.bell())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_title_and_a_background_bell_reach_the_tab() {
+    let transport = RecordingTransport::new();
+    let peer = transport.peer();
+    let mut h = Harness::new(Recording(transport));
+    let shown = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, shown, is_connected).await;
+    peer.send(b"\x07\x1b]0;vim /etc\x07").await;
+    wait_until_marked(&mut h, shown, |marks| marks.0.is_some()).await;
+    assert_eq!(
+        host_marks(&h, shown),
+        (Some("vim /etc".to_owned()), false),
+        "the tab in view hears no bell"
+    );
+
+    let main = h.windows.main_window();
+    let other = h
+        .windows
+        .workspace_mut(main)
+        .expect("workspace")
+        .open_content("other", None, interim());
+    assert_ne!(other, shown);
+    peer.send(b"\x07\x1b]0;\x07").await;
+    wait_until_marked(&mut h, shown, |marks| marks.1).await;
+    assert_eq!(
+        host_marks(&h, shown),
+        (None, true),
+        "an empty title clears it"
+    );
+}
+
+async fn wait_until_marked(
+    h: &mut Harness,
+    tab: TabId,
+    done: impl Fn(&(Option<String>, bool)) -> bool,
+) {
+    bounded(async {
+        while !done(&host_marks(h, tab)) {
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
     let transport = RecordingTransport::new();

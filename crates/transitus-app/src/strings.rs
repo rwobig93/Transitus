@@ -732,6 +732,22 @@ pub const TILE_RESTORE_HINT: &str = "Restore (Ctrl+Shift+X)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
 
+// Tab indicators (17-54)
+pub const TAB_BELL_GLYPH: &str = "!";
+pub const TAB_BELL_HINT: &str = "Rang the bell while in the background";
+pub const TAB_BROADCAST_GLYPH: &str = "»";
+pub const TAB_BROADCAST_HINT: &str = "Receives lines from the send panel";
+
+/// The title the host set, shown after the tab's own title.
+pub fn tab_host_title_suffix(host: &str) -> String {
+    format!(" - {host}")
+}
+
+/// The tab's title and the title the host set, for the tab's tooltip.
+pub fn tab_host_title_tip(title: &str, host: &str) -> String {
+    format!("{title} - {host}")
+}
+
 // State cues that do not depend on color (12-52)
 /// Leading text of the selected tab, profile entry or script run, and of the focused tile.
 pub const SELECTED_MARKER: &str = "> ";

@@ -26,6 +26,10 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 A tab is named after its session. Press Escape to cancel a drag
 
+When the program in a terminal sets its own window title, the tab shows it after the session name in a lighter style, for example `router - user@host:~`. The text is cut to fit the tab; hover over the tab to read all of it. These titles are never saved with the layout
+
+A tab in the background that rings the terminal bell shows a leading `!`. It goes away when you switch to the tab. There is no sound. A tab that is a target of [multi-session send](broadcast.md) shows a `»` after its title
+
 ## Tiles
 
 | Task | How |

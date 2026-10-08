@@ -67,6 +67,7 @@ use transitus_ssh::hostkey::{
 };
 use transitus_ssh::known_hosts::{KnownHostsStore, ReadOnlyKnownHosts};
 use transitus_ssh::resources::ResourceProbe;
+use transitus_term::parser::TermEvent;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::{
     SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata,
@@ -907,19 +908,38 @@ impl Sessions {
             return Effects::none();
         };
         entry.drain_scheduled = false;
+        let mut bell = false;
+        let mut title = None;
         let finished = match windows.terminal_mut(tab) {
             Some(terminal) => {
                 let finished = entry.backlog.step(|bytes| terminal.feed_step(bytes));
-                // Bell and title reports are not used by the tab yet; drained so they cannot
-                // pile up.
-                let events = terminal.drain_events().count();
-                if events > 0 {
-                    tracing::trace!(events, "terminal host events drained");
+                let mut title_changed = false;
+                for event in terminal.drain_events() {
+                    match event {
+                        TermEvent::Bell => bell = true,
+                        TermEvent::TitleChanged => title_changed = true,
+                        _ => {}
+                    }
+                }
+                if title_changed {
+                    title = Some(terminal.parser().title().to_owned());
                 }
                 finished.into_iter().collect()
             }
             None => entry.backlog.clear(),
         };
+        if (bell || title.is_some())
+            && let Some(workspace) = windows
+                .find_tab(tab)
+                .and_then(|window| windows.workspace_mut(window))
+        {
+            if bell {
+                workspace.ring_bell(tab);
+            }
+            if title.is_some() {
+                workspace.set_tab_host_title(tab, title);
+            }
+        }
         for generation in finished {
             if generation == entry.generation
                 && let Some(live) = &entry.live

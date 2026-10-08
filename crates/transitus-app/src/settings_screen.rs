@@ -23,7 +23,7 @@ use iced::{Element, Length};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
-    ThemeChoice, TimeWindow, UpdateMode, UserSettings, WindowMode,
+    ThemeChoice, TimeWindow, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
@@ -45,6 +45,7 @@ const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
     start_minute: 0,
     end_hour: 4,
     end_minute: 0,
+    days: Weekdays::ALL,
 };
 
 /// One row of the screen.
@@ -72,6 +73,7 @@ pub enum RowId {
     UpdateMode,
     UpdateWindowStart,
     UpdateWindowEnd,
+    UpdateWindowDays,
     UpdateInterval,
     UpdateLastCheck,
     UpdateCheckNow,
@@ -107,7 +109,7 @@ impl RowId {
     ];
 
     /// The rows of the Updates section, in display order.
-    const UPDATES: [Self; 10] = [
+    const UPDATES: [Self; 11] = [
         Self::UpdatesOff,
         Self::UpdateVersion,
         Self::UpdateChecks,
@@ -115,6 +117,7 @@ impl RowId {
         Self::UpdateMode,
         Self::UpdateWindowStart,
         Self::UpdateWindowEnd,
+        Self::UpdateWindowDays,
         Self::UpdateInterval,
         Self::UpdateLastCheck,
         Self::UpdateCheckNow,
@@ -485,6 +488,8 @@ pub enum Message {
     UpdateModeSelected(UpdateModeKind),
     UpdateWindowStartSelected(ClockChoice),
     UpdateWindowEndSelected(ClockChoice),
+    /// A weekday box of the install window; the last selected day cannot be cleared.
+    UpdateWindowDayToggled(Weekday),
     /// The Check now button. Not sent to the service here: the app takes the request with
     /// [`SettingsModel::take_check_request`].
     CheckForUpdates,
@@ -685,7 +690,10 @@ impl SettingsModel {
             RowId::HostKeyStrictKex => self.locked.ssh_host_key_strict_kex,
             RowId::HostKeyLegacy => self.locked.ssh_host_key_legacy,
             RowId::UpdateChecks => self.locked.background_checks,
-            RowId::UpdateMode | RowId::UpdateWindowStart | RowId::UpdateWindowEnd => {
+            RowId::UpdateMode
+            | RowId::UpdateWindowStart
+            | RowId::UpdateWindowEnd
+            | RowId::UpdateWindowDays => {
                 switched_off = !self.effective.background_checks;
                 self.locked.update_mode
             }
@@ -999,6 +1007,14 @@ impl SettingsModel {
                 ClockChoice::end_of(install_window).to_string(),
                 mode_note(RowId::UpdateWindowEnd),
             ));
+            let last_day = install_window.days.iter().count() == 1;
+            rows.push(row(
+                RowId::UpdateWindowDays,
+                strings::LABEL_UPDATE_WINDOW_DAYS,
+                strings::weekdays_text(install_window.days),
+                mode_note(RowId::UpdateWindowDays)
+                    .or(last_day.then_some(strings::NOTE_UPDATE_WINDOW_LAST_DAY)),
+            ));
         }
         rows.push(row(
             RowId::UpdateInterval,
@@ -1023,7 +1039,12 @@ impl SettingsModel {
 
     /// The edit that sets the install window to `window`, when the mode is Automatic and the
     /// window can be built.
-    fn window_edit(&self, start: Option<ClockChoice>, end: Option<ClockChoice>) -> Option<Edit> {
+    fn window_edit(
+        &self,
+        start: Option<ClockChoice>,
+        end: Option<ClockChoice>,
+        days: Option<Weekdays>,
+    ) -> Option<Edit> {
         let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
             return None;
         };
@@ -1035,7 +1056,9 @@ impl SettingsModel {
             u32::from(end.hour),
             u32::from(end.minute),
         ) {
-            Ok(install_window) => Some(Edit::UpdateMode(UpdateMode::Auto { install_window })),
+            Ok(window) => Some(Edit::UpdateMode(UpdateMode::Auto {
+                install_window: window.with_days(days.unwrap_or(install_window.days)),
+            })),
             Err(err) => {
                 tracing::warn!(error = %err, "ignored an invalid install window");
                 None
@@ -1080,13 +1103,25 @@ impl SettingsModel {
                 })
             }
             Message::UpdateWindowStartSelected(start) => {
-                let Some(edit) = self.window_edit(Some(start), None) else {
+                let Some(edit) = self.window_edit(Some(start), None, None) else {
                     return;
                 };
                 edit
             }
             Message::UpdateWindowEndSelected(end) => {
-                let Some(edit) = self.window_edit(None, Some(end)) else {
+                let Some(edit) = self.window_edit(None, Some(end), None) else {
+                    return;
+                };
+                edit
+            }
+            Message::UpdateWindowDayToggled(day) => {
+                let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
+                    return;
+                };
+                let Some(days) = install_window.days.toggled(day) else {
+                    return;
+                };
+                let Some(edit) = self.window_edit(None, None, Some(days)) else {
                     return;
                 };
                 edit
@@ -1353,6 +1388,19 @@ impl SettingsModel {
                     )
                     .into()
                 }
+            }
+            (RowId::UpdateWindowDays, true) => {
+                let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
+                    return text(row.value.clone()).into();
+                };
+                let boxes = Weekday::ALL.map(|day| {
+                    Element::from(
+                        key_check(install_window.days.contains(day))
+                            .label(strings::weekday_short(day))
+                            .on_toggle(move |_| Message::UpdateWindowDayToggled(day)),
+                    )
+                });
+                iced::widget::Row::with_children(boxes).spacing(12).into()
             }
             (RowId::UpdateCheckNow, _) => key_button(text(strings::BUTTON_UPDATE_CHECK_NOW))
                 .on_press_maybe(editable.then_some(Message::CheckForUpdates))
@@ -2322,6 +2370,7 @@ mod tests {
             RowId::UpdateMode,
             RowId::UpdateWindowStart,
             RowId::UpdateWindowEnd,
+            RowId::UpdateWindowDays,
         ] {
             let row = find(&model, id);
             assert_eq!(row.state, RowState::Disabled, "{id:?}");
@@ -2437,6 +2486,7 @@ mod tests {
             RowId::UpdateMode,
             RowId::UpdateWindowStart,
             RowId::UpdateWindowEnd,
+            RowId::UpdateWindowDays,
         ] {
             let row = find(&model, id);
             assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
@@ -2449,6 +2499,7 @@ mod tests {
             hour: 6,
             minute: 0,
         }));
+        model.update(Message::UpdateWindowDayToggled(Weekday::Sunday));
 
         assert_eq!(
             model.effective().update_mode,
@@ -2501,6 +2552,70 @@ mod tests {
                 .count(),
             0,
             "the window rows go with Automatic"
+        );
+    }
+
+    #[test]
+    fn the_install_window_days_default_to_every_day_and_are_saved_and_reloaded() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+        assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Every day");
+        assert_eq!(find(&model, RowId::UpdateWindowDays).note, None);
+
+        model.update(Message::UpdateWindowDayToggled(Weekday::Saturday));
+        model.update(Message::UpdateWindowDayToggled(Weekday::Sunday));
+
+        let weekdays = |model: &SettingsModel| match &model.effective().update_mode {
+            UpdateMode::Auto { install_window } => install_window.days,
+            other => panic!("{other:?}"),
+        };
+        assert!(!weekdays(&model).contains(Weekday::Saturday));
+        assert!(!weekdays(&model).contains(Weekday::Sunday));
+        assert_eq!(
+            find(&model, RowId::UpdateWindowDays).value,
+            "Mon, Tue, Wed, Thu, Fri"
+        );
+        assert_eq!(
+            weekdays(&SettingsModel::load(dir.path())),
+            weekdays(&model),
+            "reached the disk"
+        );
+
+        // Changing the times keeps the chosen days.
+        model.update(Message::UpdateWindowStartSelected(ClockChoice {
+            hour: 1,
+            minute: 0,
+        }));
+        assert_eq!(
+            find(&model, RowId::UpdateWindowDays).value,
+            "Mon, Tue, Wed, Thu, Fri"
+        );
+
+        model.update(Message::UpdateWindowDayToggled(Weekday::Sunday));
+        assert!(weekdays(&model).contains(Weekday::Sunday));
+    }
+
+    #[test]
+    fn the_last_install_window_day_cannot_be_cleared() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+        for day in &Weekday::ALL[1..] {
+            model.update(Message::UpdateWindowDayToggled(*day));
+        }
+        assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Mon");
+        assert_eq!(
+            find(&model, RowId::UpdateWindowDays).note,
+            Some(strings::NOTE_UPDATE_WINDOW_LAST_DAY)
+        );
+        let before =
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read");
+
+        model.update(Message::UpdateWindowDayToggled(Weekday::Monday));
+
+        assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Mon");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read"),
+            before
         );
     }
 
@@ -2775,8 +2890,8 @@ mod tests {
         /// Check now button.
         const CONTROLS: usize =
             BASE_CONTROLS + 3 + VAULT_CONTROLS + PANEL_CONTROLS + HOST_KEY_CONTROLS;
-        /// In Automatic mode the install window's two lists join them.
-        const AUTO_CONTROLS: usize = CONTROLS + 2;
+        /// In Automatic mode the install window's two lists and seven weekday boxes join them.
+        const AUTO_CONTROLS: usize = CONTROLS + 2 + 7;
 
         /// A model whose lists start on their first option, so Down always has a target, and
         /// whose update service is idle, so Check now is usable.
@@ -2972,7 +3087,50 @@ mod tests {
                 matches!(&end[..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
                 "{end:?}"
             );
-            assert!(messages[13].is_empty(), "Check now: {:?}", messages[13]);
+            for (at, sent) in messages.iter().enumerate().take(20).skip(13) {
+                assert!(
+                    sent.is_empty(),
+                    "Down does nothing on a weekday box {at}: {sent:?}"
+                );
+            }
+            assert!(messages[20].is_empty(), "Check now: {:?}", messages[20]);
+        }
+
+        #[test]
+        fn space_toggles_each_weekday_box_in_monday_to_sunday_order() {
+            let (model, _dir) = first_options();
+            let model = automatic(model);
+
+            let messages = tap_each(&model, Named::Space, AUTO_CONTROLS);
+
+            for (at, day) in Weekday::ALL.into_iter().enumerate() {
+                assert!(
+                    matches!(&messages[13 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
+                    "box {at}: {:?}",
+                    messages[13 + at]
+                );
+            }
+            assert!(
+                matches!(messages[20][..], [Message::CheckForUpdates]),
+                "{:?}",
+                messages[20]
+            );
+        }
+
+        #[test]
+        fn a_policy_locked_install_window_leaves_no_weekday_tab_stop() {
+            let (mut model, _dir) = model_with(LockedFields {
+                update_mode: true,
+                ..LockedFields::default()
+            });
+            model.set_updates(idle_info());
+            let model = automatic(model);
+
+            assert_eq!(
+                focusable(&model),
+                CONTROLS - 1,
+                "no mode list, window or days"
+            );
         }
 
         #[test]

@@ -61,29 +61,149 @@ pub enum WindowMode {
     SessionList,
 }
 
-/// A daily wall-clock window (inclusive start, exclusive end), used to
+/// A day of the week, Monday first. Chrono-free so the settings model carries no time crate; the
+/// serialized names (`mon` to `sun`) are part of the settings file and admin policy formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Weekday {
+    #[serde(rename = "mon")]
+    Monday,
+    #[serde(rename = "tue")]
+    Tuesday,
+    #[serde(rename = "wed")]
+    Wednesday,
+    #[serde(rename = "thu")]
+    Thursday,
+    #[serde(rename = "fri")]
+    Friday,
+    #[serde(rename = "sat")]
+    Saturday,
+    #[serde(rename = "sun")]
+    Sunday,
+}
+
+impl Weekday {
+    /// Every day, Monday first (bit 0 of a [`Weekdays`] mask is Monday).
+    pub const ALL: [Self; 7] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+        Self::Saturday,
+        Self::Sunday,
+    ];
+
+    /// The day before this one (Sunday before Monday).
+    pub fn previous(self) -> Self {
+        Self::ALL[(self as usize + 6) % 7]
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// A non-empty set of weekdays. Absent from a settings file or admin policy it means every day;
+/// an explicit empty list is rejected, since a window without days would never open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Weekdays(u8);
+
+impl Weekdays {
+    pub const ALL: Self = Self(0x7F);
+
+    /// The days named by `days`, or [`TimeWindowError::NoDays`] when there are none.
+    pub fn try_from_days(days: impl IntoIterator<Item = Weekday>) -> Result<Self, TimeWindowError> {
+        match days.into_iter().fold(0, |mask, day| mask | day.bit()) {
+            0 => Err(TimeWindowError::NoDays),
+            mask => Ok(Self(mask)),
+        }
+    }
+
+    /// Reads a mask with bit 0 = Monday to bit 6 = Sunday; `0` and bits above 6 are rejected.
+    pub fn from_mask(mask: u32) -> Result<Self, TimeWindowError> {
+        match u8::try_from(mask) {
+            Ok(bits @ 1..=0x7F) => Ok(Self(bits)),
+            _ => Err(TimeWindowError::MaskOutOfRange(mask)),
+        }
+    }
+
+    pub fn contains(self, day: Weekday) -> bool {
+        self.0 & day.bit() != 0
+    }
+
+    pub fn is_all(&self) -> bool {
+        *self == Self::ALL
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Weekday> {
+        Weekday::ALL
+            .into_iter()
+            .filter(move |&day| self.contains(day))
+    }
+
+    /// This set with `day` added or removed; `None` when that would leave no day.
+    pub fn toggled(self, day: Weekday) -> Option<Self> {
+        let flipped = Weekday::ALL
+            .into_iter()
+            .filter(|&other| self.contains(other) != (other == day));
+        Self::try_from_days(flipped).ok()
+    }
+}
+
+impl Default for Weekdays {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl Serialize for Weekdays {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
+    }
+}
+
+impl<'de> Deserialize<'de> for Weekdays {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let days = Vec::<Weekday>::deserialize(deserializer)?;
+        Self::try_from_days(days).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A daily wall-clock window (inclusive start, exclusive end) on chosen weekdays, used to
 /// restrict automatic update installs to an off-hours period (consumed by
 /// 10-1/10-2). `24:00` is out of range; an `Auto` update mode with an
-/// all-day window uses `start == end == 00:00`.
+/// all-day window uses `start == end == 00:00`. A window that runs over midnight
+/// belongs to the weekday it starts on. A file without `days` means every day.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeWindow {
     pub start_hour: u8,
     pub start_minute: u8,
     pub end_hour: u8,
     pub end_minute: u8,
+    #[serde(default, skip_serializing_if = "Weekdays::is_all")]
+    pub days: Weekdays,
 }
 
-/// Why [`TimeWindow::try_new`] rejected a set of wall-clock components.
+/// Why a [`TimeWindow`] or its [`Weekdays`] were rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TimeWindowError {
     #[error("hour {0} is out of range 0-23")]
     HourOutOfRange(u32),
     #[error("minute {0} is out of range 0-59")]
     MinuteOutOfRange(u32),
+    #[error("weekday mask {0} is out of range 1-127 (bit 0 = Monday to bit 6 = Sunday)")]
+    MaskOutOfRange(u32),
+    #[error("at least one weekday is required")]
+    NoDays,
 }
 
 impl TimeWindow {
-    /// Validates and constructs a [`TimeWindow`] from wall-clock components,
+    /// This window limited to `days`.
+    pub fn with_days(self, days: Weekdays) -> Self {
+        Self { days, ..self }
+    }
+
+    /// Validates and constructs a [`TimeWindow`] on every day from wall-clock components,
     /// rejecting anything outside `0-23` (hour) or `0-59` (minute) instead
     /// of truncating or wrapping. The single shared validator the registry
     /// and TOML admin policy sources both go through (`policy::map_registry_policy`,
@@ -114,6 +234,7 @@ impl TimeWindow {
             start_minute: minute(start_minute)?,
             end_hour: hour(end_hour)?,
             end_minute: minute(end_minute)?,
+            days: Weekdays::ALL,
         })
     }
 }
@@ -378,6 +499,7 @@ mod tests {
                 start_minute: 30,
                 end_hour: 23,
                 end_minute: 59,
+                days: Weekdays::ALL,
             }
         );
     }
@@ -396,6 +518,96 @@ mod tests {
             TimeWindow::try_new(1, 0, 3, 75),
             Err(TimeWindowError::MinuteOutOfRange(75))
         );
+    }
+
+    fn days(days: &[Weekday]) -> Weekdays {
+        Weekdays::try_from_days(days.iter().copied()).expect("at least one day")
+    }
+
+    #[test]
+    fn weekdays_default_to_every_day_and_hold_the_chosen_ones() {
+        assert_eq!(Weekdays::default(), Weekdays::ALL);
+        let weekend = days(&[Weekday::Saturday, Weekday::Sunday, Weekday::Saturday]);
+        assert!(weekend.contains(Weekday::Sunday));
+        assert!(!weekend.contains(Weekday::Friday));
+        assert!(Weekday::ALL.into_iter().all(|d| Weekdays::ALL.contains(d)));
+        assert_eq!(
+            weekend.iter().collect::<Vec<_>>(),
+            [Weekday::Saturday, Weekday::Sunday]
+        );
+    }
+
+    #[test]
+    fn weekdays_reject_an_empty_selection_and_bad_masks() {
+        assert_eq!(Weekdays::try_from_days([]), Err(TimeWindowError::NoDays));
+        assert_eq!(
+            Weekdays::from_mask(0),
+            Err(TimeWindowError::MaskOutOfRange(0))
+        );
+        assert_eq!(
+            Weekdays::from_mask(0x80),
+            Err(TimeWindowError::MaskOutOfRange(0x80))
+        );
+        assert_eq!(
+            Weekdays::from_mask(0x1_0001),
+            Err(TimeWindowError::MaskOutOfRange(0x1_0001))
+        );
+        assert_eq!(Weekdays::from_mask(0x7F), Ok(Weekdays::ALL));
+        assert_eq!(
+            Weekdays::from_mask(0b100_0001),
+            Ok(days(&[Weekday::Monday, Weekday::Sunday]))
+        );
+    }
+
+    #[test]
+    fn toggling_never_removes_the_last_day() {
+        let only_friday = days(&[Weekday::Friday]);
+        assert_eq!(only_friday.toggled(Weekday::Friday), None);
+        assert_eq!(
+            only_friday.toggled(Weekday::Monday),
+            Some(days(&[Weekday::Monday, Weekday::Friday]))
+        );
+        assert_eq!(
+            Weekdays::ALL.toggled(Weekday::Sunday),
+            Some(days(&Weekday::ALL[..6]))
+        );
+    }
+
+    #[test]
+    fn previous_day_wraps_from_monday_to_sunday() {
+        assert_eq!(Weekday::Monday.previous(), Weekday::Sunday);
+        assert_eq!(Weekday::Sunday.previous(), Weekday::Saturday);
+        assert_eq!(Weekday::Thursday.previous(), Weekday::Wednesday);
+    }
+
+    #[test]
+    fn a_window_serializes_days_as_names_and_omits_every_day() {
+        let window = TimeWindow::try_new(1, 0, 3, 0)
+            .expect("window")
+            .with_days(days(&[Weekday::Monday, Weekday::Sunday]));
+        let text = toml::to_string(&window).expect("toml");
+        assert!(text.contains(r#"days = ["mon", "sun"]"#), "{text}");
+        assert_eq!(toml::from_str::<TimeWindow>(&text), Ok(window));
+        assert_eq!(
+            serde_json::to_string(&window).expect("json"),
+            r#"{"start_hour":1,"start_minute":0,"end_hour":3,"end_minute":0,"days":["mon","sun"]}"#
+        );
+
+        let every_day = TimeWindow::try_new(1, 0, 3, 0).expect("window");
+        assert!(!toml::to_string(&every_day).expect("toml").contains("days"));
+    }
+
+    #[test]
+    fn a_window_without_days_means_every_day_and_an_empty_list_is_rejected() {
+        let old = "start_hour = 1\nstart_minute = 0\nend_hour = 3\nend_minute = 0\n";
+        assert_eq!(
+            toml::from_str::<TimeWindow>(old).expect("old format").days,
+            Weekdays::ALL
+        );
+        let empty = toml::from_str::<TimeWindow>(&format!("{old}days = []\n"));
+        assert!(empty.is_err(), "{empty:?}");
+        let unknown = toml::from_str::<TimeWindow>(&format!("{old}days = [\"monday\"]\n"));
+        assert!(unknown.is_err(), "{unknown:?}");
     }
 
     /// Fails to compile when a variant is added without being handled here, which is the cue to
@@ -682,6 +894,8 @@ mod tests {
                     start_minute: 30,
                     end_hour: 3,
                     end_minute: 0,
+                    days: Weekdays::try_from_days([Weekday::Saturday, Weekday::Sunday])
+                        .expect("two days"),
                 },
             },
             update_checks: false,
@@ -735,6 +949,7 @@ mod tests {
                     start_minute: 0,
                     end_hour: 4,
                     end_minute: 15,
+                    days: Weekdays::ALL,
                 },
             },
             update_checks: false,

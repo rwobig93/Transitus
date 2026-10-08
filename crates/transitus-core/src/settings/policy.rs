@@ -18,12 +18,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 use uuid::Uuid;
 
-#[cfg(any(windows, test))]
-use super::user_settings::ProxyKind;
 use super::user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
     UpdateMode, WindowMode,
 };
+#[cfg(any(windows, test))]
+use super::user_settings::{ProxyKind, Weekdays};
 use crate::model::SshConfigProfileId;
 
 /// One admin policy value that was present but invalid: rejected (the
@@ -378,7 +378,9 @@ fn toml_update_mode(
             install_window.end_hour as u32,
             install_window.end_minute as u32,
         ) {
-            Ok(install_window) => Some(UpdateMode::Auto { install_window }),
+            Ok(checked) => Some(UpdateMode::Auto {
+                install_window: checked.with_days(install_window.days),
+            }),
             Err(err) => {
                 PolicyIssue::record(
                     issues,
@@ -926,11 +928,26 @@ fn registry_update_mode(
             let start_minute = window("UpdateInstallWindowStartMinute");
             let end_hour = window("UpdateInstallWindowEndHour");
             let end_minute = window("UpdateInstallWindowEndMinute");
+            let days = match registry_dword(source, issues, "UpdateInstallWindowDays") {
+                Some(mask) => Weekdays::from_mask(mask).unwrap_or_else(|err| {
+                    PolicyIssue::record(
+                        issues,
+                        "registry",
+                        "UpdateInstallWindowDays",
+                        mask.to_string(),
+                        err.to_string(),
+                    );
+                    Weekdays::ALL
+                }),
+                None => Weekdays::ALL,
+            };
             if issues.len() != reported {
                 return None;
             }
             match TimeWindow::try_new(start_hour, start_minute, end_hour, end_minute) {
-                Ok(install_window) => Some(UpdateMode::Auto { install_window }),
+                Ok(install_window) => Some(UpdateMode::Auto {
+                    install_window: install_window.with_days(days),
+                }),
                 Err(err) => {
                     PolicyIssue::record(
                         issues,
@@ -1063,8 +1080,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// (a string where a DWORD is expected, or the reverse) is rejected the same way.
 ///
 /// Value names: `Theme`, `WindowMode`, `UpdateMode` (+
-/// `UpdateInstallWindowStart{Hour,Minute}` / `...End{Hour,Minute}` DWORDs
-/// when `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
+/// `UpdateInstallWindowStart{Hour,Minute}` / `...End{Hour,Minute}` DWORDs and the
+/// `UpdateInstallWindowDays` weekday mask, 1-127 with bit 0 = Monday, absent = every day, when
+/// `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
 /// `LocalApiEnabled` (DWORD, 0 turns the local API off, 1 locks it on; other values are
 /// rejected), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
@@ -1271,6 +1289,7 @@ mod windows_io {
 
 #[cfg(test)]
 mod tests {
+    use super::super::user_settings::Weekday;
     use super::*;
     use std::collections::HashMap;
 
@@ -1351,6 +1370,7 @@ mod tests {
                     start_minute: 30,
                     end_hour: 3,
                     end_minute: 0,
+                    days: Weekdays::ALL,
                 }
             })
         );
@@ -2168,6 +2188,57 @@ mod tests {
         assert_eq!(issues[0].reason, "hour 300 is out of range 0-23");
     }
 
+    /// `UpdateInstallWindowDays` is a mask (bit 0 = Monday ... bit 6 = Sunday): absent means every
+    /// day, `0` and bits above 6 are rejected and reported, and a wrong registry type is too.
+    #[test]
+    fn map_registry_policy_reads_the_install_window_weekday_mask() {
+        let days = |mask: Option<u32>| {
+            let mut dwords = HashMap::new();
+            dwords.extend(mask.map(|mask| ("UpdateInstallWindowDays", mask)));
+            map_registry_policy(&MockSource {
+                strings: HashMap::from([("UpdateMode", "Auto".to_string())]),
+                dwords,
+            })
+        };
+        let window_days = |policy: AdminPolicy| match policy.update_mode {
+            Some(UpdateMode::Auto { install_window }) => Some(install_window.days),
+            _ => None,
+        };
+
+        let (policy, issues) = days(None);
+        assert_eq!(window_days(policy), Some(Weekdays::ALL));
+        assert!(issues.is_empty());
+
+        let (policy, issues) = days(Some(0x7F));
+        assert_eq!(window_days(policy), Some(Weekdays::ALL));
+        assert!(issues.is_empty());
+
+        let (policy, issues) = days(Some(0b001_0001));
+        let weekdays = window_days(policy).expect("Auto");
+        assert!(weekdays.contains(Weekday::Monday) && weekdays.contains(Weekday::Friday));
+        assert_eq!(weekdays.iter().count(), 2);
+        assert!(issues.is_empty());
+
+        for bad in [0, 0x80, 0xFF] {
+            let (policy, issues) = days(Some(bad));
+            assert_eq!(policy.update_mode, None, "mask {bad}");
+            assert_eq!(issues.len(), 1, "mask {bad}");
+            assert_eq!(issues[0].key, "UpdateInstallWindowDays");
+            assert_eq!(issues[0].value, bad.to_string());
+        }
+
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([
+                ("UpdateMode", "Auto".to_string()),
+                ("UpdateInstallWindowDays", "mon".to_string()),
+            ]),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(policy.update_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "UpdateInstallWindowDays");
+    }
+
     /// Acceptance criterion: an out-of-range `ProxyPort` DWORD (`70000`,
     /// above `u16::MAX`) is rejected outright, not truncated
     /// (`70000 as u16 == 4464`). Covers problem 2's port truncation.
@@ -2337,6 +2408,47 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "update_mode.install_window");
         assert_eq!(issues[0].reason, "hour 30 is out of range 0-23");
+    }
+
+    /// `days` in a TOML `install_window` lists weekday names; none means every day, and an empty
+    /// list or an unknown name is reported and leaves the update mode unmanaged.
+    #[test]
+    fn merge_policy_files_reads_the_install_window_weekday_names() {
+        let window = |days: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("10-policy.toml"),
+                format!(
+                    "[update_mode]\nmode = \"Auto\"\n[update_mode.install_window]\nstart_hour = 22\nstart_minute = 0\nend_hour = 2\nend_minute = 0\n{days}"
+                ),
+            )
+            .expect("write policy file");
+            merge_policy_files(dir.path())
+        };
+
+        let (policy, issues) = window("");
+        assert!(issues.is_empty(), "{issues:?}");
+        let Some(UpdateMode::Auto { install_window }) = policy.update_mode else {
+            panic!("Auto expected");
+        };
+        assert_eq!(install_window.days, Weekdays::ALL);
+
+        let (policy, issues) = window("days = [\"sat\", \"sun\"]\n");
+        assert!(issues.is_empty(), "{issues:?}");
+        let Some(UpdateMode::Auto { install_window }) = policy.update_mode else {
+            panic!("Auto expected");
+        };
+        assert_eq!(
+            install_window.days.iter().collect::<Vec<_>>(),
+            [Weekday::Saturday, Weekday::Sunday]
+        );
+
+        for bad in ["days = []\n", "days = [\"saturday\"]\n", "days = \"sat\"\n"] {
+            let (policy, issues) = window(bad);
+            assert_eq!(policy.update_mode, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "update_mode", "{bad}");
+        }
     }
 
     /// Acceptance criterion: a TOML `proxy.port` of `0` is rejected the same

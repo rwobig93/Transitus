@@ -170,6 +170,31 @@ pub const LABEL_UPDATE_INSTALL_TYPE: &str = "Install type";
 pub const LABEL_UPDATE_MODE: &str = "Update mode";
 pub const LABEL_UPDATE_WINDOW_START: &str = "Install window starts";
 pub const LABEL_UPDATE_WINDOW_END: &str = "Install window ends";
+pub const LABEL_UPDATE_WINDOW_DAYS: &str = "Install window days";
+pub const NOTE_UPDATE_WINDOW_LAST_DAY: &str = "At least one day must stay selected";
+
+pub const fn weekday_short(day: transitus_core::settings::Weekday) -> &'static str {
+    use transitus_core::settings::Weekday;
+    match day {
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
+    }
+}
+
+pub fn weekdays_text(days: transitus_core::settings::Weekdays) -> String {
+    if days.is_all() {
+        return "Every day".to_owned();
+    }
+    days.iter()
+        .map(weekday_short)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 pub const LABEL_UPDATE_INTERVAL: &str = "Check interval";
 pub const LABEL_UPDATE_LAST_CHECK: &str = "Last check";
 pub const LABEL_UPDATE_CHECK_NOW: &str = "Check for updates";

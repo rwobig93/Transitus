@@ -33,7 +33,7 @@ pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
     TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError, UpdateMode, UserSettings,
-    WindowMode,
+    Weekday, Weekdays, WindowMode,
 };
 
 use std::io;

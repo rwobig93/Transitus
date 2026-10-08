@@ -234,7 +234,7 @@ If you do not configure or disable this setting, Transitus checks every 24 hours
       <string id="UpdateMode">Update mode</string>
       <string id="UpdateMode_Help">Sets whether updates are only announced or are also installed automatically.
 
-If you enable this setting and choose Notify, Transitus only announces new releases. If you choose Auto, Transitus also installs an update inside the daily install window (local time, every day, may cross midnight; the same start and end time means the whole day) and only while no session is open. A per-machine MSI install and a Debian package are never installed without a person: the first needs an elevation prompt, the second needs root. The four window values are used only for Auto.
+If you enable this setting and choose Notify, Transitus only announces new releases. If you choose Auto, Transitus also installs an update inside the install window (local time, may cross midnight; the same start and end time means the whole day) on the chosen days of the week, and only while no session is open. A window that crosses midnight belongs to the day it starts on. The days are the sum of Monday 1, Tuesday 2, Wednesday 4, Thursday 8, Friday 16, Saturday 32 and Sunday 64 (127 is every day, the default); 0 and values above 127 are rejected. A per-machine MSI install and a Debian package are never installed without a person: the first needs an elevation prompt, the second needs root. The five window values are used only for Auto.
 
 If you disable or do not configure this setting, the default (Notify) applies.</string>
       <string id="UpdateMode_Notify">Notify only</string>
@@ -280,6 +280,7 @@ If you disable or do not configure this setting, the default (Notify) applies.</
         <decimalTextBox refId="UpdateInstallWindowStartMinute_Value" defaultValue="0">Install window start, minute (0 to 59):</decimalTextBox>
         <decimalTextBox refId="UpdateInstallWindowEndHour_Value" defaultValue="3">Install window end, hour (0 to 23):</decimalTextBox>
         <decimalTextBox refId="UpdateInstallWindowEndMinute_Value" defaultValue="0">Install window end, minute (0 to 59):</decimalTextBox>
+        <decimalTextBox refId="UpdateInstallWindowDays_Value" defaultValue="127">Install window days, sum of Monday 1, Tuesday 2, Wednesday 4, Thursday 8, Friday 16, Saturday 32, Sunday 64 (1 to 127):</decimalTextBox>
       </presentation>
     </presentationTable>
   </resources>

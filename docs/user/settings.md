@@ -72,6 +72,7 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 | Install type | Per-user MSI install, Per-machine MSI install, Portable, AppImage, Debian package, Not updatable | | Detected, not a choice |
 | Update mode | Notify only, Automatic: install in a daily window | Notify only | Disabled while background checks are off |
 | Install window starts, ends | Times in 30 minute steps | 02:00 and 04:00 | Shown only in Automatic mode |
+| Install window days | Seven boxes, Mon to Sun | Every day | Shown only in Automatic mode. At least one day must stay ticked. A window that runs past midnight belongs to the day it starts on |
 | Check interval | Every N hours | Every 24 hours | Set by an administrator only, shown for information |
 | Last check | The time (UTC) and the result, or **Never checked** | | Shown for information |
 | Check for updates | **Check now** | | Runs one check now and records the result under Last check. Disabled while a check or update is already in progress |

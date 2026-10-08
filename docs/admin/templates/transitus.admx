@@ -393,6 +393,7 @@
         <decimal id="UpdateInstallWindowStartMinute_Value" valueName="UpdateInstallWindowStartMinute" minValue="0" maxValue="59" />
         <decimal id="UpdateInstallWindowEndHour_Value" valueName="UpdateInstallWindowEndHour" minValue="0" maxValue="23" />
         <decimal id="UpdateInstallWindowEndMinute_Value" valueName="UpdateInstallWindowEndMinute" minValue="0" maxValue="59" />
+        <decimal id="UpdateInstallWindowDays_Value" valueName="UpdateInstallWindowDays" minValue="1" maxValue="127" />
       </elements>
     </policy>
   </policies>

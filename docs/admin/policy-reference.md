@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-27 settings, 34 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+27 settings, 35 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -49,7 +49,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Changed server identities | `ForbidChangedIdentityUpdate` (DWORD) | `forbid_changed_identity_update` | `0` or `1`, `false` or `true` | users may update |
 | Update checks | `UpdatesEnabled` (DWORD) | `updates_enabled` | `0` or `1`, `false` or `true` | on |
 | Update check interval | `UpdateCheckIntervalHours` (DWORD) | `update_check_interval_hours` | `1` to `720` | `24` |
-| Update mode | `UpdateMode` (string), plus four `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
+| Update mode | `UpdateMode` (string), plus five `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
 | Terminal escape sequence strict mode | `EscapeStrictMode` (DWORD) | `escape_strict_mode` | `0` or `1`, `false` or `true` | off |
 | SSH unknown host keys | `SshHostKeyTofu` (DWORD) | `ssh_host_key_tofu` | `0` or `1`, `false` or `true` | users choose, prompt |
 | SSH strict key exchange required | `SshStrictKexRequired` (DWORD) | `ssh_strict_kex_required` | `0` or `1`, `false` or `true` | users choose, warn only |
@@ -77,7 +77,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Changed server identities | `1` removes "accept the changed identity" from VNC, RDP and SSH host key prompts and refuses it in the protocol layers. See [changed-identity-policy.md](changed-identity-policy.md) | Yes |
 | Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
-| Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window, see below | Yes |
+| Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window on chosen days of the week, see below | Yes |
 | Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings screen then shows a locked "Escape sequence strict mode" row | Yes |
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applied at start-up (restart to change) |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applied at start-up (restart to change) |
@@ -121,8 +121,11 @@ A policy proxy carries no credentials
 | `UpdateMode` = `Notify` or `Auto` | `[update_mode]` with `mode = "Notify"` or `"Auto"` | Notify announces, Auto installs when allowed |
 | `UpdateInstallWindowStartHour`, `UpdateInstallWindowStartMinute` (DWORD) | `install_window.start_hour`, `start_minute` | Window start, local time, hour 0 to 23, minute 0 to 59 |
 | `UpdateInstallWindowEndHour`, `UpdateInstallWindowEndMinute` (DWORD) | `install_window.end_hour`, `end_minute` | Window end, exclusive |
+| `UpdateInstallWindowDays` (DWORD) | `install_window.days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]` | Days of the week the window applies to, default every day |
 
-The four window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead). The window repeats every day (there is no day-of-week setting) and may cross midnight. A start equal to the end means the whole day. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
+The five window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead), except the days, which count as every day. The window repeats on the chosen days and may cross midnight; a window that crosses midnight belongs to the day it starts on, so a Saturday 23:00 to 02:00 window also covers Sunday until 02:00 even when Sunday is not chosen. Weekdays and times are the machine's local time. A start equal to the end means the whole day (on the chosen days).
+
+`UpdateInstallWindowDays` is a bitmask: Monday 1, Tuesday 2, Wednesday 4, Thursday 8, Friday 16, Saturday 32, Sunday 64, added together. 127 is every day, 31 is Monday to Friday, 96 is the weekend. `0`, a value above 127 and a day list that is empty or names an unknown day (the names are `mon` to `sun`) are rejected and reported under **Administrator policy problems**, and the whole update mode stays unmanaged. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
 
 ## Examples
 

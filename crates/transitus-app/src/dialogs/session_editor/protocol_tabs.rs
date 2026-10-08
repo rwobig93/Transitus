@@ -34,14 +34,16 @@ use transitus_core::model::{
 use transitus_core::model::{
     DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
-    StopBits, TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+    StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
-use transitus_core::model::{VncClipboard, VncScaleMode, VncSecurityPreference};
+use transitus_core::model::{InlineAlgorithms, VncClipboard, VncScaleMode, VncSecurityPreference};
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list};
+use super::fields::{Choice, FieldView, choice_list, note};
+use super::form::SessionForm;
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::profiles::profile_options;
+use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
 use super::store::EditorContext;
 use crate::settings_screen::RowState;
@@ -123,6 +125,11 @@ pub enum SshEdit {
     Auth(SshAuthMethod),
     /// `None` is "use default".
     Profile(Option<SshConfigProfileId>),
+    /// The custom algorithm set that wins over the profile.
+    Algorithms(AlgorithmsEdit),
+    /// Delegate the Kerberos ticket to the server.
+    Delegate(bool),
+    Transfer(TransferMode),
     Forwarding(ForwardingEdit),
 }
 
@@ -131,6 +138,9 @@ impl SshEdit {
         match self {
             Self::Auth(_) => FieldId::SshAuthMethod,
             Self::Profile(_) => FieldId::SshProfile,
+            Self::Algorithms(_) => FieldId::SshAlgorithms,
+            Self::Delegate(_) => FieldId::SshDelegation,
+            Self::Transfer(_) => FieldId::SshTransferMode,
             Self::Forwarding(edit) => edit.field(),
         }
     }
@@ -143,6 +153,10 @@ pub struct SshForm {
     pub auth_method: SshAuthMethod,
     /// The SSH algorithm profile; `None` (use default) stores no override.
     pub algorithm_profile: Option<SshConfigProfileId>,
+    /// The algorithm set stored on the session, which wins over the profile.
+    pub algorithms: AlgorithmsForm,
+    pub delegate_credentials: bool,
+    pub transfer_mode: TransferMode,
     /// Port forwards, agent forwarding and X11.
     pub forwarding: ForwardingForm,
 }
@@ -152,6 +166,9 @@ impl Default for SshForm {
         Self {
             auth_method: SshAuthMethod::PublicKey,
             algorithm_profile: None,
+            algorithms: AlgorithmsForm::default(),
+            delegate_credentials: false,
+            transfer_mode: TransferMode::default(),
             forwarding: ForwardingForm::default(),
         }
     }
@@ -162,6 +179,9 @@ impl SshForm {
         Self {
             auth_method: config.auth_method.clone(),
             algorithm_profile: config.algorithm_profile,
+            algorithms: AlgorithmsForm::from_options(&config.options),
+            delegate_credentials: config.options.delegate_credentials,
+            transfer_mode: config.transfer_mode,
             forwarding: ForwardingForm::from_options(&config.options),
         }
     }
@@ -170,6 +190,9 @@ impl SshForm {
         match edit {
             SshEdit::Auth(method) => self.auth_method = method,
             SshEdit::Profile(profile) => self.algorithm_profile = profile,
+            SshEdit::Algorithms(edit) => self.algorithms.edit(edit),
+            SshEdit::Delegate(on) => self.delegate_credentials = on,
+            SshEdit::Transfer(mode) => self.transfer_mode = mode,
             SshEdit::Forwarding(edit) => self.forwarding.edit(edit),
         }
     }
@@ -181,7 +204,19 @@ impl SshForm {
         if policy.allows(FieldId::SshProfile) {
             config.algorithm_profile = self.algorithm_profile;
         }
+        self.algorithms.apply(&mut config.options, policy);
+        if policy.allows(FieldId::SshDelegation) {
+            config.options.delegate_credentials = self.delegate_credentials;
+        }
+        if policy.allows(FieldId::SshTransferMode) {
+            config.transfer_mode = self.transfer_mode;
+        }
         self.forwarding.apply(&mut config.options, policy);
+    }
+
+    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        self.algorithms.validate(policy, errors);
+        self.forwarding.validate(policy, errors);
     }
 }
 
@@ -787,7 +822,7 @@ impl ProtocolForms {
             ProtocolKind::Telnet => self.telnet.validate(policy, &mut errors),
             ProtocolKind::Serial => self.serial.validate(policy, &mut errors),
             ProtocolKind::Rdp => self.rdp.validate(policy, &mut errors),
-            ProtocolKind::Ssh => self.ssh.forwarding.validate(policy, &mut errors),
+            ProtocolKind::Ssh => self.ssh.validate(policy, &mut errors),
             ProtocolKind::Vnc => {}
         }
         errors
@@ -850,10 +885,15 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
 
 // ---- views ----
 
-/// The tab of the session's protocol.
-pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
-    let forms = fields.form.protocols();
-    match fields.form.kind() {
+/// The tab of the session's protocol. `form` is the form `fields` shows; the text areas of the
+/// SSH tab borrow from it.
+pub fn view<'a>(
+    fields: &FieldView<'_>,
+    form: &'a SessionForm,
+    context: &EditorContext,
+) -> Element<'a, Message> {
+    let forms = form.protocols();
+    match form.kind() {
         ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh),
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
@@ -971,8 +1011,9 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
 fn ssh_view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
-    form: &SshForm,
+    form: &'a SshForm,
 ) -> Element<'a, Message> {
+    let ssh = |edit: SshEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(edit)));
     let methods = [
         SshAuthMethod::Password,
         SshAuthMethod::PublicKey,
@@ -997,6 +1038,39 @@ fn ssh_view<'a>(
         .unwrap_or_default();
     let current_auth = form.auth_method.clone();
     let current_profile = form.algorithm_profile;
+    let start = if form.algorithms.needs_start() {
+        context.start_algorithms(form.algorithm_profile)
+    } else {
+        InlineAlgorithms::default()
+    };
+    let transfer_modes = [
+        TransferMode::Sftp,
+        TransferMode::Scp,
+        TransferMode::SftpWithScpFallback,
+    ]
+    .map(|value| Choice {
+        label: strings::transfer_mode_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let transfer = form.transfer_mode;
+    let delegate = form.delegate_credentials;
+
+    let mut transfer_rows = column![
+        fields.row(
+            FieldId::SshTransferMode,
+            strings::EDITOR_LABEL_SSH_TRANSFER,
+            strings::transfer_mode_label(transfer).to_owned(),
+            move || choice_list(transfer_modes, Some(&transfer), move |mode| ssh(
+                SshEdit::Transfer(mode)
+            )),
+        ),
+        note(strings::transfer_mode_note(transfer)),
+    ]
+    .spacing(4);
+    if transfer == TransferMode::Scp {
+        transfer_rows = transfer_rows.push(note(strings::EDITOR_SSH_TRANSFER_SCP_NOTE));
+    }
 
     column![
         fields.row(
@@ -1015,6 +1089,21 @@ fn ssh_view<'a>(
                 Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(profile))))
             }),
         ),
+        ssh_algorithms::view(fields, &form.algorithms, start),
+        column![
+            fields.row(
+                FieldId::SshDelegation,
+                strings::EDITOR_LABEL_SSH_DELEGATION,
+                strings::on_off_label(delegate).to_owned(),
+                move || key_check(delegate)
+                    .label(strings::EDITOR_SSH_DELEGATION_CHECK)
+                    .on_toggle(move |on| ssh(SshEdit::Delegate(on)))
+                    .into(),
+            ),
+            note(strings::EDITOR_SSH_DELEGATION_NOTE),
+        ]
+        .spacing(4),
+        transfer_rows,
         ssh_forwarding::view(fields, &form.forwarding),
     ]
     .spacing(10)
@@ -1402,6 +1491,141 @@ mod tests {
             panic!("ssh config");
         };
         assert_eq!(saved.auth_method, SshAuthMethod::Agent);
+    }
+
+    fn stored_ssh() -> SshSessionConfig {
+        let ProtocolConfig::Ssh(config) = blank_config(ProtocolKind::Ssh) else {
+            panic!("ssh config");
+        };
+        config
+    }
+
+    fn saved_ssh(
+        forms: &ProtocolForms,
+        stored: SshSessionConfig,
+        policy: &FieldPolicy,
+    ) -> SshSessionConfig {
+        let mut config = ProtocolConfig::Ssh(stored);
+        forms.apply(&mut config, policy);
+        let ProtocolConfig::Ssh(saved) = config else {
+            panic!("ssh config");
+        };
+        saved
+    }
+
+    #[test]
+    fn the_transfer_mode_and_delegation_are_saved_and_read_back() {
+        let stored = stored_ssh();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        assert_eq!(forms.ssh.transfer_mode, TransferMode::Sftp);
+        assert!(!forms.ssh.delegate_credentials);
+
+        for mode in [TransferMode::Scp, TransferMode::SftpWithScpFallback] {
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(mode)));
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+            let saved = saved_ssh(&forms, stored.clone(), &none());
+            assert_eq!(saved.transfer_mode, mode);
+            assert!(saved.options.delegate_credentials);
+
+            let reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved));
+            assert_eq!(reopened.ssh.transfer_mode, mode);
+            assert!(reopened.ssh.delegate_credentials);
+        }
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(false)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
+        let mut had_both = stored.clone();
+        had_both.transfer_mode = TransferMode::Scp;
+        had_both.options.delegate_credentials = true;
+        let saved = saved_ssh(&forms, had_both, &none());
+        assert_eq!(saved.transfer_mode, TransferMode::Sftp);
+        assert!(!saved.options.delegate_credentials);
+    }
+
+    #[test]
+    fn the_new_ssh_fields_leave_the_other_options_alone() {
+        let mut stored = stored_ssh();
+        stored.options.agent_forwarding = true;
+        stored.options.smartcard_key = Some(transitus_core::model::SmartCardKeyChoice {
+            token_label: Some("token".to_owned()),
+            key_label: None,
+            fingerprint: None,
+        });
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Scp)));
+
+        let saved = saved_ssh(&forms, stored.clone(), &none());
+
+        assert!(saved.options.agent_forwarding);
+        assert_eq!(saved.options.smartcard_key, stored.options.smartcard_key);
+        assert_eq!(saved.options.forwards, stored.options.forwards);
+        assert_eq!(saved.auth_method, stored.auth_method);
+    }
+
+    #[test]
+    fn locked_transfer_and_delegation_fields_stay_as_stored() {
+        let mut stored = stored_ssh();
+        stored.transfer_mode = TransferMode::Scp;
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+        let policy = FieldPolicy::locking([FieldId::SshTransferMode, FieldId::SshDelegation]);
+
+        let saved = saved_ssh(&forms, stored, &policy);
+
+        assert_eq!(saved.transfer_mode, TransferMode::Scp);
+        assert!(!saved.options.delegate_credentials);
+    }
+
+    #[test]
+    fn every_transfer_mode_has_its_own_label_and_explanation() {
+        let modes = [
+            TransferMode::Sftp,
+            TransferMode::Scp,
+            TransferMode::SftpWithScpFallback,
+        ];
+        let labels: std::collections::HashSet<_> = modes
+            .iter()
+            .map(|m| strings::transfer_mode_label(*m))
+            .collect();
+        let notes: std::collections::HashSet<_> = modes
+            .iter()
+            .map(|m| strings::transfer_mode_note(*m))
+            .collect();
+
+        assert_eq!((labels.len(), notes.len()), (3, 3));
+    }
+
+    /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
+    /// delegation check, the transfer mode and the forwarding group (add, agent, X11 mode); a
+    /// custom set adds its four lists and two checks.
+    #[test]
+    fn tab_reaches_the_new_ssh_controls() {
+        use crate::dialogs::keys::harness::Ui;
+
+        let stops = |forms: &ProtocolForms| {
+            let mut session = SessionForm::new_session(None, FieldPolicy::default());
+            session
+                .edit(Edit::Kind(ProtocolKind::Ssh))
+                .expect("ssh is the default");
+            let fields = FieldView {
+                form: &session,
+                errors: &[],
+            };
+            Ui::new(ssh_view(&fields, &EditorContext::default(), &forms.ssh))
+                .focusables()
+                .len()
+        };
+        let mut forms = ProtocolForms::default();
+        assert_eq!(stops(&forms), 5 + 3);
+
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
+            AlgorithmsEdit::Custom {
+                on: true,
+                start: EditorContext::default().start_algorithms(None),
+            },
+        )));
+        assert_eq!(stops(&forms), 5 + 3 + 6);
     }
 
     fn stored_rdp() -> RdpSessionConfig {

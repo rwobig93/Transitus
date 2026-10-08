@@ -13,6 +13,7 @@
 
 use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, TerminalSettings};
 use transitus_core::settings::{LockedFields, LockedSessionField, locked_fields};
+use transitus_ssh::algorithms::AlgorithmKind;
 
 use super::general::{GeneralForm, JumpDraft};
 use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
@@ -43,6 +44,9 @@ pub enum FieldId {
     Forwarding,
     AgentForwarding,
     X11,
+    SshAlgorithms,
+    SshDelegation,
+    SshTransferMode,
     // Telnet tab
     TelnetTerminalType,
     // Serial tab
@@ -154,6 +158,8 @@ pub enum ErrorKind {
     RdpDrive(DriveProblem),
     Forward(RowError),
     X11ScreenInvalid,
+    /// The custom algorithm list of this kind has entries the client cannot use.
+    Algorithms(AlgorithmKind),
 }
 
 /// A validation problem and the field it belongs to.

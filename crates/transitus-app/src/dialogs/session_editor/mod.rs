@@ -39,6 +39,7 @@ mod form;
 mod general;
 mod profiles;
 mod protocol_tabs;
+mod ssh_algorithms;
 mod ssh_forwarding;
 mod state;
 mod store;
@@ -419,7 +420,7 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
     };
     let content: Element<'_, Message> = match state.tab() {
         Tab::General => general::view(&fields, state.context()),
-        Tab::Protocol(_) => protocol_tabs::view(&fields, state.context()),
+        Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
     };
 
     let mut body = column![

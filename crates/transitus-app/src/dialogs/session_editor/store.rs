@@ -16,14 +16,16 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
     ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfile,
-    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session, SessionId,
-    SshConfigProfile, SshConfigProfileId,
+    HighlightProfileId, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session,
+    SessionId, SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
+use transitus_ssh::profile::AlgorithmProfile;
 
 use super::form::{FormError, SessionForm};
 use super::profiles::{DefaultIds, ProfileInfo};
 use super::protocol_tabs::ProtocolKind;
+use super::ssh_algorithms::AlgorithmsForm;
 use crate::dialogs::profile_editors::defaults::FileDefaults;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
@@ -89,6 +91,8 @@ pub struct EditorContext {
     pub folders: Vec<FolderInfo>,
     pub sessions: Vec<SessionInfo>,
     pub ssh_profiles: Vec<ProfileInfo<SshConfigProfileId>>,
+    /// The algorithm set of each readable SSH profile, which a session's custom set starts from.
+    pub ssh_algorithms: Vec<(SshConfigProfileId, InlineAlgorithms)>,
     pub color_profiles: Vec<ProfileInfo<ColorProfileId>>,
     pub highlight_profiles: Vec<ProfileInfo<HighlightProfileId>>,
     pub keepalive_profiles: Vec<ProfileInfo<KeepaliveProfileId>>,
@@ -109,6 +113,18 @@ impl fmt::Debug for EditorContext {
             .field("ssh_profiles", &self.ssh_profiles.len())
             .field("credentials", &self.credentials.len())
             .finish()
+    }
+}
+
+impl EditorContext {
+    /// The set a session's custom algorithms start from: the selected SSH profile's, else the
+    /// default profile's, else the built-in Modern set.
+    pub fn start_algorithms(&self, selected: Option<SshConfigProfileId>) -> InlineAlgorithms {
+        selected
+            .or(self.defaults.ssh_config)
+            .and_then(|id| self.ssh_algorithms.iter().find(|(known, _)| *known == id))
+            .map(|(_, algorithms)| algorithms.clone())
+            .unwrap_or_else(|| AlgorithmsForm::preset(&AlgorithmProfile::modern().to_core()))
     }
 }
 
@@ -230,12 +246,17 @@ impl EditorStore {
         }
         sessions.sort_by_cached_key(|info| info.name.to_lowercase());
         let mut ssh_profiles = Vec::new();
+        let mut ssh_algorithms = Vec::new();
         for id in self.ssh_profiles.list()? {
             match self.ssh_profiles.load(id) {
-                Ok(loaded) => ssh_profiles.push(ProfileInfo {
-                    id,
-                    name: loaded.into_value().name,
-                }),
+                Ok(loaded) => {
+                    let profile = loaded.into_value();
+                    ssh_algorithms.push((id, AlgorithmsForm::preset(&profile)));
+                    ssh_profiles.push(ProfileInfo {
+                        id,
+                        name: profile.name,
+                    });
+                }
                 Err(err) => tracing::warn!(error = %err, "an SSH profile file could not be read"),
             }
         }
@@ -253,6 +274,7 @@ impl EditorStore {
                 folders: folder_infos(&folders),
                 sessions,
                 ssh_profiles,
+                ssh_algorithms,
                 color_profiles: self.profile_infos::<ColorProfile>()?,
                 highlight_profiles: self.profile_infos::<HighlightProfile>()?,
                 keepalive_profiles: self.profile_infos::<KeepaliveProfile>()?,
@@ -492,6 +514,44 @@ mod tests {
         assert_eq!(context.sessions[1].host, "10.0.0.5");
         assert_eq!(context.ssh_profiles.len(), 1);
         assert_eq!(context.ssh_profiles[0].name, "Modern");
+    }
+
+    #[test]
+    fn a_custom_set_starts_from_the_selected_then_the_default_profile_then_modern() {
+        use crate::dialogs::profile_editors::defaults::DefaultProfiles;
+
+        let (dir, store) = store_with(&[], &[]);
+        let profile = |name: &str, cipher: &str, compression: bool| SshConfigProfile {
+            ciphers: vec![cipher.to_owned()],
+            compression: SshConfigProfile::compression_for(compression),
+            ..SshConfigProfile::blank(name.to_owned())
+        };
+        let (chosen, default) = (
+            profile("Chosen", "aes256-gcm@openssh.com", true),
+            profile("Default", "aes128-ctr", false),
+        );
+        save_ssh_profile(&store, &chosen);
+        save_ssh_profile(&store, &default);
+        let none = store.load_data(None).expect("load").context;
+        let modern = AlgorithmsForm::preset(&AlgorithmProfile::modern().to_core());
+        assert_eq!(none.start_algorithms(None), modern);
+        assert_eq!(
+            none.start_algorithms(Some(SshConfigProfileId::random())),
+            modern
+        );
+
+        FileDefaults::open(dir.path())
+            .expect("defaults")
+            .set_default::<SshConfigProfile>(Some(default.id))
+            .expect("set");
+        let context = store.load_data(None).expect("load").context;
+
+        let started = context.start_algorithms(Some(chosen.id));
+        assert_eq!(started.ciphers, ["aes256-gcm@openssh.com"]);
+        assert!(started.compression);
+        let started = context.start_algorithms(None);
+        assert_eq!(started.ciphers, ["aes128-ctr"]);
+        assert!(!started.compression);
     }
 
     #[test]

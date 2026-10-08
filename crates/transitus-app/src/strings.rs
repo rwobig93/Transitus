@@ -970,6 +970,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::RdpDrive(problem) => problem.message(),
         ErrorKind::Forward(error) => forward_problem(error.problem),
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
+        ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
     }
 }
 
@@ -1056,6 +1057,49 @@ pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
             "Reachable from other machines: allow that below, or use a loopback address"
         }
         ForwardProblem::Duplicate => "Another forward already listens on this address and port",
+    }
+}
+
+// Session editor: algorithms, Kerberos delegation and file transfer (17-73)
+pub const EDITOR_LABEL_SSH_ALGORITHMS: &str = "Custom algorithms";
+pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Use these algorithms instead of the profile";
+pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";
+pub const EDITOR_LABEL_SSH_DELEGATION: &str = "Kerberos delegation";
+pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate my Kerberos ticket to the server";
+pub const EDITOR_SSH_DELEGATION_NOTE: &str =
+    "Lets the server use your Kerberos ticket; enable only for hosts you trust";
+pub const EDITOR_LABEL_SSH_TRANSFER: &str = "File transfer";
+pub const EDITOR_SSH_TRANSFER_SCP_NOTE: &str =
+    "SCP cannot list folders, so the file browser works with typed paths";
+
+pub const fn transfer_mode_label(mode: transitus_core::model::TransferMode) -> &'static str {
+    use transitus_core::model::TransferMode;
+    match mode {
+        TransferMode::Sftp => "SFTP",
+        TransferMode::Scp => "SCP",
+        TransferMode::SftpWithScpFallback => "SFTP, SCP when there is no SFTP",
+    }
+}
+
+pub const fn transfer_mode_note(mode: transitus_core::model::TransferMode) -> &'static str {
+    use transitus_core::model::TransferMode;
+    match mode {
+        TransferMode::Sftp => "Transfers use SFTP; a server without it fails instead of switching",
+        TransferMode::Scp => "Transfers use legacy SCP, for devices that have no SFTP",
+        TransferMode::SftpWithScpFallback => {
+            "Transfers use SFTP, and SCP only when the server refuses the SFTP subsystem"
+        }
+    }
+}
+
+/// The text under the algorithm lists of `kind` that have unusable entries.
+pub const fn algorithm_list_error(kind: AlgorithmKind) -> &'static str {
+    match kind {
+        AlgorithmKind::Kex => "Key exchange: fix the entries marked below",
+        AlgorithmKind::HostKey => "Host key: fix the entries marked below",
+        AlgorithmKind::Cipher => "Ciphers: fix the entries marked below",
+        AlgorithmKind::Mac => "MACs: fix the entries marked below",
+        AlgorithmKind::Compression => "Compression: fix the entries marked below",
     }
 }
 
@@ -1196,6 +1240,8 @@ pub const SSH_LIST_EMPTY: &str = "This list is empty; add at least one algorithm
 pub const SSH_COMPRESSION: &str = "Compression";
 pub const SSH_COMPRESSION_NOTE: &str =
     "Offers zlib compression to the server; uncompressed stays acceptable";
+pub const SSH_COMPRESSION_LIST_NOTE: &str =
+    "Compression is offered in list order; none means no compression and is usually listed last";
 pub const SSH_ALLOW_LEGACY: &str = "Allow legacy algorithms";
 pub const SSH_ALLOW_LEGACY_NOTE: &str = "Off by default. Legacy algorithms are weak or deprecated: turn this on only for old equipment that offers nothing better";
 pub const SSH_STRICT_KEX_NOTE: &str =

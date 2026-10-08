@@ -30,6 +30,9 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Jump host | SSH, Telnet, RDP, VNC | Another saved session to connect through. A loop is refused. An RDP session with a jump host or proxy is not connected: RDP through a jump host is not available yet |
 | Authentication | SSH | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
 | Algorithm profile | SSH | **Use default** or a saved [SSH algorithm profile](profiles.md) |
+| Custom algorithms | SSH | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
+| Kerberos delegation | SSH | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust |
+| File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
 | Terminal type | Telnet | Defaults to `xterm` |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 
@@ -85,6 +88,8 @@ The host key dialog works from the keyboard. **Reject** has focus when it opens,
 ### Algorithms and legacy equipment
 
 New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar
+
+To give one session its own algorithms without creating a profile, tick **Custom algorithms** on the SSH tab. The four lists (key exchange, host key, ciphers, MACs) start as a copy of the profile that applies to the session, one name per line in order of preference, with a switch for compression and the **Allow legacy algorithms** opt-in. The custom set wins over the profile; unticking it applies the profile again. Each problem is shown under its list in the same words as the profile editor, and the session cannot be saved until they are fixed. Administrator policy on algorithms is checked when the session connects, not in this dialog. The custom set and the Kerberos delegation choice are stored with the session, but a connection does not apply them yet
 
 ### Warnings you may see
 

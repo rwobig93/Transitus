@@ -82,7 +82,7 @@ Up to two transfers run at a time. Each row shows the direction, the name, `done
 
 ## SCP
 
-A stored SSH session carries a `transfer_mode`: `Sftp` (the default), `Scp` for legacy SCP only, or `SftpWithScpFallback`, which uses SCP when the server refuses the `sftp` subsystem. The session dialog does not edit it yet, so changing it means editing the session's TOML file. The browser panes always need the SFTP subsystem, because SCP cannot list folders. A server without SFTP therefore gets a notice and no panel, whatever the mode: `This server has no SFTP, so the file browser cannot open (SCP cannot list folders)`. SCP is only usable from the window on a server that offers both, with `transfer_mode = "Scp"` set
+The **File transfer** row of the SSH tab in the session dialog chooses the protocol: **SFTP** (the default), **SCP** for legacy SCP only, or **SFTP, SCP when there is no SFTP**, which uses SCP when the server refuses the `sftp` subsystem. The browser panes always need the SFTP subsystem, because SCP cannot list folders. A server without SFTP therefore gets a notice and no panel, whatever the mode: `This server has no SFTP, so the file browser cannot open (SCP cannot list folders)`. SCP is only usable from the window on a server that offers both, with **SCP** chosen
 
 ## Troubleshooting
 

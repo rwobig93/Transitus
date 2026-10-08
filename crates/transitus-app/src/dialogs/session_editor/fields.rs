@@ -50,6 +50,14 @@ where
     .into()
 }
 
+/// A small explanatory line under a row.
+pub fn note<'a>(content: &'static str) -> Element<'a, Message> {
+    text(content)
+        .size(12)
+        .style(crate::theme::secondary_text)
+        .into()
+}
+
 /// What the tabs need to draw a field: the form (its values and each field's lock state) and
 /// the errors to show.
 pub struct FieldView<'f> {

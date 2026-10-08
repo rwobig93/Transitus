@@ -36,7 +36,7 @@ Each profile is one TOML file in the data folder under `profiles/color`, `profil
 
 ## SSH algorithm profiles
 
-An SSH algorithm profile fixes which key exchange, host key, cipher and MAC algorithms Transitus offers, in order of preference: the server uses the first one it supports. Compression is a switch. The lists only offer algorithms Transitus can actually negotiate
+An SSH algorithm profile fixes which key exchange, host key, cipher and MAC algorithms Transitus offers, in order of preference: the server uses the first one it supports. Compression is a list too, with `none` as an entry. The lists only offer algorithms Transitus can actually negotiate
 
 New sessions use the built-in **Modern** set. Old network gear sometimes offers only weak algorithms. For those devices create a profile that adds them and turn on **Allow legacy algorithms**:
 
@@ -46,7 +46,7 @@ New sessions use the built-in **Modern** set. Old network gear sometimes offers 
 - Transitus never falls back from a strict profile to a weaker one. A connection that fails stays failed
 - Key exchange extension markers (`ext-info`, strict key exchange) are always added by Transitus and cannot be listed
 
-Pick a profile per session on the General tab (**Algorithm profile**), or leave **Use default**. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
+Pick a profile per session on the SSH tab (**Algorithm profile**), or leave **Use default**. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
 
 ## Keepalive profiles
 

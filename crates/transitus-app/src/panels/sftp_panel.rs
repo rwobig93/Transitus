@@ -395,9 +395,10 @@ pub enum Effect {
         old: String,
         name: String,
     },
-    /// Walks `path` to find everything a delete would remove.
+    /// Walks the entry `name` of `folder` to find everything a delete would remove.
     PlanDelete {
-        path: String,
+        folder: String,
+        name: String,
         ticket: u64,
         cancel: CancelToken,
     },
@@ -487,12 +488,13 @@ pub async fn run_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message {
                 .map(|()| (old, name)),
         ),
         Effect::PlanDelete {
-            path,
+            folder,
+            name,
             ticket,
             cancel,
         } => Message::DeletePlanned(
             ticket,
-            plan_delete(&*remote, &path, DeleteLimits::default(), &cancel)
+            plan_delete(&*remote, &folder, &name, DeleteLimits::default(), &cancel)
                 .await
                 .map_err(|err| display_safe(&err.to_string())),
         ),
@@ -963,18 +965,19 @@ impl SftpPanel {
             return Vec::new();
         };
         let (name, kind) = (entry.name.clone(), entry.kind);
-        let path = self.server.child(&name);
+        let folder = self.server.path().to_owned();
         self.delete_ticket += 1;
         let ask = DeleteAsk {
             ticket: self.delete_ticket,
-            name,
+            name: name.clone(),
             kind,
             cancel: CancelToken::new(),
             phase: DeletePhase::Planning,
             plan: DeletePlan::default(),
         };
         let effect = Effect::PlanDelete {
-            path,
+            folder,
+            name,
             ticket: ask.ticket,
             cancel: ask.cancel.clone(),
         };
@@ -4113,6 +4116,61 @@ mod tests {
         assert!(rig.panel.edit.is_none(), "the delete row is open");
         assert!(rig.local_file("mine.txt").exists());
         assert!(rig.fs.exists("/srv/a.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_second_delete_cannot_replace_the_open_question() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.fs.add_file("/srv/b.txt", b"b");
+        rig.open_remote("/srv").await;
+        rig.ask_delete("a.txt").await;
+        let ticket = rig.panel.delete_ticket;
+        rig.send(Message::Pressed(Side::Remote, "b.txt".to_owned()))
+            .await;
+
+        let again = rig.panel.step(Message::DeleteStart(Side::Remote));
+
+        assert!(again.is_empty());
+        assert_eq!(rig.panel.delete_ticket, ticket);
+        assert_eq!(rig.delete_phase(), Some(DeletePhase::Asking));
+        assert_eq!(rig.delete_words(), "Delete a.txt?");
+    }
+
+    #[tokio::test]
+    async fn a_listed_name_that_leaves_the_folder_is_never_planned_for_deletion() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/x", b"outside");
+        rig.fs.add_file("/srv/keep", b"keep");
+        rig.open_remote("/srv").await;
+        let before = rig.fs.paths();
+
+        for hostile in ["../x", "a/b", "a\\b"] {
+            let ticket = rig.panel.server.begin_load();
+            let entries = vec![FileEntry {
+                name: hostile.to_owned(),
+                kind: EntryKind::File,
+                size: Some(1),
+                mode: None,
+                modified: None,
+            }];
+            let listing = browser::Listing {
+                path: "/srv".to_owned(),
+                entries,
+            };
+            rig.send(Message::Listed(Side::Remote, ticket, Ok(listing)))
+                .await;
+
+            rig.ask_delete(hostile).await;
+
+            assert_eq!(rig.delete_phase(), None, "{hostile:?}");
+            let notice = rig.panel.notice().expect("a notice").to_owned();
+            assert!(
+                notice.contains("not a name that can be deleted"),
+                "{notice}"
+            );
+            assert_eq!(rig.fs.paths(), before, "{hostile:?}");
+        }
     }
 
     #[tokio::test]

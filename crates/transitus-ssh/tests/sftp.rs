@@ -283,7 +283,8 @@ async fn a_folder_is_deleted_through_the_session_from_a_plan() {
 
     let plan = bounded(plan_delete(
         &*f.session,
-        "/srv/tree",
+        "/srv",
+        "tree",
         DeleteLimits::default(),
         &CancelToken::new(),
     ))

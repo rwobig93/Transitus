@@ -13,7 +13,7 @@
 //! [`plan_delete`] is the same walk for a recursive delete on the server, with the same rule for
 //! links and tighter bounds ([`DeleteLimits`]), and [`DeletePlan::execute`] carries it out.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{EntryKind, FileEntry, RemoteFs, SftpError};
@@ -344,6 +344,8 @@ pub enum DeleteError {
     TooMany(usize),
     #[error("the folders are nested more than {0} levels deep; delete from the inside out")]
     TooDeep(usize),
+    #[error("`{0}` changed after the count and is no longer a plain folder")]
+    Changed(String),
     #[error("the delete was cancelled")]
     Cancelled,
 }
@@ -375,13 +377,18 @@ impl DeletePlan {
     }
 
     /// Removes the files, then the folders deepest first, and stops at the first failure or when
-    /// `cancel` fires. What was removed stays removed.
+    /// `cancel` fires. What was removed stays removed. Nothing is removed unless every folder
+    /// holding a planned item is still a plain folder, not a link put there since the walk.
     pub async fn execute(&self, fs: &dyn RemoteFs, cancel: &CancelToken) -> DeleteReport {
         let mut report = DeleteReport {
             removed: 0,
             total: self.total(),
             stopped: None,
         };
+        if let Err(err) = self.recheck_folders(fs).await {
+            report.stopped = Some(display_safe(&err.to_string()));
+            return report;
+        }
         let files = self.files.iter().map(|path| (path, false));
         let dirs = self.dirs_deepest_first.iter().map(|path| (path, true));
         for (path, is_dir) in files.chain(dirs) {
@@ -404,44 +411,74 @@ impl DeletePlan {
         }
         report
     }
+
+    /// Looks again at every folder holding a planned item, outermost first. The outermost must
+    /// still be its own canonical path and each one inside it still a folder (not a link) in its
+    /// parent's listing, so no path in the plan runs through a link put there since the walk.
+    async fn recheck_folders(&self, fs: &dyn RemoteFs) -> Result<(), DeleteError> {
+        let folders: BTreeSet<(usize, String)> = self
+            .files
+            .iter()
+            .chain(&self.dirs_deepest_first)
+            .filter_map(|path| remote_parent(path))
+            .map(|folder| (folder.len(), folder))
+            .collect();
+        let mut listings: HashMap<String, Vec<FileEntry>> = HashMap::new();
+        for (_, folder) in &folders {
+            let parent = remote_parent(folder).filter(|p| folders.contains(&(p.len(), p.clone())));
+            let Some(parent) = parent else {
+                if fs.canonicalize(folder).await? != *folder {
+                    return Err(DeleteError::Changed(display_safe(folder)));
+                }
+                continue;
+            };
+            if !listings.contains_key(&parent) {
+                listings.insert(parent.clone(), fs.list(&parent).await?);
+            }
+            let name = remote_file_name(folder);
+            let intact = listings[&parent]
+                .iter()
+                .any(|entry| Some(entry.name.as_str()) == name && entry.kind == EntryKind::Dir);
+            if !intact {
+                return Err(DeleteError::Changed(display_safe(folder)));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Whether deleting `target` would remove `home` (or the root) with it.
 fn holds_home(target: &str, home: &str) -> bool {
     let home = home.trim_end_matches('/');
     let target = target.trim_end_matches('/');
-    target.is_empty()
-        || home == target
+    home == target
         || home
             .strip_prefix(target)
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// A listed name that is one plain path component, so joining it cannot leave its folder.
+/// A name that is one plain path component, so joining it cannot leave its folder.
 fn is_plain_name(name: &str) -> bool {
-    !(name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']))
+    !(name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']))
 }
 
-/// Plans deleting the file, link or folder `path` on the server. A folder is walked and
-/// everything below it is listed; links are listed as links and never followed.
+/// Plans deleting the file, link or folder `name` in `folder` on the server. A folder is walked
+/// and everything below it is listed; links are listed as links and never followed.
 ///
-/// The root, the home folder and any folder holding the home folder are refused, and the picked
-/// item is looked up in its parent's listing so a link to a folder is deleted as the link. The
-/// walk stops with an error at [`DeleteLimits`] and when `cancel` fires.
+/// `name` must be one plain component. The home folder and any folder holding it are refused,
+/// and the picked item is looked up in the folder's listing so a link to a folder is deleted as
+/// the link. The walk stops with an error at [`DeleteLimits`] and when `cancel` fires.
 pub async fn plan_delete(
     fs: &dyn RemoteFs,
-    path: &str,
+    folder: &str,
+    name: &str,
     limits: DeleteLimits,
     cancel: &CancelToken,
 ) -> Result<DeletePlan, DeleteError> {
-    let Some(name) = remote_file_name(path) else {
-        return Err(DeleteError::Protected(display_safe(path)));
-    };
     if !is_plain_name(name) {
         return Err(DeleteError::BadName(display_safe(name)));
     }
-    let parent = remote_parent(path).unwrap_or_else(|| ".".to_owned());
-    let parent = fs.canonicalize(&parent).await?;
+    let parent = fs.canonicalize(folder).await?;
     let target = remote_join(&parent, name);
     if holds_home(&target, &fs.canonicalize(".").await?) {
         return Err(DeleteError::Protected(display_safe(&target)));
@@ -740,8 +777,18 @@ mod tests {
         assert!(plan_upload(&fs, &root, "/up", options()).await.is_err());
     }
 
+    /// Plans deleting the last component of `path` in the folder before it.
     async fn delete_plan(fs: &dyn RemoteFs, path: &str) -> Result<DeletePlan, DeleteError> {
-        plan_delete(fs, path, DeleteLimits::default(), &CancelToken::new()).await
+        let folder = remote_parent(path).unwrap_or_else(|| ".".to_owned());
+        let name = remote_file_name(path).unwrap_or("");
+        plan_delete(
+            fs,
+            &folder,
+            name,
+            DeleteLimits::default(),
+            &CancelToken::new(),
+        )
+        .await
     }
 
     async fn run(fs: &dyn RemoteFs, plan: &DeletePlan) -> DeleteReport {
@@ -837,9 +884,6 @@ mod tests {
         let before = fs.inner.paths();
 
         for path in [
-            "/",
-            "",
-            "//",
             "/home/user",
             "/home/user/",
             "/home",
@@ -852,7 +896,7 @@ mod tests {
                 "{path:?}: {outcome:?}"
             );
         }
-        for path in ["/home/user/.", "/home/user/..", ".", ".."] {
+        for path in ["/", "", "//", "/home/user/.", "/home/user/..", ".", ".."] {
             let outcome = delete_plan(&fs, path).await;
             assert!(
                 matches!(outcome, Err(DeleteError::BadName(_))),
@@ -906,8 +950,8 @@ mod tests {
             ..DeleteLimits::default()
         };
 
-        let over = plan_delete(&fs, "/t", limits(3), &CancelToken::new()).await;
-        let exact = plan_delete(&fs, "/t", limits(4), &CancelToken::new()).await;
+        let over = plan_delete(&fs, "/", "t", limits(3), &CancelToken::new()).await;
+        let exact = plan_delete(&fs, "/", "t", limits(4), &CancelToken::new()).await;
 
         assert!(matches!(over, Err(DeleteError::TooMany(3))), "{over:?}");
         assert_eq!(exact.unwrap().files.len(), 4);
@@ -923,8 +967,8 @@ mod tests {
             ..DeleteLimits::default()
         };
 
-        let over = plan_delete(&fs, "/t", depth(2), &CancelToken::new()).await;
-        let exact = plan_delete(&fs, "/t", depth(3), &CancelToken::new()).await;
+        let over = plan_delete(&fs, "/", "t", depth(2), &CancelToken::new()).await;
+        let exact = plan_delete(&fs, "/", "t", depth(3), &CancelToken::new()).await;
 
         assert!(matches!(over, Err(DeleteError::TooDeep(2))), "{over:?}");
         assert_eq!(exact.unwrap().dirs_deepest_first.len(), 4);
@@ -947,7 +991,7 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
 
-        let outcome = plan_delete(&fs, "/t", DeleteLimits::default(), &cancel).await;
+        let outcome = plan_delete(&fs, "/", "t", DeleteLimits::default(), &cancel).await;
 
         assert!(
             matches!(outcome, Err(DeleteError::Cancelled)),
@@ -1004,5 +1048,116 @@ mod tests {
         assert_eq!((report.removed, report.total), (0, 2));
         assert_eq!(report.stopped.as_deref(), Some("the delete was cancelled"));
         assert_eq!(fs.paths(), ["/t", "/t/a"]);
+    }
+
+    #[tokio::test]
+    async fn a_picked_name_that_is_not_one_plain_component_is_refused() {
+        let fs = MemoryFs::new();
+        fs.add_file("/x", b"outside");
+        fs.add_file("/srv/a/b", b"inside");
+        fs.add_file("/srv/keep", b"keep");
+        let before = fs.paths();
+
+        for name in ["../x", "a/b", "a\\b", "", ".", "..", "/x", "x\0y"] {
+            let outcome = plan_delete(
+                &fs,
+                "/srv",
+                name,
+                DeleteLimits::default(),
+                &CancelToken::new(),
+            )
+            .await;
+
+            assert!(
+                matches!(outcome, Err(DeleteError::BadName(_))),
+                "{name:?}: {outcome:?}"
+            );
+        }
+        assert_eq!(fs.paths(), before);
+    }
+
+    #[tokio::test]
+    async fn a_walk_cancelled_part_way_stops_before_the_next_folder() {
+        let fs = TestFs::new();
+        fs.inner.add_file("/t/a/x", b"1");
+        fs.inner.add_file("/t/b/y", b"2");
+        let cancel = CancelToken::new();
+        // The first listing is the folder holding `t`, the second is `t` itself.
+        fs.cancel_after_lists(&cancel, 2);
+
+        let outcome = plan_delete(&fs, "/", "t", DeleteLimits::default(), &cancel).await;
+
+        assert!(
+            matches!(outcome, Err(DeleteError::Cancelled)),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_execution_cancelled_part_way_leaves_the_rest() {
+        let fs = TestFs::new();
+        for name in ["a", "b", "c"] {
+            fs.inner.add_file(&format!("/t/{name}"), b"x");
+        }
+        let plan = delete_plan(&fs, "/t").await.unwrap();
+        let cancel = CancelToken::new();
+        fs.cancel_after_removals(&cancel, 1);
+
+        let report = plan.execute(&fs, &cancel).await;
+
+        assert_eq!((report.removed, report.total), (1, 4));
+        assert_eq!(report.stopped.as_deref(), Some("the delete was cancelled"));
+        assert_eq!(fs.inner.paths(), ["/t", "/t/b", "/t/c"]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_swapped_for_a_link_after_planning_stops_the_delete_untouched() {
+        let fs = MemoryFs::new();
+        fs.add_file("/t/a/f", b"x");
+        fs.add_file("/t/g", b"x");
+        fs.add_file("/elsewhere/f", b"keep");
+        let plan = delete_plan(&fs, "/t").await.unwrap();
+        fs.add_symlink("/t/a", "/elsewhere");
+        let before = fs.paths();
+
+        let report = run(&fs, &plan).await;
+
+        assert_eq!((report.removed, report.total), (0, 4));
+        let stopped = report.stopped.expect("it stopped");
+        assert!(stopped.contains("/t/a"), "{stopped}");
+        assert!(stopped.contains("no longer a plain folder"), "{stopped}");
+        assert_eq!(fs.paths(), before);
+    }
+
+    #[tokio::test]
+    async fn the_picked_folder_swapped_for_a_link_after_planning_stops_the_delete() {
+        let fs = MemoryFs::new();
+        fs.add_file("/t/f", b"x");
+        fs.add_file("/elsewhere/f", b"keep");
+        let plan = delete_plan(&fs, "/t").await.unwrap();
+        fs.add_symlink("/t", "/elsewhere");
+        let before = fs.paths();
+
+        let report = run(&fs, &plan).await;
+
+        assert_eq!(report.removed, 0);
+        assert!(report.stopped.is_some_and(|s| s.contains("`/t`")));
+        assert_eq!(fs.paths(), before);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_now_runs_through_a_link_stops_the_delete_of_a_file_in_it() {
+        let fs = TestFs::new();
+        fs.inner.add_file("/srv/a.txt", b"x");
+        fs.inner.add_file("/elsewhere/srv/a.txt", b"keep");
+        let plan = delete_plan(&fs, "/srv/a.txt").await.unwrap();
+        fs.resolve_to("/srv", "/elsewhere/srv");
+        let before = fs.inner.paths();
+
+        let report = plan.execute(&fs, &CancelToken::new()).await;
+
+        assert_eq!((report.removed, report.total), (0, 1));
+        assert!(report.stopped.is_some_and(|s| s.contains("`/srv`")));
+        assert_eq!(fs.inner.paths(), before);
     }
 }

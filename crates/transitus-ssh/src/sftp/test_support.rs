@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{FileEntry, MemoryFs, RemoteFs, RemoteRead, RemoteWrite, SftpError, WriteMode};
 use crate::BoxFuture;
+use crate::transfer::CancelToken;
 
 /// What happens to the byte stream of a read or write once `n` bytes went through.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +35,27 @@ struct Knobs {
     home: Option<String>,
     /// Paths whose removal (file or directory) fails.
     undeletable: Vec<String>,
+    cancel_on_list: Option<CancelAfter>,
+    cancel_on_remove: Option<CancelAfter>,
+    /// What `canonicalize` answers for a path instead of the path itself.
+    real_paths: Vec<(String, String)>,
+}
+
+/// Cancels a token once the call it watches has been made `left` times.
+struct CancelAfter {
+    token: CancelToken,
+    left: usize,
+}
+
+impl CancelAfter {
+    fn tick(slot: &mut Option<Self>) {
+        if let Some(watch) = slot {
+            watch.left = watch.left.saturating_sub(1);
+            if watch.left == 0 {
+                watch.token.cancel();
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -85,7 +107,31 @@ impl TestFs {
         self.knobs().undeletable.push(path.to_owned());
     }
 
+    /// Cancels `token` as the `calls`th listing is made, like a user pressing Cancel mid-walk.
+    pub fn cancel_after_lists(&self, token: &CancelToken, calls: usize) {
+        self.knobs().cancel_on_list = Some(CancelAfter {
+            token: token.clone(),
+            left: calls,
+        });
+    }
+
+    /// Cancels `token` as the `calls`th removal (file or folder) is made.
+    pub fn cancel_after_removals(&self, token: &CancelToken, calls: usize) {
+        self.knobs().cancel_on_remove = Some(CancelAfter {
+            token: token.clone(),
+            left: calls,
+        });
+    }
+
+    /// Makes `canonicalize(path)` answer `real`, like a path that now runs through a link.
+    pub fn resolve_to(&self, path: &str, real: &str) {
+        self.knobs()
+            .real_paths
+            .push((path.to_owned(), real.to_owned()));
+    }
+
     fn check_removable(&self, path: &str) -> Result<(), SftpError> {
+        CancelAfter::tick(&mut self.knobs().cancel_on_remove);
         if self.knobs().undeletable.iter().any(|p| p == path) {
             Err(SftpError::PermissionDenied(path.to_owned()))
         } else {
@@ -163,11 +209,18 @@ impl RemoteFs for TestFs {
         {
             return Box::pin(async move { Ok(home) });
         }
-        self.inner.canonicalize(path)
+        let real = (self.knobs().real_paths.iter())
+            .find(|(from, _)| from == path)
+            .map(|(_, real)| real.clone());
+        match real {
+            Some(real) => Box::pin(async move { Ok(real) }),
+            None => self.inner.canonicalize(path),
+        }
     }
 
     fn list<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<FileEntry>, SftpError>> {
         Box::pin(async move {
+            CancelAfter::tick(&mut self.knobs().cancel_on_list);
             let mut entries = self.inner.list(path).await?;
             entries.extend(self.knobs().extra_entries.clone());
             Ok(entries)

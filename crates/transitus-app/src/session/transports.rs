@@ -1575,6 +1575,7 @@ mod tests {
             algorithm_profile: None,
             transfer_mode: TransferMode::default(),
             chain: None,
+            denied: Vec::new(),
             options: SshSessionOptions {
                 delegate_credentials,
                 ..SshSessionOptions::default()

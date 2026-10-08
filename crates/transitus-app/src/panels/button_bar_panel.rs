@@ -34,6 +34,14 @@
 //! a click starts it in the scripts panel, and importing a bar whose hook names no library
 //! script is refused.
 //!
+//! # Edits from other processes
+//!
+//! A second window, a sync tool or a script may write a bar or the assignments file while the
+//! panel is open. A [`StoreWatcher`] reports bar files that changed and the assignments file's
+//! modified time and length are compared on each [`Message::Tick`]; both reload only what
+//! changed. The tick runs only while the panel is visible. A file that cannot be read keeps
+//! the copy in memory and is reported once.
+//!
 //! # Creating bars
 //!
 //! There is no bar editor yet: bars arrive through Import (an exported bar copied to the
@@ -43,10 +51,10 @@ use std::collections::HashSet;
 use std::iter;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use iced::widget::{self, button, column, container, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length, Task};
+use iced::{Alignment, Element, Length, Subscription, Task, time};
 use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
 use transitus_core::button_bar::{
     BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, NoScriptEngine, ScriptHooks,
@@ -56,7 +64,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{
     BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, CredentialRef, SessionId,
 };
-use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
+use transitus_core::storage::{LoadError, SingletonStore, StoreChange, StoreWatcher, TypedStore};
 use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, SecretError, SecretSource, SessionContext,
     VariableResolver,
@@ -83,6 +91,10 @@ const IMPORT_ID: widget::Id = widget::Id::new("button-bars-import");
 const MAX_BACKUPS: usize = 5;
 /// Rotating backups of the broadcast stores opened for reading.
 const BROADCAST_BACKUPS: usize = 3;
+/// How often the bar directory is scanned for files written by another process.
+const WATCH_POLL: Duration = Duration::from_secs(2);
+/// How often the panel applies what the watcher saw, while it is visible.
+const TICK: Duration = Duration::from_secs(1);
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
 
@@ -332,6 +344,8 @@ pub enum Message {
     Import,
     ClipboardRead(Option<String>),
     DismissNotice,
+    /// Time to look for bars and assignments changed by another process.
+    Tick,
 }
 
 impl std::fmt::Debug for Message {
@@ -351,6 +365,7 @@ impl std::fmt::Debug for Message {
             Self::Import => f.write_str("Import"),
             Self::ClipboardRead(text) => f.debug_tuple("ClipboardRead").field(text).finish(),
             Self::DismissNotice => f.write_str("DismissNotice"),
+            Self::Tick => f.write_str("Tick"),
         }
     }
 }
@@ -359,6 +374,69 @@ impl std::fmt::Debug for Message {
 struct Repo {
     bars: TypedStore<ButtonBar>,
     assignments: SingletonStore<BarAssignments>,
+    edits: ExternalEdits,
+}
+
+/// A file's modified time and length, `None` when it does not exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp(Option<(SystemTime, u64)>);
+
+impl FileStamp {
+    fn of(path: &Path) -> Self {
+        Self(
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified().map(|modified| (modified, meta.len())))
+                .ok(),
+        )
+    }
+}
+
+/// Notices bar and assignment files written by another process.
+struct ExternalEdits {
+    bars: Option<StoreWatcher<ButtonBar>>,
+    assignments: FileStamp,
+}
+
+impl ExternalEdits {
+    /// Starts watching `bars_dir` and remembers how `assignments` looks now, before anything is
+    /// read, so an edit during the first read is not lost.
+    fn watch(bars_dir: &Path, assignments: &Path, poll: Duration) -> Self {
+        let bars = StoreWatcher::watch(bars_dir, poll)
+            .map_err(|err| tracing::warn!(error = %err, "the button bar files cannot be watched"))
+            .ok();
+        Self {
+            bars,
+            assignments: FileStamp::of(assignments),
+        }
+    }
+
+    /// The bar changes seen since the last call.
+    fn bar_changes(&self) -> Vec<StoreChange<ButtonBarId>> {
+        let Some(watcher) = &self.bars else {
+            return Vec::new();
+        };
+        iter::from_fn(|| watcher.try_recv()).collect()
+    }
+
+    /// Whether the assignments file differs from the last one seen or written.
+    fn assignments_changed(&mut self, path: &Path) -> bool {
+        let now = FileStamp::of(path);
+        std::mem::replace(&mut self.assignments, now) != now
+    }
+
+    /// Remembers the panel's own write so it is not read back.
+    fn assignments_written(&mut self, path: &Path) {
+        self.assignments = FileStamp::of(path);
+    }
+}
+
+impl Drop for ExternalEdits {
+    fn drop(&mut self) {
+        // Dropping a watcher waits for its poll to end, which must not stall the UI thread.
+        if let Some(watcher) = self.bars.take() {
+            std::thread::spawn(move || drop(watcher));
+        }
+    }
 }
 
 /// The send panel's stores, read to send to a group: its groups and its confirmation threshold.
@@ -381,6 +459,7 @@ pub struct ButtonBarPanel {
     hooks: Box<dyn ScriptHooks>,
     pending: Option<Pending>,
     notice: Option<String>,
+    visible: bool,
 }
 
 impl Default for ButtonBarPanel {
@@ -398,6 +477,7 @@ impl Default for ButtonBarPanel {
             hooks: Box::new(NoScriptEngine),
             pending: None,
             notice: None,
+            visible: false,
         }
     }
 }
@@ -411,6 +491,16 @@ impl ButtonBarPanel {
     /// references resolve. The send panel's groups (`data_dir`) and confirmation threshold
     /// (`config_dir`) are read for sends to a group.
     pub fn open(&mut self, config_dir: &Path, data_dir: &Path, vault: Option<Arc<Mutex<Vault>>>) {
+        self.open_polling(config_dir, data_dir, vault, WATCH_POLL);
+    }
+
+    fn open_polling(
+        &mut self,
+        config_dir: &Path,
+        data_dir: &Path,
+        vault: Option<Arc<Mutex<Vault>>>,
+        poll: Duration,
+    ) {
         self.secrets = Box::new(VaultSecrets(vault));
         self.broadcast = TypedStore::open(data_dir, BROADCAST_BACKUPS)
             .and_then(|groups| {
@@ -421,8 +511,16 @@ impl ButtonBarPanel {
             .ok();
         self.refresh_groups();
         let repo = TypedStore::open(data_dir, MAX_BACKUPS).and_then(|bars| {
-            SingletonStore::open(data_dir, BarAssignments::FILE_NAME, MAX_BACKUPS)
-                .map(|assignments| Repo { bars, assignments })
+            SingletonStore::open(data_dir, BarAssignments::FILE_NAME, MAX_BACKUPS).map(
+                |assignments| {
+                    let edits = ExternalEdits::watch(bars.dir(), assignments.path(), poll);
+                    Repo {
+                        bars,
+                        assignments,
+                        edits,
+                    }
+                },
+            )
         });
         let repo = match repo {
             Ok(repo) => repo,
@@ -528,8 +626,61 @@ impl ButtonBarPanel {
             .sort_by_cached_key(|bar| (bar.name.to_lowercase(), bar.id.0));
     }
 
+    /// Ticks while the panel is visible; a hidden panel has no subscription and does no work.
+    pub fn subscription(&self) -> Subscription<Message> {
+        if self.visible && self.repo.is_some() {
+            time::every(TICK).map(|_| Message::Tick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Applies the bars and assignments another process changed since the last tick.
+    fn reload_external(&mut self) {
+        let Some(repo) = &mut self.repo else {
+            return;
+        };
+        let mut unreadable = 0;
+        for change in repo.edits.bar_changes() {
+            match change {
+                StoreChange::Changed(id) => match repo.bars.load(id) {
+                    Ok(loaded) if !loaded.used_backup() => {
+                        let bar = loaded.into_value();
+                        match self.bars.iter_mut().find(|known| known.id == id) {
+                            Some(known) => *known = bar,
+                            None => self.bars.push(bar),
+                        }
+                    }
+                    Ok(_) | Err(LoadError::CorruptNoBackup { .. }) => {
+                        unreadable += 1;
+                        tracing::warn!("a changed button bar file could not be read");
+                    }
+                    Err(LoadError::NotFound(_)) => self.bars.retain(|known| known.id != id),
+                },
+                StoreChange::Removed(id) => self.bars.retain(|known| known.id != id),
+            }
+        }
+        if repo.edits.assignments_changed(repo.assignments.path()) {
+            match repo.assignments.load() {
+                Ok(loaded) if !loaded.used_backup() => self.assignments = loaded.into_value(),
+                Err(LoadError::NotFound(_)) => self.assignments = BarAssignments::new(),
+                Ok(_) | Err(LoadError::CorruptNoBackup { .. }) => {
+                    unreadable += 1;
+                    tracing::warn!("the changed button bar assignments could not be read");
+                }
+            }
+        }
+        self.sort_bars();
+        if unreadable > 0 {
+            self.notice = Some(strings::button_bars_store_error(&format_args!(
+                "{unreadable} changed file(s) could not be read"
+            )));
+        }
+    }
+
     pub fn update(&mut self, message: Message, sink: &dyn SendSink) -> Task<Message> {
         match message {
+            Message::Tick => self.reload_external(),
             Message::Pressed(index) => return self.press(index, sink),
             Message::BarPicked(choice) => {
                 match self.active.as_ref().and_then(|active| active.session) {
@@ -823,11 +974,15 @@ impl ButtonBarPanel {
     }
 
     fn save_assignments(&mut self) {
-        let result = match &self.repo {
-            Some(repo) => repo
-                .assignments
-                .save(&self.assignments)
-                .map_err(|err| strings::button_bars_store_error(&err)),
+        let result = match &mut self.repo {
+            Some(repo) => {
+                let saved = repo
+                    .assignments
+                    .save(&self.assignments)
+                    .map_err(|err| strings::button_bars_store_error(&err));
+                repo.edits.assignments_written(repo.assignments.path());
+                saved
+            }
             None => Err(strings::button_bars_store_error(
                 &"the bar store is not open",
             )),
@@ -1037,6 +1192,11 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
         self.content().map(crate::app::Message::ButtonBar)
     }
 
+    fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
+        self.visible = visible;
+        Task::none()
+    }
+
     fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
         if focused {
             widget::operation::focus(self.focus_target())
@@ -1052,6 +1212,7 @@ mod tests {
 
     use transitus_core::button_bar::ScriptHookId;
     use transitus_core::model::Button;
+    use transitus_core::storage::AtomicWriter;
 
     use super::*;
 
@@ -2001,5 +2162,200 @@ mod tests {
             focused_after_focus_gained(&mut panel),
             Some(named("button-bars-import"))
         );
+    }
+
+    const FAST_POLL: Duration = Duration::from_millis(20);
+
+    fn shown_panel(dir: &tempfile::TempDir, bars: &[ButtonBar]) -> ButtonBarPanel {
+        let outside = outside_bars(dir);
+        for bar in bars {
+            outside.save(bar).expect("save bar");
+        }
+        let mut panel = ButtonBarPanel::default();
+        panel.open_polling(dir.path(), dir.path(), None, FAST_POLL);
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, true);
+        panel
+    }
+
+    /// What another process opening the same directory would use.
+    fn outside_bars(dir: &tempfile::TempDir) -> TypedStore<ButtonBar> {
+        TypedStore::open(dir.path(), MAX_BACKUPS).expect("outside bars")
+    }
+
+    fn outside_assignments(dir: &tempfile::TempDir) -> SingletonStore<BarAssignments> {
+        SingletonStore::open(dir.path(), BarAssignments::FILE_NAME, MAX_BACKUPS)
+            .expect("outside assignments")
+    }
+
+    /// Ticks until `done` holds. The watcher is a polling thread, so the wait is bounded by a
+    /// deadline rather than a fixed sleep.
+    fn tick_until(panel: &mut ButtonBarPanel, done: impl Fn(&ButtonBarPanel) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ = panel.update(Message::Tick, &Recorder::default());
+            if done(panel) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn names(panel: &ButtonBarPanel) -> Vec<&str> {
+        panel.bars.iter().map(|bar| bar.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_bar_written_by_another_process_appears_without_moving_the_shown_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = shown_panel(&dir, &[bar("Lab", &[("Ping", send("ping"))])]);
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+        let lab = panel.shown().map(|bar| bar.id);
+
+        outside_bars(&dir)
+            .save(&bar("Alpha", &[("Up", send("up"))]))
+            .expect("outside save");
+
+        assert!(tick_until(&mut panel, |p| names(p) == ["Alpha", "Lab"]));
+        assert_eq!(panel.shown().map(|bar| bar.id), lab, "the shown bar stays");
+    }
+
+    #[test]
+    fn an_edited_bar_replaces_its_copy_and_leaves_an_open_prompt_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let net = bar("Net", &[("Vlan", send("{prompt:Id}"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&net));
+        panel.set_active(Some(active(None)));
+        let _ = panel.update(Message::Pressed(0), &Recorder::default());
+        assert!(panel.pending.is_some());
+
+        let mut edited = net.clone();
+        edited.buttons[0].label = "Interface".into();
+        outside_bars(&dir).save(&edited).expect("outside save");
+
+        assert!(tick_until(&mut panel, |p| {
+            p.bars
+                .first()
+                .is_some_and(|bar| bar.buttons[0].label == "Interface")
+        }));
+        assert_eq!(panel.bars.len(), 1, "replaced, not added");
+        assert!(panel.pending.is_some(), "the prompt is still open");
+    }
+
+    #[test]
+    fn a_bar_deleted_by_another_process_goes_and_the_shown_one_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let ops = bar("Ops", &[("Up", send("up"))]);
+        let mut panel = shown_panel(&dir, &[lab.clone(), ops.clone()]);
+        panel.assignments.default_bar = Some(lab.id);
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab.id));
+
+        outside_bars(&dir).delete(lab.id).expect("outside delete");
+
+        assert!(tick_until(&mut panel, |p| names(p) == ["Ops"]));
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(ops.id));
+    }
+
+    #[test]
+    fn assignments_written_by_another_process_are_read_on_a_tick() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let ops = bar("Ops", &[("Up", send("up"))]);
+        let mut first = BarAssignments::new();
+        first.default_bar = Some(lab.id);
+        outside_assignments(&dir).save(&first).expect("first");
+        let mut panel = shown_panel(&dir, &[lab.clone(), ops.clone()]);
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab.id));
+
+        let session = SessionId::random();
+        let mut second = BarAssignments::new();
+        second.default_bar = Some(ops.id);
+        second.set_override(session, lab.id);
+        outside_assignments(&dir).save(&second).expect("second");
+        let _ = panel.update(Message::Tick, &Recorder::default());
+
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(ops.id));
+        panel.set_active(Some(active(Some(session))));
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab.id));
+    }
+
+    #[test]
+    fn the_panels_own_assignment_save_is_not_read_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+        assert_eq!(panel.assignments.default_bar, Some(lab.id));
+
+        // A reload would bring the saved default back over this in-memory change.
+        panel.assignments.default_bar = None;
+        let _ = panel.update(Message::Tick, &Recorder::default());
+
+        assert_eq!(panel.assignments.default_bar, None);
+    }
+
+    #[test]
+    fn an_unreadable_bar_file_keeps_the_copy_in_memory_and_is_reported_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let outside = outside_bars(&dir);
+        let mut renamed = lab.clone();
+        renamed.name = "Lab v2".into();
+        outside.save(&renamed).expect("outside save");
+        assert!(tick_until(&mut panel, |p| names(p) == ["Lab v2"]));
+        assert_eq!(panel.notice, None);
+
+        // The first version is now the newest backup, which a plain load would fall back to.
+        AtomicWriter::write(
+            &outside.dir().join(format!("{}.toml", lab.id.0)),
+            b"not = [valid",
+        )
+        .expect("corrupt");
+
+        assert!(tick_until(&mut panel, |p| p.notice.is_some()));
+        assert_eq!(names(&panel), ["Lab v2"]);
+        let _ = panel.update(Message::DismissNotice, &Recorder::default());
+        for _ in 0..10 {
+            std::thread::sleep(FAST_POLL);
+            let _ = panel.update(Message::Tick, &Recorder::default());
+        }
+        assert_eq!(panel.notice, None, "reported once");
+        assert_eq!(names(&panel), ["Lab v2"]);
+    }
+
+    #[test]
+    fn an_unreadable_assignments_file_keeps_the_assignments_in_memory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+
+        std::fs::write(
+            dir.path().join(BarAssignments::FILE_NAME),
+            "not = [valid, at all",
+        )
+        .expect("corrupt");
+        let _ = panel.update(Message::Tick, &Recorder::default());
+
+        assert!(panel.notice.is_some());
+        assert_eq!(panel.assignments.default_bar, Some(lab.id));
+    }
+
+    #[test]
+    fn only_a_shown_panel_with_open_stores_ticks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = ButtonBarPanel::default();
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, true);
+        assert_eq!(panel.subscription().units(), 0, "no stores");
+
+        panel.open(dir.path(), dir.path(), None);
+        assert_eq!(panel.subscription().units(), 1, "shown");
+
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, false);
+        assert_eq!(panel.subscription().units(), 0, "hidden");
     }
 }

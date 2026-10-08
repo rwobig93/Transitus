@@ -906,6 +906,7 @@ impl App {
             self.chrome_subscription(),
             self.sftp_subscription(),
             self.session_tree_subscription(),
+            self.button_bar_subscription(),
             FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
                 .map(Message::Focus),
             self.windows
@@ -997,6 +998,15 @@ impl App {
             .map_or_else(Subscription::none, |tree| {
                 windows::scoped(tree.subscription(), self.windows.main_window())
                     .map(|(_, message)| Message::SessionTree(message))
+            })
+    }
+
+    /// The button bar panel's timer for bars edited by another process, only while it is shown.
+    fn button_bar_subscription(&self) -> Subscription<Message> {
+        self.panels
+            .host::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+            .map_or_else(Subscription::none, |bars| {
+                bars.subscription().map(Message::ButtonBar)
             })
     }
 

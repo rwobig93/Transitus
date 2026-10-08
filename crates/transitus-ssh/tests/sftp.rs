@@ -14,9 +14,11 @@ use common::{Behavior, TestServer, bounded, connect_with_password, password_beha
 use sha2::{Digest, Sha256};
 use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
-use transitus_ssh::sftp::{EntryKind, RemoteFs, SftpError, SftpSession, mode, plan_download};
+use transitus_ssh::sftp::{
+    DeleteLimits, EntryKind, RemoteFs, SftpError, SftpSession, mode, plan_delete, plan_download,
+};
 use transitus_ssh::transfer::{
-    ConflictPolicy, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
+    CancelToken, ConflictPolicy, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
     TransferState,
 };
 
@@ -250,6 +252,47 @@ async fn listing_and_stat_report_kinds_sizes_and_missing_paths() {
         Err(SftpError::NotFound(_))
     ));
     assert_eq!(bounded(f.session.canonicalize(".")).await.unwrap(), "/");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rmdir_removes_only_an_empty_folder() {
+    let f = Fixture::start().await;
+    f.files.add_dir("/srv/empty");
+    f.files.add_file("/srv/full/inner.txt", b"x");
+    f.files.add_file("/srv/file.txt", b"x");
+
+    bounded(f.session.remove_dir("/srv/empty")).await.unwrap();
+
+    assert!(!f.files.exists("/srv/empty"));
+    assert!(bounded(f.session.remove_dir("/srv/full")).await.is_err());
+    assert!(
+        bounded(f.session.remove_dir("/srv/file.txt"))
+            .await
+            .is_err()
+    );
+    assert!(bounded(f.session.remove_dir("/srv/none")).await.is_err());
+    assert!(f.files.exists("/srv/full/inner.txt") && f.files.exists("/srv/file.txt"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_is_deleted_through_the_session_from_a_plan() {
+    let f = Fixture::start().await;
+    f.files.add_file("/srv/tree/a.txt", b"a");
+    f.files.add_file("/srv/tree/sub/b.txt", b"b");
+    f.files.add_file("/srv/keep.txt", b"k");
+
+    let plan = bounded(plan_delete(
+        &*f.session,
+        "/srv/tree",
+        DeleteLimits::default(),
+        &CancelToken::new(),
+    ))
+    .await
+    .unwrap();
+    let report = bounded(plan.execute(&*f.session, &CancelToken::new())).await;
+
+    assert_eq!((report.removed, report.total, report.stopped), (4, 4, None));
+    assert_eq!(f.files.paths(), ["/srv", "/srv/keep.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

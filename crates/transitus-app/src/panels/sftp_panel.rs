@@ -58,6 +58,14 @@
 //! refused with a message: SFTP v3 renames never replace, and the panel never deletes a target
 //! to make room.
 //!
+//! # Delete
+//!
+//! **Delete** (or the Delete key on the server list) first walks the selected entry with
+//! `plan_delete` (bounded, links never followed, the root and the home folder refused), so the
+//! question under the list can say how many items go. The row starts on Cancel; Delete removes
+//! the files and then the folders deepest first, stops at the first failure and reports how many
+//! items went. Escape or Cancel closes the question, or stops a removal that is under way.
+//!
 //! # Permissions
 //!
 //! The server pane shows POSIX modes and can change them (chmod, octal). The local pane shows
@@ -82,11 +90,14 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme, event, mouse, time, window};
 use transitus_ssh::sftp::mode::{self, ModeError};
-use transitus_ssh::sftp::{EntryKind, FileEntry, PlanSkip, RemoteFs, plan_download, plan_upload};
+use transitus_ssh::sftp::{
+    DeleteLimits, DeletePlan, DeleteReport, EntryKind, FileEntry, PlanSkip, RemoteFs, plan_delete,
+    plan_download, plan_upload,
+};
 use transitus_ssh::transfer::paths::{display_safe, format_size, remote_file_name};
 use transitus_ssh::transfer::{
-    ConflictPolicy, TransferDirection, TransferId, TransferJob, TransferOptions, TransferProtocol,
-    TransferQueue, TransferRequest, TransferState,
+    CancelToken, ConflictPolicy, TransferDirection, TransferId, TransferJob, TransferOptions,
+    TransferProtocol, TransferQueue, TransferRequest, TransferState,
 };
 
 use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
@@ -214,6 +225,51 @@ struct NameEdit {
     problem: Option<NameProblem>,
 }
 
+/// How far a delete has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeletePhase {
+    /// Walking the folder to count what would go.
+    Planning,
+    /// Waiting for the answer to the question.
+    Asking,
+    /// Removing.
+    Deleting,
+}
+
+/// The confirmation row under the server list: what is to be deleted and how far it has got.
+#[derive(Debug)]
+struct DeleteAsk {
+    /// Tells the walk this row started from one an earlier, cancelled row started.
+    ticket: u64,
+    /// The untrusted name; shown through `display_safe`.
+    name: String,
+    kind: EntryKind,
+    cancel: CancelToken,
+    phase: DeletePhase,
+    /// What would be removed, once the walk has finished.
+    plan: DeletePlan,
+}
+
+impl DeleteAsk {
+    /// What the row says: the question naming what goes and how much of it, or the progress.
+    fn words(&self) -> String {
+        let name = display_safe(&self.name);
+        match (self.phase, self.kind) {
+            (DeletePhase::Planning, _) => strings::sftp_delete_checking(&name),
+            (DeletePhase::Deleting, _) => strings::sftp_deleting(&name),
+            (DeletePhase::Asking, EntryKind::Dir) => strings::sftp_delete_folder_question(
+                &name,
+                self.plan.total().saturating_sub(1),
+                self.plan.symlinks > 0,
+            ),
+            (DeletePhase::Asking, EntryKind::Symlink) => strings::sftp_delete_link_question(&name),
+            (DeletePhase::Asking, EntryKind::File | EntryKind::Other) => {
+                strings::sftp_delete_file_question(&name)
+            }
+        }
+    }
+}
+
 /// What planning a transfer produced, delivered back to the panel.
 #[derive(Clone, Debug, Default)]
 pub struct Planned {
@@ -268,6 +324,16 @@ pub enum Message {
     NewFolderDone(Result<String, String>),
     /// An entry was renamed: the old and the new name, or the failure.
     RenameDone(Result<(String, String), String>),
+    /// Ask to delete the selected entry (only the server pane can).
+    DeleteStart(Side),
+    /// The walk with this ticket finished: what it would remove, or why it cannot.
+    DeletePlanned(u64, Result<DeletePlan, String>),
+    /// The question was answered with Delete.
+    DeleteConfirm,
+    /// The question was answered with Cancel (or Escape); while removing, stops the removal.
+    DeleteCancel,
+    /// The removal ended, completely or not.
+    Deleted(DeleteReport),
     ConflictChosen(PolicyChoice),
     Tick,
     Cancel(TransferId),
@@ -328,6 +394,17 @@ pub enum Effect {
         to: String,
         old: String,
         name: String,
+    },
+    /// Walks `path` to find everything a delete would remove.
+    PlanDelete {
+        path: String,
+        ticket: u64,
+        cancel: CancelToken,
+    },
+    /// Removes what `plan` lists.
+    Delete {
+        plan: DeletePlan,
+        cancel: CancelToken,
     },
 }
 
@@ -409,6 +486,17 @@ pub async fn run_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message {
                 .await
                 .map(|()| (old, name)),
         ),
+        Effect::PlanDelete {
+            path,
+            ticket,
+            cancel,
+        } => Message::DeletePlanned(
+            ticket,
+            plan_delete(&*remote, &path, DeleteLimits::default(), &cancel)
+                .await
+                .map_err(|err| display_safe(&err.to_string())),
+        ),
+        Effect::Delete { plan, cancel } => Message::Deleted(plan.execute(&*remote, &cancel).await),
     }
 }
 
@@ -472,6 +560,9 @@ pub struct SftpPanel {
     chmod: String,
     chmod_problem: Option<ModeError>,
     edit: Option<NameEdit>,
+    delete: Option<DeleteAsk>,
+    /// Counts the deletes started, to tell a late walk from the current one.
+    delete_ticket: u64,
     /// A server entry to select once the listing that follows a create or rename arrives.
     select_after: Option<String>,
     notice: Option<String>,
@@ -501,6 +592,8 @@ impl SftpPanel {
             chmod: String::new(),
             chmod_problem: None,
             edit: None,
+            delete: None,
+            delete_ticket: 0,
             select_after: None,
             notice: None,
             seen: HashSet::new(),
@@ -750,6 +843,30 @@ impl SftpPanel {
                 self.notice = Some(strings::sftp_rename_failed(&reason));
                 Vec::new()
             }
+            Message::DeleteStart(side) => self.start_delete(side),
+            Message::DeletePlanned(ticket, result) => {
+                self.delete_planned(ticket, result);
+                Vec::new()
+            }
+            Message::DeleteConfirm => self.confirm_delete(),
+            Message::DeleteCancel => {
+                self.cancel_delete();
+                Vec::new()
+            }
+            Message::Deleted(report) => {
+                let name = self
+                    .delete
+                    .take()
+                    .map(|ask| display_safe(&ask.name))
+                    .unwrap_or_default();
+                self.notice = Some(match &report.stopped {
+                    None => strings::sftp_deleted(&name, report.total),
+                    Some(reason) => {
+                        strings::sftp_delete_stopped(&name, report.removed, report.total, reason)
+                    }
+                });
+                vec![self.reload(Side::Remote)]
+            }
             Message::ConflictChosen(choice) => {
                 self.conflict = choice.0;
                 Vec::new()
@@ -825,11 +942,97 @@ impl SftpPanel {
     }
 
     fn start_edit(&mut self, kind: EditKind, text: String) {
+        if self.delete.is_some() {
+            return;
+        }
         self.edit = Some(NameEdit {
             kind,
             text,
             problem: None,
         });
+    }
+
+    /// Opens the confirmation row for the selected server entry and starts counting what the
+    /// delete would remove. Nothing is removed before [`Message::DeleteConfirm`].
+    fn start_delete(&mut self, side: Side) -> Vec<Effect> {
+        if side != Side::Remote || self.delete.is_some() || self.edit.is_some() {
+            return Vec::new();
+        }
+        let Some(entry) = self.server.selected_entry() else {
+            self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
+            return Vec::new();
+        };
+        let (name, kind) = (entry.name.clone(), entry.kind);
+        let path = self.server.child(&name);
+        self.delete_ticket += 1;
+        let ask = DeleteAsk {
+            ticket: self.delete_ticket,
+            name,
+            kind,
+            cancel: CancelToken::new(),
+            phase: DeletePhase::Planning,
+            plan: DeletePlan::default(),
+        };
+        let effect = Effect::PlanDelete {
+            path,
+            ticket: ask.ticket,
+            cancel: ask.cancel.clone(),
+        };
+        self.delete = Some(ask);
+        vec![effect]
+    }
+
+    fn delete_planned(&mut self, ticket: u64, result: Result<DeletePlan, String>) {
+        let Some(ask) = self
+            .delete
+            .as_mut()
+            .filter(|ask| ask.ticket == ticket && ask.phase == DeletePhase::Planning)
+        else {
+            return;
+        };
+        match result {
+            Ok(plan) => {
+                ask.plan = plan;
+                ask.phase = DeletePhase::Asking;
+            }
+            Err(reason) => {
+                self.delete = None;
+                self.notice = Some(strings::sftp_delete_failed(&reason));
+            }
+        }
+    }
+
+    fn confirm_delete(&mut self) -> Vec<Effect> {
+        match &mut self.delete {
+            Some(ask) if ask.phase == DeletePhase::Asking => {
+                ask.phase = DeletePhase::Deleting;
+                vec![Effect::Delete {
+                    plan: std::mem::take(&mut ask.plan),
+                    cancel: ask.cancel.clone(),
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Closes the question, or stops a walk or a removal that is under way (a removal then
+    /// reports how far it got).
+    fn cancel_delete(&mut self) {
+        let Some(ask) = &self.delete else {
+            return;
+        };
+        match ask.phase {
+            DeletePhase::Asking => self.delete = None,
+            DeletePhase::Planning => {
+                ask.cancel.cancel();
+                self.delete = None;
+            }
+            DeletePhase::Deleting => ask.cancel.cancel(),
+        }
+    }
+
+    fn delete_phase(&self) -> Option<DeletePhase> {
+        self.delete.as_ref().map(|ask| ask.phase)
     }
 
     /// Checks the typed name and asks for the create or rename; a bad name stays in the row
@@ -957,6 +1160,7 @@ impl SftpPanel {
             Message::NewFolderStart(_) | Message::RenameStart(_)
         );
         let was_editing = self.edit.is_some();
+        let was_deleting = self.delete_phase();
         let effects = self.step(message);
         // The name row takes the keyboard when it opens and gives it back to the list when it
         // closes, so the focused control never vanishes with it.
@@ -965,8 +1169,17 @@ impl SftpPanel {
             (_, true, false) => widget::operation::focus(self.list_id(Side::Remote)),
             _ => Task::none(),
         };
+        // The question starts on Cancel, so a stray Enter cannot delete; when it closes the
+        // keyboard goes back to the list.
+        let delete_focus = match (was_deleting, self.delete_phase()) {
+            (before, Some(now)) if before != Some(now) && now != DeletePhase::Planning => {
+                widget::operation::focus(self.delete_cancel_id())
+            }
+            (Some(_), None) => widget::operation::focus(self.list_id(Side::Remote)),
+            _ => Task::none(),
+        };
         let scroll = self.reveal_task();
-        Task::batch([self.tasks(effects), scroll, focus])
+        Task::batch([self.tasks(effects), scroll, focus, delete_focus])
     }
 
     /// Scrolls the pane the keyboard just moved so the selected row is visible.
@@ -1016,6 +1229,7 @@ fn command_message(side: Side, command: PaneCommand) -> Message {
         PaneCommand::ToPane(target) => Message::FocusPane(target),
         PaneCommand::Rename => Message::RenameStart(side),
         PaneCommand::NewFolder => Message::NewFolderStart(side),
+        PaneCommand::Delete => Message::DeleteStart(side),
     }
 }
 
@@ -1126,6 +1340,11 @@ impl SftpPanel {
     /// The id of the name row's input.
     fn edit_input_id(&self) -> widget::Id {
         self.pane_id("edit", Side::Remote)
+    }
+
+    /// The id of the Cancel button in the delete row.
+    fn delete_cancel_id(&self) -> widget::Id {
+        self.pane_id("delete-cancel", Side::Remote)
     }
 
     fn pane_id(&self, part: &str, side: Side) -> widget::Id {
@@ -1341,8 +1560,8 @@ impl SftpPanel {
         bar.into()
     }
 
-    /// The create and rename controls of the server pane: the two buttons, and the name row
-    /// while one of them is open.
+    /// The create, rename and delete controls of the server pane: the three buttons, and the
+    /// name row or the delete row while one of them is open.
     fn edit_bar(&self) -> Element<'_, Message> {
         let buttons = row![
             small_button(
@@ -1355,9 +1574,18 @@ impl SftpPanel {
                     .selected()
                     .map(|_| Message::RenameStart(Side::Remote))
             ),
+            small_button(
+                strings::SFTP_DELETE,
+                self.server
+                    .selected()
+                    .map(|_| Message::DeleteStart(Side::Remote))
+            ),
         ]
         .spacing(GAP);
         let mut bar = column![buttons].spacing(GAP);
+        if let Some(ask) = &self.delete {
+            bar = bar.push(self.delete_row(ask));
+        }
         if let Some(edit) = &self.edit {
             let (label, apply) = match edit.kind {
                 EditKind::New => (strings::SFTP_NEW_FOLDER_LABEL, strings::SFTP_CREATE),
@@ -1394,6 +1622,29 @@ impl SftpPanel {
             bar = bar.push(rows);
         }
         bar.into()
+    }
+
+    /// The confirmation row of a delete: the question naming what goes, Cancel (first, and
+    /// focused when the question appears) and Delete. Escape cancels.
+    fn delete_row<'a>(&self, ask: &'a DeleteAsk) -> Element<'a, Message> {
+        let words = text(ask.words()).size(SMALL_TEXT_SIZE).width(Length::Fill);
+        let cancel = key_button(text(strings::SFTP_CANCEL).size(SMALL_TEXT_SIZE))
+            .padding([1.0, 6.0])
+            .style(iced::widget::button::secondary)
+            .on_press(Message::DeleteCancel)
+            .id(self.delete_cancel_id());
+        let line = match ask.phase {
+            DeletePhase::Asking => row![
+                words,
+                cancel,
+                small_button(strings::SFTP_DELETE, Some(Message::DeleteConfirm)),
+            ],
+            DeletePhase::Planning | DeletePhase::Deleting => row![words, cancel],
+        };
+        let line = line.spacing(GAP).align_y(Alignment::Center);
+        ModalKeys::new("sftp-delete")
+            .cancel(Message::DeleteCancel)
+            .wrap(line.into())
     }
 
     /// The buttons between the panes and the choice of what to do with existing files.
@@ -3619,6 +3870,411 @@ mod tests {
             open.iter().any(|m| matches!(m, Message::EditCancel)),
             "{open:?}"
         );
+    }
+
+    // ---- Delete ----
+
+    impl Rig {
+        /// Selects `name` in the server pane, asks to delete it and lets the walk finish.
+        async fn ask_delete(&mut self, name: &str) {
+            self.send(Message::Pressed(Side::Remote, name.to_owned()))
+                .await;
+            self.send(Message::DeleteStart(Side::Remote)).await;
+        }
+
+        fn delete_phase(&self) -> Option<DeletePhase> {
+            self.panel.delete_phase()
+        }
+
+        fn delete_words(&self) -> String {
+            self.panel.delete.as_ref().expect("a delete row").words()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_is_deleted_only_after_the_confirmation() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.fs.add_file("/srv/b.txt", b"b");
+        rig.open_remote("/srv").await;
+        let before = rig.fs.paths();
+
+        rig.ask_delete("a.txt").await;
+
+        assert_eq!(rig.delete_phase(), Some(DeletePhase::Asking));
+        assert_eq!(rig.delete_words(), "Delete a.txt?");
+        assert_eq!(rig.fs.paths(), before, "asking removes nothing");
+
+        rig.send(Message::DeleteConfirm).await;
+
+        assert_eq!(rig.delete_phase(), None);
+        assert_eq!(rig.fs.paths(), ["/srv", "/srv/b.txt"]);
+        assert_eq!(rig.names(Side::Remote), ["b.txt"], "the listing refreshes");
+        assert_eq!(rig.panel.notice(), Some("Deleted a.txt"));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_deleted_without_a_confirmation_or_after_cancel() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+        let before = rig.fs.paths();
+
+        assert!(rig.panel.step(Message::DeleteConfirm).is_empty(), "no row");
+        let walk = rig.panel.step(Message::DeleteStart(Side::Remote));
+        assert!(walk.is_empty(), "nothing is selected");
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_NOTHING_SELECTED));
+
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+        let walk = rig.panel.step(Message::DeleteStart(Side::Remote));
+        assert!(
+            rig.panel.step(Message::DeleteConfirm).is_empty(),
+            "the count is not known yet"
+        );
+        rig.run(walk).await;
+        rig.send(Message::DeleteCancel).await;
+
+        assert_eq!(rig.delete_phase(), None);
+        assert!(rig.panel.step(Message::DeleteConfirm).is_empty());
+        assert_eq!(rig.fs.paths(), before);
+        assert_eq!(rig.names(Side::Remote), ["a.txt"]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_folder_is_deleted() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_dir("/srv/empty");
+        rig.open_remote("/srv").await;
+
+        rig.ask_delete("empty").await;
+        assert_eq!(rig.delete_words(), "Delete the empty folder empty?");
+        rig.send(Message::DeleteConfirm).await;
+
+        assert_eq!(rig.fs.paths(), ["/srv"]);
+        assert_eq!(rig.panel.notice(), Some("Deleted empty"));
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_fifty_files_is_counted_and_deleted_inside_out() {
+        let mut rig = Rig::new().await;
+        for index in 0..50 {
+            rig.fs
+                .add_file(&format!("/srv/big/d{}/f{index}", index % 5), b"x");
+        }
+        rig.fs.add_file("/srv/keep.txt", b"k");
+        rig.open_remote("/srv").await;
+
+        rig.ask_delete("big").await;
+
+        assert_eq!(
+            rig.delete_words(),
+            "Delete big and its 55 items?",
+            "50 files and 5 folders"
+        );
+        rig.send(Message::DeleteConfirm).await;
+
+        assert_eq!(rig.fs.paths(), ["/srv", "/srv/keep.txt"]);
+        assert_eq!(rig.panel.notice(), Some("Deleted big and its 55 items"));
+    }
+
+    #[tokio::test]
+    async fn a_file_that_vanishes_mid_way_stops_the_delete_and_reports_the_count() {
+        let mut rig = Rig::new().await;
+        for name in ["a", "b", "c"] {
+            rig.fs.add_file(&format!("/srv/t/{name}"), b"x");
+        }
+        rig.open_remote("/srv").await;
+        rig.ask_delete("t").await;
+        rig.panel.remote.remove_file("/srv/t/b").await.unwrap();
+
+        rig.send(Message::DeleteConfirm).await;
+
+        assert_eq!(rig.fs.paths(), ["/srv", "/srv/t", "/srv/t/c"]);
+        let notice = rig.panel.notice().expect("a notice").to_owned();
+        assert!(
+            notice.starts_with("Deleted 1 of 4 items of t, then stopped: /srv/t/b"),
+            "{notice}"
+        );
+        assert!(
+            notice.ends_with("The rest is still on the server"),
+            "{notice}"
+        );
+        assert_eq!(rig.delete_phase(), None);
+        assert_eq!(rig.names(Side::Remote), ["t"], "the listing refreshes");
+    }
+
+    #[tokio::test]
+    async fn a_file_added_after_the_count_is_kept_and_the_folder_stays() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/t/a", b"x");
+        rig.open_remote("/srv").await;
+        rig.ask_delete("t").await;
+        rig.fs.add_file("/srv/t/late", b"new");
+
+        rig.send(Message::DeleteConfirm).await;
+
+        assert_eq!(rig.fs.paths(), ["/srv", "/srv/t", "/srv/t/late"]);
+        let notice = rig.panel.notice().expect("a notice");
+        assert!(notice.starts_with("Deleted 1 of 2 items of t"), "{notice}");
+    }
+
+    #[tokio::test]
+    async fn links_are_deleted_as_links_and_what_they_point_to_stays() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/outside/keep.txt", b"keep");
+        rig.fs.add_file("/srv/t/own.txt", b"own");
+        rig.fs.add_symlink("/srv/t/out", "/srv/outside");
+        rig.fs.add_symlink("/srv/direct", "/srv/outside");
+        rig.open_remote("/srv").await;
+
+        rig.ask_delete("t").await;
+        assert_eq!(
+            rig.delete_words(),
+            "Delete t and its 2 items? Links in it are removed, not what they point to"
+        );
+        rig.send(Message::DeleteConfirm).await;
+        assert_eq!(rig.panel.notice(), Some("Deleted t and its 2 items"));
+
+        rig.ask_delete("direct").await;
+        assert_eq!(
+            rig.delete_words(),
+            "Delete the link direct? What it points to stays"
+        );
+        rig.send(Message::DeleteConfirm).await;
+
+        assert_eq!(
+            rig.fs.paths(),
+            ["/srv", "/srv/outside", "/srv/outside/keep.txt"]
+        );
+        assert_eq!(rig.fs.contents("/srv/outside/keep.txt").unwrap(), b"keep");
+    }
+
+    #[tokio::test]
+    async fn names_with_control_characters_are_shown_safely() {
+        let mut rig = Rig::new().await;
+        let name = "bad\u{1b}[2Jname";
+        rig.fs.add_file(&format!("/srv/{name}"), b"x");
+        rig.open_remote("/srv").await;
+
+        rig.ask_delete(name).await;
+
+        let words = rig.delete_words();
+        assert!(words.starts_with("Delete bad"), "{words}");
+        assert!(!words.chars().any(char::is_control), "{words:?}");
+        rig.send(Message::DeleteConfirm).await;
+        let notice = rig.panel.notice().expect("a notice");
+        assert!(!notice.chars().any(char::is_control), "{notice:?}");
+        assert!(rig.fs.paths() == ["/srv"], "the real name was deleted");
+    }
+
+    #[tokio::test]
+    async fn a_tree_too_big_to_count_is_refused_and_untouched() {
+        let mut rig = Rig::new().await;
+        for index in 0..=DeleteLimits::default().max_entries {
+            rig.fs.add_file(&format!("/srv/big/f{index}"), b"");
+        }
+        rig.open_remote("/srv").await;
+        let before = rig.fs.paths().len();
+
+        rig.ask_delete("big").await;
+
+        assert_eq!(rig.delete_phase(), None, "no question is asked");
+        assert_eq!(
+            rig.panel.notice(),
+            Some("Cannot delete: there are more than 10000 items inside; delete it in parts")
+        );
+        assert_eq!(rig.fs.paths().len(), before);
+    }
+
+    #[tokio::test]
+    async fn the_local_pane_cannot_delete_and_an_open_name_row_blocks_it() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        std::fs::write(rig.local_file("mine.txt"), b"m").unwrap();
+        rig.send(Message::Refresh(Side::Local)).await;
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Local, "mine.txt".to_owned()))
+            .await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+
+        rig.send(Message::DeleteStart(Side::Local)).await;
+        assert_eq!(rig.delete_phase(), None);
+
+        rig.send(Message::RenameStart(Side::Remote)).await;
+        rig.send(Message::DeleteStart(Side::Remote)).await;
+        assert_eq!(rig.delete_phase(), None, "the name row is open");
+        rig.send(Message::EditCancel).await;
+
+        rig.ask_delete("a.txt").await;
+        rig.send(Message::RenameStart(Side::Remote)).await;
+        rig.send(Message::NewFolderStart(Side::Remote)).await;
+        assert!(rig.panel.edit.is_none(), "the delete row is open");
+        assert!(rig.local_file("mine.txt").exists());
+        assert!(rig.fs.exists("/srv/a.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_walk_that_was_cancelled_cannot_open_a_later_question() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+        let mut first = rig.panel.step(Message::DeleteStart(Side::Remote));
+        rig.panel.step(Message::DeleteCancel);
+        let second = rig.panel.step(Message::DeleteStart(Side::Remote));
+        assert_eq!(rig.delete_phase(), Some(DeletePhase::Planning));
+
+        // The first walk ends after the second row opened: it is not the second's answer.
+        let late = run_effect(first.pop().unwrap(), rig.panel.remote.clone()).await;
+        rig.panel.step(late);
+        assert_eq!(rig.delete_phase(), Some(DeletePhase::Planning));
+
+        rig.run(second).await;
+        assert_eq!(rig.delete_phase(), Some(DeletePhase::Asking));
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_running_delete_stops_it_and_reports_the_count() {
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/t/a", b"x");
+        rig.open_remote("/srv").await;
+        rig.ask_delete("t").await;
+        let mut removal = rig.panel.step(Message::DeleteConfirm);
+        assert_eq!(rig.delete_phase(), Some(DeletePhase::Deleting));
+
+        rig.panel.step(Message::DeleteCancel);
+        assert_eq!(
+            rig.delete_phase(),
+            Some(DeletePhase::Deleting),
+            "waits for the report"
+        );
+        let report = run_effect(removal.pop().unwrap(), rig.panel.remote.clone()).await;
+        let effects = rig.panel.step(report);
+        rig.run(effects).await;
+
+        assert_eq!(rig.fs.paths(), ["/srv", "/srv/t", "/srv/t/a"]);
+        assert_eq!(
+            rig.panel.notice(),
+            Some(
+                "Deleted 0 of 2 items of t, then stopped: the delete was cancelled. The rest is still on the server"
+            )
+        );
+        assert_eq!(rig.delete_phase(), None);
+    }
+
+    #[tokio::test]
+    async fn the_question_starts_on_cancel_and_the_keyboard_answers_it() {
+        use crate::panels::focus_probe::{Probe, named};
+
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+
+        // The Delete key on the server list opens the row.
+        let mut keys = Keyboard::default();
+        keys.focus_list(&rig, Side::Remote);
+        let sent = keys.send(&mut rig, &tap(Named::Delete)).await;
+        assert!(
+            matches!(sent.as_slice(), [Message::DeleteStart(Side::Remote)]),
+            "{sent:?}"
+        );
+        assert_eq!(rig.delete_phase(), Some(DeletePhase::Asking));
+
+        // When the walk ends the keyboard lands on Cancel, never on Delete.
+        rig.send(Message::DeleteCancel).await;
+        let mut effects = rig.panel.step(Message::DeleteStart(Side::Remote));
+        let planned = run_effect(effects.pop().unwrap(), rig.panel.remote.clone()).await;
+        let focus = rig.panel.update(planned);
+        let mut probe = Probe::new(rig.panel.content());
+        assert_eq!(probe.apply(focus), 1);
+        assert_eq!(probe.focused(), Some(named(rig.panel.delete_cancel_id())));
+        drop(probe);
+
+        // Enter on the focused Cancel cancels.
+        keys.focus_id(&rig, rig.panel.delete_cancel_id());
+        let sent = keys.send(&mut rig, &tap(Named::Enter)).await;
+        assert!(
+            matches!(sent.as_slice(), [Message::DeleteCancel]),
+            "{sent:?}"
+        );
+        assert!(rig.fs.exists("/srv/a.txt"));
+
+        // Escape cancels too.
+        rig.send(Message::DeleteStart(Side::Remote)).await;
+        let sent = keys.send(&mut rig, &tap(Named::Escape)).await;
+        assert!(
+            matches!(sent.as_slice(), [Message::DeleteCancel]),
+            "{sent:?}"
+        );
+        assert_eq!(rig.delete_phase(), None);
+
+        // Tab from Cancel reaches Delete; Enter there deletes.
+        rig.send(Message::DeleteStart(Side::Remote)).await;
+        keys.focus_id(&rig, rig.panel.delete_cancel_id());
+        let mut ui = keys.ui(&rig);
+        ui.tab();
+        keys.cache = ui.into_cache();
+        let sent = keys.send(&mut rig, &tap(Named::Enter)).await;
+        assert!(
+            matches!(sent.as_slice(), [Message::DeleteConfirm]),
+            "{sent:?}"
+        );
+        assert!(!rig.fs.exists("/srv/a.txt"));
+        assert_eq!(rig.panel.notice(), Some("Deleted a.txt"));
+    }
+
+    #[tokio::test]
+    async fn the_delete_button_needs_a_selection_and_the_row_draws_in_every_phase() {
+        use crate::panels::focus_probe::Probe;
+
+        let mut rig = Rig::new().await;
+        rig.fs.add_file("/srv/a.txt", b"a");
+        rig.open_remote("/srv").await;
+        let without = Probe::new(rig.panel.content()).activate_each(Named::Space);
+        assert!(
+            !without
+                .into_iter()
+                .flatten()
+                .any(|m| matches!(m, Message::DeleteStart(_))),
+            "disabled without a selection"
+        );
+
+        rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+            .await;
+        let with: Vec<_> = Probe::new(rig.panel.content())
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(
+            with.iter()
+                .any(|m| matches!(m, Message::DeleteStart(Side::Remote))),
+            "{with:?}"
+        );
+
+        let walk = rig.panel.step(Message::DeleteStart(Side::Remote));
+        drop(rig.panel.content());
+        rig.run(walk).await;
+        let asking = Probe::new(rig.panel.content())
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(
+            asking.iter().any(|m| matches!(m, Message::DeleteCancel)),
+            "{asking:?}"
+        );
+        assert!(
+            asking.iter().any(|m| matches!(m, Message::DeleteConfirm)),
+            "{asking:?}"
+        );
+        let _ = rig.panel.step(Message::DeleteConfirm);
+        drop(rig.panel.content());
     }
 
     #[tokio::test]

@@ -464,6 +464,53 @@ pub fn sftp_rename_failed(reason: &str) -> String {
     format!("Cannot rename: {reason}")
 }
 
+// --- SFTP panel: delete (17-64) ---
+pub const SFTP_DELETE: &str = "Delete";
+
+pub fn sftp_delete_checking(name: &str) -> String {
+    format!("Checking {name}...")
+}
+
+pub fn sftp_deleting(name: &str) -> String {
+    format!("Deleting {name}...")
+}
+
+pub fn sftp_delete_file_question(name: &str) -> String {
+    format!("Delete {name}?")
+}
+
+pub fn sftp_delete_link_question(name: &str) -> String {
+    format!("Delete the link {name}? What it points to stays")
+}
+
+pub fn sftp_delete_folder_question(name: &str, inside: usize, has_links: bool) -> String {
+    let mut question = match inside {
+        0 => format!("Delete the empty folder {name}?"),
+        n => format!("Delete {name} and its {}?", sftp_item_count(n)),
+    };
+    if has_links {
+        question.push_str(" Links in it are removed, not what they point to");
+    }
+    question
+}
+
+pub fn sftp_deleted(name: &str, total: usize) -> String {
+    match total {
+        0 | 1 => format!("Deleted {name}"),
+        n => format!("Deleted {name} and its {}", sftp_item_count(n - 1)),
+    }
+}
+
+pub fn sftp_delete_stopped(name: &str, removed: usize, total: usize, reason: &str) -> String {
+    format!(
+        "Deleted {removed} of {total} items of {name}, then stopped: {reason}. The rest is still on the server"
+    )
+}
+
+pub fn sftp_delete_failed(reason: &str) -> String {
+    format!("Cannot delete: {reason}")
+}
+
 // --- Session tree panel (4-5) ---
 pub const SESSION_TREE_TITLE: &str = "Sessions";
 pub const SESSION_TREE_ICON: &str = "S";

@@ -23,10 +23,11 @@
 //! | Left, Right | [`PaneCommand::ToPane`]: move focus to the local or the server list |
 //! | F2 | [`PaneCommand::Rename`]: rename the selected entry (the server list only) |
 //! | F7 | [`PaneCommand::NewFolder`]: create a folder (the server list only) |
+//! | Delete | [`PaneCommand::Delete`]: ask to delete the selected entry (the server list only) |
 //!
-//! Only the selection steps repeat while a key is held. Open, Parent, Transfer, Rename and
-//! NewFolder act once per physical press, so a held key cannot queue the same transfer twice or
-//! walk up the tree; Enter
+//! Only the selection steps repeat while a key is held. Open, Parent, Transfer, Rename,
+//! NewFolder and Delete act once per physical press, so a held key cannot queue the same
+//! transfer twice or walk up the tree; Enter
 //! is armed by a fresh press and acts on the matching release, like a button. Alt and Logo
 //! chords are never handled, and Ctrl only with Enter (the other chords belong to shortcuts).
 //!
@@ -69,6 +70,8 @@ pub enum PaneCommand {
     Rename,
     /// Create a folder in the folder shown.
     NewFolder,
+    /// Delete the selected entry (after a confirmation).
+    Delete,
 }
 
 impl PaneCommand {
@@ -94,6 +97,7 @@ impl PaneCommand {
             Named::ArrowRight => Some(Self::ToPane(Side::Remote)),
             Named::F2 => Some(Self::Rename),
             Named::F7 => Some(Self::NewFolder),
+            Named::Delete => Some(Self::Delete),
             _ => None,
         }
     }
@@ -413,6 +417,7 @@ mod tests {
             (Named::ArrowRight, none, PaneCommand::ToPane(Side::Remote)),
             (Named::F2, none, PaneCommand::Rename),
             (Named::F7, none, PaneCommand::NewFolder),
+            (Named::Delete, none, PaneCommand::Delete),
             (
                 Named::ArrowDown,
                 Modifiers::SHIFT,
@@ -442,6 +447,7 @@ mod tests {
                 Named::Backspace,
                 Named::F2,
                 Named::F7,
+                Named::Delete,
             ] {
                 assert_eq!(PaneCommand::from_key(&named(key), modifiers), None);
             }
@@ -453,6 +459,7 @@ mod tests {
             Named::Home,
             Named::F2,
             Named::F7,
+            Named::Delete,
         ] {
             assert_eq!(
                 PaneCommand::from_key(&named(key), Modifiers::CTRL),
@@ -463,7 +470,6 @@ mod tests {
         for key in [
             Named::Tab,
             Named::Space,
-            Named::Delete,
             Named::F6,
             Named::F8,
             Named::Escape,
@@ -506,6 +512,7 @@ mod tests {
             Named::ArrowLeft,
             Named::F2,
             Named::F7,
+            Named::Delete,
         ] {
             assert!(matches!(
                 press(&mut state, &named(key), none, false),

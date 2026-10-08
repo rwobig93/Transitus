@@ -27,8 +27,19 @@ Choose **Close SFTP** in the status bar when you are done. This cancels unfinish
 | Change server permissions | Select an item, type the mode in **Permissions (octal)** (3 or 4 digits, for example `644`) and choose **Apply** |
 | Create a server folder | Choose **New folder** under the server list, type a name and choose **Create** (or press Enter). The listing refreshes and the new folder is selected. Escape or **Cancel** closes the name row |
 | Rename a server item | Select it, choose **Rename**, edit the name and choose **Rename** (or press Enter) |
+| Delete a server item | Select a file, link or folder, choose **Delete** and answer the question under the list, for example `Delete logs and its 12 items?`. Choose **Delete** to go ahead; **Cancel** (or Escape) removes nothing |
 
-A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders and renames work in the server pane only
+A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders, renames and deletes work in the server pane only
+
+### Deleting on the server
+
+Deleting is permanent: the server has no trash. The question names what goes and counts the items below a folder, so it first reads the folder (`Checking <name>...`). The keyboard starts on **Cancel**, so a stray Enter cannot delete. Files and links are removed first, then the folders from the inside out
+
+- A symbolic link is removed as a link. What it points to is never followed or touched, and the question says when a folder holds links
+- The server's root folder, your start (home) folder and any folder that contains it are never deleted
+- A folder with more than 10,000 items, or nested more than 32 levels, is refused with a notice and nothing is removed: delete it in parts
+- If something fails part-way (no permission, an item changed meanwhile) the delete stops at once. The notice says how many items were removed (`Deleted 3 of 12 items of logs, then stopped: ...`) and what is left stays on the server. A file created inside the folder after the question was asked is kept, and so is its folder
+- **Cancel** while `Deleting ...` is shown stops after the item being removed
 
 A long folder listing shows part of it and says `N more not shown; open a subfolder or narrow it down`
 
@@ -44,6 +55,7 @@ Everything above works without a mouse. Press F6 to move into the panel, then Ta
 | Left, Right | Move to the **This computer** or the **Server** list |
 | F7 | Create a folder in the server folder shown (server list only). The cursor moves to the name row |
 | F2 | Rename the selected server item (server list only). The cursor moves to the name row; Enter applies and Escape cancels, and the cursor returns to the list |
+| Delete | Ask to delete the selected server item (server list only). The cursor moves to **Cancel** when the question appears; Tab reaches **Delete**, Enter presses the focused button and Escape cancels |
 | F5 or Ctrl+Enter | Upload the selection from the local list, or download it from the server list. It uses the same checks and the same **If a file exists** choice as the buttons and drag and drop, and holding the key starts only one transfer |
 
 ### If a file already exists
@@ -83,3 +95,5 @@ A stored SSH session carries a `transfer_mode`: `Sftp` (the default), `Scp` for 
 | "Select a file or folder first" | **Apply** with nothing selected | Select an item first |
 | "Left out ...: ..." after a transfer starts | An item could not be planned, for example a special file | See the reason in the notice |
 | "Cannot change the permissions: ..." | The server refused | Check ownership on the server |
+| "Cannot delete: ..." | The folder is too big, or it holds your home folder | Delete it in parts, or pick a folder inside it |
+| "Deleted N of M items ..., then stopped" | The server refused one item | See the reason in the notice. What was removed stays removed and the rest is still there |

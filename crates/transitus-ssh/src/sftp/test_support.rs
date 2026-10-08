@@ -30,6 +30,10 @@ struct Knobs {
     size_override: Option<u64>,
     /// Every opened write path, in order.
     written: Vec<String>,
+    /// What `canonicalize(".")` answers instead of the root.
+    home: Option<String>,
+    /// Paths whose removal (file or directory) fails.
+    undeletable: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -69,6 +73,24 @@ impl TestFs {
 
     pub fn written_paths(&self) -> Vec<String> {
         self.knobs().written.clone()
+    }
+
+    /// Makes the start directory `home` instead of the root.
+    pub fn set_home(&self, home: &str) {
+        self.knobs().home = Some(home.to_owned());
+    }
+
+    /// Makes removing `path` fail, like a server that refuses.
+    pub fn refuse_removing(&self, path: &str) {
+        self.knobs().undeletable.push(path.to_owned());
+    }
+
+    fn check_removable(&self, path: &str) -> Result<(), SftpError> {
+        if self.knobs().undeletable.iter().any(|p| p == path) {
+            Err(SftpError::PermissionDenied(path.to_owned()))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -136,6 +158,11 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for FaultStream<T> {
 
 impl RemoteFs for TestFs {
     fn canonicalize<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<String, SftpError>> {
+        if path == "."
+            && let Some(home) = self.knobs().home.clone()
+        {
+            return Box::pin(async move { Ok(home) });
+        }
         self.inner.canonicalize(path)
     }
 
@@ -200,7 +227,17 @@ impl RemoteFs for TestFs {
     }
 
     fn remove_file<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
-        self.inner.remove_file(path)
+        Box::pin(async move {
+            self.check_removable(path)?;
+            self.inner.remove_file(path).await
+        })
+    }
+
+    fn remove_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move {
+            self.check_removable(path)?;
+            self.inner.remove_dir(path).await
+        })
     }
 
     fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {

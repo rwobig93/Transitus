@@ -197,7 +197,7 @@ mod tests {
     fn settings(folder: Option<PathBuf>) -> RdpChannelSettings {
         RdpChannelSettings {
             clipboard: ClipboardSharing::Both,
-            drive: folder.map(|path| RdpDriveShare { path }),
+            drive: folder.map(RdpDriveShare::new),
             smartcard: Some(RdpSmartCardShare {
                 reader: READER.into(),
                 sign_in_without_nla: false,

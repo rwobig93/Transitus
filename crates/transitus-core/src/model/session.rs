@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
@@ -209,6 +211,61 @@ pub struct RdpDisplaySettings {
     /// scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
     #[serde(default)]
     pub scale_percent: Option<u32>,
+    /// Which local monitors the session uses; the default is a window (tab).
+    #[serde(default, skip_serializing_if = "RdpMonitorChoice::is_default")]
+    pub monitors: RdpMonitorChoice,
+}
+
+/// Most monitors a [`RdpMonitorChoice`] may leave out.
+pub const MAX_LEFT_OUT_MONITORS: usize = 32;
+/// Longest monitor name, in characters, a [`RdpMonitorChoice`] may carry.
+pub const MAX_MONITOR_NAME_LEN: usize = 128;
+
+/// The local monitors an RDP session uses. Monitors are remembered by OS name and the ones
+/// left out are stored, so a monitor plugged in later starts selected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RdpMonitorChoice {
+    /// Full screen on the selected monitors instead of a tab.
+    pub on_monitors: bool,
+    /// Names of the monitors not used for full screen.
+    pub left_out: BTreeSet<String>,
+    /// One desktop spanning the selected monitors instead of one per monitor.
+    pub span: bool,
+}
+
+/// Why a [`RdpMonitorChoice`] cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RdpMonitorChoiceError {
+    #[error("more than {MAX_LEFT_OUT_MONITORS} monitors are left out")]
+    TooManyMonitors,
+    #[error("a monitor name is longer than {MAX_MONITOR_NAME_LEN} characters")]
+    NameTooLong,
+    #[error("a monitor name contains a control character")]
+    NameControl,
+}
+
+impl RdpMonitorChoice {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Checks the left-out list (at most 32 names, each at most 128 characters, no control
+    /// characters).
+    pub fn validate(&self) -> Result<(), RdpMonitorChoiceError> {
+        if self.left_out.len() > MAX_LEFT_OUT_MONITORS {
+            return Err(RdpMonitorChoiceError::TooManyMonitors);
+        }
+        for name in &self.left_out {
+            if name.chars().count() > MAX_MONITOR_NAME_LEN {
+                return Err(RdpMonitorChoiceError::NameTooLong);
+            }
+            if name.chars().any(char::is_control) {
+                return Err(RdpMonitorChoiceError::NameControl);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How an RDP session authenticates before the desktop is shown (security.md section 4).
@@ -271,6 +328,20 @@ pub struct RdpChannelSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RdpDriveShare {
     pub path: std::path::PathBuf,
+    /// The server may read the folder but not change it. Off for shares saved before this
+    /// existed, which stay read and write.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+impl RdpDriveShare {
+    /// A read and write share of `path`.
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            read_only: false,
+        }
+    }
 }
 
 /// A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
@@ -730,15 +801,99 @@ mod tests {
         assert_eq!(config.channels.clipboard, ClipboardSharing::Off);
         assert_eq!(config.channels.drive, None);
         assert_eq!(config.channels.smartcard, None);
+        assert_eq!(config.display.monitors, RdpMonitorChoice::default());
+        assert!(!config.display.monitors.on_monitors && !config.display.monitors.span);
+
+        let resaved = toml::to_string(&config).expect("serialize");
+        assert!(!resaved.contains("monitors"), "{resaved}");
+    }
+
+    #[test]
+    fn a_drive_share_saved_before_the_read_only_flag_stays_read_and_write() {
+        let older: RdpChannelSettings =
+            toml::from_str("[drive]\npath = \"/home/me/share\"\n").expect("an older share loads");
+        let share = older.drive.clone().expect("share");
+        assert!(!share.read_only);
+        assert_eq!(share, RdpDriveShare::new("/home/me/share"));
+        let resaved = toml::to_string(&older).expect("serialize");
+        assert!(!resaved.contains("read_only"), "{resaved}");
+
+        let read_only = RdpDriveShare {
+            read_only: true,
+            ..share
+        };
+        let text = toml::to_string(&read_only).expect("serialize");
+        assert!(text.contains("read_only = true"), "{text}");
+        assert_eq!(toml::from_str::<RdpDriveShare>(&text).unwrap(), read_only);
+    }
+
+    #[test]
+    fn a_populated_rdp_monitor_choice_round_trips_through_toml_and_json() {
+        let config = RdpSessionConfig {
+            host: "win.example".into(),
+            port: 3389,
+            display: RdpDisplaySettings {
+                scale_percent: Some(150),
+                monitors: RdpMonitorChoice {
+                    on_monitors: true,
+                    left_out: ["DELL U2720Q".to_string(), "\\\\.\\DISPLAY2".to_string()].into(),
+                    span: true,
+                },
+            },
+            credential: None,
+            proxy: None,
+            security: RdpSecurity::default(),
+            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            channels: RdpChannelSettings {
+                drive: Some(RdpDriveShare {
+                    read_only: true,
+                    ..RdpDriveShare::new("/home/me/share")
+                }),
+                ..RdpChannelSettings::default()
+            },
+        };
+        let text = toml::to_string(&config).expect("serialize");
+        assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
+        let json = serde_json::to_string(&config).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<RdpSessionConfig>(&json).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn rdp_monitor_choice_validate_enforces_its_limits() {
+        let choice = |names: Vec<String>| RdpMonitorChoice {
+            left_out: names.into_iter().collect(),
+            ..RdpMonitorChoice::default()
+        };
+        assert_eq!(RdpMonitorChoice::default().validate(), Ok(()));
+        assert!(RdpMonitorChoice::default().is_default());
+        let many = |count: usize| choice((0..count).map(|n| format!("M{n}")).collect());
+        assert_eq!(many(MAX_LEFT_OUT_MONITORS).validate(), Ok(()));
+        assert_eq!(
+            many(MAX_LEFT_OUT_MONITORS + 1).validate(),
+            Err(RdpMonitorChoiceError::TooManyMonitors)
+        );
+        assert_eq!(
+            choice(vec!["m".repeat(MAX_MONITOR_NAME_LEN)]).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            choice(vec!["m".repeat(MAX_MONITOR_NAME_LEN + 1)]).validate(),
+            Err(RdpMonitorChoiceError::NameTooLong)
+        );
+        assert_eq!(
+            choice(vec!["mon\nitor".into()]).validate(),
+            Err(RdpMonitorChoiceError::NameControl)
+        );
     }
 
     #[test]
     fn rdp_channels_round_trip_and_the_gate_turns_off_what_policy_forbids() {
         let channels = RdpChannelSettings {
             clipboard: ClipboardSharing::Both,
-            drive: Some(RdpDriveShare {
-                path: std::path::PathBuf::from("/home/me/share"),
-            }),
+            drive: Some(RdpDriveShare::new("/home/me/share")),
             smartcard: Some(RdpSmartCardShare {
                 reader: "Yubico YubiKey OTP+FIDO+CCID 0".into(),
                 sign_in_without_nla: false,

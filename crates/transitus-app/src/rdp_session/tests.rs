@@ -39,6 +39,7 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
         port: 3390,
         display: RdpDisplaySettings {
             scale_percent: Some(150),
+            ..Default::default()
         },
         credential: None,
         proxy,

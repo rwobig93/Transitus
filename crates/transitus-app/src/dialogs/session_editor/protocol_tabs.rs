@@ -469,7 +469,7 @@ impl DriveForm {
         } else if self.needs_acceptance() && !self.accepted {
             Err(DriveProblem::NotAccepted)
         } else {
-            Ok(Some(RdpDriveShare { path }))
+            Ok(Some(RdpDriveShare::new(path)))
         }
     }
 }
@@ -1526,12 +1526,7 @@ mod tests {
         assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
         let saved = saved_channels(&forms, &none());
         assert_eq!(saved.clipboard, ClipboardSharing::Both);
-        assert_eq!(
-            saved.drive,
-            Some(RdpDriveShare {
-                path: folder.clone()
-            })
-        );
+        assert_eq!(saved.drive, Some(RdpDriveShare::new(folder.clone())));
 
         // Reopened: the stored folder is accepted already; another one asks again.
         let mut stored = stored_rdp();

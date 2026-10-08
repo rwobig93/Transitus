@@ -28,7 +28,8 @@ pub use keepalive_profile::{
 pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyRef, ProxyRefError, SocksVersion};
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
-    ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
+    ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice,
+    RdpMonitorChoiceError, RdpSmartCardShare,
 };
 pub use session::{
     DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,

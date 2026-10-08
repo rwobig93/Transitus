@@ -1,5 +1,6 @@
 use transitus_core::model::{
-    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, TerminalSettings,
+    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
+    TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
 use transitus_display::Monitor;
@@ -9,6 +10,8 @@ use super::*;
 use crate::session::connect::DisconnectReason;
 use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
+
+mod tunnel;
 
 fn windows() -> WindowModes {
     let (mut windows, _) = WindowModes::new(WindowMode::Central, policy());
@@ -49,8 +52,18 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
     })
 }
 
+/// `RdpTarget::from_session` with `session` the only saved session.
+fn resolve(
+    session: &Session,
+    proxy: &ProxyMode,
+    locked_proxy: bool,
+) -> Option<Result<RdpTarget, String>> {
+    let only: HashMap<SessionId, Session> = [(session.id, session.clone())].into();
+    RdpTarget::from_session(session, &only, proxy, locked_proxy)
+}
+
 fn target(security: RdpSecurity) -> RdpTarget {
-    RdpTarget::from_session(&saved(rdp(security, None)), &ProxyMode::System, false)
+    resolve(&saved(rdp(security, None)), &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -104,7 +117,7 @@ fn keys_round_trip_and_are_never_terminal_session_keys() {
 #[test]
 fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
     let session = saved(rdp(RdpSecurity::TlsOnly, None));
-    let target = RdpTarget::from_session(&session, &ProxyMode::System, false)
+    let target = resolve(&session, &ProxyMode::System, false)
         .expect("RDP")
         .expect("connectable");
     assert_eq!(target.key, RdpKey::Saved(session.id));
@@ -127,54 +140,147 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
             proxy: None,
         },
     ));
-    assert!(RdpTarget::from_session(&telnet, &ProxyMode::System, false).is_none());
+    assert!(resolve(&telnet, &ProxyMode::System, false).is_none());
+}
+
+fn jump_host(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
+    let mut session = saved(ProtocolConfig::Ssh(SshSessionConfig {
+        host: "127.0.0.1".into(),
+        port,
+        auth_method: SshAuthMethod::Password,
+        proxy,
+        ..Default::default()
+    }));
+    session.name = name.into();
+    session
 }
 
 #[test]
-fn sessions_behind_a_proxy_are_refused_instead_of_connected_directly() {
-    let proxy = ProxyRef::http("proxy", 3128, None);
-    let session = saved(rdp(RdpSecurity::Nla, Some(proxy)));
-    assert!(matches!(
-        RdpTarget::from_session(&session, &ProxyMode::System, false),
-        Some(Err(_))
+fn a_session_behind_a_jump_host_or_proxy_resolves_its_chain() {
+    let jump = jump_host("bastion", 22, None);
+    let session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (session.id, session.clone())].into();
+    let jumped = RdpTarget::from_session(&session, &store, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("resolves");
+    assert_eq!(jumped.route().as_deref(), Some("bastion -> win-desk"));
+    assert_eq!(
+        (jumped.host.as_str(), jumped.port),
+        ("win.example", 3390),
+        "the server stays the destination"
+    );
+
+    let own_proxy = saved(rdp(
+        RdpSecurity::Nla,
+        Some(ProxyRef::http("proxy", 3128, None)),
     ));
+    let proxied = resolve(&own_proxy, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(proxied.chain.is_some());
+
+    let direct = resolve(
+        &saved(rdp(RdpSecurity::Nla, None)),
+        &ProxyMode::System,
+        false,
+    )
+    .expect("RDP")
+    .expect("resolves");
+    assert!(direct.chain.is_none() && direct.route().is_none());
+}
+
+#[test]
+fn the_app_wide_proxy_applies_to_saved_and_quick_sessions() {
     let app_proxy = ProxyMode::Custom(ProxyConfig {
         kind: ProxyKind::Socks,
         host: "proxy".into(),
         port: 1080,
         credential: None,
     });
+    let saved = resolve(&saved(rdp(RdpSecurity::Nla, None)), &app_proxy, false)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(saved.chain.is_some());
+
     let quick = QuickConnect {
         protocol: QuickProtocol::Rdp,
         host: "h".into(),
         port: 3389,
     };
-    assert!(matches!(RdpTarget::quick(&quick, &app_proxy), Some(Err(_))));
+    let proxied = RdpTarget::quick(&quick, &app_proxy)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(proxied.chain.is_some());
+    let direct = RdpTarget::quick(&quick, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(direct.chain.is_none());
+}
+
+#[test]
+fn a_jump_host_loop_is_an_error_not_a_connection() {
+    let mut jump = jump_host("bastion", 22, None);
+    let session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
+    if let ProtocolConfig::Ssh(ssh) = &mut jump.protocol {
+        ssh.proxy = Some(ProxyRef::Session(session.id));
+    }
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (session.id, session.clone())].into();
     assert!(matches!(
-        RdpTarget::quick(&quick, &ProxyMode::System),
-        Some(Ok(_))
+        RdpTarget::from_session(&session, &store, &ProxyMode::System, false),
+        Some(Err(_))
     ));
 }
 
 #[test]
 fn a_locked_proxy_ignores_the_jump_host_of_the_session_but_not_the_app_wide_proxy() {
-    let proxy = ProxyRef::http("proxy", 3128, None);
-    let session = saved(rdp(RdpSecurity::Nla, Some(proxy)));
+    let session = saved(rdp(
+        RdpSecurity::Nla,
+        Some(ProxyRef::http("own-proxy", 3128, None)),
+    ));
     let app_proxy = ProxyMode::Custom(ProxyConfig {
         kind: ProxyKind::Socks,
-        host: "proxy".into(),
+        host: "app-proxy".into(),
         port: 1080,
         credential: None,
     });
 
-    assert!(matches!(
-        RdpTarget::from_session(&session, &ProxyMode::System, true),
-        Some(Ok(_))
-    ));
-    assert!(matches!(
-        RdpTarget::from_session(&session, &app_proxy, true),
-        Some(Err(_))
-    ));
+    let direct = resolve(&session, &ProxyMode::System, true)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(direct.chain.is_none(), "the session's own proxy is ignored");
+    let policy = resolve(&session, &app_proxy, true)
+        .expect("RDP")
+        .expect("resolves");
+    let route = policy.route().expect("through the app-wide proxy");
+    assert!(
+        route.contains("app-proxy") && !route.contains("own-proxy"),
+        "{route}"
+    );
+}
+
+#[test]
+fn a_chained_session_shows_its_route_and_never_dials_without_a_chain_source() {
+    let jump = jump_host("bastion", 22, None);
+    let session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (session.id, session.clone())].into();
+    let chained = RdpTarget::from_session(&session, &store, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("resolves");
+
+    assert!(
+        chained.dialer(None).is_err(),
+        "no direct fallback when the chain cannot be opened"
+    );
+    assert!(target(RdpSecurity::Nla).dialer(None).is_ok());
+
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, chained);
+    let (summary, _) = rdp.status(tab).expect("status");
+    assert!(summary.contains("via bastion -> win-desk"), "{summary}");
 }
 
 #[test]
@@ -470,7 +576,7 @@ fn smartcard_session(dir: &Path, sign_in: bool) -> RdpTarget {
         .expect("store")
         .save(&session)
         .expect("save");
-    RdpTarget::from_session(&session, &ProxyMode::System, false)
+    resolve(&session, &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -784,7 +890,7 @@ fn clipboard_session(dir: &Path, sharing: transitus_core::model::ClipboardSharin
         .expect("store")
         .save(&session)
         .expect("save");
-    RdpTarget::from_session(&session, &ProxyMode::System, false)
+    resolve(&session, &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }

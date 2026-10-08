@@ -22,13 +22,13 @@ use transitus_rfb::session::{
     ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
     SessionHandle, SessionOptions,
 };
-use transitus_ssh::jump::{ChainConnector, JumpHop, ProxyChain, ProxyHop, SessionLookup};
+use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::{EntryKind, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use super::multimonitor::{MonitorSplit, SplitSink};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
-use crate::session::spec::{endpoint, session_chain};
+use crate::session::spec::{endpoint, local_username, quick_chain, session_chain};
 
 /// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
@@ -78,16 +78,9 @@ impl VncTarget {
         if request.protocol != QuickProtocol::Vnc {
             return None;
         }
-        let chain = match proxy {
-            ProxyMode::System => None,
-            ProxyMode::Custom(config) => match ProxyChain::new(
-                vec![JumpHop::Proxy(ProxyHop::from_config(config))],
-                request.host.clone(),
-                request.port,
-            ) {
-                Ok(chain) => Some(chain),
-                Err(err) => return Some(Err(err.to_string())),
-            },
+        let chain = match quick_chain(&request.host, request.port, proxy) {
+            Ok(chain) => chain,
+            Err(err) => return Some(Err(err.to_string())),
         };
         Some(Ok(Self {
             title: endpoint(&request.host, request.port),
@@ -142,9 +135,7 @@ impl VncTarget {
             .username
             .clone()
             .filter(|name| !name.trim().is_empty())
-            .or_else(|| std::env::var("USERNAME").ok())
-            .or_else(|| std::env::var("USER").ok())
-            .unwrap_or_default()
+            .unwrap_or_else(local_username)
     }
 }
 

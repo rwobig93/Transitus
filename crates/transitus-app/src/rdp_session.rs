@@ -19,8 +19,10 @@
 //! without the user. NLA is on unless the session opts out, and then the status bar shows a
 //! standing warning for the life of the tab. Passwords come from the vault or the dialog, live
 //! in `Secret`s and are never logged; manual reconnects ask again. Sessions with a proxy or
-//! jump host are refused (not connected directly) until tunnelling is wired (follow-up), and so
-//! is an app-wide custom proxy. Clipboard and the shared folder (7-4, [`channels`]) are off
+//! jump host, and sessions behind an app-wide custom proxy, connect through the 5-4 chain
+//! (`RdpTarget::dialer`): the certificate pins, NLA and Kerberos still name the RDP host, not
+//! the tunnel, and a session whose chain cannot be opened never falls back to a direct
+//! connection. Clipboard and the shared folder (7-4, [`channels`]) are off
 //! unless the session turns them on and the admin policy allows them; a shared folder is a
 //! standing warning. Smart card sign-in (7-12, [`channels`]) turns NLA off for that session
 //! alone, asks for and sends no password, and adds its own standing warning.
@@ -41,6 +43,7 @@ pub mod prompt;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -58,10 +61,11 @@ use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Credentials, DesktopLayout, Dialer, FilePinStore, MultiMonitor,
-    RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv, TrustDecision, TrustPrompter,
-    UntrustedCertificate,
+    BoxFuture, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer, FilePinStore,
+    MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv, TrustDecision,
+    TrustPrompter, UntrustedCertificate, sync_stream,
 };
+use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::{EntryKind, Vault};
 
 use self::channels::TabChannels;
@@ -71,7 +75,9 @@ use crate::dialogs;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, SessionConnection};
+use crate::session::spec::{local_username, quick_chain, session_chain};
 use crate::session::status_bar::{
     BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
 };
@@ -134,27 +140,28 @@ pub struct RdpTarget {
     pub credential: Option<CredentialRef>,
     pub scale_percent: Option<u32>,
     pub reconnect_attempts: u32,
+    /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
+    pub chain: Option<Box<ProxyChain>>,
 }
 
 impl RdpTarget {
     /// The target of a saved session; `None` when it is not an RDP session, an error text when
-    /// it cannot be connected. While the admin policy locks the proxy (`locked_proxy`) the
-    /// session's own proxy is ignored and only the app-wide `proxy` applies.
-    pub fn from_session(
+    /// it cannot be connected. `lookup` resolves jump-host sessions. While the admin policy
+    /// locks the proxy (`locked_proxy`) the session's own proxy is ignored and only the
+    /// app-wide `proxy` applies.
+    pub fn from_session<L: SessionLookup + ?Sized>(
         session: &Session,
+        lookup: &L,
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Option<Result<Self, String>> {
         let ProtocolConfig::Rdp(rdp) = &session.protocol else {
             return None;
         };
-        if locked_proxy && rdp.proxy.is_some() {
-            tracing::info!("a session's own jump host was ignored: the policy locks the proxy");
-        }
-        let own_proxy = rdp.proxy.is_some() && !locked_proxy;
-        if own_proxy || matches!(proxy, ProxyMode::Custom(_)) {
-            return Some(Err(strings::RDP_PROXY_UNSUPPORTED.to_owned()));
-        }
+        let chain = match session_chain(session, lookup, proxy, locked_proxy) {
+            Ok(chain) => chain,
+            Err(err) => return Some(Err(err.to_string())),
+        };
         Some(Ok(Self {
             key: RdpKey::Saved(session.id),
             title: session.name.clone(),
@@ -164,17 +171,19 @@ impl RdpTarget {
             credential: rdp.credential,
             scale_percent: rdp.display.scale_percent,
             reconnect_attempts: rdp.reconnect_attempts,
+            chain: chain.map(Box::new),
         }))
     }
 
-    /// A quick connect: NLA, no credential, the default reconnects.
+    /// A quick connect: NLA, no credential, the default reconnects; the app-wide proxy applies.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
         if request.protocol != QuickProtocol::Rdp {
             return None;
         }
-        if matches!(proxy, ProxyMode::Custom(_)) {
-            return Some(Err(strings::RDP_PROXY_UNSUPPORTED.to_owned()));
-        }
+        let chain = match quick_chain(&request.host, request.port, proxy) {
+            Ok(chain) => chain,
+            Err(err) => return Some(Err(err.to_string())),
+        };
         let key = RdpKey::Quick {
             host: request.host.clone(),
             port: request.port,
@@ -188,6 +197,7 @@ impl RdpTarget {
             credential: None,
             scale_percent: None,
             reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            chain: chain.map(Box::new),
         };
         Some(Ok(Self {
             title: target.endpoint(),
@@ -202,6 +212,37 @@ impl RdpTarget {
         } else {
             format!("{}:{}", self.host, self.port)
         }
+    }
+
+    /// Opens the byte stream of every connection attempt: direct TCP, or the chain through
+    /// `chains` (the hops log in as the local user). The server is still addressed by
+    /// `host`, so certificate pins and NLA are not tied to the tunnel.
+    pub fn dialer(&self, chains: Option<&ChainSource>) -> Result<Dialer, String> {
+        let Some(chain) = &self.chain else {
+            return Ok(Dialer::tcp(self.host.clone(), self.port));
+        };
+        let connector = chains
+            .and_then(|chains| chains(&local_username()))
+            .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+        Ok(Self::chain_dialer(connector, ProxyChain::clone(chain)))
+    }
+
+    /// A dialer that opens `chain` anew for each attempt, reconnects included. A tunnel has no
+    /// local socket address, so the server is told an unspecified one.
+    pub fn chain_dialer(connector: ChainConnector, chain: ProxyChain) -> Dialer {
+        Dialer::new(move || {
+            let connector = connector.clone();
+            let chain = chain.clone();
+            Box::pin(async move {
+                let tunnel = connector.open(&chain).await.map_err(io::Error::other)?;
+                Ok(Connection::tunnelled(sync_stream(tunnel)))
+            })
+        })
+    }
+
+    /// `hop -> hop -> server` when the connection goes through a chain.
+    pub fn route(&self) -> Option<String> {
+        self.chain.as_deref().map(ProxyChain::describe)
     }
 }
 
@@ -325,6 +366,8 @@ pub struct RdpSessions {
     tracker: Option<LiveTracker>,
     /// The channels the admin policy allows (7-4), as of the latest connect.
     gate: RdpChannelGate,
+    /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
+    chains: Option<ChainSource>,
 }
 
 impl fmt::Debug for RdpSessions {
@@ -352,6 +395,7 @@ impl Default for RdpSessions {
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
             gate: RdpChannelGate::default(),
+            chains: None,
         }
     }
 }
@@ -375,6 +419,12 @@ impl RdpSessions {
             .set_forbid_changed_update(forbid_changed_identity_update);
         self.data_dir = Some(data_dir.to_owned());
         self.vault = vault;
+    }
+
+    /// Connects sessions with a jump host or proxy through `chains`, which shares the terminal
+    /// sessions' host key checks and prompts.
+    pub fn use_chains(&mut self, chains: Option<ChainSource>) {
+        self.chains = chains;
     }
 
     /// Counts sessions with the windows' tracker (leak tests).
@@ -416,8 +466,7 @@ impl RdpSessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> Option<Effects> {
-        let session = self.load(id)?;
-        let target = RdpTarget::from_session(&session, &effective.proxy, locked.proxy)?;
+        let target = self.saved_target(id, &effective.proxy, locked.proxy)?;
         self.gate = effective.rdp_channels;
         Some(self.ask_account(target, None))
     }
@@ -433,8 +482,28 @@ impl RdpSessions {
         Some(self.ask_account(target, None))
     }
 
+    /// The target of saved session `id` with its jump host sessions resolved from the store;
+    /// `None` when it is gone or not an RDP session.
+    fn saved_target(
+        &self,
+        id: SessionId,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<RdpTarget, String>> {
+        let store = self.store()?;
+        let session = Self::read(&store, id)?;
+        RdpTarget::from_session(&session, &store, proxy, locked_proxy)
+    }
+
+    fn store(&self) -> Option<TypedStore<Session>> {
+        TypedStore::<Session>::open(self.data_dir.as_deref()?, STORE_BACKUPS).ok()
+    }
+
     fn load(&self, id: SessionId) -> Option<Session> {
-        let store = TypedStore::<Session>::open(self.data_dir.as_deref()?, STORE_BACKUPS).ok()?;
+        Self::read(&self.store()?, id)
+    }
+
+    fn read(store: &TypedStore<Session>, id: SessionId) -> Option<Session> {
         match store.load(id) {
             Ok(loaded) => Some(loaded.into_value()),
             Err(LoadError::NotFound(_)) => None,
@@ -659,8 +728,15 @@ impl RdpSessions {
             .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
         config.channels = channel_config;
         entry.channels = channels;
+        let dialer = match target.dialer(self.chains.as_ref()) {
+            Ok(dialer) => dialer,
+            Err(notice) => {
+                entry.connection.not_started(notice);
+                return Effects::none();
+            }
+        };
         let env = SessionEnv {
-            dialer: Dialer::tcp(target.host.clone(), target.port),
+            dialer,
             trust,
             prompter: self.prompter.clone(),
             reconnect: Reconnector::policy(target.reconnect_attempts),
@@ -1024,9 +1100,7 @@ impl RdpSessions {
         let mut effects = Effects::none();
         for (tab, key) in keys {
             let target = match key {
-                RdpKey::Saved(id) => self
-                    .load(id)
-                    .and_then(|session| RdpTarget::from_session(&session, proxy, locked_proxy)),
+                RdpKey::Saved(id) => self.saved_target(id, proxy, locked_proxy),
                 RdpKey::Quick { host, port } => RdpTarget::quick(
                     &QuickConnect {
                         protocol: QuickProtocol::Rdp,
@@ -1114,7 +1188,7 @@ impl Entry {
         })
     }
 
-    /// The summary line: protocol, endpoint, state, security, desktop, reconnect attempt.
+    /// The summary line: protocol, endpoint, state, security, route, desktop, reconnect attempt.
     fn summary(&self) -> String {
         let state = self.connection.state();
         let mut parts = vec![
@@ -1123,6 +1197,9 @@ impl Entry {
             strings::connection_state_label(state),
             strings::rdp_security_label(self.security()).to_owned(),
         ];
+        if let Some(route) = self.target.route() {
+            parts.push(strings::session_route(&route));
+        }
         if let Some((width, height, scale)) = self.desktop {
             parts.push(strings::rdp_desktop(width, height, scale));
         }

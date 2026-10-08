@@ -212,11 +212,17 @@ struct LogSettings {
     directory: Option<PathBuf>,
 }
 
+/// Opens 5-4 chain connectors whose SSH hops log in as the given username.
+pub type ChainSource =
+    Arc<dyn Fn(&str) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
+
 /// The session registry. See the module docs.
 pub struct Sessions {
     escape_policy: SharedEscapePolicy,
     input_config: SharedInputConfig,
     connector: Option<Box<dyn Connector>>,
+    /// Builds chain connectors for display protocols without borrowing the registry.
+    chains: Option<ChainSource>,
     /// The production verifier, for the changed-key override (5-2).
     verifier: Option<Arc<KnownHostsVerifier>>,
     hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
@@ -252,6 +258,7 @@ impl Sessions {
             escape_policy,
             input_config: SharedInputConfig::default(),
             connector: None,
+            chains: None,
             verifier: None,
             hub_rx: None,
             prompts: PromptQueue::default(),
@@ -347,6 +354,10 @@ impl Sessions {
                 host_keys: host_key_policy,
             },
         };
+        self.chains = Some(Arc::new({
+            let env = env.clone();
+            move |username| SystemConnector { env: env.clone() }.chain_connector(username)
+        }));
         self.connector = Some(Box::new(SystemConnector { env }));
         self.verifier = Some(verifier);
         self.hub_rx = Some(rx);
@@ -434,6 +445,13 @@ impl Sessions {
     /// `open_system`.
     pub fn chain_connector(&self, username: &str) -> Option<transitus_ssh::jump::ChainConnector> {
         self.connector.as_ref()?.chain_connector(username)
+    }
+
+    /// The same chain connectors as [`chain_connector`](Self::chain_connector), for an owner that
+    /// outlives a borrow of this registry (RDP tabs re-dial on every reconnect). `None` until
+    /// `open_system`.
+    pub fn chain_source(&self) -> Option<ChainSource> {
+        self.chains.clone()
     }
 
     /// Shows `text` in a notice dialog (for things that go wrong beside a session, such as its

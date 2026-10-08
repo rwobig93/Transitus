@@ -13,6 +13,9 @@
 # gets /dev/fuse, CAP_SYS_ADMIN and no seccomp/AppArmor profile (Docker's default seccomp profile
 # blocks the mount) because xrdp mounts redirected drives with FUSE.
 #
+# Last, the app's tunnel test (crates/transitus-app/src/rdp_session/tests/tunnel.rs): the same
+# xrdp reached through an SSH jump host.
+#
 # Usage: scripts/rdp-e2e.sh
 #   RDP_E2E_IMAGE      image tag to build and run (default transitus-rdp-xrdp:local)
 #   RDP_E2E_TLS_PORT   host port for xrdp (default 33389)
@@ -68,4 +71,9 @@ if [ "${#drive_filter[@]}" -eq 0 ]; then
 fi
 cargo test --locked -p transitus-rdp --test rdp_channels_e2e -- --ignored --test-threads=1 \
     "${drive_filter[@]}"
+
+# 17-69: a session through an in-process SSH jump host (a loopback direct-tcpip channel to the
+# published xrdp port), certificate pin keyed by the RDP endpoint.
+cargo test --locked -p transitus-app --bin transitus rdp_e2e_a_session_connects_and_draws_through_a_jump_host \
+    -- --ignored --test-threads=1
 echo "rdp e2e: ok"

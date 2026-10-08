@@ -131,17 +131,8 @@ impl ConnectSpec {
     /// A quick connect: no saved session, so no credential, jump host or algorithm profile;
     /// the app-wide proxy still applies.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Result<Self, SpecError> {
-        let chain = match proxy {
-            ProxyMode::System => None,
-            ProxyMode::Custom(config) => Some(
-                ProxyChain::new(
-                    vec![JumpHop::Proxy(ProxyHop::from_config(config))],
-                    request.host.clone(),
-                    request.port,
-                )
-                .map_err(|err| SpecError::Chain(err.to_string()))?,
-            ),
-        };
+        let chain = quick_chain(&request.host, request.port, proxy)
+            .map_err(|err| SpecError::Chain(err.to_string()))?;
         let target = match request.protocol {
             QuickProtocol::Ssh => Target::Ssh(SshTarget {
                 host: request.host.clone(),
@@ -302,6 +293,31 @@ pub fn session_chain<L: SessionLookup + ?Sized>(
         ProxyChain::resolve_with(session.id, lookup, &options)?
     };
     Ok((!chain.hops().is_empty()).then_some(chain))
+}
+
+/// The chain of a quick connect to `host:port`, which has no saved session: only the app-wide
+/// `proxy` applies. `None` is a direct connection.
+pub fn quick_chain(
+    host: &str,
+    port: u16,
+    proxy: &ProxyMode,
+) -> Result<Option<ProxyChain>, ChainError> {
+    match proxy {
+        ProxyMode::System => Ok(None),
+        ProxyMode::Custom(config) => ProxyChain::new(
+            vec![JumpHop::Proxy(ProxyHop::from_config(config))],
+            host.to_owned(),
+            port,
+        )
+        .map(Some),
+    }
+}
+
+/// The local user's name, which SSH jump hosts log in with when a session names none.
+pub fn local_username() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default()
 }
 
 /// A lookup that hands out session `target` without its own jump host or proxy, wherever the

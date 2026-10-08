@@ -213,6 +213,7 @@ impl App {
             app.session_lock.vault(),
             app.settings.effective().forbid_changed_identity_update,
         );
+        app.rdp.use_chains(app.sessions.chain_source());
         let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
         let automation = app
             .automation

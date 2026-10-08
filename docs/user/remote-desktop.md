@@ -60,9 +60,12 @@ In the connect dialog choose **Show the desktop full screen on monitors** and ti
 
 The server is told about all your monitors while connecting, so each window shows its own monitor from the start. If the combined desktop is wider or taller than 8192 pixels, or the server does not accept this extra connection data, the session connects with the primary monitor alone and switches to the full layout once the server supports it, which makes the desktop resize once
 
+### Jump hosts and proxies
+
+An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), and every RDP session while an app-wide custom proxy is set, connects through that chain. The status bar shows the route as **via hop -> server**, and every reconnect opens the chain again. The SSH hops log in with your local user name and ask for what they need in the usual SSH dialogs. The server's certificate, NLA and Kerberos still refer to the RDP server, not to the last hop. A session whose chain cannot be opened does not connect directly
+
 ### Limits
 
-- A session with a jump host or proxy is not connected, and an app-wide custom proxy is refused too, because connecting directly would bypass them
 - Only the clipboard, one shared folder and one smart card reader can be configured for redirection
 
 ## VNC
@@ -103,7 +106,6 @@ For a server with several screens, **Split screens** shows one screen per window
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "RDP through a proxy or jump host is not available yet" | The session has a jump host or proxy | Clear it for RDP sessions, or reach the host another way |
 | RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |

@@ -2451,8 +2451,6 @@ pub const RDP_CERT_REMEMBER: &str = "Trust and remember";
 pub const RDP_NLA_OFF_WARNING: &str = "Network Level Authentication is off for this session: \
      the server shows its logon screen before anyone authenticates, which exposes it to \
      everyone who can reach it.";
-pub const RDP_PROXY_UNSUPPORTED: &str = "RDP through a proxy or jump host is not available yet. \
-     The session was not connected (it would have bypassed the proxy).";
 pub const EDITOR_RDP_NLA: &str = "Require Network Level Authentication (recommended)";
 pub const EDITOR_RDP_NLA_OFF: &str = "Without NLA the server's logon screen is exposed before \
      authentication; the session shows a warning while connected.";

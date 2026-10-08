@@ -577,6 +577,7 @@ mod tests {
             credential: None,
             scale_percent: None,
             reconnect_attempts: 5,
+            chain: None,
         }
     }
 

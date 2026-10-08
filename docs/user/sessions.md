@@ -27,7 +27,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
 | Credential | all | A vault credential, or none. See [Vault](vault.md) |
-| Connect through | SSH, Telnet, RDP, VNC | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies). An RDP session with a jump host or proxy is not connected: RDP through a jump host is not available yet |
+| Connect through | SSH, Telnet, RDP, VNC | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
 | Authentication | SSH | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
 | Algorithm profile | SSH | **Use default** or a saved [SSH algorithm profile](profiles.md) |
 | Custom algorithms | SSH | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |

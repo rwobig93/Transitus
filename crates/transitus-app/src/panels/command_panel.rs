@@ -10,6 +10,10 @@
 //!
 //! - Targets: the current tab, all tabs of the window, all tiles in view, a hand-picked set, or a
 //!   saved group (`BroadcastGroup`, stored one file per group under the data directory).
+//! - A saved group can be renamed and given the saved sessions of the selected tabs as its new
+//!   members; tabs of quick connects have no saved session and are skipped.
+//! - Raw mode reads `{key:NAME}` tokens; chips add the common ones to the end of the input (the
+//!   text input has no caret API), and text that cannot be read shows why and cannot be sent.
 //! - Each tab row shows whether the next send reaches it and has an exclude toggle that keeps it
 //!   out of any target until toggled back.
 //! - A send to more sessions than the confirmation threshold waits for an explicit confirm in
@@ -22,8 +26,9 @@ use std::path::Path;
 use iced::widget::{self, button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{
-    BroadcastPrefs, LineEnding, Recall, RecallStep, SendMode, SendTarget, TargetContext,
+    BroadcastPrefs, LineEnding, RawError, Recall, RecallStep, SendMode, SendTarget, TargetContext,
 };
+use transitus_core::button_bar::KeyToken;
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 
@@ -31,6 +36,7 @@ use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
@@ -46,6 +52,8 @@ const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
 const GAP: f32 = 4.0;
+/// Most characters in a group name.
+const MAX_GROUP_NAME: usize = 64;
 
 /// Typed text. Its `Debug` output is redacted so a message log never shows what was typed (it
 /// may be a password meant for one host).
@@ -107,6 +115,13 @@ pub enum Message {
     GroupNameChanged(String),
     SaveGroup,
     DeleteGroup,
+    /// Adds a `{key:...}` token for the key to the end of the input (raw mode).
+    InsertKey(KeyToken),
+    GroupRenameChanged(String),
+    /// Gives the chosen group the name in the rename box.
+    RenameGroup,
+    /// Replaces the chosen group's members with the saved sessions of the selected tabs.
+    UseSelectedAsMembers,
 }
 
 /// One session tab as the panel lists it.
@@ -216,6 +231,8 @@ pub struct CommandPanel {
     open: OpenTabs,
     groups: Vec<BroadcastGroup>,
     group_name: String,
+    /// The rename box of the chosen group.
+    group_rename: String,
     prefs: BroadcastPrefs,
     recall: Recall,
     /// The next sent line stays out of the history; in memory only, cleared by that send.
@@ -237,6 +254,7 @@ impl CommandPanel {
             open: OpenTabs::default(),
             groups: Vec::new(),
             group_name: String::new(),
+            group_rename: String::new(),
             prefs: BroadcastPrefs::default(),
             recall: Recall::default(),
             skip_record: false,
@@ -367,7 +385,7 @@ impl CommandPanel {
             Message::Send => return self.request_send(),
             Message::Confirm => return confirmed.map(|dispatch| self.commit(dispatch)),
             Message::Cancel => {}
-            Message::TargetChosen(choice) => self.choice = choice,
+            Message::TargetChosen(choice) => self.choose(choice),
             Message::RawToggled(raw) => self.raw = raw,
             Message::EndingChosen(ending) => {
                 self.prefs.line_ending = ending;
@@ -409,8 +427,32 @@ impl CommandPanel {
             Message::GroupNameChanged(name) => self.group_name = name,
             Message::SaveGroup => self.save_group(),
             Message::DeleteGroup => self.delete_group(),
+            Message::InsertKey(key) => {
+                self.input.push_str(&format!("{{key:{key}}}"));
+                self.recall.reset();
+            }
+            Message::GroupRenameChanged(name) => self.group_rename = name,
+            Message::RenameGroup => self.rename_group(),
+            Message::UseSelectedAsMembers => self.use_selected_as_members(),
         }
         None
+    }
+
+    /// Why raw text cannot be sent, if it cannot.
+    fn raw_problem(&self) -> Option<RawError> {
+        if self.raw {
+            SendMode::encode_raw(&self.input).err()
+        } else {
+            None
+        }
+    }
+
+    /// Picks the target; a group's name goes into the rename box.
+    fn choose(&mut self, choice: TargetChoice) {
+        if let TargetChoice::Group(_, name) = &choice {
+            self.group_rename.clone_from(name);
+        }
+        self.choice = choice;
     }
 
     fn request_send(&mut self) -> Option<Dispatch> {
@@ -422,9 +464,12 @@ impl CommandPanel {
         if self.raw && self.input.is_empty() {
             return None;
         }
+        let Ok(bytes) = self.mode().encode(&self.input) else {
+            return None;
+        };
         let dispatch = Dispatch {
             targets,
-            bytes: self.mode().encode(&self.input),
+            bytes,
             text: self.input.clone(),
         };
         if self.prefs.needs_confirmation(dispatch.targets.len()) {
@@ -459,11 +504,9 @@ impl CommandPanel {
 
     /// Saves the tabs the current target reaches as a group of their saved sessions.
     fn save_group(&mut self) {
-        let name = self.group_name.trim().to_owned();
-        if name.is_empty() {
-            self.notice = Some(strings::COMMAND_GROUP_NEEDS_NAME.to_owned());
+        let Some(name) = self.checked_group_name(self.group_name.clone(), None) else {
             return;
-        }
+        };
         let targets = self.targets();
         let mut session_ids: Vec<SessionId> = Vec::new();
         for (tab, session) in &self.open.context.saved_sessions {
@@ -481,16 +524,106 @@ impl CommandPanel {
             session_ids,
             schema_version: BroadcastGroup::SCHEMA_VERSION,
         };
+        let choice = TargetChoice::Group(group.id, group.name.clone());
+        if self.store_group(group) {
+            self.choose(choice);
+            self.group_name.clear();
+            self.notice = None;
+        }
+    }
+
+    /// The trimmed name when it is acceptable for a group (`renamed` is the group being renamed,
+    /// which may keep its own name); otherwise a notice says why and nothing is returned.
+    fn checked_group_name(
+        &mut self,
+        name: String,
+        renamed: Option<BroadcastGroupId>,
+    ) -> Option<String> {
+        let name = name.trim();
+        let taken = self.groups.iter().any(|group| {
+            Some(group.id) != renamed && group.name.to_lowercase() == name.to_lowercase()
+        });
+        let problem = if name.is_empty() {
+            strings::COMMAND_GROUP_NEEDS_NAME.to_owned()
+        } else if name.chars().count() > MAX_GROUP_NAME {
+            strings::command_group_name_too_long(MAX_GROUP_NAME)
+        } else if taken {
+            strings::COMMAND_GROUP_NAME_TAKEN.to_owned()
+        } else {
+            return Some(name.to_owned());
+        };
+        self.notice = Some(problem);
+        None
+    }
+
+    /// Writes the group to its file and into the list (kept in name order); a failed write
+    /// leaves the list as it was and shows a notice.
+    fn store_group(&mut self, group: BroadcastGroup) -> bool {
         if let Some(stores) = &self.stores
             && let Err(err) = stores.groups.save(&group)
         {
             self.notice = Some(strings::command_store_failed(&err.to_string()));
+            return false;
+        }
+        match self.groups.iter_mut().find(|known| known.id == group.id) {
+            Some(known) => *known = group,
+            None => self.groups.push(group),
+        }
+        self.groups.sort_by(|a, b| a.name.cmp(&b.name));
+        true
+    }
+
+    fn chosen_group(&self) -> Option<&BroadcastGroup> {
+        let TargetChoice::Group(id, _) = self.choice else {
+            return None;
+        };
+        self.groups.iter().find(|group| group.id == id)
+    }
+
+    fn rename_group(&mut self) {
+        let Some(mut group) = self.chosen_group().cloned() else {
+            return;
+        };
+        let Some(name) = self.checked_group_name(self.group_rename.clone(), Some(group.id)) else {
+            return;
+        };
+        group.name = name;
+        let choice = TargetChoice::Group(group.id, group.name.clone());
+        if self.store_group(group) {
+            self.choose(choice);
+            self.notice = None;
+        }
+    }
+
+    /// Replaces the chosen group's members with the saved sessions of the selected tabs.
+    fn use_selected_as_members(&mut self) {
+        let Some(mut group) = self.chosen_group().cloned() else {
+            return;
+        };
+        let mut session_ids: Vec<SessionId> = Vec::new();
+        let mut skipped = 0;
+        for tab in &self.selected {
+            match self
+                .open
+                .context
+                .saved_sessions
+                .iter()
+                .find(|(known, _)| known == tab)
+            {
+                Some((_, session)) if !session_ids.contains(session) => session_ids.push(*session),
+                Some(_) => {}
+                None => skipped += 1,
+            }
+        }
+        if session_ids.is_empty() {
+            self.notice = Some(strings::COMMAND_GROUP_SELECT_FIRST.to_owned());
             return;
         }
-        self.choice = TargetChoice::Group(group.id, group.name.clone());
-        self.groups.push(group);
-        self.group_name.clear();
-        self.notice = None;
+        let members = session_ids.len();
+        group.session_ids = session_ids;
+        if self.store_group(group) {
+            self.notice = Some(strings::command_group_members(members, skipped));
+        }
     }
 
     fn delete_group(&mut self) {
@@ -570,6 +703,7 @@ impl CommandPanel {
                 .on_toggle(Message::RecordToggled),
         );
 
+        let raw_problem = self.raw_problem();
         let input = row![
             key_hook(
                 text_input(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
@@ -590,7 +724,7 @@ impl CommandPanel {
                 .on_toggle(Message::NoRecordToggled),
             small_button(
                 strings::COMMAND_SEND,
-                (!targets.is_empty()).then_some(Message::Send)
+                (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
             ),
         ]
         .spacing(GAP)
@@ -604,6 +738,17 @@ impl CommandPanel {
             input
         ]
         .spacing(GAP);
+        if self.raw {
+            panel = panel.push(self.key_chips());
+            panel = panel.push(match &raw_problem {
+                Some(error) => text(strings::command_raw_problem(error))
+                    .size(SMALL_TEXT_SIZE)
+                    .style(text::danger),
+                None => text(strings::COMMAND_RAW_HINT)
+                    .size(SMALL_TEXT_SIZE)
+                    .style(crate::theme::secondary_text),
+            });
+        }
         if let Some(pending) = &self.pending {
             panel = panel.push(
                 row![
@@ -622,13 +767,28 @@ impl CommandPanel {
                     .style(crate::theme::secondary_text),
             );
         }
-        panel = panel.push(self.group_row()).push(self.tab_rows(&targets));
+        panel = panel.push(self.group_row());
+        if self.chosen_group().is_some() {
+            panel = panel.push(self.manage_row());
+        }
+        panel = panel.push(self.tab_rows(&targets));
         scrollable(panel.padding(GAP)).width(Length::Fill).into()
     }
 
-    /// Saving the current target as a group, and deleting the chosen one.
+    /// Chips that add a key token to the end of the input; the text input has no caret API, so
+    /// a token always lands after what is already typed.
+    fn key_chips(&self) -> Element<'_, Message> {
+        row(strings::COMMAND_KEY_CHIPS
+            .iter()
+            .map(|(label, key)| small_button(label, Some(Message::InsertKey(*key)))))
+        .spacing(GAP)
+        .wrap()
+        .into()
+    }
+
+    /// Saving the current target as a group.
     fn group_row(&self) -> Element<'_, Message> {
-        let mut group = row![
+        row![
             text_input(strings::COMMAND_GROUP_NAME_PLACEHOLDER, &self.group_name)
                 .on_input(Message::GroupNameChanged)
                 .on_submit(Message::SaveGroup)
@@ -638,14 +798,33 @@ impl CommandPanel {
             small_button(strings::COMMAND_SAVE_GROUP, Some(Message::SaveGroup)),
         ]
         .spacing(GAP)
-        .align_y(Alignment::Center);
-        if matches!(self.choice, TargetChoice::Group(..)) {
-            group = group.push(small_button(
-                strings::COMMAND_DELETE_GROUP,
-                Some(Message::DeleteGroup),
-            ));
-        }
-        group.into()
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// Renaming, re-membering and deleting the chosen group.
+    fn manage_row(&self) -> Element<'_, Message> {
+        row![
+            text(strings::COMMAND_MANAGE_GROUP).size(SMALL_TEXT_SIZE),
+            text_input(
+                strings::COMMAND_GROUP_RENAME_PLACEHOLDER,
+                &self.group_rename
+            )
+            .on_input(Message::GroupRenameChanged)
+            .on_submit(Message::RenameGroup)
+            .size(SMALL_TEXT_SIZE)
+            .padding(2.0)
+            .width(Length::Fill),
+            small_button(strings::COMMAND_RENAME_GROUP, Some(Message::RenameGroup)),
+            small_button(
+                strings::COMMAND_GROUP_USE_SELECTED,
+                Some(Message::UseSelectedAsMembers)
+            ),
+            small_button(strings::COMMAND_DELETE_GROUP, Some(Message::DeleteGroup)),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .into()
     }
 
     /// One row per session tab: whether the next send reaches it, its title, and the toggles.
@@ -685,7 +864,7 @@ impl CommandPanel {
 }
 
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
+    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([2.0, 6.0])
         .style(button::secondary)
         .on_press_maybe(on_press)
@@ -731,7 +910,10 @@ mod tests {
     use transitus_proto::lifecycle::ReconnectPolicy;
     use transitus_proto::transport::ConnectTarget;
 
+    use iced::keyboard::key::Named;
+
     use super::*;
+    use crate::panels::focus_probe::Probe;
     use crate::panels::session_tree::{QuickConnect, QuickProtocol};
     use crate::session::spec::ConnectSpec;
     use crate::session::test_support::{Harness, RecordingTransport, wait_until};
@@ -854,6 +1036,123 @@ mod tests {
         assert_eq!(line.deliver(&h.sessions).sent, 1);
 
         wait_until(|| transports[0].written() == b"lsls\r\n").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_raw_key_token_writes_its_bytes_to_every_target() {
+        let (h, _tabs, transports) = connected(2).await;
+        let mut panel = panel_over(&h);
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:ctrl-c}q{{");
+
+        let delivery = panel
+            .update(Message::Send)
+            .expect("sends")
+            .deliver(&h.sessions);
+
+        assert_eq!(delivery, Delivery { sent: 2, failed: 0 });
+        wait_until(|| transports.iter().all(|t| t.written() == b"\x03q{")).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn raw_text_that_cannot_be_read_sends_nothing() {
+        let (h, _tabs, transports) = connected(1).await;
+        let mut panel = panel_over(&h);
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:nope}");
+
+        assert!(panel.raw_problem().is_some());
+        assert!(panel.update(Message::Send).is_none());
+        assert_eq!(panel.input, "{key:nope}", "the text stays to be fixed");
+
+        typed(&mut panel, "{key:esc}");
+        let fixed = panel.update(Message::Send).expect("sends once readable");
+        assert_eq!(fixed.deliver(&h.sessions).sent, 1);
+        wait_until(|| transports[0].written() == b"\x1b").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_may_contain_braces_in_line_mode() {
+        let (h, _tabs, transports) = connected(1).await;
+        let mut panel = panel_over(&h);
+        typed(&mut panel, "echo {a}");
+
+        let dispatch = panel.update(Message::Send).expect("sends");
+
+        assert_eq!(dispatch.deliver(&h.sessions).sent, 1);
+        wait_until(|| transports[0].written() == b"echo {a}\r").await;
+    }
+
+    #[test]
+    fn key_chips_add_tokens_to_the_end_and_the_result_sends() {
+        let (mut panel, ..) = fake_tabs(1);
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "x");
+
+        let tapped = Probe::new(panel.content()).activate_each(Named::Space);
+        let keys: Vec<KeyToken> = tapped
+            .into_iter()
+            .flatten()
+            .filter_map(|message| match message {
+                Message::InsertKey(key) => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                KeyToken::Esc,
+                KeyToken::Tab,
+                KeyToken::Ctrl('c'),
+                KeyToken::Ctrl('d'),
+                KeyToken::Ctrl('z'),
+                KeyToken::Up,
+                KeyToken::Down,
+                KeyToken::Enter,
+            ],
+            "the keyboard reaches every chip, in order"
+        );
+
+        for key in keys {
+            let _ = panel.update(Message::InsertKey(key));
+        }
+        assert_eq!(
+            panel.input,
+            "x{key:esc}{key:tab}{key:ctrl-c}{key:ctrl-d}{key:ctrl-z}{key:up}{key:down}{key:enter}"
+        );
+        assert!(panel.raw_problem().is_none());
+        let sent = panel.update(Message::Send).expect("sends");
+        assert_eq!(sent.bytes, b"x\x1b\t\x03\x04\x1a\x1b[A\x1b[B\r");
+    }
+
+    #[test]
+    fn chips_show_only_in_raw_mode_and_an_unreadable_input_disables_send() {
+        let (mut panel, ..) = fake_tabs(1);
+        let tap = |panel: &CommandPanel| -> Vec<Message> {
+            Probe::new(panel.content())
+                .activate_each(Named::Space)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let has =
+            |messages: &[Message], wanted: &dyn Fn(&Message) -> bool| messages.iter().any(wanted);
+        let is_insert = |m: &Message| matches!(m, Message::InsertKey(_));
+        let is_send = |m: &Message| matches!(m, Message::Send);
+
+        assert!(!has(&tap(&panel), &is_insert), "no chips in line mode");
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:up}");
+        let readable = tap(&panel);
+        assert!(has(&readable, &is_insert));
+        assert!(has(&readable, &is_send));
+
+        typed(&mut panel, "{key:up");
+        assert!(
+            !has(&tap(&panel), &is_send),
+            "Send cannot be reached while the text is unreadable"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1209,6 +1508,189 @@ mod tests {
             panel.groups.is_empty(),
             "quick connects cannot be saved in a group"
         );
+    }
+
+    /// Saves a group named `name` from the tabs at `members` and leaves it chosen.
+    fn saved_group(panel: &mut CommandPanel, tabs: &[TabId], members: &[usize], name: &str) {
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Selected));
+        for tab in tabs {
+            let _ = panel.update(Message::Selected(*tab, false));
+        }
+        for member in members {
+            let _ = panel.update(Message::Selected(tabs[*member], true));
+        }
+        let _ = panel.update(Message::GroupNameChanged(name.to_owned()));
+        let _ = panel.update(Message::SaveGroup);
+    }
+
+    fn rename(panel: &mut CommandPanel, name: &str) {
+        let _ = panel.update(Message::GroupRenameChanged(name.to_owned()));
+        let _ = panel.update(Message::RenameGroup);
+    }
+
+    #[test]
+    fn renaming_a_group_keeps_its_id_and_members_and_survives_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, data) = (dir.path().join("config"), dir.path().join("data"));
+        let (mut panel, tabs, sessions) = fake_tabs(3);
+        panel.open(&config, &data);
+        saved_group(&mut panel, &tabs, &[0, 1], "core");
+        saved_group(&mut panel, &tabs, &[2], "edge");
+        let TargetChoice::Group(id, _) = panel.choice else {
+            panic!("a group is chosen");
+        };
+
+        rename(&mut panel, "  Access  ");
+
+        assert_eq!(
+            panel.choice,
+            TargetChoice::Group(id, "Access".to_owned()),
+            "the chosen target follows the rename"
+        );
+        let names: Vec<_> = panel.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Access", "core"], "the list stays in name order");
+        assert_eq!(panel.group_rename, "Access");
+        assert_eq!(panel.choices().len(), 4 + 2);
+
+        let mut again = CommandPanel::new();
+        again.open(&config, &data);
+        let renamed = again.groups.iter().find(|g| g.id == id).expect("same id");
+        assert_eq!(renamed.name, "Access");
+        assert_eq!(renamed.session_ids, [sessions[2]]);
+        assert_eq!(again.groups.len(), 2, "no copy was left under the old name");
+    }
+
+    #[test]
+    fn a_group_name_must_be_new_not_blank_and_at_most_64_characters() {
+        let (mut panel, tabs, _) = fake_tabs(3);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        saved_group(&mut panel, &tabs, &[1], "edge");
+        let before = panel.groups.clone();
+
+        for (name, wanted) in [
+            (
+                "   ".to_owned(),
+                strings::COMMAND_GROUP_NEEDS_NAME.to_owned(),
+            ),
+            (
+                "CORE".to_owned(),
+                strings::COMMAND_GROUP_NAME_TAKEN.to_owned(),
+            ),
+            ("x".repeat(65), strings::command_group_name_too_long(64)),
+        ] {
+            rename(&mut panel, &name);
+            assert_eq!(panel.groups, before, "{name:?} is refused");
+            assert_eq!(panel.notice(), Some(wanted.as_str()));
+        }
+
+        rename(&mut panel, &"y".repeat(64));
+        assert_eq!(panel.groups.len(), 2, "64 characters is allowed");
+
+        rename(&mut panel, "edge");
+        assert!(
+            panel.groups.iter().any(|g| g.name == "edge"),
+            "a group may keep its own name"
+        );
+
+        let _ = panel.update(Message::GroupNameChanged("Edge".to_owned()));
+        let _ = panel.update(Message::SaveGroup);
+        assert_eq!(panel.groups.len(), 2, "a new group cannot reuse a name");
+    }
+
+    #[test]
+    fn using_the_selected_tabs_replaces_the_members_and_reports_skipped_tabs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, data) = (dir.path().join("config"), dir.path().join("data"));
+        let (mut panel, tabs, sessions) = fake_tabs(3);
+        panel.open(&config, &data);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        let TargetChoice::Group(id, _) = panel.choice else {
+            panic!("a group is chosen");
+        };
+        // The third tab is a quick connect: it has no saved session.
+        let mut open = panel.open.clone();
+        open.context
+            .saved_sessions
+            .retain(|(tab, _)| *tab != tabs[2]);
+        panel.set_open(open);
+        for tab in &tabs[1..] {
+            let _ = panel.update(Message::Selected(*tab, true));
+        }
+        let _ = panel.update(Message::Selected(tabs[0], false));
+
+        let _ = panel.update(Message::UseSelectedAsMembers);
+
+        assert_eq!(panel.groups[0].id, id, "the group keeps its id");
+        assert_eq!(panel.groups[0].session_ids, [sessions[1]]);
+        assert_eq!(panel.groups[0].name, "core");
+        assert_eq!(
+            panel.notice(),
+            Some(strings::command_group_members(1, 1).as_str())
+        );
+        let mut again = CommandPanel::new();
+        again.open(&config, &data);
+        assert_eq!(again.groups[0].session_ids, [sessions[1]]);
+    }
+
+    #[test]
+    fn selected_tabs_without_saved_sessions_leave_the_members_alone() {
+        let (mut panel, tabs, sessions) = fake_tabs(2);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        let mut open = panel.open.clone();
+        open.context.saved_sessions.clear();
+        panel.set_open(open);
+        let _ = panel.update(Message::Selected(tabs[0], false));
+
+        let _ = panel.update(Message::UseSelectedAsMembers);
+        assert_eq!(
+            panel.groups[0].session_ids,
+            [sessions[0]],
+            "nothing selected"
+        );
+
+        let _ = panel.update(Message::Selected(tabs[1], true));
+        let _ = panel.update(Message::UseSelectedAsMembers);
+        assert_eq!(
+            panel.groups[0].session_ids,
+            [sessions[0]],
+            "only quick connects"
+        );
+        assert_eq!(panel.notice(), Some(strings::COMMAND_GROUP_SELECT_FIRST));
+    }
+
+    #[test]
+    fn a_group_whose_members_are_all_closed_still_lists_and_can_be_managed() {
+        let (mut panel, tabs, sessions) = fake_tabs(2);
+        saved_group(&mut panel, &tabs, &[0, 1], "core");
+        panel.set_open(OpenTabs::default());
+
+        assert_eq!(panel.choices().len(), 4 + 1);
+        assert!(panel.targets().is_empty());
+        drop(panel.content());
+
+        rename(&mut panel, "gone");
+        assert_eq!(panel.groups[0].name, "gone");
+        assert_eq!(panel.groups[0].session_ids, sessions);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_the_group_controls_only_for_a_chosen_group() {
+        let (mut panel, tabs, _) = fake_tabs(2);
+        let pressed = |panel: &CommandPanel| -> Vec<Message> {
+            Probe::new(panel.content())
+                .activate_each(Named::Space)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let manages = |messages: &[Message]| {
+            ["RenameGroup", "UseSelectedAsMembers", "DeleteGroup"]
+                .map(|name| messages.iter().filter(|m| format!("{m:?}") == name).count())
+        };
+
+        assert_eq!(manages(&pressed(&panel)), [0, 0, 0]);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        assert_eq!(manages(&pressed(&panel)), [1, 1, 1]);
     }
 
     #[test]

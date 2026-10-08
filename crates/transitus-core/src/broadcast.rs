@@ -4,7 +4,8 @@
 //! Everything here is plain data and pure functions with no UI types, so the command panel
 //! (6-1) and the automation API (8-1) call the same code. A caller describes what is open with
 //! a [`TargetContext`], picks a [`SendTarget`] and gets the tabs to write to from
-//! [`SendTarget::resolve`]; [`SendMode::encode`] turns the typed text into the bytes to write.
+//! [`SendTarget::resolve`]; [`SendMode::encode`] turns the typed text into the bytes to write
+//! (raw mode reads `{key:NAME}` tokens, see [`SendMode::encode_raw`]).
 //! The tab type `T` is the caller's (the GUI's tab id); this crate only needs it to be `Copy`.
 //!
 //! Named groups are [`BroadcastGroup`]s of saved session ids (2-1, stored by 2-2), not tab ids:
@@ -16,6 +17,7 @@ use std::hash::Hash;
 
 use serde::{Deserialize, Serialize};
 
+use crate::button_bar::KeyToken;
 use crate::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use crate::storage::Versioned;
 
@@ -131,18 +133,76 @@ impl LineEnding {
 pub enum SendMode {
     /// The text followed by the line ending, as if typed and Enter pressed.
     Line(LineEnding),
-    /// The text exactly as typed with no terminator, so it reaches the remote side as key
-    /// input without a line being completed.
+    /// The text as key input with no terminator, so a line is not completed. `{key:ctrl-c}`
+    /// style tokens send keys; see [`SendMode::encode_raw`].
     Raw,
 }
 
+/// Why raw text cannot be sent. Positions count characters from 1.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RawError {
+    #[error("`{{` at position {0} is never closed (write `{{{{` for a literal brace)")]
+    Unclosed(usize),
+    #[error(
+        "`{{` at position {0} does not start a `{{key:NAME}}` token (write `{{{{` for a brace)"
+    )]
+    NotAKey(usize),
+    #[error("`{name}` at position {position} is not a key name")]
+    UnknownKey { name: String, position: usize },
+    #[error("`}}` at position {0} closes nothing (write `}}}}` for a literal brace)")]
+    UnmatchedClose(usize),
+}
+
 impl SendMode {
-    pub fn encode(self, text: &str) -> Vec<u8> {
+    /// The bytes to write. Line mode sends the text as typed plus the ending; raw mode reads key
+    /// tokens and rejects text it cannot read rather than sending it.
+    pub fn encode(self, text: &str) -> Result<Vec<u8>, RawError> {
+        match self {
+            Self::Line(_) => Ok(self.encode_verbatim(text)),
+            Self::Raw => Self::encode_raw(text),
+        }
+    }
+
+    /// The text byte for byte, plus the ending in line mode, with no token reading. For callers
+    /// that must not reinterpret braces (the automation API).
+    pub fn encode_verbatim(self, text: &str) -> Vec<u8> {
         let mut bytes = text.as_bytes().to_vec();
         if let Self::Line(ending) = self {
             bytes.extend_from_slice(ending.bytes());
         }
         bytes
+    }
+
+    /// Reads raw text: `{key:NAME}` becomes the key's bytes (see [`KeyToken`]), `{{` and `}}`
+    /// are literal braces, anything else is sent as typed. A `{` or `}` that is none of these
+    /// is an error, never sent by accident.
+    pub fn encode_raw(text: &str) -> Result<Vec<u8>, RawError> {
+        let position = |at: usize| text[..at].chars().count() + 1;
+        let mut bytes = Vec::with_capacity(text.len());
+        let mut chars = text.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '{' | '}' if chars.next_if(|&(_, next)| next == c).is_some() => {
+                    bytes.push(c as u8);
+                }
+                '{' => {
+                    let body = &text[at + 1..];
+                    let end = body.find('}').ok_or(RawError::Unclosed(position(at)))?;
+                    let name = body[..end]
+                        .strip_prefix("key:")
+                        .ok_or(RawError::NotAKey(position(at)))?;
+                    let key = KeyToken::parse(name).ok_or_else(|| RawError::UnknownKey {
+                        name: name.to_owned(),
+                        position: position(at),
+                    })?;
+                    bytes.extend(key.bytes());
+                    while chars.next_if(|&(i, _)| i <= at + 1 + end).is_some() {}
+                }
+                '}' => return Err(RawError::UnmatchedClose(position(at))),
+                other => bytes.extend_from_slice(other.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+        }
+        Ok(bytes)
     }
 }
 
@@ -383,23 +443,92 @@ mod tests {
     fn a_line_gets_its_ending_and_raw_keys_do_not() {
         let text = "show version";
 
+        let encode = |mode: SendMode| mode.encode(text).expect("plain text");
+
+        assert_eq!(encode(SendMode::Line(LineEnding::Cr)), b"show version\r");
+        assert_eq!(encode(SendMode::Line(LineEnding::Lf)), b"show version\n");
         assert_eq!(
-            SendMode::Line(LineEnding::Cr).encode(text),
-            b"show version\r"
-        );
-        assert_eq!(
-            SendMode::Line(LineEnding::Lf).encode(text),
-            b"show version\n"
-        );
-        assert_eq!(
-            SendMode::Line(LineEnding::CrLf).encode(text),
+            encode(SendMode::Line(LineEnding::CrLf)),
             b"show version\r\n"
         );
-        assert_eq!(SendMode::Raw.encode(text), b"show version");
+        assert_eq!(encode(SendMode::Raw), b"show version");
         assert_ne!(
-            SendMode::Raw.encode(text),
-            SendMode::Line(LineEnding::default()).encode(text)
+            encode(SendMode::Raw),
+            encode(SendMode::Line(LineEnding::default()))
         );
+    }
+
+    #[test]
+    fn a_line_and_the_verbatim_encoding_leave_braces_alone() {
+        let text = "echo {key:up} }";
+
+        assert_eq!(
+            SendMode::Line(LineEnding::Cr).encode(text).expect("line"),
+            b"echo {key:up} }\r"
+        );
+        assert_eq!(SendMode::Raw.encode_verbatim(text), text.as_bytes());
+        assert_eq!(
+            SendMode::Line(LineEnding::Lf).encode_verbatim(text),
+            b"echo {key:up} }\n"
+        );
+    }
+
+    fn raw(text: &str) -> Result<Vec<u8>, RawError> {
+        SendMode::Raw.encode(text)
+    }
+
+    #[test]
+    fn raw_key_tokens_send_the_key_bytes() {
+        assert_eq!(raw("{key:ctrl-c}").expect("ctrl-c"), [0x03]);
+        assert_eq!(raw("{key:f5}").expect("f5"), b"\x1b[15~");
+        assert_eq!(raw("{key:up}").expect("up"), b"\x1b[A");
+        assert_eq!(raw("{key:Ctrl+D}").expect("case and plus"), [0x04]);
+        assert_eq!(
+            raw("q{key:esc}:wq{key:enter}").expect("mixed"),
+            b"q\x1b:wq\r"
+        );
+        assert_eq!(raw("héllo ✓").expect("utf-8"), "héllo ✓".as_bytes());
+        assert_eq!(raw("").expect("empty"), b"");
+    }
+
+    #[test]
+    fn doubled_braces_are_literal_braces() {
+        assert_eq!(raw("{{key:up}}").expect("literal"), b"{key:up}");
+        assert_eq!(raw("{{{{}}}}").expect("four"), b"{{}}");
+        assert_eq!(raw("{{{key:tab}}}").expect("literal then key"), b"{\t}");
+    }
+
+    #[test]
+    fn raw_text_that_cannot_be_read_is_an_error_naming_the_position() {
+        assert_eq!(
+            raw("ab{key:nope}"),
+            Err(RawError::UnknownKey {
+                name: "nope".to_owned(),
+                position: 3
+            })
+        );
+        assert_eq!(raw("é{x}"), Err(RawError::NotAKey(2)));
+        assert_eq!(raw("{delay:1s}"), Err(RawError::NotAKey(1)));
+        assert_eq!(raw("{}"), Err(RawError::NotAKey(1)));
+        assert_eq!(raw("a{key:up"), Err(RawError::Unclosed(2)));
+        assert_eq!(raw("{"), Err(RawError::Unclosed(1)));
+        assert_eq!(raw("ab}"), Err(RawError::UnmatchedClose(3)));
+        assert_eq!(raw("{key:up}}"), Err(RawError::UnmatchedClose(9)));
+        assert!(
+            raw("x{key:nope}")
+                .expect_err("error")
+                .to_string()
+                .contains("position 2")
+        );
+    }
+
+    #[test]
+    fn a_long_run_of_tokens_is_read_in_one_pass() {
+        let tokens = 10_000;
+        let bytes = raw(&"{key:f5}".repeat(tokens)).expect("tokens");
+        assert_eq!(bytes.len(), tokens * 5);
+        assert_eq!(raw(&"{".repeat(2 * tokens)).expect("braces").len(), tokens);
+        assert!(raw(&"{key:up".repeat(tokens)).is_err());
     }
 
     #[test]

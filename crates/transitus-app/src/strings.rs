@@ -1795,6 +1795,49 @@ pub const COMMAND_RECORD_HISTORY: &str = "Remember sent lines";
 pub const COMMAND_NO_RECORD_NEXT: &str = "Do not record the next line";
 pub const COMMAND_HISTORY_PRIVACY: &str = "Sent lines are stored unencrypted in the config folder. Turn off Remember sent lines before typing a password. Up and Down in the box recall earlier lines";
 
+// 6-1 raw key tokens and group management
+pub const COMMAND_KEY_CHIPS: [(&str, transitus_core::button_bar::KeyToken); 8] = {
+    use transitus_core::button_bar::KeyToken;
+    [
+        ("Esc", KeyToken::Esc),
+        ("Tab", KeyToken::Tab),
+        ("Ctrl+C", KeyToken::Ctrl('c')),
+        ("Ctrl+D", KeyToken::Ctrl('d')),
+        ("Ctrl+Z", KeyToken::Ctrl('z')),
+        ("Up", KeyToken::Up),
+        ("Down", KeyToken::Down),
+        ("Enter", KeyToken::Enter),
+    ]
+};
+pub const COMMAND_RAW_HINT: &str =
+    "Keys: {key:ctrl-c}, {key:f5}, {key:up} and so on. Write {{ and }} for a brace";
+pub const COMMAND_MANAGE_GROUP: &str = "Manage group";
+pub const COMMAND_RENAME_GROUP: &str = "Rename";
+pub const COMMAND_GROUP_RENAME_PLACEHOLDER: &str = "New group name";
+pub const COMMAND_GROUP_USE_SELECTED: &str = "Use selected tabs as members";
+pub const COMMAND_GROUP_NAME_TAKEN: &str = "Another group already has that name";
+pub const COMMAND_GROUP_SELECT_FIRST: &str =
+    "Select tabs of saved sessions first; the group keeps its members";
+
+pub fn command_raw_problem(error: &transitus_core::broadcast::RawError) -> String {
+    format!("{error}. Nothing is sent until this is fixed")
+}
+
+pub fn command_group_name_too_long(max: usize) -> String {
+    format!("A group name has at most {max} characters")
+}
+
+pub fn command_group_members(members: usize, skipped: usize) -> String {
+    let noun = if members == 1 { "session" } else { "sessions" };
+    if skipped == 0 {
+        format!("The group now has {members} {noun}")
+    } else {
+        format!(
+            "The group now has {members} {noun}; {skipped} selected without a saved session left out"
+        )
+    }
+}
+
 // 6-2 button bars
 pub const BUTTON_BARS_TITLE: &str = "Button bars";
 pub const BUTTON_BARS_ICON: &str = "Bb";

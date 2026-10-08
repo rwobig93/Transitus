@@ -33,16 +33,41 @@ A send reaches only connected tabs. If some tabs are disconnected or their input
 | Setting | Effect |
 | --- | --- |
 | Line (default) | The text followed by a line ending, as if typed and Enter pressed. The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
-| Raw keys | The text exactly as typed, with no ending, so it reaches the program as key input without completing a line |
+| Raw keys | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
 
 The line ending choice is remembered between runs
+
+### Keys in raw mode
+
+In raw mode a row of buttons under the input adds the common keys: **Esc**, **Tab**, **Ctrl+C**, **Ctrl+D**, **Ctrl+Z**, **Up**, **Down** and **Enter**. A button adds its token to the end of what is typed, not at the cursor. You can also type a token yourself:
+
+| Text | Sends |
+| --- | --- |
+| `{key:ctrl-c}` | Ctrl+C (any letter, `ctrl-a` to `ctrl-z`) |
+| `{key:f5}` | F5 (`f1` to `f12`) |
+| `{key:up}` | Up arrow. Also `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete`, `backspace`, `enter`, `tab`, `esc`, `space` |
+| `{{` and `}}` | A literal `{` and `}` |
+
+For example `q{key:enter}` quits a pager and presses Enter. Any other `{` or `}` is an error: the panel shows what is wrong and at which position, and **Send** stays disabled until the text is fixed. Nothing is sent partly. Line mode and scripts do not read tokens, so braces there are sent as typed
 
 ## Groups
 
 1. Choose the targets you want, type a name in **Group name**, and choose **Save target as group**
-2. The group appears in the target list as `Group: name`. **Delete group** removes it
+2. The group appears in the target list as `Group: name`
 
 A group holds saved sessions, not tabs, so it finds its members again in later runs. Only tabs of saved sessions can be saved in a group: tabs from quick connect are left out, and saving fails if none of the targets is a saved session. Groups are stored one file per group in `broadcast-groups` in the data folder
+
+### Change a group
+
+With a group chosen, a **Manage group** row appears:
+
+| Control | Effect |
+| --- | --- |
+| New group name and **Rename** | Gives the group a new name. A name is not empty, at most 64 characters and different from every other group, ignoring upper and lower case |
+| **Use selected tabs as members** | Replaces the members with the saved sessions of the tabs whose **Select** box is ticked. Selected tabs from quick connect have no saved session and are left out; the notice says how many. Nothing changes if no selected tab has a saved session |
+| **Delete group** | Removes the group |
+
+A group whose sessions are all closed still appears in the list and can be changed
 
 ## Confirmation for large sends
 
@@ -76,6 +101,9 @@ Scripts can do the same through the `broadcast.send` call of the [automation API
 | --- | --- | --- |
 | "No session tabs are open" | No terminal session is open | Connect to sessions first |
 | "No session to send to" | The target resolves to no connected tab, or all are excluded | Check the target, the **Exclude** boxes, and that the tabs are connected |
-| "Give the group a name first" | **Save target as group** with an empty name | Type a name |
+| "Give the group a name first" | **Save target as group** or **Rename** with an empty name | Type a name |
+| "Another group already has that name" | The name matches another group | Pick a different name |
+| "Select tabs of saved sessions first; the group keeps its members" | **Use selected tabs as members** with no selected tab from a saved session | Tick **Select** on tabs of saved sessions |
+| An error message under the input in raw mode | A `{` or `}` is not part of a `{key:NAME}` token | Fix the text, or write `{{` or `}}` for a literal brace |
 | "Only tabs of saved sessions can be saved in a group; none of the targets is one" | Every target came from quick connect | Save those hosts as sessions first |
 | "The send panel's settings could not be read or saved" | `command-panel.toml` is unreadable or the folder is not writable | Check the config folder |

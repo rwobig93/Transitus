@@ -97,7 +97,11 @@ impl Api {
                     .line_ending
                     .map_or(SendMode::Raw, |e| SendMode::Line(e.into()));
                 let target = p.target.to_send_target();
-                let tabs = live(cancel, host.broadcast(target, mode.encode(&p.text))).await?;
+                let tabs = live(
+                    cancel,
+                    host.broadcast(target, mode.encode_verbatim(&p.text)),
+                )
+                .await?;
                 to_json(BroadcastResult { tabs })
             }
             Request::ListButtonBars(_) => to_json(self.store.button_bars()?),

@@ -31,6 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use transitus_core::model::{Folder, FolderId, ProtocolConfig, Session, SessionId};
+use transitus_script::api::Event;
 
 use crate::dialogs::session_editor::SessionInfo;
 use crate::strings;
@@ -247,6 +248,36 @@ impl TreeModel {
             }
         }
         self.reindex();
+    }
+
+    /// The automation event for `change` if applied now: a new entity is created, a known one
+    /// updated only when its value differs (a touched file reports nothing), and a removal of an
+    /// unknown entity nothing.
+    pub fn event_for(&self, change: &Change) -> Option<Event> {
+        match change {
+            Change::Folder(folder) => match self.folder(folder.id) {
+                None => Some(Event::FolderCreated { folder: folder.id }),
+                Some(known) if known != folder => Some(Event::FolderUpdated { folder: folder.id }),
+                Some(_) => None,
+            },
+            Change::Session(session) => match self.session(session.id) {
+                None => Some(Event::SessionCreated {
+                    session: session.id,
+                }),
+                Some(known) if known != session => Some(Event::SessionUpdated {
+                    session: session.id,
+                }),
+                Some(_) => None,
+            },
+            Change::FolderRemoved(id) => self
+                .folders
+                .contains_key(id)
+                .then_some(Event::FolderDeleted { folder: *id }),
+            Change::SessionRemoved(id) => self
+                .sessions
+                .contains_key(id)
+                .then_some(Event::SessionDeleted { session: *id }),
+        }
     }
 
     pub fn folder(&self, id: FolderId) -> Option<&Folder> {

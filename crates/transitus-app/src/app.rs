@@ -1103,6 +1103,10 @@ impl App {
                     .open_new(folder, credentials, policy, index)
                     .map(Message::SessionEditor)
             }
+            session_tree::Action::StoreChanged(events) => {
+                self.automation.publish_store_change(events);
+                Task::none()
+            }
         }
     }
 

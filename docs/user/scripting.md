@@ -54,6 +54,10 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 The exact names and types are generated from the API model: `crates/transitus-script/typings/api.d.ts` for JavaScript, `api.luals.lua` for Lua language servers and `api.pyi` for Python, in the same folder, and `crates/transitus-script/schema/api.v1.json` as JSON Schema. The JavaScript and Lua typings also describe what only those two engines provide: the [capability-gated](#capabilities-what-a-script-may-touch) `transitus.fs`, `transitus.process.exec`, `transitus.net.tcp_exchange` and `transitus.vault.resolve`, `transitus.args` and `console` (JavaScript) or `print` (Lua), each with the manifest entry it needs
 
+### Events
+
+The API's event stream carries `session_created`, `session_updated`, `session_deleted` and the same three for folders, with ids only. They are sent for every change to the session tree, whoever made it: a script or RPC client, an edit in the window (create, rename, move, delete, duplicate, saving in the session editor) or another program writing the data folder. Each change is reported once, and a write that leaves a session or folder unchanged reports nothing. Changes made by another program are noticed by polling and arrive within about two seconds
+
 ## Capabilities: what a script may touch
 
 A script gets nothing but `transitus.api.version` unless its manifest asks for more. The manifest is a comment block at the top of the script, right after a `transitus:capabilities` line, written in TOML:

@@ -72,7 +72,7 @@ impl ApiStore {
         self.policy.check(None, &session)?;
         self.load_folder(session.folder)?;
         self.sessions.save(&session)?;
-        self.events.publish(Event::SessionCreated {
+        self.announce(Event::SessionCreated {
             session: session.id,
         });
         Ok(session.into())
@@ -87,8 +87,7 @@ impl ApiStore {
             self.load_folder(next.folder)?;
         }
         self.sessions.save(&next)?;
-        self.events
-            .publish(Event::SessionUpdated { session: next.id });
+        self.announce(Event::SessionUpdated { session: next.id });
         Ok(next.into())
     }
 
@@ -97,14 +96,14 @@ impl ApiStore {
         self.load_folder(folder)?;
         session.folder = folder;
         self.sessions.save(&session)?;
-        self.events.publish(Event::SessionUpdated { session: id });
+        self.announce(Event::SessionUpdated { session: id });
         Ok(session.into())
     }
 
     pub fn delete_session(&self, id: SessionId) -> Result<(), ApiError> {
         self.load_session(id)?;
         self.sessions.delete(id)?;
-        self.events.publish(Event::SessionDeleted { session: id });
+        self.announce(Event::SessionDeleted { session: id });
         Ok(())
     }
 
@@ -133,8 +132,7 @@ impl ApiStore {
             order: None,
         };
         self.folders.save(&folder)?;
-        self.events
-            .publish(Event::FolderCreated { folder: folder.id });
+        self.announce(Event::FolderCreated { folder: folder.id });
         Ok(folder.into())
     }
 
@@ -142,7 +140,7 @@ impl ApiStore {
         let mut folder = self.load_folder(id)?;
         folder.name = valid_name(name)?;
         self.folders.save(&folder)?;
-        self.events.publish(Event::FolderUpdated { folder: id });
+        self.announce(Event::FolderUpdated { folder: id });
         Ok(folder.into())
     }
 
@@ -171,7 +169,7 @@ impl ApiStore {
         }
         folder.parent = parent;
         self.folders.save(&folder)?;
-        self.events.publish(Event::FolderUpdated { folder: id });
+        self.announce(Event::FolderUpdated { folder: id });
         Ok(folder.into())
     }
 
@@ -186,7 +184,7 @@ impl ApiStore {
             return Err(ApiError::invalid("the folder is not empty"));
         }
         self.folders.delete(id)?;
-        self.events.publish(Event::FolderDeleted { folder: id });
+        self.announce(Event::FolderDeleted { folder: id });
         Ok(())
     }
 
@@ -226,6 +224,11 @@ impl ApiStore {
                 }
             })
             .collect())
+    }
+
+    /// Publishes the event for a write that just landed on disk.
+    fn announce(&self, event: Event) {
+        self.events.publish_write(&self.root, event);
     }
 
     fn load_session(&self, id: SessionId) -> Result<domain::Session, ApiError> {

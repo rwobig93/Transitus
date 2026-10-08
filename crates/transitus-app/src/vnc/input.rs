@@ -55,6 +55,10 @@ struct AltGrState {
     level3_down: bool,
 }
 
+#[allow(
+    clippy::derivable_impls,
+    reason = "the default depends on the target OS"
+)]
 impl Default for AltGrState {
     fn default() -> Self {
         Self {

@@ -89,6 +89,20 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v transitus-fuzz-target:
 
 The regression directory is replayed by `cargo test --manifest-path fuzz/Cargo.toml --lib`, next to the whole seed corpus
 
+## Slow inputs
+
+A slow unit is a short input that asks for far more work than its length. The parser charges that work per `feed` call ([crates/transitus-term/src/work.rs](../crates/transitus-term/src/work.rs)), which keeps one call under a frame in the app but cannot lower the total: `vt_parser` feeds a whole input, so what the app does in bounded steps still costs the full amount here. Only work the parser repeats needlessly can be removed in `transitus-term`; `cargo fuzz tmin` cannot shrink a slow unit (nothing fails), so a reproducer is the shortest flood that is still slow before the fix. Floods of 128 KiB in a release build on the dev host, 2026-10-07 (the fuzzer's sanitizer build is 15 to 25 times slower)
+
+| Flood | Window | Before | After |
+|---|---|---|---|
+| `CSI 4 h`, then `CR a CSI 65535 b` repeated (REP in insert mode) | 1 x 4096 | 22.4 s (over 75 s sanitized) | 0.28 s (5.7 s sanitized) |
+| `CSI 41 m CSI 9999 L CSI 9999 M` (IL and DL with a background) | 4096 x 4 | 11.1 s | 1.5 s |
+| `ESC M` and `CSI 9999 T` with a background (RI and SD) | 4096 x 4 | 6.8 s | 1.0 s |
+
+REP in insert mode shifted the row once per copy (4095 shifts for nine bytes); it now shifts once and overwrites. Scrolls and line edits that blank rows with a background colour allocated a new row each and now reuse the row. [regressions/vt_parser/rep_insert_mode_wide_row](regressions/vt_parser/rep_insert_mode_wide_row) is the first flood (600 REPs, 6 KiB, 3.6 s in a debug build before the fix); the `rep_in_insert_mode_*` and `rep_insert_flood_*` tests in `parser.rs` pin its work and its time
+
+What is left is linear in the window: one sequence repeated for 128 KiB on a window of 4096 rows (rows byte 253 or more, 4 columns, so 16384 cells) touches every row per sequence, which takes 15 to over 60 s in the sanitizer build for DECALN (`1b 23 38`), ED, scroll up (`CSI 9999 S`), RIS and the alternate screen switch (`CSI ? 1049 h` and `l`). No saved reproducer holds one (the replay test would take minutes) and the 10 s timeout flags them when a campaign reaches that header and a flood; limiting such windows in `reader.rs` or charging the parser work in the harness is the lever, not the parser
+
 ## Seeds
 
 The `vt_parser` and `grid_ops` seeds are generated, not hand-edited: [src/seeds.rs](src/seeds.rs) copies the byte scripts from `crates/transitus-term/tests/conformance.rs` (malformed input, gate-routing sequences, vttest-style scripts), adds escape-injection payloads modelled on the 2023 terminal escape-sequence CVE class, and builds grid edge cases (zero and one column, wide clusters, huge scrollback, resize mid-reflow). Regenerate after changing an input layout

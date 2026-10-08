@@ -14,6 +14,7 @@ use crate::gate::{Query, TitleKind};
 use crate::grid::EraseMode;
 use crate::parser::{Performer, TermEvent};
 use crate::reply::{PRIMARY_DA, SECONDARY_DA};
+use crate::work::LinkCost;
 
 /// Cursor shape requested by DECSCUSR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -475,9 +476,32 @@ impl Performer {
             return;
         };
         let n = n.min(self.grid.cols() - self.grid.cursor().col);
+        let plain = c.is_ascii_graphic() || c == ' ';
+        if n > 1 && plain && self.modes.insert && self.link.print_cost() == LinkCost::None {
+            self.repeat_inserting(c, n);
+            return;
+        }
         for _ in 0..n {
             self.print_char(c);
         }
+    }
+
+    /// REP in insert mode for a one-column ASCII `c`. Inserting a blank before each copy
+    /// shifts the row `n` times (4095 shifts of a 4096 column row for eight bytes); after
+    /// the first copy, inserting all remaining blanks at once and overwriting them leaves
+    /// the same row.
+    fn repeat_inserting(&mut self, c: char, n: usize) {
+        self.print_char(c);
+        let rest = n - 1;
+        let shift = self.costs().row();
+        self.work.charge(shift);
+        self.grid.insert_chars(rest, AttrId::DEFAULT);
+        self.modes.insert = false;
+        for _ in 0..rest {
+            self.print_char(c);
+        }
+        self.flush_run();
+        self.modes.insert = true;
     }
 
     fn set_ansi_mode(&mut self, mode: u16, on: bool) {

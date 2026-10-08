@@ -473,6 +473,15 @@ impl Row {
         self.links.clear();
     }
 
+    /// [`Self::reset`] with every cell carrying `fill` (background color erase), so
+    /// scrolls and line edits reuse the row instead of allocating a new one.
+    pub(crate) fn reset_filled(&mut self, width: usize, fill: AttrId) {
+        self.reset(width);
+        if fill != AttrId::DEFAULT {
+            self.erase(0, self.width(), fill);
+        }
+    }
+
     /// Makes this row what [`Self::compact`] would leave of `live` (a row
     /// without clusters or links), reusing this row's allocation, and blanks
     /// `live` at `width` as [`Self::reset`] does.
@@ -666,15 +675,6 @@ impl Screen {
             saved: None,
         }
     }
-}
-
-/// A blank row whose cells carry `fill` (background color erase).
-fn blank_row(cols: usize, fill: AttrId) -> Row {
-    let mut row = Row::new(cols);
-    if fill != AttrId::DEFAULT {
-        row.erase(0, cols, fill);
-    }
-    row
 }
 
 /// The visible terminal grid: a primary screen whose rows scroll into a
@@ -1031,7 +1031,7 @@ impl Grid {
                 let lines = &mut self.active_mut().lines;
                 let len = lines.len();
                 for row in lines.range_mut(len - n..) {
-                    *row = blank_row(cols, fill);
+                    row.reset_filled(cols, fill);
                 }
             }
             return;
@@ -1282,7 +1282,7 @@ impl Grid {
             0..n
         };
         for row in &mut rows[fresh] {
-            *row = blank_row(cols, fill);
+            row.reset_filled(cols, fill);
         }
         screen.cursor.pending_wrap = false;
         screen.last = None;
@@ -1917,6 +1917,74 @@ mod tests {
         let row = grid.row(2).expect("row");
         assert_eq!(row.len(), 4);
         assert!(row.cells().iter().all(|c| c.attr() == fill));
+    }
+
+    /// A row that scrolls or is inserted away comes back exactly as a new blank row
+    /// would, whatever it held (wide characters, clusters, a wrap flag).
+    #[test]
+    fn rows_blanked_by_edits_equal_new_blank_rows() {
+        let fill = AttrId::DEFAULT;
+        let colored = {
+            let mut grid = Grid::new(3, 12);
+            grid.intern_attrs(Attrs {
+                bg: crate::cell::Color::Indexed(4),
+                ..Attrs::default()
+            })
+        };
+        for fill in [fill, colored] {
+            let mut expected = Row::new(12);
+            if fill != AttrId::DEFAULT {
+                expected.erase(0, 12, fill);
+            }
+            for edit in 0..4 {
+                let (mut grid, mut sb) = setup(3, 12);
+                put_str(&mut grid, &mut sb, "e\u{301}中x 中e\u{301}e\u{301} wrap me");
+                grid.set_cursor(0, 0);
+                match edit {
+                    0 => grid.scroll_region_up(&mut sb, 9, fill),
+                    1 => grid.scroll_region_down(9, fill),
+                    2 => grid.insert_lines(9, fill),
+                    _ => grid.delete_lines(9, fill),
+                }
+                for row in grid.visible_rows() {
+                    assert_eq!(format!("{row:?}"), format!("{expected:?}"), "edit {edit}");
+                }
+            }
+        }
+    }
+
+    /// Scrolls and line edits that blank whole rows reuse the rows' storage: tens of
+    /// thousands of them per second would otherwise be an allocation each (7 times
+    /// slower on a 4096 row window).
+    #[test]
+    fn blanking_rows_with_a_background_reuses_their_storage() {
+        let (mut grid, mut sb) = setup(8, 40);
+        grid.fill_screen('E');
+        let fill = grid.intern_attrs(Attrs {
+            bg: crate::cell::Color::Indexed(4),
+            ..Attrs::default()
+        });
+        let storage = |grid: &Grid| {
+            let mut ptrs: Vec<_> = grid.visible_rows().map(|r| r.cells().as_ptr()).collect();
+            ptrs.sort();
+            ptrs
+        };
+        let before = storage(&grid);
+        grid.set_cursor(0, 0);
+        grid.delete_lines(usize::MAX, fill);
+        assert_eq!(storage(&grid), before, "delete lines");
+        grid.insert_lines(usize::MAX, fill);
+        assert_eq!(storage(&grid), before, "insert lines");
+        grid.scroll_region_down(usize::MAX, fill);
+        assert_eq!(storage(&grid), before, "scroll down");
+        assert!(
+            grid.row(7)
+                .expect("row")
+                .cells()
+                .iter()
+                .all(|c| c.attr() == fill)
+        );
+        let _ = &mut sb;
     }
 
     #[test]

@@ -229,6 +229,56 @@ async fn an_update_cannot_change_a_field_the_admin_policy_locks() {
 }
 
 #[tokio::test]
+async fn forbidding_rdp_without_nla_rejects_saving_a_tls_only_session() {
+    let locked = LockedFields {
+        rdp_allow_tls_only: true,
+        ..LockedFields::default()
+    };
+    let f = fixture_with(locked, FakeHost::default());
+    let folder = f.folder("Lab", None).await;
+    let rdp = |security: &str| {
+        json!({
+            "protocol": "Rdp",
+            "host": "desk.example",
+            "port": 3389,
+            "display": {},
+            "credential": null,
+            "proxy": null,
+            "security": security,
+            "reconnect_attempts": 5
+        })
+    };
+
+    let refused = f
+        .call(
+            "sessions.create",
+            json!({ "name": "desk", "folder": folder["id"], "protocol": rdp("TlsOnly") }),
+        )
+        .await
+        .expect_err("locked");
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+    assert_eq!(
+        refused.message,
+        "RDP without NLA is locked by the administrator policy"
+    );
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "desk", "folder": folder["id"], "protocol": rdp("Nla") }),
+        )
+        .await
+        .expect("NLA is always allowed");
+    let mut downgraded = created.clone();
+    downgraded["protocol"]["security"] = json!("TlsOnly");
+    let err = f
+        .call("sessions.update", json!({ "session": downgraded }))
+        .await
+        .expect_err("locked");
+    assert_eq!(err.kind, ErrorKind::PermissionDenied);
+}
+
+#[tokio::test]
 async fn a_folder_cannot_move_under_its_own_descendant_and_only_empty_folders_delete() {
     let f = fixture();
     let top = f.folder("Top", None).await;

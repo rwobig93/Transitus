@@ -143,6 +143,7 @@ impl FieldPolicy {
                 LockedSessionField::RdpDrive => FieldId::RdpDrive,
                 LockedSessionField::RdpSmartCard => FieldId::RdpSmartCard,
                 LockedSessionField::RdpSmartCardSignIn => FieldId::RdpSmartCardSignIn,
+                LockedSessionField::RdpTlsOnly => FieldId::RdpNla,
             })
             .collect();
         if locked.session_logging_default {

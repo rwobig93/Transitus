@@ -466,6 +466,11 @@ impl RdpSessions {
                 return Effects::task(focus_input());
             }
         };
+        if !self.gate.permits(target.security) {
+            self.prompts
+                .notice(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
+            return Effects::task(focus_input());
+        }
         // 7-12: a session signing in with its smart card sends no password.
         let card_sign_in = self
             .gate
@@ -600,6 +605,16 @@ impl RdpSessions {
         let Some(framebuffer) = display(windows, tab).map(|d| d.framebuffer().clone()) else {
             return Effects::none();
         };
+        let gate = self.gate;
+        if let Some(entry) = self.entries.get_mut(&tab)
+            && !gate.permits(entry.target.security)
+        {
+            entry.waiting = None;
+            entry
+                .connection
+                .not_started(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
+            return Effects::none();
+        }
         let Some(key) = self.entries.get(&tab).map(|entry| entry.target.key.clone()) else {
             return Effects::none();
         };

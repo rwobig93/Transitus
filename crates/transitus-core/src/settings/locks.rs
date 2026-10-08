@@ -2,7 +2,7 @@
 //! API and the connect path, so they cannot drift apart.
 
 use super::LockedFields;
-use crate::model::{ProtocolConfig, RdpChannelSettings, Session};
+use crate::model::{ProtocolConfig, RdpChannelSettings, RdpSecurity, Session};
 
 /// A per-session field the admin policy can lock. A locked field keeps its stored value (its
 /// default for a new session); adding a variant makes every `match` on it fail to compile until
@@ -15,15 +15,19 @@ pub enum LockedSessionField {
     RdpDrive,
     RdpSmartCard,
     RdpSmartCardSignIn,
+    /// Running an RDP session without NLA; only a change to TLS only counts, so a session can
+    /// always be saved with NLA.
+    RdpTlsOnly,
 }
 
 impl LockedSessionField {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Proxy,
         Self::RdpClipboard,
         Self::RdpDrive,
         Self::RdpSmartCard,
         Self::RdpSmartCardSignIn,
+        Self::RdpTlsOnly,
     ];
 
     fn is_locked(self, locked: &LockedFields) -> bool {
@@ -33,6 +37,7 @@ impl LockedSessionField {
             Self::RdpDrive => locked.rdp_drive_redirection,
             Self::RdpSmartCard => locked.rdp_smartcard_redirection,
             Self::RdpSmartCardSignIn => locked.rdp_smartcard_nla_fallback,
+            Self::RdpTlsOnly => locked.rdp_allow_tls_only,
         }
     }
 }
@@ -87,6 +92,10 @@ impl<'a> Edit<'a> {
             LockedSessionField::RdpDrive => self.old.drive != self.new.drive,
             LockedSessionField::RdpSmartCard => reader(&self.old) != reader(&self.new),
             LockedSessionField::RdpSmartCardSignIn => sign_in(&self.old) != sign_in(&self.new),
+            LockedSessionField::RdpTlsOnly => {
+                security(Some(self.after)) == RdpSecurity::TlsOnly
+                    && security(self.before) != RdpSecurity::TlsOnly
+            }
         }
     }
 }
@@ -95,6 +104,13 @@ fn channels(protocol: Option<&ProtocolConfig>) -> RdpChannelSettings {
     match protocol {
         Some(ProtocolConfig::Rdp(rdp)) => rdp.channels.clone(),
         _ => RdpChannelSettings::default(),
+    }
+}
+
+fn security(protocol: Option<&ProtocolConfig>) -> RdpSecurity {
+    match protocol {
+        Some(ProtocolConfig::Rdp(rdp)) => rdp.security,
+        _ => RdpSecurity::default(),
     }
 }
 
@@ -118,6 +134,14 @@ mod tests {
     };
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
+        with_security(RdpSecurity::Nla, channels, proxy)
+    }
+
+    fn with_security(
+        security: RdpSecurity,
+        channels: RdpChannelSettings,
+        proxy: Option<ProxyRef>,
+    ) -> Session {
         Session {
             id: SessionId::random(),
             name: "desk".into(),
@@ -129,7 +153,7 @@ mod tests {
                 display: RdpDisplaySettings::default(),
                 credential: None,
                 proxy,
-                security: RdpSecurity::Nla,
+                security,
                 reconnect_attempts: 5,
                 channels,
             }),
@@ -146,6 +170,7 @@ mod tests {
             rdp_drive_redirection: true,
             rdp_smartcard_redirection: true,
             rdp_smartcard_nla_fallback: true,
+            rdp_allow_tls_only: true,
             ..LockedFields::default()
         }
     }
@@ -202,6 +227,13 @@ mod tests {
                 },
                 LockedSessionField::RdpSmartCardSignIn,
             ),
+            (
+                LockedFields {
+                    rdp_allow_tls_only: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::RdpTlsOnly,
+            ),
         ];
         for (locked, field) in single {
             assert_eq!(locked_fields(&locked), [field]);
@@ -238,6 +270,10 @@ mod tests {
                 LockedSessionField::RdpSmartCard,
                 rdp(channels_with(|c| c.smartcard = card(false)), None),
             ),
+            (
+                LockedSessionField::RdpTlsOnly,
+                with_security(RdpSecurity::TlsOnly, RdpChannelSettings::default(), None),
+            ),
         ];
         for (field, next) in &edits {
             assert_eq!(
@@ -251,6 +287,35 @@ mod tests {
         assert_eq!(
             changed_locked_fields(&all_locked(), Some(&with_card), &signing_in),
             [LockedSessionField::RdpSmartCardSignIn]
+        );
+    }
+
+    #[test]
+    fn only_a_change_to_tls_only_is_locked_and_nla_can_always_be_saved() {
+        let only_tls = LockedFields {
+            rdp_allow_tls_only: true,
+            ..LockedFields::default()
+        };
+        let nla = rdp(RdpChannelSettings::default(), None);
+        let tls = |channels| with_security(RdpSecurity::TlsOnly, channels, None);
+        let stored_tls = tls(RdpChannelSettings::default());
+
+        assert_eq!(
+            changed_locked_fields(&only_tls, None, &stored_tls),
+            [LockedSessionField::RdpTlsOnly],
+            "a new TLS-only session"
+        );
+        assert!(changed_locked_fields(&only_tls, None, &nla).is_empty());
+        assert!(changed_locked_fields(&only_tls, Some(&stored_tls), &nla).is_empty());
+
+        let mut renamed = stored_tls.clone();
+        renamed.name = "renamed".into();
+        assert!(
+            changed_locked_fields(&only_tls, Some(&stored_tls), &renamed).is_empty(),
+            "a stored TLS-only session may be edited otherwise"
+        );
+        assert!(
+            changed_locked_fields(&LockedFields::default(), Some(&nla), &stored_tls).is_empty()
         );
     }
 

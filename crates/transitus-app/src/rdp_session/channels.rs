@@ -287,6 +287,7 @@ mod tests {
             drive_redirection: false,
             smartcard_redirection: false,
             smartcard_nla_fallback: false,
+            tls_only: false,
         };
         let (config, mut channels, notice) = TabChannels::plan(&wanted, off);
         assert_eq!(config, ChannelConfig::default());

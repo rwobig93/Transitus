@@ -608,13 +608,13 @@ impl RdpForm {
     }
 
     fn apply(&self, config: &mut RdpSessionConfig, policy: &FieldPolicy) {
-        if policy.allows(FieldId::RdpNla) {
-            config.security = if self.nla {
-                RdpSecurity::Nla
-            } else {
-                RdpSecurity::TlsOnly
-            };
-        }
+        // Locked by a policy that forbids TLS only: the one choice left is NLA, so saving a
+        // session stored without it is how it is fixed.
+        config.security = if self.nla || !policy.allows(FieldId::RdpNla) {
+            RdpSecurity::Nla
+        } else {
+            RdpSecurity::TlsOnly
+        };
         if policy.allows(FieldId::RdpScale)
             && let Ok(scale) = self.scale()
         {
@@ -1135,7 +1135,14 @@ fn rdp_view<'a>(
         )
     ]
     .spacing(10);
-    if !nla {
+    if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
+        let notice = if nla {
+            strings::EDITOR_RDP_NLA_REQUIRED
+        } else {
+            strings::EDITOR_RDP_NLA_STORED_OFF
+        };
+        content = content.push(text(notice).style(text::danger));
+    } else if !nla {
         content = content.push(text(strings::EDITOR_RDP_NLA_OFF).style(text::danger));
     }
     content
@@ -1687,6 +1694,39 @@ mod tests {
             saved.display.scale_percent, None,
             "an invalid scale is not written"
         );
+    }
+
+    /// A policy forbidding TLS only locks the choice to NLA; a session stored without NLA opens
+    /// as stored (not rewritten on open) and is saved with NLA.
+    #[test]
+    fn forbidding_tls_only_locks_the_choice_and_saving_a_stored_tls_only_session_sets_nla() {
+        let locked = transitus_core::settings::LockedFields {
+            rdp_allow_tls_only: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpNla));
+        assert!(policy.allows(FieldId::RdpScale), "only the NLA choice");
+
+        let mut stored = stored_rdp();
+        stored.security = RdpSecurity::TlsOnly;
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        assert!(!forms.rdp.nla, "opens as stored, not rewritten");
+
+        let mut config = ProtocolConfig::Rdp(stored);
+        forms.apply(&mut config, &policy);
+        let ProtocolConfig::Rdp(saved) = &config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::Nla);
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
+        let mut blank = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut blank, &policy);
+        let ProtocolConfig::Rdp(saved) = blank else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::Nla, "never TLS only");
     }
 
     fn saved_channels(forms: &ProtocolForms, policy: &FieldPolicy) -> RdpChannelSettings {

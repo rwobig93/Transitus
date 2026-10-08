@@ -33,6 +33,7 @@ fn locked(field: LockedSessionField) -> ApiError {
         LockedSessionField::RdpDrive => "RDP drive redirection",
         LockedSessionField::RdpSmartCard => "RDP smart card redirection",
         LockedSessionField::RdpSmartCardSignIn => "RDP smart card sign-in without NLA",
+        LockedSessionField::RdpTlsOnly => "RDP without NLA",
     };
     ApiError::denied(format!("{name} is locked by the administrator policy"))
 }
@@ -74,6 +75,40 @@ mod tests {
             clipboard: ClipboardSharing::Both,
             ..RdpChannelSettings::default()
         }
+    }
+
+    fn tls_only_session() -> Session {
+        let mut session = rdp(RdpChannelSettings::default(), None);
+        let ProtocolConfig::Rdp(config) = &mut session.protocol else {
+            unreachable!("rdp session");
+        };
+        config.security = RdpSecurity::TlsOnly;
+        session
+    }
+
+    #[test]
+    fn forbidding_tls_only_rejects_saving_a_session_without_nla_but_not_with_it() {
+        let policy = SessionPolicy::new(LockedFields {
+            rdp_allow_tls_only: true,
+            ..LockedFields::default()
+        });
+        let nla = rdp(RdpChannelSettings::default(), None);
+
+        let created = policy.check(None, &tls_only_session()).expect_err("locked");
+        let updated = policy
+            .check(Some(&nla), &tls_only_session())
+            .expect_err("locked");
+
+        assert_eq!(created.kind, ErrorKind::PermissionDenied);
+        assert_eq!(
+            updated.message,
+            "RDP without NLA is locked by the administrator policy"
+        );
+        assert!(policy.check(None, &nla).is_ok());
+        assert!(
+            policy.check(Some(&tls_only_session()), &nla).is_ok(),
+            "switching a stored TLS-only session to NLA is always allowed"
+        );
     }
 
     #[test]

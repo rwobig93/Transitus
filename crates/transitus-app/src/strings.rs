@@ -2669,6 +2669,12 @@ pub const RDP_SMARTCARD_SIGN_IN_WARNING: &str = "NLA is off so the redirected sm
 pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
     "Sign in with the smart card at the server's sign-in screen; no password is needed.";
 
+// RDP without NLA forbidden by the administrator
+pub const EDITOR_RDP_NLA_REQUIRED: &str = "Locked by your administrator: NLA is required";
+pub const EDITOR_RDP_NLA_STORED_OFF: &str = "This session is stored without NLA, which your \
+     administrator does not allow: it will not connect until it is saved. Saving sets NLA.";
+pub const RDP_TLS_ONLY_FORBIDDEN: &str = "The administrator policy requires NLA for RDP";
+
 // 8-2 scripting
 pub const SCRIPTS_TITLE: &str = "Scripts";
 pub const SCRIPTS_ICON: &str = "Sc";

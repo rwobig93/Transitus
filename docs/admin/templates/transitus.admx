@@ -303,6 +303,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="RdpAllowTlsOnly" class="Machine" displayName="$(string.RdpAllowTlsOnly)" explainText="$(string.RdpAllowTlsOnly_Help)" key="Software\Policies\Transitus" valueName="RdpAllowTlsOnly">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="UpdatesEnabled" class="Machine" displayName="$(string.UpdatesEnabled)" explainText="$(string.UpdatesEnabled_Help)" key="Software\Policies\Transitus" valueName="UpdatesEnabled">
       <parentCategory ref="Transitus_Updates" />
       <supportedOn ref="SUPPORTED_Transitus" />

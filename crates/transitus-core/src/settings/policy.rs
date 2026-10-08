@@ -138,6 +138,10 @@ pub struct AdminPolicy {
     /// reader too) and locks the per-session choice; `Some(true)` or absent leaves it to each
     /// session.
     pub rdp_smartcard_nla_fallback: Option<bool>,
+    /// RDP sessions without NLA (TLS only): `Some(false)` forbids them - the editor locks the
+    /// choice to NLA and a TLS-only session is refused at connect time; `Some(true)` or absent
+    /// leaves it to each session.
+    pub rdp_allow_tls_only: Option<bool>,
 
     /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
@@ -245,6 +249,7 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.rdp_smartcard_nla_fallback,
             overlay.rdp_smartcard_nla_fallback,
         ),
+        rdp_allow_tls_only: merge_field(base.rdp_allow_tls_only, overlay.rdp_allow_tls_only),
 
         forbid_changed_identity_update: merge_field(
             base.forbid_changed_identity_update,
@@ -293,6 +298,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_drive_redirection",
     "rdp_smartcard_redirection",
     "rdp_smartcard_nla_fallback",
+    "rdp_allow_tls_only",
     "forbid_changed_identity_update",
     "ssh_forbid_legacy_algorithms",
     "ssh_allowed_profiles",
@@ -447,6 +453,8 @@ fn build_admin_policy_from_toml(
         source,
         "rdp_smartcard_nla_fallback",
     );
+    let rdp_allow_tls_only =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_allow_tls_only");
 
     let forbid_changed_identity_update = toml_field::<bool>(
         &mut table,
@@ -523,6 +531,7 @@ fn build_admin_policy_from_toml(
             rdp_drive_redirection,
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
+            rdp_allow_tls_only,
 
             forbid_changed_identity_update,
             ssh_forbid_legacy_algorithms,
@@ -1029,6 +1038,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// (DWORDs, 0 turns the channel off, 1 leaves it allowed; other values are rejected),
 /// `RdpSmartCardRedirection` (DWORD, likewise),
 /// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12; likewise),
+/// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
 /// allows it; other values are rejected), `SshForbidLegacyAlgorithms` (DWORD, 1 refuses every SSH
 /// algorithm profile that enables legacy algorithms, 0 allows them; other values are rejected),
@@ -1101,6 +1111,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_drive_redirection = registry_flag(source, &mut issues, "RdpDriveRedirection");
     let rdp_smartcard_redirection = registry_flag(source, &mut issues, "RdpSmartCardRedirection");
     let rdp_smartcard_nla_fallback = registry_flag(source, &mut issues, "RdpSmartCardNlaFallback");
+    let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
 
     // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
     // and the field stays unmanaged (a mistyped value must not silently pick a side).
@@ -1160,6 +1171,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_drive_redirection,
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
+            rdp_allow_tls_only,
 
             forbid_changed_identity_update,
             ssh_forbid_legacy_algorithms,
@@ -1394,9 +1406,34 @@ mod tests {
     }
 
     #[test]
+    fn rdp_allow_tls_only_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpAllowTlsOnly", 0)]),
+        });
+        assert_eq!(policy.rdp_allow_tls_only, Some(false));
+        assert_eq!(policy.rdp_smartcard_nla_fallback, None);
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("rdp_allow_tls_only = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.rdp_allow_tls_only, Some(false));
+        assert!(issues.is_empty(), "a known key");
+        let merged = merge_admin_policy(AdminPolicy::default(), policy);
+        assert_eq!(merged.rdp_allow_tls_only, Some(false));
+
+        let (policy, issues) =
+            parse_policy_toml("rdp_allow_tls_only = 0\n", "test.toml").expect("toml");
+        assert_eq!(
+            policy.rdp_allow_tls_only, None,
+            "an integer is not a boolean"
+        );
+        assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
     fn rdp_switches_accept_only_0_or_1_from_the_registry() {
         type Field = fn(&AdminPolicy) -> Option<bool>;
-        let switches: [(&str, Field); 4] = [
+        let switches: [(&str, Field); 5] = [
             ("RdpClipboard", |policy| policy.rdp_clipboard),
             ("RdpDriveRedirection", |policy| policy.rdp_drive_redirection),
             ("RdpSmartCardRedirection", |policy| {
@@ -1405,6 +1442,7 @@ mod tests {
             ("RdpSmartCardNlaFallback", |policy| {
                 policy.rdp_smartcard_nla_fallback
             }),
+            ("RdpAllowTlsOnly", |policy| policy.rdp_allow_tls_only),
         ];
         for (name, field) in switches {
             for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
@@ -1458,6 +1496,7 @@ mod tests {
             "RdpDriveRedirection",
             "RdpSmartCardRedirection",
             "RdpSmartCardNlaFallback",
+            "RdpAllowTlsOnly",
             "ForbidChangedIdentityUpdate",
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",

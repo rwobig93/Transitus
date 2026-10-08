@@ -181,6 +181,13 @@ If you disable this setting, the option is forbidden: a session asking for it ke
 
 If you enable or do not configure this setting, each session decides.</string>
 
+      <string id="RdpAllowTlsOnly">RDP sessions without NLA (TLS only)</string>
+      <string id="RdpAllowTlsOnly_Help">Controls whether a Remote Desktop session may turn off Network Level Authentication and use TLS only, with the server's own sign-in screen after connecting.
+
+If you disable this setting, NLA is required: the per-session choice is locked to NLA, scripts cannot save a TLS-only session, and a TLS-only session already stored is refused when it connects until it is saved with NLA. This does not cover smart card sign-in without NLA; that is the RDP smart card sign-in without NLA setting.
+
+If you enable or do not configure this setting, each session decides.</string>
+
       <string id="UpdatesEnabled">Update checks</string>
       <string id="UpdatesEnabled_Help">Controls whether Transitus looks for new releases.
 

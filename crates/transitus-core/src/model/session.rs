@@ -368,6 +368,9 @@ pub struct RdpChannelGate {
     /// only blocks that per-session sign-in; a session whose own security is TLS-only keeps its
     /// reader (redirection itself is `smartcard_redirection`).
     pub smartcard_nla_fallback: bool,
+    /// A session may run without NLA (TLS only). When `false` the editor and the automation API
+    /// refuse a TLS-only session and the connect path refuses one already stored.
+    pub tls_only: bool,
 }
 
 impl Default for RdpChannelGate {
@@ -377,6 +380,7 @@ impl Default for RdpChannelGate {
             drive_redirection: true,
             smartcard_redirection: true,
             smartcard_nla_fallback: true,
+            tls_only: true,
         }
     }
 }
@@ -407,6 +411,11 @@ impl RdpChannelGate {
         self.apply(settings)
             .smartcard
             .is_some_and(|share| share.sign_in_without_nla)
+    }
+
+    /// Whether a session with `security` may connect: TLS only needs [`Self::tls_only`].
+    pub fn permits(&self, security: RdpSecurity) -> bool {
+        security == RdpSecurity::Nla || self.tls_only
     }
 }
 
@@ -977,6 +986,17 @@ mod tests {
             older,
             "the policy does not take the reader from a session without sign-in"
         );
+    }
+
+    #[test]
+    fn the_gate_permits_tls_only_unless_the_policy_forbids_it() {
+        assert!(RdpChannelGate::default().permits(RdpSecurity::TlsOnly));
+        let forbidden = RdpChannelGate {
+            tls_only: false,
+            ..RdpChannelGate::default()
+        };
+        assert!(forbidden.permits(RdpSecurity::Nla));
+        assert!(!forbidden.permits(RdpSecurity::TlsOnly));
     }
 
     /// Constructs one of every [`ProtocolConfig`] variant and checks that

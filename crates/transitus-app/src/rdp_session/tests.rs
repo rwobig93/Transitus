@@ -610,6 +610,83 @@ fn a_tls_only_session_keeps_its_reader_when_the_policy_forbids_the_fallback() {
     );
 }
 
+fn tls_only_forbidden() -> RdpChannelGate {
+    RdpChannelGate {
+        tls_only: false,
+        ..RdpChannelGate::default()
+    }
+}
+
+fn not_started(detail: &str) -> ConnectionState {
+    ConnectionState::Disconnected(DisconnectReason::NotStarted {
+        detail: detail.to_owned(),
+    })
+}
+
+/// A session that would run without NLA is refused with a notice before it asks for an
+/// account, so no tab opens and nothing is sent.
+#[test]
+fn a_policy_forbidding_tls_only_refuses_such_a_session_before_the_account_dialog() {
+    let mut rdp = RdpSessions {
+        gate: tls_only_forbidden(),
+        ..RdpSessions::default()
+    };
+    let mut windows = windows();
+
+    let _ = rdp.ask_account(Ok(target(RdpSecurity::TlsOnly)), None);
+    for message in [
+        prompt::Message::Username("alice".into()),
+        prompt::Message::Password("pw".into()),
+        prompt::Message::Submit,
+    ] {
+        let _ = rdp.update(Message::Prompt(message), &mut windows);
+    }
+    assert!(rdp.has_prompt(), "a notice, not an account dialog");
+    let tabs = |windows: &WindowModes| {
+        windows
+            .main_workspace()
+            .map_or(0, |workspace| workspace.tabs().count())
+    };
+    assert_eq!(tabs(&windows), 0, "nothing was opened");
+
+    let _ = rdp.update(Message::Prompt(prompt::Message::Dismiss), &mut windows);
+    assert!(!rdp.has_prompt());
+
+    // NLA is not affected.
+    let _ = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    assert_eq!(tabs(&windows), 1);
+}
+
+/// Fail closed at the start itself: a TLS-only session whose dialog was answered before the
+/// policy applied is not connected, with TLS only or with NLA instead.
+#[test]
+fn a_tls_only_session_is_not_started_while_the_policy_forbids_it() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tls = connect(&mut rdp, &mut windows, target(RdpSecurity::TlsOnly));
+    let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    rdp.gate = tls_only_forbidden();
+
+    for tab in [tls, nla] {
+        let _ = rdp.update(Message::StartDue { tab, generation: 1 }, &mut windows);
+    }
+
+    assert_eq!(
+        rdp.state(tls),
+        Some(&not_started(strings::RDP_TLS_ONLY_FORBIDDEN))
+    );
+    assert!(rdp.entries[&tls].session.is_none());
+    assert!(
+        rdp.entries[&tls].waiting.is_none(),
+        "the credentials are dropped"
+    );
+    assert_eq!(
+        rdp.state(nla),
+        Some(&not_started(strings::SESSION_NOT_AVAILABLE)),
+        "NLA passes the gate (this registry has no certificate trust to go on)"
+    );
+}
+
 /// 12-49: the status bar says whether the display holds the keyboard once the session is up
 /// and the display is the tab body, and says nothing before that.
 #[test]

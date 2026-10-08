@@ -14,9 +14,10 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DISPOSITION_DELETE, FILE_DISPOSITION_POSIX_SEMANTICS, FILE_INFORMATION_CLASS,
     FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
     FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformation,
-    FileDispositionInformationEx, FileRenameInformation, FileRenameInformationEx, NtCreateFile,
-    NtSetInformationFile,
+    FileDispositionInformationEx, FileFsFullSizeInformation, FileRenameInformation,
+    FileRenameInformationEx, NtCreateFile, NtQueryVolumeInformationFile, NtSetInformationFile,
 };
+use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
 use windows_sys::Win32::Foundation::{
     ERROR_NO_MORE_FILES, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED,
@@ -105,6 +106,31 @@ pub(super) fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
         return Err(io::Error::last_os_error());
     }
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+/// The total and caller-available bytes of the volume `file` is open on.
+pub(super) fn volume_bytes(file: &File) -> io::Result<(u64, u64)> {
+    let mut info = FILE_FS_FULL_SIZE_INFORMATION::default();
+    let mut io_status = IO_STATUS_BLOCK::default();
+    // SAFETY: `info` is the FILE_FS_FULL_SIZE_INFORMATION the FileFsFullSizeInformation class
+    // fills, and the size passed is its own; `io_status` is a local; `file` keeps the handle
+    // open for the call.
+    let status = unsafe {
+        NtQueryVolumeInformationFile(
+            file.as_raw_handle(),
+            &raw mut io_status,
+            (&raw mut info).cast(),
+            u32::try_from(size_of_val(&info)).unwrap_or(u32::MAX),
+            FileFsFullSizeInformation,
+        )
+    };
+    checked(status)?;
+    let unit = u64::from(info.SectorsPerAllocationUnit) * u64::from(info.BytesPerSector);
+    let bytes = |units: i64| u64::try_from(units).unwrap_or(0).saturating_mul(unit);
+    Ok((
+        bytes(info.TotalAllocationUnits),
+        bytes(info.CallerAvailableAllocationUnits),
+    ))
 }
 
 /// Deletes what `file` (opened with `DELETE`) is open on; a folder must be empty.

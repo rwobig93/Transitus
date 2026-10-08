@@ -40,6 +40,7 @@
 //! conversions.
 
 mod confined;
+mod volume;
 #[cfg(windows)]
 mod windows;
 
@@ -48,7 +49,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ironrdp_core::impl_as_any;
 use ironrdp_pdu::PduResult;
@@ -75,6 +76,9 @@ use ironrdp_rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp_svc::SvcMessage;
 
 use self::confined::{ConfinedRoot, Entry};
+use self::volume::{
+    BYTES_PER_SECTOR, SECTORS_PER_UNIT, VolumeProbe, VolumeSpace, VolumeSpaceCache,
+};
 
 /// The most bytes one read request returns (servers ask for 64 KiB at most in practice).
 pub const MAX_READ: u32 = 1024 * 1024;
@@ -96,13 +100,6 @@ const FILE_CREATED: u8 = 0x02;
 const FILE_DEVICE_DISK: u32 = 0x0000_0007;
 /// Seconds from 1601-01-01 (FILETIME) to 1970-01-01.
 const FILETIME_UNIX_OFFSET: u64 = 11_644_473_600;
-/// The volume size reported to the server: the real free space is not probed (no portable
-/// API in std), so the share looks like a 1 TiB volume with 512 GiB free.
-const VOLUME_UNITS: i64 = 256 * 1024 * 1024;
-const VOLUME_FREE_UNITS: i64 = VOLUME_UNITS / 2;
-const SECTORS_PER_UNIT: u32 = 8;
-const BYTES_PER_SECTOR: u32 = 512;
-
 fn status(code: u32) -> NtStatus {
     NtStatus::from(code)
 }
@@ -159,6 +156,12 @@ impl DriveShare {
     /// The drive name the server shows.
     pub fn name(&self) -> &str {
         &self.name
+    }
+}
+
+impl VolumeProbe for DriveShare {
+    fn probe(&self) -> Option<VolumeSpace> {
+        self.root.volume_space()
     }
 }
 
@@ -259,16 +262,24 @@ pub(crate) struct DriveBackend {
     share: DriveShare,
     next_id: u32,
     open: HashMap<u32, Handle>,
+    space: VolumeSpaceCache,
 }
 
 impl_as_any!(DriveBackend);
 
 impl DriveBackend {
     pub(crate) fn new(share: DriveShare) -> Self {
+        let probe = Box::new(share.clone());
+        Self::new_with_probe(share, probe)
+    }
+
+    /// A backend whose volume size comes from `probe`.
+    fn new_with_probe(share: DriveShare, probe: Box<dyn VolumeProbe>) -> Self {
         Self {
             share,
             next_id: 1,
             open: HashMap::new(),
+            space: VolumeSpaceCache::new(probe),
         }
     }
 
@@ -597,8 +608,9 @@ impl DriveBackend {
         }
     }
 
-    fn query_volume(&self, req: ServerDriveQueryVolumeInformationRequest) -> RdpdrPdu {
+    fn query_volume(&mut self, req: ServerDriveQueryVolumeInformationRequest) -> RdpdrPdu {
         let level = req.fs_info_class_lvl;
+        let units = self.space.current(Instant::now()).units();
         let buffer = if level == FileSystemInformationClassLevel::FILE_FS_VOLUME_INFORMATION {
             Some(FileSystemInformationClass::FileFsVolumeInformation(
                 FileFsVolumeInformation {
@@ -611,8 +623,8 @@ impl DriveBackend {
         } else if level == FileSystemInformationClassLevel::FILE_FS_SIZE_INFORMATION {
             Some(FileSystemInformationClass::FileFsSizeInformation(
                 FileFsSizeInformation {
-                    total_alloc_units: VOLUME_UNITS,
-                    available_alloc_units: VOLUME_FREE_UNITS,
+                    total_alloc_units: units.total,
+                    available_alloc_units: units.free,
                     sectors_per_alloc_unit: SECTORS_PER_UNIT,
                     bytes_per_sector: BYTES_PER_SECTOR,
                 },
@@ -620,9 +632,9 @@ impl DriveBackend {
         } else if level == FileSystemInformationClassLevel::FILE_FS_FULL_SIZE_INFORMATION {
             Some(FileSystemInformationClass::FileFsFullSizeInformation(
                 FileFsFullSizeInformation {
-                    total_alloc_units: VOLUME_UNITS,
-                    caller_available_alloc_units: VOLUME_FREE_UNITS,
-                    actual_available_alloc_units: VOLUME_FREE_UNITS,
+                    total_alloc_units: units.total,
+                    caller_available_alloc_units: units.free,
+                    actual_available_alloc_units: units.free,
                     sectors_per_alloc_unit: SECTORS_PER_UNIT,
                     bytes_per_sector: BYTES_PER_SECTOR,
                 },
@@ -1288,6 +1300,91 @@ mod tests {
             f.backend.open_at(&format!("\\{long}\\x")),
             Err(NtStatus::ACCESS_DENIED)
         );
+    }
+
+    #[derive(Debug)]
+    struct FakeProbe(Option<VolumeSpace>);
+
+    impl VolumeProbe for FakeProbe {
+        fn probe(&self) -> Option<VolumeSpace> {
+            self.0
+        }
+    }
+
+    impl DriveBackend {
+        /// What a volume query of `level` puts on the wire after the reply header and length.
+        fn volume_reply(&mut self, level: FileSystemInformationClassLevel) -> Vec<u8> {
+            let request = ServerDriveQueryVolumeInformationRequest {
+                device_io_request: io(0, MajorFunction::QueryVolumeInformation),
+                fs_info_class_lvl: level,
+            };
+            let request = ServerDriveIoRequest::ServerDriveQueryVolumeInformationRequest(request);
+            let bytes = ironrdp_core::encode_vec(&pdu(self.respond(request))).expect("encode");
+            bytes[20..].to_vec()
+        }
+    }
+
+    /// The reply bytes of a size query: the i64 counts, then the unit geometry.
+    fn size_reply(counts: &[i64]) -> Vec<u8> {
+        let mut bytes: Vec<u8> = counts
+            .iter()
+            .flat_map(|count| count.to_le_bytes())
+            .collect();
+        bytes.extend(SECTORS_PER_UNIT.to_le_bytes());
+        bytes.extend(BYTES_PER_SECTOR.to_le_bytes());
+        bytes
+    }
+
+    fn backend_with(probe: Option<VolumeSpace>) -> (tempfile::TempDir, DriveBackend) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let share = DriveShare::new(dir.path()).expect("share");
+        (
+            dir,
+            DriveBackend::new_with_probe(share, Box::new(FakeProbe(probe))),
+        )
+    }
+
+    #[test]
+    fn the_volume_queries_report_the_probed_space() {
+        // 100 units of 4096 bytes in all, 30 and a half free.
+        let space = VolumeSpace::probed(4096 * 100, 4096 * 30 + 2048);
+        let (_dir, mut backend) = backend_with(space);
+        assert_eq!(
+            backend.volume_reply(FileSystemInformationClassLevel::FILE_FS_SIZE_INFORMATION),
+            size_reply(&[100, 30])
+        );
+        assert_eq!(
+            backend.volume_reply(FileSystemInformationClassLevel::FILE_FS_FULL_SIZE_INFORMATION),
+            size_reply(&[100, 30, 30])
+        );
+    }
+
+    #[test]
+    fn a_failing_probe_leaves_the_fixed_volume_size() {
+        let (_dir, mut backend) = backend_with(None);
+        let fixed = [256 * 1024 * 1024, 128 * 1024 * 1024];
+        assert_eq!(
+            backend.volume_reply(FileSystemInformationClassLevel::FILE_FS_SIZE_INFORMATION),
+            size_reply(&fixed)
+        );
+        assert_eq!(
+            backend.volume_reply(FileSystemInformationClassLevel::FILE_FS_FULL_SIZE_INFORMATION),
+            size_reply(&[fixed[0], fixed[1], fixed[1]])
+        );
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_share_probe_reads_the_volume_of_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let share = DriveShare::new(dir.path()).expect("share");
+        let units = share.probe().expect("a probe of the temp volume").units();
+        assert!(units.total > 0 && units.free > 0 && units.free <= units.total);
+        assert_ne!(units, VolumeSpace::FALLBACK.units());
+        // The real backend sends what the probe reads, not the fixed size.
+        let mut backend = DriveBackend::new(share);
+        let reply = backend.volume_reply(FileSystemInformationClassLevel::FILE_FS_SIZE_INFORMATION);
+        assert_eq!(reply[..8], units.total.to_le_bytes());
     }
 
     /// The names in `dir` with the contents of the files among them.

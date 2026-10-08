@@ -81,6 +81,7 @@ use self::keys::{Reach, Span, TreeKey};
 use self::model::{Change, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel};
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
+use crate::dialogs::session_editor::SessionInfo;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::windows::FromWindow;
@@ -354,6 +355,14 @@ impl SessionTree {
             notice: None,
             visible: false,
         }
+    }
+
+    /// The saved sessions as the session editor's jump host picker lists them, or `None` when
+    /// the panel does not hold a current copy of the store: still loading, failed, or hidden
+    /// and so not applying the watcher's changes.
+    pub fn session_index(&self) -> Option<Vec<SessionInfo>> {
+        (matches!(self.load, LoadState::Ready { .. }) && self.visible)
+            .then(|| self.model.session_index())
     }
 
     /// Opens the session and folder stores under `data_dir`, starts watching them and returns
@@ -2201,6 +2210,30 @@ mod tests {
             })
             .expect("outside delete");
         assert!(h.tick_until(|h| !h.names().contains(&"    scripted".to_owned())));
+    }
+
+    #[test]
+    fn the_session_index_follows_the_store_and_is_withheld_when_the_copy_may_be_stale() {
+        let (lab, core, a, _) = lab_fixture();
+        assert!(
+            SessionTree::new().session_index().is_none(),
+            "no store is open"
+        );
+        let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
+        let index = h.tree.session_index().expect("loaded and shown");
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].name, "alpha");
+        assert_eq!(index[0].id, a.id);
+
+        let scripted = session("scripted", core.id, "10.9.9.9", &[]);
+        h.outside().save_session(&scripted).expect("outside save");
+        assert!(h.tick_until(|h| h.tree.session_index().is_some_and(|i| i.len() == 2)));
+
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, false);
+        assert!(
+            h.tree.session_index().is_none(),
+            "a hidden panel is not polling"
+        );
     }
 
     #[test]

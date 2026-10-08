@@ -32,6 +32,7 @@ use std::ops::Range;
 
 use transitus_core::model::{Folder, FolderId, ProtocolConfig, Session, SessionId};
 
+use crate::dialogs::session_editor::SessionInfo;
 use crate::strings;
 
 /// The longest name, in characters, that the UI accepts for a folder or session.
@@ -254,6 +255,14 @@ impl TreeModel {
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.sessions.get(&id).map(|entry| &entry.session)
+    }
+
+    /// Every session as the session editor's jump host picker lists it, in no set order.
+    pub fn session_index(&self) -> Vec<SessionInfo> {
+        self.sessions
+            .values()
+            .map(|entry| SessionInfo::of(&entry.session))
+            .collect()
     }
 
     pub fn contains(&self, node: NodeId) -> bool {

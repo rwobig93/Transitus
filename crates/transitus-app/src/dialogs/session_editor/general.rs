@@ -12,7 +12,8 @@
 //!
 //! # Jump host
 //!
-//! The picker offers the other saved sessions. Choosing one that is this session, that no
+//! The picker lists the chosen session and at most `MAX_JUMP_SESSIONS` of the other saved
+//! sessions, narrowed by a filter box on name or host. Choosing one that is this session, that no
 //! longer exists, or whose own chain of jump hosts leads back here is refused
 //! ([`ErrorKind::JumpSelf`], [`ErrorKind::JumpMissing`], [`ErrorKind::JumpLoop`]). An HTTP or
 //! SOCKS proxy already stored on the session is kept as it is ([`JumpDraft::Kept`]) and can be
@@ -29,10 +30,11 @@ use transitus_core::model::{
 use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
-use super::store::{EditorContext, References, jump_loops};
+use super::store::{EditorContext, References, SessionInfo, jump_loops};
 use super::terminal::{self, TerminalForm};
 use super::{Message, NAME_ID};
 use crate::panels::session_tree::validate_name;
+use crate::settings_screen::RowState;
 use crate::strings;
 
 /// The longest host name DNS allows.
@@ -323,13 +325,25 @@ pub fn credential_options(
     options
 }
 
-/// The jump host choices: direct, the kept proxy if the session has one, and every other saved
-/// session.
+/// The most saved sessions the jump host picker lists at once, however many exist.
+const MAX_JUMP_SESSIONS: usize = 20;
+
+/// What the jump host picker offers for a filter.
+pub struct JumpChoices {
+    pub options: Vec<Choice<JumpDraft>>,
+    /// How many matching sessions the list leaves out.
+    pub hidden: usize,
+}
+
+/// The jump host choices: direct, the kept proxy if the session has one, the chosen session,
+/// and the other saved sessions whose name or host contains `filter`, up to
+/// [`MAX_JUMP_SESSIONS`] sessions in all.
 pub fn jump_options(
     form: &GeneralForm,
     id: SessionId,
     context: &EditorContext,
-) -> Vec<Choice<JumpDraft>> {
+    filter: &str,
+) -> JumpChoices {
     let mut options = vec![Choice {
         value: JumpDraft::None,
         label: strings::EDITOR_NO_JUMP.to_owned(),
@@ -340,34 +354,56 @@ pub fn jump_options(
             label: strings::EDITOR_JUMP_KEPT_PROXY.to_owned(),
         });
     }
-    options.extend(
-        context
-            .sessions
-            .iter()
-            .filter(|session| session.id != id)
-            .map(|session| Choice {
-                value: JumpDraft::Session(session.id),
-                label: strings::session_option_label(&session.name, &session.host),
-            }),
-    );
-    if let JumpDraft::Session(selected) = form.jump
-        && selected != id
-        && !context
-            .sessions
-            .iter()
-            .any(|session| session.id == selected)
-    {
-        options.push(Choice {
-            value: JumpDraft::Session(selected),
-            label: strings::EDITOR_JUMP_MISSING.to_owned(),
-        });
+    let choice = |session: &SessionInfo| Choice {
+        value: JumpDraft::Session(session.id),
+        label: strings::session_option_label(&session.name, &session.host),
+    };
+    let selected = match form.jump {
+        JumpDraft::Session(selected) if selected != id => Some(selected),
+        _ => None,
+    };
+    let mut listed = 0;
+    if let Some(selected) = selected {
+        options.push(
+            context
+                .sessions
+                .iter()
+                .find(|session| session.id == selected)
+                .map_or_else(
+                    || Choice {
+                        value: JumpDraft::Session(selected),
+                        label: strings::EDITOR_JUMP_MISSING.to_owned(),
+                    },
+                    choice,
+                ),
+        );
+        listed += 1;
     }
-    options
+    let needle = filter.trim().to_lowercase();
+    let mut hidden = 0;
+    for session in context
+        .sessions
+        .iter()
+        .filter(|session| session.id != id && Some(session.id) != selected)
+        .filter(|session| session.matches(&needle))
+    {
+        if listed < MAX_JUMP_SESSIONS {
+            options.push(choice(session));
+            listed += 1;
+        } else {
+            hidden += 1;
+        }
+    }
+    JumpChoices { options, hidden }
 }
 
 // ---- view ----
 
-pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
+pub fn view<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+    jump_filter: &str,
+) -> Element<'a, Message> {
     let form = fields.form;
     let general = form.general();
     let is_network = general.protocol.is_network();
@@ -477,19 +513,39 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
     }
 
     if is_network {
-        let jumps = jump_options(general, form.id(), context);
+        let jumps = jump_options(general, form.id(), context, jump_filter);
+        let hidden = jumps.hidden;
         let shown_jump = jumps
+            .options
             .iter()
             .find(|choice| choice.value == general.jump)
             .map(|choice| choice.label.clone())
             .unwrap_or_default();
         let current_jump = general.jump;
+        let filter = jump_filter.to_owned();
         content = content.push(fields.row(
             FieldId::Jump,
             strings::EDITOR_LABEL_JUMP,
             shown_jump,
-            move || choice_list(jumps, Some(&current_jump), |v| Message::Edit(Edit::Jump(v))),
+            move || {
+                column![
+                    text_input(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
+                        .on_input(Message::JumpFilter),
+                    choice_list(jumps.options, Some(&current_jump), |v| {
+                        Message::Edit(Edit::Jump(v))
+                    }),
+                ]
+                .spacing(4)
+                .into()
+            },
         ));
+        if hidden > 0 && form.field_state(FieldId::Jump) == RowState::Editable {
+            content = content.push(
+                text(strings::editor_jump_more(hidden))
+                    .size(12)
+                    .style(crate::theme::secondary_text),
+            );
+        }
     }
 
     if TerminalForm::applies_to(general.protocol) {
@@ -800,10 +856,108 @@ mod tests {
         let ctx = context(&[("me", me), ("other", other)], Vec::new());
         let form = GeneralForm::new_session(None);
 
-        let options = jump_options(&form, me, &ctx);
+        let options = jump_options(&form, me, &ctx, "");
 
-        let values: Vec<JumpDraft> = options.iter().map(|o| o.value).collect();
+        let values: Vec<JumpDraft> = options.options.iter().map(|o| o.value).collect();
         assert_eq!(values, vec![JumpDraft::None, JumpDraft::Session(other)]);
+        assert_eq!(options.hidden, 0);
+    }
+
+    /// `count` sessions named `host-N` on `N.lab.example`, sorted by name as the context holds
+    /// them.
+    fn many_sessions(count: usize) -> EditorContext {
+        EditorContext {
+            sessions: (0..count)
+                .map(|n| SessionInfo {
+                    id: SessionId::random(),
+                    name: format!("sw-{n:04}"),
+                    host: format!("Core{n}.lab.example"),
+                    jump: None,
+                })
+                .collect(),
+            ..EditorContext::default()
+        }
+    }
+
+    fn jump_values(choices: &JumpChoices) -> Vec<JumpDraft> {
+        choices.options.iter().map(|choice| choice.value).collect()
+    }
+
+    #[test]
+    fn the_jump_picker_lists_at_most_twenty_sessions_and_counts_the_rest() {
+        let ctx = many_sessions(500);
+        let form = GeneralForm::new_session(None);
+
+        let choices = jump_options(&form, SessionId::random(), &ctx, "");
+
+        let sessions = jump_values(&choices)
+            .into_iter()
+            .filter(|value| matches!(value, JumpDraft::Session(_)))
+            .count();
+        assert_eq!(sessions, 20);
+        assert_eq!(choices.hidden, 480);
+    }
+
+    #[test]
+    fn the_jump_filter_matches_name_or_host_ignoring_case() {
+        let ctx = many_sessions(500);
+        let form = GeneralForm::new_session(None);
+        let me = SessionId::random();
+
+        let by_host = jump_options(&form, me, &ctx, "  CORE437.LAB ");
+        assert_eq!(
+            jump_values(&by_host),
+            vec![JumpDraft::None, JumpDraft::Session(ctx.sessions[437].id)]
+        );
+        assert_eq!(by_host.hidden, 0);
+
+        let by_name = jump_options(&form, me, &ctx, "sw-0012");
+        assert_eq!(
+            jump_values(&by_name),
+            vec![JumpDraft::None, JumpDraft::Session(ctx.sessions[12].id)]
+        );
+
+        let none = jump_options(&form, me, &ctx, "no such session");
+        assert_eq!(jump_values(&none), vec![JumpDraft::None]);
+
+        let many = jump_options(&form, me, &ctx, "core4");
+        assert_eq!(many.hidden, 111 - 20, "core4, core40..49, core400..499");
+    }
+
+    #[test]
+    fn the_chosen_jump_host_comes_first_whatever_the_filter_and_counts_toward_the_limit() {
+        let ctx = many_sessions(500);
+        let chosen = ctx.sessions[300].id;
+        let mut form = GeneralForm::new_session(None);
+        form.jump = JumpDraft::Session(chosen);
+
+        let unfiltered = jump_options(&form, SessionId::random(), &ctx, "");
+        assert_eq!(jump_values(&unfiltered)[1], JumpDraft::Session(chosen));
+        assert_eq!(unfiltered.options.len(), 1 + 20);
+        assert_eq!(unfiltered.hidden, 500 - 20);
+
+        let narrowed = jump_options(&form, SessionId::random(), &ctx, "sw-0001");
+        assert_eq!(jump_values(&narrowed)[1], JumpDraft::Session(chosen));
+        assert_eq!(
+            jump_values(&narrowed)
+                .iter()
+                .filter(|value| **value == JumpDraft::Session(chosen))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_chosen_jump_host_missing_from_the_index_is_kept_and_labelled() {
+        let ctx = many_sessions(3);
+        let gone = SessionId::random();
+        let mut form = GeneralForm::new_session(None);
+        form.jump = JumpDraft::Session(gone);
+
+        let choices = jump_options(&form, SessionId::random(), &ctx, "");
+
+        assert_eq!(jump_values(&choices)[1], JumpDraft::Session(gone));
+        assert_eq!(choices.options[1].label, strings::EDITOR_JUMP_MISSING);
     }
 
     #[test]

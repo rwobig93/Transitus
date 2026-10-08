@@ -49,6 +49,8 @@ pub struct EditorState {
     show_errors: bool,
     confirm_discard: bool,
     save_error: Option<String>,
+    /// What the jump host picker is narrowed to; view state, not part of the form.
+    jump_filter: String,
 }
 
 impl EditorState {
@@ -60,6 +62,7 @@ impl EditorState {
             show_errors: false,
             confirm_discard: false,
             save_error: None,
+            jump_filter: String::new(),
         }
     }
 
@@ -73,6 +76,14 @@ impl EditorState {
 
     pub fn tab(&self) -> Tab {
         self.tab
+    }
+
+    pub fn jump_filter(&self) -> &str {
+        &self.jump_filter
+    }
+
+    pub fn set_jump_filter(&mut self, filter: String) {
+        self.jump_filter = filter;
     }
 
     pub fn is_confirming_discard(&self) -> bool {
@@ -183,12 +194,12 @@ mod tests {
     use super::*;
 
     fn open_new(store: &EditorStore, folder: Option<FolderId>, policy: FieldPolicy) -> EditorState {
-        let data = store.load_data(None).expect("load");
+        let data = store.load_data(None, None).expect("load");
         EditorState::new(SessionForm::new_session(folder, policy), data.context)
     }
 
     fn open_edit(store: &EditorStore, id: SessionId, policy: FieldPolicy) -> EditorState {
-        let data = store.load_data(Some(id)).expect("load");
+        let data = store.load_data(Some(id), None).expect("load");
         let session = data.session.expect("stored session");
         EditorState::new(SessionForm::from_session(&session, policy), data.context)
     }

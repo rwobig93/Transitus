@@ -986,6 +986,13 @@ pub fn editor_error(error: &EditorError) -> String {
     }
 }
 
+// Session editor: jump host filter
+pub const EDITOR_JUMP_FILTER_PLACEHOLDER: &str = "Filter by name or host";
+
+pub fn editor_jump_more(hidden: usize) -> String {
+    format!("{hidden} more, refine the filter")
+}
+
 // Session editor: forwarding (17-71)
 pub const EDITOR_GROUP_FORWARDING: &str = "Forwarding";
 pub const EDITOR_LABEL_FORWARDS: &str = "Port forwards";

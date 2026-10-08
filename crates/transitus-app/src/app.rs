@@ -1092,26 +1092,36 @@ impl App {
                 Task::batch([focus, self.session_effects(effects)])
             }
             session_tree::Action::Edit(id) => {
-                let (credentials, policy) = self.session_editor_inputs();
+                let (credentials, policy, index) = self.session_editor_inputs();
                 self.session_editor
-                    .open_edit(id, credentials, policy)
+                    .open_edit(id, credentials, policy, index)
                     .map(Message::SessionEditor)
             }
             session_tree::Action::NewSession { folder } => {
-                let (credentials, policy) = self.session_editor_inputs();
+                let (credentials, policy, index) = self.session_editor_inputs();
                 self.session_editor
-                    .open_new(folder, credentials, policy)
+                    .open_new(folder, credentials, policy, index)
                     .map(Message::SessionEditor)
             }
         }
     }
 
     /// What the session editor needs from the rest of the app: the vault's credential ids for
-    /// its picker, and the fields the administrator policy locks.
-    fn session_editor_inputs(&self) -> (Vec<CredentialRef>, FieldPolicy) {
+    /// its picker, the fields the administrator policy locks, and the session tree's index of the
+    /// saved sessions for the jump host picker (`None` while the tree has no current copy).
+    fn session_editor_inputs(
+        &self,
+    ) -> (
+        Vec<CredentialRef>,
+        FieldPolicy,
+        Option<Vec<session_editor::SessionInfo>>,
+    ) {
         (
             self.session_lock.credential_refs(),
             FieldPolicy::from_settings(self.settings.locked()),
+            self.panels
+                .host::<SessionTree>(&SessionTree::panel_id())
+                .and_then(SessionTree::session_index),
         )
     }
 
@@ -1502,7 +1512,7 @@ mod tests {
             },
         );
 
-        let (credentials, policy) = app.session_editor_inputs();
+        let (credentials, policy, _) = app.session_editor_inputs();
 
         assert!(credentials.is_empty(), "no vault is attached");
         assert!(!policy.allows(session_editor::FieldId::Jump));

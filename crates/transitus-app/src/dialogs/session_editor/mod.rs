@@ -68,7 +68,7 @@ pub use self::form::FieldId;
 pub use self::form::{ErrorKind, FieldPolicy};
 pub use self::protocol_tabs::ProtocolKind;
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
-pub use self::store::EditorError;
+pub use self::store::{EditorError, SessionInfo};
 
 /// The dialog's width.
 const DIALOG_WIDTH: f32 = 640.0;
@@ -98,6 +98,8 @@ pub enum Message {
     },
     Tab(Tab),
     Edit(Edit),
+    /// The text that narrows the jump host picker; not part of the session.
+    JumpFilter(String),
     Save,
     /// Cancel or close; asks first when there are unsaved changes.
     Cancel,
@@ -147,14 +149,17 @@ impl SessionEditor {
     }
 
     /// Opens the dialog for a new session, in `folder` when given. `credentials` are the vault's
-    /// credential ids for the picker and `policy` the fields the administrator locks.
+    /// credential ids for the picker and `policy` the fields the administrator locks. `index` is
+    /// the saved sessions the caller holds, which spares the dialog reading every session file;
+    /// `None` makes it read them.
     pub fn open_new(
         &mut self,
         folder: Option<FolderId>,
         credentials: Vec<CredentialRef>,
         policy: FieldPolicy,
+        index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
-        self.open(Target::New(folder), credentials, policy)
+        self.open(Target::New(folder), credentials, policy, index)
     }
 
     /// Opens the dialog to edit the stored session `id`.
@@ -163,8 +168,9 @@ impl SessionEditor {
         id: SessionId,
         credentials: Vec<CredentialRef>,
         policy: FieldPolicy,
+        index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
-        self.open(Target::Edit(id), credentials, policy)
+        self.open(Target::Edit(id), credentials, policy, index)
     }
 
     fn open(
@@ -172,6 +178,7 @@ impl SessionEditor {
         target: Target,
         credentials: Vec<CredentialRef>,
         policy: FieldPolicy,
+        index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
         self.generation += 1;
         let generation = self.generation;
@@ -205,7 +212,7 @@ impl SessionEditor {
                 Arc::new(
                     EditorStore::open(&dir)
                         .map_err(EditorError::from)
-                        .and_then(|store| store.load_data(edit)),
+                        .and_then(|store| store.load_data(edit, index)),
                 )
             },
             move |result| Message::Loaded { generation, result },
@@ -241,6 +248,10 @@ impl SessionEditor {
             }
             (DialogState::Ready(state), Message::Edit(edit)) => {
                 state.edit(edit);
+                false
+            }
+            (DialogState::Ready(state), Message::JumpFilter(filter)) => {
+                state.set_jump_filter(filter);
                 false
             }
             (DialogState::Ready(state), Message::Save) => match self.data_dir.as_deref() {
@@ -419,7 +430,7 @@ fn ready_view(state: &EditorState) -> Element<'_, Message> {
         errors: &errors,
     };
     let content: Element<'_, Message> = match state.tab() {
-        Tab::General => general::view(&fields, state.context()),
+        Tab::General => general::view(&fields, state.context(), state.jump_filter()),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
     };
 
@@ -479,7 +490,7 @@ mod tests {
 
     fn loaded(editor: &mut SessionEditor, store: &EditorStore, edit: Option<SessionId>) {
         let generation = editor.generation;
-        let result = Arc::new(store.load_data(edit));
+        let result = Arc::new(store.load_data(edit, None));
         let _ = editor.update(Message::Loaded { generation, result });
     }
 
@@ -490,7 +501,7 @@ mod tests {
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
 
-        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
         assert!(editor.state().is_none(), "loading");
         loaded(&mut editor, &store, None);
         assert!(editor.state().is_some());
@@ -515,7 +526,7 @@ mod tests {
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
-        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
         loaded(&mut editor, &store, None);
 
         let _ = editor.update(Message::Save);
@@ -531,13 +542,13 @@ mod tests {
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
-        let _first = editor.open_edit(sw.id, Vec::new(), FieldPolicy::default());
+        let _first = editor.open_edit(sw.id, Vec::new(), FieldPolicy::default(), None);
         let stale = editor.generation;
-        let _second = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        let _second = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
 
         let _ = editor.update(Message::Loaded {
             generation: stale,
-            result: Arc::new(store.load_data(Some(sw.id))),
+            result: Arc::new(store.load_data(Some(sw.id), None)),
         });
 
         assert!(
@@ -553,12 +564,12 @@ mod tests {
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
         let missing = SessionId::random();
-        let _load = editor.open_edit(missing, Vec::new(), FieldPolicy::default());
+        let _load = editor.open_edit(missing, Vec::new(), FieldPolicy::default(), None);
 
         let generation = editor.generation;
         let _ = editor.update(Message::Loaded {
             generation,
-            result: Arc::new(store.load_data(Some(missing))),
+            result: Arc::new(store.load_data(Some(missing), None)),
         });
         assert!(matches!(
             editor.dialog.as_ref().map(|d| &d.state),
@@ -573,7 +584,7 @@ mod tests {
     fn without_a_data_dir_the_dialog_reports_the_store_as_unavailable() {
         let mut editor = SessionEditor::default();
 
-        let _task = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        let _task = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
 
         assert!(matches!(
             editor.dialog.as_ref().map(|d| &d.state),
@@ -588,7 +599,7 @@ mod tests {
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
         let credential = CredentialRef::random();
-        let _load = editor.open_new(Some(lab.id), vec![credential], FieldPolicy::default());
+        let _load = editor.open_new(Some(lab.id), vec![credential], FieldPolicy::default(), None);
         loaded(&mut editor, &store, None);
 
         let state = editor.state().expect("ready");
@@ -602,7 +613,7 @@ mod tests {
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
-        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
         loaded(&mut editor, &store, None);
         for kind in protocol_tabs::ProtocolKind::ALL {
             let _ = editor.update(Message::Edit(Edit::Kind(kind)));
@@ -642,7 +653,7 @@ mod tests {
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
-        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
         loaded(&mut editor, &store, None);
         let _ = editor.update(Message::Edit(Edit::Name("tty".to_owned())));
         let _ = editor.update(Message::Edit(Edit::Kind(
@@ -684,7 +695,7 @@ mod tests {
         let (dir, store) = store_with(std::slice::from_ref(lab), &[]);
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
-        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
         loaded(&mut editor, &store, None);
         (dir, editor)
     }
@@ -790,7 +801,7 @@ mod tests {
     #[test]
     fn a_failed_dialog_closes_with_enter_or_escape_and_starts_on_close() {
         let mut editor = SessionEditor::default();
-        let _task = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        let _task = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
         assert!(matches!(
             editor.dialog.as_ref().map(|d| &d.state),
             Some(DialogState::Failed(_))
@@ -824,7 +835,7 @@ mod tests {
         let (dir, _store) = store_with(std::slice::from_ref(&lab), &[]);
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
-        let _load = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        let _load = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
         let dialog = editor.dialog.as_ref().expect("open");
         assert!(matches!(dialog.state, DialogState::Loading));
         assert_eq!(dialog.initial_focus().units(), 0);
@@ -886,8 +897,8 @@ mod tests {
         assert_eq!(telnet, ssh);
         assert_eq!(
             serial,
-            ssh - 3,
-            "no host, port or jump host, but the terminal group"
+            ssh - 4,
+            "no host, port or jump host (its filter and its picker), but the terminal group"
         );
 
         let mut ui = view(&editor);
@@ -901,6 +912,23 @@ mod tests {
     }
 
     #[test]
+    fn the_jump_filter_narrows_the_picker_without_touching_the_session() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let before = view(&editor).focusables().len();
+
+        let _ = editor.update(Message::JumpFilter("bastion".to_owned()));
+
+        let state = editor.state().expect("still open");
+        assert_eq!(state.jump_filter(), "bastion");
+        assert!(
+            !state.form().is_dirty(),
+            "the filter is not part of the session"
+        );
+        assert_eq!(view(&editor).focusables().len(), before);
+    }
+
+    #[test]
     fn closing_gives_focus_back_to_what_had_it_before_the_dialog_opened() {
         let lab = folder("Lab", None);
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
@@ -908,9 +936,9 @@ mod tests {
         editor.set_data_dir(dir.path());
 
         // Opening asks what has focus (and loads); opening again over it does not ask again.
-        let first = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        let first = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
         assert_eq!(first.units(), 2, "capture and load");
-        let again = editor.open_new(None, Vec::new(), FieldPolicy::default());
+        let again = editor.open_new(None, Vec::new(), FieldPolicy::default(), None);
         assert_eq!(again.units(), 1, "load only");
         loaded(&mut editor, &store, None);
 

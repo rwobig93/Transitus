@@ -3041,6 +3041,23 @@ mod tests {
         assert_eq!(probe.focused(), None);
     }
 
+    #[tokio::test]
+    async fn moving_focus_to_the_workspace_unfocuses_the_path_input() {
+        use crate::panels::focus_probe::{focus_round_trip, named};
+
+        let rig = Rig::new().await;
+        let (held, after) = focus_round_trip(rig.panel, Slot::Bottom);
+
+        assert_eq!(
+            held,
+            Some(named(format!(
+                "sftp-path-local-{}",
+                SftpKey::new("one").panel_id()
+            )))
+        );
+        assert_eq!(after, None);
+    }
+
     // ---- Keyboard: the panel's own view, driven by real key events ----
 
     use iced::keyboard::key::Named;

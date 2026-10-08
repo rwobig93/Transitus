@@ -32,8 +32,11 @@
 //! `App::boot` calls so panels that start visible hear about it. A hook may return a `Task`,
 //! for example to focus a text input. A panel that can take keyboard input implements
 //! `focus_changed(true)` with an `operation::focus` on its first control (give it an `Id`), or F6
-//! would leave no widget focused; losing focus needs no task. The framework marks the focused
-//! panel with a `>` before the title and a 2 px frame (`view::panel_header`, `focus_frame`).
+//! would leave no widget focused. Losing focus needs no task: `sync` unfocuses every widget
+//! itself when a panel loses focus (so a text field does not keep the keys the workspace is
+//! meant to get) and runs that before the next panel's `focus_changed(true)` task. The framework
+//! marks the focused panel with a `>` before the title and a 2 px frame (`view::panel_header`,
+//! `focus_frame`).
 //!
 //! # What the framework guarantees
 //!
@@ -86,6 +89,7 @@ use dock::{Dock, DockError};
 use state::{LayoutStore, PanelLayout};
 
 use crate::strings;
+use crate::widgets::focus_ops::unfocus_all;
 use crate::windows::FromWindow;
 
 /// A side of the workspace that hosts panels.
@@ -458,14 +462,27 @@ impl<M: Send + 'static> Panels<M> {
         self.notified_visible = visible;
         self.notified_focus = focus;
 
-        let tasks = events.into_iter().filter_map(|(id, event)| {
-            let host = self.hosts.iter_mut().find(|host| host.id() == id)?;
-            Some(match event {
-                Event::Visible(visible) => host.visibility_changed(visible),
-                Event::Focused(focused) => host.focus_changed(focused),
-            })
-        });
-        Task::batch(tasks.collect::<Vec<_>>())
+        let mut hooks = Vec::new();
+        let mut gained = Vec::new();
+        let mut lost = false;
+        for (id, event) in events {
+            let Some(host) = self.hosts.iter_mut().find(|host| host.id() == id) else {
+                continue;
+            };
+            match event {
+                Event::Visible(visible) => hooks.push(host.visibility_changed(visible)),
+                Event::Focused(false) => {
+                    lost = true;
+                    hooks.push(host.focus_changed(false));
+                }
+                Event::Focused(true) => gained.push(host.focus_changed(true)),
+            }
+        }
+        // The old panel's widgets are unfocused before the new panel's focus lands: run side by
+        // side the two could finish the other way round and leave nothing focused.
+        let unfocus = if lost { unfocus_all() } else { Task::none() };
+        hooks.push(unfocus.chain(Task::batch(gained)));
+        Task::batch(hooks)
     }
 
     /// Moves keyboard focus from a panel back to the workspace, as when the user clicks into
@@ -779,6 +796,91 @@ mod tests {
             "the workspace does not resize when the overlay opens or closes"
         );
         assert!(hidden.extent() < docked_extent);
+    }
+
+    /// A panel with one text field that takes focus when the panel does. Like the real panels
+    /// it returns no task when it loses focus.
+    struct Field {
+        name: &'static str,
+        slots: Vec<Slot>,
+    }
+
+    impl Field {
+        fn new(name: &'static str) -> Self {
+            Self {
+                name,
+                slots: Slot::ALL.to_vec(),
+            }
+        }
+    }
+
+    impl PanelHost<()> for Field {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.name)
+        }
+        fn title(&self) -> &str {
+            self.name
+        }
+        fn icon(&self) -> &str {
+            "F"
+        }
+        fn slots(&self) -> &[Slot] {
+            &self.slots
+        }
+        fn view(&self) -> Element<'_, ()> {
+            iced::widget::text_input("", "").id(self.name).into()
+        }
+        fn focus_changed(&mut self, focused: bool) -> Task<()> {
+            if focused {
+                iced::widget::operation::focus(self.name)
+            } else {
+                Task::none()
+            }
+        }
+    }
+
+    #[test]
+    fn a_panel_that_loses_focus_to_the_workspace_loses_its_focused_text_field() {
+        use super::focus_probe::{focus_round_trip, named};
+
+        let (held, after) = focus_round_trip(Field::new("a"), Slot::Left);
+
+        assert_eq!(held, Some(named("a")));
+        assert_eq!(after, None, "typing no longer reaches the panel's field");
+    }
+
+    #[test]
+    fn focus_moving_between_panels_unfocuses_the_old_field_before_focusing_the_new_one() {
+        use super::focus_probe::{Probe, named};
+
+        let mut panels = Panels::<()>::default();
+        for name in ["a", "b"] {
+            panels
+                .register(Field::new(name), Slot::Left)
+                .expect("register");
+        }
+        let first = panels.update(Message::FocusNext);
+        let second = panels.update(Message::FocusNext);
+        let unchanged = panels.sync();
+        let fields = |name| panels.host::<Field>(&id(name)).expect("field").view();
+        let mut probe = Probe::new(iced::widget::column![fields("a"), fields("b")].into());
+
+        assert_eq!(probe.apply(first), 1);
+        assert_eq!(probe.focused(), Some(named("a")));
+
+        assert_eq!(probe.apply(second), 2, "one unfocus, then one focus");
+        assert_eq!(
+            probe.focused(),
+            Some(named("b")),
+            "the unfocus of a must not run after the focus of b"
+        );
+
+        assert_eq!(
+            probe.apply(unchanged),
+            0,
+            "no change of focus, no widget work"
+        );
+        assert_eq!(probe.focused(), Some(named("b")));
     }
 
     #[test]

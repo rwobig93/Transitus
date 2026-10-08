@@ -3924,6 +3924,18 @@ mod tests {
     }
 
     #[test]
+    fn moving_focus_to_the_workspace_unfocuses_the_search_box() {
+        use crate::panels::focus_probe::focus_round_trip;
+
+        let (h, ..) = move_fixture();
+        let (held, after) =
+            focus_round_trip::<crate::app::Message, _>(h.tree, crate::panels::Slot::Left);
+
+        assert_eq!(held, Some(named(SEARCH_ID)));
+        assert_eq!(after, None);
+    }
+
+    #[test]
     fn the_context_menu_strip_is_a_tab_stop_before_the_list() {
         let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));

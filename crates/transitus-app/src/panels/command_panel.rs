@@ -1733,4 +1733,15 @@ mod tests {
         assert_eq!(probe.apply(gained), 1);
         assert_eq!(probe.focused(), Some(named("command-panel-input")));
     }
+
+    #[test]
+    fn moving_focus_to_the_workspace_unfocuses_the_command_input() {
+        use crate::panels::focus_probe::{focus_round_trip, named};
+
+        let (panel, ..) = fake_tabs(1);
+        let (held, after) = focus_round_trip(panel, Slot::Bottom);
+
+        assert_eq!(held, Some(named("command-panel-input")));
+        assert_eq!(after, None);
+    }
 }

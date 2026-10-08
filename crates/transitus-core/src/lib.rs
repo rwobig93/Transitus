@@ -6,6 +6,7 @@ pub mod button_bar;
 pub mod logging;
 pub mod model;
 pub mod paths;
+pub mod profiles;
 pub mod settings;
 pub mod storage;
 pub mod variables;

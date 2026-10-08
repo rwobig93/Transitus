@@ -20,6 +20,7 @@
 use iced::widget::{Column, button, column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::SshConfigProfile;
+use transitus_core::profiles::ProfileValidator;
 use transitus_ssh::algorithms::{
     AlgorithmCatalog, AlgorithmInfo, AlgorithmKind, IssueKind, ProfileIssue,
 };
@@ -39,6 +40,24 @@ pub const LISTS: [AlgorithmKind; 5] = [
     AlgorithmKind::Mac,
     AlgorithmKind::Compression,
 ];
+
+/// The save-time gate of 5-3 as the core store's validator: a profile reaches the store only when
+/// [`AlgorithmProfile::from_core`] accepts it.
+pub struct AlgorithmValidator;
+
+impl ProfileValidator<SshConfigProfile> for AlgorithmValidator {
+    fn validate(&self, profile: &SshConfigProfile) -> Result<(), Vec<String>> {
+        AlgorithmProfile::from_core(profile)
+            .map(drop)
+            .map_err(|error| {
+                error
+                    .issues
+                    .iter()
+                    .map(|issue| strings::ssh_problem(issue.kind, &issue.name, &issue.problem))
+                    .collect()
+            })
+    }
+}
 
 /// One change made in the editor. Indexes are positions in the list of `kind`; an edit that
 /// does not fit (out of range, not a listed kind, a name that is not on offer) is ignored.
@@ -313,14 +332,7 @@ impl ProfileEditor for SshConfigEditor {
                 .map(|entry| strings::ssh_legacy_blocked(entry.kind, &entry.name, entry.reason))
                 .collect());
         }
-        // The save-time gate of 5-3: the store only ever sees a profile this accepts.
-        AlgorithmProfile::from_core(&profile).map_err(|error| {
-            error
-                .issues
-                .iter()
-                .map(|issue| strings::ssh_problem(issue.kind, &issue.name, &issue.problem))
-                .collect::<Vec<_>>()
-        })?;
+        AlgorithmValidator.validate(&profile)?;
         Ok(profile)
     }
 
@@ -464,6 +476,54 @@ mod tests {
 
     fn add(editor: &mut SshConfigEditor, kind: AlgorithmKind, name: &'static str) {
         editor.edit(Edit::Add(kind, name));
+    }
+
+    #[test]
+    fn a_new_profile_has_the_lists_of_the_modern_algorithm_profile() {
+        let modern = AlgorithmProfile::modern().to_core();
+        let blank = blank();
+
+        assert_eq!(blank.kex, modern.kex);
+        assert_eq!(blank.host_key_algorithms, modern.host_key_algorithms);
+        assert_eq!(blank.ciphers, modern.ciphers);
+        assert_eq!(blank.macs, modern.macs);
+        assert_eq!(blank.compression, modern.compression);
+        assert_eq!(blank.allow_legacy, modern.allow_legacy);
+    }
+
+    #[test]
+    fn the_validator_words_what_the_save_gate_refuses() {
+        let mut profile = blank();
+        profile.kex.push("not-an-algorithm".to_owned());
+
+        let problems = AlgorithmValidator.validate(&profile).expect_err("refused");
+
+        assert!(
+            problems
+                .iter()
+                .any(|text| text.contains("not-an-algorithm"))
+        );
+        assert_eq!(AlgorithmValidator.validate(&blank()), Ok(()));
+    }
+
+    #[test]
+    fn a_store_saves_through_the_validator_only_what_it_accepts() {
+        use transitus_core::profiles::{ProfileStore, SaveError};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProfileStore::<SshConfigProfile>::open(dir.path()).expect("open");
+        let mut bad = blank();
+        bad.ciphers.clear();
+
+        assert!(matches!(
+            store.save_validated(&bad, &AlgorithmValidator),
+            Err(SaveError::Invalid(_))
+        ));
+        assert!(store.list().expect("list").is_empty(), "nothing is written");
+        store
+            .save_validated(&blank(), &AlgorithmValidator)
+            .expect("valid");
+        assert_eq!(store.list().expect("list").len(), 1);
     }
 
     #[test]

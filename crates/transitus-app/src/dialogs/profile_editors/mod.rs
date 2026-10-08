@@ -3,10 +3,9 @@
 //!
 //! # Layout of the code
 //!
-//! - [`kind`] is what the shell needs to know about a profile type ([`kind::ProfileKind`]) and
-//!   the store it reads and writes, including the delete guard;
-//! - [`defaults`] is which profile of each type is the default (a small trait, and a file behind
-//!   it until `UserSettings` has the fields; see that module's docs);
+//! - [`kind`] and [`defaults`] re-export `transitus_core::profiles`, where the profile types
+//!   ([`kind::ProfileKind`]), their store with the delete guard and the default of each type
+//!   live, so the automation API works on the same code;
 //! - [`shell`] is the state and view shared by every type: the list, name, save, delete,
 //!   set-as-default and the unsaved-changes prompt, generic over [`shell::ProfileEditor`];
 //! - [`color`], [`highlight`], [`keepalive`], [`ssh_config`] and [`button_bar`] are the per-type
@@ -30,8 +29,8 @@
 //!
 //! # Adding a profile type (as the SSH algorithm profile, 5-15, did)
 //!
-//! 1. Implement [`kind::ProfileKind`] for the type (`SshConfigProfile` has it, including the
-//!    session reference the delete guard follows).
+//! 1. Implement [`kind::ProfileKind`] for the type in `transitus_core::profiles` (`SshConfigProfile`
+//!    has it, including the session reference the delete guard follows).
 //! 2. Write an editor implementing [`shell::ProfileEditor`] in its own file, declare it here.
 //! 3. Add one line to the `profile_types!` list below, and the strings the compiler asks for
 //!    (`strings::profile_type_label` matches on [`ProfileType`] without a wildcard).

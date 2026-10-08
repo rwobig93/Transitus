@@ -60,6 +60,8 @@ Everything below the GUI is plain Rust without iced, so it is tested without a w
 
 Entities are one TOML file each under typed folders (`sessions/<id>.toml`, `profiles/color/...`), written through a temp file and rename under a file lock, with rotating backups and a fallback to the newest valid backup when a file is corrupt. Several processes (the GUI and `transitus-cli`) can share a folder. The effective settings are `policy > user > default`: an admin policy (registry on Windows, `/etc/transitus/policy.d` on Linux) is read-only and marks the fields it sets as locked. The UI greys out locked fields, but the protection is where settings are resolved, never in the UI
 
+Profiles (color, highlight, keepalive, SSH algorithm, button bar) have a window-free layer in `transitus-core::profiles`: a `ProfileKind` per type, `ProfileStore` with the delete guard (the sessions that use a profile are listed, and are pointed at a named profile or at "use default" when it is deleted), the default of each type (`profiles/defaults.toml`, or the bar assignments for button bars) and the name rules. A caller supplies a `ProfileValidator` for what only it can check; the app passes the SSH algorithm gate of `transitus-ssh`. The profile editors dialog and the automation API both work on this layer
+
 ### Sessions and transports
 
 A connection is a `Transport` (`transitus-proto`) driven by a `ConnectionLifecycle`. Sessions are created from a `ConnectSpec`, resolved from a saved session or a quick connect, with its proxy chain. `session::transports` is the one place that turns a spec into SSH, Telnet or serial, with the auth registry, algorithm profile and keepalive. The terminal tab pumps bytes through bounded queues. RDP and VNC tabs are remote display tabs (`Content::RemoteDisplay`) that share one widget and differ in a protocol-specific `Chrome`
@@ -112,7 +114,7 @@ The local API's line reader is not on this list: `read_frame` grows its request 
 | A GUI feature | Follow the six steps in the docs of [`app.rs`](../../crates/transitus-app/src/app.rs): own module and `Message`, one variant, one field, one arm, one slot in the view. Items add; they do not restructure existing arms |
 | A panel | Implement `PanelHost` and register it in `App::with_parts` (see [`panels/mod.rs`](../../crates/transitus-app/src/panels/mod.rs)) |
 | A session protocol option | Add the field to the model, then in `session_editor/protocol_tabs.rs` the four places its docs list |
-| A profile type | Implement `ProfileKind` and `ProfileEditor`, add one line to `profile_types!` |
+| A profile type | Implement `ProfileKind` (in `transitus-core::profiles`) and `ProfileEditor`, add one line to `profile_types!` |
 | An automation API method | Add one line to the `methods!` list in `transitus-script/src/api/request.rs`, implement it in the service, then run [`scripts/regenerate-api.sh`](../../scripts/regenerate-api.sh) and commit the regenerated schema, typings and Python stubs. A test fails when they drift |
 | A remote display protocol | Produce a `SharedFramebuffer` and consume `RemoteInputEvent`s through `transitus-display`, and attach a `Chrome` to the tab |
 | An importer | Implement `Importer` so it returns an `ImportBundle` without touching storage, and add a fuzz target |

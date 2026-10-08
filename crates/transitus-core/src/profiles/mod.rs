@@ -1,0 +1,79 @@
+//! Profiles without a window: the stores of the five profile types (color, highlight, keepalive,
+//! SSH algorithm and button bar), the delete guard, and the default of each type.
+//!
+//! - [`kind`] is [`ProfileKind`], what a profile type has to say about itself.
+//! - [`usage`] is who uses a profile ([`Usage`]), which the delete guard follows.
+//! - [`store`] is [`ProfileStore`] (list, load, save, delete) and the name rules.
+//! - [`defaults`] is which profile of a type is the default, kept in `profiles/defaults.toml`
+//!   ([`FileDefaults`]) or, for button bars, in the bar assignments ([`BarDefaults`]).
+//! - [`Profiles`] is the store of one type together with its default, the unit the profile
+//!   editors dialog and the automation API both work on.
+
+pub mod defaults;
+pub mod kind;
+pub mod store;
+pub mod usage;
+
+#[cfg(test)]
+mod tests;
+
+use std::io;
+use std::path::Path;
+
+pub use defaults::{
+    BarDefaults, DefaultFor, DefaultProfiles, DefaultsError, FileDefaults, ProfileDefaults,
+};
+pub use kind::ProfileKind;
+pub use store::{
+    AcceptAll, DefaultChange, DeleteError, DeleteOutcome, MAX_NAME_CHARS, NameProblem,
+    ProfileEntry, ProfileStore, ProfileValidator, SaveError, check_name,
+};
+pub use usage::{BarUsage, Referrer, SessionUsage, Usage};
+
+/// Rotating backups kept per profile, the same as the other 2-2 stores.
+pub(crate) const MAX_BACKUPS: usize = 5;
+
+/// The store of one profile type and the default of that type.
+pub struct Profiles<P: ProfileKind> {
+    pub store: ProfileStore<P>,
+    pub defaults: P::Defaults,
+}
+
+impl<P: ProfileKind> Profiles<P> {
+    /// Opens (creating if needed) the stores under `data_root`. The default source is the
+    /// kind's own ([`ProfileKind::Defaults`]).
+    pub fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            store: ProfileStore::open(data_root)?,
+            defaults: <P::Defaults as DefaultFor<P>>::open_for(data_root)?,
+        })
+    }
+
+    /// The default profile of this type, if one is set.
+    pub fn default_id(&self) -> Option<P::Id> {
+        self.defaults.get()
+    }
+
+    /// Makes `id` the default of this type; `None` leaves no default.
+    pub fn set_default(&mut self, id: Option<P::Id>) -> Result<(), DefaultsError> {
+        self.defaults.set(id)
+    }
+
+    /// Deletes profile `id` as [`ProfileStore::delete`] does and, when it was the default,
+    /// clears the default too. The profile is gone even when clearing the default fails; that
+    /// is reported in the outcome.
+    pub fn delete(
+        &mut self,
+        id: P::Id,
+        reassign: Option<Option<P::Id>>,
+    ) -> Result<DeleteOutcome, DeleteError> {
+        let mut outcome = self.store.delete(id, reassign)?;
+        if self.defaults.get() == Some(id) {
+            outcome.default = match self.defaults.set(None) {
+                Ok(()) => DefaultChange::Cleared,
+                Err(err) => DefaultChange::Failed(err),
+            };
+        }
+        Ok(outcome)
+    }
+}

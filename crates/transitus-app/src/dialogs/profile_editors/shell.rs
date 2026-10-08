@@ -12,17 +12,17 @@ use std::path::Path;
 
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Element, Length};
+pub use transitus_core::profiles::MAX_NAME_CHARS;
+use transitus_core::profiles::{DefaultChange, NameProblem, Profiles, check_name};
 use transitus_core::storage::StoredEntity;
 
 use super::defaults::DefaultFor;
-use super::kind::{DeleteError, ProfileEntry, ProfileKind, ProfileStore, Referrer};
+use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
 use crate::strings;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 
-/// Longest profile name, in characters.
-pub const MAX_NAME_CHARS: usize = 80;
 /// The tallest the editor area grows before it scrolls.
 const BODY_MAX_HEIGHT: f32 = 460.0;
 const LIST_WIDTH: f32 = 210.0;
@@ -75,23 +75,9 @@ pub trait ProfileEditor: Sized {
     fn view(&self) -> Element<'_, Self::Edit>;
 }
 
-/// The stores a shell works on: one type of profile, and the defaults.
-pub struct Env<P: ProfileKind> {
-    pub store: ProfileStore<P>,
-    pub defaults: P::Defaults,
-}
-
-impl<P: ProfileKind> Env<P> {
-    /// The stores under `data_root`. The default source is the kind's own
-    /// ([`ProfileKind::Defaults`]); see the `defaults` module for swapping `defaults.toml` once
-    /// `UserSettings` has the fields.
-    pub fn open(data_root: &Path) -> io::Result<Self> {
-        Ok(Self {
-            store: ProfileStore::open(data_root)?,
-            defaults: <P::Defaults as DefaultFor<P>>::open_for(data_root)?,
-        })
-    }
-}
+/// The stores a shell works on: one type of profile, and the defaults. The default source is the
+/// kind's own ([`ProfileKind::Defaults`]).
+pub type Env<P> = Profiles<P>;
 
 /// A shell with the stores it works on, kept for as long as the dialog shows its type.
 pub struct Pane<E: ProfileEditor> {
@@ -495,15 +481,13 @@ impl<E: ProfileEditor> Shell<E> {
             return;
         };
         let id = ask.id;
-        match env.store.delete(id, reassign) {
-            Ok(()) => {
+        match env.delete(id, reassign) {
+            Ok(outcome) => {
                 self.confirm = None;
                 self.current = None;
                 self.notice = Some(Notice::Deleted);
-                if env.defaults.get() == Some(id)
-                    && let Err(err) = env.defaults.set(None)
-                {
-                    self.notice = Some(Notice::Error(strings::profile_defaults_error(&err)));
+                if let DefaultChange::Failed(err) = &outcome.default {
+                    self.notice = Some(Notice::Error(strings::profile_defaults_error(err)));
                 }
                 self.refresh(env);
             }
@@ -534,21 +518,12 @@ impl<E: ProfileEditor> Current<E> {
 
 /// What is wrong with `name` as the name of profile `own` among `entries`.
 fn name_problems<Id: PartialEq>(name: &str, own: Id, entries: &[ProfileEntry<Id>]) -> Vec<Problem> {
-    let name = name.trim();
-    if name.is_empty() {
-        return vec![Problem::NameEmpty];
+    match check_name(name, own, entries) {
+        Ok(()) => Vec::new(),
+        Err(NameProblem::Empty) => vec![Problem::NameEmpty],
+        Err(NameProblem::TooLong) => vec![Problem::NameTooLong],
+        Err(NameProblem::Taken) => vec![Problem::NameTaken],
     }
-    if name.chars().count() > MAX_NAME_CHARS {
-        return vec![Problem::NameTooLong];
-    }
-    let lowered = name.to_lowercase();
-    if entries
-        .iter()
-        .any(|entry| entry.id != own && entry.name.to_lowercase() == lowered)
-    {
-        return vec![Problem::NameTaken];
-    }
-    Vec::new()
 }
 
 impl<E: ProfileEditor> Shell<E> {
@@ -762,6 +737,7 @@ mod tests {
         FolderId, KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod,
         SshConfigProfile, SshSessionConfig, TerminalSettings,
     };
+    use transitus_core::profiles::ProfileStore;
     use transitus_core::storage::TypedStore;
 
     use super::*;

@@ -17,6 +17,11 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 | Hyperlink activation (OSC 8) | Confirmation required | Fixed | Shown for information |
 | PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
 | Local automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
+| Copy selection when it is made | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
+| Ask before pasting several lines | On, Off | On | Under **Terminal input**. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
+| Mouse wheel sends arrow keys on full-screen programs | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
+
+The three **Terminal input** settings apply at once to every open and new session terminal; no administrator policy governs them
 
 If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored
 

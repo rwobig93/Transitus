@@ -59,6 +59,9 @@ pub enum RowId {
     Hyperlinks,
     Pkcs11Module,
     LocalApi,
+    CopyOnSelect,
+    ConfirmMultilinePaste,
+    AlternateScroll,
     /// The only update row while the administrator turned updates off.
     UpdatesOff,
     UpdateVersion,
@@ -73,6 +76,13 @@ pub enum RowId {
 }
 
 impl RowId {
+    /// The rows of the Terminal input section, in display order.
+    const TERMINAL_INPUT: [Self; 3] = [
+        Self::CopyOnSelect,
+        Self::ConfirmMultilinePaste,
+        Self::AlternateScroll,
+    ];
+
     /// The rows of the Updates section, in display order.
     const UPDATES: [Self; 10] = [
         Self::UpdatesOff,
@@ -331,6 +341,9 @@ enum Edit {
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     LocalApi(bool),
+    CopyOnSelect(bool),
+    ConfirmMultilinePaste(bool),
+    AlternateScroll(bool),
     UpdateChecks(bool),
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
@@ -344,6 +357,9 @@ impl Edit {
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::LocalApi(_) => RowId::LocalApi,
+            Edit::CopyOnSelect(_) => RowId::CopyOnSelect,
+            Edit::ConfirmMultilinePaste(_) => RowId::ConfirmMultilinePaste,
+            Edit::AlternateScroll(_) => RowId::AlternateScroll,
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
         }
@@ -356,6 +372,9 @@ impl Edit {
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
+            Edit::CopyOnSelect(on) => user.terminal_input.copy_on_select = *on,
+            Edit::ConfirmMultilinePaste(on) => user.terminal_input.confirm_multiline_paste = *on,
+            Edit::AlternateScroll(on) => user.terminal_input.alternate_scroll = *on,
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
         }
@@ -374,6 +393,9 @@ pub enum Message {
     Pkcs11Submitted,
     /// The local automation API switch; the app starts or stops the server to match.
     LocalApiToggled(bool),
+    CopyOnSelectToggled(bool),
+    ConfirmMultilinePasteToggled(bool),
+    AlternateScrollToggled(bool),
     /// The background update checks switch.
     UpdateChecksToggled(bool),
     UpdateModeSelected(UpdateModeKind),
@@ -524,6 +546,8 @@ impl SettingsModel {
             }
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
+            // No administrator policy governs these.
+            RowId::CopyOnSelect | RowId::ConfirmMultilinePaste | RowId::AlternateScroll => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
@@ -654,6 +678,25 @@ impl SettingsModel {
                 strings::LABEL_LOCAL_API,
                 strings::on_off_label(self.effective.local_api_enabled).to_owned(),
                 note_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
+            ),
+            row(
+                RowId::CopyOnSelect,
+                strings::LABEL_COPY_ON_SELECT,
+                strings::on_off_label(self.effective.terminal_input.copy_on_select).to_owned(),
+                None,
+            ),
+            row(
+                RowId::ConfirmMultilinePaste,
+                strings::LABEL_CONFIRM_MULTILINE_PASTE,
+                strings::on_off_label(self.effective.terminal_input.confirm_multiline_paste)
+                    .to_owned(),
+                None,
+            ),
+            row(
+                RowId::AlternateScroll,
+                strings::LABEL_ALTERNATE_SCROLL,
+                strings::on_off_label(self.effective.terminal_input.alternate_scroll).to_owned(),
+                None,
             ),
         ]
         .into_iter()
@@ -801,6 +844,9 @@ impl SettingsModel {
                 Edit::Pkcs11((!path.is_empty()).then(|| PathBuf::from(path)))
             }
             Message::LocalApiToggled(enabled) => Edit::LocalApi(enabled),
+            Message::CopyOnSelectToggled(on) => Edit::CopyOnSelect(on),
+            Message::ConfirmMultilinePasteToggled(on) => Edit::ConfirmMultilinePaste(on),
+            Message::AlternateScrollToggled(on) => Edit::AlternateScroll(on),
             Message::UpdateChecksToggled(on) => Edit::UpdateChecks(on),
             Message::UpdateModeSelected(kind) => {
                 if kind == UpdateModeKind::of(&self.effective.update_mode) {
@@ -907,6 +953,10 @@ impl SettingsModel {
             ))
             .push(section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]))
             .push(section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]))
+            .push(section(
+                strings::SECTION_TERMINAL_INPUT,
+                &RowId::TERMINAL_INPUT,
+            ))
             .push(section(strings::SECTION_UPDATES, &RowId::UPDATES));
 
         content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
@@ -977,6 +1027,22 @@ impl SettingsModel {
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
                 .into(),
+            (RowId::CopyOnSelect, true) => key_check(self.effective.terminal_input.copy_on_select)
+                .label(strings::COPY_ON_SELECT_ENABLE)
+                .on_toggle(Message::CopyOnSelectToggled)
+                .into(),
+            (RowId::ConfirmMultilinePaste, true) => {
+                key_check(self.effective.terminal_input.confirm_multiline_paste)
+                    .label(strings::CONFIRM_MULTILINE_PASTE_ENABLE)
+                    .on_toggle(Message::ConfirmMultilinePasteToggled)
+                    .into()
+            }
+            (RowId::AlternateScroll, true) => {
+                key_check(self.effective.terminal_input.alternate_scroll)
+                    .label(strings::ALTERNATE_SCROLL_ENABLE)
+                    .on_toggle(Message::AlternateScrollToggled)
+                    .into()
+            }
             (RowId::UpdateChecks, true) => key_check(self.effective.background_checks)
                 .label(strings::UPDATE_CHECKS_ENABLE)
                 .on_toggle(Message::UpdateChecksToggled)
@@ -1049,6 +1115,7 @@ fn resolve_defaults() -> EffectiveSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transitus_core::settings::TerminalInputSettings;
 
     fn model_with(locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1519,6 +1586,115 @@ mod tests {
             SettingsModel::load(dir.path())
                 .effective()
                 .background_checks
+        );
+    }
+
+    #[test]
+    fn the_terminal_input_rows_start_on_their_defaults_and_are_editable() {
+        let (model, _dir) = model_with(LockedFields::default());
+
+        let expect = [
+            (RowId::CopyOnSelect, "Off"),
+            (RowId::ConfirmMultilinePaste, "On"),
+            (RowId::AlternateScroll, "On"),
+        ];
+        for (id, value) in expect {
+            let row = find(&model, id);
+            assert_eq!(row.value, value, "{id:?}");
+            assert_eq!(row.state, RowState::Editable, "{id:?}");
+            assert_eq!(row.note, None, "{id:?}");
+        }
+        assert_eq!(
+            model
+                .rows()
+                .iter()
+                .filter(|r| RowId::TERMINAL_INPUT.contains(&r.id))
+                .count(),
+            RowId::TERMINAL_INPUT.len()
+        );
+    }
+
+    #[test]
+    fn a_terminal_input_edit_persists_one_option_and_survives_a_reload() {
+        let (mut model, dir) = saving_model();
+
+        model.update(Message::CopyOnSelectToggled(true));
+        model.update(Message::ConfirmMultilinePasteToggled(false));
+        model.update(Message::AlternateScrollToggled(false));
+
+        assert!(model.save_error.is_none());
+        let expect = TerminalInputSettings {
+            copy_on_select: true,
+            confirm_multiline_paste: false,
+            alternate_scroll: false,
+        };
+        assert_eq!(model.effective().terminal_input, expect);
+        assert_eq!(find(&model, RowId::CopyOnSelect).value, "On");
+        assert_eq!(find(&model, RowId::ConfirmMultilinePaste).value, "Off");
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().terminal_input,
+            expect,
+            "reached the disk"
+        );
+
+        model.update(Message::ConfirmMultilinePasteToggled(true));
+
+        let back = SettingsModel::load(dir.path());
+        assert!(back.effective().terminal_input.confirm_multiline_paste);
+        assert!(
+            back.effective().terminal_input.copy_on_select,
+            "others kept"
+        );
+    }
+
+    #[test]
+    fn terminal_input_rows_cannot_be_edited_when_the_settings_failed_to_load() {
+        let (mut model, dir) = saving_model();
+        model.load_error = Some("unreadable".to_owned());
+
+        model.update(Message::CopyOnSelectToggled(true));
+
+        assert_eq!(find(&model, RowId::CopyOnSelect).state, RowState::Fixed);
+        assert!(!model.effective().terminal_input.copy_on_select);
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn a_settings_file_without_terminal_input_loads_the_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = settings::open_store(dir.path()).expect("open");
+        store
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| {
+                ![
+                    "terminal_input",
+                    "copy_on_select",
+                    "_paste",
+                    "alternate_scroll",
+                ]
+                .iter()
+                .any(|key| line.contains(key))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("terminal_input"), "{old}");
+        std::fs::write(&path, old).expect("write");
+
+        let model = SettingsModel::load(dir.path());
+
+        assert!(model.load_error.is_none());
+        assert_eq!(model.effective().theme, ThemeChoice::Light);
+        assert_eq!(
+            model.effective().terminal_input,
+            TerminalInputSettings::default()
         );
     }
 
@@ -2000,8 +2176,9 @@ mod tests {
         use super::*;
         use crate::panels::focus_probe::Probe;
 
-        /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the switch.
-        const BASE_CONTROLS: usize = 6;
+        /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the local
+        /// API switch and the three terminal input switches.
+        const BASE_CONTROLS: usize = 9;
         /// Then the Updates section in Notify mode: the checks switch, the mode list and the
         /// Check now button.
         const CONTROLS: usize = BASE_CONTROLS + 3;
@@ -2069,9 +2246,8 @@ mod tests {
                 "{:?}",
                 messages[2]
             );
-            // The PKCS#11 field, its button, the local API switch and the updates switch do
-            // nothing on Down.
-            for at in [3, 4, 5, 6] {
+            // The PKCS#11 field, its button and every switch do nothing on Down.
+            for at in [3, 4, 5, 6, 7, 8, 9] {
                 assert!(
                     messages[at].is_empty(),
                     "Down does nothing on control {at}: {:?}",
@@ -2080,16 +2256,16 @@ mod tests {
             }
             assert!(
                 matches!(
-                    messages[7][..],
+                    messages[10][..],
                     [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
                 ),
                 "{:?}",
-                messages[7]
+                messages[10]
             );
             assert!(
-                messages[8].is_empty(),
+                messages[11].is_empty(),
                 "Down does nothing on Check now: {:?}",
-                messages[8]
+                messages[11]
             );
         }
 
@@ -2110,14 +2286,32 @@ mod tests {
                 messages[5]
             );
             assert!(
-                matches!(messages[6][..], [Message::UpdateChecksToggled(false)]),
+                matches!(messages[6][..], [Message::CopyOnSelectToggled(true)]),
                 "{:?}",
                 messages[6]
             );
             assert!(
-                matches!(messages[8][..], [Message::CheckForUpdates]),
+                matches!(
+                    messages[7][..],
+                    [Message::ConfirmMultilinePasteToggled(false)]
+                ),
+                "{:?}",
+                messages[7]
+            );
+            assert!(
+                matches!(messages[8][..], [Message::AlternateScrollToggled(false)]),
                 "{:?}",
                 messages[8]
+            );
+            assert!(
+                matches!(messages[9][..], [Message::UpdateChecksToggled(false)]),
+                "{:?}",
+                messages[9]
+            );
+            assert!(
+                matches!(messages[11][..], [Message::CheckForUpdates]),
+                "{:?}",
+                messages[11]
             );
         }
 
@@ -2128,8 +2322,8 @@ mod tests {
 
             let messages = tap_each(&model, Named::ArrowDown, AUTO_CONTROLS);
 
-            let start = &messages[8];
-            let end = &messages[9];
+            let start = &messages[11];
+            let end = &messages[12];
             assert!(
                 matches!(&start[..], [Message::UpdateWindowStartSelected(c)] if c.to_string() == "02:30"),
                 "{start:?}"
@@ -2138,7 +2332,7 @@ mod tests {
                 matches!(&end[..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
                 "{end:?}"
             );
-            assert!(messages[10].is_empty(), "Check now: {:?}", messages[10]);
+            assert!(messages[13].is_empty(), "Check now: {:?}", messages[13]);
         }
 
         #[test]

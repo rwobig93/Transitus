@@ -87,7 +87,7 @@ use self::transports::{
 use crate::dialogs;
 use crate::panels::session_tree::QuickConnect;
 use crate::strings;
-use crate::widgets::terminal::{Terminal, TerminalConfig};
+use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
 
@@ -197,6 +197,7 @@ struct LogSettings {
 /// The session registry. See the module docs.
 pub struct Sessions {
     escape_policy: SharedEscapePolicy,
+    input_config: SharedInputConfig,
     connector: Option<Box<dyn Connector>>,
     /// The production verifier, for the changed-key override (5-2).
     verifier: Option<Arc<KnownHostsVerifier>>,
@@ -228,6 +229,7 @@ impl Sessions {
     pub fn new(escape_policy: SharedEscapePolicy) -> Self {
         Self {
             escape_policy,
+            input_config: SharedInputConfig::default(),
             connector: None,
             verifier: None,
             hub_rx: None,
@@ -261,6 +263,11 @@ impl Sessions {
     /// tabs and everything behind them).
     pub fn set_tracker(&mut self, tracker: LiveTracker) {
         self.tracker = Some(tracker);
+    }
+
+    /// Makes every terminal this registry opens follow `config`.
+    pub fn set_input_config(&mut self, config: SharedInputConfig) {
+        self.input_config = config;
     }
 
     /// The host key policy the verifier enforces: the defaults, then the user's choices, then the
@@ -510,6 +517,7 @@ impl Sessions {
             input.reply(),
         );
         terminal.set_input_sink(input.sink());
+        terminal.share_input_config(self.input_config.clone());
         terminal
     }
 

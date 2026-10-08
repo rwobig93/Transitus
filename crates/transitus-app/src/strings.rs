@@ -79,6 +79,7 @@ pub const SETTINGS_TITLE: &str = "Settings";
 pub const SECTION_APPEARANCE: &str = "Appearance";
 pub const SECTION_SECURITY: &str = "Terminal escape sequences";
 pub const SECTION_SMART_CARD: &str = "Smart cards";
+pub const SECTION_TERMINAL_INPUT: &str = "Terminal input";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
 pub const SECTION_POLICY_ISSUES: &str = "Administrator policy problems";
 
@@ -90,10 +91,16 @@ pub const LABEL_TITLE_REPORT: &str = "Title report";
 pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies (DECRQSS, color queries)";
 pub const LABEL_HYPERLINKS: &str = "Hyperlink activation (OSC 8)";
 pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
+pub const LABEL_COPY_ON_SELECT: &str = "Copy selection when it is made";
+pub const LABEL_CONFIRM_MULTILINE_PASTE: &str = "Ask before pasting several lines";
+pub const LABEL_ALTERNATE_SCROLL: &str = "Mouse wheel sends arrow keys on full-screen programs";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
 pub const BUTTON_APPLY: &str = "Apply";
+pub const COPY_ON_SELECT_ENABLE: &str = "Put a selection on the clipboard as soon as it ends";
+pub const CONFIRM_MULTILINE_PASTE_ENABLE: &str = "Show the text and ask first";
+pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scrolling";
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 

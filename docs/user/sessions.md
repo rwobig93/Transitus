@@ -119,11 +119,11 @@ Pick the device, baud rate and line settings. If the device is unplugged the tab
 | Open a link | Ctrl+click, then confirm |
 | Cancel a running paste | Escape |
 
-Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off. A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-screen). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 
-On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them. A sideways wheel or touchpad swipe reaches only programs that track the mouse
+On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless you turned off **Mouse wheel sends arrow keys on full-screen programs** in Settings. A sideways wheel or touchpad swipe reaches only programs that track the mouse
 
 ### What the remote host may do to your terminal
 

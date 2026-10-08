@@ -92,7 +92,7 @@ use input::{
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, Span, SystemOpener,
     block_text, encode_key, encode_mouse, is_openable, select_mode, span,
 };
-pub use input::{InputConfig, InputSink, LinkOpener};
+pub use input::{InputConfig, InputSink, LinkOpener, SharedInputConfig};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
 
 /// Logical pixels between the widget edge and the grid.
@@ -396,7 +396,7 @@ pub struct Terminal {
     token: Arc<()>,
     // Input, IME and clipboard (4-3).
     sink: Box<dyn InputSink>,
-    input_config: InputConfig,
+    input_config: SharedInputConfig,
     window_focused: bool,
     ime: ImeState,
     /// Lost keyboard focus mid-composition; the host hands the reset on (12-57).
@@ -470,7 +470,7 @@ impl Terminal {
             shared: Arc::new(Mutex::new(SharedFrame::default())),
             token: Arc::new(()),
             sink: Box::new(NullInput),
-            input_config: InputConfig::default(),
+            input_config: SharedInputConfig::default(),
             window_focused: true,
             ime: ImeState::default(),
             ime_abandoned: false,
@@ -1088,10 +1088,16 @@ impl Terminal {
     }
 
     pub fn input_config(&self) -> InputConfig {
-        self.input_config
+        self.input_config.get()
     }
 
+    /// Gives this terminal its own fixed input behaviour (tests).
     pub fn set_input_config(&mut self, config: InputConfig) {
+        self.input_config = SharedInputConfig::new(config);
+    }
+
+    /// Follows `config`, which the host changes for every terminal that shares it.
+    pub fn share_input_config(&mut self, config: SharedInputConfig) {
         self.input_config = config;
     }
 
@@ -1115,7 +1121,7 @@ impl Terminal {
             Err(PasteRefusal::TooLarge { bytes }) => {
                 self.push_prompt(Prompt::PasteTooLarge { bytes });
             }
-            Ok(paste) if paste.is_multiline() && self.input_config.confirm_multiline_paste => {
+            Ok(paste) if paste.is_multiline() && self.input_config().confirm_multiline_paste => {
                 self.push_prompt(Prompt::Paste(paste));
             }
             Ok(paste) => self.start_paste(paste),
@@ -1496,7 +1502,7 @@ impl Terminal {
         let Some(text) = self.selection_text() else {
             return;
         };
-        if self.input_config.copy_on_select {
+        if self.input_config().copy_on_select {
             self.queue_clipboard(ClipboardKind::Standard, text.clone());
         }
         self.queue_clipboard(ClipboardKind::Primary, text);
@@ -1543,7 +1549,7 @@ impl Terminal {
         }
         if self.parser.grid().is_alt() {
             if self
-                .input_config
+                .input_config()
                 .wheel_sends_keys(self.parser.modes().alternate_scroll)
             {
                 let key = KeyInput {
@@ -2997,6 +3003,88 @@ mod tests {
             let expected = if sends { down.clone() } else { Vec::new() };
             assert_eq!(sink.take(), expected, "config {config}, host {host:?}");
         }
+    }
+
+    #[test]
+    fn a_shared_input_config_change_reaches_a_terminal_that_is_already_open() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        let shared = SharedInputConfig::default();
+        terminal.share_input_config(shared.clone());
+        terminal.feed(b"\x1b[?1049h");
+        terminal.feed(b"hello");
+
+        wheel_at_origin(&mut terminal, -1);
+        assert_eq!(
+            sink.take(),
+            b"\x1b[B".to_vec(),
+            "alternate scroll is on by default"
+        );
+        shared.set(InputConfig {
+            alternate_scroll: false,
+            ..InputConfig::default()
+        });
+        wheel_at_origin(&mut terminal, -1);
+        assert!(sink.take().is_empty(), "alternate scroll switched off");
+
+        terminal.paste("a\nb");
+        assert!(terminal.prompt().is_some(), "several lines ask first");
+        terminal.answer_prompt(false);
+        assert!(sink.take().is_empty());
+        shared.set(InputConfig {
+            confirm_multiline_paste: false,
+            ..InputConfig::default()
+        });
+        terminal.paste("a\nb");
+        assert!(
+            terminal.prompt().is_none(),
+            "no question once it is switched off"
+        );
+        assert_eq!(sink.take(), b"a\rb".to_vec());
+
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            0,
+            2,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            0,
+            4,
+            1,
+        );
+        let kinds: Vec<_> = terminal
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|write| write.kind)
+            .collect();
+        assert_eq!(kinds, [ClipboardKind::Primary], "no copy on select yet");
+        shared.set(InputConfig {
+            copy_on_select: true,
+            ..InputConfig::default()
+        });
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            0,
+            2,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            0,
+            4,
+            1,
+        );
+        let kinds: Vec<_> = terminal
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|write| write.kind)
+            .collect();
+        assert_eq!(kinds, [ClipboardKind::Standard, ClipboardKind::Primary]);
     }
 
     #[test]

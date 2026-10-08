@@ -36,6 +36,7 @@
 
 use std::io;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use iced::advanced::clipboard::{self as iced_clipboard, Clipboard};
@@ -47,6 +48,7 @@ use iced::advanced::{Shell, overlay};
 use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{self, Location};
 use iced::{Element, Length, Point, Rectangle, Size, Vector, mouse, window};
+use transitus_core::settings::TerminalInputSettings;
 use transitus_term::csi::{Modes, MouseEncoding, MouseTracking};
 use transitus_term::grid::{Grapheme, Grid};
 use transitus_term::scrollback::Scrollback;
@@ -82,11 +84,37 @@ impl InputConfig {
 
 impl Default for InputConfig {
     fn default() -> Self {
+        TerminalInputSettings::default().into()
+    }
+}
+
+impl From<TerminalInputSettings> for InputConfig {
+    fn from(settings: TerminalInputSettings) -> Self {
         Self {
-            copy_on_select: false,
-            confirm_multiline_paste: true,
-            alternate_scroll: true,
+            copy_on_select: settings.copy_on_select,
+            confirm_multiline_paste: settings.confirm_multiline_paste,
+            alternate_scroll: settings.alternate_scroll,
         }
+    }
+}
+
+/// One [`InputConfig`] behind a handle, so a settings change reaches terminals that are already
+/// open: clone it into each terminal, then [`Self::set`] applies to all of them.
+#[derive(Clone, Debug, Default)]
+pub struct SharedInputConfig(Arc<RwLock<InputConfig>>);
+
+impl SharedInputConfig {
+    pub fn new(config: InputConfig) -> Self {
+        Self(Arc::new(RwLock::new(config)))
+    }
+
+    pub fn get(&self) -> InputConfig {
+        // The config is `Copy`; a panicking writer cannot leave it torn.
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set(&self, config: InputConfig) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = config;
     }
 }
 

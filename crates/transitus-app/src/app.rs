@@ -80,7 +80,7 @@ use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::updates::{self, Updates};
-use crate::widgets::terminal::{Fonts, TerminalTheme};
+use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
 use crate::workspace;
@@ -145,6 +145,8 @@ pub struct App {
     system_contrast: SystemContrast,
     /// One clone per terminal; updated whenever the settings change so open terminals follow.
     escape_policy: SharedEscapePolicy,
+    /// Shared with the session terminals, likewise.
+    input_config: SharedInputConfig,
     session_lock: SessionLock,
     /// Panel hosts register here in `with_parts`; see the `panels` module docs.
     panels: Panels<Message>,
@@ -275,6 +277,8 @@ impl App {
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
+        let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
+        sessions.set_input_config(input_config.clone());
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
         // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
@@ -284,6 +288,7 @@ impl App {
             screen: Screen::default(),
             windows,
             escape_policy,
+            input_config,
             settings,
             themes,
             system_mode: Mode::None,
@@ -358,6 +363,8 @@ impl App {
                     self.sync_local_api();
                 }
                 self.escape_policy.set(self.settings.escape_policy());
+                self.input_config
+                    .set(self.settings.effective().terminal_input.into());
                 self.refresh_system_contrast();
                 self.updates
                     .settings_changed(self.settings.effective(), self.settings.locked());
@@ -1342,6 +1349,28 @@ mod tests {
         )));
 
         assert_eq!(terminal_copy.get().osc52_write_policy(), Osc52Policy::Deny);
+    }
+
+    #[test]
+    fn a_settings_change_reaches_the_shared_input_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let terminal_copy = app.input_config.clone();
+        assert_eq!(
+            terminal_copy.get(),
+            crate::widgets::terminal::InputConfig::default()
+        );
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::CopyOnSelectToggled(true),
+        ));
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::AlternateScrollToggled(false),
+        ));
+
+        let config = terminal_copy.get();
+        assert!(config.copy_on_select && !config.alternate_scroll);
+        assert!(config.confirm_multiline_paste);
     }
 
     #[test]

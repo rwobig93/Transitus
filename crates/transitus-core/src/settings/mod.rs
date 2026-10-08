@@ -28,8 +28,9 @@ pub use policy::{
     merge_policy_files,
 };
 pub use user_settings::{
-    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings, ThemeChoice,
-    TimeWindow, TimeWindowError, UpdateMode, UserSettings, WindowMode,
+    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
+    TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError, UpdateMode, UserSettings,
+    WindowMode,
 };
 
 use std::io;

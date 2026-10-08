@@ -213,6 +213,29 @@ pub struct SshHostKeySettings {
     pub allow_legacy_hostkey_algos: Option<bool>,
 }
 
+/// How terminals take input. Applies to every open and new terminal; no admin policy governs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalInputSettings {
+    /// Copy a selection to the clipboard as soon as it is made.
+    pub copy_on_select: bool,
+    /// Ask before pasting text that contains a line break.
+    pub confirm_multiline_paste: bool,
+    /// On a full-screen program without mouse reporting, the wheel sends cursor up/down keys
+    /// unless the program chose otherwise.
+    pub alternate_scroll: bool,
+}
+
+impl Default for TerminalInputSettings {
+    fn default() -> Self {
+        Self {
+            copy_on_select: false,
+            confirm_multiline_paste: true,
+            alternate_scroll: true,
+        }
+    }
+}
+
 /// User-editable application settings, persisted as a single file through
 /// [`crate::storage::SingletonStore`]. See [`crate::settings::resolve_settings`]
 /// for how these are overlaid with [`crate::settings::AdminPolicy`] into an
@@ -243,6 +266,9 @@ pub struct UserSettings {
     /// Override path to a PKCS#11 module for smart-card auth (2-7). `None`
     /// means auto-discovery of the platform's default module.
     pub pkcs11_module_path: Option<PathBuf>,
+    /// Terminal input options. A file written before these existed loads with the defaults.
+    #[serde(default)]
+    pub terminal_input: TerminalInputSettings,
     /// The user's SSH host key choices; an admin policy value for the same field wins. A file
     /// written before these existed loads with none set.
     #[serde(default)]
@@ -274,6 +300,7 @@ impl Default for UserSettings {
             proxy: ProxyMode::default(),
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
+            terminal_input: TerminalInputSettings::default(),
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: Self::SCHEMA_VERSION,
         }
@@ -516,6 +543,58 @@ mod tests {
         assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
     }
 
+    /// A settings file written before the terminal input options existed loads with the defaults
+    /// and keeps its other values; a partial table fills the rest from the defaults.
+    #[test]
+    fn a_settings_file_without_terminal_input_loads_the_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let defaults = TerminalInputSettings::default();
+        assert!(!defaults.copy_on_select);
+        assert!(defaults.confirm_multiline_paste && defaults.alternate_scroll);
+        store
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                terminal_input: TerminalInputSettings {
+                    copy_on_select: true,
+                    ..defaults
+                },
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("copy_on_select = true"), "{text}");
+
+        let partial: String = text
+            .lines()
+            .filter(|line| !line.contains("confirm_multiline_paste") && !line.contains("alternate"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, partial).expect("write");
+        let loaded = store.load().expect("a partial table loads").into_value();
+        assert_eq!(
+            loaded.terminal_input,
+            TerminalInputSettings {
+                copy_on_select: true,
+                ..defaults
+            }
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("terminal_input") && !line.contains("_paste"))
+            .filter(|line| !line.contains("copy_on_select") && !line.contains("alternate"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("terminal_input"), "{old}");
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.terminal_input, defaults);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
     #[test]
     fn round_trips_through_json() {
         let original = UserSettings {
@@ -541,6 +620,11 @@ mod tests {
             }),
             log_level: LogLevel::Debug,
             pkcs11_module_path: Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")),
+            terminal_input: TerminalInputSettings {
+                copy_on_select: true,
+                confirm_multiline_paste: false,
+                alternate_scroll: false,
+            },
             ssh_host_key: SshHostKeySettings {
                 tofu: Some(false),
                 strict_kex_required: Some(true),
@@ -588,6 +672,11 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from(r"C:\pkcs11\module.dll")),
+            terminal_input: TerminalInputSettings {
+                copy_on_select: true,
+                confirm_multiline_paste: true,
+                alternate_scroll: false,
+            },
             ssh_host_key: SshHostKeySettings {
                 tofu: None,
                 strict_kex_required: Some(false),

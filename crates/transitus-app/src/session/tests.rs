@@ -844,6 +844,24 @@ fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
     drop(sessions.bar(&windows, windows.main_window(), |_| false));
 }
 
+#[test]
+fn the_terminals_a_registry_opens_follow_the_shared_input_config() {
+    use crate::widgets::terminal::{InputConfig, SharedInputConfig};
+
+    let shared = SharedInputConfig::default();
+    let mut sessions = Sessions::new(policy());
+    sessions.set_input_config(shared.clone());
+    let terminal = sessions.terminal(&super::pump::InputQueue::default());
+    assert!(!terminal.input_config().copy_on_select);
+
+    shared.set(InputConfig {
+        copy_on_select: true,
+        ..InputConfig::default()
+    });
+
+    assert!(terminal.input_config().copy_on_select);
+}
+
 // ---- Leak regression (Tabby #11718 class) ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

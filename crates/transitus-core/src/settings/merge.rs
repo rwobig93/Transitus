@@ -8,8 +8,8 @@ use crate::model::RdpChannelGate;
 
 use super::policy::AdminPolicy;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, ThemeChoice, UpdateMode, UserSettings,
-    WindowMode,
+    LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, TerminalInputSettings, ThemeChoice,
+    UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -45,6 +45,8 @@ pub struct EffectiveSettings {
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
     pub pkcs11_module_path: Option<PathBuf>,
+    /// Terminal input options; only the user sets them.
+    pub terminal_input: TerminalInputSettings,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
 
@@ -168,6 +170,7 @@ pub fn resolve_settings(
         user.map(|u| &u.pkcs11_module_path),
         &default.pkcs11_module_path,
     );
+    let terminal_input = user.unwrap_or(default).terminal_input;
     // 7-4: an allow switch, not a user setting - only a policy that turns a channel off
     // changes anything, and that locks the channel's per-session choice.
     let rdp_clipboard_off = policy.rdp_clipboard == Some(false);
@@ -208,6 +211,7 @@ pub fn resolve_settings(
             proxy,
             log_level,
             pkcs11_module_path,
+            terminal_input,
             rdp_channels,
 
             forbid_changed_identity_update,
@@ -267,6 +271,11 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
+            terminal_input: TerminalInputSettings {
+                copy_on_select: true,
+                confirm_multiline_paste: false,
+                alternate_scroll: false,
+            },
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
@@ -313,6 +322,7 @@ mod tests {
         assert!(!locked.local_api_enabled);
         assert_eq!(effective.pkcs11_module_path, user.pkcs11_module_path);
         assert!(!locked.pkcs11_module_path);
+        assert_eq!(effective.terminal_input, user.terminal_input);
     }
 
     /// Acceptance criterion: no policy source present at all resolves to
@@ -343,6 +353,7 @@ mod tests {
         assert_eq!(effective.theme, default.theme);
         assert_eq!(effective.proxy, default.proxy);
         assert_eq!(effective.pkcs11_module_path, default.pkcs11_module_path);
+        assert_eq!(effective.terminal_input, TerminalInputSettings::default());
         assert_eq!(locked, LockedFields::default());
     }
 

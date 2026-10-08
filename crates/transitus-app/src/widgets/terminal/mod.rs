@@ -160,9 +160,14 @@ pub struct TerminalTheme {
     pub selection: [u8; 4],
     /// The 16 ANSI colors a theme sets (high-contrast themes); `None` keeps xterm's.
     pub ansi: Option<[Rgb; 16]>,
+    /// Set by a high-contrast app theme, which wins over a terminal's color profile.
+    pub high_contrast: bool,
 }
 
 impl TerminalTheme {
+    /// Alpha of the selection color over the cells it covers.
+    pub const SELECTION_ALPHA: u8 = 96;
+
     /// Derives terminal colors from the app palette (xterm's ANSI colors).
     pub fn from_palette(palette: &iced::theme::Palette) -> Self {
         let rgb = |color: iced::Color| {
@@ -174,8 +179,9 @@ impl TerminalTheme {
             background: rgb(palette.background),
             foreground: rgb(palette.text),
             cursor: rgb(palette.text),
-            selection: [r, g, b, 96],
+            selection: [r, g, b, Self::SELECTION_ALPHA],
             ansi: None,
+            high_contrast: false,
         }
     }
 }
@@ -186,8 +192,9 @@ impl Default for TerminalTheme {
             background: Rgb::new(0, 0, 0),
             foreground: Rgb::new(229, 229, 229),
             cursor: Rgb::new(229, 229, 229),
-            selection: [79, 140, 255, 96],
+            selection: [79, 140, 255, Self::SELECTION_ALPHA],
             ansi: None,
+            high_contrast: false,
         }
     }
 }
@@ -383,6 +390,8 @@ pub struct Terminal {
     /// Scale factor the frame is built for (updated from what the renderer reports).
     scale: f32,
     theme: Option<TerminalTheme>,
+    /// The colors of this terminal's color profile; they win over the app theme.
+    theme_override: Option<TerminalTheme>,
     focused: bool,
     /// Absolute history row at the top of a scrolled-back viewport; `None` follows output.
     scroll_anchor: Option<u64>,
@@ -461,6 +470,7 @@ impl Terminal {
             font_size: config.font_size,
             scale: 1.0,
             theme: None,
+            theme_override: None,
             focused: true,
             scroll_anchor: None,
             hovered: None,
@@ -745,11 +755,29 @@ impl Terminal {
         }
     }
 
+    /// Draws and sets the palette base from `theme` instead of the app theme (a color profile),
+    /// or back to the app theme with `None`. Host color changes (OSC 4/10/11/12) still layer on
+    /// top and a reset restores these colors. A high-contrast app theme wins over it.
+    pub fn set_theme_override(&mut self, theme: Option<TerminalTheme>) {
+        self.theme_override = theme;
+        if let Some(theme) = theme {
+            self.apply_theme(theme);
+        }
+    }
+
+    /// The colors drawn for the app theme `app`.
+    pub fn effective_theme(&self, app: TerminalTheme) -> TerminalTheme {
+        match self.theme_override {
+            Some(profile) if !app.high_contrast => profile,
+            _ => app,
+        }
+    }
+
     /// The widget, with the hovered link's real target shown in its bottom-left corner.
     pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         let widget = Shader::new(TerminalWidget {
             terminal: self,
-            theme,
+            theme: self.effective_theme(theme),
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -2359,6 +2387,60 @@ mod tests {
         );
         terminal.ensure_frame();
         assert_eq!(terminal.lock_shared().underlay, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn a_theme_override_survives_app_theme_syncs_except_a_high_contrast_one() {
+        let mut terminal = terminal(2, 10);
+        let profile = TerminalTheme {
+            background: Rgb::new(1, 2, 3),
+            ansi: Some([Rgb::new(9, 8, 7); 16]),
+            ..TerminalTheme::default()
+        };
+        let app = TerminalTheme {
+            background: Rgb::new(40, 40, 40),
+            ..TerminalTheme::default()
+        };
+        let high = TerminalTheme {
+            background: Rgb::new(0, 0, 0),
+            ansi: Some([Rgb::new(255, 255, 255); 16]),
+            high_contrast: true,
+            ..TerminalTheme::default()
+        };
+        terminal.set_theme_override(Some(profile));
+        let sync = |terminal: &mut Terminal, app: TerminalTheme| {
+            let theme = terminal.effective_theme(app);
+            let widget = TerminalWidget {
+                terminal: &*terminal,
+                theme,
+            };
+            let request = widget.sync_request(Rectangle::with_size(Size::ZERO), None);
+            let message = widget.message(Kind::Sync(request));
+            terminal.update(message);
+        };
+        let seen = |terminal: &Terminal| {
+            let palette = terminal.parser.palette();
+            (
+                palette.get(ColorSlot::Background),
+                palette.get(ColorSlot::Indexed(1)),
+            )
+        };
+
+        sync(&mut terminal, app);
+        assert_eq!(seen(&terminal), (Rgb::new(1, 2, 3), Rgb::new(9, 8, 7)));
+
+        sync(&mut terminal, high);
+        assert_eq!(
+            seen(&terminal),
+            (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255))
+        );
+
+        sync(&mut terminal, app);
+        assert_eq!(seen(&terminal), (Rgb::new(1, 2, 3), Rgb::new(9, 8, 7)));
+
+        terminal.set_theme_override(None);
+        sync(&mut terminal, app);
+        assert_eq!(seen(&terminal).0, Rgb::new(40, 40, 40));
     }
 
     #[test]

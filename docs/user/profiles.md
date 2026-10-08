@@ -10,7 +10,7 @@ A profile is a named, reusable set of options. Transitus has four kinds: color, 
 | --- | --- | --- |
 | SSH algorithms | Yes | Yes. A session picks one, or uses the default, or the built-in **Modern** set |
 | Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or uses the default. Serial sessions have no keepalive |
-| Color | Yes | Not yet implemented. Terminals take their colors from the app theme (see [Settings](settings.md#theme)) |
+| Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or follows the app theme. See [Color profiles](#color-profiles) |
 | Highlight | Yes | Not yet implemented. Saved rules are tested in the editor but not applied to live terminals. See [Highlighting](highlighting.md) |
 
 ## Quickstart: make a keepalive profile the default
@@ -68,7 +68,9 @@ The custom keepalive is written to the session like typed input, only while you 
 
 A color profile holds the 16 ANSI colors plus background, foreground and cursor. Type each as `#rrggbb`, or choose **Import** and give the path of a scheme file: iTerm2 `.itermcolors`, Windows Terminal JSON or base16 YAML, up to 256 KiB. The preview below the colors is a small terminal showing the result, and an import fills the fields but is only kept when you **Save**
 
-Color profiles are not applied to terminals yet (see [Status](#status))
+A terminal session uses the profile chosen in its **Color profile** field, or the default color profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, the terminal follows the [app theme](settings.md#theme). The profile colors only apply to that terminal, the rest of the window keeps the theme. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing. Programs can still change colors with escape sequences while a session runs, and a terminal reset returns to the profile colors
+
+A profile is drawn exactly as you set it, even when its text is hard to read. If the foreground is under 4.5:1 contrast with the background, the selection and cursor colors are chosen for visibility instead of taken from the profile. A high-contrast theme, including the OS high-contrast mode, ignores color profiles so that text stays readable
 
 ## Troubleshooting
 

@@ -1007,6 +1007,46 @@ fn the_terminals_a_registry_opens_follow_the_shared_input_config() {
     assert!(terminal.input_config().copy_on_select);
 }
 
+#[test]
+fn the_terminals_a_registry_opens_use_the_color_profile_of_their_spec() {
+    use transitus_core::model::{ColorProfile, ColorProfileId, Rgb};
+    use transitus_term::osc::{ColorSlot, Rgb as TermRgb};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut profile = ColorProfile {
+        id: ColorProfileId::random(),
+        name: "red".to_owned(),
+        palette: [Rgb::default(); 16],
+        background: Rgb { r: 1, g: 2, b: 3 },
+        foreground: Rgb::default(),
+        cursor: Rgb::default(),
+        schema_version: ColorProfile::SCHEMA_VERSION,
+    };
+    profile.palette[1] = Rgb { r: 99, g: 0, b: 0 };
+    TypedStore::<ColorProfile>::open(dir.path(), 1)
+        .expect("open")
+        .save(&profile)
+        .expect("save");
+    let mut sessions = Sessions::new(policy());
+    sessions.set_data_dir(dir.path());
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    spec.terminal.color_profile = Some(profile.id);
+
+    let colored = sessions.terminal_for(&super::pump::InputQueue::default(), &spec);
+    let plain = sessions.terminal_for(
+        &super::pump::InputQueue::default(),
+        &quick(QuickProtocol::Telnet, 23),
+    );
+
+    let palette = colored.parser().palette();
+    assert_eq!(palette.get(ColorSlot::Indexed(1)), TermRgb::new(99, 0, 0));
+    assert_eq!(palette.get(ColorSlot::Background), TermRgb::new(1, 2, 3));
+    assert_ne!(
+        plain.parser().palette().get(ColorSlot::Indexed(1)),
+        TermRgb::new(99, 0, 0)
+    );
+}
+
 // ---- Leak regression (Tabby #11718 class) ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

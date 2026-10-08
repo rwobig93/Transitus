@@ -39,6 +39,7 @@
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
 
 mod backlog;
+mod colors;
 pub mod connect;
 pub mod prompt;
 pub mod pump;
@@ -76,6 +77,7 @@ use transitus_term::session_log::{
 use transitus_vault::Vault;
 
 use self::backlog::OutputBacklog;
+use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
 use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
@@ -527,10 +529,17 @@ impl Sessions {
         terminal
     }
 
+    /// A fresh terminal for `spec`, in the colors of its color profile when it has one.
+    fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
+        let mut terminal = self.terminal(input);
+        ColorProfiles::new(self.data_dir.as_deref()).apply(&mut terminal, &spec.terminal);
+        terminal
+    }
+
     /// Opens a new tab for `spec` and connects it.
     fn open(&mut self, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
         let input = InputQueue::default();
-        let terminal = self.terminal(&input);
+        let terminal = self.terminal_for(&input, &spec);
         let (placement, window_task) = windows.open_session(
             spec.title.clone(),
             Some(spec.key.to_string()),
@@ -547,7 +556,7 @@ impl Sessions {
     /// holds a terminal with no session wiring).
     fn attach(&mut self, tab: TabId, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
         let input = InputQueue::default();
-        let terminal = self.terminal(&input);
+        let terminal = self.terminal_for(&input, &spec);
         match windows.terminal_mut(tab) {
             Some(slot) => *slot = terminal,
             None => return Effects::none(),

@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
 use serde::Deserialize;
+use transitus_core::model::{ColorProfile, Rgb as ProfileRgb};
 use transitus_core::settings::ThemeChoice;
 use transitus_term::osc::Rgb;
 
@@ -193,6 +194,7 @@ impl AppTheme {
     pub fn terminal_theme(&self) -> TerminalTheme {
         TerminalTheme {
             ansi: self.ansi,
+            high_contrast: Level::of(&self.iced).high,
             ..TerminalTheme::from_palette(&self.iced.palette())
         }
     }
@@ -306,6 +308,45 @@ impl Derived {
             .map(|step| palette::mix(start, target, f32::from(step) / f32::from(Self::STEPS)))
             .find(|&color| ok(color))
             .unwrap_or(target)
+    }
+
+    /// The terminal colors of a color profile. Its background, foreground and ANSI colors are the
+    /// user's choice and are drawn as they are. The cursor and selection follow the profile too,
+    /// unless its foreground falls below [`floor::TEXT`] on its background: then the selection
+    /// is black or white, whichever stands out more from the background, and the cursor moves
+    /// toward that color until it reaches [`floor::SELECTION`] on the background.
+    pub fn profile_terminal_theme(profile: &ColorProfile) -> TerminalTheme {
+        let color = |rgb: ProfileRgb| Color::from_rgb8(rgb.r, rgb.g, rgb.b);
+        let term = |color: Color| {
+            let [r, g, b, _] = color.into_rgba8();
+            Rgb::new(r, g, b)
+        };
+        let background = color(profile.background);
+        let foreground = color(profile.foreground);
+        let mut cursor = color(profile.cursor);
+        let mut selection = foreground;
+        if foreground.relative_contrast(background) < floor::TEXT {
+            let extreme = if Color::WHITE.relative_contrast(background)
+                >= Color::BLACK.relative_contrast(background)
+            {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+            selection = extreme;
+            cursor = Self::toward(cursor, extreme, |color| {
+                color.relative_contrast(background) >= floor::SELECTION + Self::MARGIN
+            });
+        }
+        let [r, g, b, _] = selection.into_rgba8();
+        TerminalTheme {
+            background: term(background),
+            foreground: term(foreground),
+            cursor: term(cursor),
+            selection: [r, g, b, TerminalTheme::SELECTION_ALPHA],
+            ansi: Some(profile.palette.map(|rgb| term(color(rgb)))),
+            high_contrast: false,
+        }
     }
 
     /// Secondary text (hints, notes, column headings): `secondary.base` moved toward the body
@@ -827,6 +868,69 @@ mod tests {
             catalog.errors[0].error,
             ThemeError::DuplicateId(_)
         ));
+    }
+
+    fn profile(background: u8, foreground: u8, cursor: u8) -> ColorProfile {
+        let grey = |level: u8| ProfileRgb {
+            r: level,
+            g: level,
+            b: level,
+        };
+        ColorProfile {
+            id: transitus_core::model::ColorProfileId::random(),
+            name: "test".to_owned(),
+            palette: [grey(7); 16],
+            background: grey(background),
+            foreground: grey(foreground),
+            cursor: grey(cursor),
+            schema_version: ColorProfile::SCHEMA_VERSION,
+        }
+    }
+
+    #[test]
+    fn a_readable_profile_is_drawn_as_chosen() {
+        let theme = Derived::profile_terminal_theme(&profile(10, 240, 30));
+
+        assert_eq!(theme.background, Rgb::new(10, 10, 10));
+        assert_eq!(theme.foreground, Rgb::new(240, 240, 240));
+        assert_eq!(theme.cursor, Rgb::new(30, 30, 30), "the user's cursor");
+        assert_eq!(
+            theme.selection,
+            [240, 240, 240, TerminalTheme::SELECTION_ALPHA]
+        );
+        assert_eq!(theme.ansi, Some([Rgb::new(7, 7, 7); 16]));
+        assert!(!theme.high_contrast);
+    }
+
+    #[test]
+    fn a_profile_below_the_text_floor_still_draws_its_text_but_gets_floored_cursor_and_selection() {
+        let theme = Derived::profile_terminal_theme(&profile(40, 50, 45));
+
+        assert_eq!(theme.background, Rgb::new(40, 40, 40));
+        assert_eq!(theme.foreground, Rgb::new(50, 50, 50), "the user's choice");
+        let on_page = |rgb: Rgb| {
+            Color::from_rgb8(rgb.r, rgb.g, rgb.b).relative_contrast(Color::from_rgb8(40, 40, 40))
+        };
+        assert!(on_page(theme.cursor) >= floor::SELECTION);
+        assert_eq!(
+            theme.selection[..3],
+            [255, 255, 255],
+            "white stands out from a dark page"
+        );
+    }
+
+    #[test]
+    fn only_a_high_contrast_theme_marks_its_terminal_theme_high_contrast() {
+        let catalog = ThemeCatalog::builtin();
+
+        let marked: Vec<_> = catalog
+            .themes()
+            .iter()
+            .filter(|theme| theme.terminal_theme().high_contrast)
+            .map(|theme| theme.id.as_str())
+            .collect();
+
+        assert_eq!(marked, [HIGH_CONTRAST_DARK_ID, HIGH_CONTRAST_LIGHT_ID]);
     }
 
     #[test]

@@ -39,8 +39,11 @@ use super::transports::{
 use super::{Message, Sessions};
 use crate::app;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
-use crate::panels::sftp_panel::{SftpHost, SftpKey, SftpPanel};
+use crate::panels::sftp_panel::{
+    Message as PanelMessage, SftpHost, SftpKey, SftpPanel, Side, run_effect,
+};
 use crate::panels::{PanelId, Panels};
+use crate::strings;
 use crate::workspace::{self, Content, TabId};
 
 mod forward_policy;
@@ -1502,7 +1505,7 @@ async fn the_sftp_panel_runs_transfers_over_the_protocol_of_the_transfer_mode() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_the_session() {
+async fn a_fallback_to_scp_opens_the_typed_panel_without_touching_the_session() {
     let server = SshServer::start().await;
     let mut h = system_harness(Some(&server), FakeBackend::new());
     let mut app = SftpApp::default();
@@ -1518,9 +1521,13 @@ async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_th
 
     app.open(&mut h, tab).await;
 
-    assert!(!app.sftp.is_open(tab));
-    assert!(!app.is_registered());
-    assert!(h.sessions.has_prompt(), "the notice is waiting");
+    assert!(app.sftp.is_open(tab));
+    assert!(app.is_registered());
+    assert!(!h.sessions.has_prompt(), "the panel carries the notice");
+    let id = app.id.clone().expect("tracked");
+    let panel = app.panels.host::<SftpPanel>(&id).expect("panel");
+    assert!(panel.is_typed());
+    assert_eq!(panel.notice(), Some(strings::SFTP_TYPED_NOTICE));
     let asked = server
         .log()
         .iter()
@@ -1529,8 +1536,256 @@ async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_th
     assert_eq!(asked, 1, "SFTP was asked for once, not again for browsing");
     wait_until(|| probe.count(Resource::Channel) == shell).await;
     assert!(h.sessions.is_connected(tab));
-    close_tab(&mut h, tab);
+    app.close_tab(&mut h, tab);
     wait_until(|| probe.is_idle()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scp_mode_on_a_server_without_sftp_opens_the_typed_panel_and_sftp_mode_does_not() {
+    let server = SshServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec_with_mode(&server, TransferMode::Scp));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    app.open(&mut h, tab).await;
+    let id = app.id.clone().expect("tracked");
+    assert!(app.panels.host::<SftpPanel>(&id).expect("panel").is_typed());
+    app.close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+
+    // SFTP-only mode has no SCP to fall back to: the notice, no panel.
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec_with_mode(&server, TransferMode::Sftp));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    app.open(&mut h, tab).await;
+    assert!(!app.is_registered());
+    assert!(h.sessions.has_prompt(), "the notice is waiting");
+    close_tab(&mut h, tab);
+}
+
+/// A session in SCP mode on a server without SFTP, with its typed-path panel open and the local
+/// pane on a scratch folder; drives the panel the way its buttons do.
+struct TypedSession {
+    h: Harness,
+    app: SftpApp,
+    tab: TabId,
+    local: tempfile::TempDir,
+}
+
+impl TypedSession {
+    async fn open(server: &SshServer) -> Self {
+        let mut h = system_harness(Some(server), FakeBackend::new());
+        let mut app = SftpApp::default();
+        let tab = connect(&mut h, ssh_spec_with_mode(server, TransferMode::Scp));
+        app.track(&h, tab);
+        states_until(&mut h, tab, is_connected).await;
+        app.open(&mut h, tab).await;
+        assert!(app.is_registered());
+        let local = tempfile::tempdir().expect("local folder");
+        let mut session = Self { h, app, tab, local };
+        let folder = session.local.path().to_string_lossy().into_owned();
+        session
+            .send(PanelMessage::PathEdited(Side::Local, folder))
+            .await;
+        session.send(PanelMessage::PathSubmitted(Side::Local)).await;
+        session
+    }
+
+    fn panel(&mut self) -> &mut SftpPanel {
+        let id = self.app.id.clone().expect("tracked");
+        self.app.panels.host_mut::<SftpPanel>(&id).expect("panel")
+    }
+
+    /// Delivers `message` and runs the work it asks for, like the panel's tasks do.
+    async fn send(&mut self, message: PanelMessage) {
+        let mut pending = self.panel().step(message);
+        while let Some(effect) = pending.pop() {
+            let answer = bounded(run_effect(effect, None)).await;
+            pending.extend(self.panel().step(answer));
+        }
+    }
+
+    async fn type_path(&mut self, text: &str) {
+        self.send(PanelMessage::PathEdited(Side::Remote, text.to_owned()))
+            .await;
+    }
+
+    async fn select_local(&mut self, name: &str) {
+        self.send(PanelMessage::Refresh(Side::Local)).await;
+        self.send(PanelMessage::Pressed(Side::Local, name.to_owned()))
+            .await;
+    }
+
+    /// Waits for every queued transfer to end and returns the newest.
+    async fn newest_job(&mut self) -> TransferJob {
+        let queue = self.panel().queue().clone();
+        wait_until(|| {
+            let jobs = queue.snapshot();
+            !jobs.is_empty() && jobs.iter().all(|job| job.state.is_finished())
+        })
+        .await;
+        queue.snapshot().pop().expect("a job")
+    }
+
+    async fn close(mut self) {
+        self.app.close_tab(&mut self.h, self.tab);
+        wait_until(|| self.h.windows.live_tracker().live() == 0).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_typed_panel_moves_files_and_folders_over_scp_both_ways() {
+    let server = SshServer::start().await;
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 241) as u8).collect();
+    std::fs::write(server.scp_root().join("down.bin"), &bytes).expect("remote file");
+    std::fs::create_dir_all(server.scp_root().join("tree/inner")).expect("remote tree");
+    std::fs::write(server.scp_root().join("tree/a.txt"), b"alpha").expect("remote file");
+    std::fs::write(server.scp_root().join("tree/inner/b.txt"), b"beta").expect("remote file");
+    let mut session = TypedSession::open(&server).await;
+
+    session.type_path("/down.bin").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(session.local.path().join("down.bin")).expect("downloaded"),
+        bytes
+    );
+
+    session.type_path("/tree").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    let tree = session.local.path().join("tree");
+    assert_eq!(std::fs::read(tree.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(std::fs::read(tree.join("inner/b.txt")).unwrap(), b"beta");
+
+    let up: Vec<u8> = (0..90_000u32).map(|n| (n % 239) as u8).collect();
+    std::fs::write(session.local.path().join("up.bin"), &up).expect("local file");
+    std::fs::create_dir_all(session.local.path().join("utree/deep")).expect("local tree");
+    std::fs::write(session.local.path().join("utree/x.txt"), b"xray").expect("local file");
+    std::fs::write(session.local.path().join("utree/deep/y.txt"), b"yank").expect("local file");
+    session.type_path("/").await;
+    session.select_local("up.bin").await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(server.scp_root().join("up.bin")).expect("uploaded"),
+        up
+    );
+
+    session
+        .send(PanelMessage::Pressed(Side::Local, "utree".to_owned()))
+        .await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    let uploaded = server.scp_root().join("utree");
+    assert_eq!(std::fs::read(uploaded.join("x.txt")).unwrap(), b"xray");
+    assert_eq!(std::fs::read(uploaded.join("deep/y.txt")).unwrap(), b"yank");
+    session.close().await;
+}
+
+/// The part of a command line a POSIX shell reads as syntax: what is outside single quotes,
+/// minus the characters a backslash escapes.
+fn outside_quotes(command: &str) -> String {
+    let mut outside = String::new();
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                chars.by_ref().find(|&q| q == '\'');
+            }
+            '\\' => {
+                chars.next();
+            }
+            _ => outside.push(c),
+        }
+    }
+    outside
+}
+
+fn scp_commands(server: &SshServer) -> Vec<String> {
+    server
+        .log()
+        .iter()
+        .filter_map(|entry| entry.strip_prefix("exec:").map(ToOwned::to_owned))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hostile_remote_paths_reach_the_server_as_one_inert_word() {
+    let server = SshServer::start().await;
+    let hostile = "a b'c;$(echo pwn)`id`&xy.txt";
+    std::fs::write(server.scp_root().join(hostile), b"payload").expect("remote file");
+    std::fs::write(server.scp_root().join("-rf"), b"dash").expect("remote file");
+    std::fs::create_dir(server.scp_root().join("up dir; $(touch pwned)")).expect("remote dir");
+    let mut session = TypedSession::open(&server).await;
+
+    session.type_path(&format!("/{hostile}")).await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(session.local.path().join(hostile)).expect("downloaded"),
+        b"payload"
+    );
+    assert_eq!(
+        scp_commands(&server),
+        [r"scp -r -p -f '/a b'\''c;$(echo pwn)`id`&xy.txt'"],
+        "one command, the whole name in quotes"
+    );
+
+    session.type_path("-rf").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        scp_commands(&server).last().map(String::as_str),
+        Some("scp -r -p -f ./-rf"),
+        "a leading dash is never an option"
+    );
+    assert_eq!(
+        std::fs::read(session.local.path().join("-rf")).expect("downloaded"),
+        b"dash"
+    );
+
+    std::fs::write(session.local.path().join("ok.txt"), b"fine").expect("local file");
+    session.type_path("/up dir; $(touch pwned)").await;
+    session.select_local("ok.txt").await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(server.scp_root().join("up dir; $(touch pwned)/ok.txt")).expect("uploaded"),
+        b"fine"
+    );
+    let commands = scp_commands(&server);
+    assert!(
+        commands.contains(&"scp -d -p -t '/up dir; $(touch pwned)'".to_owned()),
+        "{commands:?}"
+    );
+    for command in &commands {
+        let bare = outside_quotes(command);
+        assert!(
+            !bare.contains([';', '$', '`', '(', ')', '&', '|', '<', '>']),
+            "{command} leaves {bare:?} to the shell"
+        );
+    }
+    assert!(!server.scp_root().join("pwned").exists());
+
+    // A path with a line break never reaches the server.
+    let before = scp_commands(&server).len();
+    session.type_path("/x\ntouch pwned").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    assert_eq!(scp_commands(&server).len(), before);
+    assert_eq!(session.panel().queue().snapshot().len(), 3);
+    session.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -546,6 +546,44 @@ pub fn sftp_delete_failed(reason: &str) -> String {
     format!("Cannot delete: {reason}")
 }
 
+// --- SFTP panel: servers with SCP but no SFTP, typed paths (17-78) ---
+pub const SFTP_TYPED_NOTICE: &str =
+    "This server has no SFTP; files are transferred over SCP with typed paths";
+pub const SFTP_TYPED_HEADING: &str = "Server (SCP, typed paths)";
+pub const SFTP_TYPED_PLACEHOLDER: &str = "Remote file or folder path";
+pub const SFTP_TYPED_DOWNLOAD: &str = "Download to the local folder";
+pub const SFTP_TYPED_UPLOAD: &str = "Upload selection";
+pub const SFTP_TYPED_HELP: &str = "Type the path of a file or folder to download, or of the folder to upload into. Select an entry on the left, or drop files here, to upload them to that folder";
+pub const SFTP_TYPED_DISABLED: &str = "Listing, New folder, Rename, Delete and Permissions need SFTP, which this server does not offer";
+pub const SFTP_TYPED_NO_LOCAL_FOLDER: &str = "Open a folder on this computer first";
+pub const SFTP_TYPED_NO_NAME: &str = "That path has no file or folder name";
+pub const SFTP_TYPED_NOT_TEXT: &str = "the name is not valid text";
+pub const SFTP_TYPED_LINK: &str = "symbolic links are not followed";
+pub const SFTP_TYPED_NOT_REGULAR: &str = "not a regular file or folder";
+
+pub const fn sftp_typed_path_problem(
+    problem: crate::panels::sftp_panel::PathProblem,
+) -> &'static str {
+    use crate::panels::sftp_panel::PathProblem;
+    match problem {
+        PathProblem::Empty => "Type the path on the server first",
+        PathProblem::TooLong => "A path can be at most 4096 bytes",
+        PathProblem::Control => "A path cannot contain control characters or line breaks",
+    }
+}
+
+pub fn sftp_typed_too_many(limit: usize) -> String {
+    format!("the folder has more than {limit} files and folders; send it in parts")
+}
+
+pub fn sftp_typed_too_deep(limit: usize) -> String {
+    format!("the folder is nested deeper than {limit} levels")
+}
+
+pub fn sftp_typed_bad_name(name: &str, reason: &str) -> String {
+    format!("{name} cannot be sent over SCP: {reason}")
+}
+
 // --- Session tree panel (4-5) ---
 pub const SESSION_TREE_TITLE: &str = "Sessions";
 pub const SESSION_TREE_ICON: &str = "S";
@@ -1705,10 +1743,6 @@ pub fn session_sftp_unavailable(reason: &str) -> String {
 pub fn session_scp_unavailable(reason: &str) -> String {
     format!("SCP is not available for this session: {reason}")
 }
-
-/// SFTP was refused and the transfer mode fell back to SCP, which cannot list folders.
-pub const SESSION_SFTP_FELL_BACK: &str =
-    "This server has no SFTP, so the file browser cannot open (SCP cannot list folders)";
 
 pub fn session_sftp_panel_failed(reason: &str) -> String {
     format!("The SFTP panel could not be opened: {reason}")

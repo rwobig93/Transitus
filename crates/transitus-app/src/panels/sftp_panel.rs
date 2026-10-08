@@ -72,16 +72,33 @@
 //! POSIX modes on Unix and only read-only or read-write on Windows, never editable. A transfer
 //! never copies permissions in either direction.
 //!
+//! # Servers without SFTP
+//!
+//! A device that offers SCP but no SFTP (network gear, embedded systems) opens the panel through
+//! [`SftpHost::open_typed_for_session`] instead: there is no [`RemoteFs`], so nothing on the
+//! server can be listed, and the server pane is replaced by a box for the remote path. The
+//! Download button fetches that path (a file, or a folder through SCP's recursive mode) into the
+//! local folder; Upload, a drag from the local list and a drop from the file manager send the
+//! selection into the typed folder. Both go through `typed`, which checks the path
+//! ([`RemotePath`]), names the local file from the last component through the same sanitizer as
+//! every server name, and makes one request per item (no planning round trip). The queue,
+//! progress, cancel and conflict choice are the ones of the browsing panel, minus *Resume*, which
+//! SCP cannot do. Create, rename, delete and permissions are disabled with the reason.
+//!
 //! # Security
 //!
 //! Names and error text from the server are shown with control characters replaced, and a
 //! downloaded name can never leave the chosen folder (see `transitus_ssh::transfer::paths`).
+//! A typed remote path reaches a shell command line on the server; `transitus_ssh::scp` quotes
+//! it, and the panel refuses control characters (so no newline or NUL) and anything over 4096
+//! bytes before a request exists.
 
 mod browser;
+mod typed;
 
 use std::collections::HashSet;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -102,6 +119,8 @@ use transitus_ssh::transfer::{
 
 use self::browser::{LOCAL_HAS_POSIX_MODES, Load, Pane, Viewport, format_mtime};
 pub use self::browser::{Listing, Side};
+pub use self::typed::PathProblem;
+use self::typed::RemotePath;
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot, row_cues};
 use crate::dialogs::ModalKeys;
 use crate::widgets::key_button::key_button;
@@ -159,6 +178,18 @@ pub struct OpenSpec {
     pub local_start: Option<PathBuf>,
 }
 
+/// What the connect flow hands over to open the panel of a session whose server has no SFTP
+/// (see the module docs): there is nothing to browse, so no file system.
+pub struct TypedSpec {
+    pub key: SftpKey,
+    /// Shown in the panel title.
+    pub session_name: String,
+    /// The session's transfer queue, with the SCP backend registered on it.
+    pub queue: TransferQueue,
+    /// The folder the local pane starts in; the home folder when `None`.
+    pub local_start: Option<PathBuf>,
+}
+
 /// A [`ConflictPolicy`] as a pick list entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PolicyChoice(ConflictPolicy);
@@ -170,6 +201,20 @@ impl PolicyChoice {
         Self(ConflictPolicy::Overwrite),
         Self(ConflictPolicy::Resume),
     ];
+    const WITHOUT_RESUME: [Self; 3] = [
+        Self(ConflictPolicy::Fail),
+        Self(ConflictPolicy::Skip),
+        Self(ConflictPolicy::Overwrite),
+    ];
+
+    /// The choices a panel whose bytes move over `protocol` offers: SCP cannot continue a
+    /// partial file, so it has no *Resume*.
+    fn offered(protocol: TransferProtocol) -> &'static [Self] {
+        match protocol {
+            TransferProtocol::Scp => &Self::WITHOUT_RESUME,
+            TransferProtocol::Sftp => &Self::ALL,
+        }
+    }
 }
 
 impl fmt::Display for PolicyChoice {
@@ -343,6 +388,30 @@ pub enum Message {
     DismissNotice,
 }
 
+impl Message {
+    /// Whether the message acts on a listing of the server, which a panel without SFTP does not
+    /// have (its server pane is only the box for the typed path).
+    fn needs_listing(&self) -> bool {
+        matches!(
+            self,
+            Self::HomeResolved(_)
+                | Self::PathSubmitted(Side::Remote)
+                | Self::Up(Side::Remote)
+                | Self::Refresh(Side::Remote)
+                | Self::Listed(Side::Remote, ..)
+                | Self::Pressed(Side::Remote, _)
+                | Self::Activated(Side::Remote, _)
+                | Self::Moved(Side::Remote, _)
+                | Self::OpenSelected(Side::Remote)
+                | Self::ChmodEdited(_)
+                | Self::ChmodApply
+                | Self::NewFolderStart(Side::Remote)
+                | Self::RenameStart(Side::Remote)
+                | Self::DeleteStart(Side::Remote)
+        )
+    }
+}
+
 /// What the app routes to [`SftpHost::update`].
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -378,6 +447,12 @@ pub enum Effect {
         local_dir: PathBuf,
         options: TransferOptions,
     },
+    /// Looks at local items for an upload into the typed folder of a panel without SFTP.
+    PlanTypedUpload {
+        items: Vec<PathBuf>,
+        remote_dir: RemotePath,
+        options: TransferOptions,
+    },
     Chmod {
         path: String,
         name: String,
@@ -410,8 +485,35 @@ pub enum Effect {
 }
 
 /// Runs one effect against the session's file system and returns the message that reports it.
-pub async fn run_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message {
+/// A panel without SFTP has none (`remote` is `None`) and never asks for an effect that needs
+/// one; if one arrives anyway it is refused.
+pub async fn run_effect(effect: Effect, remote: Option<Arc<dyn RemoteFs>>) -> Message {
     match effect {
+        Effect::ListLocal { path, ticket } => {
+            let listing = tokio::task::spawn_blocking(move || browser::list_local(&path))
+                .await
+                .unwrap_or_else(|err| Err(err.to_string()));
+            Message::Listed(Side::Local, ticket, listing)
+        }
+        Effect::PlanTypedUpload {
+            items,
+            remote_dir,
+            options,
+        } => Message::Planned(Ok(remote_dir.upload(items, options).await)),
+        effect => match remote {
+            Some(remote) => run_remote_effect(effect, remote).await,
+            None => Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned())),
+        },
+    }
+}
+
+/// [`run_effect`] for the effects that need the server's file system.
+async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message {
+    match effect {
+        // Handled by `run_effect`, which never passes them on.
+        Effect::ListLocal { .. } | Effect::PlanTypedUpload { .. } => {
+            Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned()))
+        }
         Effect::ResolveHome => Message::HomeResolved(
             remote
                 .canonicalize(".")
@@ -420,12 +522,6 @@ pub async fn run_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message {
         ),
         Effect::ListRemote { path, ticket } => {
             Message::Listed(Side::Remote, ticket, list_remote(&*remote, &path).await)
-        }
-        Effect::ListLocal { path, ticket } => {
-            let listing = tokio::task::spawn_blocking(move || browser::list_local(&path))
-                .await
-                .unwrap_or_else(|err| Err(err.to_string()));
-            Message::Listed(Side::Local, ticket, listing)
         }
         Effect::PlanUpload {
             items,
@@ -552,7 +648,9 @@ struct Drag {
 pub struct SftpPanel {
     id: PanelId,
     title: String,
-    remote: Arc<dyn RemoteFs>,
+    /// The server's file system; `None` for a server without SFTP, whose `server` pane then
+    /// only holds the typed remote path (see the module docs).
+    remote: Option<Arc<dyn RemoteFs>>,
     queue: TransferQueue,
     protocol: TransferProtocol,
     local: Pane,
@@ -578,15 +676,58 @@ pub struct SftpPanel {
 impl SftpPanel {
     /// The panel and the effects that fill its panes.
     fn new(spec: OpenSpec) -> (Self, Vec<Effect>) {
-        let local_path = spec.local_start.map_or_else(browser::home_dir, |path| {
+        let (mut panel, local_path) = Self::build(
+            &spec.key,
+            &spec.session_name,
+            Some(spec.remote),
+            spec.queue,
+            spec.protocol,
+            spec.local_start,
+        );
+        panel.server.begin_load();
+        let effects = vec![Effect::ResolveHome, panel.load(Side::Local, local_path)];
+        (panel, effects)
+    }
+
+    /// The panel of a server without SFTP and the effect that fills its local pane. It starts
+    /// with the notice that says what is different.
+    fn typed(spec: TypedSpec) -> (Self, Vec<Effect>) {
+        let (mut panel, local_path) = Self::build(
+            &spec.key,
+            &spec.session_name,
+            None,
+            spec.queue,
+            TransferProtocol::Scp,
+            spec.local_start,
+        );
+        panel.notice = Some(strings::SFTP_TYPED_NOTICE.to_owned());
+        let effects = vec![panel.load(Side::Local, local_path)];
+        (panel, effects)
+    }
+
+    /// Whether this panel has no server file system: remote paths are typed, not browsed.
+    pub fn is_typed(&self) -> bool {
+        self.remote.is_none()
+    }
+
+    /// The panel before anything is loaded, and the local folder it starts in.
+    fn build(
+        key: &SftpKey,
+        session_name: &str,
+        remote: Option<Arc<dyn RemoteFs>>,
+        queue: TransferQueue,
+        protocol: TransferProtocol,
+        local_start: Option<PathBuf>,
+    ) -> (Self, String) {
+        let local_path = local_start.map_or_else(browser::home_dir, |path| {
             path.to_string_lossy().into_owned()
         });
-        let mut panel = Self {
-            id: spec.key.panel_id(),
-            title: strings::sftp_title(&display_safe(&spec.session_name)),
-            remote: spec.remote,
-            queue: spec.queue,
-            protocol: spec.protocol,
+        let panel = Self {
+            id: key.panel_id(),
+            title: strings::sftp_title(&display_safe(session_name)),
+            remote,
+            queue,
+            protocol,
             local: Pane::new(Side::Local, local_path.clone()),
             server: Pane::new(Side::Remote, String::new()),
             conflict: ConflictPolicy::default(),
@@ -602,9 +743,7 @@ impl SftpPanel {
             visible: true,
             reveal: None,
         };
-        panel.server.begin_load();
-        let effects = vec![Effect::ResolveHome, panel.load(Side::Local, local_path)];
-        (panel, effects)
+        (panel, local_path)
     }
 
     pub fn id(&self) -> PanelId {
@@ -646,6 +785,9 @@ impl SftpPanel {
     /// The effect that sends the selected entry of `from` to the other pane. The Upload and
     /// Download buttons, a drag release and the keyboard all come through here.
     fn transfer_selected(&mut self, from: Side) -> Vec<Effect> {
+        if self.is_typed() {
+            return self.transfer_typed(from);
+        }
         let Some(name) = self.pane(from).selected().map(ToOwned::to_owned) else {
             self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
             return Vec::new();
@@ -670,8 +812,58 @@ impl SftpPanel {
         }
     }
 
+    /// [`transfer_selected`](Self::transfer_selected) for a panel without SFTP: the Download
+    /// button fetches the typed path into the local folder, and uploading sends the selected
+    /// local entry into the typed folder. The typed path is checked first, and nothing is
+    /// requested when it fails.
+    fn transfer_typed(&mut self, from: Side) -> Vec<Effect> {
+        match from {
+            Side::Local => match self.local.selected().map(ToOwned::to_owned) {
+                Some(name) => self.upload_typed(vec![PathBuf::from(self.local.child(&name))]),
+                None => {
+                    self.notice = Some(strings::SFTP_NOTHING_SELECTED.to_owned());
+                    Vec::new()
+                }
+            },
+            Side::Remote => {
+                let request = self
+                    .typed_path()
+                    .and_then(|path| path.download(Path::new(self.local.path()), self.options()));
+                self.planned(request.map(|request| Planned {
+                    requests: vec![request],
+                    skipped: Vec::new(),
+                }));
+                Vec::new()
+            }
+        }
+    }
+
+    /// The effect that uploads `items` into the typed folder, or a notice saying why not.
+    fn upload_typed(&mut self, items: Vec<PathBuf>) -> Vec<Effect> {
+        match self.typed_path() {
+            Ok(remote_dir) => vec![Effect::PlanTypedUpload {
+                items,
+                remote_dir,
+                options: self.options(),
+            }],
+            Err(reason) => {
+                self.notice = Some(reason);
+                Vec::new()
+            }
+        }
+    }
+
+    /// The remote path typed into the server box, or the reason it cannot be used.
+    fn typed_path(&self) -> Result<RemotePath, String> {
+        RemotePath::parse(self.server.input())
+            .map_err(|problem| strings::sftp_typed_path_problem(problem).to_owned())
+    }
+
     /// Applies `message` and returns the effects it asks for. No I/O happens here.
     pub fn step(&mut self, message: Message) -> Vec<Effect> {
+        if self.is_typed() && message.needs_listing() {
+            return Vec::new();
+        }
         match message {
             Message::HomeResolved(Ok(path)) => vec![self.load(Side::Remote, path)],
             Message::HomeResolved(Err(reason)) => {
@@ -766,6 +958,7 @@ impl SftpPanel {
                 }) if over != from => self.transfer_selected(from),
                 _ => Vec::new(),
             },
+            Message::Dropped(path) if self.is_typed() => self.upload_typed(vec![path]),
             Message::Dropped(path) => {
                 if self.server.path().is_empty() {
                     return Vec::new();
@@ -870,7 +1063,9 @@ impl SftpPanel {
                 vec![self.reload(Side::Remote)]
             }
             Message::ConflictChosen(choice) => {
-                self.conflict = choice.0;
+                if PolicyChoice::offered(self.protocol).contains(&choice) {
+                    self.conflict = choice.0;
+                }
                 Vec::new()
             }
             Message::Tick => self.tick(),
@@ -1156,7 +1351,12 @@ impl SftpPanel {
     /// Applies `message` and starts what it asks for.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if let Message::FocusPane(side) = message {
-            return widget::operation::focus(self.list_id(side));
+            // Without a server list the typed path box stands in for it.
+            return widget::operation::focus(if self.is_typed() && side == Side::Remote {
+                self.path_input_id(side)
+            } else {
+                self.list_id(side)
+            });
         }
         let starts = matches!(
             message,
@@ -1286,7 +1486,7 @@ impl SftpPanel {
         let panes = row![
             self.pane_view(Side::Local),
             self.actions_view(),
-            self.pane_view(Side::Remote),
+            self.server_view(),
         ]
         .spacing(GAP)
         .height(Length::Fill);
@@ -1362,6 +1562,89 @@ impl SftpPanel {
     fn is_drop_target(&self, side: Side) -> bool {
         self.drag
             .is_some_and(|drag| drag.hover == Some(side) && drag.from != side)
+    }
+
+    /// The right-hand side: the server's list, or the box for a typed path when there is none.
+    fn server_view(&self) -> Element<'_, Message> {
+        if self.is_typed() {
+            self.typed_view()
+        } else {
+            self.pane_view(Side::Remote)
+        }
+    }
+
+    /// The server side of a panel without SFTP: the remote path box, the transfer buttons and
+    /// the area a dragged or dropped file lands on. What needs a listing is shown disabled, with
+    /// the reason.
+    fn typed_view(&self) -> Element<'_, Message> {
+        let side = Side::Remote;
+        let target = self.is_drop_target(side);
+        let typed = RemotePath::parse(self.server.input());
+        let problem = match typed {
+            Err(PathProblem::Empty) | Ok(_) => None,
+            Err(problem) => Some(strings::sftp_typed_path_problem(problem)),
+        };
+        let usable = typed.is_ok();
+        let path = text_input(strings::SFTP_TYPED_PLACEHOLDER, self.server.input())
+            .id(self.path_input_id(side))
+            .on_input(move |input| Message::PathEdited(side, input))
+            .size(TEXT_SIZE)
+            .padding(2.0)
+            .width(Length::Fill);
+        let transfers = row![
+            small_button(
+                strings::SFTP_TYPED_DOWNLOAD,
+                usable.then_some(Message::Transfer(Side::Remote))
+            ),
+            small_button(
+                strings::SFTP_TYPED_UPLOAD,
+                (usable && self.local.selected().is_some())
+                    .then_some(Message::Transfer(Side::Local))
+            ),
+        ]
+        .spacing(GAP);
+        let disabled = row![
+            small_button(strings::SFTP_NEW_FOLDER, None),
+            small_button(strings::SFTP_RENAME, None),
+            small_button(strings::SFTP_DELETE, None),
+            small_button(strings::SFTP_COLUMN_PERMISSIONS, None),
+        ]
+        .spacing(GAP);
+        let mut content = column![
+            text(strings::SFTP_TYPED_HEADING)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
+            path,
+            transfers,
+            text(row_cues::pane_drop_label(target).unwrap_or(strings::SFTP_TYPED_HELP))
+                .size(SMALL_TEXT_SIZE)
+                .style(if target {
+                    text::base
+                } else {
+                    theme::secondary_text
+                }),
+        ]
+        .spacing(GAP);
+        if let Some(problem) = problem {
+            content = content.push(text(problem).size(SMALL_TEXT_SIZE).style(text::danger));
+        }
+        let content = content.push(disabled).push(
+            text(strings::SFTP_TYPED_DISABLED)
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text),
+        );
+        let framed = container(content)
+            .padding(GAP)
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .style(move |theme: &Theme| pane_style(theme, target));
+        let mut area = mouse_area(framed);
+        if self.drag.is_some() {
+            area = area
+                .on_enter(Message::DragEntered(side))
+                .on_exit(Message::DragExited(side));
+        }
+        area.into()
     }
 
     fn pane_view(&self, side: Side) -> Element<'_, Message> {
@@ -1654,27 +1937,31 @@ impl SftpPanel {
     fn actions_view(&self) -> Element<'_, Message> {
         let can_upload = self.local.selected().is_some() && !self.server.path().is_empty();
         let can_download = self.server.selected().is_some();
-        column![
-            small_button(
-                strings::SFTP_UPLOAD,
-                can_upload.then_some(Message::Transfer(Side::Local))
-            ),
-            small_button(
-                strings::SFTP_DOWNLOAD,
-                can_download.then_some(Message::Transfer(Side::Remote))
-            ),
-            text(strings::SFTP_CONFLICT_LABEL).size(SMALL_TEXT_SIZE),
-            key_select(
-                PolicyChoice::ALL,
-                Some(PolicyChoice(self.conflict)),
-                Message::ConflictChosen
+        let mut actions = column![].spacing(GAP).width(ACTIONS_WIDTH);
+        // The typed view carries its own transfer buttons.
+        if !self.is_typed() {
+            actions = actions
+                .push(small_button(
+                    strings::SFTP_UPLOAD,
+                    can_upload.then_some(Message::Transfer(Side::Local)),
+                ))
+                .push(small_button(
+                    strings::SFTP_DOWNLOAD,
+                    can_download.then_some(Message::Transfer(Side::Remote)),
+                ));
+        }
+        actions
+            .push(text(strings::SFTP_CONFLICT_LABEL).size(SMALL_TEXT_SIZE))
+            .push(
+                key_select(
+                    PolicyChoice::offered(self.protocol),
+                    Some(PolicyChoice(self.conflict)),
+                    Message::ConflictChosen,
+                )
+                .text_size(SMALL_TEXT_SIZE)
+                .width(Length::Fill),
             )
-            .text_size(SMALL_TEXT_SIZE)
-            .width(Length::Fill),
-        ]
-        .spacing(GAP)
-        .width(ACTIONS_WIDTH)
-        .into()
+            .into()
     }
 
     fn queue_view(&self) -> iced::widget::Container<'_, Message> {
@@ -1831,6 +2118,28 @@ impl SftpHost {
     ) -> Result<Task<app::Message>, RegisterError> {
         let key = spec.key.clone();
         let (panel, effects) = SftpPanel::new(spec);
+        self.register(panels, key, panel, effects)
+    }
+
+    /// [`open_for_session`](Self::open_for_session) for a server without SFTP: the panel takes
+    /// typed remote paths (see the module docs).
+    pub fn open_typed_for_session(
+        &mut self,
+        panels: &mut Panels<app::Message>,
+        spec: TypedSpec,
+    ) -> Result<Task<app::Message>, RegisterError> {
+        let key = spec.key.clone();
+        let (panel, effects) = SftpPanel::typed(spec);
+        self.register(panels, key, panel, effects)
+    }
+
+    fn register(
+        &mut self,
+        panels: &mut Panels<app::Message>,
+        key: SftpKey,
+        panel: SftpPanel,
+        effects: Vec<Effect>,
+    ) -> Result<Task<app::Message>, RegisterError> {
         let id = panel.id();
         let load = panel.tasks(effects).map({
             let id = id.clone();
@@ -4006,7 +4315,7 @@ mod tests {
         }
         rig.open_remote("/srv").await;
         rig.ask_delete("t").await;
-        rig.panel.remote.remove_file("/srv/t/b").await.unwrap();
+        rig.fs.remove_file("/srv/t/b").await.unwrap();
 
         rig.send(Message::DeleteConfirm).await;
 
@@ -4362,6 +4671,359 @@ mod tests {
         ));
         drop(host.update(&mut panels, Event::Tick));
         drop(host.update(&mut panels, Event::Released));
+    }
+
+    // ---- A server without SFTP: typed remote paths over SCP ----
+
+    /// A panel without SFTP on a scratch local folder, over a queue whose SCP backend holds every
+    /// job running (so the requests can be read back from the queue).
+    struct TypedRig {
+        panel: SftpPanel,
+        dir: tempfile::TempDir,
+    }
+
+    impl TypedRig {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let queue = TransferQueue::current();
+            queue.register_backend(TransferProtocol::Scp, Arc::new(Hold));
+            let (panel, effects) = SftpPanel::typed(TypedSpec {
+                key: SftpKey::new("typed"),
+                session_name: "router".to_owned(),
+                queue,
+                local_start: Some(dir.path().to_owned()),
+            });
+            assert!(
+                matches!(effects.as_slice(), [Effect::ListLocal { .. }]),
+                "only the local pane loads: {effects:?}"
+            );
+            let mut rig = Self { panel, dir };
+            rig.run(effects).await;
+            rig
+        }
+
+        async fn run(&mut self, effects: Vec<Effect>) {
+            let mut pending = effects;
+            while let Some(effect) = pending.pop() {
+                let message = run_effect(effect, self.panel.remote.clone()).await;
+                pending.extend(self.panel.step(message));
+            }
+        }
+
+        async fn send(&mut self, message: Message) {
+            let effects = self.panel.step(message);
+            self.run(effects).await;
+        }
+
+        async fn type_path(&mut self, text: &str) {
+            self.send(Message::PathEdited(Side::Remote, text.to_owned()))
+                .await;
+        }
+
+        /// Creates `name` in the local folder and selects it in the local pane.
+        async fn select_local(&mut self, name: &str) {
+            self.send(Message::Refresh(Side::Local)).await;
+            self.send(Message::Pressed(Side::Local, name.to_owned()))
+                .await;
+        }
+
+        fn jobs(&self) -> Vec<TransferJob> {
+            self.panel.queue().snapshot()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panel_without_sftp_opens_with_its_notice_and_no_server_listing() {
+        let rig = TypedRig::new().await;
+
+        assert!(rig.panel.is_typed());
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_TYPED_NOTICE));
+        assert!(matches!(rig.panel.pane(Side::Remote).load(), Load::Idle));
+        assert!(rig.panel.pane(Side::Remote).entries().is_empty());
+        assert_eq!(
+            PanelHost::<app::Message>::title(&rig.panel),
+            "SFTP - router"
+        );
+        assert_eq!(Path::new(rig.panel.local_path()), rig.dir.path());
+    }
+
+    #[tokio::test]
+    async fn a_typed_download_enqueues_one_request_into_the_local_folder() {
+        let mut rig = TypedRig::new().await;
+        rig.type_path("  /flash/config dir/startup.cfg ").await;
+
+        rig.send(Message::Transfer(Side::Remote)).await;
+
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 1, "notice: {:?}", rig.panel.notice());
+        assert_eq!(jobs[0].direction, TransferDirection::Download);
+        assert_eq!(jobs[0].protocol, TransferProtocol::Scp);
+        assert_eq!(jobs[0].remote_path, "/flash/config dir/startup.cfg");
+        assert_eq!(
+            jobs[0].local_path,
+            Path::new(rig.panel.local_path()).join("startup.cfg")
+        );
+        assert_eq!(rig.panel.notice(), Some("Added 1 file to the transfers"));
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn a_typed_download_saves_a_folder_under_its_sanitized_name() {
+        let mut rig = TypedRig::new().await;
+        rig.type_path("/logs/ab:c|d/").await;
+
+        rig.send(Message::Transfer(Side::Remote)).await;
+
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].local_path,
+            Path::new(rig.panel.local_path()).join("ab_c_d")
+        );
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn a_download_name_that_could_leave_the_local_folder_enqueues_nothing() {
+        let mut rig = TypedRig::new().await;
+        for text in [
+            "/",
+            "/srv/..",
+            "..",
+            "C:",
+            "..\\..\\evil",
+            "/srv/a\\b",
+            "/srv/nul",
+        ] {
+            rig.type_path(text).await;
+
+            rig.send(Message::Transfer(Side::Remote)).await;
+
+            assert!(rig.jobs().is_empty(), "{text:?} queued {:?}", rig.jobs());
+            assert!(
+                rig.panel
+                    .notice()
+                    .is_some_and(|notice| notice.starts_with("Cannot start the transfer")),
+                "{text:?}: {:?}",
+                rig.panel.notice()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_and_a_folder_upload_into_the_typed_folder_as_one_request_each() {
+        let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("one.txt"), b"abc").unwrap();
+        std::fs::create_dir_all(rig.dir.path().join("tree/inner")).unwrap();
+        std::fs::write(rig.dir.path().join("tree/a.txt"), b"12345").unwrap();
+        std::fs::write(rig.dir.path().join("tree/inner/b.txt"), b"678").unwrap();
+        rig.type_path("/up").await;
+        rig.select_local("one.txt").await;
+        rig.send(Message::Transfer(Side::Local)).await;
+        rig.send(Message::Pressed(Side::Local, "tree".to_owned()))
+            .await;
+
+        rig.send(Message::Transfer(Side::Local)).await;
+
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 2, "notice: {:?}", rig.panel.notice());
+        assert!(jobs.iter().all(|job| {
+            job.direction == TransferDirection::Upload && job.protocol == TransferProtocol::Scp
+        }));
+        assert_eq!(jobs[0].remote_path, "/up/one.txt");
+        assert_eq!(jobs[0].bytes_total, Some(3));
+        assert_eq!(jobs[1].remote_path, "/up/tree");
+        assert_eq!(jobs[1].local_path, rig.dir.path().join("tree"));
+        assert_eq!(jobs[1].bytes_total, Some(8));
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn a_remote_path_that_is_not_one_plain_line_enqueues_nothing() {
+        let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("f.txt"), b"x").unwrap();
+        rig.select_local("f.txt").await;
+        let too_long = "a".repeat(4097);
+        for text in ["", "   ", "a\nb", "a\rb", "a\0b", "x\u{1b}[2J", &too_long] {
+            rig.type_path(text).await;
+
+            let downloads = rig.panel.step(Message::Transfer(Side::Remote));
+            let uploads = rig.panel.step(Message::Transfer(Side::Local));
+
+            assert!(downloads.is_empty() && uploads.is_empty(), "{text:?}");
+            assert!(rig.jobs().is_empty(), "{text:?}");
+            let problem = RemotePath::parse(text).expect_err("not usable");
+            assert_eq!(
+                rig.panel.notice(),
+                Some(strings::sftp_typed_path_problem(problem)),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn uploading_without_a_selection_says_so() {
+        let mut rig = TypedRig::new().await;
+        rig.type_path("/up").await;
+
+        let effects = rig.panel.step(Message::Transfer(Side::Local));
+
+        assert!(effects.is_empty());
+        assert_eq!(rig.panel.notice(), Some(strings::SFTP_NOTHING_SELECTED));
+    }
+
+    #[tokio::test]
+    async fn dragging_a_local_entry_onto_the_server_side_uploads_it_to_the_typed_folder() {
+        let mut rig = TypedRig::new().await;
+        std::fs::write(rig.dir.path().join("drag.txt"), b"dragged").unwrap();
+        rig.type_path("/up").await;
+        rig.select_local("drag.txt").await;
+        assert!(!rig.panel.is_drop_target(Side::Remote));
+        rig.panel.step(Message::DragEntered(Side::Remote));
+        assert!(rig.panel.is_drop_target(Side::Remote));
+        drop(PanelHost::<app::Message>::view(&rig.panel));
+
+        let effects = rig.panel.step(Message::DragReleased);
+
+        assert!(
+            matches!(effects.as_slice(), [Effect::PlanTypedUpload { remote_dir, .. }] if remote_dir.as_str() == "/up"),
+            "{effects:?}"
+        );
+        rig.run(effects).await;
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].remote_path, "/up/drag.txt");
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn files_dropped_from_the_file_manager_upload_to_the_typed_folder() {
+        let mut rig = TypedRig::new().await;
+        let dropped = rig.dir.path().join("dropped.txt");
+        std::fs::write(&dropped, b"d").unwrap();
+
+        let early = rig.panel.step(Message::Dropped(dropped.clone()));
+        assert!(early.is_empty(), "no folder typed yet");
+        assert_eq!(
+            rig.panel.notice(),
+            Some(strings::sftp_typed_path_problem(PathProblem::Empty))
+        );
+
+        rig.type_path("/up").await;
+        rig.send(Message::Dropped(dropped)).await;
+
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].remote_path, "/up/dropped.txt");
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn the_conflict_choice_reaches_the_jobs_and_resume_is_not_offered() {
+        let resume = PolicyChoice(ConflictPolicy::Resume);
+        assert!(PolicyChoice::offered(TransferProtocol::Sftp).contains(&resume));
+        assert!(!PolicyChoice::offered(TransferProtocol::Scp).contains(&resume));
+        let mut rig = TypedRig::new().await;
+        rig.type_path("/srv/f.bin").await;
+
+        rig.send(Message::ConflictChosen(resume)).await;
+        assert_eq!(
+            rig.panel.conflict,
+            ConflictPolicy::Fail,
+            "Resume is refused"
+        );
+        rig.send(Message::ConflictChosen(PolicyChoice(
+            ConflictPolicy::Overwrite,
+        )))
+        .await;
+        rig.send(Message::Transfer(Side::Remote)).await;
+
+        assert_eq!(rig.jobs()[0].options.conflict, ConflictPolicy::Overwrite);
+        rig.panel.queue().cancel_all();
+    }
+
+    #[tokio::test]
+    async fn everything_that_needs_a_server_listing_does_nothing() {
+        let mut rig = TypedRig::new().await;
+        rig.panel.notice = None;
+        for message in [
+            Message::DeleteStart(Side::Remote),
+            Message::RenameStart(Side::Remote),
+            Message::NewFolderStart(Side::Remote),
+            Message::ChmodEdited("644".to_owned()),
+            Message::ChmodApply,
+            Message::Refresh(Side::Remote),
+            Message::Up(Side::Remote),
+            Message::PathSubmitted(Side::Remote),
+            Message::Pressed(Side::Remote, "x".to_owned()),
+            Message::HomeResolved(Ok("/".to_owned())),
+        ] {
+            let effects = rig.panel.step(message.clone());
+
+            assert!(effects.is_empty(), "{message:?}");
+        }
+        assert!(rig.panel.edit.is_none() && rig.panel.delete.is_none());
+        assert!(matches!(rig.panel.pane(Side::Remote).load(), Load::Idle));
+        assert_eq!(rig.panel.notice(), None);
+        assert!(rig.panel.drag.is_none());
+
+        // An effect that needs the server is refused if one ever reaches the runner.
+        let refused = run_effect(
+            Effect::ListRemote {
+                path: "/".to_owned(),
+                ticket: 1,
+            },
+            None,
+        )
+        .await;
+        assert!(matches!(refused, Message::Planned(Err(_))), "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn a_typed_transfer_can_be_cancelled() {
+        let mut rig = TypedRig::new().await;
+        rig.type_path("/srv/big.iso").await;
+        rig.send(Message::Transfer(Side::Remote)).await;
+        let id = rig.jobs()[0].id;
+
+        rig.send(Message::Cancel(id)).await;
+
+        let queue = rig.panel.queue().clone();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while queue.has_unfinished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the job stops");
+        assert_eq!(rig.jobs()[0].state, TransferState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn the_typed_view_draws_with_a_good_path_a_bad_one_and_a_drop_in_progress() {
+        let mut rig = TypedRig::new().await;
+        drop(PanelHost::<app::Message>::view(&rig.panel));
+        rig.type_path("/srv/ok").await;
+        drop(PanelHost::<app::Message>::view(&rig.panel));
+        rig.type_path("bad\npath").await;
+        drop(PanelHost::<app::Message>::view(&rig.panel));
+        rig.panel.drag = Some(Drag {
+            from: Side::Local,
+            hover: Some(Side::Remote),
+        });
+        drop(PanelHost::<app::Message>::view(&rig.panel));
+    }
+
+    #[test]
+    fn the_typed_labels_come_from_the_string_catalog() {
+        for problem in [
+            PathProblem::Empty,
+            PathProblem::TooLong,
+            PathProblem::Control,
+        ] {
+            assert!(!strings::sftp_typed_path_problem(problem).is_empty());
+        }
+        assert!(strings::SFTP_TYPED_NOTICE.contains("SCP"));
     }
 
     #[test]

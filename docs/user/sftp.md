@@ -13,7 +13,7 @@ Each connected SSH session can open a two-pane file browser: your computer on th
 5. Select the file and choose **Upload >**, or drag it onto the **Server** pane
 6. The file appears under **Transfers** as `Transferring`, then `Done`. Choose **Refresh** to see it on the server
 
-Choose **Close SFTP** in the status bar when you are done. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up
+Choose **Close SFTP** in the status bar when you are done. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up, unless the session may use SCP: then the panel opens with typed remote paths ([SCP](#scp))
 
 ## Browse and transfer
 
@@ -67,7 +67,7 @@ Choose **If a file exists** before you start:
 | Stop with an error | The transfer fails and nothing is overwritten. This is the default |
 | Skip the file | The transfer ends as `Skipped (already there)` |
 | Replace it | The new file replaces the old one only once it is complete |
-| Resume or replace | Continues an interrupted transfer, skips a destination that already has the source's size, and replaces any other. Only the length is compared, so use it only when the source did not change in between |
+| Resume or replace | Continues an interrupted transfer, skips a destination that already has the source's size, and replaces any other. Only the length is compared, so use it only when the source did not change in between. Not offered when the bytes move over SCP |
 
 ### The transfer queue
 
@@ -82,14 +82,37 @@ Up to two transfers run at a time. Each row shows the direction, the name, `done
 
 ## SCP
 
-The **File transfer** row of the SSH tab in the session dialog chooses the protocol: **SFTP** (the default), **SCP** for legacy SCP only, or **SFTP, SCP when there is no SFTP**, which uses SCP when the server refuses the `sftp` subsystem. The browser panes always need the SFTP subsystem, because SCP cannot list folders. A server without SFTP therefore gets a notice and no panel, whatever the mode: `This server has no SFTP, so the file browser cannot open (SCP cannot list folders)`. SCP is only usable from the window on a server that offers both, with **SCP** chosen
+The **File transfer** row of the SSH tab in the session dialog chooses the protocol: **SFTP** (the default), **SCP** for legacy SCP only, or **SFTP, SCP when there is no SFTP**, which uses SCP when the server refuses the `sftp` subsystem
+
+SCP cannot list folders, so what the panel shows depends on the server:
+
+- A server that offers both, with **SCP** chosen: the usual two-pane browser, with the bytes moving over SCP
+- A server with no SFTP (network gear, embedded devices) and **SCP** or **SFTP, SCP when there is no SFTP** chosen: the panel opens with the notice `This server has no SFTP; files are transferred over SCP with typed paths`. With **SFTP** chosen it does not open, and a notice says `SFTP is not available on this server`
+
+### Servers without SFTP: typed paths
+
+The right-hand side is a box for a remote path instead of a listing. **This computer** works as before
+
+| Task | How |
+| --- | --- |
+| Download | Type the path of a file or folder, for example `/flash/config` or `flash:/startup.cfg`, then choose **Download to the local folder**. It is saved in the folder shown in **This computer** under the last part of the path. A folder is copied with everything below it |
+| Upload | Type the folder to upload into, select an item in **This computer**, then choose **Upload selection**. Or drag the item onto the server side, or drop files from your file manager onto the window |
+
+- `~`, `$VARIABLES` and `*` are not expanded: the path is taken literally, and the server receives it quoted, so spaces, quotes, `;` and `$(...)` in a name are plain characters
+- A path cannot be empty, contain a line break or another control character, or be longer than 4096 bytes. Spaces around it are ignored. A bad path shows its reason and nothing is sent
+- A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
+- A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
+- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP
+- **If a file exists** offers **Stop with an error**, **Skip the file** and **Replace it**. SCP cannot continue a partial file, so there is no resume. For a folder upload the choice applies to the folder itself, not to the files in it
+- The transfer queue, progress and **Cancel** work as in the browser. SCP uploads have no temporary file, so a cancelled or failed upload can leave a partial file on the server
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | "SFTP needs a connected SSH session" | The tab is disconnected, or not SSH | Connect the session first |
-| "SFTP is not available on this server" | The server does not offer the `sftp` subsystem | Use another transfer method on that device |
+| "SFTP is not available on this server" | The server does not offer the `sftp` subsystem and the session's **File transfer** is **SFTP** | Choose **SCP** or **SFTP, SCP when there is no SFTP** for that session |
+| "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |
 | Transfer `Failed: ... already exists` | The conflict choice is **Stop with an error** | Choose **Skip**, **Replace** or **Resume** and retry |
 | "Select a file or folder first" | **Apply** with nothing selected | Select an item first |

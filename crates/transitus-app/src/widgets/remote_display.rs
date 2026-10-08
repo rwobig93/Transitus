@@ -215,6 +215,11 @@ impl RemoteDisplay {
         self.cursor_generation += 1;
     }
 
+    #[cfg(test)]
+    pub fn cursor_image(&self) -> Option<&CursorImage> {
+        self.cursor.as_deref()
+    }
+
     /// Back to the OS pointer (the remote side asked for its default pointer, 7-2).
     pub fn clear_cursor(&mut self) {
         self.cursor = None;

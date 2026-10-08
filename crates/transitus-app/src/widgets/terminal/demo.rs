@@ -6,6 +6,7 @@
 //! fed into the interim workspace terminal when `TRANSITUS_DEV_TERMINAL_DEMO=1`.
 
 /// Environment variable that enables the demo feed in debug builds.
+#[cfg(debug_assertions)]
 pub const ENV_VAR: &str = "TRANSITUS_DEV_TERMINAL_DEMO";
 
 /// True when the demo feed was requested.

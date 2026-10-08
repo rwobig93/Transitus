@@ -19,13 +19,13 @@ Policy applies to every install type, portable ones included. Transitus only rea
 - Policy is read when Transitus starts and again each time a user saves a setting in the Settings screen. Restart Transitus after changing policy to be sure all of it applies, because other parts of the app only read it at start-up
 - Absent means unmanaged: the user stays free to choose. Several settings are allow switches (`RdpClipboard`, `ForbidChangedIdentityUpdate` and similar): only the restricting value changes behaviour, the other value leaves the choice to the user
 - An invalid value is never guessed at. It is rejected, the setting stays unmanaged, and the problem is listed under "Administrator policy problems" in the Settings screen and written to the log. Enum names are case-sensitive exact names, DWORDs and ports are range-checked and never truncated
-- Windows: only `HKLM` is read, never `HKCU`. A value of the wrong registry type (a DWORD where a string is expected, or the reverse) is treated as absent without a reported problem, so create string values as `REG_SZ` and flags as `REG_DWORD`
+- Windows: only `HKLM` is read, never `HKCU`. A value of the wrong registry type (a DWORD where a string is expected, or the reverse) is rejected and listed as a problem like any other invalid value, so create string values as `REG_SZ` and flags as `REG_DWORD`
 - Linux: every `*.toml` file directly inside the directory is read in file name order, and a later file overrides an earlier one per top-level key (a table such as `[proxy]` is replaced as a whole, not merged). A key that is not in the table below (a typo) is reported as a problem. A file that is not valid TOML is skipped entirely with a warning in the log and no entry in the Settings screen
 - Linux trust checks: Transitus ignores the whole directory unless it is a directory owned by root (uid 0) that is not writable by group or others (mode `0755` or stricter, no `g+w` or `o+w`). Inside a trusted directory it skips each `*.toml` file that is not a regular file (a symlink counts as not regular), is not owned by root, or is writable by group or others, and still applies the other files. Every ignored directory or file is written to the log and listed under "Administrator policy problems" in the Settings screen with the reason, so a rejected file never silently counts as "no policy" (see [Linux files](#linux-files))
 
 ## Settings
 
-16 settings, 23 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+20 settings, 27 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -35,18 +35,22 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | OSC 52 clipboard write | `Osc52Policy` (string) | `osc52_policy` | `Deny`, `Prompt`, `Allow` | `Allow` |
 | Local automation API | `LocalApiEnabled` (DWORD) | `local_api_enabled` | `0` or `1`, `false` or `true` | on |
 | Default proxy | `ProxyMode` (string), plus `ProxyKind`, `ProxyHost`, `ProxyPort` | `proxy` | `System`, or `Custom` with kind, host and port | `System` |
-| Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` |
+| Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` (applied at start-up, restart to change) |
 | PKCS#11 module | `Pkcs11ModulePath` (string) | `pkcs11_module_path` | a file path | auto-discovery |
-| RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or any other number, `false` or `true` | allowed |
-| RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or any other number, `false` or `true` | allowed |
-| RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or any other number, `false` or `true` | allowed |
-| RDP smart card sign-in without NLA | `RdpSmartCardNlaFallback` (DWORD) | `rdp_smartcard_nla_fallback` | `0` or any other number, `false` or `true` | allowed |
+| RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or `1`, `false` or `true` | allowed |
+| RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or `1`, `false` or `true` | allowed |
+| RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or `1`, `false` or `true` | allowed |
+| RDP smart card sign-in without NLA | `RdpSmartCardNlaFallback` (DWORD) | `rdp_smartcard_nla_fallback` | `0` or `1`, `false` or `true` | allowed |
 | Changed server identities | `ForbidChangedIdentityUpdate` (DWORD) | `forbid_changed_identity_update` | `0` or `1`, `false` or `true` | users may update |
 | Update checks | `UpdatesEnabled` (DWORD) | `updates_enabled` | `0` or `1`, `false` or `true` | on |
 | Update check interval | `UpdateCheckIntervalHours` (DWORD) | `update_check_interval_hours` | `1` to `720` | `24` |
 | Update mode | `UpdateMode` (string), plus four `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
+| Terminal escape sequence strict mode | `EscapeStrictMode` (DWORD) | `escape_strict_mode` | `0` or `1`, `false` or `true` | off |
+| SSH unknown host keys | `SshHostKeyTofu` (DWORD) | `ssh_host_key_tofu` | `0` or `1`, `false` or `true` | users choose, prompt |
+| SSH strict key exchange required | `SshStrictKexRequired` (DWORD) | `ssh_strict_kex_required` | `0` or `1`, `false` or `true` | users choose, warn only |
+| SSH legacy host key algorithms | `SshAllowLegacyHostKeyAlgorithms` (DWORD) | `ssh_allow_legacy_host_key_algorithms` | `0` or `1`, `false` or `true` | users choose, refused |
 
-Strictness differs by setting, on purpose. `LocalApiEnabled`, `ForbidChangedIdentityUpdate` and `UpdatesEnabled` are security switches: a DWORD other than 0 or 1 is rejected. `SessionLoggingDefault` and the four `Rdp*` values read any non-zero DWORD as on. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
+Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
 
 ### What each setting does
 
@@ -65,6 +69,10 @@ Strictness differs by setting, on purpose. `LocalApiEnabled`, `ForbidChangedIden
 | Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
 | Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window, see below | Yes |
+| Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings screen then shows a locked "Escape sequence strict mode" row | Yes |
+| SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applied at start-up (restart to change) |
+| SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applied at start-up (restart to change) |
+| SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applied at start-up (restart to change) |
 
 ### Proxy values
 
@@ -86,7 +94,7 @@ A policy proxy carries no credentials
 | `UpdateInstallWindowStartHour`, `UpdateInstallWindowStartMinute` (DWORD) | `install_window.start_hour`, `start_minute` | Window start, local time, hour 0 to 23, minute 0 to 59 |
 | `UpdateInstallWindowEndHour`, `UpdateInstallWindowEndMinute` (DWORD) | `install_window.end_hour`, `end_minute` | Window end, exclusive |
 
-The four window values are only read for `Auto`, and a missing one counts as 0. The window repeats every day (there is no day-of-week setting) and may cross midnight. A start equal to the end means the whole day. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
+The four window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead). The window repeats every day (there is no day-of-week setting) and may cross midnight. A start equal to the end means the whole day. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
 
 ## Examples
 
@@ -155,7 +163,7 @@ How the template maps to the registry values
 
 - Enabled or Disabled on a switch writes the DWORD 1 or 0 (for example Disabled on "Local automation API" writes `LocalApiEnabled` = 0). Not configured removes the value
 - A setting that picks a value (theme, proxy, update mode and so on) writes its value when Enabled. Disabled and Not configured both write nothing
-- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. All 23 registry value names, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. The template has no automated drift check: change it together with `policy.rs`
+- The template follows Microsoft's ADMX schema ([MS-GPREG ADMX Policy Definition Schema](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpreg/81a89003-5121-4216-b788-fde8daa71c78)) and the structure of the templates Windows ships. All 24 registry value names, the enum names and the numeric ranges were checked against `policy.rs`, and every string and presentation reference was checked to resolve. It has not been loaded into the Group Policy editor, so open it once in a test environment before rolling it out. A unit test in `policy.rs` fails when the template's value names, the ADML string references or the names on this page drift from `policy.rs`, so change them together
 
 There is no ADMX for Linux, and no Intune or MDM policy mapping is shipped
 
@@ -167,8 +175,7 @@ These are enforced inside the code but have no registry value or TOML key, so an
 | --- | --- |
 | Legacy SSH algorithms | The SSH layer can forbid every legacy-flagged profile (`AlgorithmPolicy`), but the app always passes the default (nothing forbidden), and nothing reads policy for it. Legacy algorithms are opt-in per algorithm profile and show a warning |
 | SSH port forwarding | `ForwardPolicy` exists in `transitus-ssh` and the app does not use it |
-| Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value (and is not applied yet). Session transcript logging has its own switch, `SessionLoggingDefault` |
-| Terminal strict mode | A fixed `false` in the app (`ADMIN_STRICT` in `settings_screen.rs`) |
+| Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value. Session transcript logging has its own switch, `SessionLoggingDefault` |
 | OSC 52 read, window title report, terminal replies | Always denied or validated, not configurable |
 | Kerberos credential delegation | Off by default and chosen per session |
 | Install scope of the MSI | Chosen with `msiexec` properties at install time, see [deployment.md](deployment.md) |

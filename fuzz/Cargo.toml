@@ -1,11 +1,13 @@
 # cargo-fuzz project for Transitus (3-5 terminal targets, 7-7 RFB decoder targets, 12-3 protocol targets).
 #
 # Deliberately NOT a member of the root workspace: the empty `[workspace]` table below makes
-# this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, deny, all scoped to
-# the root workspace) never builds, lints or scans it. It needs a nightly toolchain and
-# `cargo-fuzz`, so it is built and run only through `cargo xtask fuzz` (CI: ci/fuzz-scheduled.yml).
-# Consequences: this directory has its own `Cargo.lock` (committed, for reproducible runs) and
-# `cargo-deny` / `cargo-audit` do not see `libfuzzer-sys` (licence `(MIT OR Apache-2.0) AND NCSA`).
+# this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, all scoped to the root
+# workspace) never builds or lints it. It needs a nightly toolchain and
+# `cargo-fuzz`, so it is built and run only through `cargo xtask fuzz` (CI: ci/fuzz.yml).
+# Consequences: this directory has its own `Cargo.lock` (committed, for reproducible runs), and
+# the root `deny.toml` licence check would reject `libfuzzer-sys` (`(MIT OR Apache-2.0) AND NCSA`),
+# so `cargo xtask deny` checks this lockfile with `fuzz/deny.toml` (no licenses) and `cargo xtask
+# audit` scans it too.
 #
 # Versions confirmed on crates.io 2026-09-28: cargo-fuzz 0.13.2, libfuzzer-sys 0.4.13.
 # Rule from 3-2: never enable `vte/std` from any crate in this graph; it breaks the
@@ -76,7 +78,7 @@ test = false
 doc = false
 bench = false
 
-# --- 7-7: RFB decoder targets (registered here; scheduled by 7-10, not by ci/fuzz-scheduled.yml)
+# --- 7-7: RFB decoder targets (registered here; scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "rfb_hextile"
@@ -99,7 +101,7 @@ test = false
 doc = false
 bench = false
 
-# --- 7-6: ExtendedDesktopSize screen layouts (scheduled by ci/fuzz-protocols.yml since 12-3)
+# --- 7-6: ExtendedDesktopSize screen layouts (scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "rfb_desktop_layout"
@@ -109,7 +111,7 @@ doc = false
 bench = false
 
 # --- 5-12: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build;
-# scheduled by ci/fuzz-protocols.yml since 12-3, select it with `cargo xtask fuzz --target scp_parser`)
+# scheduled by ci/fuzz.yml, select it with `cargo xtask fuzz --target scp_parser`)
 
 [[bin]]
 name = "scp_parser"
@@ -118,7 +120,7 @@ test = false
 doc = false
 bench = false
 
-# --- 9-5: import parsers (native export, SecureCRT, PuTTY, Remmina; scheduled by ci/fuzz-import.yml)
+# --- 9-5: import parsers (native export, SecureCRT, PuTTY, Remmina; scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "import_native"
@@ -130,6 +132,13 @@ bench = false
 [[bin]]
 name = "import_securecrt"
 path = "fuzz_targets/import_securecrt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_securecrt_xml"
+path = "fuzz_targets/import_securecrt_xml.rs"
 test = false
 doc = false
 bench = false
@@ -148,7 +157,7 @@ test = false
 doc = false
 bench = false
 
-# --- 12-3: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz-protocols.yml;
+# --- 12-3: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz.yml;
 # input formats in src/<target>.rs, how each parser is reached in fuzz/README.md)
 
 [[bin]]

@@ -1,4 +1,6 @@
-use transitus_core::model::{FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig};
+use transitus_core::model::{
+    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, TerminalSettings,
+};
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
@@ -26,6 +28,8 @@ fn saved(protocol: ProtocolConfig) -> Session {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 
@@ -127,11 +131,7 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
 
 #[test]
 fn sessions_behind_a_proxy_are_refused_instead_of_connected_directly() {
-    let proxy = ProxyRef::Http {
-        host: "proxy".into(),
-        port: 3128,
-        credential: None,
-    };
+    let proxy = ProxyRef::http("proxy", 3128, None);
     let session = saved(rdp(RdpSecurity::Nla, Some(proxy)));
     assert!(matches!(
         RdpTarget::from_session(&session, &ProxyMode::System),
@@ -633,4 +633,104 @@ fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected()
 
     // The bar itself builds with the cue.
     assert!(rdp.bar(&windows, main).is_some());
+}
+
+#[test]
+fn a_certificate_question_the_session_gave_up_on_leaves_the_dialog_queue() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let ask = TrustAsk {
+        certificate: UntrustedCertificate {
+            info: transitus_rdp::CertificateInfo {
+                endpoint: "win:3389".into(),
+                fingerprint: transitus_rdp::Fingerprint::of(b"cert"),
+                subject: "CN=win".into(),
+                issuer: "CN=win".into(),
+                not_after: "2030".into(),
+            },
+            problem: transitus_rdp::TrustProblem::Unknown {
+                reason: "self-signed".into(),
+            },
+        },
+        reply: TrustReply::new(tx),
+    };
+    let _ = rdp.update(Message::Trust(ask), &mut windows);
+    assert!(rdp.has_prompt());
+
+    // The session's question timed out: its future, and with it the receiver, is gone.
+    drop(rx);
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 1,
+            event: RdpEvent::Error("the certificate question timed out".into()),
+        },
+        &mut windows,
+    );
+    assert!(!rdp.has_prompt(), "the abandoned dialog is withdrawn");
+}
+
+/// A saved session on a closed local port sharing the clipboard as `sharing`.
+fn clipboard_session(dir: &Path, sharing: transitus_core::model::ClipboardSharing) -> RdpTarget {
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "127.0.0.1".into();
+        config.port = 1;
+        config.channels.clipboard = sharing;
+    }
+    TypedStore::<Session>::open(dir, STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    RdpTarget::from_session(&session, &ProxyMode::System)
+        .expect("an RDP session")
+        .expect("connectable")
+}
+
+#[test]
+fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_on() {
+    use transitus_core::model::ClipboardSharing;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (effective, _, _) =
+        transitus_core::settings::load_effective(dir.path()).expect("default settings");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    let mut windows = windows();
+    let window = windows.main_window();
+    let regained = |rdp: &mut RdpSessions, windows: &mut WindowModes, tab| {
+        rdp.on_workspace_event(
+            window,
+            workspace::Event::KeyboardGained { tab },
+            &effective,
+            windows,
+        )
+        .task
+        .units()
+    };
+
+    let sending = start_saved(
+        &mut rdp,
+        &mut windows,
+        clipboard_session(dir.path(), ClipboardSharing::Both),
+        Some("pw"),
+    );
+    assert_eq!(regained(&mut rdp, &mut windows, sending), 1, "one read");
+    assert_eq!(
+        regained(&mut rdp, &mut windows, sending),
+        0,
+        "a focus event right after is the same gesture"
+    );
+
+    for sharing in [ClipboardSharing::FromRemote, ClipboardSharing::Off] {
+        let tab = start_saved(
+            &mut rdp,
+            &mut windows,
+            clipboard_session(dir.path(), sharing),
+            Some("pw"),
+        );
+        assert_eq!(regained(&mut rdp, &mut windows, tab), 0, "{sharing:?}");
+    }
 }

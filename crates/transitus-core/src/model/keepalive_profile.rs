@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::button_bar::KeyToken;
 use crate::model::id_type;
 
 id_type!(KeepaliveProfileId, "Unique id of a [`KeepaliveProfile`].");
@@ -12,6 +13,39 @@ id_type!(KeepaliveProfileId, "Unique id of a [`KeepaliveProfile`].");
 pub enum KeepaliveSequence {
     Text(String),
     Keys(Vec<String>),
+}
+
+/// A key name that is neither a [`KeyToken`] name nor a single character.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown key `{0}`")]
+pub struct KeyNameError(pub String);
+
+impl KeepaliveSequence {
+    /// The bytes to write. A key is named as in a button bar `{key:...}` token, or is a single
+    /// literal character.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, KeyNameError> {
+        match self {
+            Self::Text(text) => Ok(text.clone().into_bytes()),
+            Self::Keys(keys) => {
+                let mut bytes = Vec::new();
+                for name in keys {
+                    bytes.extend(Self::key_bytes(name)?);
+                }
+                Ok(bytes)
+            }
+        }
+    }
+
+    fn key_bytes(name: &str) -> Result<Vec<u8>, KeyNameError> {
+        if let Some(key) = KeyToken::parse(name) {
+            return Ok(key.bytes());
+        }
+        let mut chars = name.chars();
+        match (chars.next(), chars.next()) {
+            (Some(ch), None) if !ch.is_whitespace() => Ok(ch.to_string().into_bytes()),
+            _ => Err(KeyNameError(name.to_owned())),
+        }
+    }
 }
 
 /// Sends `payload` on `interval` once the connection has been idle for
@@ -67,5 +101,28 @@ mod tests {
         let reconstructed: KeepaliveProfile = serde_json::from_str(&json).expect("deserialize");
 
         assert_eq!(original, reconstructed);
+    }
+
+    #[test]
+    fn every_button_bar_key_name_encodes_the_same_bytes() {
+        let names = KeyToken::NAMED.iter().chain(&KeyToken::ALIASES);
+        for (name, key) in names {
+            let keys = KeepaliveSequence::Keys(vec![(*name).to_owned()]);
+            assert_eq!(keys.to_bytes(), Ok(key.bytes()), "{name}");
+        }
+        let keys = KeepaliveSequence::Keys(vec!["Ctrl+C".into(), "F5".into(), "x".into()]);
+        assert_eq!(keys.to_bytes(), Ok(b"\x03\x1b[15~x".to_vec()));
+    }
+
+    #[test]
+    fn text_is_sent_verbatim_and_unknown_keys_are_named() {
+        assert_eq!(
+            KeepaliveSequence::Text("a b".into()).to_bytes(),
+            Ok(b"a b".to_vec())
+        );
+        for bad in ["Hyper", "", " ", "ctrl+1", "f13"] {
+            let keys = KeepaliveSequence::Keys(vec!["enter".into(), bad.into()]);
+            assert_eq!(keys.to_bytes(), Err(KeyNameError(bad.into())), "{bad:?}");
+        }
     }
 }

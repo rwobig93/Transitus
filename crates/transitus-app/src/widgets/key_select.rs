@@ -9,6 +9,8 @@
 //!   `focus_previous` and `focus(id)` reach it in visual order; a list with no options is not
 //!   reported
 //! - the shared focus ring (a 2 px outline with a 2 px gap in the theme's `primary.strong`)
+//! - a strike line through a list with no options, so it does not read as available by its
+//!   dimmed color alone (12-53)
 //! - a left click or touch focuses it; a press anywhere else unfocuses it
 //!
 //! # Design choice: wrap `pick_list`, do not use `combo_box`
@@ -65,7 +67,8 @@ use iced::{
 };
 
 use super::key_button::{
-    ActivationKey, KeyOutcome, KeyState, draw_focus_ring, is_plain, is_pointer_press,
+    ActivationKey, KeyOutcome, KeyState, draw_disabled_strike, draw_focus_ring, is_plain,
+    is_pointer_press,
 };
 
 /// A selection step requested from the keyboard.
@@ -549,7 +552,9 @@ where
             viewport,
         );
 
-        if self.enabled && tree.state.downcast_ref::<KeyState>().is_focused() {
+        if !self.enabled {
+            draw_disabled_strike(renderer, layout.bounds(), viewport, theme);
+        } else if tree.state.downcast_ref::<KeyState>().is_focused() {
             draw_focus_ring(renderer, layout.bounds(), viewport, theme);
         }
     }
@@ -1125,11 +1130,43 @@ mod tests {
 
     // ---- drawing ----
 
-    fn draw(focus: bool, theme: &Theme) -> (Vec<Quad>, usize) {
+    fn draw_with(
+        options: &'static [&'static str],
+        focus: bool,
+        theme: &Theme,
+    ) -> (Vec<Quad>, usize) {
         let view: Element<'static, Msg, Theme, Recorder> =
-            key_select::<&'static str, _, _, Msg, Recorder>(&ITEMS[..], Some("b"), Msg::Theme)
-                .into();
+            key_select::<&'static str, _, _, Msg, Recorder>(options, Some("b"), Msg::Theme).into();
         draw_quads(view, focus, theme)
+    }
+
+    fn draw(focus: bool, theme: &Theme) -> (Vec<Quad>, usize) {
+        draw_with(&ITEMS[..], focus, theme)
+    }
+
+    #[test]
+    fn a_list_without_options_is_struck_through_and_never_rings() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let (enabled, layers) = draw(false, &theme);
+            assert_eq!(layers, 0, "{}: an enabled list has no strike", app_theme.id);
+
+            for focus in [false, true] {
+                let (empty, layers) = draw_with(&[], focus, &theme);
+                assert_eq!(layers, 1, "{}: the strike has its own layer", app_theme.id);
+                assert_eq!(
+                    empty.len(),
+                    enabled.len() + 1,
+                    "{}: strike, no ring",
+                    app_theme.id
+                );
+                let (field, strike) = (empty[0], *empty.last().expect("strike"));
+                assert_eq!(
+                    strike,
+                    super::super::key_button::disabled_strike(field.bounds)
+                );
+            }
+        }
     }
 
     #[test]

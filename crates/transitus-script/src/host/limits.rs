@@ -16,12 +16,21 @@ pub struct Limits {
     pub max_steps: u64,
     /// The longest a run may take, waits included.
     pub wall_clock: Duration,
+    /// The most CPU time an out-of-process run may use, when shorter than the wall clock (which
+    /// is its CPU limit otherwise).
+    pub cpu_time: Option<Duration>,
 }
 
 impl Limits {
     pub const DEFAULT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
     pub const DEFAULT_MAX_STEPS: u64 = 1_000_000_000;
     pub const DEFAULT_WALL_CLOCK: Duration = Duration::from_secs(60 * 60);
+
+    /// The CPU time limit of an out-of-process run.
+    pub fn cpu_limit(&self) -> Duration {
+        self.cpu_time
+            .map_or(self.wall_clock, |cpu| cpu.min(self.wall_clock))
+    }
 }
 
 impl Default for Limits {
@@ -30,6 +39,7 @@ impl Default for Limits {
             memory_bytes: Self::DEFAULT_MEMORY_BYTES,
             max_steps: Self::DEFAULT_MAX_STEPS,
             wall_clock: Self::DEFAULT_WALL_CLOCK,
+            cpu_time: None,
         }
     }
 }
@@ -217,6 +227,23 @@ mod tests {
 
         assert_eq!(budget.check(), Err(Stop::WallClock));
         assert_eq!(Stop::WallClock.kind(), ErrorKind::ResourceLimit);
+    }
+
+    #[test]
+    fn the_cpu_limit_is_the_wall_clock_unless_set_shorter() {
+        let wall_clock = Duration::from_secs(60);
+        let cpu = |cpu_time| Limits {
+            wall_clock,
+            cpu_time,
+            ..Limits::default()
+        };
+
+        assert_eq!(cpu(None).cpu_limit(), wall_clock);
+        assert_eq!(
+            cpu(Some(Duration::from_secs(2))).cpu_limit(),
+            Duration::from_secs(2)
+        );
+        assert_eq!(cpu(Some(Duration::from_secs(600))).cpu_limit(), wall_clock);
     }
 
     #[test]

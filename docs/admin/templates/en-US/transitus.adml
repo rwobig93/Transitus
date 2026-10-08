@@ -101,6 +101,42 @@ If you disable this setting, users may update a changed identity.
 
 If you do not configure this setting, users may update a changed identity.</string>
 
+      <string id="EscapeStrictMode">Terminal escape sequence strict mode</string>
+      <string id="EscapeStrictMode_Help">Controls whether a program in a terminal may make Transitus answer it or touch the clipboard.
+
+If you enable this setting, every host-initiated reply (title reports, DECRQSS and color queries) and clipboard action (OSC 52) is denied in every terminal, and users cannot change it. The Settings screen shows the row as locked.
+
+If you disable this setting, strict mode is off and locked off, and terminals keep the validated replies and the user's OSC 52 choice.
+
+If you do not configure this setting, strict mode is off and the user's OSC 52 choice applies.</string>
+
+      <string id="SshHostKeyTofu">SSH unknown host keys</string>
+      <string id="SshHostKeyTofu_Help">Controls whether users may trust an SSH host key that is not in a known hosts file yet.
+
+If you enable this setting, an unknown host key shows the usual prompt (trust on first use) and users cannot turn that off.
+
+If you disable this setting, an unknown host key is refused without a prompt, so only hosts already in a known hosts file can be reached. A changed key is refused as before.
+
+If you do not configure this setting, users choose and the default is to prompt.</string>
+
+      <string id="SshStrictKexRequired">SSH strict key exchange required</string>
+      <string id="SshStrictKexRequired_Help">Controls what happens when an SSH server does not support strict key exchange (the Terrapin countermeasure).
+
+If you enable this setting, such servers are refused.
+
+If you disable this setting, such servers are only warned about and users cannot change that.
+
+If you do not configure this setting, users choose and the default is to warn.</string>
+
+      <string id="SshAllowLegacyHostKeyAlgorithms">SSH legacy host key algorithms</string>
+      <string id="SshAllowLegacyHostKeyAlgorithms_Help">Controls whether Transitus accepts legacy SSH host key algorithms: DSA and short RSA keys, and SHA-1 ssh-rsa signatures.
+
+If you enable this setting, legacy host key algorithms are accepted and users cannot turn that off.
+
+If you disable this setting, legacy host key algorithms are refused and users cannot allow them.
+
+If you do not configure this setting, users choose and the default is to refuse them.</string>
+
       <string id="RdpClipboard">RDP clipboard sharing</string>
       <string id="RdpClipboard_Help">Controls clipboard sharing in Remote Desktop sessions.
 

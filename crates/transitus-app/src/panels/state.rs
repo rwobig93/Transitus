@@ -6,10 +6,11 @@
 //! unreadable file yields the defaults plus a notice for the caller to report.
 //!
 //! The file holds no secrets. Preferences are keyed by panel id and kept for panels that are
-//! not registered in the current run, so a panel that is absent for one session (for example a
-//! per-session panel) keeps its state.
+//! not registered in the current run, so a panel that is absent for one session keeps its
+//! state. [`PanelLayout::prune_unregistered`] bounds that at load, and a per-session panel's
+//! entry is dropped when the panel closes ([`PanelLayout::forget`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -23,6 +24,8 @@ use crate::strings;
 const LAYOUT_FILE_NAME: &str = "panel-layout.toml";
 /// Rotating backups kept for the layout file; the data is cheap to recreate.
 const MAX_LAYOUT_BACKUPS: usize = 3;
+/// Customised preferences kept for panels that are not registered at load.
+const MAX_UNREGISTERED_PREFS: usize = 64;
 
 /// The persisted preferences of one slot.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +112,27 @@ impl PanelLayout {
     /// Edits the preferences of `id`, creating them from the defaults if needed.
     pub fn panel_mut(&mut self, id: &PanelId) -> &mut PanelPref {
         self.panels.entry(id.as_str().to_owned()).or_default()
+    }
+
+    /// Drops the preferences of `id`, for a panel that is gone for good (a closed per-session
+    /// panel), so the file does not grow with every session.
+    pub fn forget(&mut self, id: &PanelId) {
+        self.panels.remove(id.as_str());
+    }
+
+    /// Drops what the file keeps for panels that are not registered: entries equal to the
+    /// defaults say nothing, and at most [`MAX_UNREGISTERED_PREFS`] customised ones stay, the
+    /// first in id order. Entries of registered panels are never touched.
+    pub fn prune_unregistered(&mut self, registered: &BTreeSet<PanelId>) {
+        let mut kept = 0;
+        self.panels.retain(|id, pref| {
+            if registered.contains(&PanelId::new(id.as_str())) {
+                return true;
+            }
+            let keep = *pref != PanelPref::default() && kept < MAX_UNREGISTERED_PREFS;
+            kept += usize::from(keep);
+            keep
+        });
     }
 
     /// Puts every size into its slot's bounds so a hand-edited or corrupt value cannot make a
@@ -236,6 +260,61 @@ mod tests {
 
         assert_eq!(outcome.layout, layout);
         assert!(outcome.notice.is_none());
+    }
+
+    fn customised() -> PanelPref {
+        PanelPref {
+            pinned: false,
+            collapsed: false,
+        }
+    }
+
+    fn ids(names: &[&str]) -> BTreeSet<PanelId> {
+        names.iter().map(|name| PanelId::new(*name)).collect()
+    }
+
+    #[test]
+    fn forgetting_a_panel_removes_only_its_preferences() {
+        let mut layout = sample();
+        *layout.panel_mut(&PanelId::new("sftp-1")) = customised();
+
+        layout.forget(&PanelId::new("sftp-1"));
+
+        assert!(!layout.panels.contains_key("sftp-1"));
+        assert!(layout.panels.contains_key("tree"));
+        layout.forget(&PanelId::new("sftp-1"));
+    }
+
+    #[test]
+    fn pruning_keeps_registered_and_customised_entries_and_drops_defaults() {
+        let mut layout = PanelLayout::default();
+        *layout.panel_mut(&PanelId::new("tree")) = PanelPref::default();
+        *layout.panel_mut(&PanelId::new("kept")) = customised();
+        *layout.panel_mut(&PanelId::new("gone")) = PanelPref::default();
+
+        layout.prune_unregistered(&ids(&["tree"]));
+
+        let left: Vec<_> = layout.panels.keys().map(String::as_str).collect();
+        assert_eq!(left, ["kept", "tree"]);
+    }
+
+    #[test]
+    fn pruning_caps_the_customised_unregistered_entries() {
+        let mut layout = PanelLayout::default();
+        for n in 0..MAX_UNREGISTERED_PREFS + 10 {
+            *layout.panel_mut(&PanelId::new(format!("sftp-{n:03}"))) = customised();
+        }
+        *layout.panel_mut(&PanelId::new("zz-registered")) = customised();
+
+        layout.prune_unregistered(&ids(&["zz-registered"]));
+
+        assert_eq!(layout.panels.len(), MAX_UNREGISTERED_PREFS + 1);
+        assert!(
+            layout.panels.contains_key("sftp-000"),
+            "the first in id order stay"
+        );
+        assert!(!layout.panels.contains_key("sftp-073"));
+        assert!(layout.panels.contains_key("zz-registered"));
     }
 
     #[test]

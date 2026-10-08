@@ -34,7 +34,9 @@ use crate::dialogs::profile_editors::keepalive::{
 };
 use crate::dialogs::profile_editors::kind::DeleteError;
 use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
-use crate::dialogs::session_editor::{EditorError, ErrorKind, ProtocolKind};
+use crate::dialogs::session_editor::{
+    EditorError, ErrorKind, ForwardKind, ForwardProblem, ProtocolKind,
+};
 use crate::layout::Region;
 use crate::panels::session_tree::{
     MenuCommand, MoveError, NameError, QuickConnectError, QuickProtocol,
@@ -99,6 +101,8 @@ pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 pub const LOCKED_BADGE: &str = "Locked";
 pub const LOCKED_BY_POLICY: &str = "Locked by administrator policy";
 pub const ENFORCED_BY_ADMINISTRATOR: &str = "Enforced by administrator";
+pub const LABEL_ESCAPE_STRICT: &str = "Escape sequence strict mode";
+pub const MANAGED_BY_ADMINISTRATOR: &str = "Managed by your administrator";
 
 // Settings screen: errors
 pub fn settings_load_failed(reason: &str) -> String {
@@ -421,6 +425,45 @@ pub fn sftp_plan_failed(reason: &str) -> String {
     format!("Cannot start the transfer: {reason}")
 }
 
+// --- SFTP panel: create and rename (17-42) ---
+pub const SFTP_NEW_FOLDER: &str = "New folder";
+pub const SFTP_RENAME: &str = "Rename";
+pub const SFTP_NEW_FOLDER_LABEL: &str = "New folder name";
+pub const SFTP_RENAME_LABEL: &str = "Rename to";
+pub const SFTP_NAME_PLACEHOLDER: &str = "Name";
+pub const SFTP_CREATE: &str = "Create";
+
+pub const fn sftp_name_problem(problem: crate::panels::sftp_panel::NameProblem) -> &'static str {
+    use crate::panels::sftp_panel::NameProblem;
+    match problem {
+        NameProblem::Empty => "Enter a name",
+        NameProblem::Separator => "A name cannot contain /",
+        NameProblem::Dots => "A name cannot be . or ..",
+        NameProblem::Control => "A name cannot contain control characters",
+        NameProblem::TooLong => "A name can be at most 255 bytes",
+    }
+}
+
+pub fn sftp_already_exists(name: &str) -> String {
+    format!("{name} already exists")
+}
+
+pub fn sftp_created(name: &str) -> String {
+    format!("Created the folder {name}")
+}
+
+pub fn sftp_create_failed(reason: &str) -> String {
+    format!("Cannot create the folder: {reason}")
+}
+
+pub fn sftp_renamed(old: &str, new: &str) -> String {
+    format!("Renamed {old} to {new}")
+}
+
+pub fn sftp_rename_failed(reason: &str) -> String {
+    format!("Cannot rename: {reason}")
+}
+
 // --- Session tree panel (4-5) ---
 pub const SESSION_TREE_TITLE: &str = "Sessions";
 pub const SESSION_TREE_ICON: &str = "S";
@@ -582,6 +625,19 @@ pub const TERMINAL_LINK_TITLE: &str = "Open this link?";
 pub const TERMINAL_LINK_OPEN: &str = "Open link";
 pub const TERMINAL_PROMPT_DISMISS: &str = "OK";
 pub const TERMINAL_PASTE_CANCEL: &str = "Cancel paste";
+
+/// The keyboard answers of a prompt, under its buttons: "Ctrl+Shift+Enter: Allow   Esc: Deny".
+pub fn terminal_prompt_keys_hint(
+    accept_chord: &str,
+    accept: Option<&str>,
+    decline_key: &str,
+    decline: &str,
+) -> String {
+    match accept {
+        Some(accept) => format!("{accept_chord}: {accept}   {decline_key}: {decline}"),
+        None => format!("{decline_key}: {decline}"),
+    }
+}
 
 /// Title of the multi-line paste confirmation.
 pub fn terminal_paste_title(lines: usize) -> String {
@@ -842,6 +898,8 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         }
         ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
         ErrorKind::RdpDrive(problem) => problem.message(),
+        ErrorKind::Forward(error) => forward_problem(error.problem),
+        ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
     }
 }
 
@@ -854,6 +912,101 @@ pub fn editor_error(error: &EditorError) -> String {
         }
         EditorError::Invalid(found) => form_error(found.kind).to_owned(),
         EditorError::Failed(reason) => format!("The session store reported an error: {reason}"),
+    }
+}
+
+// Session editor: forwarding (17-71)
+pub const EDITOR_GROUP_FORWARDING: &str = "Forwarding";
+pub const EDITOR_LABEL_FORWARDS: &str = "Port forwards";
+pub const EDITOR_LABEL_AGENT_FORWARDING: &str = "Agent forwarding";
+pub const EDITOR_LABEL_X11: &str = "X11 forwarding";
+pub const EDITOR_LABEL_X11_SCREEN: &str = "X11 screen";
+pub const EDITOR_LABEL_X11_DISPLAY: &str = "X server";
+pub const EDITOR_FORWARD_ADD: &str = "Add forward";
+pub const EDITOR_FORWARD_REMOVE: &str = "Remove";
+pub const EDITOR_FORWARD_NONE: &str = "No port forwards";
+pub const EDITOR_FORWARD_LISTEN_LOCAL: &str = "Listen on this machine";
+pub const EDITOR_FORWARD_LISTEN_REMOTE: &str = "Listen on the server";
+pub const EDITOR_FORWARD_TARGET_LOCAL: &str = "Connect from the server to";
+pub const EDITOR_FORWARD_TARGET_REMOTE: &str = "Connect from this machine to";
+pub const EDITOR_FORWARD_ADDRESS_PLACEHOLDER: &str = "Address";
+pub const EDITOR_FORWARD_LISTEN_PORT_PLACEHOLDER: &str = "Port (empty for any)";
+pub const EDITOR_FORWARD_HOST_PLACEHOLDER: &str = "Host";
+pub const EDITOR_FORWARD_TARGET_PORT_PLACEHOLDER: &str = "Port";
+pub const EDITOR_FORWARD_ALLOW_OTHERS: &str = "Allow connections from other machines";
+pub const EDITOR_FORWARD_EXPOSED: &str =
+    "Exposed to the network: other machines can use this forward";
+pub const EDITOR_FORWARD_SOCKS_AUTH: &str = "Require a SOCKS user name and password";
+pub const EDITOR_AGENT_FORWARDING_CHECK: &str = "Forward the SSH agent";
+pub const EDITOR_AGENT_FORWARDING_NOTE: &str = "The server can use your agent's keys for as long as the connection is open; turn this on only for hosts you trust";
+pub const EDITOR_X11_SCREEN_PLACEHOLDER: &str = "0";
+pub const EDITOR_X11_DISPLAY_PLACEHOLDER: &str = "Detected automatically";
+pub const EDITOR_X11_DISPLAY_HINT: &str =
+    "Required for a Windows X server such as VcXsrv, in host:display form, for example localhost:0";
+/// The warning for trusted X11 forwarding, the same text the connection shows.
+pub const EDITOR_X11_TRUSTED_WARNING: &str = transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING;
+pub const EDITOR_X11_SCREEN_INVALID: &str = "The screen is a whole number, 0 or more";
+
+pub fn editor_forward_limit(max: usize) -> String {
+    format!("A session can have at most {max} forwards")
+}
+
+pub fn editor_forward_summary(count: usize) -> String {
+    match count {
+        0 => EDITOR_FORWARD_NONE.to_owned(),
+        1 => "1 port forward".to_owned(),
+        n => format!("{n} port forwards"),
+    }
+}
+
+pub const fn forward_kind_label(kind: ForwardKind) -> &'static str {
+    match kind {
+        ForwardKind::Local => "Local (-L)",
+        ForwardKind::Remote => "Remote (-R)",
+        ForwardKind::Dynamic => "Dynamic SOCKS (-D)",
+    }
+}
+
+pub const fn x11_mode_label(mode: transitus_core::model::X11Mode) -> &'static str {
+    use transitus_core::model::X11Mode;
+    match mode {
+        X11Mode::Off => "Off",
+        X11Mode::Untrusted => "Untrusted",
+        X11Mode::Trusted => "Trusted",
+    }
+}
+
+pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
+    match problem {
+        ForwardProblem::BindAddress => "The listen address must be an IP address",
+        ForwardProblem::BindPort => "The listen port is a number from 0 to 65535, empty for any",
+        ForwardProblem::TargetHost => "Enter the host to connect to, without spaces",
+        ForwardProblem::TargetPort => "The target port is a number from 1 to 65535",
+        ForwardProblem::NeedsAllow => {
+            "Reachable from other machines: allow that below, or use a loopback address"
+        }
+        ForwardProblem::Duplicate => "Another forward already listens on this address and port",
+    }
+}
+
+// Session editor: terminal settings (17-40)
+pub const EDITOR_GROUP_TERMINAL: &str = "Terminal";
+pub const EDITOR_LABEL_COLOR_PROFILE: &str = "Color profile";
+pub const EDITOR_LABEL_HIGHLIGHT_PROFILE: &str = "Highlight profile";
+pub const EDITOR_LABEL_KEEPALIVE_PROFILE: &str = "Keepalive profile";
+pub const EDITOR_LABEL_SESSION_LOGGING: &str = "Logging";
+
+/// The "Use default" entry of a profile picker, naming the profile that is the default.
+pub fn editor_use_default_named(name: &str) -> String {
+    format!("Use default ({name})")
+}
+
+pub const fn session_logging_label(logging: transitus_core::model::SessionLogging) -> &'static str {
+    use transitus_core::model::SessionLogging;
+    match logging {
+        SessionLogging::Inherit => "Use the app setting",
+        SessionLogging::Off => "Off for this session",
+        SessionLogging::On => "On for this session",
     }
 }
 
@@ -1196,6 +1349,9 @@ pub const fn keepalive_problem(problem: KeepaliveProblem) -> &'static str {
         KeepaliveProblem::TooManyKeys => "Use at most 16 keys",
         KeepaliveProblem::KeyInvalid => {
             "A key name may only use letters, digits, + - _ and 32 characters at most"
+        }
+        KeepaliveProblem::KeyUnknown => {
+            "A key must be a button bar key name such as Enter, Up, F5 or Ctrl+C, or one character"
         }
         KeepaliveProblem::CustomInterval => "The custom repeat interval must be 1 to 86400 seconds",
         KeepaliveProblem::CustomIdle => "The custom idle time must be 0 to 86400 seconds",
@@ -1571,6 +1727,11 @@ pub fn command_store_failed(reason: &str) -> String {
     format!("The send panel's settings could not be read or saved: {reason}")
 }
 
+// 6-1 send history privacy and recall
+pub const COMMAND_RECORD_HISTORY: &str = "Remember sent lines";
+pub const COMMAND_NO_RECORD_NEXT: &str = "Do not record the next line";
+pub const COMMAND_HISTORY_PRIVACY: &str = "Sent lines are stored unencrypted in the config folder. Turn off Remember sent lines before typing a password. Up and Down in the box recall earlier lines";
+
 // 6-2 button bars
 pub const BUTTON_BARS_TITLE: &str = "Button bars";
 pub const BUTTON_BARS_ICON: &str = "Bb";
@@ -1642,9 +1803,55 @@ pub fn button_bars_store_error(error: &dyn Display) -> String {
     format!("The button bars could not be saved: {error}")
 }
 
+// 17-44 button bar targets
+pub const BUTTON_BARS_SEND_TO: &str = "Send to";
+pub const BUTTON_BARS_GROUP_NOT_OPEN: &str = "No session of the group is open";
+
+pub fn button_bars_send_to_label(choice: &crate::panels::button_bar_panel::SendChoice) -> String {
+    use crate::panels::button_bar_panel::SendChoice;
+    match choice {
+        SendChoice::ThisSession => "This session".to_owned(),
+        SendChoice::Group(_, name) => format!("Group: {name}"),
+    }
+}
+
+pub fn button_bars_confirm_title(button: &str, sessions: usize) -> String {
+    format!("Send {button} to {sessions} sessions?")
+}
+
+/// The notice after a click that reached several sessions or skipped some; `failure` is the
+/// last reason a session did not take the text.
+pub fn button_bars_group_sent(
+    sent: usize,
+    not_connected: &[String],
+    failure: Option<&str>,
+) -> String {
+    let mut notice = match sent {
+        1 => "Sent to 1 session".to_owned(),
+        sent => format!("Sent to {sent} sessions"),
+    };
+    if !not_connected.is_empty() {
+        notice.push_str(&format!("; not connected: {}", not_connected.join(", ")));
+    }
+    if let Some(reason) = failure {
+        notice.push_str(&format!("; failed: {reason}"));
+    }
+    notice
+}
+
 // 7-1 remote display
 pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
 pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
+
+/// The cue of a display that holds the keyboard; `chord` releases it.
+pub fn remote_display_keyboard_captured(chord: &str) -> String {
+    format!("Keyboard captured: {chord} releases it")
+}
+
+/// The cue of a display that does not hold the keyboard; `chord` takes it.
+pub fn remote_display_keyboard_not_captured(chord: &str) -> String {
+    format!("Keyboard not captured: click the display or press {chord}")
+}
 
 // 7-9 VNC
 pub const VNC_VIEW_ONLY: &str = "View only";
@@ -1861,14 +2068,14 @@ pub fn rdp_not_started(error: &dyn Display) -> String {
 }
 
 // 7-13 changed identity
-pub const VNC_CHANGED_WARNING: &str = "Warning: this server presented a different identity \
+pub const IDENTITY_CHANGED_WARNING: &str = "Warning: this server presented a different identity \
      than the one you trusted before. The server may have been reinstalled or its certificate \
      renewed, but someone may also be intercepting the connection. Only update the trusted \
      identity if you expected this change.";
-pub const VNC_CHANGED_PREVIOUS: &str = "Previously trusted (SHA-256)";
-pub const VNC_CHANGED_CURRENT: &str = "Presented now (SHA-256)";
-pub const VNC_CHANGED_UPDATE: &str = "Update and connect";
-pub const VNC_CHANGED_CLOSE: &str = "Close";
+pub const IDENTITY_CHANGED_PREVIOUS: &str = "Previously trusted (SHA-256)";
+pub const IDENTITY_CHANGED_CURRENT: &str = "Presented now (SHA-256)";
+pub const IDENTITY_CHANGED_UPDATE: &str = "Update and connect";
+pub const IDENTITY_CHANGED_CLOSE: &str = "Close";
 
 pub fn vnc_changed_title(kind: transitus_rfb::security::IdentityKind, endpoint: &str) -> String {
     use transitus_rfb::security::IdentityKind;
@@ -1882,6 +2089,10 @@ pub fn vnc_changed_title(kind: transitus_rfb::security::IdentityKind, endpoint: 
 
 pub fn vnc_changed_display_fingerprint(fingerprint: &str) -> String {
     format!("Fingerprint the server shows: {fingerprint}")
+}
+
+pub fn vnc_changed_previous_display(fingerprint: &str) -> String {
+    format!("Previously shown by the server: {fingerprint}")
 }
 
 // 7-15 RDP changed certificate
@@ -2060,6 +2271,30 @@ pub fn scripts_run_label(name: &str, state: ScriptRunState) -> String {
 
 pub fn scripts_error_line(text: &str) -> String {
     format!("Error: {text}")
+}
+
+pub const SCRIPTS_NO_API: &str = "Asks for no API access";
+pub const SCRIPTS_ALSO_EXEC: &str = "runs programs";
+pub const SCRIPTS_ALSO_FILES: &str = "reads and writes files";
+pub const SCRIPTS_ALSO_NETWORK: &str = "opens network connections";
+pub const SCRIPTS_ALSO_VAULT: &str = "reads vault entries";
+
+/// The API scopes a script's manifest declares, or that it declares none.
+pub fn scripts_declared(scopes: &[transitus_script::rpc::Scope]) -> String {
+    if scopes.is_empty() {
+        return SCRIPTS_NO_API.to_owned();
+    }
+    let scopes: Vec<&str> = scopes.iter().map(|scope| scope.as_str()).collect();
+    format!("Asks for: {}", scopes.join(", "))
+}
+
+/// The in-process grants of a manifest beyond its API scopes.
+pub fn scripts_also(extras: &[&str]) -> String {
+    format!("Also: {}", extras.join(", "))
+}
+
+pub fn scripts_manifest_error(message: &str) -> String {
+    format!("Manifest error: {message}")
 }
 
 // Local automation API (8-3)
@@ -2374,6 +2609,26 @@ mod tests {
             &ThemeError::DuplicateId("solar".to_owned()),
         );
         assert!(text.contains("broken.toml") && text.contains("solar"));
+    }
+
+    #[test]
+    fn keyboard_hints_name_their_keys_and_chord() {
+        assert_eq!(
+            terminal_prompt_keys_hint("Ctrl+Shift+Enter", Some("Allow"), "Esc", "Deny"),
+            "Ctrl+Shift+Enter: Allow   Esc: Deny"
+        );
+        assert_eq!(
+            terminal_prompt_keys_hint("Ctrl+Shift+Enter", None, "Esc", "OK"),
+            "Esc: OK"
+        );
+        assert_eq!(
+            remote_display_keyboard_captured("Ctrl+Shift+K"),
+            "Keyboard captured: Ctrl+Shift+K releases it"
+        );
+        assert_eq!(
+            remote_display_keyboard_not_captured("Ctrl+Shift+K"),
+            "Keyboard not captured: click the display or press Ctrl+Shift+K"
+        );
     }
 
     #[test]

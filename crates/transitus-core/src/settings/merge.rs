@@ -8,7 +8,8 @@ use crate::model::RdpChannelGate;
 
 use super::policy::AdminPolicy;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyMode, ThemeChoice, UpdateMode, UserSettings, WindowMode,
+    LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, ThemeChoice, UpdateMode, UserSettings,
+    WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -60,6 +61,14 @@ pub struct EffectiveSettings {
     /// Hours between background update checks (10-1): the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
+    /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
+    /// validated defaults.
+    pub escape_strict_mode: bool,
+    /// The user's SSH host key choices and the admin policy's, kept apart: the verifier layers
+    /// them itself (admin over user over its defaults) and the UI needs to know which layer set
+    /// a value.
+    pub ssh_host_key_user: SshHostKeySettings,
+    pub ssh_host_key_admin: SshHostKeySettings,
 }
 
 /// Per-field `true` when an admin policy locked that field (i.e. the
@@ -94,6 +103,14 @@ pub struct LockedFields {
     pub background_checks: bool,
     /// The admin policy manages `update_check_interval_hours` (10-1).
     pub update_check_interval_hours: bool,
+    /// The admin policy manages `escape_strict_mode`.
+    pub escape_strict_mode: bool,
+    /// The admin policy manages whether unknown SSH hosts prompt (`ssh_host_key_tofu`).
+    pub ssh_host_key_tofu: bool,
+    /// The admin policy manages whether servers without strict KEX are refused.
+    pub ssh_host_key_strict_kex: bool,
+    /// The admin policy manages whether legacy SSH host key algorithms are accepted.
+    pub ssh_host_key_legacy: bool,
 }
 
 /// Resolves `policy > user > default` precedence for every settings field.
@@ -197,6 +214,9 @@ pub fn resolve_settings(
             updates_enabled,
             background_checks,
             update_check_interval_hours,
+            escape_strict_mode: policy.escape_strict_mode == Some(true),
+            ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
+            ssh_host_key_admin: policy.ssh_host_key,
         },
         LockedFields {
             theme: theme_locked,
@@ -217,6 +237,10 @@ pub fn resolve_settings(
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
             update_check_interval_hours: policy.update_check_interval_hours.is_some(),
+            escape_strict_mode: policy.escape_strict_mode.is_some(),
+            ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
+            ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
+            ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
         },
     )
 }
@@ -243,6 +267,7 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
+            ssh_host_key: SshHostKeySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
     }
@@ -399,6 +424,77 @@ mod tests {
             assert_eq!(effective.forbid_changed_identity_update, forbidden);
             assert_eq!(locked.forbid_changed_identity_update, managed);
         }
+    }
+
+    /// Strict mode is off unless the policy says `true`; `false` is managed (locked) but strict
+    /// nowhere, and the lock covers no other field.
+    #[test]
+    fn escape_strict_mode_is_off_unless_the_policy_turns_it_on() {
+        let default = UserSettings::default();
+        for (value, strict, managed) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let policy = AdminPolicy {
+                escape_strict_mode: value,
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(effective.escape_strict_mode, strict, "{value:?}");
+            assert_eq!(
+                locked,
+                LockedFields {
+                    escape_strict_mode: managed,
+                    ..LockedFields::default()
+                },
+                "{value:?}"
+            );
+        }
+    }
+
+    /// Both host key layers reach the verifier unmerged: a user value shows with no lock, a
+    /// policy value is exposed beside it and locks only its own field.
+    #[test]
+    fn host_key_layers_stay_apart_and_the_policy_locks_only_the_fields_it_sets() {
+        let user = UserSettings {
+            ssh_host_key: SshHostKeySettings {
+                tofu: Some(true),
+                strict_kex_required: Some(true),
+                allow_legacy_hostkey_algos: Some(true),
+            },
+            ..UserSettings::default()
+        };
+        let default = UserSettings::default();
+
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+        assert_eq!(effective.ssh_host_key_user, user.ssh_host_key);
+        assert_eq!(effective.ssh_host_key_admin, SshHostKeySettings::default());
+        assert_eq!(locked, LockedFields::default());
+
+        let admin = SshHostKeySettings {
+            tofu: Some(false),
+            strict_kex_required: None,
+            allow_legacy_hostkey_algos: Some(false),
+        };
+        let policy = AdminPolicy {
+            ssh_host_key: admin,
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+        assert_eq!(effective.ssh_host_key_user, user.ssh_host_key);
+        assert_eq!(effective.ssh_host_key_admin, admin);
+        assert_eq!(
+            locked,
+            LockedFields {
+                ssh_host_key_tofu: true,
+                ssh_host_key_legacy: true,
+                ..LockedFields::default()
+            }
+        );
+
+        let (effective, _) = resolve_settings(&policy, None, &default);
+        assert_eq!(effective.ssh_host_key_user, SshHostKeySettings::default());
     }
 
     /// 10-1: checks are on every 24 hours unless the policy turns them off or sets an interval.

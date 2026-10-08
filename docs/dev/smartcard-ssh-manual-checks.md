@@ -45,6 +45,10 @@ Tick each item per platform and backend (PKCS#11, and CNG on Windows).
 - [ ] Reader with a PIN pad: no prompt on the host, the PIN is typed on the reader and the connection succeeds (PKCS#11 path)
 - [ ] Windows CNG: a second connection in the same run signs without a prompt (the provider's PIN cache); after the app exits, a new run prompts again
 
+### Key types
+
+- [ ] ECDSA P-521 (`ecdsa-sha2-nistp521`; PIV on a YubiKey stops at P-384, so use a token that holds a P-521 key, for example a SmartCard-HSM): the connection succeeds over PKCS#11 and over Windows CNG; the CNG path has no automated test with a P-521 key
+
 ### Failure behavior
 
 - [ ] Wrong PIN: the connection fails with an "incorrect PIN" message, the card is not asked again for the other keys, and the retry counter drops by exactly one (check with `ykman piv info`)

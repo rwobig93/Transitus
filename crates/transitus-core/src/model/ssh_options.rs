@@ -1,0 +1,355 @@
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+
+/// Longest host name a forward endpoint may carry.
+const MAX_HOST_LEN: usize = 255;
+
+fn loopback() -> String {
+    "127.0.0.1".into()
+}
+
+fn localhost() -> String {
+    "localhost".into()
+}
+
+/// Everything an SSH session can ask of the engine beyond connecting: port forwards, agent
+/// and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key
+/// choice. Every field defaults to off or empty, and a session that keeps all of them at the
+/// default does not write the table at all.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SshSessionOptions {
+    #[serde(default)]
+    pub forwards: Vec<PortForwardSpec>,
+    /// Forward the local SSH agent to the server.
+    #[serde(default)]
+    pub agent_forwarding: bool,
+    #[serde(default)]
+    pub x11: X11Settings,
+    /// Algorithm lists stored on the session itself. When set it wins over
+    /// `SshSessionConfig::algorithm_profile`, which is then ignored.
+    #[serde(default)]
+    pub algorithm_override: Option<InlineAlgorithms>,
+    /// Delegate the Kerberos credential to the server (GSSAPI delegation).
+    #[serde(default)]
+    pub delegate_credentials: bool,
+    /// Which smart card key to sign with; `None` leaves the choice to the signer.
+    #[serde(default)]
+    pub smartcard_key: Option<SmartCardKeyChoice>,
+}
+
+impl SshSessionOptions {
+    /// Whether every option is at its default (used to keep old files byte-stable on re-save).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A stored port forward, mirroring the engine's forward kinds with string addresses.
+///
+/// A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin
+/// policy before anything is bound.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PortForwardSpec {
+    /// `-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each
+    /// connection to `remote_host:remote_port` as seen from the server.
+    Local {
+        #[serde(default = "loopback")]
+        bind_addr: String,
+        #[serde(default)]
+        bind_port: u16,
+        remote_host: String,
+        remote_port: u16,
+        #[serde(default)]
+        allow_non_loopback_bind: bool,
+    },
+    /// `-R`: ask the server to listen on `remote_bind_addr:remote_bind_port` (port 0 lets the
+    /// server choose) and connect each incoming connection to `local_host:local_port`. An
+    /// empty address means all interfaces, `localhost` loopback only.
+    Remote {
+        #[serde(default = "localhost")]
+        remote_bind_addr: String,
+        #[serde(default)]
+        remote_bind_port: u16,
+        local_host: String,
+        local_port: u16,
+        #[serde(default)]
+        allow_non_loopback_bind: bool,
+    },
+    /// `-D`: a local SOCKS5 proxy on `bind_addr:bind_port` (port 0 picks a free one).
+    Dynamic {
+        #[serde(default = "loopback")]
+        bind_addr: String,
+        #[serde(default)]
+        bind_port: u16,
+        #[serde(default)]
+        allow_non_loopback_bind: bool,
+        /// Clients must present SOCKS credentials, which are never stored on the session.
+        #[serde(default)]
+        socks_auth_required: bool,
+    },
+}
+
+/// Why a [`PortForwardSpec`] cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SpecError {
+    #[error("{0} is empty or malformed")]
+    Host(&'static str),
+    #[error("{0} must not be 0")]
+    Port(&'static str),
+    #[error("{0} is not an IP address")]
+    Address(&'static str),
+}
+
+impl PortForwardSpec {
+    /// The local bind address of a local or dynamic forward, `None` for a remote one or an
+    /// address that does not parse.
+    pub fn local_bind(&self) -> Option<IpAddr> {
+        match self {
+            Self::Local { bind_addr, .. } | Self::Dynamic { bind_addr, .. } => {
+                bind_addr.parse().ok()
+            }
+            Self::Remote { .. } => None,
+        }
+    }
+
+    /// Checks everything that needs no connection: required ports are non-zero, host names are
+    /// non-empty and at most 255 bytes, local binds are IP addresses and a remote bind is an IP
+    /// address, `localhost` or empty.
+    pub fn validate(&self) -> Result<(), SpecError> {
+        match self {
+            Self::Local {
+                bind_addr,
+                remote_host,
+                remote_port,
+                ..
+            } => {
+                check_ip("bind address", bind_addr)?;
+                check_host("remote host", remote_host)?;
+                check_port("remote port", *remote_port)
+            }
+            Self::Remote {
+                remote_bind_addr,
+                local_host,
+                local_port,
+                ..
+            } => {
+                let named = remote_bind_addr.is_empty()
+                    || remote_bind_addr.eq_ignore_ascii_case("localhost");
+                if !named {
+                    check_ip("remote bind address", remote_bind_addr)?;
+                }
+                check_host("local host", local_host)?;
+                check_port("local port", *local_port)
+            }
+            Self::Dynamic { bind_addr, .. } => check_ip("bind address", bind_addr),
+        }
+    }
+}
+
+fn check_ip(what: &'static str, address: &str) -> Result<(), SpecError> {
+    address
+        .parse::<IpAddr>()
+        .map(|_| ())
+        .map_err(|_| SpecError::Address(what))
+}
+
+fn check_host(what: &'static str, host: &str) -> Result<(), SpecError> {
+    if host.is_empty()
+        || host.len() > MAX_HOST_LEN
+        || host.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(SpecError::Host(what));
+    }
+    Ok(())
+}
+
+fn check_port(what: &'static str, port: u16) -> Result<(), SpecError> {
+    if port == 0 {
+        return Err(SpecError::Port(what));
+    }
+    Ok(())
+}
+
+/// How X11 is forwarded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum X11Mode {
+    #[default]
+    Off,
+    /// Restricted access through an untrusted cookie (`ssh -X`).
+    Untrusted,
+    /// Full access to the local X server (`ssh -Y`). Each connection still needs the user to
+    /// confirm the warning; storing the choice confirms nothing.
+    Trusted,
+}
+
+/// X11 forwarding choice for a session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct X11Settings {
+    #[serde(default)]
+    pub mode: X11Mode,
+    /// Screen number sent in the request (the remote `DISPLAY`'s `.N`).
+    #[serde(default)]
+    pub screen: u32,
+    /// Local X server in `DISPLAY` syntax, overriding discovery.
+    #[serde(default)]
+    pub display_override: Option<String>,
+}
+
+/// Filters picking one smart card key. A filter left unset matches any value; all unset means
+/// any key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartCardKeyChoice {
+    #[serde(default)]
+    pub token_label: Option<String>,
+    #[serde(default)]
+    pub key_label: Option<String>,
+    /// OpenSSH SHA-256 fingerprint (`SHA256:...`).
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+}
+
+/// Algorithm preferences stored on a session, shaped like
+/// [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the
+/// negotiation preference.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineAlgorithms {
+    #[serde(default)]
+    pub kex: Vec<String>,
+    #[serde(default)]
+    pub host_key_algorithms: Vec<String>,
+    #[serde(default)]
+    pub ciphers: Vec<String>,
+    #[serde(default)]
+    pub macs: Vec<String>,
+    #[serde(default)]
+    pub compression: bool,
+    /// Explicit opt-in for legacy algorithms, as on a profile.
+    #[serde(default)]
+    pub allow_legacy: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local(bind_addr: &str, remote_host: &str, remote_port: u16) -> PortForwardSpec {
+        PortForwardSpec::Local {
+            bind_addr: bind_addr.into(),
+            bind_port: 0,
+            remote_host: remote_host.into(),
+            remote_port,
+            allow_non_loopback_bind: false,
+        }
+    }
+
+    fn remote(bind_addr: &str, local_host: &str, local_port: u16) -> PortForwardSpec {
+        PortForwardSpec::Remote {
+            remote_bind_addr: bind_addr.into(),
+            remote_bind_port: 0,
+            local_host: local_host.into(),
+            local_port,
+            allow_non_loopback_bind: false,
+        }
+    }
+
+    #[test]
+    fn default_options_are_default() {
+        assert!(SshSessionOptions::default().is_default());
+        let changed = SshSessionOptions {
+            agent_forwarding: true,
+            ..Default::default()
+        };
+        assert!(!changed.is_default());
+    }
+
+    #[test]
+    fn valid_forwards_pass() {
+        assert_eq!(local("127.0.0.1", "db.internal", 5432).validate(), Ok(()));
+        assert_eq!(local("::1", "db.internal", 5432).validate(), Ok(()));
+        assert_eq!(remote("", "localhost", 8080).validate(), Ok(()));
+        assert_eq!(remote("LocalHost", "localhost", 8080).validate(), Ok(()));
+        assert_eq!(remote("0.0.0.0", "localhost", 8080).validate(), Ok(()));
+        let dynamic = PortForwardSpec::Dynamic {
+            bind_addr: "127.0.0.1".into(),
+            bind_port: 0,
+            allow_non_loopback_bind: false,
+            socks_auth_required: true,
+        };
+        assert_eq!(dynamic.validate(), Ok(()));
+    }
+
+    #[test]
+    fn invalid_forwards_are_rejected() {
+        assert_eq!(
+            local("localhost", "db", 1).validate(),
+            Err(SpecError::Address("bind address"))
+        );
+        assert_eq!(
+            local("", "db", 1).validate(),
+            Err(SpecError::Address("bind address"))
+        );
+        assert_eq!(
+            local("127.0.0.1", "", 1).validate(),
+            Err(SpecError::Host("remote host"))
+        );
+        assert_eq!(
+            local("127.0.0.1", "a b", 1).validate(),
+            Err(SpecError::Host("remote host"))
+        );
+        assert_eq!(
+            local("127.0.0.1", &"h".repeat(256), 1).validate(),
+            Err(SpecError::Host("remote host"))
+        );
+        assert_eq!(local("127.0.0.1", &"h".repeat(255), 1).validate(), Ok(()));
+        assert_eq!(
+            local("127.0.0.1", "db", 0).validate(),
+            Err(SpecError::Port("remote port"))
+        );
+        assert_eq!(
+            remote("example.com", "localhost", 1).validate(),
+            Err(SpecError::Address("remote bind address"))
+        );
+        assert_eq!(
+            remote("", "", 1).validate(),
+            Err(SpecError::Host("local host"))
+        );
+        assert_eq!(
+            remote("", "localhost", 0).validate(),
+            Err(SpecError::Port("local port"))
+        );
+        let dynamic = PortForwardSpec::Dynamic {
+            bind_addr: "not-an-ip".into(),
+            bind_port: 1080,
+            allow_non_loopback_bind: false,
+            socks_auth_required: false,
+        };
+        assert_eq!(dynamic.validate(), Err(SpecError::Address("bind address")));
+    }
+
+    #[test]
+    fn a_forward_stored_with_only_its_required_fields_gets_safe_defaults() {
+        let local: PortForwardSpec = toml::from_str(
+            "kind = \"local\"\nremote_host = \"db\"\nremote_port = 5432\nbind_port = 15432\n",
+        )
+        .expect("local");
+        assert_eq!(local.local_bind(), Some(IpAddr::from([127, 0, 0, 1])));
+        assert!(matches!(
+            local,
+            PortForwardSpec::Local {
+                allow_non_loopback_bind: false,
+                ..
+            }
+        ));
+
+        let remote: PortForwardSpec =
+            toml::from_str("kind = \"remote\"\nlocal_host = \"web\"\nlocal_port = 80\n")
+                .expect("remote");
+        assert!(matches!(
+            remote,
+            PortForwardSpec::Remote { ref remote_bind_addr, .. } if remote_bind_addr == "localhost"
+        ));
+    }
+}

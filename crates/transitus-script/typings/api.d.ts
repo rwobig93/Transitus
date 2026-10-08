@@ -272,8 +272,60 @@ export interface WaitMatch {
 	text: string;
 }
 
+/** A TCP endpoint and what to send to it. */
+export interface ExchangeParams {
+	/** Sent after connecting, before the sending side is closed. */
+	data?: string;
+	/** With `port`, an endpoint listed in the manifest's `network`. */
+	host: string;
+	port: number;
+	/** Bounded by the run's own time limit. */
+	timeout_ms: number;
+}
+
+/** A program to run and its arguments. */
+export interface ExecParams {
+	args?: string[];
+	/** Exactly as listed in the manifest's `exec`; it is started without a shell. */
+	program: string;
+}
+
+/** What a finished command returned; `status` is null when a signal ended it. */
+export interface ExecResult {
+	status?: number | null;
+	stderr: string;
+	stdout: string;
+}
+
+/** The file or folder an operation works on. */
+export interface PathParams {
+	/** Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder. */
+	path: string;
+}
+
+/** The vault entry to read. */
+export interface ResolveParams {
+	/** Must be listed in the manifest's `vault`. */
+	id: VaultId;
+}
+
+/** A file and its new content. */
+export interface WriteParams {
+	/** Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder. */
+	path: string;
+	/** The whole new content of the file. */
+	text: string;
+}
+
+/** A vault secret from `transitus.vault.resolve`: it prints as `<secret>`, cannot be turned into other text and is accepted only as the `text` of `tabs.send_text`. */
+export interface Secret {
+	toString(): "<secret>";
+}
+
 /** The global `transitus` object scripts call; every method returns a Promise. */
 export interface Transitus {
+	/** The run's arguments, the `KEY=VALUE` pairs of `transitus-cli run-script --arg`; empty when started from the Scripts panel. */
+	args: Record<string, string>;
 	api: {
 		/** The API version this build serves. */
 		version(): Promise<ApiVersion>;
@@ -339,9 +391,42 @@ export interface Transitus {
 	vault: {
 		/** Vault entries by id; secrets are never returned. */
 		list(): Promise<VaultRef[]>;
+		/** Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one. */
+		resolve(params: ResolveParams): Promise<Secret>;
+	};
+	fs: {
+		/** Reads a UTF-8 text file of up to 4 MiB. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one. */
+		read(params: PathParams): Promise<string>;
+		/** Writes text to a file, replacing its content. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one. */
+		write(params: WriteParams): Promise<void>;
+		/** The sorted names in a folder; a very large folder is cut off. Needs a matching `filesystem` entry in the script's manifest; fails with `permission_denied` without one. */
+		list(params: PathParams): Promise<string[]>;
+	};
+	process: {
+		/** Runs a program without a shell and waits for it to end; stdout and stderr are each kept up to 4 MiB. The program is killed with every process it started when the run is cancelled or out of time; what it leaves running after it exits is killed too. Needs a matching `exec` entry in the script's manifest; fails with `permission_denied` without one. */
+		exec(params: ExecParams): Promise<ExecResult>;
+	};
+	net: {
+		/** Connects over TCP, sends `data`, closes the sending side and returns everything the peer sends until it closes, up to 4 MiB. Needs a matching `network` entry in the script's manifest; fails with `permission_denied` without one. */
+		tcp_exchange(params: ExchangeParams): Promise<string>;
 	};
 }
 
 declare global {
 	const transitus: Transitus;
+
+	// Merges with the Console type of the DOM or Node libraries when a project has one.
+	interface Console {
+		/** Writes the values as one line of the run's log. */
+		log(...values: unknown[]): void;
+		/** Writes the values as one line of the run's log. */
+		info(...values: unknown[]): void;
+		/** Writes the values as one line of the run's log. */
+		warn(...values: unknown[]): void;
+		/** Writes the values as one line of the run's log. */
+		error(...values: unknown[]): void;
+		/** Writes the values as one line of the run's log. */
+		debug(...values: unknown[]): void;
+	}
+	var console: Console;
 }

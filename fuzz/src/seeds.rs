@@ -8,12 +8,15 @@
 //! The vt_parser byte scripts are copies of the ones in
 //! `crates/transitus-term/tests/conformance.rs` (`MALFORMED`, `SENSITIVE`, `noise` and the
 //! scripted vttest / esctest style sequences); that file stays the source of truth and is
-//! not modified. The escape-injection payloads are written out here from the public
+//! not modified. The exact advisory payloads come from `transitus_term::cve_payloads`, which
+//! the gate regression tests share. The other escape-injection payloads are written out here from the public
 //! descriptions of the 2023 terminal escape-sequence CVE class (title report / DECRQSS /
 //! OSC 52 read-back injection, font and color queries, oversized OSC).
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use transitus_term::cve_payloads;
 
 use crate::grid_ops::Op;
 use crate::vt_parser::VtParserCase;
@@ -153,6 +156,15 @@ fn noise(seed: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Seed file name of the `n`th entry of `cve_payloads::REGRESSIONS`.
+fn regression_seed_name(n: usize, id: &str) -> String {
+    format!("cve_{n}_{}", id.replace('-', "_"))
+}
+
+fn regression_case(payload: &[u8]) -> Vec<u8> {
+    VtParserCase::encode(GATE_ALLOW | TEXT_SINK, 24, 80, 0, payload)
+}
+
 fn write_vt_parser_seeds() {
     let target = "vt_parser";
     let case = |flags: u8, rows: u8, cols: u8, chunk: u8, stream: &[u8]| {
@@ -175,6 +187,13 @@ fn write_vt_parser_seeds() {
             target,
             &format!("script_{name}"),
             &case(GATE_ALLOW | RESIZES, 10, 20, 0, script),
+        );
+    }
+    for (n, (id, payload)) in cve_payloads::REGRESSIONS.iter().enumerate() {
+        write_seed(
+            target,
+            &regression_seed_name(n, id),
+            &regression_case(payload),
         );
     }
     for (name, script) in CVE_PATTERNS {
@@ -660,6 +679,20 @@ fn replay(dir: &Path, run: fn(&[u8])) -> usize {
         }
     }
     files
+}
+
+#[test]
+fn every_cve_regression_has_a_current_seed() {
+    for (n, (id, payload)) in cve_payloads::REGRESSIONS.iter().enumerate() {
+        let name = regression_seed_name(n, id);
+        let path = corpus_dir("vt_parser").join(&name);
+        let seed = fs::read(&path).unwrap_or_else(|_| panic!("missing seed {name}"));
+        assert_eq!(
+            seed,
+            regression_case(payload),
+            "stale seed {name}: regenerate with write_seeds"
+        );
+    }
 }
 
 #[test]

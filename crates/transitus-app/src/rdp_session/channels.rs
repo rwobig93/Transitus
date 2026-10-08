@@ -7,7 +7,7 @@
 //!   still connects.
 //! - **Clipboard from the server:** `RdpEvent::ClipboardOffered` asks for the text through the
 //!   `ClipboardBridge` (timeout, 16 MiB cap), and it lands on the local clipboard.
-//! - **Clipboard to the server:** a click into the display (how a display takes the keyboard)
+//! - **Clipboard to the server:** a click into the display, or its window regaining focus,
 //!   reads the local clipboard and offers it when it changed; the server gets the text only
 //!   when it pastes.
 //!
@@ -21,6 +21,8 @@
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
 
+use std::time::{Duration, Instant};
+
 use iced::Task;
 use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings};
 use transitus_display::{ClipboardBridge, ClipboardContent, ClipboardError, RemoteInputEvent};
@@ -29,6 +31,9 @@ use transitus_rdp::{ChannelConfig, DriveShare, RdpSession, SmartCardShare};
 use super::Message;
 use crate::strings;
 use crate::workspace::TabId;
+
+/// Clipboard reads closer together than this count as one.
+const READ_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// The channels of one RDP tab. Nothing is shared by default.
 #[derive(Debug, Default)]
@@ -41,6 +46,8 @@ pub struct TabChannels {
     bridge: ClipboardBridge,
     /// The text exchanged last, either way: not offered back to where it came from.
     last: Option<String>,
+    /// When the local clipboard was last read for an offer.
+    read_at: Option<Instant>,
 }
 
 impl TabChannels {
@@ -132,11 +139,30 @@ impl TabChannels {
 
     /// Whether `input` should offer the local clipboard: a button press into the display, when
     /// text may go to the server.
-    pub fn wants_local(&self, input: &[RemoteInputEvent]) -> bool {
-        self.clipboard.to_remote()
-            && input
-                .iter()
-                .any(|event| matches!(event, RemoteInputEvent::PointerButton { pressed: true, .. }))
+    pub fn wants_local(&mut self, input: &[RemoteInputEvent]) -> bool {
+        input
+            .iter()
+            .any(|event| matches!(event, RemoteInputEvent::PointerButton { pressed: true, .. }))
+            && self.read_due(Instant::now())
+    }
+
+    /// Whether the display taking the keyboard back (its window regained focus) should offer
+    /// the local clipboard, when text may go to the server.
+    pub fn wants_refocus(&mut self) -> bool {
+        self.read_due(Instant::now())
+    }
+
+    /// Whether the clipboard may be read at `now`: sending is on and the last read was not
+    /// just now (a click into a window that regains focus triggers both).
+    fn read_due(&mut self, now: Instant) -> bool {
+        let recent = self
+            .read_at
+            .is_some_and(|at| now.saturating_duration_since(at) < READ_DEBOUNCE);
+        if !self.clipboard.to_remote() || recent {
+            return false;
+        }
+        self.read_at = Some(now);
+        true
     }
 
     /// Offers the local clipboard's `text` unless it is empty or what was exchanged last.
@@ -262,7 +288,7 @@ mod tests {
             smartcard_redirection: false,
             smartcard_nla_fallback: false,
         };
-        let (config, channels, notice) = TabChannels::plan(&wanted, off);
+        let (config, mut channels, notice) = TabChannels::plan(&wanted, off);
         assert_eq!(config, ChannelConfig::default());
         assert!(!channels.shares_drive() && notice.is_none());
         assert!(!channels.shares_smartcard());
@@ -307,5 +333,36 @@ mod tests {
         assert!(!channels.wants_local(&[release]));
         channels.clipboard = ClipboardSharing::FromRemote;
         assert!(!channels.wants_local(&[click()]));
+    }
+
+    #[test]
+    fn a_refocus_right_after_a_click_does_not_read_again() {
+        let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+        let start = Instant::now();
+        assert!(channels.read_due(start));
+        assert!(
+            !channels.read_due(start + READ_DEBOUNCE / 2),
+            "same gesture"
+        );
+        assert!(
+            channels.read_due(start + READ_DEBOUNCE),
+            "a later one reads"
+        );
+
+        let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+        assert!(channels.wants_local(&[click()]));
+        assert!(!channels.wants_refocus(), "the click just read it");
+    }
+
+    #[test]
+    fn a_refocus_reads_only_with_sending_on() {
+        let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+        assert!(channels.wants_refocus());
+        for sharing in [ClipboardSharing::FromRemote, ClipboardSharing::Off] {
+            let (_, mut channels, _) =
+                TabChannels::plan(&settings(None), RdpChannelGate::default());
+            channels.clipboard = sharing;
+            assert!(!channels.wants_refocus(), "{sharing:?}");
+        }
     }
 }

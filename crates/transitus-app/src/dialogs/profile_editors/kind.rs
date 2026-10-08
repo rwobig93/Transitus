@@ -34,8 +34,8 @@ pub trait ProfileKind: StoredEntity<Id: Debug + Send + Sync> + 'static {
     /// A new profile with a fresh id, `name`, and starting values that work as they are.
     fn blank(name: String) -> Self;
 
-    /// The profile of this kind that `session` uses, when it can use one. No session field
-    /// points at a color, highlight or keepalive profile yet, so those keep this default.
+    /// The profile of this kind that `session` uses, when it can use one. A kind no session
+    /// field points at keeps this default.
     fn referenced_by(session: &Session) -> Option<Self::Id> {
         let _ = session;
         None
@@ -95,6 +95,16 @@ impl ProfileKind for ColorProfile {
         }
     }
 
+    fn referenced_by(session: &Session) -> Option<Self::Id> {
+        session.terminal.color_profile
+    }
+
+    fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let changed = session.terminal.color_profile != to;
+        session.terminal.color_profile = to;
+        changed
+    }
+
     fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
         defaults.color
     }
@@ -120,6 +130,16 @@ impl ProfileKind for HighlightProfile {
             rules: Vec::new(),
             schema_version: Self::SCHEMA_VERSION,
         }
+    }
+
+    fn referenced_by(session: &Session) -> Option<Self::Id> {
+        session.terminal.highlight_profile
+    }
+
+    fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let changed = session.terminal.highlight_profile != to;
+        session.terminal.highlight_profile = to;
+        changed
     }
 
     fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
@@ -152,6 +172,16 @@ impl ProfileKind for KeepaliveProfile {
         }
     }
 
+    fn referenced_by(session: &Session) -> Option<Self::Id> {
+        session.terminal.keepalive_profile
+    }
+
+    fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let changed = session.terminal.keepalive_profile != to;
+        session.terminal.keepalive_profile = to;
+        changed
+    }
+
     fn default_of(defaults: &ProfileDefaults) -> Option<Self::Id> {
         defaults.keepalive
     }
@@ -182,7 +212,7 @@ impl ProfileKind for SshConfigProfile {
             host_key_algorithms: modern.host_key_algorithms,
             ciphers: modern.ciphers,
             macs: modern.macs,
-            compression: false,
+            compression: modern.compression,
             allow_legacy: false,
             schema_version: Self::SCHEMA_VERSION,
         }
@@ -356,7 +386,7 @@ impl<P: ProfileKind> ProfileStore<P> {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::{FolderId, SshAuthMethod, SshSessionConfig};
+    use transitus_core::model::{FolderId, SshAuthMethod, SshSessionConfig, TerminalSettings};
 
     use super::*;
 
@@ -374,8 +404,11 @@ mod tests {
                 credential: None,
                 proxy: None,
                 transfer_mode: transitus_core::model::TransferMode::default(),
+                ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 
@@ -515,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn kinds_no_session_can_reference_are_never_blocked() {
+    fn a_color_profile_no_session_uses_is_never_blocked() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store: ProfileStore<ColorProfile> = ProfileStore::open(dir.path()).expect("open");
         let color = ColorProfile::blank("Solarized".to_owned());
@@ -528,6 +561,99 @@ mod tests {
         store.delete(color.id, None).expect("delete");
 
         assert!(store.list().expect("list").is_empty());
+    }
+
+    fn terminal_session(name: &str, terminal: TerminalSettings) -> Session {
+        Session {
+            terminal,
+            ..ssh_session(name, None)
+        }
+    }
+
+    #[test]
+    fn a_terminal_profile_a_session_uses_asks_first_and_is_cleared_on_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: ProfileStore<ColorProfile> = ProfileStore::open(dir.path()).expect("open");
+        let sessions = TypedStore::<Session>::open(dir.path(), 1).expect("open sessions");
+        let used = ColorProfile::blank("used".to_owned());
+        store.save(&used).expect("save");
+        let other = ColorProfile::blank("other".to_owned());
+        store.save(&other).expect("save");
+        let session = terminal_session(
+            "core-sw",
+            TerminalSettings {
+                color_profile: Some(used.id),
+                highlight_profile: Some(HighlightProfileId::random()),
+                ..TerminalSettings::default()
+            },
+        );
+        sessions.save(&session).expect("save");
+
+        assert_eq!(
+            store.delete(used.id, None),
+            Err(DeleteError::Referenced(vec![Referrer {
+                id: session.id,
+                name: "core-sw".to_owned()
+            }]))
+        );
+        store.delete(used.id, Some(None)).expect("delete");
+
+        let stored = sessions.load(session.id).expect("load").into_value();
+        assert_eq!(stored.terminal.color_profile, None);
+        assert_eq!(
+            stored.terminal.highlight_profile, session.terminal.highlight_profile,
+            "the other terminal choices stay"
+        );
+        assert!(store.load(used.id).is_err());
+        assert!(store.load(other.id).is_ok());
+    }
+
+    #[test]
+    fn highlight_and_keepalive_profiles_are_guarded_over_the_terminal_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let highlights: ProfileStore<HighlightProfile> =
+            ProfileStore::open(dir.path()).expect("open");
+        let keepalives: ProfileStore<KeepaliveProfile> =
+            ProfileStore::open(dir.path()).expect("open");
+        let sessions = TypedStore::<Session>::open(dir.path(), 1).expect("open sessions");
+        let highlight = HighlightProfile::blank("errors".to_owned());
+        highlights.save(&highlight).expect("save");
+        let keepalive = KeepaliveProfile::blank("quiet".to_owned());
+        keepalives.save(&keepalive).expect("save");
+        let session = terminal_session(
+            "core-sw",
+            TerminalSettings {
+                highlight_profile: Some(highlight.id),
+                keepalive_profile: Some(keepalive.id),
+                ..TerminalSettings::default()
+            },
+        );
+        sessions.save(&session).expect("save");
+
+        assert!(matches!(
+            highlights.delete(highlight.id, None),
+            Err(DeleteError::Referenced(_))
+        ));
+        assert!(matches!(
+            keepalives.delete(keepalive.id, None),
+            Err(DeleteError::Referenced(_))
+        ));
+        highlights.delete(highlight.id, Some(None)).expect("delete");
+        keepalives.delete(keepalive.id, Some(None)).expect("delete");
+
+        let stored = sessions.load(session.id).expect("load").into_value();
+        assert_eq!(stored.terminal, TerminalSettings::default());
+    }
+
+    #[test]
+    fn reassigning_a_terminal_profile_reports_whether_it_changed() {
+        let mut session = ssh_session("s", None);
+        let id = ColorProfileId::random();
+
+        assert!(ColorProfile::reassign(&mut session, Some(id)));
+        assert!(!ColorProfile::reassign(&mut session, Some(id)), "no-op");
+        assert_eq!(ColorProfile::referenced_by(&session), Some(id));
+        assert_eq!(HighlightProfile::referenced_by(&session), None);
     }
 
     #[test]

@@ -220,6 +220,11 @@ async fn ra2_prompts_for_the_server_key_pins_it_and_encrypts_the_session() {
         store.pinned(HOST, PORT, IdentityKind::Ra2PublicKey),
         Some(Fingerprint::of(&wire_key.to_bytes()))
     );
+    // The RealVNC-style form the server shows is kept with the pin.
+    let shown = store
+        .pinned_display(HOST, PORT, IdentityKind::Ra2PublicKey)
+        .expect("the display form is stored");
+    assert_eq!(shown.len(), 8 * 3 - 1);
 
     // Second connection: pinned, so the fail-closed default prompter is never needed.
     let trust = ServerTrust::new(store, Arc::new(transitus_rfb::security::NoIdentityPrompter));
@@ -238,6 +243,7 @@ fn store_with_old_key() -> Arc<MemoryPinStore> {
             PORT,
             IdentityKind::Ra2PublicKey,
             Fingerprint::of(b"old key"),
+            None,
         )
         .unwrap();
     store

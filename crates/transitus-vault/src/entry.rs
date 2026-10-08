@@ -30,15 +30,60 @@ pub enum EntryKind {
 pub struct VaultEntry {
     pub id: CredentialRef,
     pub kind: EntryKind,
+    /// A human name such as "prod bastion key", stored encrypted next to the secret and
+    /// readable without decrypting it ([`crate::Vault::list_labels`]). Always valid per
+    /// [`EntryLabel::parse`]; a stored label that is not valid reads as `None`.
+    pub label: Option<String>,
 }
 
 impl VaultEntry {
-    /// A new entry with a fresh random id.
+    /// A new unlabelled entry with a fresh random id.
     pub fn new(kind: EntryKind) -> Self {
         Self {
             id: CredentialRef::random(),
             kind,
+            label: None,
         }
+    }
+
+    /// Sets the label, trimmed; see [`EntryLabel::parse`] for the rules.
+    pub fn with_label(mut self, label: &str) -> Result<Self> {
+        self.label = Some(EntryLabel::parse(label)?);
+        Ok(self)
+    }
+}
+
+/// The rules for an entry label: not empty, at most [`EntryLabel::MAX_CHARS`] characters
+/// and no control characters, so it is safe to show in a list.
+pub struct EntryLabel;
+
+impl EntryLabel {
+    pub const MAX_CHARS: usize = 128;
+
+    /// The trimmed label, or why it is refused.
+    pub fn parse(raw: &str) -> Result<String> {
+        let label = raw.trim();
+        if label.is_empty() {
+            return Err(VaultError::InvalidLabel("empty"));
+        }
+        if label.chars().count() > Self::MAX_CHARS {
+            return Err(VaultError::InvalidLabel("too long"));
+        }
+        if label.chars().any(char::is_control) {
+            return Err(VaultError::InvalidLabel("control character"));
+        }
+        Ok(label.to_owned())
+    }
+
+    /// A label made from an untrusted name (an importer's session name): control characters
+    /// become spaces and the rest is cut to the limit. `None` when nothing is left.
+    pub fn lossy(raw: &str) -> Option<String> {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(Self::MAX_CHARS)
+            .collect();
+        Self::parse(&cleaned).ok()
     }
 }
 
@@ -62,12 +107,20 @@ const _: () = {
 /// [`XChaChaEntryCipher`]'s encrypt, so every save path writes ciphertext (the mRemoteNG
 /// #1346 "saved decrypted after upgrade" failure is not representable). Unknown fields are
 /// rejected on load, so a record carrying anything extra fails loudly.
+///
+/// `label` is optional and omitted while unset, so an unlabelled record keeps the exact
+/// schema 1 shape older builds read and records written before labels existed load
+/// unchanged. A record that has a label is refused by builds without labels
+/// (`deny_unknown_fields`) instead of being read with the label silently dropped and then
+/// saved without it.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntryRecord {
     schema_version: u32,
     id: CredentialRef,
     sealed: Sealed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<Sealed>,
 }
 
 impl EntryRecord {
@@ -80,6 +133,11 @@ impl EntryRecord {
     #[cfg(test)]
     pub(crate) fn sealed_mut(&mut self) -> &mut Sealed {
         &mut self.sealed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label_mut(&mut self) -> Option<&mut Sealed> {
+        self.label.as_mut()
     }
 }
 
@@ -114,10 +172,64 @@ impl StoredEntity for EntryRecord {
 /// algorithm tag without a format change.
 pub(crate) trait EntryCipher: Send + Sync {
     fn encrypt(&self, dek: &Dek, entry: &VaultEntry) -> Result<EntryRecord>;
+    /// Decrypts the whole entry. A label that cannot be read does not fail the entry: it
+    /// comes back unlabelled.
     fn decrypt(&self, dek: &Dek, record: &EntryRecord) -> Result<VaultEntry>;
+
+    /// A copy of `record` with only the label blob replaced (`None` removes it); the secret
+    /// blob is untouched. `dek` must be the key the record's secret is under.
+    fn encrypt_label(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        label: Option<&str>,
+    ) -> Result<EntryRecord>;
+
+    /// Decrypts only the label blob, never the secret. `None` when the record has no label.
+    fn decrypt_label(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>>;
+
+    /// Decrypts with the first of `deks` that authenticates the record (during a key
+    /// rotation an entry is under either DEK). Only a failed authentication moves on to the
+    /// next key; any other error is returned as is.
+    fn decrypt_with_any(&self, deks: &[&Dek], record: &EntryRecord) -> Result<VaultEntry> {
+        first_authenticating(deks, |dek| self.decrypt(dek, record))
+    }
+
+    /// [`EntryCipher::decrypt_with_any`] for the label alone.
+    fn decrypt_label_with_any(
+        &self,
+        deks: &[&Dek],
+        record: &EntryRecord,
+    ) -> Result<Option<String>> {
+        first_authenticating(deks, |dek| self.decrypt_label(dek, record))
+    }
+}
+
+fn first_authenticating<T>(deks: &[&Dek], mut open: impl FnMut(&Dek) -> Result<T>) -> Result<T> {
+    let mut result = Err(VaultError::Decrypt);
+    for dek in deks {
+        result = open(dek);
+        if !matches!(result, Err(VaultError::Decrypt)) {
+            break;
+        }
+    }
+    result
 }
 
 pub(crate) struct XChaChaEntryCipher;
+
+impl XChaChaEntryCipher {
+    /// The label sealed under its own purpose and nonce; the header binds the entry id.
+    fn seal_label(dek: &Dek, id: CredentialRef, label: Option<&str>) -> Result<Option<Sealed>> {
+        label
+            .map(|label| {
+                let label = EntryLabel::parse(label)?;
+                let header = Header::new(Purpose::EntryLabel, id.0, None)?;
+                Sealed::seal(dek.key(), &header, label.as_bytes())
+            })
+            .transpose()
+    }
+}
 
 impl EntryCipher for XChaChaEntryCipher {
     /// Fresh random nonce per entry per save; the header binds the entry id, so a record's
@@ -129,6 +241,7 @@ impl EntryCipher for XChaChaEntryCipher {
             schema_version: EntryRecord::SCHEMA_VERSION,
             id: entry.id,
             sealed: Sealed::seal(dek.key(), &header, &plaintext)?,
+            label: Self::seal_label(dek, entry.id, entry.label.as_deref())?,
         })
     }
 
@@ -141,10 +254,44 @@ impl EntryCipher for XChaChaEntryCipher {
         if header.subject != record.id.0 {
             return Err(VaultError::EntryIdMismatch);
         }
+        let label = self.decrypt_label(dek, record).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "vault entry label could not be read");
+            None
+        });
         Ok(VaultEntry {
             id: record.id,
             kind: decode(&plaintext)?,
+            label,
         })
+    }
+
+    fn encrypt_label(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        label: Option<&str>,
+    ) -> Result<EntryRecord> {
+        Ok(EntryRecord {
+            label: Self::seal_label(dek, record.id, label)?,
+            ..record.clone()
+        })
+    }
+
+    fn decrypt_label(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
+        let Some(sealed) = &record.label else {
+            return Ok(None);
+        };
+        let header = sealed.header()?;
+        if header.purpose != Purpose::EntryLabel || header.kdf.is_some() {
+            return Err(VaultError::MalformedHeader("not an entry label"));
+        }
+        let plaintext = sealed.open(&header, dek.key())?;
+        if header.subject != record.id.0 {
+            return Err(VaultError::EntryIdMismatch);
+        }
+        let text = std::str::from_utf8(&plaintext)
+            .map_err(|_| VaultError::MalformedEntry("label is not UTF-8"))?;
+        EntryLabel::parse(text).map(Some)
     }
 }
 
@@ -307,6 +454,84 @@ mod tests {
             XChaChaEntryCipher.decrypt(&dek, &forged),
             Err(VaultError::Decrypt)
         ));
+    }
+
+    fn labelled(dek: &Dek) -> EntryRecord {
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new("a".into())))
+            .with_label("prod bastion")
+            .expect("label");
+        XChaChaEntryCipher.encrypt(dek, &entry).expect("encrypt")
+    }
+
+    #[test]
+    fn a_label_opens_only_with_the_dek_it_was_sealed_under() {
+        let dek = Dek::generate().expect("dek");
+        let record = labelled(&dek);
+
+        assert_eq!(
+            XChaChaEntryCipher
+                .decrypt_label(&dek, &record)
+                .expect("label")
+                .as_deref(),
+            Some("prod bastion")
+        );
+        assert_eq!(
+            XChaChaEntryCipher
+                .decrypt(&dek, &record)
+                .expect("decrypt")
+                .label
+                .as_deref(),
+            Some("prod bastion")
+        );
+        let other = Dek::generate().expect("dek");
+        assert!(matches!(
+            XChaChaEntryCipher.decrypt_label(&other, &record),
+            Err(VaultError::Decrypt)
+        ));
+        assert!(matches!(
+            XChaChaEntryCipher.decrypt(&other, &record),
+            Err(VaultError::Decrypt)
+        ));
+    }
+
+    #[test]
+    fn tampering_any_label_header_byte_drops_the_label_but_not_the_entry() {
+        let dek = Dek::generate().expect("dek");
+        let record = labelled(&dek);
+        let header_len = record
+            .clone()
+            .label_mut()
+            .expect("label")
+            .raw_header_mut()
+            .len();
+
+        for position in 0..header_len {
+            let mut tampered = record.clone();
+            tampered.label_mut().expect("label").raw_header_mut()[position] ^= 1;
+            assert!(
+                XChaChaEntryCipher.decrypt_label(&dek, &tampered).is_err(),
+                "byte {position} was not detected"
+            );
+            let entry = XChaChaEntryCipher
+                .decrypt(&dek, &tampered)
+                .expect("the secret still opens");
+            assert!(matches!(entry.kind, EntryKind::Password(_)));
+            assert_eq!(entry.label, None);
+        }
+    }
+
+    /// The two blobs are sealed under different purposes, so neither stands in for the other.
+    #[test]
+    fn the_label_and_secret_blobs_cannot_be_swapped() {
+        let dek = Dek::generate().expect("dek");
+        let record = labelled(&dek);
+        let mut swapped = record.clone();
+        let label = swapped.label_mut().expect("label").clone();
+        let secret = std::mem::replace(swapped.sealed_mut(), label);
+        *swapped.label_mut().expect("label") = secret;
+
+        assert!(XChaChaEntryCipher.decrypt(&dek, &swapped).is_err());
+        assert!(XChaChaEntryCipher.decrypt_label(&dek, &swapped).is_err());
     }
 
     #[test]

@@ -108,6 +108,9 @@ pub enum SignerError {
     /// Free-form failure from an out-of-crate backend (FIDO, PKCS#11, CNG, ...).
     #[error("{0}")]
     Backend(String),
+    /// The key is valid but this signer must not offer it; the caller skips it silently.
+    #[error("{0}")]
+    Unsupported(&'static str),
 }
 
 impl From<russh::SendError> for SignerError {
@@ -370,6 +373,16 @@ impl LocalKeySigner {
                 }
             }
         };
+        // `sk-*` signatures need authenticator flags and a counter that only the security key
+        // signer produces.
+        if matches!(
+            loaded.key.algorithm(),
+            Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256
+        ) {
+            return Err(SignerError::Unsupported(
+                "sk-* keys are signed by the security key signer",
+            ));
+        }
         if let Some(certificate) = &spec.certificate {
             loaded.certificate = Some(certificate.clone());
         }
@@ -385,6 +398,9 @@ impl LocalKeySigner {
         for spec in &self.specs {
             match self.load_spec(spec, context).await {
                 Ok(key) => keys.push(key),
+                Err(SignerError::Unsupported(reason)) => {
+                    tracing::debug!(reason, "skipping ssh key this signer cannot use")
+                }
                 Err(err) => {
                     tracing::warn!(error = %err, "skipping ssh key that could not be loaded")
                 }

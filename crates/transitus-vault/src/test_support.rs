@@ -81,4 +81,17 @@ impl EntryCipher for CountingCipher {
         self.decrypted.lock().expect("lock").push(record.id());
         XChaChaEntryCipher.decrypt(dek, record)
     }
+
+    fn encrypt_label(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        label: Option<&str>,
+    ) -> Result<EntryRecord> {
+        XChaChaEntryCipher.encrypt_label(dek, record, label)
+    }
+
+    fn decrypt_label(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
+        XChaChaEntryCipher.decrypt_label(dek, record)
+    }
 }

@@ -1,7 +1,7 @@
 //! Just enough DER to lift a token key's public half into an SSH [`PublicKey`]: PKCS#11
 //! `CKA_MODULUS`/`CKA_PUBLIC_EXPONENT`/`CKA_EC_PARAMS`/`CKA_EC_POINT` attributes and the
 //! `SubjectPublicKeyInfo` of an X.509 certificate (PIV/CAC tokens often expose only the
-//! certificate). Only RSA and ECDSA over NIST P-256/P-384 are recognised, the key types the
+//! certificate). Only RSA and ECDSA over NIST P-256/P-384/P-521 are recognised, the key types the
 //! smart card signers can sign for.
 //!
 //! The reader accepts definite-length, single-byte-tag DER only and never panics on hostile
@@ -27,6 +27,8 @@ const OID_EC_PUBLIC_KEY: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
 /// `secp384r1` (1.3.132.0.34).
 const OID_P384: &[u8] = &[0x2B, 0x81, 0x04, 0x00, 0x22];
+/// `secp521r1` (1.3.132.0.35).
+const OID_P521: &[u8] = &[0x2B, 0x81, 0x04, 0x00, 0x23];
 
 /// Why a token key or certificate could not be turned into an SSH public key.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -137,15 +139,17 @@ pub fn rsa_public_key(modulus: &[u8], exponent: &[u8]) -> Result<PublicKey, KeyP
 
 /// An ECDSA public key from the contents of a curve OID and a SEC1 point.
 fn ec_public_key(curve_oid: &[u8], point: &[u8]) -> Result<PublicKey, KeyParseError> {
-    if curve_oid != OID_P256 && curve_oid != OID_P384 {
-        return Err(KeyParseError::Unsupported("only NIST P-256 and P-384"));
+    if ![OID_P256, OID_P384, OID_P521].contains(&curve_oid) {
+        return Err(KeyParseError::Unsupported(
+            "only NIST P-256, P-384 and P-521",
+        ));
     }
     let key = EcdsaPublicKey::from_sec1_bytes(point)
         .map_err(|_| KeyParseError::Der("invalid EC point"))?;
-    match (&key, curve_oid == OID_P256) {
-        (EcdsaPublicKey::NistP256(_), true) | (EcdsaPublicKey::NistP384(_), false) => {
-            Ok(PublicKey::from(KeyData::Ecdsa(key)))
-        }
+    match (&key, curve_oid) {
+        (EcdsaPublicKey::NistP256(_), OID_P256)
+        | (EcdsaPublicKey::NistP384(_), OID_P384)
+        | (EcdsaPublicKey::NistP521(_), OID_P521) => Ok(PublicKey::from(KeyData::Ecdsa(key))),
         _ => Err(KeyParseError::Der("EC point does not match its curve")),
     }
 }
@@ -229,6 +233,42 @@ pub(crate) mod tests {
         tlv(TAG_SEQUENCE, &spki)
     }
 
+    /// A 66-byte big-endian integer from hex digits, left-padded with zeros.
+    fn be66(digits: &str) -> Vec<u8> {
+        let digits = format!("{digits:0>132}");
+        (0..digits.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The P-521 test key of RFC 6979 appendix A.2.7 as an uncompressed SEC1 point.
+    pub(crate) fn rfc6979_p521_point() -> Vec<u8> {
+        let mut point = vec![0x04];
+        point.extend(be66(
+            "1894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD3\
+             71123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A4",
+        ));
+        point.extend(be66(
+            "0493101C962CD4D2FDDF782285E64584139C2F91B47F87FF82354D6630F746A2\
+             8A0DB25741B5B34A828008B22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5",
+        ));
+        point
+    }
+
+    /// The fixed-width `r || s` of RFC 6979 A.2.7 for the message `sample` hashed with SHA-512.
+    pub(crate) fn rfc6979_p521_signature() -> Vec<u8> {
+        let mut raw = be66(
+            "0C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F1\
+             74E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E377FA",
+        );
+        raw.extend(be66(
+            "0617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF2\
+             82623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A67A",
+        ));
+        raw
+    }
+
     fn p256_point() -> Vec<u8> {
         let key = russh::keys::PrivateKey::random(
             &mut rand::rng(),
@@ -254,6 +294,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn p521_certificate_yields_its_public_key() {
+        let point = rfc6979_p521_point();
+        assert_eq!(point.len(), 133);
+        let cert = certificate_around(&ec_spki(OID_P521, &point));
+        let key = public_key_from_certificate(&cert).unwrap();
+        assert!(matches!(
+            key.key_data().ecdsa().unwrap(),
+            EcdsaPublicKey::NistP521(_)
+        ));
+        assert_eq!(key.key_data().ecdsa().unwrap().as_sec1_bytes(), point);
+    }
+
+    #[test]
     fn rsa_certificate_yields_its_public_key() {
         let mut modulus = vec![0x00, 0xC5];
         modulus.extend(std::iter::repeat_n(0x11, 255));
@@ -266,8 +319,9 @@ pub(crate) mod tests {
 
     #[test]
     fn unsupported_curves_and_algorithms_are_rejected() {
-        const OID_P521: &[u8] = &[0x2B, 0x81, 0x04, 0x00, 0x23];
-        let cert = certificate_around(&ec_spki(OID_P521, &[4; 133]));
+        // secp224r1 (1.3.132.0.33).
+        const OID_P224: &[u8] = &[0x2B, 0x81, 0x04, 0x00, 0x21];
+        let cert = certificate_around(&ec_spki(OID_P224, &[4; 57]));
         assert!(matches!(
             public_key_from_certificate(&cert),
             Err(KeyParseError::Unsupported(_))
@@ -323,6 +377,31 @@ pub(crate) mod tests {
         assert_eq!(bare.key_data().ecdsa().unwrap().as_sec1_bytes(), POINT);
         let wrapped = ec_public_key_from_pkcs11(&params, &tlv(TAG_OCTET_STRING, &POINT)).unwrap();
         assert_eq!(wrapped, bare);
+    }
+
+    #[test]
+    fn pkcs11_p521_point_accepts_wrapped_and_bare_encodings() {
+        let point = rfc6979_p521_point();
+        let params = tlv(TAG_OID, OID_P521);
+        let wrapped = tlv(TAG_OCTET_STRING, &point);
+        assert_eq!(wrapped.len(), 136);
+        let from_wrapped = ec_public_key_from_pkcs11(&params, &wrapped).unwrap();
+        let from_bare = ec_public_key_from_pkcs11(&params, &point).unwrap();
+        assert_eq!(from_wrapped, from_bare);
+        assert_eq!(from_bare.key_data().ecdsa().unwrap().as_sec1_bytes(), point);
+    }
+
+    #[test]
+    fn pkcs11_p521_point_must_match_its_curve() {
+        let point = rfc6979_p521_point();
+        for curve in [OID_P256, OID_P384] {
+            let params = tlv(TAG_OID, curve);
+            assert!(ec_public_key_from_pkcs11(&params, &tlv(TAG_OCTET_STRING, &point)).is_err());
+        }
+        let params = tlv(TAG_OID, OID_P521);
+        assert!(ec_public_key_from_pkcs11(&params, &tlv(TAG_OCTET_STRING, &p256_point())).is_err());
+        // A truncated point is not a valid P-521 key.
+        assert!(ec_public_key_from_pkcs11(&params, &point[..132]).is_err());
     }
 
     #[test]

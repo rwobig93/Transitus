@@ -2,6 +2,7 @@
 
 use transitus_core::model::{
     Folder, FolderId, ProtocolConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
+    TerminalSettings,
 };
 
 pub fn folder(name: &str, parent: Option<FolderId>) -> Folder {
@@ -10,6 +11,7 @@ pub fn folder(name: &str, parent: Option<FolderId>) -> Folder {
         name: name.to_owned(),
         parent,
         schema_version: Folder::SCHEMA_VERSION,
+        order: None,
     }
 }
 
@@ -27,7 +29,10 @@ pub fn session(name: &str, folder: FolderId, host: &str, tags: &[&str]) -> Sessi
             credential: None,
             proxy: None,
             transfer_mode: transitus_core::model::TransferMode::default(),
+            ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }

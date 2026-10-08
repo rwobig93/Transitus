@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use transitus_core::broadcast::{self, SendTarget};
 use transitus_core::model::{
     self as domain, BroadcastGroupId, ButtonBarId, CredentialRef, FolderId, ProtocolConfig,
-    SessionId,
+    SessionId, TerminalSettings,
 };
 use uuid::Uuid;
 
@@ -98,6 +98,8 @@ impl Session {
             tags: self.tags,
             protocol: self.protocol,
             schema_version: domain::Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 }
@@ -131,6 +133,7 @@ impl Folder {
             name: self.name,
             parent: self.parent,
             schema_version: domain::Folder::SCHEMA_VERSION,
+            order: None,
         }
     }
 }
@@ -355,8 +358,11 @@ mod tests {
                 credential: Some(CredentialRef::random()),
                 proxy: None,
                 transfer_mode: TransferMode::Sftp,
+                ..Default::default()
             }),
             schema_version: domain::Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 

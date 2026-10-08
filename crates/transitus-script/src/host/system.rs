@@ -5,17 +5,19 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::capabilities::Capabilities;
 use super::limits::{Budget, Stop};
+use super::process_tree::ProcessTree;
 use crate::api::{ApiError, ErrorKind};
 
 /// The most bytes one read, command output stream or network reply returns.
@@ -25,40 +27,50 @@ const MAX_LIST_ENTRIES: usize = 10_000;
 /// How often a blocking operation looks at the cancel token and the clock.
 const POLL: Duration = Duration::from_millis(20);
 
-#[derive(Deserialize)]
+/// The file or folder an operation works on.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PathParams {
+pub(crate) struct PathParams {
+    /// Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder.
     path: String,
 }
 
-#[derive(Deserialize)]
+/// A file and its new content.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WriteParams {
+pub(crate) struct WriteParams {
+    /// Inside a folder of the manifest's `filesystem`; a relative path starts at the script's folder.
     path: String,
+    /// The whole new content of the file.
     text: String,
 }
 
-#[derive(Deserialize)]
+/// A program to run and its arguments.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExecParams {
+pub(crate) struct ExecParams {
+    /// Exactly as listed in the manifest's `exec`; it is started without a shell.
     program: String,
     #[serde(default)]
     args: Vec<String>,
 }
 
 /// What a finished command returned; `status` is null when a signal ended it.
-#[derive(Serialize)]
-struct ExecResult {
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct ExecResult {
     status: Option<i32>,
     stdout: String,
     stderr: String,
 }
 
-#[derive(Deserialize)]
+/// A TCP endpoint and what to send to it.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExchangeParams {
+pub(crate) struct ExchangeParams {
+    /// With `port`, an endpoint listed in the manifest's `network`.
     host: String,
     port: u16,
+    /// Sent after connecting, before the sending side is closed.
     #[serde(default)]
     data: String,
     /// Bounded by the run's own time limit.
@@ -162,28 +174,31 @@ impl<'a> System<'a> {
         Ok(names)
     }
 
-    /// Runs `program` without a shell, until it exits or the run is cancelled or out of time;
-    /// then it is killed. Processes it started itself are not tracked, so they may outlive it.
+    /// Runs `program` without a shell, until it exits or the run is cancelled or out of time.
+    /// Then it and every process it started are killed, so nothing it left running (a
+    /// background job, say) outlives the call; only a process that deliberately leaves its
+    /// process group or job survives.
     fn exec(&self, program: &str, args: &[String]) -> Result<ExecResult, ApiError> {
         self.capabilities.check_exec(program)?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                ApiError::new(
-                    ErrorKind::Unavailable,
-                    format!("`{program}` could not be started: {err}"),
-                )
-            })?;
+            .stderr(Stdio::piped());
+        let (mut child, tree) = ProcessTree::spawn(&mut command).map_err(|err| {
+            ApiError::new(
+                ErrorKind::Unavailable,
+                format!("`{program}` could not be started: {err}"),
+            )
+        })?;
         let (tx, rx) = mpsc::channel();
         let stdout = child.stdout.take().map(|out| drain(out, tx.clone(), true));
         let stderr = child.stderr.take().map(|err| drain(err, tx, false));
         let status = loop {
             if let Err(stop) = self.budget.check() {
-                kill(&mut child);
+                tree.kill();
+                let _ = child.wait();
                 return Err(stopped(stop));
             }
             match child.try_wait().map_err(io_error)? {
@@ -191,9 +206,10 @@ impl<'a> System<'a> {
                 None => thread::sleep(POLL),
             }
         };
+        // Ending what the command left behind also closes the pipes it may hold open.
+        tree.kill();
         let (mut out, mut err) = (String::new(), String::new());
         let expected = usize::from(stdout.is_some()) + usize::from(stderr.is_some());
-        // A process the command left behind may hold the pipes open; stop waiting on cancel.
         for _ in 0..expected {
             let (is_stdout, text) = loop {
                 if let Err(stop) = self.budget.check() {
@@ -325,11 +341,6 @@ fn drain(
     });
 }
 
-fn kill(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
@@ -433,7 +444,6 @@ mod tests {
 
     #[test]
     fn a_granted_program_runs_and_a_cancel_kills_a_long_one() {
-        // The long command is the program itself, since a cancel kills only the program.
         let ((program, quick), (slow_program, slow)) = if cfg!(windows) {
             (
                 ("cmd", vec!["/C", "echo hi"]),
@@ -472,5 +482,159 @@ mod tests {
 
         assert_eq!(err.kind, ErrorKind::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Not a test of its own: `process.exec` starts this test binary again with `tree=` and
+    /// `pidfile=` arguments to get a program that has a grandchild. `sleep` just waits;
+    /// `stay` starts a `sleep` grandchild, reports its pid and waits; `leave` does the same
+    /// and exits at once.
+    #[test]
+    fn tree_helper() {
+        let args: Vec<String> = std::env::args().collect();
+        let arg = |key: &str| {
+            args.iter()
+                .find_map(|arg| arg.strip_prefix(key))
+                .map(str::to_owned)
+        };
+        let Some(role) = arg("tree=") else { return };
+        if role != "sleep" {
+            let grandchild = Command::new(std::env::current_exe().expect("exe"))
+                .args(["tree_helper", "tree=sleep"])
+                .spawn()
+                .expect("grandchild");
+            fs::write(
+                arg("pidfile=").expect("pidfile"),
+                grandchild.id().to_string(),
+            )
+            .expect("write pidfile");
+            // The grandchild is meant to outlive this process, not to be waited for.
+            std::mem::forget(grandchild);
+        }
+        if role != "leave" {
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[derive(PartialEq)]
+    enum Ending {
+        Cancel,
+        Timeout,
+        Exit,
+    }
+
+    fn reported_pid(pidfile: &std::path::Path) -> u32 {
+        let until = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < until {
+            if let Some(pid) = fs::read_to_string(pidfile)
+                .ok()
+                .and_then(|text| text.parse().ok())
+            {
+                return pid;
+            }
+            thread::sleep(POLL);
+        }
+        panic!("the helper never reported its grandchild");
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: u32) -> bool {
+        use rustix::process::{Pid, test_kill_process};
+
+        let Some(target) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            return false;
+        };
+        // A killed process nobody has reaped yet still answers signal 0.
+        let zombie = fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(") ")
+                    .map(|(_, rest)| rest.starts_with('Z'))
+            })
+            .unwrap_or(false);
+        test_kill_process(target).is_ok() && !zombie
+    }
+
+    #[cfg(windows)]
+    fn alive(pid: u32) -> bool {
+        let listing = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&listing.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// Runs the helper as `process.exec` ends it by `ending`; its grandchild must be gone after.
+    fn assert_grandchild_ends(role: &str, ending: Ending) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pidfile = dir.path().join("pid");
+        let program = std::env::current_exe()
+            .expect("exe")
+            .to_string_lossy()
+            .into_owned();
+        let manifest = Manifest {
+            exec: vec![program.clone()],
+            ..Manifest::default()
+        };
+        let caps = granted(&manifest, dir.path());
+        let cancel = CancelToken::new();
+        let limits = Limits {
+            wall_clock: if ending == Ending::Timeout {
+                Duration::from_secs(8)
+            } else {
+                Limits::default().wall_clock
+            },
+            ..Limits::default()
+        };
+        let budget = Budget::start(limits, cancel.clone());
+        let system = System::new(&caps, &budget);
+        let canceller = (ending == Ending::Cancel).then(|| {
+            let pidfile = pidfile.clone();
+            thread::spawn(move || {
+                reported_pid(&pidfile);
+                cancel.cancel();
+            })
+        });
+
+        let args = [
+            "tree_helper".to_owned(),
+            format!("tree={role}"),
+            format!("pidfile={}", pidfile.display()),
+        ];
+        let started = Instant::now();
+        let result = system.exec(&program, &args);
+        // The grandchild sleeps for a minute and holds the output pipes: waiting for them
+        // instead of ending it would show here.
+        assert!(started.elapsed() < Duration::from_secs(30));
+        if let Some(canceller) = canceller {
+            canceller.join().expect("canceller");
+        }
+
+        let failure = result.as_ref().err().map(|err| err.kind);
+        match ending {
+            Ending::Cancel => assert_eq!(failure, Some(ErrorKind::Cancelled)),
+            Ending::Timeout => assert_eq!(failure, Some(ErrorKind::ResourceLimit)),
+            Ending::Exit => assert_eq!(result.map(|done| done.status).ok(), Some(Some(0))),
+        }
+        let grandchild = reported_pid(&pidfile);
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive(grandchild) && Instant::now() < until {
+            thread::sleep(POLL);
+        }
+        assert!(!alive(grandchild), "the grandchild {grandchild} survived");
+    }
+
+    #[test]
+    fn a_cancel_ends_the_program_and_what_it_started() {
+        assert_grandchild_ends("stay", Ending::Cancel);
+    }
+
+    #[test]
+    fn running_out_of_time_ends_the_program_and_what_it_started() {
+        assert_grandchild_ends("stay", Ending::Timeout);
+    }
+
+    #[test]
+    fn a_normal_exit_ends_what_the_program_left_running() {
+        assert_grandchild_ends("leave", Ending::Exit);
     }
 }

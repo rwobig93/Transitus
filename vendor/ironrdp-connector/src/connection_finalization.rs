@@ -245,6 +245,13 @@ impl Sequence for ConnectionFinalizationSequence {
                             }
                         }
                     }
+                    ShareDataPdu::MonitorLayout(_) => {
+                        // https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/023f1e69-cfe8-4ee6-9ee0-7e759fb4e4ee
+                        //
+                        // The optional Monitor Layout PDU is sent by the server after the
+                        // Demand Active PDU, so it arrives here (logged above).
+                        ConnectionFinalizationState::WaitForResponse
+                    }
                     ShareDataPdu::FontMap(_) => {
                         // https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/023f1e69-cfe8-4ee6-9ee0-7e759fb4e4ee
                         //

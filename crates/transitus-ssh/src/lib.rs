@@ -70,6 +70,7 @@ pub mod sftp;
 pub mod signer;
 // 5-14: PKCS#11 and Windows CNG smart card signers (`SshSigner` backends).
 pub mod smartcard;
+pub mod socks5_wire;
 // 5-7: protocol-neutral transfer queue (also used by the 5-12 SCP client).
 pub mod transfer;
 pub mod transport;

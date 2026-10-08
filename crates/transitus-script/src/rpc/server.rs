@@ -238,9 +238,9 @@ where
                     return Ok(());
                 }
             };
-            // The line may carry the bearer token (`rpc.authenticate`): wipe it after use.
+            // The line may carry the bearer token (`rpc.authenticate`); it is wiped on drop.
             let line = match frame {
-                Frame::Line(line) => Zeroizing::new(line),
+                Frame::Line(line) => line,
                 Frame::Closed => return Ok(()),
                 Frame::TooLarge => {
                     let fault = RpcFault::new(

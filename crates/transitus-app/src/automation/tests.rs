@@ -177,6 +177,136 @@ async fn a_script_drives_a_terminal_tab_through_the_gui_host() {
     assert_eq!(log.lines(), [(LogStream::Output, "Version 15".to_owned())]);
 }
 
+/// End to end: a Lua script clicks a button of a bar on a given tab and is refused for a button
+/// that needs a value or does not exist; this test plays the UI thread, which hands the call to
+/// the button bar panel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_invokes_a_bar_button_on_a_tab_through_the_button_bar_panel() {
+    use transitus_core::button_bar::{ButtonAction, EscapedString};
+    use transitus_core::model::{Button, ButtonBar, ButtonBarId};
+
+    use crate::panels::Slot;
+
+    let (mut h, _tab, transport) = connected().await;
+    let (events, mut rx) = mpsc::unbounded_channel();
+    let api = Api::open(
+        h.dir.path(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(events, None)),
+    )
+    .expect("api");
+    let scripts = ScriptHost::new(Arc::new(api), EngineRegistry::builtin());
+    let entry = |label: &str, text: &str| Button {
+        label: label.into(),
+        action: ButtonAction::SendString(EscapedString::parse(text).expect("parses")),
+    };
+    let bar = ButtonBar {
+        id: ButtonBarId::random(),
+        name: "Diag".into(),
+        buttons: vec![
+            entry("Host", "show {host}\\r"),
+            entry("Ask", "vlan {prompt:Id}"),
+        ],
+        schema_version: ButtonBar::SCHEMA_VERSION,
+    };
+    transitus_core::storage::TypedStore::<ButtonBar>::open(h.dir.path(), 3)
+        .expect("bar store")
+        .save(&bar)
+        .expect("save bar");
+    let mut panels = Panels::<crate::app::Message>::default();
+    panels
+        .register(ButtonBarPanel::default(), Slot::Bottom)
+        .expect("register");
+    panels
+        .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        .expect("panel")
+        .open(h.dir.path(), h.dir.path(), None);
+    let script = h.dir.path().join("click.lua");
+    std::fs::write(
+        &script,
+        format!(
+            r#"
+            -- transitus:capabilities
+            -- api = ["tabs:read", "tabs:write"]
+            local tab = transitus.tabs.list()[1]
+            local bar = "{}"
+            transitus.button_bars.invoke{{ tab = tab.id, bar = bar, button = 0 }}
+            local asked = pcall(transitus.button_bars.invoke, {{ tab = tab.id, bar = bar, button = 1 }})
+            local missing = pcall(transitus.button_bars.invoke, {{ tab = tab.id, bar = bar, button = 9 }})
+            print(tostring(asked) .. " " .. tostring(missing))
+            "#,
+            bar.id.0
+        ),
+    )
+    .expect("script");
+    let log = Arc::new(MemoryLog::default());
+    let request = RunRequest {
+        path: script,
+        args: BTreeMap::new(),
+        cancel: CancelToken::new(),
+        log: log.clone(),
+    };
+    let run = std::thread::spawn(move || scripts.run(request));
+    let mut automation = Automation::default();
+    let mut rdp = RdpSessions::default();
+
+    let served = tokio::time::timeout(Duration::from_secs(20), async {
+        while !run.is_finished() {
+            while let Ok(event) = rx.try_recv() {
+                let _ = automation.update(
+                    Message::Event(event),
+                    &mut h.sessions,
+                    &mut rdp,
+                    &mut h.windows,
+                    &mut panels,
+                );
+            }
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    served.expect("the script finished");
+    run.join().expect("run thread").expect("script ran");
+    assert_eq!(log.lines(), [(LogStream::Output, "false false".to_owned())]);
+    assert_eq!(transport.written(), b"show core-sw1\r");
+}
+
+/// A call about a button answers with the kind of the problem, and a tab that is not a session
+/// is not found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invoke_names_the_kind_of_what_went_wrong() {
+    use crate::panels::button_bar_panel::InvokeError;
+
+    let (mut h, tab, _transport) = connected().await;
+    let mut rdp = RdpSessions::default();
+    let live = Live {
+        sessions: &mut h.sessions,
+        rdp: &mut rdp,
+        windows: &mut h.windows,
+        data_dir: None,
+    };
+
+    assert_eq!(live.terminal(api::TabId(tab.get())), Ok(tab));
+    assert_eq!(
+        live.terminal(api::TabId(u64::MAX))
+            .expect_err("no such tab")
+            .kind,
+        ErrorKind::NotFound
+    );
+    let kinds = |error| ApiError::from(error).kind;
+    assert_eq!(kinds(InvokeError::NoSuchBar), ErrorKind::NotFound);
+    assert_eq!(kinds(InvokeError::NoSuchButton), ErrorKind::NotFound);
+    assert_eq!(kinds(InvokeError::NoSuchTab), ErrorKind::NotFound);
+    assert_eq!(kinds(InvokeError::NotConnected), ErrorKind::Unavailable);
+    assert_eq!(kinds(InvokeError::NeedsInput), ErrorKind::InvalidRequest);
+    assert_eq!(
+        kinds(InvokeError::Failed("x".into())),
+        ErrorKind::Unavailable
+    );
+}
+
 /// End to end: an authenticated JSON-RPC client lists the open tab through the local server,
 /// the shared API and [`GuiHost`], while this test plays the UI thread answering host calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -7,10 +7,13 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 
 use unicode_width::UnicodeWidthChar;
 
 use crate::cell::{AttrId, AttrTable, Attrs, Cell, cluster_width, is_single_grapheme};
+use crate::osc::Hyperlink;
+use crate::row_links::RowLinks;
 use crate::scrollback::Scrollback;
 use crate::selection::{Anchor, Selection};
 
@@ -103,6 +106,7 @@ impl fmt::Display for Grapheme<'_> {
 pub struct Row {
     cells: Vec<Cell>,
     clusters: Vec<Box<str>>,
+    links: RowLinks,
     width: u16,
     flags: u8,
 }
@@ -113,6 +117,7 @@ impl Row {
         Self {
             cells: Vec::new(),
             clusters: Vec::new(),
+            links: RowLinks::default(),
             width: u16::try_from(width).unwrap_or(u16::MAX),
             flags: 0,
         }
@@ -210,6 +215,7 @@ impl Row {
         self.cells.capacity() * size_of::<Cell>()
             + self.clusters.capacity() * size_of::<Box<str>>()
             + self.clusters.iter().map(|s| s.len()).sum::<usize>()
+            + self.links.heap_bytes()
     }
 
     /// Total bytes attributable to this row (inline struct plus heap).
@@ -412,6 +418,45 @@ impl Row {
         !self.clusters.is_empty()
     }
 
+    pub(crate) fn has_links(&self) -> bool {
+        !self.links.is_empty()
+    }
+
+    /// The OSC 8 link of the cell at `col`.
+    pub(crate) fn link(&self, col: usize) -> Option<&Hyperlink> {
+        self.links
+            .get(self.cell(col).link_slot())
+            .map(|link| &**link)
+    }
+
+    /// Makes the cell at `col` (and the spacer of a wide cell) part of
+    /// `link`, storing a blank cell if it was not stored. Nothing changes if
+    /// the row already holds [`crate::row_links::MAX_ROW_LINKS`] other links.
+    pub(crate) fn set_link(&mut self, col: usize, link: &Arc<Hyperlink>) {
+        let end = (col + self.cell(col).width().max(1)).min(self.width());
+        if col >= end {
+            return;
+        }
+        let Some(slot) = self.link_slot_for(link) else {
+            return;
+        };
+        if self.cells.len() < end {
+            self.cells.resize(end, Cell::BLANK);
+        }
+        for cell in &mut self.cells[col..end] {
+            *cell = cell.with_link(slot);
+        }
+    }
+
+    /// The slot of `link` in this row's table; a full table is first
+    /// cleared of links no cell refers to any more.
+    fn link_slot_for(&mut self, link: &Arc<Hyperlink>) -> Option<u8> {
+        self.links.slot_of(link).or_else(|| {
+            self.links.retain_used(&mut self.cells);
+            self.links.slot_of(link)
+        })
+    }
+
     /// Blanks the row in place for reuse at `width`, keeping a modest
     /// allocation so the next line is stored without asking for memory.
     pub(crate) fn reset(&mut self, width: usize) {
@@ -425,17 +470,19 @@ impl Row {
         if !self.clusters.is_empty() {
             self.clusters = Vec::new();
         }
+        self.links.clear();
     }
 
     /// Makes this row what [`Self::compact`] would leave of `live` (a row
-    /// without clusters), reusing this row's allocation, and blanks `live`
-    /// at `width` as [`Self::reset`] does.
+    /// without clusters or links), reusing this row's allocation, and blanks
+    /// `live` at `width` as [`Self::reset`] does.
     pub(crate) fn take_compact_from(&mut self, live: &mut Row, width: usize) {
         live.trim();
         self.cells.clear();
         self.cells.extend_from_slice(&live.cells);
         self.cells.shrink_to_fit();
         self.clusters = Vec::new();
+        self.links.clear();
         self.width = live.width;
         self.flags = live.flags;
         live.reset(width);
@@ -445,6 +492,7 @@ impl Row {
     fn copy_from(&mut self, src: &Row) {
         self.cells.clone_from(&src.cells);
         self.clusters.clone_from(&src.clusters);
+        self.links.clone_from(&src.links);
         self.width = src.width;
         self.flags = src.flags;
     }
@@ -455,7 +503,7 @@ impl Row {
             return;
         };
         let cell = self.make_cell(text, old.attr(), old.is_wide());
-        self.cells[col] = cell;
+        self.cells[col] = cell.with_link(old.link_slot());
     }
 
     /// Appends a grapheme copied from `src` (plus its spacer when wide).
@@ -468,16 +516,26 @@ impl Row {
             }
             None => cell,
         };
+        let slot = match cell.link_slot() {
+            0 => 0,
+            slot => src
+                .links
+                .get(slot)
+                .and_then(|link| self.link_slot_for(link))
+                .unwrap_or(0),
+        };
+        let cell = cell.with_link(slot);
         self.cells.push(cell);
         if cell.is_wide() {
-            self.cells.push(Cell::spacer(cell.attr()));
+            self.cells.push(Cell::spacer(cell.attr()).with_link(slot));
         }
     }
 
-    /// Trims, drops unreferenced clusters and releases spare capacity.
+    /// Trims, drops unreferenced clusters and links and releases spare capacity.
     pub(crate) fn compact(&mut self) {
         self.trim();
         self.compact_clusters();
+        self.links.retain_used(&mut self.cells);
         self.cells.shrink_to_fit();
         self.clusters.shrink_to_fit();
     }
@@ -1085,6 +1143,17 @@ impl Grid {
     /// still be joined.
     pub(crate) fn last_printed(&self) -> Option<(usize, usize)> {
         self.active().last
+    }
+
+    /// Makes the most recently printed cell part of `link`.
+    pub(crate) fn link_last_printed(&mut self, link: &Arc<Hyperlink>) {
+        let screen = self.active_mut();
+        let Some((r, col)) = screen.last else {
+            return;
+        };
+        if let Some(row) = screen.lines.get_mut(r) {
+            row.set_link(col, link);
+        }
     }
 
     pub fn selection(&self) -> Option<Selection> {

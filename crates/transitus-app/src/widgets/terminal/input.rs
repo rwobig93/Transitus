@@ -67,8 +67,17 @@ pub struct InputConfig {
     /// Ask before sending a paste that contains a line break.
     pub confirm_multiline_paste: bool,
     /// On the alternate screen with mouse reporting off, the wheel sends cursor up/down keys
-    /// (xterm's `alternateScroll`, mode 1007, which the parser does not track yet).
+    /// (xterm's `alternateScroll`, mode 1007). This is the default for a host that has not set
+    /// or reset the mode; once it has, its choice wins.
     pub alternate_scroll: bool,
+}
+
+impl InputConfig {
+    /// Whether the wheel sends cursor keys on the alternate screen, given the host's mode 1007
+    /// choice (`None` while it has made none).
+    pub fn wheel_sends_keys(&self, host: Option<bool>) -> bool {
+        host.unwrap_or(self.alternate_scroll)
+    }
 }
 
 impl Default for InputConfig {
@@ -590,15 +599,7 @@ pub enum MouseButton {
     Right,
     WheelUp,
     WheelDown,
-    #[allow(
-        dead_code,
-        reason = "encoded (buttons 6 and 7); horizontal wheel deltas are not routed yet"
-    )]
     WheelLeft,
-    #[allow(
-        dead_code,
-        reason = "encoded (buttons 6 and 7); horizontal wheel deltas are not routed yet"
-    )]
     WheelRight,
 }
 
@@ -704,7 +705,7 @@ pub fn encode_mouse(
     }
 }
 
-/// A wheel movement: positive `y` scrolls up (back into history).
+/// A wheel movement: positive `y` scrolls up (back into history), positive `x` left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WheelDelta {
     Lines(f32),
@@ -739,6 +740,25 @@ impl WheelAccumulator {
         self.rows -= whole;
         whole.clamp(-1000.0, 1000.0) as i32
     }
+}
+
+/// The most rows one autoscroll tick moves.
+pub const AUTOSCROLL_MAX_ROWS: i32 = 10;
+
+/// Time between autoscroll ticks while a selection drag is held past an edge.
+pub const AUTOSCROLL_TICK: Duration = Duration::from_millis(50);
+
+/// Rows one autoscroll tick moves for a pointer `distance_px` (logical) past the widget's top
+/// (negative) or bottom (positive) edge: one row at the edge plus one per cell of distance,
+/// up to `AUTOSCROLL_MAX_ROWS`. The sign follows `distance_px`; positive is toward newer lines.
+pub fn autoscroll_rows(distance_px: f32, cell_height: f32) -> i32 {
+    if !(distance_px.is_finite() && cell_height.is_finite() && cell_height > 0.0)
+        || distance_px == 0.0
+    {
+        return 0;
+    }
+    let rows = (1.0 + (distance_px.abs() / cell_height).floor()).min(AUTOSCROLL_MAX_ROWS as f32);
+    (rows as i32) * if distance_px < 0.0 { -1 } else { 1 }
 }
 
 /// Clicks within this interval on the same cell count as a double or triple click.
@@ -1114,6 +1134,9 @@ struct LayerState {
     last_cell: Option<PointerCell>,
     clicks: ClickTracker,
     wheel: WheelAccumulator,
+    side_wheel: WheelAccumulator,
+    /// When the next autoscroll tick is due while a selection drag is held past an edge.
+    next_autoscroll: Option<Instant>,
     modifiers: keyboard::Modifiers,
     /// Mirror of the terminal's focus for iced's focus operations.
     focused: bool,
@@ -1327,6 +1350,10 @@ impl<'a> InputLayer<'a> {
             }
             mouse::Event::CursorMoved { .. } => {
                 let dragging = state.held.is_some();
+                if self.selecting(state) && position.is_some_and(|p| !bounds.contains(p)) {
+                    // Past an edge the pointer may rest; the redraws drive the autoscroll.
+                    shell.request_redraw();
+                }
                 if !dragging && !terminal.wants_hover_motion(mods) {
                     return;
                 }
@@ -1351,14 +1378,29 @@ impl<'a> InputLayer<'a> {
                 let Some(cell) = cursor.position_over(bounds).and_then(|_| cell_at(false)) else {
                     return;
                 };
-                let delta = match *delta {
-                    mouse::ScrollDelta::Lines { y, .. } => WheelDelta::Lines(y),
-                    mouse::ScrollDelta::Pixels { y, .. } => WheelDelta::Pixels(y),
+                let (side, vertical) = match *delta {
+                    mouse::ScrollDelta::Lines { x, y } => {
+                        (WheelDelta::Lines(x), WheelDelta::Lines(y))
+                    }
+                    mouse::ScrollDelta::Pixels { x, y } => {
+                        (WheelDelta::Pixels(x), WheelDelta::Pixels(y))
+                    }
                 };
-                let cell_height = geometry.cell_height / geometry.scale.max(f32::EPSILON);
-                let rows = state.wheel.rows(delta, cell_height);
+                let scale = geometry.scale.max(f32::EPSILON);
+                let rows = state.wheel.rows(vertical, geometry.cell_height / scale);
                 if rows != 0 {
                     self.publish(shell, Kind::Wheel { rows, cell, mods });
+                }
+                let columns = state.side_wheel.rows(side, geometry.cell_width / scale);
+                if columns != 0 {
+                    self.publish(
+                        shell,
+                        Kind::SideWheel {
+                            columns,
+                            cell,
+                            mods,
+                        },
+                    );
                 }
                 shell.capture_event();
             }
@@ -1420,14 +1462,58 @@ impl<'a> InputLayer<'a> {
         });
     }
 
+    /// Whether the left button is held on a local selection (not a report to the host).
+    fn selecting(&self, state: &LayerState) -> bool {
+        state.held == Some(MouseButton::Left) && self.terminal.gesture.is_some()
+    }
+
+    /// Rows to scroll and the clamped edge cell while a selection drag is held past the top or
+    /// bottom edge (positive rows are toward newer lines).
+    fn autoscroll_step(
+        &self,
+        state: &LayerState,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<(i32, PointerCell)> {
+        if !self.selecting(state) {
+            return None;
+        }
+        let geometry = self.terminal.geometry()?;
+        let point = cursor.position()?;
+        let distance = if point.y < bounds.y {
+            point.y - bounds.y
+        } else {
+            (point.y - (bounds.y + bounds.height)).max(0.0)
+        };
+        let cell_height = geometry.cell_height / geometry.scale.max(f32::EPSILON);
+        let rows = autoscroll_rows(distance, cell_height);
+        let local = Point::new(point.x - bounds.x, point.y - bounds.y);
+        let cell = geometry.pointer_cell(local, true)?;
+        (rows != 0).then_some((rows, cell))
+    }
+
     fn on_redraw(
         &self,
         state: &mut LayerState,
         now: Instant,
         bounds: Rectangle,
+        cursor: mouse::Cursor,
         shell: &mut Shell<'_, Message>,
     ) {
         self.request_ime(now, bounds, shell);
+        match self.autoscroll_step(state, bounds, cursor) {
+            Some((rows, cell)) => {
+                let due = *state.next_autoscroll.get_or_insert(now);
+                if now >= due {
+                    state.next_autoscroll = Some(now + AUTOSCROLL_TICK);
+                    self.publish(shell, Kind::Autoscroll { rows, cell });
+                    shell.request_redraw_at(window::RedrawRequest::At(now + AUTOSCROLL_TICK));
+                } else {
+                    shell.request_redraw_at(window::RedrawRequest::At(due));
+                }
+            }
+            None => state.next_autoscroll = None,
+        }
         if self.terminal.paste.is_some() {
             let due = *state.next_paste_tick.get_or_insert(now);
             if now >= due {
@@ -1675,7 +1761,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
                 self.publish(shell, Kind::WindowFocus(false));
             }
             iced::Event::Window(window::Event::RedrawRequested(now)) => {
-                self.on_redraw(state, *now, bounds, shell);
+                self.on_redraw(state, *now, bounds, cursor, shell);
             }
             _ => {}
         }
@@ -2609,6 +2695,51 @@ mod tests {
     }
 
     #[test]
+    fn autoscroll_speeds_up_with_distance_and_is_capped() {
+        // One row right at the edge, one more per cell of distance; the sign is the side.
+        assert_eq!(autoscroll_rows(0.0, 16.0), 0);
+        assert_eq!(autoscroll_rows(1.0, 16.0), 1);
+        assert_eq!(autoscroll_rows(15.9, 16.0), 1);
+        assert_eq!(autoscroll_rows(16.0, 16.0), 2);
+        assert_eq!(autoscroll_rows(-48.0, 16.0), -4);
+        assert_eq!(autoscroll_rows(10_000.0, 16.0), AUTOSCROLL_MAX_ROWS);
+        assert_eq!(autoscroll_rows(-10_000.0, 16.0), -AUTOSCROLL_MAX_ROWS);
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert_eq!(autoscroll_rows(bad, 16.0), 0);
+        }
+        for bad in [0.0, -16.0, f32::NAN] {
+            assert_eq!(autoscroll_rows(20.0, bad), 0);
+        }
+    }
+
+    #[test]
+    fn horizontal_wheel_buttons_encode_in_the_modern_and_legacy_encodings() {
+        let at = |button| MouseReport {
+            action: MouseAction::Press(button),
+            row: 1,
+            col: 2,
+            mods: Mods::NONE,
+        };
+        let encode = |button, encoding| encode_mouse(&at(button), MouseTracking::Normal, encoding);
+        assert_eq!(
+            encode(MouseButton::WheelLeft, MouseEncoding::Sgr),
+            Some(b"\x1b[<66;3;2M".to_vec())
+        );
+        assert_eq!(
+            encode(MouseButton::WheelRight, MouseEncoding::Sgr),
+            Some(b"\x1b[<67;3;2M".to_vec())
+        );
+        assert_eq!(
+            encode(MouseButton::WheelLeft, MouseEncoding::Default),
+            Some(b"\x1b[Mb#\"".to_vec())
+        );
+        assert_eq!(
+            encode(MouseButton::WheelRight, MouseEncoding::Default),
+            Some(b"\x1b[Mc#\"".to_vec())
+        );
+    }
+
+    #[test]
     fn clicks_count_up_to_three_on_the_same_cell() {
         let mut clicks = ClickTracker::default();
         let t0 = Instant::now();
@@ -3440,5 +3571,246 @@ mod prompt_key_tests {
             "the OSC 52 prompt still waits"
         );
         assert!(!window.clipboard_written());
+    }
+}
+
+/// A selection drag and the wheel through the input layer on a real (software) renderer:
+/// autoscroll past the top and bottom edges, and the horizontal wheel.
+#[cfg(test)]
+mod autoscroll_tests {
+    use std::time::{Duration, Instant};
+
+    use iced::advanced::clipboard;
+    use iced::{Event, Point, Size, mouse, window};
+    use iced_runtime::user_interface::{Cache, State, UserInterface};
+    use transitus_term::reply::NullReply;
+    use transitus_term::security_gate::EscapePolicy;
+
+    use super::super::{Kind, Terminal, TerminalConfig, TerminalTheme};
+    use super::modal_tests::renderer;
+    use super::{AUTOSCROLL_TICK, autoscroll_rows};
+
+    /// One terminal filling an 800 x 600 window, its widget state kept across passes.
+    struct Window {
+        terminal: Terminal,
+        cache: Option<Cache>,
+        renderer: iced::Renderer,
+        clock: Instant,
+    }
+
+    /// What one pass published and when the window wants its next redraw.
+    struct Pass {
+        published: Vec<String>,
+        redraw: window::RedrawRequest,
+    }
+
+    impl Window {
+        /// A 6 x 20 grid with 40 numbered lines of history, scrolled 10 rows back.
+        fn new() -> Self {
+            let mut terminal = Terminal::new(
+                TerminalConfig {
+                    rows: 6,
+                    cols: 20,
+                    ..TerminalConfig::default()
+                },
+                Box::new(EscapePolicy::default()),
+                Box::new(NullReply),
+            );
+            for line in 0..40 {
+                terminal.feed(format!("line {line}\r\n").as_bytes());
+            }
+            terminal.set_focused(true);
+            terminal.scroll_display(-10);
+            terminal.ensure_frame();
+            Self {
+                terminal,
+                cache: None,
+                renderer: renderer(),
+                clock: Instant::now(),
+            }
+        }
+
+        /// Runs `events` with the pointer at `at` like one iced update and feeds what the
+        /// widgets published to the terminal (grid resizes excepted, the window is not the
+        /// grid's size).
+        fn pass(&mut self, events: &[Event], at: Point) -> Pass {
+            let view = self.terminal.view(TerminalTheme::default());
+            let mut ui = UserInterface::build(
+                view,
+                Size::new(800.0, 600.0),
+                self.cache.take().unwrap_or_default(),
+                &mut self.renderer,
+            );
+            let mut messages = Vec::new();
+            let (state, _) = ui.update(
+                events,
+                mouse::Cursor::Available(at),
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            self.cache = Some(ui.into_cache());
+            let State::Updated { redraw_request, .. } = state else {
+                panic!("the interface went out of date");
+            };
+            let mut published = Vec::new();
+            for message in messages {
+                if matches!(message.kind, Kind::Sync(_)) {
+                    continue;
+                }
+                published.push(format!("{:?}", message.kind));
+                let _ = self.terminal.update(message);
+            }
+            Pass {
+                published,
+                redraw: redraw_request,
+            }
+        }
+
+        /// A redraw `after` the previous one.
+        fn redraw(&mut self, after: Duration) -> Event {
+            self.clock += after;
+            Event::Window(window::Event::RedrawRequested(self.clock))
+        }
+
+        fn cell_height(&self) -> f32 {
+            let geometry = self.terminal.geometry().expect("built");
+            geometry.cell_height / geometry.scale
+        }
+
+        fn top(&self) -> u64 {
+            self.terminal.top_abs()
+        }
+
+        /// Presses in the second row and drags to `to`.
+        fn start_drag(&mut self, to: Point) {
+            let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+            self.pass(&[press], Point::new(30.0, 30.0));
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position: to });
+            self.pass(&[moved], to);
+        }
+    }
+
+    fn ticks(pass: &Pass) -> usize {
+        pass.published
+            .iter()
+            .filter(|kind| kind.starts_with("Autoscroll"))
+            .count()
+    }
+
+    #[test]
+    fn dragging_below_the_widget_scrolls_toward_newer_lines() {
+        let mut window = Window::new();
+        let below = Point::new(30.0, 650.0);
+        window.start_drag(below);
+        let before = window.top();
+
+        let redraw = window.redraw(Duration::from_millis(16));
+        let pass = window.pass(&[redraw], below);
+        let rows = autoscroll_rows(50.0, window.cell_height());
+        assert!(rows > 1, "50 px past the edge is more than one row");
+        assert_eq!(ticks(&pass), 1);
+        assert_eq!(window.top(), before + rows as u64, "newer lines");
+        assert_eq!(
+            pass.redraw,
+            window::RedrawRequest::At(window.clock + AUTOSCROLL_TICK),
+            "the next tick is scheduled without a subscription"
+        );
+        // The selection follows the pointer to the newly visible bottom edge.
+        let text = window.terminal.selection_text().expect("a selection");
+        assert!(
+            text.contains(&format!("line {}", window.top() + 4)),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn dragging_above_the_widget_scrolls_toward_older_lines() {
+        let mut window = Window::new();
+        let above = Point::new(30.0, -50.0);
+        window.start_drag(above);
+        let before = window.top();
+
+        let redraw = window.redraw(Duration::from_millis(16));
+        let pass = window.pass(&[redraw], above);
+        let rows = autoscroll_rows(-50.0, window.cell_height());
+        assert!(rows < -1);
+        assert_eq!(ticks(&pass), 1);
+        assert_eq!(
+            window.top(),
+            before - u64::from(rows.unsigned_abs()),
+            "older lines"
+        );
+        let text = window.terminal.selection_text().expect("a selection");
+        assert!(
+            text.contains(&format!("line {}", window.top() + 1)),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn autoscroll_ticks_every_interval_and_stops_inside_or_on_release() {
+        let mut window = Window::new();
+        let below = Point::new(30.0, 650.0);
+        window.start_drag(below);
+
+        let first = window.redraw(Duration::from_millis(16));
+        assert_eq!(ticks(&window.pass(&[first], below)), 1);
+        let early = window.redraw(Duration::from_millis(10));
+        let pass = window.pass(&[early], below);
+        assert_eq!(ticks(&pass), 0, "not due yet");
+        assert_eq!(
+            pass.redraw,
+            window::RedrawRequest::At(window.clock + Duration::from_millis(40)),
+            "asks for the due time"
+        );
+        let due = window.redraw(Duration::from_millis(40));
+        assert_eq!(ticks(&window.pass(&[due], below)), 1, "due");
+
+        // Back inside the widget: no more scrolling.
+        let inside = Point::new(30.0, 300.0);
+        let top = window.top();
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: inside });
+        window.pass(&[moved], inside);
+        let redraw = window.redraw(AUTOSCROLL_TICK * 2);
+        assert_eq!(ticks(&window.pass(&[redraw], inside)), 0);
+        assert_eq!(window.top(), top);
+
+        // Out again, then released: no more scrolling.
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: below });
+        window.pass(&[moved], below);
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        window.pass(&[release], below);
+        let redraw = window.redraw(AUTOSCROLL_TICK * 2);
+        assert_eq!(ticks(&window.pass(&[redraw], below)), 0);
+        assert_eq!(window.top(), top);
+    }
+
+    #[test]
+    fn no_autoscroll_without_a_selection_drag() {
+        let mut window = Window::new();
+        let below = Point::new(30.0, 650.0);
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: below });
+        window.pass(&[moved], below);
+        let redraw = window.redraw(AUTOSCROLL_TICK * 2);
+        let pass = window.pass(&[redraw], below);
+        assert_eq!(ticks(&pass), 0);
+    }
+
+    #[test]
+    fn a_horizontal_wheel_delta_is_published_with_its_direction() {
+        let mut window = Window::new();
+        let inside = Point::new(30.0, 30.0);
+        let wheel = |x, y| {
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x, y },
+            })
+        };
+        let pass = window.pass(&[wheel(1.0, 0.0)], inside);
+        assert_eq!(pass.published, ["SideWheel { columns: 3 }"], "left");
+        let pass = window.pass(&[wheel(-1.0, 0.0)], inside);
+        assert_eq!(pass.published, ["SideWheel { columns: -3 }"], "right");
+        let pass = window.pass(&[wheel(0.0, 1.0)], inside);
+        assert_eq!(pass.published, ["Wheel { rows: 3 }"], "vertical only");
     }
 }

@@ -7,7 +7,8 @@
 //! parsers (`known_hosts.rs`, `proxy.rs`, `forward/socks.rs`, `x11/`, `transfer/paths.rs`, the
 //! telnet `iac` and `negotiate` tests, `smartcard/decode.rs`) laid out in each target's input
 //! format. The always-on `protocol_corpora_replay_cleanly` test runs them, and every saved
-//! reproducer under `fuzz/regressions/<target>/`, through the harnesses.
+//! reproducer under `fuzz/regressions/<target>/`, through the harnesses. It also replays the
+//! committed `import_*` corpora (copies of the `transitus-import` fixtures, not generated here).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use crate::rdp_smartcard_decode::wrap;
 use crate::ssh_known_hosts::SEED_KEY_LINE;
 use crate::{
+    import_native, import_putty, import_remmina, import_securecrt, import_securecrt_xml,
     rdp_smartcard, rdp_smartcard_decode, ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11,
     telnet_session, transfer_names,
 };
@@ -924,6 +926,14 @@ fn protocol_corpora_replay_cleanly() {
             "rdp_smartcard_decode",
             rdp_smartcard_decode::run as fn(&[u8]),
         ),
+        ("import_native", import_native::run as fn(&[u8])),
+        ("import_securecrt", import_securecrt::run as fn(&[u8])),
+        (
+            "import_securecrt_xml",
+            import_securecrt_xml::run as fn(&[u8]),
+        ),
+        ("import_putty", import_putty::run as fn(&[u8])),
+        ("import_remmina", import_remmina::run as fn(&[u8])),
     ] {
         let seeds = replay(&root.join("corpus").join(target), run);
         assert!(seeds > 0, "no seeds found for {target}");

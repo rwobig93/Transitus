@@ -3,7 +3,8 @@
 //! Combines `cargo about`'s view of the workspace's Rust dependency tree
 //! (satisfying the license policy in `deny.toml`, 1-1) with a hand-maintained
 //! notice for the bundled python-build-standalone runtime (1-7 step 7),
-//! which is not a Rust crate and so `cargo-about` cannot see it.
+//! which is not a Rust crate and so `cargo-about` cannot see it, and the SIL
+//! OFL text for the bundled JetBrains Mono fonts.
 //!
 //! Exposed as a standalone `xtask` subcommand *and* as a reusable
 //! [`ThirdPartyNoticesCommand::generate`] associated function, so
@@ -36,6 +37,16 @@ the third-party libraries it statically links; see that project's own
 See `packaging/python-runtime/manifest.toml` for the exact pinned release,
 per-platform asset name and sha256 this build was staged from.
 ";
+
+/// The bundled JetBrains Mono fonts' license. The SIL OFL requires its text to
+/// travel with every redistributed copy of the font, so it is embedded from the
+/// same file the fonts ship next to and cannot drift from it.
+const BUNDLED_FONT_NOTICE: &str = concat!(
+    "JetBrains Mono fonts (bundled, not a Rust crate)\n",
+    "Source: https://github.com/JetBrains/JetBrainsMono\n",
+    "License: SIL Open Font License, Version 1.1\n\n",
+    include_str!("../../../crates/transitus-app/assets/fonts/OFL.txt"),
+);
 
 /// A single license grouping from `cargo about generate --format json`
 /// (only the fields this renderer needs; the full schema has many more).
@@ -134,8 +145,8 @@ impl ThirdPartyNoticesCommand {
         Ok(output.to_path_buf())
     }
 
-    /// Renders the parsed `cargo about` output plus the Python runtime
-    /// notice as a single plain-text `THIRD-PARTY-NOTICES` document, one
+    /// Renders the parsed `cargo about` output plus the Python runtime and
+    /// bundled font notices as a single plain-text `THIRD-PARTY-NOTICES` document, one
     /// license per section, crates listed alphabetically within a section.
     fn render(parsed: &AboutOutput) -> String {
         let mut out = String::new();
@@ -169,6 +180,11 @@ impl ThirdPartyNoticesCommand {
         out.push_str(&"-".repeat(70));
         out.push('\n');
         out.push_str(PYTHON_RUNTIME_NOTICE);
+        out.push('\n');
+
+        out.push_str(&"-".repeat(70));
+        out.push('\n');
+        out.push_str(BUNDLED_FONT_NOTICE.trim_end());
         out.push('\n');
 
         out
@@ -234,5 +250,73 @@ mod tests {
         assert!(rendered.contains("Used by: a-crate 2.0.0, b-crate 1.0.0"));
         assert!(rendered.contains("MIT license text"));
         assert!(rendered.contains("PSF License Agreement"));
+    }
+
+    fn mpl_group() -> AboutOutput {
+        AboutOutput {
+            licenses: vec![LicenseGroup {
+                name: "Mozilla Public License 2.0".to_string(),
+                id: "MPL-2.0".to_string(),
+                text: "MPL license text".to_string(),
+                used_by: vec![UsedBy {
+                    krate: CrateInfo {
+                        name: "serialport".to_string(),
+                        version: "4.10.1".to_string(),
+                    },
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn render_includes_mpl_notice_for_serialport() {
+        let rendered = ThirdPartyNoticesCommand::render(&mpl_group());
+
+        assert!(rendered.contains("Mozilla Public License 2.0 (MPL-2.0)"));
+        assert!(rendered.contains("Used by: serialport 4.10.1"));
+        assert!(rendered.contains("MPL license text"));
+    }
+
+    #[test]
+    fn render_includes_bundled_font_license() {
+        let rendered = ThirdPartyNoticesCommand::render(&mpl_group());
+
+        assert!(rendered.contains("JetBrains Mono"));
+        assert!(rendered.contains("SIL OPEN FONT LICENSE Version 1.1"));
+        assert!(rendered.contains("JetBrains Mono Project Authors"));
+    }
+
+    #[test]
+    fn serialport_is_locked_and_is_the_only_mpl_exception_in_deny_toml() {
+        let root = workspace_root();
+        let read = |name: &str| -> toml::Table {
+            fs::read_to_string(root.join(name))
+                .unwrap_or_else(|e| panic!("failed to read {name}: {e}"))
+                .parse()
+                .unwrap_or_else(|e| panic!("failed to parse {name}: {e}"))
+        };
+
+        let lock = read("Cargo.lock");
+        let locked = lock["package"].as_array().expect("Cargo.lock packages");
+        assert!(
+            locked
+                .iter()
+                .any(|p| p["name"].as_str() == Some("serialport")),
+            "serialport is no longer in Cargo.lock; revisit the MPL-2.0 entry in about.toml and deny.toml"
+        );
+
+        let deny = read("deny.toml");
+        let mpl_crates: Vec<&str> = deny["licenses"]["exceptions"]
+            .as_array()
+            .expect("deny.toml license exceptions")
+            .iter()
+            .filter(|e| {
+                e["allow"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|l| l.as_str() == Some("MPL-2.0")))
+            })
+            .filter_map(|e| e["crate"].as_str())
+            .collect();
+        assert_eq!(mpl_crates, ["serialport"]);
     }
 }

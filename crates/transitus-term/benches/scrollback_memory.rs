@@ -15,16 +15,20 @@
 //! 2.7 GHz, 32 GB, Windows 11):
 //!
 //! ```text
-//! memory typical_120col: 1058334 rows, 1000000 lines, 67501610 chars, heap 656422389 B (656.4 B/line, 9.72 B/char), accounted 598230896 B (598.2 B/line)
-//! memory short_200col: 1000000 rows, 1000000 lines, 8000185 chars, heap 121720629 B (121.7 B/line, 15.21 B/char), accounted 118996896 B (119.0 B/line)
-//! memory wrapped_80col: 4000001 rows, 1000000 lines, 300007200 chars, heap 2630967005 B (2631.0 B/line, 8.77 B/char), accounted 2620064128 B (2620.1 B/line)
-//! memory cjk_wide_80col: 1000000 rows, 1000000 lines, 30000720 chars, heap 538733461 B (538.7 B/line, 17.96 B/char), accounted 536000000 B (536.0 B/line)
-//! memory emoji_clusters_80col: 1000000 rows, 1000000 lines, 36000864 chars, heap 526744985 B (526.7 B/line, 14.63 B/char), accounted 524000000 B (524.0 B/line)
+//! memory typical_120col: 1058334 rows, 1000000 lines, 67501610 chars, heap 673208181 B (673.2 B/line, 9.97 B/char), accounted 606697568 B (606.7 B/line)
+//! memory short_200col: 1000000 rows, 1000000 lines, 8000185 chars, heap 130110485 B (130.1 B/line, 16.26 B/char), accounted 126996896 B (127.0 B/line)
+//! memory wrapped_80col: 4000001 rows, 1000000 lines, 300007200 chars, heap 2664522653 B (2664.5 B/line, 8.88 B/char), accounted 2652064136 B (2652.1 B/line)
+//! memory cjk_wide_80col: 1000000 rows, 1000000 lines, 30000720 chars, heap 547123253 B (547.1 B/line, 18.24 B/char), accounted 544000000 B (544.0 B/line)
+//! memory emoji_clusters_80col: 1000000 rows, 1000000 lines, 36000864 chars, heap 535134253 B (535.1 B/line, 14.86 B/char), accounted 532000000 B (532.0 B/line)
 //! scrollback_memory/fill_1m_typical_lines  time: [3.8119 s 3.8592 s 3.9125 s]  thrpt: [255.59 Kelem/s 259.12 Kelem/s 262.33 Kelem/s]
 //! ```
 //!
+//! The memory lines were re-measured on 2026-10-07 after rows gained a link table pointer
+//! (8 bytes per row; before: 9.72, 15.21, 8.77, 17.96 and 14.63 B/char). The timing line is
+//! from the first baseline.
+//!
 //! All five variants stay under 3-1's 20 bytes per character (a CJK character occupies two
-//! cells, the densest case at 17.96). A cell is 8 bytes and a `Row` struct 56 bytes, so
+//! cells, the densest case at 18.24). A cell is 8 bytes and a `Row` struct 64 bytes, so
 //! short lines cost more per character because that fixed row overhead is spread over few
 //! characters, and trailing blanks are not stored (a 200 column row holding 8 characters
 //! takes 122 bytes, not 200 cells). The scrollback's own accounting (`byte_size`, which the

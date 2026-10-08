@@ -101,6 +101,8 @@ pub enum TabState {
 struct IdentityPrompt {
     identity: PresentedIdentity,
     previous: Option<Fingerprint>,
+    /// What the server showed for the previous identity, when the pin kept it.
+    previous_display: Option<String>,
     reply: Reply<TrustDecision>,
 }
 
@@ -108,13 +110,16 @@ struct IdentityPrompt {
 /// Close comes first, is the primary button and has focus (Enter presses it, Escape answers it);
 /// accepting is never the default and there is no trust-once for a changed identity.
 const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
-    (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
-    (strings::VNC_CHANGED_UPDATE, TrustDecision::AcceptAndStore),
+    (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
+    (
+        strings::IDENTITY_CHANGED_UPDATE,
+        TrustDecision::AcceptAndStore,
+    ),
 ];
 
 /// The only button left when the admin policy forbids accepting a changed identity (7-16).
 const CHANGED_CHOICES_FORBIDDEN: [(&str, TrustDecision); 1] =
-    [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)];
+    [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)];
 
 /// The buttons of the changed-identity prompt: Close only when the policy forbids accepting.
 fn changed_choices(forbidden: bool) -> &'static [(&'static str, TrustDecision)] {
@@ -130,6 +135,7 @@ fn changed_choices(forbidden: bool) -> &'static [(&'static str, TrustDecision)] 
 struct ChangedIdentityText {
     title: String,
     previous: String,
+    previous_display: Option<String>,
     current: String,
     display: String,
 }
@@ -143,6 +149,10 @@ impl IdentityPrompt {
         Some(ChangedIdentityText {
             title: strings::vnc_changed_title(identity.kind, &endpoint),
             previous: previous.to_string(),
+            previous_display: self
+                .previous_display
+                .as_deref()
+                .map(strings::vnc_changed_previous_display),
             current: identity.fingerprint.to_string(),
             display: strings::vnc_changed_display_fingerprint(&identity.display_fingerprint),
         })
@@ -183,6 +193,8 @@ pub struct VncTab {
     layout: Option<ScreenLayout>,
     split_shown: Option<(SplitSource, usize)>,
     layout_note: Option<String>,
+    /// The last pointer shape the server sent, for monitor windows opened later.
+    last_cursor: Option<CursorImage>,
 }
 
 impl std::fmt::Debug for VncTab {
@@ -227,6 +239,7 @@ impl VncTab {
             layout: None,
             split_shown: None,
             layout_note: None,
+            last_cursor: None,
         };
         (tab, display)
     }
@@ -297,6 +310,11 @@ impl VncTab {
     /// Whether `generation` is the running connection's (older events are dropped).
     pub fn is_current(&self, generation: u64) -> bool {
         generation == self.generation
+    }
+
+    /// The pointer shape the server last sent.
+    pub fn last_cursor(&self) -> Option<&CursorImage> {
+        self.last_cursor.as_ref()
     }
 
     #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
@@ -443,6 +461,7 @@ impl VncTab {
             }
             SessionEvent::Cursor(cursor) => {
                 if let Some(image) = cursor_image(cursor) {
+                    self.last_cursor = Some(image.clone());
                     display.set_cursor(image);
                 }
             }
@@ -530,9 +549,15 @@ impl VncTab {
         if generation != self.generation {
             return Task::none();
         }
+        // The pin is still the old one while the question is open, so this is what the user saw.
+        let previous_display = previous.and_then(|_| {
+            let pins = &self.recipe.pins;
+            pins.pinned_display(&identity.host, identity.port, identity.kind)
+        });
         self.prompt = Some(IdentityPrompt {
             identity,
             previous,
+            previous_display,
             reply,
         });
         iced::widget::operation::focus(REJECT_ID)
@@ -837,17 +862,25 @@ impl VncTab {
     /// The changed-identity prompt: the warning, both fingerprints side by side, then Close and
     /// Update.
     fn changed_view(&self, shown: ChangedIdentityText) -> Element<'_, TabMessage> {
-        let fingerprint = |label: &'static str, value: String| {
-            column![
+        let fingerprint = |label: &'static str, value: String, note: Option<String>| {
+            let mut lines = column![
                 text(label).size(13),
                 text(value).font(iced::Font::MONOSPACE).size(13),
             ]
             .spacing(4)
-            .width(Length::FillPortion(1))
+            .width(Length::FillPortion(1));
+            if let Some(note) = note {
+                lines = lines.push(text(note).font(iced::Font::MONOSPACE).size(13));
+            }
+            lines
         };
         let fingerprints = row![
-            fingerprint(strings::VNC_CHANGED_PREVIOUS, shown.previous),
-            fingerprint(strings::VNC_CHANGED_CURRENT, shown.current),
+            fingerprint(
+                strings::IDENTITY_CHANGED_PREVIOUS,
+                shown.previous,
+                shown.previous_display
+            ),
+            fingerprint(strings::IDENTITY_CHANGED_CURRENT, shown.current, None),
         ]
         .spacing(16);
         let forbidden = self.recipe.forbid_changed_identity_update;
@@ -870,7 +903,7 @@ impl VncTab {
         }
         let mut lines = column![
             text(shown.title).size(16),
-            text(strings::VNC_CHANGED_WARNING)
+            text(strings::IDENTITY_CHANGED_WARNING)
                 .size(13)
                 .style(text::danger),
             fingerprints,
@@ -1219,10 +1252,15 @@ mod tests {
         let prompt = IdentityPrompt {
             identity: current.clone(),
             previous: Some(previous),
+            previous_display: Some("aa-bb".into()),
             reply: Reply::new(tx),
         };
         let shown = prompt.changed_text().expect("a changed identity");
         assert_eq!(shown.previous, previous.to_string());
+        assert_eq!(
+            shown.previous_display.as_deref(),
+            Some("Previously shown by the server: aa-bb")
+        );
         assert_eq!(shown.current, current.fingerprint.to_string());
         assert_ne!(shown.previous, shown.current);
         assert!(shown.title.contains("kvm.lan:5900") && shown.title.contains("changed"));
@@ -1235,12 +1273,48 @@ mod tests {
         assert_eq!(
             CHANGED_CHOICES,
             [
-                (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
-                (strings::VNC_CHANGED_UPDATE, TrustDecision::AcceptAndStore),
+                (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
+                (
+                    strings::IDENTITY_CHANGED_UPDATE,
+                    TrustDecision::AcceptAndStore
+                ),
             ]
         );
-        assert_eq!(strings::VNC_CHANGED_UPDATE, "Update and connect");
-        assert_eq!(strings::VNC_CHANGED_CLOSE, "Close");
+        assert_eq!(strings::IDENTITY_CHANGED_UPDATE, "Update and connect");
+        assert_eq!(strings::IDENTITY_CHANGED_CLOSE, "Close");
+    }
+
+    #[tokio::test]
+    async fn the_changed_prompt_carries_the_display_form_the_old_pin_stored_when_there_is_one() {
+        let old = Fingerprint::of(b"old");
+        for (stored, expected) in [
+            (Some("12-34"), Some("Previously shown by the server: 12-34")),
+            (None, None),
+        ] {
+            let (mut tab, mut hub) = tab();
+            tab.recipe
+                .pins
+                .pin("kvm.lan", 5900, IdentityKind::TlsCertificate, old, stored)
+                .unwrap();
+            let _answer = ask(&mut tab, &mut hub, &presented(b"new"), Some(old)).await;
+            let shown = tab.prompt.as_ref().unwrap().changed_text().unwrap();
+            assert_eq!(shown.previous_display.as_deref(), expected);
+        }
+
+        // An unknown identity has no previous form even if a stale pin were stored.
+        let (mut tab, mut hub) = tab();
+        tab.recipe
+            .pins
+            .pin(
+                "kvm.lan",
+                5900,
+                IdentityKind::TlsCertificate,
+                old,
+                Some("12-34"),
+            )
+            .unwrap();
+        let _answer = ask(&mut tab, &mut hub, &presented(b"new"), None).await;
+        assert_eq!(tab.prompt.as_ref().unwrap().previous_display, None);
     }
 
     #[tokio::test]
@@ -1267,7 +1341,7 @@ mod tests {
     async fn the_policy_leaves_a_changed_identity_prompt_with_close_and_the_policy_message() {
         assert_eq!(
             changed_choices(true),
-            [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)],
+            [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)],
             "no update option"
         );
         assert_eq!(changed_choices(false), CHANGED_CHOICES);
@@ -1334,6 +1408,7 @@ mod tests {
         IdentityPrompt {
             identity: presented(b"new"),
             previous,
+            previous_display: None,
             reply: Reply::new(tx),
         }
     }

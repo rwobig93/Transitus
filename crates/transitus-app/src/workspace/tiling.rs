@@ -16,11 +16,14 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
-use iced::widget::{button, column, container, mouse_area, responsive, row, space, stack, text};
+use iced::widget::{
+    Row, button, column, container, mouse_area, responsive, row, space, stack, text,
+};
 use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
 
 use super::Message;
 use super::content::{Tab, TabId};
+use super::tab_scroll::CONTROLS_WIDTH;
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::strings;
 use crate::widgets::named_button::named_icon_button;
@@ -467,7 +470,15 @@ fn zone_highlight<'a>(zone: DropZone, size: Size) -> Element<'a, Message> {
     .into()
 }
 
+/// The tile controls, right aligned in the [`CONTROLS_WIDTH`] the tab bar leaves free.
 fn controls<'a>(pane: Pane, maximized: bool, multiple: bool) -> Element<'a, Message> {
+    container(controls_row(pane, maximized, multiple))
+        .width(CONTROLS_WIDTH)
+        .align_x(Horizontal::Right)
+        .into()
+}
+
+fn controls_row<'a>(pane: Pane, maximized: bool, multiple: bool) -> Row<'a, Message> {
     let (max_glyph, max_hint) = if maximized {
         (strings::TILE_RESTORE_GLYPH, strings::TILE_RESTORE_HINT)
     } else {
@@ -509,7 +520,6 @@ fn controls<'a>(pane: Pane, maximized: bool, multiple: bool) -> Element<'a, Mess
         strings::TILE_CLOSE_HINT,
         Some(Message::CloseTile(pane)),
     ))
-    .into()
 }
 
 fn icon_button<'a>(
@@ -572,6 +582,7 @@ fn highlight_style(theme: &Theme) -> container::Style {
 mod tests {
     use super::super::content::{Content, LiveTracker};
     use super::*;
+    use crate::panels::focus_probe::Probe;
 
     fn tab(tracker: &LiveTracker, title: &str) -> Tab {
         Tab::new(
@@ -1075,6 +1086,90 @@ mod tests {
         for (glyph, name) in control_names(false, true) {
             assert!(name.len() > glyph.len(), "{glyph:?} is named {name:?}");
         }
+    }
+
+    /// What an operation over a built view reads: the controls span and the tab strip edge.
+    #[derive(Default)]
+    struct Edges {
+        /// Left and right edge of the focusable widgets, in tree order.
+        focusable: Vec<(f32, f32)>,
+        /// Right edge of the scrollable tab strip.
+        strip_end: Option<f32>,
+    }
+
+    impl iced::advanced::widget::Operation for Edges {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+
+        fn focusable(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            self.focusable.push((bounds.x, bounds.x + bounds.width));
+        }
+
+        fn scrollable(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: iced::Rectangle,
+            _: iced::Vector,
+            _: &mut dyn iced::advanced::widget::operation::Scrollable,
+        ) {
+            self.strip_end = Some(bounds.x + bounds.width);
+        }
+    }
+
+    #[test]
+    fn the_tile_controls_fit_the_space_the_tab_bar_leaves_for_them() {
+        let pane = Tiling::new().focus();
+        let mut probe = Probe::new(controls_row(pane, false, true).into());
+        let mut edges = Edges::default();
+
+        probe.operate(&mut edges);
+
+        let first = edges.focusable.first().expect("controls").0;
+        let last = edges.focusable.last().expect("controls").1;
+        assert_eq!(edges.focusable.len(), 6);
+        assert!(
+            last - first <= CONTROLS_WIDTH,
+            "{} of {CONTROLS_WIDTH} px",
+            last - first
+        );
+    }
+
+    #[test]
+    fn a_crowded_tab_strip_ends_before_the_tile_controls() {
+        let tracker = LiveTracker::default();
+        let titles: Vec<String> = (0..40).map(|n| format!("session {n}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let tiling = tiling_with(&tracker, &titles);
+        let ctx = GridContext {
+            theme: TerminalTheme::default(),
+            drag: None,
+            renaming: None,
+        };
+        let mut probe = Probe::new(view(&tiling, &ctx));
+        let mut edges = Edges::default();
+
+        probe.operate(&mut edges);
+
+        let strip_end = edges.strip_end.expect("the tab strip scrolls");
+        let controls_end = edges
+            .focusable
+            .iter()
+            .map(|edge| edge.1)
+            .fold(0.0, f32::max);
+        assert!(
+            strip_end + CONTROLS_WIDTH <= controls_end,
+            "strip ends at {strip_end}, controls at {controls_end}"
+        );
     }
 
     #[test]

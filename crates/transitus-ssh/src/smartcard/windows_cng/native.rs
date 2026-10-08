@@ -363,7 +363,7 @@ fn hash_algorithm(scheme: SignScheme) -> PCWSTR {
     match scheme {
         SignScheme::RsaSha256 | SignScheme::EcdsaP256 => BCRYPT_SHA256_ALGORITHM,
         SignScheme::EcdsaP384 => BCRYPT_SHA384_ALGORITHM,
-        SignScheme::RsaSha512 => BCRYPT_SHA512_ALGORITHM,
+        SignScheme::RsaSha512 | SignScheme::EcdsaP521 => BCRYPT_SHA512_ALGORITHM,
     }
 }
 
@@ -443,6 +443,21 @@ impl CngKey for NativeKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_scheme_hashes_with_the_algorithm_its_name_says() {
+        for scheme in [
+            SignScheme::RsaSha256,
+            SignScheme::RsaSha512,
+            SignScheme::EcdsaP256,
+            SignScheme::EcdsaP384,
+            SignScheme::EcdsaP521,
+        ] {
+            // SAFETY: the BCRYPT_*_ALGORITHM constants are NUL-terminated static strings.
+            let name = unsafe { wide_to_string(hash_algorithm(scheme)) };
+            assert_eq!(name, scheme.hash_name(), "{scheme:?}");
+        }
+    }
 
     #[test]
     fn hresults_map_to_pin_states() {

@@ -1,4 +1,5 @@
-//! The General tab: name, folder, protocol, host, port, vault credential and jump host.
+//! The General tab: name, folder, protocol, host, port, vault credential, jump host and, for
+//! protocols with a terminal, the terminal profiles and logging ([`super::terminal`]).
 //!
 //! [`GeneralForm`] is the draft (plain data, no iced): it validates itself and writes itself
 //! into a stored [`Session`]; [`view`] is the thin iced rendering.
@@ -29,6 +30,7 @@ use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
 use super::store::{EditorContext, References, jump_loops};
+use super::terminal::{self, TerminalForm};
 use super::{Message, NAME_ID};
 use crate::panels::session_tree::validate_name;
 use crate::strings;
@@ -58,6 +60,7 @@ pub struct GeneralForm {
     pub port: String,
     pub credential: Option<CredentialRef>,
     pub jump: JumpDraft,
+    pub terminal: TerminalForm,
     /// The stored session's HTTP or SOCKS proxy, if it has one; see [`JumpDraft::Kept`].
     kept_proxy: Option<ProxyRef>,
 }
@@ -74,6 +77,7 @@ impl GeneralForm {
             port: port_text(protocol.default_port()),
             credential: None,
             jump: JumpDraft::None,
+            terminal: TerminalForm::default(),
             kept_proxy: None,
         }
     }
@@ -94,6 +98,7 @@ impl GeneralForm {
             port,
             credential: session.protocol.credential(),
             jump,
+            terminal: TerminalForm::from_session(session),
             kept_proxy,
         }
     }
@@ -211,6 +216,7 @@ impl GeneralForm {
                 JumpDraft::Kept => self.kept_proxy.clone(),
             };
         }
+        self.terminal.apply(session, self.protocol, policy);
     }
 }
 
@@ -486,12 +492,16 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ));
     }
 
+    if TerminalForm::applies_to(general.protocol) {
+        content = content.push(terminal::view(fields, context));
+    }
+
     content.into()
 }
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::{ProxyRef, SshAuthMethod, SshSessionConfig};
+    use transitus_core::model::{ProxyRef, SshAuthMethod, SshSessionConfig, TerminalSettings};
 
     use super::*;
     use crate::dialogs::session_editor::store::{FolderInfo, SessionInfo};
@@ -700,18 +710,17 @@ mod tests {
                 credential,
                 proxy,
                 transfer_mode: transitus_core::model::TransferMode::default(),
+                ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 
     #[test]
     fn a_stored_http_proxy_survives_a_round_trip_unless_replaced() {
-        let proxy = ProxyRef::Http {
-            host: "proxy.example".to_owned(),
-            port: 3128,
-            credential: None,
-        };
+        let proxy = ProxyRef::http("proxy.example", 3128, None);
         let stored = stored_ssh(Some(proxy.clone()), None);
         let mut form = GeneralForm::from_session(&stored);
         assert_eq!(form.jump, JumpDraft::Kept);
@@ -780,9 +789,8 @@ mod tests {
                     jump: None,
                 })
                 .collect(),
-            ssh_profiles: Vec::new(),
             credentials,
-            smartcard_readers: Vec::new(),
+            ..EditorContext::default()
         }
     }
 

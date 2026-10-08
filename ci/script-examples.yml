@@ -4,7 +4,8 @@
 # locally (`--docker` on a host without Python).
 #
 # The server is the `rpc_fixture` example of transitus-script (a real RpcServer over a throwaway
-# store). It is built in the Rust image and handed to the Python job, because the CI Rust image
+# store). It is built in the Rust image (by `script-examples:lua-js`) and handed to the Python
+# job as that job's artifact, because the CI Rust image
 # (Ubuntu 22.04) ships Python 3.10 and the package needs 3.11+ (the generated stubs use
 # typing.NotRequired).
 #
@@ -33,25 +34,20 @@ variables:
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-script-examples:fixture:
-  extends:
-    - .linux_job
-    - .script_examples_rules
-  stage: test
-  script:
-    - cargo build --locked -p transitus-script --example rpc_fixture
-  artifacts:
-    paths:
-      - target/debug/examples/rpc_fixture
-    expire_in: 1 hour
-
+# Builds the `rpc_fixture` server for the Python job (published as the artifact below), then
+# runs the Lua/JS smoke test, so one job and one checkout cover both.
 script-examples:lua-js:
   extends:
     - .linux_job
     - .script_examples_rules
   stage: test
   script:
+    - cargo build --locked -p transitus-script --example rpc_fixture
     - bash scripts/script-examples-smoke.sh
+  artifacts:
+    paths:
+      - target/debug/examples/rpc_fixture
+    expire_in: 1 hour
 
 script-examples:python:
   extends: .script_examples_rules
@@ -60,7 +56,7 @@ script-examples:python:
     - general
   stage: test
   needs:
-    - script-examples:fixture
+    - script-examples:lua-js
   variables:
     TRANSITUS_RPC_FIXTURE: $CI_PROJECT_DIR/target/debug/examples/rpc_fixture
   script:

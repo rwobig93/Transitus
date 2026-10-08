@@ -2,20 +2,31 @@
 
 Audience: end users who tunnel TCP ports or graphical programs through SSH
 
-Transitus can forward local, remote and dynamic (SOCKS5) ports and X11 over an SSH connection. The forwarding engine is built and tested, but the app does not yet offer it: the session dialog has no forwarding fields, and no setting, panel or script call turns a forward on. Today SSH sessions open with no port forwarding, no X11 forwarding and no agent forwarding
+Transitus can forward local, remote and dynamic (SOCKS5) ports and X11 over an SSH connection. The forwarding engine is built and tested, and the **SSH** tab of the session dialog stores the choices, but connecting does not use them yet. Today SSH sessions still open with no port forwarding, no X11 forwarding and no agent forwarding
 
 ## Status
 
-| Feature | Engine | Available from the window |
-| --- | --- | --- |
-| Local forward (`-L`) | Yes | Not yet implemented |
-| Remote forward (`-R`) | Yes | Not yet implemented |
-| Dynamic forward, SOCKS5 (`-D`) | Yes | Not yet implemented |
-| X11 forwarding, see [X11 forwarding](x11-forwarding.md) | Yes | Not yet implemented |
-| Agent forwarding | Yes | Not yet implemented. Sessions never enable it |
-| Jump hosts and proxies | Yes | Yes, the **Jump host** field of the [session dialog](sessions.md#jump-hosts-and-proxies) |
+| Feature | Engine | Set in the session dialog | Used when connecting |
+| --- | --- | --- | --- |
+| Local forward (`-L`) | Yes | Yes | Not yet implemented |
+| Remote forward (`-R`) | Yes | Yes | Not yet implemented |
+| Dynamic forward, SOCKS5 (`-D`) | Yes | Yes | Not yet implemented |
+| X11 forwarding, see [X11 forwarding](x11-forwarding.md) | Yes | Yes | Not yet implemented |
+| Agent forwarding | Yes | Yes | Not yet implemented |
+| Jump hosts and proxies | Yes | Yes, the **Jump host** field of the [session dialog](sessions.md#jump-hosts-and-proxies) | Yes |
 
 To reach a service behind an SSH host today, use a jump host session. For a SOCKS or HTTP proxy hop, the stored session data can carry one (see [Sessions](sessions.md#jump-hosts-and-proxies))
+
+## Setting forwards in the session dialog
+
+Open the session, choose the **SSH** tab and scroll to **Forwarding**:
+
+- **Add forward** adds a row. Pick **Local (-L)**, **Remote (-R)** or **Dynamic SOCKS (-D)**, then enter the listen address and port and, for local and remote forwards, the host and port to connect to. An empty listen port lets the system pick a free one. A session can have at most 32 forwards
+- A listen address beyond loopback (for example `0.0.0.0`) needs **Allow connections from other machines**, and the row then shows **Exposed to the network**. Two forwards cannot listen on the same address and port
+- **Forward the SSH agent** lets the server use your agent's keys while connected; turn it on only for hosts you trust
+- **X11 forwarding** is **Off**, **Untrusted** or **Trusted**; see [X11 forwarding](x11-forwarding.md). The editor only stores the choice
+
+Saving is blocked while a row has a problem, and the message appears under that row
 
 ## How forwards behave in the engine
 

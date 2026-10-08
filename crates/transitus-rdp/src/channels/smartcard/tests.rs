@@ -1,6 +1,7 @@
 //! MS-RDPESC handler tests against a fake resource manager with two readers, one holding a
 //! card whose PIN is `123456` (a VERIFY APDU answers `90 00` or `63 Cx`).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use ironrdp_core::encode_vec;
@@ -8,7 +9,8 @@ use ironrdp_rdpdr::pdu::RdpdrPdu;
 use ironrdp_rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction};
 use ironrdp_rdpdr::pdu::esc::{
     ConnectCommon, ContextCall, EstablishContextCall, GetDeviceTypeIdCall, HCardAndDispositionCall,
-    ListReadersCall, ReaderState, SCardIORequest, Scope, StatusCall,
+    ListReadersCall, ReadCacheCommon, ReaderState, SCardIORequest, Scope, StatusCall,
+    WriteCacheCommon,
 };
 use transitus_smartcard::redirect::{CardStatusInfo, ScardResult};
 
@@ -26,6 +28,8 @@ type Log = Arc<Mutex<Vec<String>>>;
 #[derive(Debug, Default)]
 struct FakeHost {
     log: Log,
+    /// The card has been taken out of the selected reader.
+    removed: Arc<AtomicBool>,
 }
 
 impl FakeHost {
@@ -38,6 +42,7 @@ impl CardHost for FakeHost {
     fn establish(&self) -> ScardResult<Box<dyn HostContext>> {
         Ok(Box::new(FakeContext {
             log: self.log.clone(),
+            removed: self.removed.clone(),
             cancelled: Arc::new((Mutex::new(false), Condvar::new())),
         }))
     }
@@ -45,6 +50,7 @@ impl CardHost for FakeHost {
 
 struct FakeContext {
     log: Log,
+    removed: Arc<AtomicBool>,
     cancelled: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -55,6 +61,7 @@ impl FakeContext {
 }
 
 const PRESENT: u32 = 0x20;
+const EMPTY: u32 = 0x10;
 
 impl HostContext for FakeContext {
     fn canceller(&self) -> Canceller {
@@ -79,6 +86,13 @@ impl HostContext for FakeContext {
         self.note(format!("status change {names:?}"));
         for watch in readers.iter_mut() {
             assert_ne!(watch.reader, OTHER, "the other reader reached PC/SC");
+            if watch.reader == SELECTED
+                && watch.current_state & PRESENT != 0
+                && self.removed.load(Ordering::SeqCst)
+            {
+                watch.event_state = EMPTY | 0x2 | (1 << 16);
+                return Ok(());
+            }
             if watch.reader == SELECTED && watch.current_state & PRESENT == 0 {
                 watch.event_state = PRESENT | 0x2 | (1 << 16);
                 watch.atr = ATR.to_vec();
@@ -782,4 +796,243 @@ fn sign_in_without_nla_is_set_on_one_share_only() {
     assert_ne!(plain, signing_in);
     assert_eq!(signing_in.reader(), SELECTED);
     assert!(format!("{signing_in:?}").contains("sign_in_without_nla: true"));
+}
+
+fn card_id(card: u8) -> Vec<u8> {
+    vec![card; 16]
+}
+
+fn read_call(context: u32, card: u8, name: &str, freshness: u32) -> ReadCacheCall {
+    ReadCacheCall {
+        lookup_name: name.to_owned(),
+        common: ReadCacheCommon {
+            context: ScardContext::new(context),
+            card_uuid: card_id(card),
+            freshness_counter: freshness,
+            data_is_null: false,
+            data_len: 4096,
+        },
+    }
+}
+
+impl Harness {
+    async fn write_cache(
+        &mut self,
+        context: u32,
+        card: u8,
+        name: &str,
+        freshness: u32,
+        data: &[u8],
+    ) -> ReturnCode {
+        let call = ScardCall::WriteCacheCall(WriteCacheCall {
+            lookup_name: name.to_owned(),
+            common: WriteCacheCommon {
+                context: ScardContext::new(context),
+                card_uuid: card_id(card),
+                freshness_counter: freshness,
+                data: data.to_vec(),
+            },
+        });
+        self.call(ScardIoCtlCode::WriteCacheW, call).await.code()
+    }
+
+    async fn read_cache(&mut self, context: u32, card: u8, name: &str, freshness: u32) -> Answer {
+        let call = ScardCall::ReadCacheCall(read_call(context, card, name, freshness));
+        self.call(ScardIoCtlCode::ReadCacheW, call).await
+    }
+
+    /// The data cached under `name` for `card`, whatever its freshness.
+    async fn cached(&mut self, context: u32, card: u8, name: &str) -> Option<Vec<u8>> {
+        match self.read_cache(context, card, name, 0).await {
+            Answer::Cache(ReturnCode::Success, data) => Some(data.0),
+            Answer::Cache(ReturnCode::CacheItemNotFound, data) => {
+                assert!(data.0.is_empty());
+                None
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+const OK: ReturnCode = ReturnCode::Success;
+
+/// A cache item is read back while it is at least as fresh as the caller asks, and not
+/// otherwise; unknown names and contexts do not hit.
+#[tokio::test(flavor = "multi_thread")]
+async fn cache_items_are_read_back_when_fresh_enough() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    assert_eq!(h.cached(context, 1, "cert").await, None);
+    assert_eq!(h.write_cache(context, 1, "cert", 5, b"container").await, OK);
+    assert_eq!(
+        h.read_cache(context, 1, "cert", 5).await,
+        Answer::Cache(OK, CardData(b"container".to_vec()))
+    );
+    assert_eq!(
+        h.cached(context, 1, "cert").await,
+        Some(b"container".to_vec())
+    );
+    assert_eq!(
+        h.read_cache(context, 1, "cert", 6).await.code(),
+        ReturnCode::CacheItemNotFound
+    );
+    assert_eq!(h.cached(context, 1, "other").await, None);
+    assert_eq!(
+        h.read_cache(99, 1, "cert", 0).await.code(),
+        ReturnCode::InvalidHandle
+    );
+    assert_eq!(
+        h.write_cache(99, 1, "cert", 9, b"x").await,
+        ReturnCode::InvalidHandle
+    );
+    assert_eq!(
+        h.cached(context, 1, "cert").await,
+        Some(b"container".to_vec())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_write_does_not_replace_a_fresher_item() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    h.write_cache(context, 1, "cert", 5, b"new").await;
+    assert_eq!(h.write_cache(context, 1, "cert", 4, b"old").await, OK);
+    assert_eq!(h.cached(context, 1, "cert").await, Some(b"new".to_vec()));
+    h.write_cache(context, 1, "cert", 5, b"same").await;
+    assert_eq!(h.cached(context, 1, "cert").await, Some(b"same".to_vec()));
+    h.write_cache(context, 1, "cert", 6, b"newer").await;
+    assert_eq!(h.cached(context, 1, "cert").await, Some(b"newer".to_vec()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cards_with_the_same_lookup_name_do_not_share_items() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    h.write_cache(context, 1, "cert", 1, b"first").await;
+    assert_eq!(h.cached(context, 2, "cert").await, None);
+    h.write_cache(context, 2, "cert", 1, b"second").await;
+    assert_eq!(h.cached(context, 1, "cert").await, Some(b"first".to_vec()));
+    assert_eq!(h.cached(context, 2, "cert").await, Some(b"second".to_vec()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversize_cache_items_are_refused() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    // The lookup name counts toward the size.
+    let fits = vec![7; MAX_CACHE_ITEM - 1];
+    assert_eq!(h.write_cache(context, 1, "a", 1, &fits).await, OK);
+    let big = vec![7; MAX_CACHE_ITEM];
+    assert_eq!(
+        h.write_cache(context, 1, "b", 1, &big).await,
+        ReturnCode::CacheItemTooBig
+    );
+    assert_eq!(h.cached(context, 1, "b").await, None);
+    assert_eq!(h.cached(context, 1, "a").await, Some(fits));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_oldest_item_is_evicted_past_the_item_limit() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    for index in 0..=MAX_CACHE_ITEMS {
+        let name = format!("item {index}");
+        assert_eq!(h.write_cache(context, 1, &name, 1, b"x").await, OK);
+    }
+    assert_eq!(h.cached(context, 1, "item 0").await, None);
+    assert_eq!(h.cached(context, 1, "item 1").await, Some(b"x".to_vec()));
+    let last = format!("item {MAX_CACHE_ITEMS}");
+    assert_eq!(h.cached(context, 1, &last).await, Some(b"x".to_vec()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_oldest_items_are_evicted_past_the_byte_limit() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    // Each item (one-byte name and the rest data) takes exactly the item limit.
+    let data = vec![1; MAX_CACHE_ITEM - 1];
+    let items = MAX_CACHE_BYTES / MAX_CACHE_ITEM;
+    let name = |index: usize| char::from(b'a' + u8::try_from(index).expect("index")).to_string();
+    for index in 0..=items {
+        assert_eq!(h.write_cache(context, 1, &name(index), 1, &data).await, OK);
+    }
+    assert_eq!(h.cached(context, 1, &name(0)).await, None);
+    assert_eq!(h.cached(context, 1, &name(1)).await, Some(data.clone()));
+    assert_eq!(h.cached(context, 1, &name(items)).await, Some(data));
+}
+
+/// A card that is reset on disconnect, unpowered at the end of a transaction or taken out of
+/// the reader loses its items; one that is left as it was keeps them.
+#[tokio::test(flavor = "multi_thread")]
+async fn cache_items_go_with_a_reset_or_removed_card() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    let container = Some(b"container".to_vec());
+    h.write_cache(context, 1, "cert", 1, b"container").await;
+
+    let Answer::Connect { handle, .. } = h.connect(context, SELECTED).await else {
+        panic!("connect");
+    };
+    let leave = Harness::card_call(context, handle, 0);
+    assert_eq!(
+        h.call(ScardIoCtlCode::Disconnect, leave).await,
+        Answer::Long(OK)
+    );
+    assert_eq!(h.cached(context, 1, "cert").await, container);
+
+    let Answer::Connect { handle, .. } = h.connect(context, SELECTED).await else {
+        panic!("connect");
+    };
+    let reset = Harness::card_call(context, handle, 1);
+    assert_eq!(
+        h.call(ScardIoCtlCode::Disconnect, reset).await,
+        Answer::Long(OK)
+    );
+    assert_eq!(h.cached(context, 1, "cert").await, None);
+
+    h.write_cache(context, 1, "cert", 1, b"container").await;
+    let Answer::Connect { handle, .. } = h.connect(context, SELECTED).await else {
+        panic!("connect");
+    };
+    let begin = Harness::card_call(context, handle, 0);
+    h.call(ScardIoCtlCode::BeginTransaction, begin).await;
+    let unpower = Harness::card_call(context, handle, 2);
+    assert_eq!(
+        h.call(ScardIoCtlCode::EndTransaction, unpower).await,
+        Answer::Long(OK)
+    );
+    assert_eq!(h.cached(context, 1, "cert").await, None);
+
+    h.write_cache(context, 1, "cert", 1, b"container").await;
+    h.host.removed.store(true, Ordering::SeqCst);
+    let Answer::States(ReturnCode::Success, states) = h
+        .call(
+            ScardIoCtlCode::GetStatusChangeW,
+            status_change(context, INFINITE, vec![state(SELECTED, PRESENT)]),
+        )
+        .await
+    else {
+        panic!("status change");
+    };
+    assert!(
+        states[0]
+            .event_state
+            .contains(CardStateFlags::SCARD_STATE_EMPTY)
+    );
+    assert_eq!(h.cached(context, 1, "cert").await, None);
+}
+
+/// The cache belongs to the session: it is empty once the redirection is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cache_is_cleared_with_the_session() {
+    let mut h = Harness::new();
+    let context = h.establish().await;
+    h.write_cache(context, 1, "cert", 1, b"container").await;
+    let cache = h.redirect.cache.clone();
+    assert_eq!(cache.read(&read_call(context, 1, "cert", 0)).code(), OK);
+    drop(h.redirect);
+    assert_eq!(
+        cache.read(&read_call(context, 1, "cert", 0)).code(),
+        ReturnCode::CacheItemNotFound
+    );
 }

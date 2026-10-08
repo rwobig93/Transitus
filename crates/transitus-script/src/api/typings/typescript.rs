@@ -1,4 +1,6 @@
-use super::{Arity, Body, Field, Lines, Object, ROOT, Ty, Typings, TypingsError, quote};
+use super::{
+    Arity, Body, EngineSurface, Field, Lines, Object, ROOT, Ty, Typings, TypingsError, quote,
+};
 
 /// Unions with more members than this get one member per line.
 const LONG_UNION: usize = 4;
@@ -6,7 +8,7 @@ const LONG_UNION: usize = 4;
 pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     let mut out = Lines::default();
     out.line(format!("// {}", typings.header()));
-    for def in &typings.defs {
+    for def in typings.defs.iter().chain(&typings.engine_defs) {
         out.blank();
         doc(&mut out, "", def.doc.as_deref());
         match &def.body {
@@ -35,12 +37,19 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
         }
     }
     out.blank();
+    doc(&mut out, "", Some(EngineSurface::SECRET_DOC));
+    out.line("export interface Secret {");
+    out.line("\ttoString(): \"<secret>\";");
+    out.line("}");
+    out.blank();
     out.line("/** The global `transitus` object scripts call; every method returns a Promise. */");
     out.line(format!("export interface {ROOT} {{"));
-    for (namespace, methods) in typings.namespaces() {
+    doc(&mut out, "\t", Some(EngineSurface::ARGS_DOC));
+    out.line("\targs: Record<string, string>;");
+    for (namespace, methods) in typings.surface_namespaces() {
         out.line(format!("\t{namespace}: {{"));
         for method in methods {
-            doc(&mut out, "\t\t", method.doc.as_deref());
+            doc(&mut out, "\t\t", method.full_doc().as_deref());
             let params = match typings.params_arity(method)? {
                 Arity::None => String::new(),
                 Arity::Optional => format!("params?: {}", expr(&method.params)),
@@ -61,6 +70,17 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     out.blank();
     out.line("declare global {");
     out.line(format!("\tconst transitus: {ROOT};"));
+    out.blank();
+    out.line(
+        "\t// Merges with the Console type of the DOM or Node libraries when a project has one.",
+    );
+    out.line("\tinterface Console {");
+    for name in EngineSurface::CONSOLE {
+        doc(&mut out, "\t\t", Some(EngineSurface::CONSOLE_DOC));
+        out.line(format!("\t\t{name}(...values: unknown[]): void;"));
+    }
+    out.line("\t}");
+    out.line("\tvar console: Console;");
     out.line("}");
     Ok(out.finish())
 }

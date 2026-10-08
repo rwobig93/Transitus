@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsConnector;
@@ -81,8 +82,12 @@ pub enum TrustDecision {
     AcceptAndRemember,
 }
 
-/// Asks the user about an untrusted certificate. Dropping the future (the session closed)
-/// counts as a rejection.
+/// How long an untrusted-certificate question may wait for the user before the connection
+/// fails closed; the same as the SSH host key and VNC identity prompts.
+pub const RDP_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Asks the user about an untrusted certificate. Dropping the future (the session closed or
+/// [`RDP_PROMPT_TIMEOUT`] passed) counts as a rejection.
 pub trait TrustPrompter: Send + Sync {
     fn ask(&self, certificate: UntrustedCertificate) -> crate::BoxFuture<'static, TrustDecision>;
 }

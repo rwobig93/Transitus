@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use transitus_core::settings::{AdminPolicy, Osc52Policy, UserSettings, resolve_settings};
+use transitus_term::cve_payloads;
 use transitus_term::gate::{
     ClipboardRead, ClipboardWrite, Query, SecurityGate, TitleKind, Verdict,
 };
@@ -320,6 +321,38 @@ fn strict_mode_denies_every_host_reply() {
     );
 }
 
+#[test]
+fn a_policy_strict_value_reaches_the_terminal_and_silences_every_reply() {
+    let user = UserSettings {
+        osc52_policy: Osc52Policy::Allow,
+        ..UserSettings::default()
+    };
+    let resolve = |escape_strict_mode| {
+        let admin = AdminPolicy {
+            escape_strict_mode,
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&admin, Some(&user), &UserSettings::default());
+        EscapePolicy::from_settings(&effective, &locked, effective.escape_strict_mode)
+    };
+    let queries = "\x1bP$qm\x1b\\\x1b]11;?\x07\x1b[21t\x1b]52;c;aGk=\x07";
+
+    let mut strict = Term::new(resolve(Some(true)));
+    strict.feed(queries);
+    assert!(strict.take_replies().is_empty());
+    assert!(strict.events().is_empty());
+
+    for unmanaged_or_off in [None, Some(false)] {
+        let mut open = Term::new(resolve(unmanaged_or_off));
+        open.feed(queries);
+        assert!(
+            !open.take_replies().is_empty(),
+            "{unmanaged_or_off:?} leaves replies on"
+        );
+        assert!(!open.events().is_empty(), "{unmanaged_or_off:?}");
+    }
+}
+
 // OSC 8
 
 #[test]
@@ -345,13 +378,13 @@ fn hyperlink_activation_always_needs_confirmation_with_the_real_uri() {
 /// the request ran the rest as a shell command (dgl.cx PoC shape).
 #[test]
 fn decrqss_request_is_never_echoed_cve_2022_45872() {
-    const PAYLOAD: &str = "\x1bP$q;open -a Calculator\r\x1b\\\x1bP$q\x1b\\";
+    let payload = cve_payloads::payload("2022-45872");
     for policy in [
         EscapePolicy::default(),
         EscapePolicy::new(Osc52Policy::Prompt),
     ] {
         let mut t = Term::new(policy);
-        t.feed(PAYLOAD);
+        t.feed(payload);
         assert_eq!(t.take_replies(), b"\x1bP0$r\x1b\\\x1bP0$r\x1b\\");
     }
 
@@ -382,11 +415,10 @@ fn decrqss_request_is_never_echoed_cve_2022_45872() {
 /// leaves the DCS open; ST and an icon report are appended here.
 #[test]
 fn title_report_is_never_sent_cve_2024_38396() {
-    const PAYLOAD: &str =
-        "\x1b]2;s&open -aCalculator&\x07\x1b[21t \x1bP1000p%session-changed s\x1b\\\x1b[20t";
+    let payload = cve_payloads::payload("2024-38396");
     for policy in every_policy() {
         let mut t = Term::new(policy);
-        t.feed(PAYLOAD);
+        t.feed(payload);
         assert_eq!(t.p.title(), "s&open -aCalculator&", "setting is fine");
         assert_eq!(t.take_calls(), ["TitleReport(Window)", "TitleReport(Icon)"]);
         assert!(t.take_replies().is_empty(), "the title never goes back");
@@ -401,7 +433,7 @@ fn title_report_is_never_sent_cve_2024_38396() {
 /// title change and an OSC 52 clipboard write.
 #[test]
 fn injected_clipboard_write_follows_policy_ghsa_fwjx_9p69_h25h() {
-    const PAYLOAD: &str = "feat: \x1b]0;HACKED\x07\x1b]52;c;ZWNobyBQV05FRA==\x07 update";
+    let injected = cve_payloads::payload("ghsa-fwjx-9p69-h25h");
     let payload = write(b"echo PWNED");
     let cases = [
         (EscapePolicy::default(), Some(false)),
@@ -411,7 +443,7 @@ fn injected_clipboard_write_follows_policy_ghsa_fwjx_9p69_h25h() {
     ];
     for (policy, confirm) in cases {
         let mut t = Term::new(policy);
-        t.feed(PAYLOAD);
+        t.feed(injected);
         let clipboard: Vec<_> = t
             .events()
             .into_iter()

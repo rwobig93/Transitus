@@ -57,7 +57,7 @@ pub enum KeyToken {
 }
 
 impl KeyToken {
-    const NAMED: [(&'static str, KeyToken); 16] = [
+    pub(crate) const NAMED: [(&'static str, KeyToken); 16] = [
         ("enter", KeyToken::Enter),
         ("tab", KeyToken::Tab),
         ("esc", KeyToken::Esc),
@@ -76,7 +76,15 @@ impl KeyToken {
         ("pagedown", KeyToken::PageDown),
     ];
 
-    /// Parses the name after `key:`, case-insensitively: `ctrl-c` (or `ctrl+c`), `f5`, `up`.
+    /// Alternative spellings of [`Self::NAMED`] keys, accepted when parsing only.
+    pub(crate) const ALIASES: [(&'static str, KeyToken); 3] = [
+        ("return", KeyToken::Enter),
+        ("escape", KeyToken::Esc),
+        ("null", KeyToken::Nul),
+    ];
+
+    /// Parses the name after `key:`, case-insensitively: `ctrl-c` (or `ctrl+c`), `f5`, `up`,
+    /// or an alias such as `return`.
     pub fn parse(name: &str) -> Option<Self> {
         let lower = name.trim().to_ascii_lowercase();
         if let Some(letter) = lower
@@ -96,6 +104,7 @@ impl KeyToken {
         }
         Self::NAMED
             .iter()
+            .chain(&Self::ALIASES)
             .find(|(candidate, _)| *candidate == lower)
             .map(|(_, key)| *key)
     }
@@ -609,6 +618,15 @@ mod tests {
         assert_eq!(bytes("f12"), b"\x1b[24~");
         assert_eq!(bytes("up"), b"\x1b[A");
         assert_eq!(bytes("pagedown"), b"\x1b[6~");
+        assert_eq!(bytes("backspace"), [0x7f]);
+    }
+
+    #[test]
+    fn aliases_parse_to_the_key_they_spell() {
+        for (alias, key) in KeyToken::ALIASES {
+            assert_eq!(KeyToken::parse(alias), Some(key), "{alias}");
+            assert_eq!(KeyToken::parse(&alias.to_uppercase()), Some(key), "{alias}");
+        }
     }
 
     #[test]

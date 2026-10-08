@@ -9,11 +9,13 @@
 # sha256sum on 2026-09-28 while implementing this file; re-verify both
 # against the new release's `SHA256SUMS` when bumping `release`).
 #
-# `install_only` (not `install_only_stripped`, `full`, or `debug`) is the
-# asset python-build-standalone itself recommends for redistribution: a
-# ready-to-run interpreter without the build artifacts needed to compile
-# further Python C extensions from source, which this project's bundled
-# runtime does not need to do.
+# `install_only` (not `full` or `debug`) is the asset python-build-standalone itself
+# recommends for redistribution: a ready-to-run interpreter without the build artifacts
+# needed to compile further Python C extensions from source, which this project's bundled
+# runtime does not need to do. The Linux target takes `install_only_stripped`: the plain
+# asset ships `python3.12` (68 MB) and `libpython3.12.so.1.0` (119 MB) with debug info, which
+# pushed the deb and tarball over the GitLab artifact limit; stripped they are 31 and 33 MB.
+# The Windows asset has no such payload (its `.pdb` files are skipped at extraction).
 release = "20260924"
 python_version = "3.12.14"
 
@@ -26,5 +28,5 @@ sha256 = "c5303174bc29f5205decf6721ac549d4eb41c448f9b8c46cbc562d00348865bb"
 [[targets]]
 os = "linux"
 arch = "x86_64"
-asset = "cpython-3.12.14+20260924-x86_64-unknown-linux-gnu-install_only.tar.gz"
-sha256 = "5eae8cf79dd47fc2496a4fccc892936be831ce7a84d984b2299dfb1cdb592682"
+asset = "cpython-3.12.14+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+sha256 = "269b2c99e4db15b242bf01832f4fea1e8f1a664f273cff519393f296e9820b41"

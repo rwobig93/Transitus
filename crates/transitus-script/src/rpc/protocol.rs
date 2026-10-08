@@ -6,7 +6,8 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::api::{ApiError, ErrorKind};
 
@@ -231,10 +232,73 @@ pub(crate) fn response(id: Value, outcome: Result<Value, RpcFault>) -> Value {
 /// One read from a line-framed stream.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Frame {
-    Line(Vec<u8>),
+    /// Wiped on drop: the line may carry the bearer token (`rpc.authenticate`).
+    Line(Zeroizing<Vec<u8>>),
     /// More than the limit arrived without a newline; the rest is left unread.
     TooLarge,
     Closed,
+}
+
+/// The bytes of one frame. It grows by copying into a larger buffer and wiping the old one, so
+/// a reallocation never leaves an earlier copy of the line in freed memory.
+struct FrameBuf {
+    bytes: Zeroizing<Vec<u8>>,
+    limit: usize,
+    #[cfg(test)]
+    retired: Vec<Zeroizing<Vec<u8>>>,
+}
+
+impl FrameBuf {
+    /// A request is usually far smaller than the limit, so start small and double.
+    const INITIAL_CAPACITY: usize = 4096;
+
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Zeroizing::new(Vec::with_capacity(limit.min(Self::INITIAL_CAPACITY))),
+            limit,
+            #[cfg(test)]
+            retired: Vec::new(),
+        }
+    }
+
+    /// Appends one line (or the limit's worth of it) from `reader`; returns the bytes read.
+    async fn read_line<R>(&mut self, reader: &mut R) -> io::Result<usize>
+    where
+        R: AsyncBufRead + Unpin,
+    {
+        let mut total = 0;
+        while self.bytes.len() < self.limit {
+            let available = reader.fill_buf().await?;
+            let room = self.limit - self.bytes.len();
+            let window = &available[..available.len().min(room)];
+            let end = window.iter().position(|&byte| byte == b'\n');
+            let taken = end.map_or(window.len(), |at| at + 1);
+            if taken == 0 {
+                break;
+            }
+            self.push(&window[..taken]);
+            reader.consume(taken);
+            total += taken;
+            if end.is_some() {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        let needed = self.bytes.len() + chunk.len();
+        if needed > self.bytes.capacity() {
+            let capacity = (self.bytes.capacity() * 2).max(needed).min(self.limit);
+            let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
+            grown.extend_from_slice(&self.bytes);
+            let mut old = std::mem::replace(&mut self.bytes, grown);
+            old.as_mut_slice().zeroize();
+            #[cfg(test)]
+            self.retired.push(old);
+        }
+        self.bytes.extend_from_slice(chunk);
+    }
 }
 
 /// Reads one line of at most `max` bytes (not counting the newline) without buffering more
@@ -243,18 +307,17 @@ pub(crate) async fn read_frame<R>(reader: &mut R, max: usize) -> io::Result<Fram
 where
     R: AsyncBufRead + Unpin,
 {
-    let mut line = Vec::new();
-    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
-    let read = reader.take(limit).read_until(b'\n', &mut line).await?;
-    if read == 0 {
+    let mut line = FrameBuf::new(max.saturating_add(1));
+    if line.read_line(reader).await? == 0 {
         return Ok(Frame::Closed);
     }
-    if line.last() == Some(&b'\n') {
-        line.pop();
-    } else if line.len() > max {
+    let mut bytes = line.bytes;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    } else if bytes.len() > max {
         return Ok(Frame::TooLarge);
     }
-    Ok(Frame::Line(line))
+    Ok(Frame::Line(bytes))
 }
 
 pub(crate) async fn write_frame<W>(writer: &mut W, message: &Value) -> io::Result<()>
@@ -321,7 +384,7 @@ mod tests {
 
         assert_eq!(
             read_frame(&mut reader, 10).await.expect("read"),
-            Frame::Line(b"{\"a\":1}".to_vec())
+            Frame::Line(Zeroizing::new(b"{\"a\":1}".to_vec()))
         );
         assert_eq!(
             read_frame(&mut reader, 10).await.expect("read"),
@@ -330,11 +393,47 @@ mod tests {
         let mut exact = BufReader::new(&b"0123456789\n"[..]);
         assert_eq!(
             read_frame(&mut exact, 10).await.expect("read"),
-            Frame::Line(b"0123456789".to_vec())
+            Frame::Line(Zeroizing::new(b"0123456789".to_vec()))
         );
         assert_eq!(
             read_frame(&mut exact, 10).await.expect("read"),
             Frame::Closed
         );
+    }
+
+    #[tokio::test]
+    async fn a_growing_frame_wipes_every_superseded_buffer() {
+        let secret = b"x".repeat(FrameBuf::INITIAL_CAPACITY * 3 + 5);
+        let mut data = secret.clone();
+        data.push(b'\n');
+        let mut reader = BufReader::with_capacity(512, &data[..]);
+        let mut line = FrameBuf::new(secret.len() + 1);
+
+        let read = line.read_line(&mut reader).await.expect("read");
+
+        assert_eq!(read, data.len());
+        assert_eq!(line.bytes.as_slice(), &data[..]);
+        assert!(
+            line.retired.len() >= 2,
+            "the line outgrew its first buffers"
+        );
+        for old in &line.retired {
+            assert!(!old.is_empty());
+            assert!(
+                old.iter().all(|&byte| byte == 0),
+                "a superseded buffer kept the line"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_small_frame_never_reallocates() {
+        let mut reader = BufReader::with_capacity(1, &b"{\"a\":1}\n"[..]);
+        let mut line = FrameBuf::new(64 * 1024 * 1024);
+
+        line.read_line(&mut reader).await.expect("read");
+
+        assert!(line.retired.is_empty());
+        assert_eq!(line.bytes.capacity(), FrameBuf::INITIAL_CAPACITY);
     }
 }

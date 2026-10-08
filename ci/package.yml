@@ -4,12 +4,17 @@
 # scripts/xtask.sh/.ps1, matching ci/quality.yml's convention of never duplicating
 # build/package logic in CI-only script lines.
 #
-# Gated to `main` and tag pipelines only (not every MR): packaging (especially the MSI/deb/
-# AppImage steps, which fetch and stage the ~50-70MB python-runtime and compress it into each
-# archive) is comparatively slow and produces artifacts nobody needs to review on every MR
-# diff - ci/quality.yml's lint/test/security jobs already gate MRs. `.rules_main_or_tag` below
-# is package.yml's own rule block (distinct from quality.yml's `.rules_mr_main*` family) for
-# exactly this reason.
+# Automatic on `main` and tag pipelines only: packaging (especially the MSI/deb/AppImage
+# steps, which fetch and stage the ~35-65MB python-runtime and compress it into each archive)
+# is comparatively slow and produces artifacts nobody needs to review on every MR diff -
+# ci/quality.yml's lint/test/security jobs already gate MRs. On a merge request the jobs are
+# manual and may fail without blocking, so a change that touches packaging can be validated
+# before it merges. `.rules_main_or_tag` below is package.yml's own rule block (distinct from
+# quality.yml's `.rules_mr_main*` family) for exactly this reason.
+#
+# Each artifact archive must stay under GitLab's artifact size limit (100MB by default; the
+# upload fails with `413 Request Entity Too Large` above it); every job's log ends with a
+# `size <file>: <n> MiB` line from `xtask package`.
 #
 # `.linux_job`/`.windows_job` are defined once in ci/quality.yml and reused here - GitLab
 # flattens every `include:`d file into one configuration before processing, so hidden jobs
@@ -29,6 +34,9 @@
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+      allow_failure: true
 
 # --- Windows (both kinds need cargo-about from scripts/setup-windows-runner.ps1; MSI also
 # needs the WiX v5 dotnet tool from that script) -----------------------------------------------

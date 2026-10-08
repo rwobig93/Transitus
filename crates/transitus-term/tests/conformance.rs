@@ -465,6 +465,33 @@ fn mode_reports_decrqm() {
 }
 
 #[test]
+fn alternate_scroll_1007_is_tracked() {
+    let mut t = Term::new(4, 10);
+    assert_eq!(
+        t.p.modes().alternate_scroll,
+        None,
+        "the host has not chosen"
+    );
+    t.feed("\x1b[?1007$p\x1b[?1007h\x1b[?1007$p");
+    assert_eq!(t.p.modes().alternate_scroll, Some(true));
+    t.feed("\x1b[?1007l\x1b[?1007$p");
+    assert_eq!(t.p.modes().alternate_scroll, Some(false));
+    assert_eq!(
+        t.take_replies(),
+        "\x1b[?1007;2$y\x1b[?1007;1$y\x1b[?1007;2$y"
+    );
+
+    t.feed("\x1b[?1007h\x1b[!p");
+    assert_eq!(
+        t.p.modes().alternate_scroll,
+        Some(true),
+        "DECSTR keeps the mouse modes"
+    );
+    t.feed("\x1bc");
+    assert_eq!(t.p.modes().alternate_scroll, None, "RIS forgets the choice");
+}
+
+#[test]
 fn alt_screen_1049_saves_and_restores() {
     let mut t = Term::new(4, 10);
     t.feed("main\x1b[2;3H\x1b[31m\x1b[?1049h");
@@ -634,7 +661,7 @@ fn palette_set_and_reset() {
 }
 
 #[test]
-fn hyperlinks_store_ranges_and_never_open() {
+fn hyperlinks_are_stored_on_cells_and_never_open() {
     let mut t = Term::with_gate(3, 20, Verdict::Confirm, false);
     t.feed("\x1b]8;id=x;https://example.com/a;b\x1b\\link\x1b]8;;\x1b\\ tail");
     let link = t.link(0, 0).expect("linked");
@@ -665,7 +692,7 @@ fn hyperlinks_store_ranges_and_never_open() {
     let dropped_c0 = t.link(1, 0).map(|l| l.uri.as_str());
     assert_eq!(dropped_c0, Some("baduri"), "vte drops C0 bytes inside OSC");
     t.feed("\x1b]8;;\x07\x1b[2J");
-    assert!(t.link(0, 0).is_none(), "ED 2 clears ranges");
+    assert!(t.link(0, 0).is_none(), "ED 2 clears links");
 }
 
 #[test]
@@ -681,15 +708,15 @@ fn hyperlink_follows_scroll_into_history() {
 }
 
 #[test]
-fn column_resize_drops_ranges_but_keeps_the_open_link() {
+fn column_resize_keeps_the_links_and_the_open_link() {
     let mut t = Term::new(3, 10);
     t.feed("\x1b]8;;https://a\x07ab\x1b]8;;https://b\x07");
     let _ = t.p.resize(3, 12);
-    assert!(t.link(0, 0).is_none(), "re-wrap invalidates columns");
+    assert_eq!(t.link(0, 1).map(|l| l.uri.as_str()), Some("https://a"));
     t.feed("c");
     assert_eq!(t.link(0, 2).map(|l| l.uri.as_str()), Some("https://b"));
     let _ = t.p.resize(5, 12);
-    assert!(t.link(0, 2).is_some(), "row-only resize keeps ranges");
+    assert!(t.link(0, 2).is_some(), "row-only resize keeps links");
 }
 
 // Security gate routing

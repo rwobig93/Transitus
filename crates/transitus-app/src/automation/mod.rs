@@ -7,6 +7,7 @@
 //!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so 8-3's
 //!   JSON-RPC server can serve the same host as script runs;
 //! - [`panel`] is the scripts panel: the library folder's scripts, the runs and their logs;
+//! - [`caps`] reads the capabilities a library script declares, for its row in the panel;
 //! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server (8-3) and owns the
 //!   app-wide [`Authenticator`](transitus_script::rpc::Authenticator);
 //! - [`python`] runs `.py` library scripts out of process (8-7) through that local API, and
@@ -29,6 +30,7 @@
 //! to the panel only, never to the application log, and secrets reach a script as opaque
 //! values that print as `<secret>`. A run's log is capped in lines and line length.
 
+pub mod caps;
 pub mod host;
 pub mod local_api;
 pub mod panel;
@@ -56,7 +58,7 @@ use self::local_api::LocalApi;
 use self::panel::{RunId, ScriptsPanel};
 use self::python::{GuiPython, ServedApi};
 use crate::panels::Panels;
-use crate::panels::button_bar_panel::ButtonBarPanel;
+use crate::panels::button_bar_panel::{self, ButtonBarPanel};
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::strings;
@@ -89,6 +91,8 @@ pub enum RunEvent {
 pub enum Message {
     Event(Event),
     Panel(panel::Message),
+    /// The rest of a button an API call started, after a delay in its string.
+    Bars(button_bar_panel::Message),
 }
 
 /// A `sessions.connect` waiting for the app to open the tab.
@@ -260,8 +264,44 @@ impl Automation {
                     }),
                 };
             }
+            Message::Event(Event::Host(HostCall::InvokeButton(tab, bar, index, reply))) => {
+                let tab = self.live(sessions, rdp, windows).terminal(tab);
+                let invoked = tab.and_then(|tab| {
+                    let bars = panels
+                        .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                        .ok_or_else(|| {
+                            ApiError::new(ErrorKind::Unavailable, "button bars are not available")
+                        })?;
+                    bars.invoke(tab, bar, index, &*sessions)
+                        .map_err(ApiError::from)
+                });
+                return match invoked {
+                    Ok(task) => {
+                        reply.send(Ok(()));
+                        Outcome {
+                            task: task.map(Message::Bars),
+                            connect: None,
+                        }
+                    }
+                    Err(err) => {
+                        reply.send(Err(err));
+                        Outcome {
+                            task: Task::none(),
+                            connect: None,
+                        }
+                    }
+                };
+            }
             Message::Event(Event::Host(call)) => {
                 call.answer(&mut self.live(sessions, rdp, windows))
+            }
+            Message::Bars(message) => {
+                if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
+                    return Outcome {
+                        task: bars.update(message, &*sessions).map(Message::Bars),
+                        connect: None,
+                    };
+                }
             }
             Message::Event(Event::Hook(name)) => {
                 if let Some(panel) = panel {

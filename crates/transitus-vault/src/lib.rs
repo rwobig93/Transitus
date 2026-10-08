@@ -30,6 +30,8 @@ mod headless;
 mod kdf;
 mod kek;
 mod key;
+mod rotate;
+mod sealing;
 mod vault;
 
 #[cfg(test)]
@@ -38,12 +40,13 @@ mod test_support;
 mod tests;
 
 pub use dek::{Dek, WrappedDek, rewrap};
-pub use entry::{EntryKind, VaultEntry};
+pub use entry::{EntryKind, EntryLabel, VaultEntry};
 pub use error::{Result, VaultError};
 pub use headless::{UNATTENDED_SERVICE, UnattendedKeyringKek};
 pub use kdf::KdfParams;
 #[cfg(any(test, feature = "test-util"))]
 pub use kek::KeyringStore;
 pub use kek::{INTERACTIVE_SERVICE, KekProvider, KeyringKek, MasterPasswordKek, OsKeyring, Slot};
+pub use sealing::{NONCE_LEN, SALT_LEN, SealingKey, random_nonce, random_salt};
 pub use transitus_core::storage::Loaded;
 pub use vault::{VAULT_FILE, Vault};

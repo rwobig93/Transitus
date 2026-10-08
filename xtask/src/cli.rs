@@ -28,8 +28,15 @@ pub enum Command {
     Lint,
     /// Run the workspace test suite (`cargo nextest`, falling back to `cargo test`).
     Test,
-    /// Run `cargo deny check` (advisories, bans, licenses, sources).
+    /// Run `cargo deny check` (advisories, bans, licenses, sources) on the workspace, then
+    /// advisories, sources and bans on the `fuzz/` workspace.
     Deny,
+    /// Run `cargo audit` on `Cargo.lock` and `fuzz/Cargo.lock` (needs `cargo-audit` and
+    /// network access; not part of `ci`).
+    Audit,
+    /// Build `transitus-app` and `transitus-cli` in release mode, then scan the release
+    /// binary for the e2e update hook marker (slow; not part of `ci`).
+    ReleaseGuard,
     /// Build and run the cargo-fuzz targets in `fuzz/` for a bounded time
     /// (needs a nightly toolchain and `cargo-fuzz`; not part of `ci`).
     Fuzz {
@@ -71,12 +78,13 @@ pub enum Command {
         #[arg(long)]
         e2e_update_hooks: bool,
     },
-    /// Compute or report the project version (owned by 1-6; stub until then).
+    /// Report or compute the next release version from Conventional Commits (see
+    /// `xtask/src/commands/version.rs`).
     Version {
         #[command(subcommand)]
         action: VersionAction,
     },
-    /// Generate CHANGELOG.md from Conventional Commits (owned by 1-6; stub until then).
+    /// Regenerate CHANGELOG.md with git-cliff.
     Changelog,
     /// Lint a commit message, a git ref range, or an MR title against the
     /// Conventional Commits header format (`type(scope)!: subject`).

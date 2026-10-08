@@ -14,6 +14,8 @@ mod proxy_ref;
 mod resolve;
 mod session;
 mod ssh_config_profile;
+mod ssh_options;
+mod terminal_settings;
 
 pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
 pub use button_bar::{Button, ButtonBar, ButtonBarId};
@@ -21,9 +23,9 @@ pub use color_profile::{ColorProfile, ColorProfileId, Rgb};
 pub use credential_ref::CredentialRef;
 pub use highlight_profile::{HighlightProfile, HighlightProfileId, HighlightRule, TextStyle};
 pub use keepalive_profile::{
-    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence,
+    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, KeyNameError,
 };
-pub use proxy_ref::ProxyRef;
+pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyRef, ProxyRefError, SocksVersion};
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
@@ -36,6 +38,11 @@ pub use session::{
 };
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
+pub use ssh_options::{
+    InlineAlgorithms, PortForwardSpec, SmartCardKeyChoice, SpecError, SshSessionOptions, X11Mode,
+    X11Settings,
+};
+pub use terminal_settings::{SessionLogging, TerminalSettings};
 
 /// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent
 /// serde support, used for every opaque entity id and reference in the model

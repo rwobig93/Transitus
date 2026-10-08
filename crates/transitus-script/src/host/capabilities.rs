@@ -68,38 +68,45 @@ impl Manifest {
     /// The manifest in `source`, a script whose line comments start with `comment`; an empty
     /// manifest when the script has none.
     pub fn parse(source: &str, comment: &str) -> Result<Self, ApiError> {
-        let mut lines = source.lines().enumerate().peekable();
-        let mut body = None;
-        while let Some((index, line)) = lines.next() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || (index == 0 && trimmed.starts_with("#!")) {
-                continue;
-            }
-            let Some(text) = trimmed.strip_prefix(comment) else {
-                break;
-            };
-            if text.trim() != MANIFEST_MARKER {
-                continue;
-            }
-            if body.is_some() {
-                return Err(invalid("the script has more than one capability manifest"));
-            }
-            let mut toml = String::new();
-            while let Some(text) = lines
-                .peek()
-                .and_then(|(_, line)| line.trim().strip_prefix(comment))
-            {
-                toml.push_str(text);
-                toml.push('\n');
-                lines.next();
-            }
-            body = Some(toml);
-        }
-        match body {
+        match manifest_block(source, comment)? {
             Some(toml) => toml::from_str(&toml).map_err(|err| invalid(err.message())),
             None => Ok(Self::default()),
         }
     }
+}
+
+/// The TOML text of the manifest block in `source`, a script whose line comments start with
+/// `comment`: the comment lines right after the marker line, in the comment header before any
+/// code (a shebang and blank lines allowed). `None` when there is no marker.
+pub(crate) fn manifest_block(source: &str, comment: &str) -> Result<Option<String>, ApiError> {
+    let mut lines = source.lines().enumerate().peekable();
+    let mut body = None;
+    while let Some((index, line)) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || (index == 0 && trimmed.starts_with("#!")) {
+            continue;
+        }
+        let Some(text) = trimmed.strip_prefix(comment) else {
+            break;
+        };
+        if text.trim() != MANIFEST_MARKER {
+            continue;
+        }
+        if body.is_some() {
+            return Err(invalid("the script has more than one capability manifest"));
+        }
+        let mut toml = String::new();
+        while let Some(text) = lines
+            .peek()
+            .and_then(|(_, line)| line.trim().strip_prefix(comment))
+        {
+            toml.push_str(text);
+            toml.push('\n');
+            lines.next();
+        }
+        body = Some(toml);
+    }
+    Ok(body)
 }
 
 fn invalid(detail: impl std::fmt::Display) -> ApiError {

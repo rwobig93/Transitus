@@ -52,14 +52,13 @@ variables:
   stage: test
   timeout: 30m
   rules:
-    # Merge requests only when the RFB crate or this test setup changed; the default branch and
-    # scheduled pipelines always run them.
+    # Merge requests only when the RFB crate or this test setup changed; the default branch
+    # always runs them. Not on schedules (nothing changes between pushes).
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - crates/transitus-rfb/**/*
         - ci/vnc-*
         - Cargo.lock
-    - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   variables:
     VNC_TEST_FILTER: vnc_e2e

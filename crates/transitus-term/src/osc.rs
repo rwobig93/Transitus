@@ -2,13 +2,11 @@
 //! 104/110/111/112), hyperlinks (8) and clipboard (52).
 //!
 //! Queries (`?`) and OSC 52 are handed to the [`crate::gate::SecurityGate`];
-//! OSC 8 links are stored as ranges and never opened here. Payload size is
+//! OSC 8 links are stored on the printed cells and never opened here. Payload size is
 //! already bounded by [`crate::parser::MAX_SEQUENCE_BYTES`] before any
 //! handler in this module runs; titles are further cut to
 //! [`crate::security_gate::MAX_TITLE_BYTES`].
 
-use std::collections::BTreeMap;
-use std::ops::RangeBounds;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -18,7 +16,6 @@ use crate::cell::Color;
 use crate::gate::{ClipboardRead, ClipboardWrite, Query};
 use crate::grid::Grid;
 use crate::parser::{Performer, TermEvent};
-use crate::scrollback::Scrollback;
 use crate::work::LinkCost;
 
 /// A 24-bit color.
@@ -203,126 +200,34 @@ pub struct Hyperlink {
     pub uri: String,
 }
 
-#[derive(Clone, Debug)]
-struct LinkSpan {
-    start: usize,
-    end: usize,
-    link: Arc<Hyperlink>,
-}
-
-/// Rows (keyed by alternate-screen flag and absolute row) that may hold
-/// hyperlink ranges before the oldest row is dropped.
-const MAX_LINK_ROWS: usize = 4096;
-
-/// Printed ranges of OSC 8 links, keyed by (alternate screen, absolute row).
+/// The OSC 8 link that text printed now is stamped with, while one is open.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct HyperlinkStore {
-    active: Option<Arc<Hyperlink>>,
-    rows: BTreeMap<(bool, u64), Vec<LinkSpan>>,
-}
+pub(crate) struct ActiveLink(Option<Arc<Hyperlink>>);
 
-impl HyperlinkStore {
-    fn set_active(&mut self, link: Option<Hyperlink>) {
-        self.active = link.map(Arc::new);
+impl ActiveLink {
+    fn set(&mut self, link: Option<Hyperlink>) {
+        self.0 = link.map(Arc::new);
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.0 = None;
     }
 
     /// What [`Self::on_print`] costs per printed cell in the current state.
     pub(crate) fn print_cost(&self) -> LinkCost {
-        if self.active.is_some() {
+        if self.0.is_some() {
             LinkCost::Open
-        } else if self.rows.is_empty() {
+        } else {
             LinkCost::None
-        } else {
-            LinkCost::Ranges
         }
     }
 
-    /// Records (or, without an active link, clears) the range of the cell
-    /// just printed.
-    pub(crate) fn on_print(&mut self, grid: &Grid, sb: &Scrollback) {
-        if self.active.is_none() && self.rows.is_empty() {
-            return;
+    /// Makes the cell just printed part of the open link. A cell printed
+    /// without one is a new cell and carries no link.
+    pub(crate) fn on_print(&self, grid: &mut Grid) {
+        if let Some(link) = &self.0 {
+            grid.link_last_printed(link);
         }
-        let Some((r, col)) = grid.last_printed() else {
-            return;
-        };
-        let width = grid.row(r).map_or(1, |row| row.cell(col).width().max(1));
-        let key = (grid.is_alt(), grid.abs_row(sb, r));
-        let end = col + width;
-        self.remove(key, col, end);
-        let Some(link) = self.active.clone() else {
-            return;
-        };
-        let spans = self.rows.entry(key).or_default();
-        match spans.last_mut() {
-            Some(last) if Arc::ptr_eq(&last.link, &link) && last.end == col => last.end = end,
-            _ => spans.push(LinkSpan {
-                start: col,
-                end,
-                link,
-            }),
-        }
-        if self.rows.len() > MAX_LINK_ROWS {
-            self.rows.pop_first();
-        }
-    }
-
-    /// Cuts `start..end` out of every range on row `key`.
-    fn remove(&mut self, key: (bool, u64), start: usize, end: usize) {
-        let Some(spans) = self.rows.get_mut(&key) else {
-            return;
-        };
-        if !spans.iter().any(|s| s.start < end && start < s.end) {
-            return;
-        }
-        let mut kept = Vec::with_capacity(spans.len() + 1);
-        for span in spans.drain(..) {
-            if span.end <= start || end <= span.start {
-                kept.push(span);
-                continue;
-            }
-            if span.start < start {
-                kept.push(LinkSpan {
-                    end: start,
-                    ..span.clone()
-                });
-            }
-            if end < span.end {
-                kept.push(LinkSpan { start: end, ..span });
-            }
-        }
-        if kept.is_empty() {
-            self.rows.remove(&key);
-        } else {
-            *spans = kept;
-        }
-    }
-
-    pub(crate) fn get(&self, alt: bool, abs_row: u64, col: usize) -> Option<&Hyperlink> {
-        self.rows
-            .get(&(alt, abs_row))?
-            .iter()
-            .find(|s| s.start <= col && col < s.end)
-            .map(|s| &*s.link)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.rows.clear();
-        self.active = None;
-    }
-
-    pub(crate) fn clear_alt(&mut self) {
-        self.rows.retain(|&(alt, _), _| !alt);
-    }
-
-    pub(crate) fn clear_rows(&mut self, alt: bool, rows: impl RangeBounds<u64>) {
-        self.rows
-            .retain(|&(a, row), _| a != alt || !rows.contains(&row));
-    }
-
-    /// Drops every stored range but keeps the active link open.
-    pub(crate) fn clear_ranges(&mut self) {
-        self.rows.clear();
     }
 }
 
@@ -506,21 +411,21 @@ impl Performer {
     /// OSC 8 `; params ; uri`: an empty URI ends the active link.
     fn hyperlink(&mut self, rest: &[&[u8]]) {
         let Some((link_params, uri)) = rest.split_first() else {
-            self.links.set_active(None);
+            self.link.close();
             return;
         };
         let uri = uri.join(&b';');
         let valid = !uri.is_empty()
             && std::str::from_utf8(&uri).is_ok_and(|s| !s.chars().any(char::is_control));
         if !valid {
-            self.links.set_active(None);
+            self.link.close();
             return;
         }
         let id = link_params
             .split(|&b| b == b':')
             .find_map(|kv| kv.strip_prefix(b"id="))
             .map(clean_text);
-        self.links.set_active(Some(Hyperlink {
+        self.link.set(Some(Hyperlink {
             id,
             uri: String::from_utf8_lossy(&uri).into_owned(),
         }));

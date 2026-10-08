@@ -1,6 +1,6 @@
 //! `xtask fuzz`: builds and runs the cargo-fuzz targets in `fuzz/`.
 //!
-//! Shared by the scheduled CI job (`ci/fuzz-scheduled.yml`) and local runs, so the
+//! Shared by the scheduled CI job (`ci/fuzz.yml`) and local runs, so the
 //! duration, per-input timeout, memory limit and corpus handling live in one place.
 //! Needs a nightly toolchain and `cargo-fuzz` (neither is installed by the workspace
 //! toolchain file), so it is not part of `xtask ci`.
@@ -30,8 +30,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
-/// Targets run when none are named: the terminal targets owned by 3-5. The RFB decoder
-/// targets (7-7) are scheduled by their own job and selected with `--target`.
+/// Targets run when none are named: the terminal targets owned by 3-5. All other targets
+/// are selected with `--target` (ci/fuzz.yml names every one).
 pub const DEFAULT_TARGETS: [&str; 2] = ["vt_parser", "grid_ops"];
 
 /// `cargo-fuzz` version the docs and CI install; only used in the install hint.

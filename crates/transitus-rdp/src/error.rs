@@ -21,6 +21,9 @@ pub enum RdpError {
     /// The user rejected the server certificate.
     #[error("the server certificate was rejected")]
     CertificateRejected,
+    /// Nobody answered the certificate question in time; the certificate stays untrusted.
+    #[error("the certificate question timed out")]
+    CertificatePromptTimedOut,
     /// The TLS handshake failed for another reason.
     #[error("TLS handshake failed: {0}")]
     Tls(String),
@@ -56,6 +59,7 @@ impl RdpError {
             Self::Protocol(_) => ErrorKind::Protocol,
             Self::Untrusted(_)
             | Self::CertificateRejected
+            | Self::CertificatePromptTimedOut
             | Self::Tls(_)
             | Self::Negotiation(_)
             | Self::Authentication(_)
@@ -137,6 +141,7 @@ mod tests {
         assert!(RdpError::Io("reset".into()).is_transient());
         for fatal in [
             RdpError::CertificateRejected,
+            RdpError::CertificatePromptTimedOut,
             RdpError::Negotiation("no NLA".into()),
             RdpError::Authentication("denied".into()),
             RdpError::Protocol("bad PDU".into()),

@@ -67,8 +67,8 @@ pub use reconnect::Reconnector;
 pub use session::{ConnectionInfo, RdpEvent, RdpSession, SessionEnv};
 pub use stream::{Connection, Dialer, RdpStream, sync_stream};
 pub use tls::{
-    CertificateInfo, CertificateTrust, RejectUntrusted, TrustDecision, TrustProblem, TrustPrompter,
-    UntrustedCertificate,
+    CertificateInfo, CertificateTrust, RDP_PROMPT_TIMEOUT, RejectUntrusted, TrustDecision,
+    TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 pub use transitus_core::model::RdpSecurity;
 

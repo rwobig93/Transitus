@@ -616,12 +616,8 @@ pub fn prompt_view<'a>(
 }
 
 /// The keyboard answers of a prompt, under its buttons: "Ctrl+Shift+Enter: Allow   Esc: Deny".
-/// Kept here while `strings` is being reworked; it moves there with the next strings pass.
 fn keys_hint(accept: Option<&str>, decline: &str) -> String {
-    match accept {
-        Some(accept) => format!("{ACCEPT_CHORD}: {accept}   {DECLINE_KEY}: {decline}"),
-        None => format!("{DECLINE_KEY}: {decline}"),
-    }
+    strings::terminal_prompt_keys_hint(ACCEPT_CHORD, accept, DECLINE_KEY, decline)
 }
 
 /// Progress of a paste in flight, with its cancel button, in the bottom-right corner.

@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    VncDisplaySettings, VncSecurityPreference, VncSessionConfig,
+    TerminalSettings, VncDisplaySettings, VncSecurityPreference, VncSessionConfig,
 };
 use transitus_core::settings::{ProxyMode, WindowMode};
 use transitus_rfb::pixel_format::PixelFormat;
@@ -119,6 +119,8 @@ fn session(name: &str, protocol: ProtocolConfig) -> Session {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 
@@ -186,6 +188,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             credential: None,
             proxy: None,
             transfer_mode: Default::default(),
+            ..Default::default()
         }),
     );
     let target = session(
@@ -215,7 +218,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
-                counters: Arc::default(),
+                counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
             },
             serial_ports: SerialPorts::Fake(FakeBackend::new()),
@@ -626,6 +629,29 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
     })
     .await;
 
+    // The server's pointer shape from before the split reaches the new windows at once.
+    let shape = transitus_rfb::pseudo::cursor::CursorImage {
+        width: 2,
+        height: 2,
+        hotspot_x: 1,
+        hotspot_y: 0,
+        rgba: vec![200; 2 * 2 * 4],
+    };
+    let expected = super::tab::cursor_image(shape.clone()).expect("a valid shape");
+    assert!(
+        windows
+            .display_tab_mut::<VncTab>(tab)
+            .is_some_and(|(_, vnc)| vnc.is_current(1)),
+        "the first connection is generation 1"
+    );
+    let _ = vnc.update(
+        Message::Session {
+            tab,
+            generation: 1,
+            event: transitus_rfb::session::SessionEvent::Cursor(shape),
+        },
+        &mut windows,
+    );
     let _ = vnc.update(
         Message::Monitors {
             tab,
@@ -637,6 +663,12 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         .monitors
         .group_of(tab)
         .expect("the split's window group");
+    let shown: Vec<_> = windows
+        .monitor_displays_mut(group)
+        .into_iter()
+        .map(|display| display.cursor_image().cloned())
+        .collect();
+    assert_eq!(shown, vec![Some(expected.clone()), Some(expected)]);
     assert_eq!(
         vnc.monitors.screen_count(tab),
         2,

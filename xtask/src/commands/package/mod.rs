@@ -14,6 +14,7 @@
 //! which merges the fragments back into one canonical file).
 
 mod appimage;
+mod artifact_size;
 mod deb;
 mod hooks_guard;
 mod layout;
@@ -70,6 +71,14 @@ impl XtaskCommand for PackageCommand {
         )?;
 
         println!("built {}", artifact.display());
+        let name = artifact.file_name().map_or_else(
+            || artifact.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        println!(
+            "{}",
+            artifact_size::ArtifactSize::of(&artifact)?.report(&name)
+        );
         println!("wrote {}", sums_path.display());
         println!("wrote {}", fragment_path.display());
         Ok(())

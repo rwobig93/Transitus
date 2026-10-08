@@ -735,8 +735,14 @@ impl RdpSessions {
                 tab,
                 generation,
                 event,
-            } => self.on_event(tab, generation, event, windows),
+            } => {
+                // A session that gave up on its certificate question (timeout) takes the
+                // dialog down with it.
+                self.prompts.prune();
+                self.on_event(tab, generation, event, windows)
+            }
             Message::Ended { tab, generation } => {
+                self.prompts.prune();
                 let Some(entry) = self.current(tab, generation) else {
                     return Effects::none();
                 };
@@ -902,6 +908,14 @@ impl RdpSessions {
                     windows: monitors,
                 }
             }
+            workspace::Event::KeyboardGained { tab } => {
+                // Coming back to the display offers what was copied elsewhere meanwhile.
+                let read = self.entries.get_mut(&tab).and_then(|entry| {
+                    (entry.session.is_some() && entry.channels.wants_refocus())
+                        .then(|| entry.read_local_clipboard(tab))
+                });
+                Effects::task(read.unwrap_or_else(Task::none))
+            }
             workspace::Event::LayoutRestored => self.restore(window, &effective.proxy, windows),
             workspace::Event::TerminalResized { .. } | workspace::Event::TabDraggedOut { .. } => {
                 Effects::none()
@@ -925,14 +939,10 @@ impl RdpSessions {
                     return Effects::none();
                 };
                 // A click into the display offers what was copied elsewhere meanwhile (7-4).
-                let read = entry.channels.wants_local(&input).then(|| {
-                    let generation = entry.generation;
-                    iced::clipboard::read().map(move |text| Message::LocalClipboard {
-                        tab,
-                        generation,
-                        text,
-                    })
-                });
+                let read = entry
+                    .channels
+                    .wants_local(&input)
+                    .then(|| entry.read_local_clipboard(tab));
                 session.send_input(input);
                 Effects::task(read.unwrap_or_else(Task::none))
             }
@@ -1057,6 +1067,16 @@ fn for_each_display(
 }
 
 impl Entry {
+    /// Reads the local clipboard for this session to offer.
+    fn read_local_clipboard(&self, tab: TabId) -> Task<Message> {
+        let generation = self.generation;
+        iced::clipboard::read().map(move |text| Message::LocalClipboard {
+            tab,
+            generation,
+            text,
+        })
+    }
+
     /// The summary line: protocol, endpoint, state, security, desktop, reconnect attempt.
     fn summary(&self) -> String {
         let state = self.connection.state();

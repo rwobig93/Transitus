@@ -17,8 +17,8 @@
 //! synchronous, so [`SecurityGate::reply`] is a plain yes/no.
 //!
 //! The concrete policy (defaults, admin overrides, per-action settings such
-//! as `Osc52Policy`) is implemented outside this module; the trait assumes
-//! no default in either direction. Oversized OSC/DCS payloads never reach the
+//! as `Osc52Policy`) is [`crate::security_gate::EscapePolicy`]; the trait
+//! assumes no default in either direction. Oversized OSC/DCS payloads never reach the
 //! gate at all (see [`crate::parser::MAX_SEQUENCE_BYTES`]).
 
 use crate::osc::{ColorSlot, Hyperlink};

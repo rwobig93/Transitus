@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use russh::MethodKind;
-use russh::keys::{HashAlg, PrivateKey};
+use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use transitus_core::logging::Secret;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::agent::{AgentSigner, SystemAgent};
@@ -20,6 +20,9 @@ use transitus_ssh::auth::{
 use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
 use transitus_ssh::events::SshEvent;
+use transitus_ssh::fido::{
+    DEFAULT_APPLICATION, SK_USER_PRESENCE_REQUIRED, SkAlgorithm, SkKey, sk_public_key,
+};
 use transitus_ssh::keys::LoadedKey;
 use transitus_ssh::prompt::{NoPrompter, PromptKind};
 use transitus_ssh::signer::{
@@ -412,6 +415,186 @@ async fn certificates_are_tried_after_plain_keys() {
         .position(|e| e == "auth:certificate")
         .expect("certificate used");
     assert!(plain < cert, "plain keys before certificates: {log:?}");
+}
+
+/// A Kerberos backend whose context cannot be created (no ticket, no reachable KDC).
+struct FailingGssapi;
+
+impl GssapiBackend for FailingGssapi {
+    fn mechanisms(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    fn start<'a>(
+        &'a self,
+        _target: &'a GssapiTarget,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn GssapiContext>>, AuthError>> {
+        Box::pin(async { Err(AuthError::Gssapi("no KDC reachable".into())) })
+    }
+}
+
+#[tokio::test]
+async fn a_failing_gssapi_attempt_falls_through_to_publickey() {
+    let key = ed25519_key();
+    let server = TestServer::start(Behavior {
+        methods: vec![MethodKind::PublicKey, MethodKind::GssapiWithMic],
+        keys: vec![key.public_key().clone()],
+        ..Behavior::default()
+    })
+    .await;
+    let mut registry = AuthRegistry::standard(AuthOrder::new([
+        AuthMethodKind::None,
+        AuthMethodKind::GssapiWithMic,
+        AuthMethodKind::PublicKey,
+    ]));
+    registry
+        .register_gssapi(Arc::new(FailingGssapi))
+        .register_signer(Arc::new(LocalKeySigner::from_keys([LoadedKey::new(
+            key, "id",
+        )])));
+    let mut client = bounded(SshClient::connect(
+        server.config("alice"),
+        server.verifier(),
+    ))
+    .await
+    .unwrap();
+    let success = bounded(client.authenticate(&registry, Arc::new(NoPrompter)))
+        .await
+        .unwrap();
+
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    assert_eq!(
+        results(&success),
+        vec![
+            (
+                AuthMethodKind::None,
+                AttemptResult::Rejected {
+                    partial_success: false
+                }
+            ),
+            (
+                AuthMethodKind::GssapiWithMic,
+                AttemptResult::NotApplicable {
+                    reason: "gssapi: no KDC reachable".into()
+                }
+            ),
+            (AuthMethodKind::PublicKey, AttemptResult::Succeeded),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_local_signer_never_offers_security_key_stubs() {
+    let key = ed25519_key();
+    let raw_public = ed25519_key().public_key().key_data().ed25519().unwrap().0;
+    let stub = SkKey::new(
+        sk_public_key(SkAlgorithm::Ed25519, &raw_public, DEFAULT_APPLICATION).unwrap(),
+        vec![7; 16],
+        SK_USER_PRESENCE_REQUIRED,
+        "sk",
+    )
+    .unwrap()
+    .to_private_key()
+    .unwrap();
+    let server = TestServer::start(Behavior {
+        methods: vec![MethodKind::PublicKey],
+        keys: vec![key.public_key().clone()],
+        ..Behavior::default()
+    })
+    .await;
+    let mut registry = AuthRegistry::standard(AuthOrder::default());
+    registry.register_signer(Arc::new(LocalKeySigner::from_keys([
+        LoadedKey::new(stub, "sk"),
+        LoadedKey::new(key, "id"),
+    ])));
+    let mut client = bounded(SshClient::connect(
+        server.config("alice"),
+        server.verifier(),
+    ))
+    .await
+    .unwrap();
+    let success = bounded(client.authenticate(&registry, Arc::new(NoPrompter)))
+        .await
+        .unwrap();
+
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    assert_eq!(
+        server.log_with("auth:publickey-offered:"),
+        ["auth:publickey-offered:ssh-ed25519"]
+    );
+}
+
+/// Delegates to a [`LocalKeySigner`] and records the RSA hash each signature was made with.
+struct HashRecorder {
+    inner: LocalKeySigner,
+    hashes: std::sync::Mutex<Vec<Option<HashAlg>>>,
+}
+
+impl SshSigner for HashRecorder {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn identities<'a>(
+        &'a self,
+        context: &'a SignerContext<'a>,
+    ) -> BoxFuture<'a, Result<Vec<SignerIdentity>, SignerError>> {
+        self.inner.identities(context)
+    }
+
+    fn sign<'a>(
+        &'a self,
+        context: &'a SignerContext<'a>,
+        identity: &'a SignerIdentity,
+        hash_alg: Option<HashAlg>,
+        data: &'a [u8],
+    ) -> BoxFuture<'a, Result<Vec<u8>, SignerError>> {
+        self.hashes.lock().unwrap().push(hash_alg);
+        self.inner.sign(context, identity, hash_alg, data)
+    }
+}
+
+/// `tests/fixtures/auth_rsa3072{,.pub}` is a throwaway test-only key, never trusted anywhere,
+/// generated once with `ssh-keygen -t rsa -b 3072 -N "" -C transitus-test-only -f auth_rsa3072`
+/// (a 3072-bit RSA generation is too slow for a debug build).
+#[tokio::test]
+async fn an_rsa_key_file_authenticates_with_a_sha2_signature() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let public = PublicKey::from_openssh(
+        &std::fs::read_to_string(fixtures.join("auth_rsa3072.pub")).unwrap(),
+    )
+    .unwrap();
+    let server = TestServer::start(Behavior {
+        methods: vec![MethodKind::PublicKey],
+        keys: vec![public],
+        ..Behavior::default()
+    })
+    .await;
+    let signer = Arc::new(HashRecorder {
+        inner: LocalKeySigner::new(
+            vec![KeySpec::new(KeySource::File(fixtures.join("auth_rsa3072")))],
+            None,
+        ),
+        hashes: Default::default(),
+    });
+    let mut registry = AuthRegistry::standard(AuthOrder::default());
+    registry.register_signer(signer.clone());
+    let mut client = bounded(SshClient::connect(
+        server.config("alice"),
+        server.verifier(),
+    ))
+    .await
+    .unwrap();
+    let success = bounded(client.authenticate(&registry, Arc::new(NoPrompter)))
+        .await
+        .unwrap_or_else(|err| panic!("{err}; server log: {:?}", server.log()));
+
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    let hashes = signer.hashes.lock().unwrap().clone();
+    assert!(
+        matches!(hashes.as_slice(), [Some(HashAlg::Sha256 | HashAlg::Sha512)]),
+        "never ssh-rsa with SHA-1: {hashes:?}"
+    );
 }
 
 /// A signer backend defined outside the crate, as 5-13/5-14 will.

@@ -238,6 +238,24 @@ pub enum AuthError {
     Gssapi(String),
 }
 
+impl AuthError {
+    /// Whether the negotiator moves on to the next method after this error from one method
+    /// (a missing ticket, a refusing signer or vault) instead of ending authentication.
+    fn continues(&self) -> bool {
+        match self {
+            AuthError::Gssapi(_) | AuthError::Credential(_) | AuthError::Key(_) => true,
+            AuthError::Signer(err) => !matches!(err, SignerError::Disconnected),
+            AuthError::Cancelled
+            | AuthError::Exhausted { .. }
+            | AuthError::UnknownMethod(_)
+            | AuthError::TooManyRounds
+            | AuthError::AnswerCount { .. }
+            | AuthError::Disconnected
+            | AuthError::Ssh(_) => false,
+        }
+    }
+}
+
 impl From<russh::SendError> for AuthError {
     fn from(_: russh::SendError) -> Self {
         AuthError::Disconnected
@@ -989,7 +1007,17 @@ impl AuthNegotiator {
                 method: kind,
                 label: label.clone(),
             });
-            let result = match method.attempt(session).await? {
+            let outcome = match method.attempt(session).await {
+                Ok(outcome) => outcome,
+                Err(err) if err.continues() => {
+                    tracing::info!(method = %kind, error = %err, "ssh authentication method failed; trying the next one");
+                    AttemptOutcome::NotApplicable {
+                        reason: err.to_string(),
+                    }
+                }
+                Err(err) => return Err(err),
+            };
+            let result = match outcome {
                 AttemptOutcome::Success => {
                     attempts.push(AuthAttempt {
                         method: kind,
@@ -1094,6 +1122,37 @@ mod tests {
 
         registry.set_order(AuthOrder::default());
         assert_eq!(labels(&registry.plan()), ["none", "ki", "pw-1", "pw-2"]);
+    }
+
+    #[test]
+    fn method_errors_continue_unless_they_end_the_connection_or_the_user_cancels() {
+        let continuing = [
+            AuthError::Gssapi("no ticket".into()),
+            AuthError::Signer(SignerError::Sign("refused".into())),
+            AuthError::Credential(CredentialError::Locked),
+            AuthError::Key(KeyError::UnknownFormat),
+        ];
+        for err in continuing {
+            assert!(err.continues(), "{err} should fall through");
+        }
+        let aborting = [
+            AuthError::Cancelled,
+            AuthError::Disconnected,
+            AuthError::Signer(SignerError::Disconnected),
+            AuthError::Ssh(russh::Error::KexInit),
+            AuthError::TooManyRounds,
+            AuthError::UnknownMethod("x".into()),
+            AuthError::AnswerCount {
+                expected: 1,
+                got: 2,
+            },
+            AuthError::Exhausted {
+                attempts: Vec::new(),
+            },
+        ];
+        for err in aborting {
+            assert!(!err.continues(), "{err} should end authentication");
+        }
     }
 
     #[test]

@@ -333,6 +333,23 @@ impl Derived {
         palette::Pair::new(fill, palette.text)
     }
 
+    /// The fill of a row or pane that a drag would drop into (`accepted`) or be refused by:
+    /// `success.weak` or `danger.weak` moved toward the page until the body text reaches the
+    /// text floor on it. iced's weak fills leave the body text near 3:1 in the dark themes.
+    pub fn drop_fill(theme: &iced::Theme, accepted: bool) -> Color {
+        let palette = theme.palette();
+        let extended = theme.extended_palette();
+        let weak = if accepted {
+            extended.success.weak.color
+        } else {
+            extended.danger.weak.color
+        };
+        let min = Level::of(theme).text + Self::MARGIN;
+        Self::toward(weak, palette.background, |color| {
+            palette.text.relative_contrast(color) >= min
+        })
+    }
+
     /// The fill of a tab: `background.weak` when inactive, and when active `background.strong`
     /// moved toward `background.strongest`, and on past it toward the text color, until it is
     /// [`floor::TAB`] apart from the inactive fill. In a high-contrast theme the active tab is

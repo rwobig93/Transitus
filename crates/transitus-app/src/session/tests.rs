@@ -9,14 +9,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transitus_core::model::{
     DataBits, FlowControl, FolderId, Parity, ProtocolConfig, ProxyRef, SerialSessionConfig,
     Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig,
-    TransferMode,
+    TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
 use transitus_proto::transport::ConnectTarget;
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::resources::{Resource, ResourceProbe};
-use transitus_ssh::transfer::{EnqueueError, TransferProtocol, TransferRequest};
+use transitus_ssh::transfer::{
+    EnqueueError, TransferJob, TransferProtocol, TransferRequest, TransferState,
+};
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
 use super::connect::{ConnectionState, DisconnectReason};
@@ -40,8 +42,6 @@ use crate::workspace::{self, Content, TabId};
 
 const SERIAL_PORT: &str = "COM-TEST";
 
-mod perf_review;
-
 fn system(
     verifier: Arc<dyn HostKeyVerifier>,
     hub: PromptHub,
@@ -55,7 +55,7 @@ fn system(
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
-                counters: Arc::default(),
+                counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
             },
             serial_ports: SerialPorts::Fake(ports),
@@ -110,6 +110,8 @@ fn serial_spec() -> ConnectSpec {
             credential: None,
         }),
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     };
     ConnectSpec::from_session(
         &session,
@@ -352,6 +354,8 @@ fn saved(name: &str, protocol: ProtocolConfig) -> Session {
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 
@@ -364,6 +368,7 @@ fn ssh_config(port: u16, proxy: Option<ProxyRef>) -> ProtocolConfig {
         credential: None,
         proxy,
         transfer_mode: transitus_core::model::TransferMode::default(),
+        ..Default::default()
     })
 }
 
@@ -733,15 +738,6 @@ fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
         ))
     ));
     drop(sessions.bar(&windows, windows.main_window(), |_| false));
-}
-
-/// Development helper for the GUI smoke test: a Telnet server on 127.0.0.1:23231 for 40 s,
-/// for a debug build started with `TRANSITUS_DEV_QUICK_CONNECT=telnet:127.0.0.1:23231`.
-#[tokio::test]
-#[ignore = "development helper for the GUI smoke test, not a test"]
-async fn smoke_telnet_server() {
-    let _server = TelnetServer::start_on(23231).await;
-    tokio::time::sleep(Duration::from_secs(40)).await;
 }
 
 // ---- Leak regression (Tabby #11718 class) ----
@@ -1119,4 +1115,232 @@ async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_th
     assert!(h.sessions.is_connected(tab));
     close_tab(&mut h, tab);
     wait_until(|| probe.is_idle()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn five_hundred_single_writes_are_all_echoed_by_the_server() {
+    const WRITES: usize = 500;
+    let server = SshServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let tab = connect(&mut h, ssh_spec(&server));
+    states_until(&mut h, tab, is_connected).await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+
+    for _ in 0..WRITES {
+        assert!(h.sessions.send(tab, b"k"));
+        h.pump();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    bounded(async {
+        while screen(&mut h, tab).matches('k').count() < WRITES {
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+/// Opens the SFTP panel of a session in SCP mode, runs `request` on its queue and returns the
+/// job once it has finished.
+async fn run_scp_transfer(server: &SshServer, request: TransferRequest) -> TransferJob {
+    let mut h = system_harness(Some(server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec_with_mode(server, TransferMode::Scp));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    app.open(&mut h, tab).await;
+    let id = app.id.clone().expect("tracked");
+    let queue = app
+        .panels
+        .host::<SftpPanel>(&id)
+        .expect("panel")
+        .queue()
+        .clone();
+
+    queue
+        .enqueue(request)
+        .expect("the SCP backend is registered");
+    wait_until(|| queue.snapshot().iter().all(|job| job.state.is_finished())).await;
+    let job = queue.snapshot().pop().expect("the job");
+
+    app.close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+    job
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sftp_panel_uploads_a_file_over_scp_in_scp_mode() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let local = tempfile::tempdir().expect("tempdir");
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(local.path().join("up.bin"), &bytes).expect("local file");
+
+    let job = run_scp_transfer(
+        &server,
+        TransferRequest::upload(
+            TransferProtocol::Scp,
+            local.path().join("up.bin"),
+            "/up.bin",
+        ),
+    )
+    .await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(
+        std::fs::read(server.scp_root().join("up.bin")).expect("uploaded"),
+        bytes
+    );
+    assert!(server.log().iter().any(|e| e.starts_with("exec:scp ")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sftp_panel_downloads_a_file_over_scp_in_scp_mode() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let local = tempfile::tempdir().expect("tempdir");
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 241) as u8).collect();
+    std::fs::write(server.scp_root().join("down.bin"), &bytes).expect("remote file");
+
+    let job = run_scp_transfer(
+        &server,
+        TransferRequest::download(
+            TransferProtocol::Scp,
+            "/down.bin",
+            local.path().join("down.bin"),
+        ),
+    )
+    .await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(
+        std::fs::read(local.path().join("down.bin")).expect("downloaded"),
+        bytes
+    );
+}
+
+/// Answers every unknown host key with "accept once" and counts the questions.
+#[derive(Default)]
+struct AcceptingPrompter {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl transitus_ssh::hostkey::HostKeyPrompter for AcceptingPrompter {
+    fn confirm_new_host_key<'a>(
+        &'a self,
+        _request: &'a transitus_ssh::hostkey::HostKeyPromptRequest,
+    ) -> transitus_ssh::BoxFuture<'a, transitus_ssh::hostkey::HostKeyPromptResponse> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { transitus_ssh::hostkey::HostKeyPromptResponse::AcceptOnce })
+    }
+}
+
+fn host_key_settings(
+    user: transitus_core::settings::SshHostKeySettings,
+    admin: transitus_core::settings::SshHostKeySettings,
+) -> transitus_core::settings::EffectiveSettings {
+    let user = transitus_core::settings::UserSettings {
+        ssh_host_key: user,
+        ..Default::default()
+    };
+    let policy = transitus_core::settings::AdminPolicy {
+        ssh_host_key: admin,
+        ..Default::default()
+    };
+    transitus_core::settings::resolve_settings(&policy, Some(&user), &Default::default()).0
+}
+
+/// What a verifier built from `effective` does with a host it has never seen, and how many
+/// times it asked the user first.
+async fn unknown_host_decision(
+    effective: &transitus_core::settings::EffectiveSettings,
+) -> (transitus_ssh::verifier::HostKeyDecision, usize) {
+    use transitus_ssh::hostkey::KnownHostsVerifier;
+    use transitus_ssh::known_hosts::KnownHostsStore;
+    use transitus_ssh::russh::keys::ssh_key::Algorithm;
+    use transitus_ssh::russh::keys::{PrivateKey, PublicKeyOrCertificate};
+    use transitus_ssh::verifier::HostKeyContext;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
+        dir.path(),
+    )));
+    let prompter = Arc::new(AcceptingPrompter::default());
+    let verifier = KnownHostsVerifier::new(store, prompter.clone())
+        .with_policy(Sessions::host_key_policy(effective));
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+    let context = HostKeyContext {
+        host: "router".into(),
+        port: 22,
+    };
+    let decision = bounded(verifier.verify(
+        &context,
+        &PublicKeyOrCertificate::from(key.public_key().clone()),
+    ))
+    .await;
+    (
+        decision,
+        prompter.asked.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+#[tokio::test]
+async fn the_admin_host_key_policy_refuses_unknown_hosts_and_the_user_value_applies_when_it_is_silent()
+ {
+    use transitus_core::settings::SshHostKeySettings as Layer;
+    use transitus_ssh::verifier::HostKeyDecision;
+
+    let tofu = |value| Layer {
+        tofu: value,
+        ..Layer::default()
+    };
+
+    let (decision, asked) = unknown_host_decision(&host_key_settings(tofu(None), tofu(None))).await;
+    assert_eq!((decision, asked), (HostKeyDecision::Accept, 1), "default");
+
+    let (decision, asked) =
+        unknown_host_decision(&host_key_settings(tofu(None), tofu(Some(false)))).await;
+    assert!(matches!(decision, HostKeyDecision::Reject { .. }), "admin");
+    assert_eq!(asked, 0, "refused without asking");
+
+    let (decision, asked) =
+        unknown_host_decision(&host_key_settings(tofu(Some(false)), tofu(None))).await;
+    assert!(matches!(decision, HostKeyDecision::Reject { .. }), "user");
+    assert_eq!(asked, 0);
+
+    let (decision, asked) =
+        unknown_host_decision(&host_key_settings(tofu(Some(false)), tofu(Some(true)))).await;
+    assert_eq!(
+        (decision, asked),
+        (HostKeyDecision::Accept, 1),
+        "admin wins"
+    );
+}
+
+#[test]
+fn the_strict_kex_and_legacy_host_key_choices_reach_the_verifier_policy() {
+    use transitus_core::settings::SshHostKeySettings as Layer;
+    use transitus_ssh::hostkey::HostKeyPolicy;
+
+    let user = Layer {
+        tofu: Some(false),
+        strict_kex_required: Some(true),
+        allow_legacy_hostkey_algos: Some(true),
+    };
+    let admin = Layer {
+        allow_legacy_hostkey_algos: Some(false),
+        ..Layer::default()
+    };
+
+    assert_eq!(
+        Sessions::host_key_policy(&host_key_settings(user, admin)),
+        HostKeyPolicy {
+            tofu: false,
+            strict_kex_required: true,
+            allow_legacy_hostkey_algos: false,
+        }
+    );
+    assert_eq!(
+        Sessions::host_key_policy(&host_key_settings(Layer::default(), Layer::default())),
+        HostKeyPolicy::default()
+    );
 }

@@ -17,7 +17,7 @@ Audience: developers and maintainers checking that the self-updater works from o
 | AppImage | Linux | the same; rollback copy `<file>.previous`; runs with `APPIMAGE_EXTRACT_AND_RUN=1` and asserts the runtime still sets `APPIMAGE`/`APPDIR` (the install type must be `appimage`) |
 | deb | Linux | `apt install` of the old deb in a container; the update is download only (`manual_install`), its file is compared with the published hash, then `apt install` of it |
 | zip | Windows (Git Bash) | the tarball flow with `transitus.exe` |
-| MSI | Windows, `run.ps1 -Msi` | per-user install with `msiexec /i old.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`, update through msiexec and the relaunch helper, always uninstalled |
+| MSI | Windows, `run.ps1 -Msi` | per-user install with `msiexec /i old.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`, update through msiexec and the relaunch helper, always uninstalled; `-MsiInstallDir <path>` installs the old MSI with `APPLICATIONFOLDER=<path>` and asserts the new version runs from there, the default folder was never created and the uninstall removes the folder and the remembered `HKCU\Software\Transitus` value |
 
 Negative cases run on the portable archive (tarball on Linux, zip on Windows), each asserting the old version still runs and its files are unchanged:
 
@@ -41,6 +41,7 @@ scripts/update-e2e/run.sh --kinds zip             # Windows, in Git Bash
 ```powershell
 scripts\update-e2e\run.ps1                        # Windows: the portable zip (through Git Bash)
 scripts\update-e2e\run.ps1 -Msi                   # also installs and uninstalls a per-user MSI
+scripts\update-e2e\run.ps1 -Msi -MsiInstallDir $env:TEMP\tr-e2e   # the same MSI case into a custom folder
 ```
 
 Options of both scripts: `--old/--new` (`-OldVersion/-NewVersion`), `--log-dir` (`-LogDir`), `--keep` (`-Keep`); `run.sh` also has `--old-dist`/`--new-dist` to reuse built packages, `--with-tests` (the hooks unit tests and the release guard test of `transitus-app`) and `--deb-image`. The first full run builds two release versions and takes a long time; the packages land in `target/package/dist` and the copies of this run are removed from there again
@@ -54,12 +55,12 @@ The logs are the command log (`commands.log`: every app run with exit code, stdo
 - The MSI case installs per user into the profile of the account that runs it, refuses to start when any Transitus MSI is installed, uninstalls in a `finally` block and never installs per machine. Do not run it on a machine whose own Transitus you care about; the app under test runs with `APPDATA`/`LOCALAPPDATA` in the temp folder, so the account's settings are not read
 - `xtask package --e2e-update-hooks` is refused on tag pipelines, so these packages can never become a release
 
-## CI
+## When to run it
 
-`ci/update-e2e.yml`: `update-e2e:linux` and `update-e2e:windows` run on scheduled pipelines and are manual elsewhere; `update-e2e:windows-msi` is manual only. None of them blocks a merge request. Logs are kept as job artifacts
+This is a local release check, not a CI job: run it on each platform you ship (Linux, Windows with `-Msi`) before cutting a release and after a change to `transitus-update`, the installers or the packaging. Keep the command log of a run if you need to show the result
 
 ## Notes
 
 - The Windows portable flow runs the Linux script through Git Bash, so there is one implementation of the cases. `run.ps1` adds the MSI case, which needs Windows Installer
-- On a desktop the third failed start of the rollback case would show a native dialog, so it is skipped there (`UPDATE_E2E_THIRD_START=0`, the default in Git Bash on a desktop); the CI jobs run it (no dialog is possible there, the command is printed)
+- On a desktop the third failed start of the rollback case would show a native dialog, so it is skipped there (`UPDATE_E2E_THIRD_START=0`, the default in Git Bash on a desktop); a headless run (a server, a container) runs it (no dialog is possible there, the command is printed)
 - The test keys come from `transitus_update::test_sign::TestKey`, whose seed is one byte: they are throwaway keys for a loopback server that only a hooks build talks to

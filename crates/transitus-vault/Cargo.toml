@@ -24,6 +24,7 @@ getrandom = "0.4.3"
 keyring = "4.2.0"
 region = "4.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
+subtle = "2.6.1"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }

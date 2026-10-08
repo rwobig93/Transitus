@@ -22,7 +22,9 @@
 use std::borrow::Cow;
 
 use russh::Preferred;
-use transitus_core::model::{SshConfigProfile as StoredProfile, SshConfigProfileId};
+use transitus_core::model::{
+    InlineAlgorithms, SshConfigProfile as StoredProfile, SshConfigProfileId,
+};
 use uuid::Uuid;
 
 use crate::algorithms::{
@@ -38,6 +40,9 @@ pub const MODERN_PROFILE_ID: SshConfigProfileId =
 /// Stable id of the built-in "Legacy network gear" profile.
 pub const LEGACY_NETWORK_GEAR_PROFILE_ID: SshConfigProfileId =
     SshConfigProfileId(Uuid::from_u128(0x7f2d_a8c1_5b3e_4c6a_9d10_0000_0000_0002));
+/// Id given to the profile built from a session's inline override; never a saved profile.
+pub const INLINE_PROFILE_ID: SshConfigProfileId =
+    SshConfigProfileId(Uuid::from_u128(0x7f2d_a8c1_5b3e_4c6a_9d10_0000_0000_0003));
 
 /// Ordered algorithm preferences for one SSH connection. Order is the negotiation preference
 /// (first entry wins when the server supports it); every list must be non-empty.
@@ -59,6 +64,7 @@ pub struct AlgorithmProfile {
 impl AlgorithmProfile {
     pub const MODERN_NAME: &'static str = "Modern";
     pub const LEGACY_NETWORK_GEAR_NAME: &'static str = "Legacy network gear";
+    pub const INLINE_NAME: &'static str = "Session override";
 
     /// The default profile: post-quantum hybrid and modern KEX first, AEAD ciphers, ETM MACs,
     /// no compression, no legacy algorithms.
@@ -212,8 +218,8 @@ impl AlgorithmProfile {
     /// returns per-name diagnostics for anything unknown, unavailable, duplicated, empty or
     /// legacy-without-opt-in. Persist the stored profile only when this returns `Ok`.
     ///
-    /// The stored model has a single `compression` flag: `true` becomes
-    /// `zlib@openssh.com, zlib, none` and `false` becomes `none`.
+    /// The stored compression list is validated like the other lists: `none` is a valid entry,
+    /// and an old on/off flag was already turned into its canonical list on load.
     pub fn from_core(stored: &StoredProfile) -> Result<Self, ProfileError> {
         let mut issues = Vec::new();
         let allow = stored.allow_legacy;
@@ -221,6 +227,7 @@ impl AlgorithmProfile {
         let host_key = resolve_names(&stored.host_key_algorithms, allow, &mut issues);
         let cipher = resolve_names(&stored.ciphers, allow, &mut issues);
         let mac = resolve_names(&stored.macs, allow, &mut issues);
+        let compression = resolve_names(&stored.compression, allow, &mut issues);
         if issues.is_empty() {
             Ok(Self {
                 id: stored.id,
@@ -229,15 +236,7 @@ impl AlgorithmProfile {
                 host_key,
                 cipher,
                 mac,
-                compression: if stored.compression {
-                    vec![
-                        CompressionAlgo::ZlibOpenssh,
-                        CompressionAlgo::Zlib,
-                        CompressionAlgo::Uncompressed,
-                    ]
-                } else {
-                    vec![CompressionAlgo::Uncompressed]
-                },
+                compression,
                 allow_legacy: allow,
             })
         } else {
@@ -248,7 +247,7 @@ impl AlgorithmProfile {
         }
     }
 
-    /// The persisted form. `compression` is `true` when any compression algorithm is listed.
+    /// The persisted form, every list in preference order.
     pub fn to_core(&self) -> StoredProfile {
         fn names<A: SshAlgorithm>(list: &[A]) -> Vec<String> {
             list.iter().map(|a| a.name().to_owned()).collect()
@@ -260,10 +259,7 @@ impl AlgorithmProfile {
             host_key_algorithms: names(&self.host_key),
             ciphers: names(&self.cipher),
             macs: names(&self.mac),
-            compression: self
-                .compression
-                .iter()
-                .any(|c| *c != CompressionAlgo::Uncompressed),
+            compression: names(&self.compression),
             allow_legacy: self.allow_legacy,
             schema_version: StoredProfile::SCHEMA_VERSION,
         }
@@ -500,12 +496,73 @@ impl ProfileLibrary {
     }
 }
 
+impl TryFrom<&InlineAlgorithms> for AlgorithmProfile {
+    type Error = ProfileError;
+
+    /// A session's inline override, validated like a saved profile ([`Self::from_core`]) and
+    /// given the stable [`INLINE_PROFILE_ID`].
+    fn try_from(inline: &InlineAlgorithms) -> Result<Self, ProfileError> {
+        Self::from_core(&StoredProfile {
+            id: INLINE_PROFILE_ID,
+            name: AlgorithmProfile::INLINE_NAME.to_owned(),
+            kex: inline.kex.clone(),
+            host_key_algorithms: inline.host_key_algorithms.clone(),
+            ciphers: inline.ciphers.clone(),
+            macs: inline.macs.clone(),
+            compression: StoredProfile::compression_for(inline.compression),
+            allow_legacy: inline.allow_legacy,
+            schema_version: StoredProfile::SCHEMA_VERSION,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use russh::kex;
 
     use super::*;
     use crate::algorithms::IssueKind;
+
+    fn inline_of(profile: &AlgorithmProfile) -> InlineAlgorithms {
+        let stored = profile.to_core();
+        InlineAlgorithms {
+            compression: stored.compression_enabled(),
+            kex: stored.kex,
+            host_key_algorithms: stored.host_key_algorithms,
+            ciphers: stored.ciphers,
+            macs: stored.macs,
+            allow_legacy: stored.allow_legacy,
+        }
+    }
+
+    #[test]
+    fn an_inline_override_becomes_a_validated_profile() {
+        let modern = AlgorithmProfile::modern();
+        let mut inline = inline_of(&modern);
+        inline.compression = true;
+        let profile = AlgorithmProfile::try_from(&inline).expect("valid");
+        assert_eq!(profile.id, INLINE_PROFILE_ID);
+        assert!(!AlgorithmProfile::is_builtin(profile.id));
+        assert_eq!(profile.kex, modern.kex);
+        assert_eq!(profile.cipher, modern.cipher);
+        assert_eq!(profile.compression[0], CompressionAlgo::ZlibOpenssh);
+    }
+
+    #[test]
+    fn an_inline_override_is_rejected_like_a_saved_profile() {
+        let mut inline = inline_of(&AlgorithmProfile::modern());
+        inline.ciphers.push("rot13".into());
+        let err = AlgorithmProfile::try_from(&inline).expect_err("unknown cipher");
+        assert!(err.issues.iter().any(|i| i.name == "rot13"));
+
+        let mut legacy = inline_of(&AlgorithmProfile::modern());
+        legacy.kex.push("diffie-hellman-group1-sha1".into());
+        assert!(AlgorithmProfile::try_from(&legacy).is_err());
+        legacy.allow_legacy = true;
+        assert!(AlgorithmProfile::try_from(&legacy).is_ok());
+
+        assert!(AlgorithmProfile::try_from(&InlineAlgorithms::default()).is_err());
+    }
 
     fn stored(name: &str) -> StoredProfile {
         AlgorithmProfile {
@@ -768,16 +825,61 @@ mod tests {
     }
 
     #[test]
-    fn stored_compression_flag_maps_to_algorithm_lists() {
+    fn stored_compression_list_keeps_names_and_order() {
         let mut profile = stored("z");
-        profile.compression = true;
+        profile.compression = vec!["zlib".into(), "none".into(), "zlib@openssh.com".into()];
         let typed = AlgorithmProfile::from_core(&profile).expect("valid");
-        assert_eq!(typed.compression[0], CompressionAlgo::ZlibOpenssh);
-        assert!(typed.to_core().compression);
-        profile.compression = false;
-        let typed = AlgorithmProfile::from_core(&profile).expect("valid");
-        assert_eq!(typed.compression, [CompressionAlgo::Uncompressed]);
-        assert!(!typed.to_core().compression);
+        assert_eq!(
+            typed.compression,
+            [
+                CompressionAlgo::Zlib,
+                CompressionAlgo::Uncompressed,
+                CompressionAlgo::ZlibOpenssh
+            ]
+        );
+        assert_eq!(typed.to_core().compression, profile.compression);
+        let preferred = typed.to_preferred().expect("valid");
+        let wire: Vec<&str> = preferred.compression.iter().map(AsRef::as_ref).collect();
+        assert_eq!(wire, ["zlib", "none", "zlib@openssh.com"]);
+    }
+
+    #[test]
+    fn stored_compression_is_validated_like_the_other_lists() {
+        let mut profile = stored("z");
+        let problem = |names: &[&str], profile: &mut StoredProfile| {
+            profile.compression = names.iter().map(|n| (*n).to_owned()).collect();
+            let err = AlgorithmProfile::from_core(profile).expect_err("invalid");
+            assert!(
+                err.issues
+                    .iter()
+                    .all(|i| i.kind == crate::algorithms::AlgorithmKind::Compression)
+            );
+            err.issues[0].problem.clone()
+        };
+        assert_eq!(problem(&["lz4"], &mut profile), IssueKind::Unknown);
+        assert_eq!(
+            problem(&["zlib", "zlib"], &mut profile),
+            IssueKind::Duplicate
+        );
+        assert_eq!(problem(&[], &mut profile), IssueKind::Empty);
+        assert_eq!(problem(&[""], &mut profile), IssueKind::Unknown);
+    }
+
+    #[test]
+    fn a_profile_file_with_the_old_compression_flag_converts_both_ways() {
+        let current = toml::to_string(&stored("old")).expect("serialize");
+        let list = "compression = [\"none\"]";
+        assert!(current.contains(list), "{current}");
+        for (flag, first) in [
+            ("true", CompressionAlgo::ZlibOpenssh),
+            ("false", CompressionAlgo::Uncompressed),
+        ] {
+            let old = current.replace(list, &format!("compression = {flag}"));
+            let loaded: StoredProfile = toml::from_str(&old).expect("old file loads");
+            let typed = AlgorithmProfile::from_core(&loaded).expect("valid");
+            assert_eq!(typed.compression[0], first);
+            assert_eq!(typed.to_core().compression_enabled(), flag == "true");
+        }
     }
 
     #[test]

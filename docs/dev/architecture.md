@@ -9,7 +9,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | Path | What lives there |
 | --- | --- |
 | `crates/transitus-core` | Domain model (sessions, folders, profiles, button bars, broadcast groups), TOML storage with atomic writes, backups, a cross-process lock and a polling watcher, settings and the admin policy overlay, redacting logging and `Secret<T>`, `AppPaths` and portable mode, the pure broadcast and variable logic |
-| `crates/transitus-vault` | Credential vault: random data key, key slots wrapped by an Argon2id master password or the OS keyring, XChaCha20-Poly1305 entries. See the [vault page](../user/vault.md) |
+| `crates/transitus-vault` | Credential vault: random data key, key slots wrapped by an Argon2id master password or the OS keyring, XChaCha20-Poly1305 entries, crash-safe data key rotation. See the [vault page](../user/vault.md) |
 | `crates/transitus-smartcard` | Shared PC/SC and PKCS#11 service, module discovery, the PIN prompt trait |
 | `crates/transitus-term` | Terminal engine: grid, scrollback, reflow, Unicode width, VT parser, the escape-sequence security gate, session logging, the regex highlight engine |
 | `crates/transitus-proto` | The `Transport` trait, connection lifecycle and reconnect, the keepalive scheduler, a reusable `MockTransport` |
@@ -74,7 +74,7 @@ The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispa
 
 ### Updates
 
-`transitus-update` owns the update lifecycle in one `UpdateService`: a worker thread runs checks, downloads and installs in turn, and the app only renders its `UpdateStatus` and forwards user actions as commands. [`crates/transitus-app/src/updates/`](../../crates/transitus-app/src/updates/) is the app side. It starts the service, tells it what is open (sessions, RDP, VNC, scripts, transfers) so that an install waits for the last session, draws the status bar indicator and the update dialog, and carries out a restart after the GUI loop ends. Policy is enforced in the service, never by hiding UI. A check verifies the manifest signature, so an unsigned version is never announced, and the asset hash in the signed manifest is the only thing that decides what is installed. A portable or AppImage update is swapped in place with a rollback copy and a start marker (`health.rs`) that asks to roll back after three failed starts. An MSI is handed to `msiexec` and a helper relaunches the app unelevated. `transitus --check-for-updates` and `transitus --rollback-update` run in `main.rs` before the GUI starts. The user and admin pages are [Updates](../user/updates.md) and [Update check policy](../admin/update-check-policy.md), and the two-build test is [`scripts/update-e2e/`](../../scripts/update-e2e/README.md)
+`transitus-update` owns the update lifecycle in one `UpdateService`: a worker thread runs checks, downloads and installs in turn, and the app only renders its `UpdateStatus` and forwards user actions as commands. [`crates/transitus-app/src/updates/`](../../crates/transitus-app/src/updates/) is the app side. It starts the service, tells it what is open (sessions, RDP, VNC, scripts, transfers) so that an install waits for the last session, draws the status bar indicator and the update dialog, and carries out a restart after the GUI loop ends. Policy is enforced in the service, never by hiding UI. A check verifies the manifest signature, so an unsigned version is never announced, and the asset hash in the signed manifest is the only thing that decides what is installed. A portable or AppImage update is swapped in place with a rollback copy and a start marker (`health.rs`) that asks to roll back after three failed starts. An MSI is handed to `msiexec` and a helper relaunches the app unelevated. `transitus --check-for-updates` and `transitus --rollback-update` run in `main.rs` before the GUI starts. The user and admin pages are [Updates](../user/updates.md) and [Update check policy](../admin/update-check-policy.md), and the two-build test, a local release check that CI does not run, is [`scripts/update-e2e/`](../../scripts/update-e2e/README.md)
 
 ### Threads
 
@@ -86,6 +86,8 @@ The UI runs on iced's loop. Connections run as tokio tasks. An RDP session and e
 | --- | --- | --- |
 | `SecurityGate` | `transitus-term/src/gate.rs`, `security_gate.rs` | Host-initiated actions are decided by policy, bounded and fail closed |
 | `Secret<T>` and `ResolvedString` | `transitus-core` | A secret prints and serialises as `[REDACTED]`, and is wiped on drop |
+| `Vault::rotate_dek` | `transitus-vault/src/rotate.rs` (protocol in the module docs) | A new data key re-encrypts every entry and is wrapped for every slot, entry backups are purged, and the old key opens nothing in the folder afterwards. A crash at any step leaves every entry readable with any slot and a re-run finishes it; entry writes share the `vault.toml` lock and refuse a stale key (`KeyChanged`). Copies made before the rotation keep their own snapshot |
+| `Vault::list_labels` / `set_label` | `transitus-vault/src/{entry,vault}.rs` | An entry's display label is a second sealed blob (`Purpose::EntryLabel`, bound to the entry id, same DEK) in `EntryRecord.label`, omitted while unset so unlabelled records keep the schema 1 shape and old records load unchanged; builds without labels refuse a labelled record (`deny_unknown_fields`). `list_labels` decrypts label blobs only (an unreadable label is `None`); `set_label` re-seals only that blob and is refused during an unfinished rotation. Rotation re-encrypts the label with its entry. The native export carries labels in an optional section after the credentials, left out when none has a label |
 | Admin policy overlay | `transitus-core/src/settings/` | Policy wins over user settings and is enforced at resolution time |
 | `HostKeyVerifier`, certificate and identity pins | `transitus-ssh`, `transitus-rdp`, `transitus-rfb` | Nothing is trusted silently; a changed identity is refused unless the user verifies it, and an admin can remove that option |
 | Capability manifest and scoped tokens | `transitus-script` | A script gets only what it lists; the local API checks a token on every connection |
@@ -100,7 +102,8 @@ Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus co
 - russh and ssh-key parse buffers, including keyboard-interactive answers handed to russh
 - the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (reported upstream; Transitus never `Debug`-prints the connector)
 - ctap-hid-fido2 copies the FIDO PIN into unwiped buffers
-- `read_frame` in the local API grows a `Vec` for each request line, so a realloc can leave an earlier, unwiped copy of an `rpc.authenticate` line
+
+The local API's line reader is not on this list: `read_frame` grows its request buffer by copying into a larger one and wiping the old one, so the server never leaves an earlier copy of an `rpc.authenticate` line behind.
 
 ## Extension seams
 
@@ -125,4 +128,4 @@ Transitus is English only. Every user-facing string of the GUI lives in one modu
 
 ## Testing approach
 
-Plain types carry the behaviour and have unit tests; the iced glue is thin. Protocol crates test against in-process servers (an in-process russh and SFTP server, mock RFB servers, a fake serial backend) and a reusable `MockTransport`. Real-server interop (OpenSSH, MIT Kerberos, xrdp, x11vnc, wayvnc) runs in Docker from `scripts/` and in scheduled CI jobs. Parsers of untrusted input have cargo-fuzz targets. See [Build, test and package](build.md)
+Plain types carry the behaviour and have unit tests; the iced glue is thin. Protocol crates test against in-process servers (an in-process russh and SFTP server, mock RFB servers, a fake serial backend) and a reusable `MockTransport`. Real-server interop (OpenSSH, MIT Kerberos, xrdp, x11vnc, wayvnc) runs in Docker from `scripts/` and in the interop CI jobs on merge requests that touch the crate. Parsers of untrusted input have cargo-fuzz targets. See [Build, test and package](build.md)

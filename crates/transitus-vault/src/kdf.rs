@@ -5,7 +5,7 @@ use crate::error::{Result, VaultError};
 use crate::key::{KEY_LEN, KeyMaterial};
 
 /// Salt length for every Argon2id derivation; stored in the header next to the parameters.
-pub(crate) const SALT_LEN: usize = 16;
+pub const SALT_LEN: usize = 16;
 
 /// Argon2id cost parameters. They are stored in every master-password key slot's header, so
 /// raising [`KdfParams::RECOMMENDED`] later only affects newly wrapped slots and never breaks
@@ -27,8 +27,8 @@ impl KdfParams {
     /// spending ~4x the 46/1 cost per guess stays well under a second even on hardware 10x
     /// slower. Memory matches RFC 9106's memory-constrained recommendation (64 MiB, t=3);
     /// `p=1` because the `argon2` crate runs lanes sequentially without its `parallel`
-    /// feature, so extra lanes would add latency without adding attacker cost. Re-run
-    /// `kdf::tests::calibrate` before changing.
+    /// feature, so extra lanes would add latency without adding attacker cost. Re-measure unlock
+    /// latency in a release build before changing.
     pub const RECOMMENDED: Self = Self {
         m_cost_kib: 64 * 1024,
         t_cost: 3,
@@ -42,7 +42,8 @@ impl KdfParams {
     const MAX_T_COST: u32 = 10;
     const MAX_P_COST: u32 = 16;
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    /// Fails with [`VaultError::MalformedHeader`] unless every parameter is within bounds.
+    pub fn validate(&self) -> Result<()> {
         let in_bounds = (1..=Self::MAX_P_COST).contains(&self.p_cost)
             && (1..=Self::MAX_T_COST).contains(&self.t_cost)
             && (8 * self.p_cost..=Self::MAX_M_COST_KIB).contains(&self.m_cost_kib);
@@ -147,28 +148,6 @@ mod tests {
                 over.validate(),
                 Err(VaultError::MalformedHeader(_))
             ));
-        }
-    }
-
-    /// Calibration aid, not a correctness test: `cargo test -p transitus-vault --release --
-    /// --ignored calibrate --nocapture` prints unlock latency for both OWASP options.
-    #[test]
-    #[ignore = "timing report for manual Argon2 calibration; run in --release"]
-    fn calibrate() {
-        let owasp_19 = KdfParams {
-            m_cost_kib: 19 * 1024,
-            t_cost: 2,
-            p_cost: 1,
-        };
-        let owasp_46 = KdfParams {
-            m_cost_kib: 46 * 1024,
-            t_cost: 1,
-            p_cost: 1,
-        };
-        for params in [owasp_19, owasp_46, KdfParams::RECOMMENDED] {
-            let start = std::time::Instant::now();
-            params.derive(b"password", &[0; SALT_LEN]).expect("derive");
-            println!("{params:?}: {:?}", start.elapsed());
         }
     }
 }

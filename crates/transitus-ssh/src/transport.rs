@@ -206,48 +206,12 @@ fn live_control(slot: &Weak<Mutex<Option<Live>>>) -> Option<SessionControl> {
     live.as_ref().map(|live| live.control.clone())
 }
 
-/// Bytes for a custom keepalive payload. Key names cover what keepalive profiles use; an
-/// unknown name is an error rather than a silently wrong byte.
+/// Bytes for a custom keepalive payload. Key names are the button bar key names; an unknown
+/// name is an error rather than a silently wrong byte.
 pub fn keepalive_bytes(payload: &KeepaliveSequence) -> Result<Vec<u8>, TransportError> {
-    match payload {
-        KeepaliveSequence::Text(text) => Ok(text.clone().into_bytes()),
-        KeepaliveSequence::Keys(keys) => {
-            let mut bytes = Vec::new();
-            for key in keys {
-                let encoded = key_bytes(key).ok_or_else(|| {
-                    TransportError::Keepalive(format!("unknown keepalive key `{key}`"))
-                })?;
-                bytes.extend_from_slice(&encoded);
-            }
-            Ok(bytes)
-        }
-    }
-}
-
-fn key_bytes(name: &str) -> Option<Vec<u8>> {
-    let lower = name.to_ascii_lowercase();
-    let fixed: &[u8] = match lower.as_str() {
-        "enter" | "return" => b"\r",
-        "tab" => b"\t",
-        "escape" | "esc" => b"\x1b",
-        "space" => b" ",
-        "backspace" => b"\x7f",
-        "nul" | "null" => b"\0",
-        _ => {
-            if let Some(letter) = lower.strip_prefix("ctrl+")
-                && let [byte] = letter.as_bytes()
-                && byte.is_ascii_lowercase()
-            {
-                return Some(vec![byte & 0x1f]);
-            }
-            let mut chars = name.chars();
-            return match (chars.next(), chars.next()) {
-                (Some(ch), None) => Some(ch.to_string().into_bytes()),
-                _ => None,
-            };
-        }
-    };
-    Some(fixed.to_vec())
+    payload
+        .to_bytes()
+        .map_err(|err| TransportError::Keepalive(err.to_string()))
 }
 
 /// Parses `[user@]host[:port]`, `[user@][v6-addr]:port` or a bare IPv6 address.
@@ -467,5 +431,16 @@ mod tests {
             b"\r\x03\x1bx"
         );
         assert!(keepalive_bytes(&KeepaliveSequence::Keys(vec!["Hyper".into()])).is_err());
+    }
+
+    #[test]
+    fn keepalive_keys_accept_aliases_and_navigation_keys() {
+        let bytes = |name: &str| keepalive_bytes(&KeepaliveSequence::Keys(vec![name.into()]));
+        assert_eq!(bytes("return").unwrap(), b"\r");
+        assert_eq!(bytes("escape").unwrap(), b"\x1b");
+        assert_eq!(bytes("null").unwrap(), b"\0");
+        assert_eq!(bytes("backspace").unwrap(), b"\x7f");
+        assert_eq!(bytes("up").unwrap(), b"\x1b[A");
+        assert_eq!(bytes("F5").unwrap(), b"\x1b[15~");
     }
 }

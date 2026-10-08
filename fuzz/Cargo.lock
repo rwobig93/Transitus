@@ -2035,6 +2035,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3068,6 +3077,7 @@ name = "transitus-core"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "semver",
  "serde",
  "tempfile",
  "thiserror",
@@ -3110,15 +3120,14 @@ dependencies = [
 name = "transitus-import"
 version = "0.1.0"
 dependencies = [
- "argon2",
  "base64ct",
  "cbc",
- "chacha20poly1305",
  "des",
- "getrandom 0.4.3",
+ "quick-xml",
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "thiserror",
  "tracing",
  "transitus-core",
@@ -3203,6 +3212,7 @@ dependencies = [
  "keyring",
  "region",
  "serde",
+ "subtle",
  "thiserror",
  "tracing",
  "transitus-core",

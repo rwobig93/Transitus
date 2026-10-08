@@ -16,6 +16,11 @@ pub mod vt_parser;
 #[path = "../../crates/transitus-ssh/src/scp/wire/mod.rs"]
 pub mod scp_wire;
 
+pub mod import_native;
+pub mod import_putty;
+pub mod import_remmina;
+pub mod import_securecrt;
+pub mod import_securecrt_xml;
 pub mod rdp_smartcard_decode;
 pub mod ssh_known_hosts;
 pub mod ssh_proxy;
@@ -43,6 +48,8 @@ pub mod known_hosts;
 #[path = "../../crates/transitus-ssh/src/proxy.rs"]
 #[allow(dead_code)]
 pub mod proxy;
+#[path = "../../crates/transitus-ssh/src/socks5_wire.rs"]
+pub mod socks5_wire;
 
 // The reduced modules are small files next to this one that point at the owning crate's sources
 // (the `#[path]` of a module in an inline `mod { }` here would name directories that do not exist).

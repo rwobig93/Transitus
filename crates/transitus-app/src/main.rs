@@ -34,13 +34,28 @@ use std::process::ExitCode;
 use transitus_core::build_info::VersionFlag;
 use transitus_core::logging;
 use transitus_core::paths::AppPaths;
-use transitus_core::settings::LogLevel;
+use transitus_core::settings::{
+    self, EffectiveSettings, LockedFields, LogLevel, PolicyIssue, SettingsError,
+};
 
 /// Resolves the app's directories and creates them.
 fn prepare_paths() -> Result<AppPaths, String> {
     let paths = AppPaths::resolve().map_err(|err| err.to_string())?;
     paths.ensure_all().map_err(|err| err.to_string())?;
     Ok(paths)
+}
+
+/// The log level to start with: the effective one (admin policy over user over default), or the
+/// default when the settings cannot be loaded.
+fn startup_log_level(
+    loaded: Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
+) -> tracing::Level {
+    loaded
+        .map_or_else(
+            |_| LogLevel::default(),
+            |(effective, _locked, _issues)| effective.log_level,
+        )
+        .to_tracing_level()
 }
 
 fn main() -> ExitCode {
@@ -71,7 +86,8 @@ fn main() -> ExitCode {
     };
 
     // Keep the guard alive: it flushes buffered log lines when dropped.
-    let _log_guard = match logging::init(paths.log_dir(), LogLevel::default().to_tracing_level()) {
+    let startup_level = startup_log_level(settings::load_effective(paths.config_dir()));
+    let _log_guard = match logging::init(paths.log_dir(), startup_level) {
         Ok((guard, _handle)) => Some(guard),
         Err(err) => {
             eprintln!("transitus: logging is disabled: {err}");
@@ -110,5 +126,52 @@ fn main() -> ExitCode {
             eprintln!("transitus: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+
+    use super::*;
+
+    fn resolved(
+        policy: &AdminPolicy,
+        user_level: LogLevel,
+    ) -> Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError> {
+        let user = UserSettings {
+            log_level: user_level,
+            ..UserSettings::default()
+        };
+        let (effective, locked) = resolve_settings(policy, Some(&user), &UserSettings::default());
+        Ok((effective, locked, Vec::new()))
+    }
+
+    #[test]
+    fn startup_log_level_follows_the_user_setting() {
+        let loaded = resolved(&AdminPolicy::default(), LogLevel::Debug);
+
+        assert_eq!(startup_log_level(loaded), tracing::Level::DEBUG);
+    }
+
+    #[test]
+    fn startup_log_level_lets_the_admin_policy_win() {
+        let policy = AdminPolicy {
+            log_level: Some(LogLevel::Error),
+            ..AdminPolicy::default()
+        };
+        let loaded = resolved(&policy, LogLevel::Trace);
+
+        assert_eq!(startup_log_level(loaded), tracing::Level::ERROR);
+    }
+
+    #[test]
+    fn startup_log_level_falls_back_to_the_default_on_a_settings_error() {
+        let loaded = Err(SettingsError::Io(std::io::Error::other("unreadable")));
+
+        assert_eq!(
+            startup_log_level(loaded),
+            LogLevel::default().to_tracing_level()
+        );
     }
 }

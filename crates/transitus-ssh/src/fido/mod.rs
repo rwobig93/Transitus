@@ -19,7 +19,8 @@
 //! - [`verify_assertion`] - validates an assertion (relying party, UP/UV flags, no extension
 //!   data, signature verifies against the key) and assembles the SSH signature blob.
 //! - [`CounterStore`] - rejects signature counters that do not strictly increase (cloned or
-//!   replayed authenticators); [`MemoryCounterStore`] is the in-process implementation.
+//!   replayed authenticators); [`MemoryCounterStore`] is the in-process implementation and
+//!   [`FileCounterStore`] the one that survives restarts.
 //! - [`FidoSigner`] - the [`SshSigner`] registered with
 //!   [`AuthRegistry::register_signer`](crate::auth::AuthRegistry::register_signer). Keys come
 //!   from on-disk `id_*_sk` stubs, vault entries (for example an imported resident key) or
@@ -35,12 +36,15 @@
 //! Nothing here logs PINs, key handles, signatures or authenticator data; only counters and
 //! flags appear in errors.
 
+mod counters;
 #[cfg(any(target_os = "linux", windows))]
 pub mod linux_hid;
 #[cfg(windows)]
 pub mod windows_hid;
 #[cfg(windows)]
 pub mod windows_webauthn;
+
+pub use counters::FileCounterStore;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -606,8 +610,22 @@ pub trait CounterStore: Send + Sync {
     fn check_and_record(&self, credential: &[u8; 32], counter: u32) -> Result<(), FidoError>;
 }
 
+/// The shared counter rule: a counter staying at zero is accepted, otherwise it must exceed
+/// the `previous` one.
+fn check_counter(previous: u32, counter: u32) -> Result<(), FidoError> {
+    let unsupported = previous == 0 && counter == 0;
+    if !unsupported && counter <= previous {
+        return Err(FidoError::CounterNotIncreasing {
+            previous,
+            current: counter,
+        });
+    }
+    Ok(())
+}
+
 /// In-process [`CounterStore`]. Share one instance (one `Arc`) across every session of the
-/// application so counters are compared across connections; it does not survive restarts.
+/// application so counters are compared across connections; it does not survive restarts
+/// (see [`FileCounterStore`]).
 #[derive(Debug, Default)]
 pub struct MemoryCounterStore {
     counters: std::sync::Mutex<HashMap<[u8; 32], u32>>,
@@ -635,13 +653,7 @@ impl CounterStore for MemoryCounterStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(&previous) = counters.get(credential) {
-            let unsupported = previous == 0 && counter == 0;
-            if !unsupported && counter <= previous {
-                return Err(FidoError::CounterNotIncreasing {
-                    previous,
-                    current: counter,
-                });
-            }
+            check_counter(previous, counter)?;
         }
         counters.insert(*credential, counter);
         Ok(())
@@ -703,6 +715,9 @@ pub struct FidoSigner {
     authenticator: Arc<dyn FidoAuthenticator>,
     counters: Arc<dyn CounterStore>,
     loaded: Mutex<Option<Vec<LoadedSkKey>>>,
+    /// Held from the assertion to the counter check so counters are recorded in the order the
+    /// device produced them; the store's own atomicity guards across signers.
+    signing: Mutex<()>,
 }
 
 impl FidoSigner {
@@ -717,6 +732,7 @@ impl FidoSigner {
             authenticator,
             counters,
             loaded: Mutex::new(None),
+            signing: Mutex::new(()),
         }
     }
 
@@ -859,6 +875,7 @@ impl FidoSigner {
         key: &SkKey,
         message: &[u8],
     ) -> Result<Vec<u8>, FidoError> {
+        let _signing = self.signing.lock().await;
         let response = self.assert(context, key, message).await?;
         let verified = verify_assertion(key, message, &response)?;
         self.counters

@@ -57,11 +57,11 @@ use iced::widget::space;
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
 use transitus_core::model::{Session, SessionId};
-use transitus_core::settings::{EffectiveSettings, LockedFields};
+use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
-use transitus_ssh::fido::MemoryCounterStore;
+use transitus_ssh::fido::FileCounterStore;
 use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier,
 };
@@ -262,6 +262,20 @@ impl Sessions {
         self.tracker = Some(tracker);
     }
 
+    /// The host key policy the verifier enforces: the defaults, then the user's choices, then the
+    /// admin policy, which wins.
+    fn host_key_policy(effective: &EffectiveSettings) -> HostKeyPolicy {
+        let overlay = |layer: SshHostKeySettings| HostKeyPolicyOverlay {
+            tofu: layer.tofu,
+            strict_kex_required: layer.strict_kex_required,
+            allow_legacy_hostkey_algos: layer.allow_legacy_hostkey_algos,
+        };
+        HostKeyPolicy::resolve(
+            &overlay(effective.ssh_host_key_user),
+            &overlay(effective.ssh_host_key_admin),
+        )
+    }
+
     /// Connects for real: the known_hosts store in `data_dir` with one verifier for every
     /// connection and hop (5-2), one FIDO counter store (5-13), the vault when unlocked.
     pub fn open_system(
@@ -274,12 +288,10 @@ impl Sessions {
         let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
             data_dir,
         )));
-        // No host key settings exist in 2-3 yet: defaults (TOFU on, strict KEX warned).
-        let none = HostKeyPolicyOverlay::default();
         // 7-16: the admin policy that forbids accepting a changed host key.
         let forbid_changed = effective.forbid_changed_identity_update;
         let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
-            .with_policy(HostKeyPolicy::resolve(&none, &none))
+            .with_policy(Self::host_key_policy(effective))
             .with_forbid_changed_key_override(forbid_changed);
         self.prompts.set_forbid_changed_update(forbid_changed);
         if let Some(openssh) = ReadOnlyKnownHosts::openssh_user() {
@@ -293,7 +305,7 @@ impl Sessions {
             auth: AuthFactory {
                 sources: AuthSources::system(),
                 vault,
-                counters: Arc::new(MemoryCounterStore::new()),
+                counters: Arc::new(FileCounterStore::new(data_dir)),
                 pkcs11_module: effective.pkcs11_module_path.clone(),
             },
             serial_ports: SerialPorts::System,
@@ -959,7 +971,9 @@ impl Sessions {
             workspace::Event::LayoutRestored => self.restore(window, effective, locked, windows),
             workspace::Event::TabDraggedOut { .. } => Effects::none(),
             // Remote displays belong to `rdp_session` (7-2).
-            workspace::Event::RemoteDisplay { .. } => Effects::none(),
+            workspace::Event::RemoteDisplay { .. } | workspace::Event::KeyboardGained { .. } => {
+                Effects::none()
+            }
         }
     }
 

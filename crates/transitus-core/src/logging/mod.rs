@@ -27,13 +27,15 @@
 //!
 //! # Log rotation
 //!
-//! [`init::init`] rotates the log file **daily** via `tracing-appender`'s
-//! `rolling::daily`. `tracing-appender` has no built-in size-based rotation (only
+//! [`init::init`] rotates the log file **daily** on the UTC date, naming files
+//! `transitus.YYYY-MM-DD`. `tracing-appender` has no built-in size-based rotation (only
 //! minutely/hourly/daily/never), so "daily vs size-based" reduces to picking a time
 //! granularity; daily keeps the file count bounded to roughly one file per day of use, which
 //! is coarse enough to avoid excessive file counts for a desktop diagnostic log while still
-//! bounding the growth of any single file to one day of activity. Retention/cleanup of old
-//! rotated files is left to a future store-maintenance pass (out of scope here).
+//! bounding the growth of any single file to one day of activity. On unix a small writer in
+//! `init` does the rotation so it can set the file mode; on Windows `rolling::daily` is used.
+//! Retention/cleanup of old rotated files is left to a future store-maintenance pass (out of
+//! scope here).
 //!
 //! # Log directory and file permissions
 //!
@@ -43,17 +45,18 @@
 //!
 //! - creates it with mode `0700` on unix if it does not already exist;
 //! - forces the current day's log file to be created immediately (rather than lazily on
-//!   first write) and sets its mode to `0600` on unix.
+//!   first write) and sets the mode of every existing log file to `0600` on unix;
+//! - creates each file opened by a later *midnight rotation* with mode `0600` too, so a
+//!   long-running process has no permission gap on unix.
 //!
-//! This covers the file that is open for the lifetime of the process that calls
-//! [`init::init`]. `tracing-appender` opens each new rotated file internally with the
-//! platform default create mode (subject to umask) and does not expose a hook to set
-//! permissions at rotation time, so a file created by a *midnight rotation* during a
-//! long-running process only inherits the umask default, not an explicit `0600` - the
-//! `0700` directory permission remains the primary access-control boundary in that case,
-//! since other local users cannot traverse into the directory to open the file at all. On
-//! Windows, permissions are left to the per-user profile ACL of the resolved directory; no
+//! On Windows, permissions are left to the per-user profile ACL of the resolved directory; no
 //! extra ACL is applied here.
+//!
+//! # Noisy targets
+//!
+//! The graphics crates (`wgpu_hal`, `naga`, `wgpu_core`) are capped at WARN so their shader
+//! dumps do not flood the default INFO log; the measurements are documented on the cap list
+//! in `init`.
 //!
 //! # Log directory resolution
 //!

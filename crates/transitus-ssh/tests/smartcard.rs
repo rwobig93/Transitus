@@ -151,6 +151,35 @@ async fn softhsm_rsa_key_authenticates_after_one_pin_prompt() {
 }
 
 #[tokio::test]
+async fn softhsm_p521_key_authenticates_after_one_pin_prompt() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p5-p521",
+        "135790",
+        &[KeySpec::new(
+            KeyKind::P521,
+            "p521 auth",
+            1,
+            Exposure::PublicKey,
+        )],
+    );
+    let server = TestServer::start(key_server(token.keys.clone(), false)).await;
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["135790"])]);
+
+    let success = authenticate(&server, token_signer(hsm, &token), prompter.clone())
+        .await
+        .unwrap_or_else(|err| panic!("{err}; server log: {:?}", server.log()));
+
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    assert!(
+        server
+            .log_with("auth:publickey:")
+            .contains(&"auth:publickey:ecdsa-sha2-nistp521".to_owned())
+    );
+    assert_eq!(pin_prompts(&prompter), ["p5-p521"]);
+}
+
+#[tokio::test]
 async fn softhsm_ecdsa_keys_authenticate_on_both_curves() {
     let (hsm, _serial) = hsm!();
     for (kind, name) in [(KeyKind::P256, "p5-p256"), (KeyKind::P384, "p5-p384")] {
@@ -182,6 +211,7 @@ async fn softhsm_signatures_validate_against_the_public_key_for_every_scheme() {
             KeySpec::new(KeyKind::Rsa, "rsa", 1, Exposure::PublicKey),
             KeySpec::new(KeyKind::P256, "p256", 2, Exposure::PublicKey),
             KeySpec::new(KeyKind::P384, "p384", 3, Exposure::PublicKey),
+            KeySpec::new(KeyKind::P521, "p521", 4, Exposure::PublicKey),
         ],
     );
     let signer = token_signer(hsm, &token);
@@ -194,7 +224,7 @@ async fn softhsm_signatures_validate_against_the_public_key_for_every_scheme() {
     };
 
     let identities = signer.identities(&context).await.unwrap();
-    assert_eq!(identities.len(), 3);
+    assert_eq!(identities.len(), 4);
     // Discovery reads public objects only: no PIN was asked yet.
     assert!(pin_prompts(&prompter).is_empty());
 
@@ -235,6 +265,15 @@ async fn softhsm_signatures_validate_against_the_public_key_for_every_scheme() {
                     signature.algorithm(),
                     Algorithm::Ecdsa {
                         curve: EcdsaCurve::NistP384
+                    }
+                );
+            }
+            KeyData::Ecdsa(EcdsaPublicKey::NistP521(_)) => {
+                let signature = sign_and_verify(&signer, &context, identity, None).await;
+                assert_eq!(
+                    signature.algorithm(),
+                    Algorithm::Ecdsa {
+                        curve: EcdsaCurve::NistP521
                     }
                 );
             }

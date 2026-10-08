@@ -21,9 +21,9 @@ use transitus_display::{
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::TransportState;
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Credentials, Dialer, MemoryPinStore, MultiMonitor, RdpConfig,
-    RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision, TrustProblem, TrustPrompter,
-    UntrustedCertificate,
+    BoxFuture, CertificateTrust, Credentials, Dialer, Fingerprint, MemoryPinStore, MultiMonitor,
+    PinStore, RdpConfig, RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision,
+    TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 
 const STEP: Duration = Duration::from_secs(30);
@@ -98,14 +98,27 @@ fn start(
     prompter: Arc<Prompter>,
     reconnect: ReconnectPolicy,
 ) -> Session {
+    // The OS store and no pins: a self-signed certificate is never trusted on its own.
+    let trust = CertificateTrust::new(Arc::new(MemoryPinStore::default()));
+    start_with_trust(env, port, security, dialer, trust, prompter, reconnect)
+}
+
+fn start_with_trust(
+    env: &Env,
+    port: u16,
+    security: RdpSecurity,
+    dialer: Dialer,
+    trust: CertificateTrust,
+    prompter: Arc<Prompter>,
+    reconnect: ReconnectPolicy,
+) -> Session {
     let credentials = Credentials::new(&env.username, Secret::new(env.password.clone()));
     let mut config = RdpConfig::new(env.host.clone(), port, credentials);
     config.security = security;
     let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("framebuffer"));
     let session_env = SessionEnv {
         dialer,
-        // The OS store and no pins: a self-signed certificate is never trusted on its own.
-        trust: Arc::new(CertificateTrust::new(Arc::new(MemoryPinStore::default()))),
+        trust: Arc::new(trust),
         prompter,
         reconnect,
         scale_override: None,
@@ -246,6 +259,139 @@ async fn rdp_e2e_a_self_signed_certificate_without_a_pin_fails_closed() {
             .any(|e| matches!(e, RdpEvent::Error(text) if text.contains("rejected"))),
         "{events:?}"
     );
+    drop(s.session);
+}
+
+/// A pin store holding a fingerprint no real certificate has for the xrdp endpoint, so the
+/// server's certificate counts as changed.
+struct StalePin {
+    pins: Arc<MemoryPinStore>,
+    endpoint: String,
+    stale: Fingerprint,
+}
+
+impl StalePin {
+    fn seed(env: &Env) -> Self {
+        let pins = Arc::new(MemoryPinStore::default());
+        let endpoint = format!("{}:{}", env.host, env.tls_port);
+        let stale = Fingerprint::of(b"not the certificate of the test server");
+        pins.pin(&endpoint, stale).expect("seed the pin");
+        Self {
+            pins,
+            endpoint,
+            stale,
+        }
+    }
+
+    /// A fresh trust over the same pins (what the next app run builds from the stored file).
+    fn trust(&self) -> CertificateTrust {
+        CertificateTrust::new(self.pins.clone())
+    }
+
+    fn pinned(&self) -> Option<Fingerprint> {
+        self.pins.pinned(&self.endpoint).expect("read the pin")
+    }
+
+    fn start(&self, env: &Env, trust: CertificateTrust, prompter: Arc<Prompter>) -> Session {
+        start_with_trust(
+            env,
+            env.tls_port,
+            RdpSecurity::TlsOnly,
+            Dialer::tcp(env.host.clone(), env.tls_port),
+            trust,
+            prompter,
+            no_reconnect(),
+        )
+    }
+
+    /// Checks the one question asked named the stale pin; returns the certificate presented.
+    fn assert_changed(&self, prompter: &Prompter) -> Fingerprint {
+        let asked = prompter.asked();
+        assert_eq!(asked.len(), 1, "the user is asked exactly once: {asked:?}");
+        assert_eq!(
+            asked[0].problem,
+            TrustProblem::Changed { pinned: self.stale }
+        );
+        assert_eq!(asked[0].info.endpoint, self.endpoint);
+        assert_ne!(asked[0].info.fingerprint, self.stale);
+        asked[0].info.fingerprint
+    }
+}
+
+/// Asserts the session failed closed on a rejected certificate without ever connecting.
+fn assert_rejected(events: &[RdpEvent]) {
+    let states: Vec<_> = events.iter().filter_map(state).collect();
+    assert!(!states.contains(&TransportState::Connected), "{events:?}");
+    assert!(
+        matches!(states.last(), Some(TransportState::Failed(_))),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, RdpEvent::Error(text) if text.contains("rejected"))),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
+async fn rdp_e2e_a_changed_certificate_is_reported_with_the_old_pin_and_rejecting_keeps_it() {
+    let env = env();
+    let stale = StalePin::seed(&env);
+    let prompter = Prompter::new(TrustDecision::Reject);
+    let mut s = stale.start(&env, stale.trust(), prompter.clone());
+
+    let events = drain(&mut s.events).await;
+
+    assert_rejected(&events);
+    stale.assert_changed(&prompter);
+    assert_eq!(stale.pinned(), Some(stale.stale), "the old pin is kept");
+    drop(s.session);
+}
+
+#[tokio::test]
+#[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
+async fn rdp_e2e_accepting_a_changed_certificate_replaces_the_pin() {
+    let env = env();
+    let stale = StalePin::seed(&env);
+    let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+    let mut s = stale.start(&env, stale.trust(), prompter.clone());
+
+    connected(&mut s.events).await;
+
+    let presented = stale.assert_changed(&prompter);
+    assert_eq!(
+        stale.pinned(),
+        Some(presented),
+        "the new pin replaces the old"
+    );
+    s.session.disconnect();
+    drain(&mut s.events).await;
+
+    // The next run starts from the stored pin: it matches, so nobody is asked.
+    let again = Prompter::new(TrustDecision::Reject);
+    let mut s = stale.start(&env, stale.trust(), again.clone());
+    connected(&mut s.events).await;
+    assert!(again.asked().is_empty(), "{:?}", again.asked());
+    s.session.disconnect();
+    drain(&mut s.events).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
+async fn rdp_e2e_a_policy_forbidding_certificate_updates_keeps_the_old_pin() {
+    let env = env();
+    let stale = StalePin::seed(&env);
+    let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+    let trust = stale.trust().with_forbid_changed_update(true);
+    let mut s = stale.start(&env, trust, prompter.clone());
+
+    let events = drain(&mut s.events).await;
+
+    assert_rejected(&events);
+    stale.assert_changed(&prompter);
+    assert_eq!(stale.pinned(), Some(stale.stale), "the old pin is kept");
     drop(s.session);
 }
 
@@ -573,9 +719,9 @@ fn monitor(x: i32, y: i32, width: u32, height: u32, scale: f32, primary: bool) -
 }
 
 /// 7-3: a 1024x768 primary and an 800x600 monitor at 150 % to its left, 100 px higher (a
-/// vertically offset, mixed-scale arrangement with a negative position). The session connects
-/// with the primary alone, sends the two-monitor layout once display control opens, the
-/// desktop grows to the bounding box, and each monitor's framebuffer shows its part of it.
+/// vertically offset, mixed-scale arrangement with a negative position). The session announces
+/// both monitors while connecting, so the desktop starts at the bounding box, and each
+/// monitor's framebuffer shows its part of it.
 #[tokio::test]
 #[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
 async fn rdp_e2e_a_multi_monitor_layout_fills_each_monitors_framebuffer() {
@@ -622,8 +768,8 @@ async fn rdp_e2e_a_multi_monitor_layout_fills_each_monitors_framebuffer() {
     .await;
     assert_eq!(
         desktops.first(),
-        Some(&(1024, 768)),
-        "the primary alone first"
+        Some(&(1824, 868)),
+        "the bounding box from the connect, not the primary alone"
     );
     let framebuffers: Vec<_> = surfaces.framebuffers().cloned().collect();
     for (fb, what) in framebuffers

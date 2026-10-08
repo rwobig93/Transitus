@@ -171,6 +171,60 @@ impl CommandHistory {
     }
 }
 
+/// Which way an Up or Down key walks through the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecallStep {
+    /// Toward earlier lines (Up).
+    Older,
+    /// Toward the line being typed (Down).
+    Newer,
+}
+
+/// Walking back through a [`CommandHistory`] like a shell: remembers where the walk is and the
+/// line that was being typed when it began.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Recall {
+    /// Index into the history entries; `None` while the user is on their own line.
+    position: Option<usize>,
+    draft: String,
+}
+
+impl Recall {
+    /// Steps through `history` from the line `current`. Returns the text the input should now
+    /// hold, or `None` when nothing changes (empty history, past the oldest line, or not
+    /// recalling when going newer).
+    pub fn step(
+        &mut self,
+        step: RecallStep,
+        history: &CommandHistory,
+        current: &str,
+    ) -> Option<String> {
+        let entries = history.entries();
+        let position = self.position.filter(|position| *position < entries.len());
+        let next = match (step, position) {
+            (RecallStep::Older, None) if !entries.is_empty() => {
+                self.draft = current.to_owned();
+                0
+            }
+            (RecallStep::Older, Some(at)) if at + 1 < entries.len() => at + 1,
+            (RecallStep::Newer, Some(at)) if at > 0 => at - 1,
+            (RecallStep::Newer, Some(_)) => {
+                self.position = None;
+                return Some(std::mem::take(&mut self.draft));
+            }
+            _ => return None,
+        };
+        self.position = Some(next);
+        Some(entries[next].clone())
+    }
+
+    /// Leaves recall: the next walk starts again from the newest line.
+    pub fn reset(&mut self) {
+        self.position = None;
+        self.draft.clear();
+    }
+}
+
 /// What the command panel keeps between runs (one file in the config directory).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -179,6 +233,8 @@ pub struct BroadcastPrefs {
     pub line_ending: LineEnding,
     /// A send to more targets than this waits for a confirmation.
     pub confirm_threshold: usize,
+    /// Whether sent lines are kept in `history` (and so in the file). Off keeps passwords out.
+    pub record_history: bool,
     pub history: CommandHistory,
 }
 
@@ -204,6 +260,7 @@ impl Default for BroadcastPrefs {
             schema_version: Self::PREFS_SCHEMA_VERSION,
             line_ending: LineEnding::default(),
             confirm_threshold: DEFAULT_CONFIRM_THRESHOLD,
+            record_history: true,
             history: CommandHistory::default(),
         }
     }
@@ -388,6 +445,141 @@ mod tests {
             .into_value();
 
         assert_eq!(loaded, prefs);
+    }
+
+    #[test]
+    fn a_prefs_file_from_before_the_record_switch_still_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("command-panel.toml"),
+            "schema_version = 1\nconfirm_threshold = 4\nhistory = [\"uptime\"]\n",
+        )
+        .expect("write");
+
+        let loaded = SingletonStore::<BroadcastPrefs>::open(dir.path(), "command-panel.toml", 3)
+            .expect("open")
+            .load()
+            .expect("load")
+            .into_value();
+
+        assert!(loaded.record_history);
+        assert_eq!(loaded.history.entries(), ["uptime"]);
+    }
+
+    #[test]
+    fn the_record_switch_survives_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prefs = BroadcastPrefs {
+            record_history: false,
+            ..BroadcastPrefs::default()
+        };
+        let store = SingletonStore::<BroadcastPrefs>::open(dir.path(), "command-panel.toml", 3)
+            .expect("open");
+        store.save(&prefs).expect("save");
+
+        assert!(!store.load().expect("load").into_value().record_history);
+    }
+
+    fn history_of(lines: &[&str]) -> CommandHistory {
+        let mut history = CommandHistory::default();
+        for line in lines.iter().rev() {
+            history.push(line);
+        }
+        history
+    }
+
+    #[test]
+    fn up_and_down_walk_the_history_and_return_to_the_draft() {
+        let history = history_of(&["newest", "middle", "oldest"]);
+        let mut recall = Recall::default();
+
+        assert_eq!(
+            recall.step(RecallStep::Older, &history, "dra"),
+            Some("newest".to_owned())
+        );
+        assert_eq!(
+            recall.step(RecallStep::Older, &history, "newest"),
+            Some("middle".to_owned())
+        );
+        assert_eq!(
+            recall.step(RecallStep::Older, &history, "middle"),
+            Some("oldest".to_owned())
+        );
+        assert_eq!(
+            recall.step(RecallStep::Older, &history, "oldest"),
+            None,
+            "the oldest line is the end"
+        );
+        assert_eq!(
+            recall.step(RecallStep::Newer, &history, "oldest"),
+            Some("middle".to_owned())
+        );
+        assert_eq!(
+            recall.step(RecallStep::Newer, &history, "middle"),
+            Some("newest".to_owned())
+        );
+        assert_eq!(
+            recall.step(RecallStep::Newer, &history, "newest"),
+            Some("dra".to_owned()),
+            "past the newest line the draft comes back"
+        );
+        assert_eq!(recall.step(RecallStep::Newer, &history, "dra"), None);
+    }
+
+    #[test]
+    fn recall_does_nothing_without_history_or_without_a_walk() {
+        let mut recall = Recall::default();
+
+        assert_eq!(
+            recall.step(RecallStep::Older, &CommandHistory::default(), "x"),
+            None
+        );
+        assert_eq!(
+            recall.step(RecallStep::Newer, &history_of(&["a"]), "x"),
+            None,
+            "Down on your own line has nowhere to go"
+        );
+    }
+
+    #[test]
+    fn an_edit_or_a_new_line_restarts_the_walk_from_the_newest_line() {
+        let mut history = history_of(&["b", "a"]);
+        let mut recall = Recall::default();
+        recall.step(RecallStep::Older, &history, "");
+        recall.step(RecallStep::Older, &history, "b");
+
+        recall.reset();
+        assert_eq!(
+            recall.step(RecallStep::Older, &history, "edited"),
+            Some("b".to_owned())
+        );
+
+        // A repeat of an older line moves to the top and the cap drops the oldest: indexes
+        // stay inside the history and the walk starts again at the newest.
+        recall.reset();
+        history.push("a");
+        assert_eq!(
+            recall.step(RecallStep::Older, &history, ""),
+            Some("a".to_owned())
+        );
+        assert_eq!(
+            recall.step(RecallStep::Newer, &history, "a"),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn a_walk_position_past_a_shrunk_history_is_treated_as_no_walk() {
+        let mut history = history_of(&["c", "b", "a"]);
+        let mut recall = Recall::default();
+        for _ in 0..3 {
+            recall.step(RecallStep::Older, &history, "d");
+        }
+
+        history.clear();
+
+        assert_eq!(recall.step(RecallStep::Older, &history, "d"), None);
+        assert_eq!(recall.step(RecallStep::Newer, &history, "d"), None);
     }
 
     #[test]

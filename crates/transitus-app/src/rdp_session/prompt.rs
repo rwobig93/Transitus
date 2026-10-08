@@ -405,16 +405,16 @@ fn account_view<'a>(
 /// Close comes first, is the primary button and has focus (Enter presses it, Escape answers it);
 /// updating is never the default and there is no trust-once for a changed certificate.
 const CHANGED_CHOICES: [(&str, TrustDecision); 2] = [
-    (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
+    (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
     (
-        strings::VNC_CHANGED_UPDATE,
+        strings::IDENTITY_CHANGED_UPDATE,
         TrustDecision::AcceptAndRemember,
     ),
 ];
 
 /// The only button left when the admin policy forbids accepting a changed identity (7-16).
 const CHANGED_CHOICES_FORBIDDEN: [(&str, TrustDecision); 1] =
-    [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)];
+    [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)];
 
 /// The buttons of the changed-certificate prompt: Close only when the policy forbids updating.
 fn changed_choices(forbidden: bool) -> &'static [(&'static str, TrustDecision)] {
@@ -536,12 +536,12 @@ fn changed_view<'a>(shown: ChangedText, forbidden: bool) -> Element<'a, Message>
     }
     let mut content = column![
         text(shown.title).size(18).style(text::danger),
-        text(strings::VNC_CHANGED_WARNING)
+        text(strings::IDENTITY_CHANGED_WARNING)
             .size(13)
             .style(text::danger),
         row![
-            fingerprint(strings::VNC_CHANGED_PREVIOUS, shown.previous),
-            fingerprint(strings::VNC_CHANGED_CURRENT, shown.current),
+            fingerprint(strings::IDENTITY_CHANGED_PREVIOUS, shown.previous),
+            fingerprint(strings::IDENTITY_CHANGED_CURRENT, shown.current),
         ]
         .spacing(16),
         text(shown.subject).size(13),
@@ -768,15 +768,15 @@ mod tests {
         assert_eq!(
             CHANGED_CHOICES,
             [
-                (strings::VNC_CHANGED_CLOSE, TrustDecision::Reject),
+                (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
                 (
-                    strings::VNC_CHANGED_UPDATE,
+                    strings::IDENTITY_CHANGED_UPDATE,
                     TrustDecision::AcceptAndRemember
                 ),
             ]
         );
-        assert_eq!(strings::VNC_CHANGED_UPDATE, "Update and connect");
-        assert_eq!(strings::VNC_CHANGED_CLOSE, "Close");
+        assert_eq!(strings::IDENTITY_CHANGED_UPDATE, "Update and connect");
+        assert_eq!(strings::IDENTITY_CHANGED_CLOSE, "Close");
 
         // An unknown certificate has no previous fingerprint and keeps its own prompt.
         let unknown = certificate(TrustProblem::Unknown { reason: "x".into() });
@@ -788,7 +788,7 @@ mod tests {
     fn the_policy_leaves_the_changed_certificate_prompt_with_close_and_the_policy_message() {
         assert_eq!(
             changed_choices(true),
-            [(strings::VNC_CHANGED_CLOSE, TrustDecision::Reject)],
+            [(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)],
             "no update option"
         );
         assert_eq!(changed_choices(false), CHANGED_CHOICES);

@@ -366,10 +366,17 @@ impl VncSessions {
                     return Task::none();
                 };
                 let scale = vnc.scale_mode();
+                let cursor = vnc.last_cursor().cloned();
                 let monitors = (self.monitor_source)();
                 let (targets, task) = self
                     .monitors
                     .open(tab, &plan, size, scale, &monitors, windows);
+                // The new windows show the pointer shape now, not at the server's next change.
+                if let (Some(image), Some(group)) = (cursor, self.monitors.group_of(tab)) {
+                    for display in windows.monitor_displays_mut(group) {
+                        display.set_cursor(image.clone());
+                    }
+                }
                 if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
                     vnc.set_split(plan.source, targets);
                 }

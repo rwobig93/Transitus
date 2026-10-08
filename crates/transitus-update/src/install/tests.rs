@@ -1498,6 +1498,24 @@ fn the_wix_package_registers_its_install_location_in_the_detected_folder() {
 }
 
 #[test]
+fn the_wix_package_keeps_a_custom_folder_because_the_updater_passes_none() {
+    let wxs = include_str!("../../../../packaging/wix/main.wxs");
+    for hive in ["HKCU", "HKLM"] {
+        assert!(
+            wxs.contains(&format!(
+                r#"<RegistrySearch Id="RememberedFolder{}" Root="{hive}""#,
+                if hive == "HKCU" { "User" } else { "Machine" }
+            )),
+            "main.wxs searches {hive} for the folder of the previous install"
+        );
+    }
+    assert!(
+        wxs.contains(r#"<RegistryValue Root="HKMU""#) && wxs.contains(r#"Name="InstallFolder""#),
+        "main.wxs records the folder in use"
+    );
+}
+
+#[test]
 fn appimage_detection_needs_the_image_file_and_the_exe_inside_the_mount() {
     let temp = tempfile::tempdir().unwrap();
     let image = temp.path().join("Transitus.AppImage");

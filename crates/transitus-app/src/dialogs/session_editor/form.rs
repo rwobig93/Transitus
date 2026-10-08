@@ -11,12 +11,14 @@
 //! ([`SessionForm::apply_to`]): the stored value stays, so a locked field is not part of what
 //! a save changes.
 
-use transitus_core::model::{CredentialRef, FolderId, Session, SessionId};
+use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, TerminalSettings};
 use transitus_core::settings::LockedFields;
 
 use super::general::{GeneralForm, JumpDraft};
 use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
+use super::ssh_forwarding::RowError;
 use super::store::References;
+use super::terminal::TerminalEdit;
 use crate::panels::session_tree::NameError;
 use crate::settings_screen::RowState;
 
@@ -31,9 +33,16 @@ pub enum FieldId {
     Port,
     Credential,
     Jump,
+    TerminalColor,
+    TerminalHighlight,
+    TerminalKeepalive,
+    SessionLogging,
     // SSH tab
     SshAuthMethod,
     SshProfile,
+    Forwarding,
+    AgentForwarding,
+    X11,
     // Telnet tab
     TelnetTerminalType,
     // Serial tab
@@ -75,6 +84,10 @@ impl FieldId {
                 | Self::Port
                 | Self::Credential
                 | Self::Jump
+                | Self::TerminalColor
+                | Self::TerminalHighlight
+                | Self::TerminalKeepalive
+                | Self::SessionLogging
         )
     }
 }
@@ -88,11 +101,15 @@ pub struct FieldPolicy {
 impl FieldPolicy {
     /// The locks that follow from the admin-managed settings. The policy manages the app-wide
     /// proxy (`proxy`), so a per-session jump host, which would route around it, is locked with
-    /// it. The RDP channel switches (7-4) lock the matching channel fields.
+    /// it. The session logging default locks the per-session logging choice. The RDP channel
+    /// switches (7-4) lock the matching channel fields.
     pub fn from_settings(locked: &LockedFields) -> Self {
         let mut policy = Self::default();
         if locked.proxy {
             policy.locked.push(FieldId::Jump);
+        }
+        if locked.session_logging_default {
+            policy.locked.push(FieldId::SessionLogging);
         }
         if locked.rdp_clipboard {
             policy.locked.push(FieldId::RdpClipboard);
@@ -141,6 +158,8 @@ pub enum ErrorKind {
     RdpScaleInvalid,
     RdpReconnectsInvalid,
     RdpDrive(DriveProblem),
+    Forward(RowError),
+    X11ScreenInvalid,
 }
 
 /// A validation problem and the field it belongs to.
@@ -168,6 +187,8 @@ pub enum Edit {
     Port(String),
     Credential(Option<CredentialRef>),
     Jump(JumpDraft),
+    /// A terminal choice of the General tab (SSH, Telnet and serial).
+    Terminal(TerminalEdit),
     /// A field of the protocol tab.
     Protocol(ProtocolEdit),
 }
@@ -182,6 +203,7 @@ impl Edit {
             Self::Port(_) => FieldId::Port,
             Self::Credential(_) => FieldId::Credential,
             Self::Jump(_) => FieldId::Jump,
+            Self::Terminal(edit) => edit.field(),
             Self::Protocol(edit) => edit.field(),
         }
     }
@@ -295,6 +317,7 @@ impl SessionForm {
             Edit::Port(value) => self.general.port = value,
             Edit::Credential(credential) => self.general.credential = credential,
             Edit::Jump(jump) => self.general.jump = jump,
+            Edit::Terminal(edit) => self.general.terminal.edit(edit),
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }
         Ok(())
@@ -328,6 +351,8 @@ impl SessionForm {
             tags: Vec::new(),
             protocol: blank_config(self.kind()),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         };
         self.apply_to(&mut session);
         session

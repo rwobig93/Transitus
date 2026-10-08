@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod,
-    SshConfigProfileId, TelnetSessionConfig, TransferMode,
+    SshConfigProfileId, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_ssh::jump::{JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup};
@@ -57,6 +57,8 @@ pub struct ConnectSpec {
     pub key: SessionKey,
     pub title: String,
     pub target: Target,
+    /// The session's terminal profile and logging choices; the defaults for a quick connect.
+    pub terminal: TerminalSettings,
 }
 
 /// Why a session cannot be connected.
@@ -110,6 +112,7 @@ impl ConnectSpec {
             key: SessionKey::Saved(session.id),
             title: session.name.clone(),
             target,
+            terminal: session.terminal.clone(),
         })
     }
 
@@ -156,6 +159,7 @@ impl ConnectSpec {
             key: SessionKey::Quick(request.clone()),
             title: endpoint(&request.host, request.port),
             target,
+            terminal: TerminalSettings::default(),
         })
     }
 
@@ -325,6 +329,7 @@ mod tests {
 
     use transitus_core::model::{
         DataBits, FlowControl, FolderId, Parity, ProxyRef, SshSessionConfig, StopBits,
+        TerminalSettings,
     };
     use transitus_core::settings::{ProxyConfig, ProxyKind};
 
@@ -344,8 +349,11 @@ mod tests {
                 credential: None,
                 proxy,
                 transfer_mode: transitus_core::model::TransferMode::default(),
+                ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 
@@ -367,6 +375,21 @@ mod tests {
         assert_eq!(spec.endpoint(), "alice@core.lan:22");
         assert_eq!(spec.key, SessionKey::Saved(session.id));
         assert_eq!(spec.title, "core");
+    }
+
+    #[test]
+    fn the_terminal_settings_of_a_saved_session_reach_the_spec() {
+        let mut session = ssh_session("core", None);
+        session.terminal = TerminalSettings {
+            color_profile: Some(transitus_core::model::ColorProfileId::random()),
+            logging: transitus_core::model::SessionLogging::On,
+            ..TerminalSettings::default()
+        };
+
+        let spec =
+            ConnectSpec::from_session(&session, &store(&[&session]), &ProxyMode::System).unwrap();
+
+        assert_eq!(spec.terminal, session.terminal);
     }
 
     #[test]

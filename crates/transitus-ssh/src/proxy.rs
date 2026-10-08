@@ -27,12 +27,13 @@ use std::time::Duration;
 use base64ct::{Base64, Encoding};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::settings::ProxyKind;
 use transitus_vault::EntryKind;
 use zeroize::Zeroizing;
 
 use crate::credentials::{CredentialError, CredentialProvider};
+use crate::socks5_wire::{self as wire, Address, AddressError, Parsed};
 
 /// Upper bound on an HTTP CONNECT response head (status line + headers + blank line).
 pub const MAX_HTTP_RESPONSE_HEAD: usize = 8 * 1024;
@@ -47,12 +48,7 @@ const MAX_AUTH_SCHEMES: usize = 8;
 const MAX_SCHEME_LEN: usize = 32;
 const READ_CHUNK: usize = 1024;
 
-const SOCKS5_VERSION: u8 = 0x05;
-const SOCKS5_NO_AUTH: u8 = 0x00;
-const SOCKS5_USER_PASS: u8 = 0x02;
-const SOCKS5_NO_ACCEPTABLE: u8 = 0xFF;
-const SOCKS5_USER_PASS_VERSION: u8 = 0x01;
-const SOCKS_CONNECT: u8 = 0x01;
+const SOCKS4_CONNECT: u8 = 0x01;
 const SOCKS4_VERSION: u8 = 0x04;
 const SOCKS4_GRANTED: u8 = 90;
 
@@ -98,6 +94,16 @@ impl From<ProxyKind> for ProxyProtocol {
     }
 }
 
+impl From<SocksVersion> for ProxyProtocol {
+    fn from(version: SocksVersion) -> Self {
+        match version {
+            SocksVersion::V5 => ProxyProtocol::Socks5,
+            SocksVersion::V4 => ProxyProtocol::Socks4,
+            SocksVersion::V4a => ProxyProtocol::Socks4a,
+        }
+    }
+}
+
 /// Username and password for one proxy handshake. The password is a [`Secret`] and zeroizes
 /// on drop; `Debug` prints neither field.
 pub struct ProxyCredentials {
@@ -113,8 +119,8 @@ impl ProxyCredentials {
         }
     }
 
-    /// Resolves `credential` (a vault password entry) at the moment it is needed. The model
-    /// (2-1 `ProxyRef`, 2-3 `ProxyConfig`) stores no proxy username, so the caller supplies it.
+    /// Resolves `credential` (a vault password entry) at the moment it is needed. The caller
+    /// supplies the user name: the hop's own, or one from its environment.
     pub async fn from_vault(
         provider: &dyn CredentialProvider,
         credential: CredentialRef,
@@ -537,9 +543,14 @@ pub enum Socks5Method {
 /// The client greeting: no-auth, plus username/password when credentials are available.
 pub fn socks5_greeting(with_credentials: bool) -> Vec<u8> {
     if with_credentials {
-        vec![SOCKS5_VERSION, 2, SOCKS5_NO_AUTH, SOCKS5_USER_PASS]
+        vec![
+            wire::VERSION,
+            2,
+            wire::METHOD_NO_AUTH,
+            wire::METHOD_USERNAME_PASSWORD,
+        ]
     } else {
-        vec![SOCKS5_VERSION, 1, SOCKS5_NO_AUTH]
+        vec![wire::VERSION, 1, wire::METHOD_NO_AUTH]
     }
 }
 
@@ -554,14 +565,14 @@ pub fn parse_socks5_method_selection(
             "a SOCKS5 method selection is 2 bytes",
         ));
     };
-    if *version != SOCKS5_VERSION {
+    if *version != wire::VERSION {
         return Err(ProxyError::Malformed("not a SOCKS5 proxy"));
     }
     match *method {
-        SOCKS5_NO_AUTH => Ok(Socks5Method::NoAuth),
-        SOCKS5_USER_PASS if offered_credentials => Ok(Socks5Method::UsernamePassword),
-        SOCKS5_NO_ACCEPTABLE if offered_credentials => Err(ProxyError::NoAcceptableAuth),
-        SOCKS5_NO_ACCEPTABLE => Err(ProxyError::AuthRequired {
+        wire::METHOD_NO_AUTH => Ok(Socks5Method::NoAuth),
+        wire::METHOD_USERNAME_PASSWORD if offered_credentials => Ok(Socks5Method::UsernamePassword),
+        wire::METHOD_NONE_ACCEPTABLE if offered_credentials => Err(ProxyError::NoAcceptableAuth),
+        wire::METHOD_NONE_ACCEPTABLE => Err(ProxyError::AuthRequired {
             schemes: Vec::new(),
         }),
         _ => Err(ProxyError::Malformed(
@@ -587,7 +598,7 @@ fn socks5_auth_request(credentials: &ProxyCredentials) -> Result<Zeroizing<Vec<u
         ));
     }
     let mut request = Zeroizing::new(Vec::with_capacity(3 + username.len() + password.len()));
-    request.push(SOCKS5_USER_PASS_VERSION);
+    request.push(wire::AUTH_VERSION);
     request.push(username_len);
     request.extend_from_slice(username);
     request.push(password_len);
@@ -602,7 +613,7 @@ pub fn parse_socks5_auth_reply(reply: &[u8]) -> Result<(), ProxyError> {
             "a SOCKS5 authentication reply is 2 bytes",
         ));
     };
-    if *version != SOCKS5_USER_PASS_VERSION {
+    if *version != wire::AUTH_VERSION {
         return Err(ProxyError::Malformed(
             "invalid SOCKS5 authentication reply version",
         ));
@@ -618,26 +629,15 @@ pub fn parse_socks5_auth_reply(reply: &[u8]) -> Result<(), ProxyError> {
 /// The CONNECT request. Host names are sent as-is (`ATYP` 3) so the proxy resolves them and
 /// no local DNS lookup leaks the target.
 pub fn socks5_connect_request(host: &str, port: u16) -> Result<Vec<u8>, ProxyError> {
-    let mut request = vec![SOCKS5_VERSION, SOCKS_CONNECT, 0x00];
-    match target_host(host, port)? {
-        TargetHost::V4(addr) => {
-            request.push(0x01);
-            request.extend_from_slice(&addr.octets());
-        }
-        TargetHost::V6(addr) => {
-            request.push(0x04);
-            request.extend_from_slice(&addr.octets());
-        }
-        TargetHost::Name(name) => {
-            request.push(0x03);
-            // target_host bounds names to 255 bytes.
-            request.push(u8::try_from(name.len()).map_err(|_| {
-                ProxyError::InvalidTarget("host name longer than 255 bytes".into())
-            })?);
-            request.extend_from_slice(name.as_bytes());
-        }
-    }
-    request.extend_from_slice(&port.to_be_bytes());
+    let address = match target_host(host, port)? {
+        TargetHost::V4(addr) => Address::V4(addr),
+        TargetHost::V6(addr) => Address::V6(addr),
+        TargetHost::Name(name) => Address::Domain(name.as_bytes().to_vec()),
+    };
+    let mut request = vec![wire::VERSION, wire::CMD_CONNECT, 0x00];
+    address
+        .encode(port, &mut request)
+        .map_err(|err| ProxyError::InvalidTarget(err.to_string()))?;
     Ok(request)
 }
 
@@ -663,7 +663,7 @@ pub enum Socks5Parse {
 /// soon as the second byte is available, without waiting for the rest.
 pub fn parse_socks5_reply(buf: &[u8]) -> Result<Socks5Parse, ProxyError> {
     if let Some(&version) = buf.first()
-        && version != SOCKS5_VERSION
+        && version != wire::VERSION
     {
         return Err(ProxyError::Malformed("invalid SOCKS5 reply version"));
     }
@@ -676,51 +676,43 @@ pub fn parse_socks5_reply(buf: &[u8]) -> Result<Socks5Parse, ProxyError> {
             message: socks5_reply_message(code),
         });
     }
-    let [_, _, _, atyp, first, ..] = buf else {
+    // `VER REP RSV` precede the address; one more byte is needed to see the type and, for a
+    // domain, its length.
+    if buf.len() < 5 {
         return Ok(Socks5Parse::Incomplete { total: 5 });
+    }
+    let decoded = Address::decode(&buf[3..]).map_err(|err| match err {
+        AddressError::EmptyDomain => ProxyError::Malformed("empty SOCKS5 bound host name"),
+        _ => ProxyError::Malformed("unknown SOCKS5 address type"),
+    })?;
+    let (address, port, consumed) = match decoded {
+        Parsed::Need(total) => return Ok(Socks5Parse::Incomplete { total: 3 + total }),
+        Parsed::Done {
+            message: (address, port),
+            consumed,
+        } => (address, port, consumed),
     };
-    let total = match *atyp {
-        0x01 => 4 + 4 + 2,
-        0x04 => 4 + 16 + 2,
-        0x03 if *first == 0 => {
-            return Err(ProxyError::Malformed("empty SOCKS5 bound host name"));
-        }
-        0x03 => 4 + 1 + usize::from(*first) + 2,
-        _ => return Err(ProxyError::Malformed("unknown SOCKS5 address type")),
+    let bound = match address {
+        Address::V4(ip) => SocksBound::V4(ip, port),
+        Address::V6(ip) => SocksBound::V6(ip, port),
+        Address::Domain(name) => SocksBound::Name(sanitize_bytes(&name, MAX_HOST_LEN), port),
     };
-    let Some(reply) = buf.get(..total) else {
-        return Ok(Socks5Parse::Incomplete { total });
-    };
-    let port = u16::from_be_bytes([reply[total - 2], reply[total - 1]]);
-    let address = &reply[4..total - 2];
-    let bound = match *atyp {
-        0x01 => {
-            let octets: [u8; 4] = address
-                .try_into()
-                .map_err(|_| ProxyError::Malformed("invalid SOCKS5 IPv4 address"))?;
-            SocksBound::V4(Ipv4Addr::from(octets), port)
-        }
-        0x04 => {
-            let octets: [u8; 16] = address
-                .try_into()
-                .map_err(|_| ProxyError::Malformed("invalid SOCKS5 IPv6 address"))?;
-            SocksBound::V6(Ipv6Addr::from(octets), port)
-        }
-        _ => SocksBound::Name(sanitize_bytes(&address[1..], MAX_HOST_LEN), port),
-    };
-    Ok(Socks5Parse::Complete { bound, len: total })
+    Ok(Socks5Parse::Complete {
+        bound,
+        len: 3 + consumed,
+    })
 }
 
 fn socks5_reply_message(code: u8) -> &'static str {
     match code {
-        1 => "general SOCKS server failure",
-        2 => "connection not allowed by ruleset",
-        3 => "network unreachable",
-        4 => "host unreachable",
-        5 => "connection refused",
-        6 => "TTL expired",
-        7 => "command not supported",
-        8 => "address type not supported",
+        wire::reply::GENERAL_FAILURE => "general SOCKS server failure",
+        wire::reply::NOT_ALLOWED => "connection not allowed by ruleset",
+        wire::reply::NETWORK_UNREACHABLE => "network unreachable",
+        wire::reply::HOST_UNREACHABLE => "host unreachable",
+        wire::reply::CONNECTION_REFUSED => "connection refused",
+        wire::reply::TTL_EXPIRED => "TTL expired",
+        wire::reply::COMMAND_NOT_SUPPORTED => "command not supported",
+        wire::reply::ADDRESS_TYPE_NOT_SUPPORTED => "address type not supported",
         _ => "unassigned reply code",
     }
 }
@@ -793,7 +785,7 @@ pub fn socks4_connect_request(
             "a SOCKS4 user id is at most 255 bytes without NUL",
         ));
     }
-    let mut request = vec![SOCKS4_VERSION, SOCKS_CONNECT];
+    let mut request = vec![SOCKS4_VERSION, SOCKS4_CONNECT];
     request.extend_from_slice(&port.to_be_bytes());
     let name = match target_host(host, port)? {
         TargetHost::V4(addr) => {

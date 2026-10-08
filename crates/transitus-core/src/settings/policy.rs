@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 use super::user_settings::ProxyKind;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyConfig, ProxyMode, ThemeChoice, TimeWindow, UpdateMode, WindowMode,
+    LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
+    UpdateMode, WindowMode,
 };
 
 /// One admin policy value that was present but invalid: rejected (the
@@ -147,6 +148,17 @@ pub struct AdminPolicy {
     /// [`MIN_UPDATE_CHECK_INTERVAL_HOURS`]..=[`MAX_UPDATE_CHECK_INTERVAL_HOURS`]; absent means
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`](super::DEFAULT_UPDATE_CHECK_INTERVAL_HOURS).
     pub update_check_interval_hours: Option<u32>,
+
+    /// Terminal escape-sequence strict mode: `Some(true)` denies every host-initiated reply and
+    /// clipboard action in every terminal and locks the setting; `Some(false)` locks it off;
+    /// absent leaves terminals on the validated defaults.
+    pub escape_strict_mode: Option<bool>,
+
+    /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
+    /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
+    /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
+    /// field wins over the user's value and locks it; an unset one is left to the user.
+    pub ssh_host_key: SshHostKeySettings,
 }
 
 /// Shortest update check interval an admin policy may set (hours).
@@ -233,6 +245,18 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.update_check_interval_hours,
             overlay.update_check_interval_hours,
         ),
+        escape_strict_mode: merge_field(base.escape_strict_mode, overlay.escape_strict_mode),
+        ssh_host_key: SshHostKeySettings {
+            tofu: merge_field(base.ssh_host_key.tofu, overlay.ssh_host_key.tofu),
+            strict_kex_required: merge_field(
+                base.ssh_host_key.strict_kex_required,
+                overlay.ssh_host_key.strict_kex_required,
+            ),
+            allow_legacy_hostkey_algos: merge_field(
+                base.ssh_host_key.allow_legacy_hostkey_algos,
+                overlay.ssh_host_key.allow_legacy_hostkey_algos,
+            ),
+        },
     }
 }
 
@@ -257,6 +281,10 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "forbid_changed_identity_update",
     "updates_enabled",
     "update_check_interval_hours",
+    "escape_strict_mode",
+    "ssh_host_key_tofu",
+    "ssh_strict_kex_required",
+    "ssh_allow_legacy_host_key_algorithms",
 ];
 
 fn toml_value_display(value: &toml::Value) -> String {
@@ -431,6 +459,25 @@ fn build_admin_policy_from_toml(
         }
     });
 
+    let escape_strict_mode =
+        toml_field::<bool>(&mut table, &mut issues, source, "escape_strict_mode");
+
+    let ssh_host_key = SshHostKeySettings {
+        tofu: toml_field::<bool>(&mut table, &mut issues, source, "ssh_host_key_tofu"),
+        strict_kex_required: toml_field::<bool>(
+            &mut table,
+            &mut issues,
+            source,
+            "ssh_strict_kex_required",
+        ),
+        allow_legacy_hostkey_algos: toml_field::<bool>(
+            &mut table,
+            &mut issues,
+            source,
+            "ssh_allow_legacy_host_key_algorithms",
+        ),
+    };
+
     (
         AdminPolicy {
             theme,
@@ -450,6 +497,8 @@ fn build_admin_policy_from_toml(
             forbid_changed_identity_update,
             updates_enabled,
             update_check_interval_hours,
+            escape_strict_mode,
+            ssh_host_key,
         },
         issues,
     )
@@ -610,8 +659,85 @@ pub fn load_from_directory(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
 /// touches the real registry.
 #[cfg(any(windows, test))]
 pub(crate) trait PolicySource {
+    fn kind(&self, name: &str) -> ValueKind;
     fn string(&self, name: &str) -> Option<String>;
     fn dword(&self, name: &str) -> Option<u32>;
+}
+
+/// The registry type of a policy value, so a value of the wrong type is reported
+/// instead of looking absent.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueKind {
+    Missing,
+    Dword,
+    String,
+    Other,
+}
+
+#[cfg(any(windows, test))]
+impl ValueKind {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Missing => "no value",
+            Self::Dword => "REG_DWORD",
+            Self::String => "REG_SZ",
+            Self::Other => "an unsupported registry type",
+        }
+    }
+}
+
+/// Reads `name` when it exists with the `expected` type. A value of another type records
+/// a [`PolicyIssue`] and yields `None`, as does a missing value (which is not a problem).
+#[cfg(any(windows, test))]
+fn registry_typed<T>(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+    expected: ValueKind,
+    read: impl Fn(&dyn PolicySource, &str) -> Option<T>,
+) -> Option<T> {
+    let found = source.kind(name);
+    if found == ValueKind::Missing {
+        return None;
+    }
+    if found != expected {
+        PolicyIssue::record(
+            issues,
+            "registry",
+            name,
+            String::new(),
+            format!(
+                "expected {}, found {}",
+                expected.describe(),
+                found.describe()
+            ),
+        );
+        return None;
+    }
+    read(source, name)
+}
+
+#[cfg(any(windows, test))]
+fn registry_string(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+) -> Option<String> {
+    registry_typed(source, issues, name, ValueKind::String, |source, name| {
+        source.string(name)
+    })
+}
+
+#[cfg(any(windows, test))]
+fn registry_dword(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+) -> Option<u32> {
+    registry_typed(source, issues, name, ValueKind::Dword, |source, name| {
+        source.dword(name)
+    })
 }
 
 /// Reads `name` as a string and maps it through `parse`, rejecting a
@@ -627,7 +753,7 @@ fn registry_enum<T>(
     name: &str,
     parse: impl Fn(&str) -> Option<T>,
 ) -> Option<T> {
-    let raw = source.string(name)?;
+    let raw = registry_string(source, issues, name)?;
     match parse(&raw) {
         Some(value) => Some(value),
         None => {
@@ -651,7 +777,7 @@ fn registry_flag(
     issues: &mut Vec<PolicyIssue>,
     name: &str,
 ) -> Option<bool> {
-    match source.dword(name)? {
+    match registry_dword(source, issues, name)? {
         0 => Some(false),
         1 => Some(true),
         other => {
@@ -672,14 +798,19 @@ fn registry_update_mode(
     source: &dyn PolicySource,
     issues: &mut Vec<PolicyIssue>,
 ) -> Option<UpdateMode> {
-    let raw = source.string("UpdateMode")?;
+    let raw = registry_string(source, issues, "UpdateMode")?;
     match raw.as_str() {
         "Notify" => Some(UpdateMode::Notify),
         "Auto" => {
-            let start_hour = source.dword("UpdateInstallWindowStartHour").unwrap_or(0);
-            let start_minute = source.dword("UpdateInstallWindowStartMinute").unwrap_or(0);
-            let end_hour = source.dword("UpdateInstallWindowEndHour").unwrap_or(0);
-            let end_minute = source.dword("UpdateInstallWindowEndMinute").unwrap_or(0);
+            let reported = issues.len();
+            let mut window = |name| registry_dword(source, issues, name).unwrap_or(0);
+            let start_hour = window("UpdateInstallWindowStartHour");
+            let start_minute = window("UpdateInstallWindowStartMinute");
+            let end_hour = window("UpdateInstallWindowEndHour");
+            let end_minute = window("UpdateInstallWindowEndMinute");
+            if issues.len() != reported {
+                return None;
+            }
             match TimeWindow::try_new(start_hour, start_minute, end_hour, end_minute) {
                 Ok(install_window) => Some(UpdateMode::Auto { install_window }),
                 Err(err) => {
@@ -712,7 +843,7 @@ fn registry_custom_proxy(
     source: &dyn PolicySource,
     issues: &mut Vec<PolicyIssue>,
 ) -> Option<ProxyMode> {
-    let host = match source.string("ProxyHost") {
+    let host = match registry_string(source, issues, "ProxyHost") {
         Some(host) if !host.trim().is_empty() => host,
         _ => {
             PolicyIssue::record(
@@ -726,7 +857,7 @@ fn registry_custom_proxy(
         }
     };
 
-    let port_raw = match source.dword("ProxyPort") {
+    let port_raw = match registry_dword(source, issues, "ProxyPort") {
         Some(port_raw) => port_raw,
         None => {
             PolicyIssue::record(
@@ -753,7 +884,12 @@ fn registry_custom_proxy(
         }
     };
 
-    let kind = match source.string("ProxyKind").as_deref() {
+    let reported = issues.len();
+    let kind = registry_string(source, issues, "ProxyKind");
+    if issues.len() != reported {
+        return None;
+    }
+    let kind = match kind.as_deref() {
         None => ProxyKind::Http,
         Some("Http") => ProxyKind::Http,
         Some("Socks") => ProxyKind::Socks,
@@ -779,7 +915,7 @@ fn registry_custom_proxy(
 
 #[cfg(any(windows, test))]
 fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> Option<ProxyMode> {
-    let raw = source.string("ProxyMode")?;
+    let raw = registry_string(source, issues, "ProxyMode")?;
     match raw.as_str() {
         "System" => Some(ProxyMode::System),
         "Custom" => registry_custom_proxy(source, issues),
@@ -805,7 +941,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `ProxyKind`, `ProxyMode=Custom` missing/invalid host or port) is
 /// rejected rather than mapped to a default or truncated - the field stays
 /// unmanaged (`None`) and the rejection is reported as a [`PolicyIssue`]
-/// (and `tracing::warn!`), never a panic.
+/// (and `tracing::warn!`), never a panic. A value of the wrong registry type
+/// (a string where a DWORD is expected, or the reverse) is rejected the same way.
 ///
 /// Value names: `Theme`, `WindowMode`, `UpdateMode` (+
 /// `UpdateInstallWindowStart{Hour,Minute}` / `...End{Hour,Minute}` DWORDs
@@ -814,12 +951,17 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// rejected), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
 /// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
-/// (DWORDs, 0 turns the channel off), `RdpSmartCardRedirection` (DWORD, likewise),
-/// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12),
+/// (DWORDs, 0 turns the channel off, 1 leaves it allowed; other values are rejected),
+/// `RdpSmartCardRedirection` (DWORD, likewise),
+/// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12; likewise),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
 /// allows it; other values are rejected), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
 /// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
-/// values are rejected).
+/// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
+/// off; other values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
+/// locks the prompt on), `SshStrictKexRequired` (DWORD, 1 refuses servers without strict KEX)
+/// and `SshAllowLegacyHostKeyAlgorithms` (DWORD, 0 forbids legacy host key algorithms, 1 allows
+/// them); other values of the three are rejected.
 #[cfg(any(windows, test))]
 pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
@@ -842,9 +984,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
 
     let update_mode = registry_update_mode(source, &mut issues);
 
-    let session_logging_default = source
-        .dword("SessionLoggingDefault")
-        .map(|value| value != 0);
+    let session_logging_default =
+        registry_dword(source, &mut issues, "SessionLoggingDefault").map(|value| value != 0);
 
     let osc52_policy = registry_enum(source, &mut issues, "Osc52Policy", |value| match value {
         "Deny" => Some(Osc52Policy::Deny),
@@ -867,25 +1008,21 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         _ => None,
     });
 
-    let pkcs11_module_path = source.string("Pkcs11ModulePath").map(|value| {
-        if value.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(value))
-        }
-    });
+    let pkcs11_module_path =
+        registry_string(source, &mut issues, "Pkcs11ModulePath").map(|value| {
+            if value.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(value))
+            }
+        });
 
-    // 7-4: DWORD 0 turns the RDP channel off everywhere, any other value leaves it allowed.
-    let rdp_clipboard = source.dword("RdpClipboard").map(|value| value != 0);
-    let rdp_drive_redirection = source.dword("RdpDriveRedirection").map(|value| value != 0);
-    // 7-11: likewise for smart card redirection.
-    let rdp_smartcard_redirection = source
-        .dword("RdpSmartCardRedirection")
-        .map(|value| value != 0);
-    // 7-12: likewise for the smart card sign-in without NLA.
-    let rdp_smartcard_nla_fallback = source
-        .dword("RdpSmartCardNlaFallback")
-        .map(|value| value != 0);
+    // 7-4: DWORD 0 turns the RDP channel off everywhere, 1 leaves it allowed; other values are
+    // reported. 7-11 and 7-12 read smart card redirection and the NLA fallback the same way.
+    let rdp_clipboard = registry_flag(source, &mut issues, "RdpClipboard");
+    let rdp_drive_redirection = registry_flag(source, &mut issues, "RdpDriveRedirection");
+    let rdp_smartcard_redirection = registry_flag(source, &mut issues, "RdpSmartCardRedirection");
+    let rdp_smartcard_nla_fallback = registry_flag(source, &mut issues, "RdpSmartCardNlaFallback");
 
     // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
     // and the field stays unmanaged (a mistyped value must not silently pick a side).
@@ -895,8 +1032,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     // 10-1: 0 stops update checks entirely, so only 0 or 1 is understood.
     let updates_enabled = registry_flag(source, &mut issues, "UpdatesEnabled");
     let update_check_interval_hours =
-        source.dword("UpdateCheckIntervalHours").and_then(
-            |raw| match validate_check_interval_hours(raw) {
+        registry_dword(source, &mut issues, "UpdateCheckIntervalHours").and_then(|raw| {
+            match validate_check_interval_hours(raw) {
                 Ok(hours) => Some(hours),
                 Err(reason) => {
                     PolicyIssue::record(
@@ -908,8 +1045,22 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
                     );
                     None
                 }
-            },
-        );
+            }
+        });
+
+    // Strict mode switches terminal behaviour off, so only DWORD 0 or 1 is understood.
+    let escape_strict_mode = registry_flag(source, &mut issues, "EscapeStrictMode");
+
+    // Host key checks are security switches too: only DWORD 0 or 1 is understood.
+    let ssh_host_key = SshHostKeySettings {
+        tofu: registry_flag(source, &mut issues, "SshHostKeyTofu"),
+        strict_kex_required: registry_flag(source, &mut issues, "SshStrictKexRequired"),
+        allow_legacy_hostkey_algos: registry_flag(
+            source,
+            &mut issues,
+            "SshAllowLegacyHostKeyAlgorithms",
+        ),
+    };
 
     (
         AdminPolicy {
@@ -930,6 +1081,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             forbid_changed_identity_update,
             updates_enabled,
             update_check_interval_hours,
+            escape_strict_mode,
+            ssh_host_key,
         },
         issues,
     )
@@ -937,11 +1090,24 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
 
 #[cfg(windows)]
 mod windows_io {
-    use super::{AdminPolicy, PolicyIssue, PolicySource, map_registry_policy};
+    use super::{AdminPolicy, PolicyIssue, PolicySource, ValueKind, map_registry_policy};
     use winreg::RegKey;
-    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::enums::{
+        HKEY_LOCAL_MACHINE, REG_DWORD, REG_DWORD_BIG_ENDIAN, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
+    };
 
     impl PolicySource for RegKey {
+        fn kind(&self, name: &str) -> ValueKind {
+            match self.get_raw_value(name) {
+                Err(_) => ValueKind::Missing,
+                Ok(value) => match value.vtype {
+                    REG_DWORD | REG_DWORD_BIG_ENDIAN => ValueKind::Dword,
+                    REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => ValueKind::String,
+                    _ => ValueKind::Other,
+                },
+            }
+        }
+
         fn string(&self, name: &str) -> Option<String> {
             self.get_value(name).ok()
         }
@@ -973,6 +1139,16 @@ mod tests {
     }
 
     impl PolicySource for MockSource {
+        fn kind(&self, name: &str) -> ValueKind {
+            if self.strings.contains_key(name) {
+                ValueKind::String
+            } else if self.dwords.contains_key(name) {
+                ValueKind::Dword
+            } else {
+                ValueKind::Missing
+            }
+        }
+
         fn string(&self, name: &str) -> Option<String> {
             self.strings.get(name).cloned()
         }
@@ -1133,6 +1309,152 @@ mod tests {
     }
 
     #[test]
+    fn rdp_switches_accept_only_0_or_1_from_the_registry() {
+        type Field = fn(&AdminPolicy) -> Option<bool>;
+        let switches: [(&str, Field); 4] = [
+            ("RdpClipboard", |policy| policy.rdp_clipboard),
+            ("RdpDriveRedirection", |policy| policy.rdp_drive_redirection),
+            ("RdpSmartCardRedirection", |policy| {
+                policy.rdp_smartcard_redirection
+            }),
+            ("RdpSmartCardNlaFallback", |policy| {
+                policy.rdp_smartcard_nla_fallback
+            }),
+        ];
+        for (name, field) in switches {
+            for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
+                let (policy, issues) = map_registry_policy(&MockSource {
+                    strings: HashMap::new(),
+                    dwords: HashMap::from([(name, value)]),
+                });
+                assert_eq!(field(&policy), expected, "{name} = {value}");
+                assert_eq!(issues.len(), usize::from(expected.is_none()), "{name}");
+                if expected.is_none() {
+                    assert_eq!(issues[0].key, name);
+                    assert_eq!(issues[0].value, value.to_string());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_registry_type_is_reported_and_leaves_the_field_unmanaged() {
+        let wrong_dword = |name: &'static str| MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([(name, 1)]),
+        };
+        let wrong_string = |name: &'static str| MockSource {
+            strings: HashMap::from([(name, "1".to_string())]),
+            dwords: HashMap::new(),
+        };
+        let expect_one_issue = |source: MockSource, key: &str, reason: &str| {
+            let (policy, issues) = map_registry_policy(&source);
+            assert_eq!(policy, AdminPolicy::default(), "{key} stays unmanaged");
+            assert_eq!(issues.len(), 1, "{key}: {issues:?}");
+            assert_eq!(issues[0].key, key);
+            assert_eq!(issues[0].reason, reason);
+        };
+
+        for key in [
+            "Theme",
+            "WindowMode",
+            "Osc52Policy",
+            "LogLevel",
+            "Pkcs11ModulePath",
+            "ProxyMode",
+            "UpdateMode",
+        ] {
+            expect_one_issue(wrong_dword(key), key, "expected REG_SZ, found REG_DWORD");
+        }
+        for key in [
+            "SessionLoggingDefault",
+            "LocalApiEnabled",
+            "RdpClipboard",
+            "RdpDriveRedirection",
+            "RdpSmartCardRedirection",
+            "RdpSmartCardNlaFallback",
+            "ForbidChangedIdentityUpdate",
+            "UpdatesEnabled",
+            "UpdateCheckIntervalHours",
+        ] {
+            expect_one_issue(wrong_string(key), key, "expected REG_DWORD, found REG_SZ");
+        }
+    }
+
+    #[test]
+    fn a_wrong_typed_dependent_value_rejects_the_proxy_and_the_update_window() {
+        let proxy = |extra_strings: &[(&'static str, &str)],
+                     extra_dwords: &[(&'static str, u32)]| {
+            let mut strings = HashMap::from([
+                ("ProxyMode", "Custom".to_string()),
+                ("ProxyHost", "proxy.example".to_string()),
+            ]);
+            strings.extend(extra_strings.iter().map(|(k, v)| (*k, v.to_string())));
+            let mut dwords = HashMap::from([("ProxyPort", 3128)]);
+            dwords.extend(extra_dwords.iter().copied());
+            map_registry_policy(&MockSource { strings, dwords })
+        };
+        let (policy, issues) = proxy(&[], &[]);
+        assert!(policy.proxy.is_some());
+        assert!(issues.is_empty());
+
+        let (policy, issues) = proxy(&[], &[("ProxyKind", 1)]);
+        assert_eq!(
+            policy.proxy, None,
+            "a mistyped ProxyKind must not default to Http"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ProxyKind");
+        let (policy, _) = proxy(&[("ProxyPort", "3128")], &[]);
+        assert_eq!(policy.proxy, None);
+
+        let window = |extra_strings: &[(&'static str, &str)]| {
+            let mut strings = HashMap::from([("UpdateMode", "Auto".to_string())]);
+            strings.extend(extra_strings.iter().map(|(k, v)| (*k, v.to_string())));
+            map_registry_policy(&MockSource {
+                strings,
+                dwords: HashMap::from([("UpdateInstallWindowEndHour", 3)]),
+            })
+        };
+        assert!(window(&[]).0.update_mode.is_some());
+        let (policy, issues) = window(&[("UpdateInstallWindowStartHour", "1")]);
+        assert_eq!(
+            policy.update_mode, None,
+            "a mistyped window value must not widen the window"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "UpdateInstallWindowStartHour");
+    }
+
+    #[test]
+    fn a_value_of_an_unsupported_registry_type_is_reported() {
+        struct Binary;
+        impl PolicySource for Binary {
+            fn kind(&self, name: &str) -> ValueKind {
+                if name == "Theme" {
+                    ValueKind::Other
+                } else {
+                    ValueKind::Missing
+                }
+            }
+            fn string(&self, _name: &str) -> Option<String> {
+                None
+            }
+            fn dword(&self, _name: &str) -> Option<u32> {
+                None
+            }
+        }
+
+        let (policy, issues) = map_registry_policy(&Binary);
+        assert_eq!(policy.theme, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            issues[0].reason,
+            "expected REG_SZ, found an unsupported registry type"
+        );
+    }
+
+    #[test]
     fn forbid_changed_identity_update_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
         let registry = |value: Option<u32>| {
             map_registry_policy(&MockSource {
@@ -1171,6 +1493,170 @@ mod tests {
         assert_eq!(policy.forbid_changed_identity_update, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
+    }
+
+    #[test]
+    fn escape_strict_mode_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("EscapeStrictMode", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(registry(Some(1)).0.escape_strict_mode, Some(true));
+        assert_eq!(registry(Some(0)).0.escape_strict_mode, Some(false));
+        let (absent, issues) = registry(None);
+        assert_eq!(absent.escape_strict_mode, None);
+        assert!(issues.is_empty());
+        let (policy, issues) = registry(Some(2));
+        assert_eq!(
+            policy.escape_strict_mode, None,
+            "an invalid value stays unmanaged"
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "EscapeStrictMode");
+
+        let (policy, issues) =
+            parse_policy_toml("escape_strict_mode = true\n", "test.toml").expect("toml");
+        assert_eq!(policy.escape_strict_mode, Some(true));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("escape_strict_mode = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.escape_strict_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "escape_strict_mode");
+    }
+
+    #[test]
+    fn a_registry_string_for_escape_strict_mode_is_rejected() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("EscapeStrictMode", "1".to_string())]),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(policy.escape_strict_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "EscapeStrictMode");
+    }
+
+    #[test]
+    fn a_later_policy_file_overrides_escape_strict_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-base.toml"),
+            "escape_strict_mode = true\n",
+        )
+        .expect("write base");
+        let (policy, _) = merge_policy_files(dir.path());
+        assert_eq!(policy.escape_strict_mode, Some(true));
+
+        std::fs::write(
+            dir.path().join("20-override.toml"),
+            "escape_strict_mode = false\n",
+        )
+        .expect("write override");
+        let (policy, issues) = merge_policy_files(dir.path());
+        assert_eq!(policy.escape_strict_mode, Some(false));
+        assert!(issues.is_empty());
+
+        std::fs::write(dir.path().join("30-other.toml"), "theme = \"Dark\"\n").expect("write");
+        let (policy, _) = merge_policy_files(dir.path());
+        assert_eq!(
+            policy.escape_strict_mode,
+            Some(false),
+            "a file that leaves the key out does not unset it"
+        );
+    }
+
+    const SSH_HOST_KEY_KEYS: [(&str, &str); 3] = [
+        ("SshHostKeyTofu", "ssh_host_key_tofu"),
+        ("SshStrictKexRequired", "ssh_strict_kex_required"),
+        (
+            "SshAllowLegacyHostKeyAlgorithms",
+            "ssh_allow_legacy_host_key_algorithms",
+        ),
+    ];
+
+    fn host_key_fields(policy: &AdminPolicy) -> [Option<bool>; 3] {
+        [
+            policy.ssh_host_key.tofu,
+            policy.ssh_host_key.strict_kex_required,
+            policy.ssh_host_key.allow_legacy_hostkey_algos,
+        ]
+    }
+
+    /// Each host key switch maps from its own DWORD of 0 or 1 and its own TOML boolean, and
+    /// setting one leaves the other two unmanaged.
+    #[test]
+    fn ssh_host_key_switches_map_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        for (position, (value, key)) in SSH_HOST_KEY_KEYS.into_iter().enumerate() {
+            for (dword, expected) in [(0, Some(false)), (1, Some(true))] {
+                let (policy, issues) = map_registry_policy(&MockSource {
+                    strings: HashMap::new(),
+                    dwords: HashMap::from([(value, dword)]),
+                });
+                let mut want = [None; 3];
+                want[position] = expected;
+                assert_eq!(host_key_fields(&policy), want, "{value}={dword}");
+                assert!(issues.is_empty());
+            }
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([(value, 2)]),
+            });
+            assert_eq!(host_key_fields(&policy), [None; 3], "{value}=2 is rejected");
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, value);
+
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::from([(value, "1".to_string())]),
+                dwords: HashMap::new(),
+            });
+            assert_eq!(host_key_fields(&policy), [None; 3]);
+            assert_eq!(issues[0].key, value);
+
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = false\n"), "test.toml").expect("toml");
+            let mut want = [None; 3];
+            want[position] = Some(false);
+            assert_eq!(host_key_fields(&policy), want, "{key}");
+            assert!(issues.is_empty(), "a known key");
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = 1\n"), "test.toml").expect("toml");
+            assert_eq!(host_key_fields(&policy), [None; 3]);
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, key);
+        }
+    }
+
+    /// A later policy file overrides a host key key it sets, per key, and never unsets one it
+    /// leaves out.
+    #[test]
+    fn a_later_policy_file_overrides_the_ssh_host_key_keys_one_by_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-base.toml"),
+            "ssh_host_key_tofu = false\nssh_strict_kex_required = true\n",
+        )
+        .expect("write base");
+        std::fs::write(
+            dir.path().join("20-override.toml"),
+            "ssh_host_key_tofu = true\nssh_allow_legacy_host_key_algorithms = false\n",
+        )
+        .expect("write override");
+
+        let (policy, issues) = merge_policy_files(dir.path());
+
+        assert_eq!(
+            policy.ssh_host_key,
+            SshHostKeySettings {
+                tofu: Some(true),
+                strict_kex_required: Some(true),
+                allow_legacy_hostkey_algos: Some(false),
+            }
+        );
+        assert!(issues.is_empty());
     }
 
     /// 10-1: `UpdatesEnabled` is a strict 0/1 DWORD and a TOML boolean, like `LocalApiEnabled`.
@@ -1730,5 +2216,121 @@ mod tests {
                 .iter()
                 .any(|issue| issue.reason.contains("not a regular file"))
         );
+    }
+}
+
+/// Keeps `policy.rs`, the ADMX/ADML templates and the admin reference naming the same values.
+#[cfg(test)]
+mod templates_in_step {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    const ADMX: &str = include_str!("../../../../docs/admin/templates/transitus.admx");
+    const ADML: &str = include_str!("../../../../docs/admin/templates/en-US/transitus.adml");
+    const REFERENCE: &str = include_str!("../../../../docs/admin/policy-reference.md");
+
+    /// Every value of `attr="..."` in `text`, in document order.
+    fn attribute_values<'a>(text: &'a str, attr: &str) -> Vec<&'a str> {
+        let marker = format!(" {attr}=\"");
+        text.split(marker.as_str())
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect()
+    }
+
+    /// The `id` of every `<element ...>` in `text`.
+    fn element_ids<'a>(text: &'a str, element: &str) -> BTreeSet<&'a str> {
+        let marker = format!("<{element}");
+        text.split(marker.as_str())
+            .skip(1)
+            .filter_map(|rest| attribute_values(rest.split('>').next()?, "id").pop())
+            .collect()
+    }
+
+    /// Every `X` of a `$(prefix.X)` reference in `text`.
+    fn references<'a>(text: &'a str, prefix: &str) -> BTreeSet<&'a str> {
+        let marker = format!("$({prefix}.");
+        text.split(marker.as_str())
+            .skip(1)
+            .filter_map(|rest| rest.split(')').next())
+            .collect()
+    }
+
+    /// Answers the values that unlock dependent reads (a custom proxy, an automatic update
+    /// window) and records every name `map_registry_policy` asks about.
+    #[derive(Default)]
+    struct Recorder {
+        asked: RefCell<BTreeSet<String>>,
+    }
+
+    impl PolicySource for Recorder {
+        fn kind(&self, name: &str) -> ValueKind {
+            self.asked.borrow_mut().insert(name.to_string());
+            match name {
+                "ProxyMode" | "ProxyHost" | "UpdateMode" => ValueKind::String,
+                "ProxyPort" => ValueKind::Dword,
+                _ => ValueKind::Missing,
+            }
+        }
+
+        fn string(&self, name: &str) -> Option<String> {
+            match name {
+                "ProxyMode" => Some("Custom".to_string()),
+                "ProxyHost" => Some("proxy.example".to_string()),
+                "UpdateMode" => Some("Auto".to_string()),
+                _ => None,
+            }
+        }
+
+        fn dword(&self, _name: &str) -> Option<u32> {
+            Some(3128)
+        }
+    }
+
+    fn registry_value_names() -> BTreeSet<String> {
+        let recorder = Recorder::default();
+        map_registry_policy(&recorder);
+        recorder.asked.into_inner()
+    }
+
+    #[test]
+    fn the_admx_declares_exactly_the_registry_values_policy_rs_reads() {
+        let declared: BTreeSet<String> = attribute_values(ADMX, "valueName")
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(declared, registry_value_names());
+    }
+
+    #[test]
+    fn every_admx_string_and_presentation_reference_resolves_in_the_adml() {
+        for prefix in ["string", "presentation"] {
+            let defined = element_ids(ADML, prefix);
+            let referenced = references(ADMX, prefix);
+            assert!(!referenced.is_empty(), "no $({prefix}.*) references found");
+            for id in referenced {
+                assert!(
+                    defined.contains(id),
+                    "the ADMX references $({prefix}.{id}) but the ADML does not define it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_admin_reference_names_every_toml_key_and_registry_value() {
+        for key in KNOWN_TOML_KEYS {
+            assert!(
+                REFERENCE.contains(&format!("`{key}`")),
+                "policy-reference.md does not mention the TOML key `{key}`"
+            );
+        }
+        for name in registry_value_names() {
+            assert!(
+                REFERENCE.contains(&format!("`{name}`")),
+                "policy-reference.md does not mention the registry value `{name}`"
+            );
+        }
     }
 }

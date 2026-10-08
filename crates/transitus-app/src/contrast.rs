@@ -107,6 +107,20 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             min: floors.selected_text,
         },
         Check {
+            name: "text on accepted drop fill",
+            ratio: palette
+                .text
+                .relative_contrast(Derived::drop_fill(theme, true)),
+            min: floors.text,
+        },
+        Check {
+            name: "text on refused drop fill",
+            ratio: palette
+                .text
+                .relative_contrast(Derived::drop_fill(theme, false)),
+            min: floors.text,
+        },
+        Check {
             name: "active vs inactive tab fill",
             ratio: active.color.relative_contrast(inactive.color),
             min: floors.tab,

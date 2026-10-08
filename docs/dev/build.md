@@ -65,6 +65,7 @@ The full list, with every pinned tool version and checksum, is [`ci/linux/Docker
 | --- | --- | --- |
 | `cargo-nextest` | `cargo xtask test` (it falls back to `cargo test` with a warning) | `cargo install --locked cargo-nextest` |
 | `cargo-deny` | `cargo xtask deny` | `cargo install --locked cargo-deny` |
+| `cargo-audit` | `cargo xtask audit` | `cargo install --locked cargo-audit` |
 | `cargo-about` | `cargo xtask third-party-notices` and every `package` | `cargo install --locked cargo-about --features cli` |
 | `git-cliff` | `changelog` and `release-notes` | `cargo install --locked git-cliff` |
 | `cargo-deb`, WiX, `linuxdeploy`, `appimagetool` | The deb, MSI and AppImage packages | See the packaging section |
@@ -80,9 +81,11 @@ Run them as `cargo xtask <command>`
 | --- | --- |
 | `ci` | `fmt-check`, `lint`, `test`, `deny`, in order, stopping at the first failure |
 | `fmt-check` | `cargo fmt --all -- --check` |
-| `lint` | Checks that dev-only features are not enabled outside `[dev-dependencies]`, then `cargo clippy --workspace --all-targets -- -D warnings` |
+| `lint` | Checks that dev-only features are not enabled outside `[dev-dependencies]` and that `rust-toolchain.toml`, `ci/linux/Dockerfile`, `scripts/linux-check.sh` and `scripts/fuzz-docker.sh` pin the same Rust version, then `cargo clippy --workspace --all-targets -- -D warnings` |
 | `test` | `cargo nextest run --workspace` |
-| `deny` | `cargo deny check`: advisories, bans, licenses and sources |
+| `deny` | `cargo deny check`: advisories, bans, licenses and sources, then advisories, sources and bans of the `fuzz/` workspace (`fuzz/deny.toml`; no license check, because libfuzzer-sys is NCSA) |
+| `audit` | `cargo audit` on `Cargo.lock` and on `fuzz/Cargo.lock`. Needs `cargo-audit` and network access. Not part of `ci` |
+| `release-guard` | `cargo build --release -p transitus-app -p transitus-cli`, then the release-mode `update_hooks_release_guard` test that scans the `transitus` binary for the e2e update hook marker. Two release compiles, so not part of `ci`; the `build:linux` job runs it |
 | `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
 | `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
 | `version next` | The next version from Conventional Commits |
@@ -106,7 +109,7 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
 | Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
 | Update hooks | Nothing extra | `cargo xtask lint` and `test` also build `transitus-update` with `e2e-test-hooks` (its tests run) and `transitus-app` with `e2e-update-hooks` (clippy only). The app's hooks tests and the release guard are run by `scripts/update-e2e/run.sh --with-tests`, see [Update end-to-end test](#update-end-to-end-test) |
-| Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci`. CI runs it on a schedule and on request |
+| Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci` and not run by CI: a local release check |
 
 To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
 
@@ -128,10 +131,9 @@ It passes when it ends with `update e2e: N passed, 0 failed`. Use `--with-tests`
 - Packages refuse the hooks: `--e2e-update-hooks` fails when `CI_COMMIT_TAG` is set, and every package built without the flag fails when its binaries contain the marker `TRANSITUS-E2E-UPDATE-HOOKS-ENABLED`, so a hooks binary cannot reach a release
 - A hooks build also offers `transitus --e2e-update {check|install|status}` and `--e2e-crash-on-start`, which the script drives. Other builds have neither
 - `UPDATE_E2E_THIRD_START=0` skips the third failed start of the rollback case, which on a desktop would show a native dialog. It is the default in Git Bash on a desktop and `1` elsewhere
-- Set the schedule variable `UPDATE_E2E=off` to keep the CI jobs off a scheduled pipeline
-- On Windows the CI job needs Git for Windows (bash) on the runner, see [Windows runner](windows-runner.md#prerequisites)
+- On Windows the script needs Git for Windows (bash), see [Windows runner](windows-runner.md#prerequisites)
 
-CI jobs are in [`ci/update-e2e.yml`](../../ci/update-e2e.yml), stage `.post` with no needs: `update-e2e:linux` (the `general` runner: tarball, AppImage, deb and the hooks tests) and `update-e2e:windows` (the portable zip) run on schedules and are manual with `allow_failure` elsewhere. `update-e2e:windows-msi` is manual only and installs a per-user MSI in the runner account's profile (it refuses to start when any Transitus MSI is installed and uninstalls in a `finally` block). None runs on a tag
+The scripts are a local release check: run them on the platforms you ship before cutting a release, and after a change to `transitus-update` or the packaging. CI does not run them. The MSI case (`run.ps1 -Msi`) installs a per-user MSI in the current user's profile; it refuses to start when any Transitus MSI is installed and uninstalls in a `finally` block
 
 ## API documentation
 
@@ -156,6 +158,8 @@ Module-level docs explain each crate's contract; the [architecture](architecture
 | `tarball` | Linux portable archive | Linux |
 
 The version is `--version`, else `CI_COMMIT_TAG` without its `v`, else `0.0.0-dev`. Each package is staged from the same layout: `transitus`, `transitus-cli`, the `LICENSE`, the third-party notices, the bundled Python runtime and the `transitus` Python client. The portable archives also carry the empty `portable` marker. Per-format notes are in [`packaging/`](../../packaging/)
+
+Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the instance limit (100 MiB by default), and the run warns from 90 MiB. Keep symlinks as symlinks and the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); in merge requests the `package:*` jobs are manual
 
 Packages are built natively, so build the Linux ones on Linux; on Windows use the CI image with Docker and a named volume for `target/`, because a bind mount is too slow for the Python runtime's thousands of files
 

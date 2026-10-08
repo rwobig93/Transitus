@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
-    SshSessionConfig,
+    SshSessionConfig, TerminalSettings,
 };
 use transitus_ssh::BoxFuture;
 use transitus_ssh::client::SshConnectConfig;
@@ -152,8 +152,11 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
             credential: Some(CredentialRef::random()),
             proxy,
             transfer_mode: transitus_core::model::TransferMode::default(),
+            ..Default::default()
         }),
         schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
     }
 }
 
@@ -611,11 +614,11 @@ async fn http_proxy_with_vault_credentials_reaches_the_target() {
     let target = ssh_session(
         "C",
         c.addr.port(),
-        Some(ProxyRef::Http {
-            host: "127.0.0.1".into(),
-            port: proxy.addr.port(),
-            credential: Some(credential),
-        }),
+        Some(ProxyRef::http(
+            "127.0.0.1",
+            proxy.addr.port(),
+            Some(credential),
+        )),
     );
     let chain = ProxyChain::resolve(target.id, &store(&[&target])).unwrap();
     let env = Arc::new(TestEnv::default().with_proxy_vault(vault));

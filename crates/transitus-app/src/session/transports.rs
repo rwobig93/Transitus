@@ -38,7 +38,7 @@ use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, PasswordSourc
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::credentials::{CredentialProvider, VaultCredentials};
 use transitus_ssh::events::SshEvent;
-use transitus_ssh::fido::{FidoKeySource, FidoKeySpec, FidoSigner, MemoryCounterStore};
+use transitus_ssh::fido::{CounterStore, FidoKeySource, FidoKeySpec, FidoSigner};
 use transitus_ssh::gssapi::{KerberosBackend, KerberosConfig};
 use transitus_ssh::jump::{
     ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, SshHop, SshHopSetup,
@@ -306,7 +306,7 @@ pub struct AuthFactory {
     /// The unlocked vault, when there is one (none until the unlock flow exists).
     pub vault: Option<Arc<Mutex<Vault>>>,
     /// Shared by every session so FIDO counter checks span connections (5-13).
-    pub counters: Arc<MemoryCounterStore>,
+    pub counters: Arc<dyn CounterStore>,
     /// The effective `pkcs11_module_path` setting.
     pub pkcs11_module: Option<PathBuf>,
 }
@@ -1028,7 +1028,7 @@ mod tests {
         let factory = AuthFactory {
             sources: AuthSources::prompts_only(),
             vault: None,
-            counters: Arc::default(),
+            counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
             pkcs11_module: None,
         };
         let registry = factory.registry(&SshAuthMethod::Password, Some(CredentialRef::random()));

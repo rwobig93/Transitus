@@ -80,7 +80,7 @@ use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::updates::{self, Updates};
-use crate::widgets::terminal::TerminalTheme;
+use crate::widgets::terminal::{Fonts, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
 use crate::workspace;
@@ -186,7 +186,11 @@ impl App {
             .panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         {
-            bars.open(paths.data_dir(), app.session_lock.vault());
+            bars.open(
+                paths.config_dir(),
+                paths.data_dir(),
+                app.session_lock.vault(),
+            );
         }
         app.session_editor.set_data_dir(paths.data_dir());
         app.profile_editors.set_data_dir(paths.data_dir());
@@ -581,6 +585,10 @@ impl App {
     /// against what is open now.
     fn route_command_panel(&mut self, message: command_panel::Message) {
         self.refresh_command_panel();
+        let groups_change = matches!(
+            message,
+            command_panel::Message::SaveGroup | command_panel::Message::DeleteGroup
+        );
         let Some(panel) = self
             .panels
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
@@ -589,6 +597,13 @@ impl App {
         };
         if let Some(dispatch) = panel.update(message) {
             panel.delivered(dispatch.deliver(&self.sessions));
+        }
+        if groups_change
+            && let Some(bars) = self
+                .panels
+                .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+        {
+            bars.refresh_groups();
         }
     }
 
@@ -700,19 +715,17 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Tells the button bar panel which session its buttons send to: the active tab of the
-    /// main window, when it is a session tab.
+    /// Tells the button bar panel which session its buttons send to (the session tab of the
+    /// focused window, see [`ActiveSession::follow`]) and which session tabs are open.
     fn sync_button_bar(&mut self) {
-        let active = self
-            .windows
-            .main_workspace()
-            .and_then(|workspace| workspace.active_tab())
-            .and_then(|tab| ActiveSession::from_sessions(tab.id(), &self.sessions));
+        let active = ActiveSession::follow(&self.windows, &self.sessions);
+        let open = command_panel::OpenTabs::collect(&self.windows, &self.sessions);
         if let Some(bars) = self
             .panels
             .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
         {
             bars.set_active(active);
+            bars.set_open(open);
         }
     }
 
@@ -959,11 +972,14 @@ impl App {
         .map(|(_, event)| Message::Sftp(event))
     }
 
+    /// The session tree's listeners and timer. The tree lives in the main window, so modifier
+    /// changes, Escape and releases in other windows are not its.
     fn session_tree_subscription(&self) -> Subscription<Message> {
         self.panels
             .host::<SessionTree>(&SessionTree::panel_id())
             .map_or_else(Subscription::none, |tree| {
-                tree.subscription().map(Message::SessionTree)
+                windows::scoped(tree.subscription(), self.windows.main_window())
+                    .map(|(_, message)| Message::SessionTree(message))
             })
     }
 
@@ -1105,6 +1121,8 @@ impl App {
 
 /// Starts the GUI and blocks until it exits.
 pub fn run(paths: AppPaths, vault: Option<Vault>) -> iced::Result {
+    // The system font scan takes about a second; overlap it with window and GPU start-up.
+    Fonts::prewarm();
     // iced may call the boot function more than once in principle, but `Vault` cannot be
     // cloned, so the first call takes it.
     let vault = Mutex::new(vault);
@@ -1257,6 +1275,30 @@ mod tests {
     }
 
     #[test]
+    fn a_strict_policy_loaded_at_start_reaches_the_shared_escape_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut effective = SettingsModel::load(dir.path()).effective().clone();
+        effective.escape_strict_mode = true;
+        let locked = LockedFields {
+            escape_strict_mode: true,
+            ..LockedFields::default()
+        };
+        let settings =
+            SettingsModel::from_resolved(dir.path().to_owned(), effective, locked, Vec::new());
+
+        let (app, _) = App::with_parts(settings, ThemeCatalog::builtin(), None);
+
+        assert!(app.escape_policy.get().is_strict());
+        let plain = tempfile::tempdir().expect("tempdir");
+        assert!(
+            !app_in(&plain, LockedFields::default())
+                .escape_policy
+                .get()
+                .is_strict()
+        );
+    }
+
+    #[test]
     fn a_settings_change_reaches_the_shared_escape_policy() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -1283,6 +1325,63 @@ mod tests {
 
         let tree = app.panels.host::<SessionTree>(&id).expect("registered");
         assert_eq!(tree.search_text(), "core");
+    }
+
+    /// An app whose session tree is open and shown, as after boot.
+    fn app_with_tree(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        let _ = app.open_session_tree(dir.path());
+        let _ = app.panels.sync();
+        app
+    }
+
+    #[tokio::test]
+    async fn the_session_tree_hears_modifiers_and_releases_of_the_main_window_only() {
+        use crate::workspace::test_support::deliver;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = app_with_tree(&dir);
+        let events = [
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::SHIFT,
+            )),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ];
+
+        let own = deliver(
+            app.session_tree_subscription(),
+            app.windows.main_window(),
+            &events,
+        );
+        let foreign = deliver(
+            app.session_tree_subscription(),
+            iced::window::Id::unique(),
+            &events,
+        );
+
+        assert_eq!(own.len(), 2, "modifiers and release of the main window");
+        assert!(foreign.is_empty(), "another window is not the tree's");
+    }
+
+    #[test]
+    fn the_session_tree_keeps_its_ticker_across_window_mode_switches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_tree(&dir);
+        // Two listeners and the poll timer.
+        let ticking = app.session_tree_subscription().units();
+        assert_eq!(ticking, 3);
+
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert_eq!(app.windows.mode(), WindowMode::SessionList);
+        let _ = app.panels.sync();
+        assert_eq!(app.session_tree_subscription().units(), ticking);
+
+        pick_mode(&mut app, WindowMode::Central);
+        let _ = app.panels.sync();
+        assert_eq!(app.session_tree_subscription().units(), ticking);
     }
 
     #[test]

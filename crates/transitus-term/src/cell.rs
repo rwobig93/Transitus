@@ -1,9 +1,10 @@
 //! Cells, interned attributes and grapheme-cluster width.
 //!
 //! A [`Cell`] is 8 bytes: the grapheme (an inline `char`, or an index into the
-//! owning row's cluster table for multi-codepoint clusters), an [`AttrId`] and
-//! width flags. Attribute sets are interned once in an [`AttrTable`] and cells
-//! only carry the 16-bit id, so colored output does not grow per-cell storage.
+//! owning row's cluster table for multi-codepoint clusters), an [`AttrId`],
+//! width flags and a link slot (an index into the row's OSC 8 link table).
+//! Attribute sets are interned once in an [`AttrTable`] and cells only carry
+//! the 16-bit id, so colored output does not grow per-cell storage.
 
 use std::collections::HashMap;
 
@@ -196,6 +197,8 @@ pub struct Cell {
     content: u32,
     attr: AttrId,
     flags: CellFlags,
+    /// 1-based slot in the owning row's link table (0 = no link).
+    link: u8,
 }
 
 impl Cell {
@@ -208,6 +211,7 @@ impl Cell {
             content: ' ' as u32,
             attr,
             flags: CellFlags(0),
+            link: 0,
         }
     }
 
@@ -216,6 +220,7 @@ impl Cell {
             content: c as u32,
             attr,
             flags: CellFlags(if wide { CellFlags::WIDE } else { 0 }),
+            link: 0,
         }
     }
 
@@ -225,6 +230,7 @@ impl Cell {
             content: index,
             attr,
             flags: CellFlags(CellFlags::CLUSTER | wide),
+            link: 0,
         }
     }
 
@@ -233,6 +239,7 @@ impl Cell {
             content: ' ' as u32,
             attr,
             flags: CellFlags(CellFlags::SPACER),
+            link: 0,
         }
     }
 
@@ -290,6 +297,15 @@ impl Cell {
             content: index,
             ..self
         }
+    }
+
+    /// Slot of this cell's link in its row's link table; 0 for none.
+    pub(crate) const fn link_slot(self) -> u8 {
+        self.link
+    }
+
+    pub(crate) fn with_link(self, slot: u8) -> Self {
+        Self { link: slot, ..self }
     }
 }
 

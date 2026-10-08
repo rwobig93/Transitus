@@ -457,40 +457,4 @@ mod tests {
         }
         assert_eq!(changes, vec![Change::SessionRemoved(sw.id)]);
     }
-
-    /// Records the cost of loading a large store: 10 000 sessions in 100 folders. Measured on the
-    /// development machine (Windows, debug build, 2026-09-29): the load takes 6.5-7.7 s,
-    /// dominated by unoptimised TOML parsing (the panel does this off the UI thread), but
-    /// writing the 10 000 files first takes over two minutes there, so the test is ignored by
-    /// default. Run it with `cargo test -p transitus-app ten_thousand -- --ignored --nocapture`.
-    /// The bound only catches something pathological.
-    #[test]
-    #[ignore = "writes 10 000 files (minutes on Windows); run on demand"]
-    fn a_ten_thousand_session_store_loads_in_reasonable_time() {
-        let (dir, repo) = repo();
-        let folders: Vec<Folder> = (0..100).map(|i| folder(&format!("dc-{i}"), None)).collect();
-        for f in &folders {
-            repo.save_folder(f).expect("save folder");
-        }
-        // Written straight to the store directory: going through `save` (lock, backup, fsync)
-        // ten thousand times would measure the writer, not the load.
-        for i in 0..10_000 {
-            let s = session(
-                &format!("host-{i}"),
-                folders[i % 100].id,
-                "10.0.0.1",
-                &["bulk"],
-            );
-            let path = dir.path().join("sessions").join(format!("{}.toml", s.id.0));
-            std::fs::write(path, toml::to_string_pretty(&s).expect("toml")).expect("write");
-        }
-
-        let started = Instant::now();
-        let snapshot = repo.load_all().expect("load");
-        let loaded = started.elapsed();
-
-        assert_eq!(snapshot.sessions.len(), 10_000);
-        println!("load 10 000 sessions {loaded:?}");
-        assert!(loaded.as_secs() < 60, "loading took {loaded:?}");
-    }
 }

@@ -21,12 +21,15 @@
 //!
 //! The primary font is the bundled JetBrains Mono ([`crate::theme::FONT_FILES`]); anything it
 //! lacks (CJK, emoji) comes from cosmic-text's fallback over the system fonts.
-//! [`Fonts::shared`] scans the system fonts once, lazily, on first use. Tests use
+//! [`Fonts::shared`] scans the system fonts once, on first use; [`Fonts::prewarm`] runs that scan
+//! on a background thread at start-up so the UI thread does not pay for it. Tests use
 //! [`Fonts::embedded`], which loads only the bundled fonts, so their metrics are identical on
 //! every host.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 use cosmic_text::{
     Attrs, AttrsList, CacheKey, CacheKeyFlags, Family, FontSystem, ShapeLine, Shaping, SwashCache,
@@ -517,6 +520,28 @@ impl Fonts {
         }
     }
 
+    /// Starts the system font scan of [`Fonts::shared`] on a background thread, once per process.
+    /// A UI-thread request that arrives mid-scan waits on the same lock instead of scanning again.
+    pub fn prewarm() {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            Self::shared().prewarm_in_background();
+        });
+    }
+
+    fn prewarm_in_background(&self) -> Option<JoinHandle<()>> {
+        let fonts = self.clone();
+        std::thread::Builder::new()
+            .name("font-scan".into())
+            .spawn(move || {
+                let started = Instant::now();
+                fonts.with(|_| ());
+                tracing::debug!(elapsed = ?started.elapsed(), "font context ready");
+            })
+            .inspect_err(|err| tracing::warn!(error = %err, "font scan thread did not start"))
+            .ok()
+    }
+
     /// Runs `f` with the context, creating it on first use.
     pub fn with<R>(&self, f: impl FnOnce(&mut FontContext) -> R) -> R {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -839,6 +864,34 @@ pub(crate) mod tests {
             assert!(m.strike_y < m.baseline, "strikeout sits above the baseline");
             assert!(m.underline_thickness >= 1 && m.strike_thickness >= 1);
         }
+    }
+
+    static PREWARM_INITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static PREWARM_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+
+    fn counting_init() -> FontContext {
+        PREWARM_INITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *PREWARM_THREAD.lock().unwrap() = Some(std::thread::current().id());
+        FontContext::embedded_only()
+    }
+
+    #[test]
+    fn prewarm_builds_the_context_once_on_another_thread() {
+        let fonts = Fonts::lazy(counting_init);
+        fonts
+            .prewarm_in_background()
+            .expect("thread starts")
+            .join()
+            .expect("scan thread finishes");
+        assert_eq!(PREWARM_INITS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let scanned_on = PREWARM_THREAD.lock().unwrap().expect("init ran");
+        assert_ne!(scanned_on, std::thread::current().id());
+        fonts.with(|_| ());
+        assert_eq!(
+            PREWARM_INITS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a later request reuses the prewarmed context"
+        );
     }
 
     #[test]

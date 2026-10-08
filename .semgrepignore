@@ -11,9 +11,8 @@ fuzz/corpus/
 fuzz/regressions/
 fuzz/target/
 
-# Test code and fixtures (captured protocol traffic, sample configs, throwaway keys); the
-# GitLab SAST template skips tests/ by default for the same reason. Unit tests in `src/` files
-# are still scanned.
+# Test code and fixtures (captured protocol traffic, sample configs, throwaway keys). Unit tests
+# in `src/` files are still scanned.
 tests/
 
 # Third-party code patched in tree (decision N19); reviewed upstream, not ours to triage

@@ -25,6 +25,10 @@ Choose **Close SFTP** in the status bar when you are done. This cancels unfinish
 | Download | Select an item in the server pane, then **< Download**, or drag it onto the local pane |
 | Folders | Transfer a folder to copy everything below it, up to 50,000 entries and 32 levels deep. A bigger folder is refused: transfer it in parts |
 | Change server permissions | Select an item, type the mode in **Permissions (octal)** (3 or 4 digits, for example `644`) and choose **Apply** |
+| Create a server folder | Choose **New folder** under the server list, type a name and choose **Create** (or press Enter). The listing refreshes and the new folder is selected. Escape or **Cancel** closes the name row |
+| Rename a server item | Select it, choose **Rename**, edit the name and choose **Rename** (or press Enter) |
+
+A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders and renames work in the server pane only
 
 A long folder listing shows part of it and says `N more not shown; open a subfolder or narrow it down`
 
@@ -38,6 +42,8 @@ Everything above works without a mouse. Press F6 to move into the panel, then Ta
 | Enter | Open the selected folder |
 | Backspace | Go up one folder |
 | Left, Right | Move to the **This computer** or the **Server** list |
+| F7 | Create a folder in the server folder shown (server list only). The cursor moves to the name row |
+| F2 | Rename the selected server item (server list only). The cursor moves to the name row; Enter applies and Escape cancels, and the cursor returns to the list |
 | F5 or Ctrl+Enter | Upload the selection from the local list, or download it from the server list. It uses the same checks and the same **If a file exists** choice as the buttons and drag and drop, and holding the key starts only one transfer |
 
 ### If a file already exists

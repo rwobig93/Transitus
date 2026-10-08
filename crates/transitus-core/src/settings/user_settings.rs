@@ -200,6 +200,19 @@ pub enum ProxyMode {
     Custom(ProxyConfig),
 }
 
+/// One layer of the SSH host key policy (a user's choices or the admin policy); `None` leaves a
+/// field to the layer below. `transitus-ssh` turns each layer into its verifier's overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshHostKeySettings {
+    /// Prompt for unknown hosts; `false` refuses them (OpenSSH `StrictHostKeyChecking=yes`).
+    pub tofu: Option<bool>,
+    /// Refuse servers that do not support strict KEX instead of only warning.
+    pub strict_kex_required: Option<bool>,
+    /// Accept DSA / short RSA host keys and SHA-1 `ssh-rsa` host key signatures.
+    pub allow_legacy_hostkey_algos: Option<bool>,
+}
+
 /// User-editable application settings, persisted as a single file through
 /// [`crate::storage::SingletonStore`]. See [`crate::settings::resolve_settings`]
 /// for how these are overlaid with [`crate::settings::AdminPolicy`] into an
@@ -230,6 +243,10 @@ pub struct UserSettings {
     /// Override path to a PKCS#11 module for smart-card auth (2-7). `None`
     /// means auto-discovery of the platform's default module.
     pub pkcs11_module_path: Option<PathBuf>,
+    /// The user's SSH host key choices; an admin policy value for the same field wins. A file
+    /// written before these existed loads with none set.
+    #[serde(default)]
+    pub ssh_host_key: SshHostKeySettings,
     pub schema_version: u32,
 }
 
@@ -257,6 +274,7 @@ impl Default for UserSettings {
             proxy: ProxyMode::default(),
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
+            ssh_host_key: SshHostKeySettings::default(),
             schema_version: Self::SCHEMA_VERSION,
         }
     }
@@ -456,6 +474,48 @@ mod tests {
         assert!(!store.load().expect("load").into_value().update_checks);
     }
 
+    /// A settings file written before the host key settings existed loads with none set and keeps
+    /// its other values; a set value survives a save and load.
+    #[test]
+    fn a_settings_file_without_host_key_settings_loads_with_none_set() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        assert_eq!(
+            UserSettings::default().ssh_host_key,
+            SshHostKeySettings::default()
+        );
+        store
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                ssh_host_key: SshHostKeySettings {
+                    tofu: Some(false),
+                    ..SshHostKeySettings::default()
+                },
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("tofu = false"), "{text}");
+        assert_eq!(
+            store.load().expect("load").into_value().ssh_host_key.tofu,
+            Some(false)
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("tofu") && !line.contains("ssh_host_key"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("ssh_host_key"), "{old}");
+        std::fs::write(&path, old).expect("write");
+
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.ssh_host_key, SshHostKeySettings::default());
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
     #[test]
     fn round_trips_through_json() {
         let original = UserSettings {
@@ -481,6 +541,11 @@ mod tests {
             }),
             log_level: LogLevel::Debug,
             pkcs11_module_path: Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")),
+            ssh_host_key: SshHostKeySettings {
+                tofu: Some(false),
+                strict_kex_required: Some(true),
+                allow_legacy_hostkey_algos: None,
+            },
             schema_version: UserSettings::SCHEMA_VERSION,
         };
 
@@ -523,6 +588,11 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from(r"C:\pkcs11\module.dll")),
+            ssh_host_key: SshHostKeySettings {
+                tofu: None,
+                strict_kex_required: Some(false),
+                allow_legacy_hostkey_algos: Some(true),
+            },
             schema_version: UserSettings::SCHEMA_VERSION,
         };
         store.save(&settings).expect("save");

@@ -341,7 +341,7 @@ mod tests {
             host_key_algorithms: Vec::new(),
             ciphers: Vec::new(),
             macs: Vec::new(),
-            compression: false,
+            compression: SshConfigProfile::compression_for(false),
             allow_legacy: false,
             schema_version: SshConfigProfile::SCHEMA_VERSION,
         };

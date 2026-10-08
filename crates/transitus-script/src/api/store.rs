@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
     self as domain, ButtonBar, ColorProfile, FolderId, HighlightProfile, KeepaliveProfile,
-    SessionId, SshConfigProfile,
+    SessionId, SshConfigProfile, TerminalSettings,
 };
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
@@ -66,6 +66,8 @@ impl ApiStore {
             tags: request.tags,
             protocol: request.protocol,
             schema_version: domain::Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         };
         self.policy.check(None, &session)?;
         self.load_folder(session.folder)?;
@@ -128,6 +130,7 @@ impl ApiStore {
             name: valid_name(name)?,
             parent,
             schema_version: domain::Folder::SCHEMA_VERSION,
+            order: None,
         };
         self.folders.save(&folder)?;
         self.events

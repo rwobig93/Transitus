@@ -35,6 +35,8 @@ pub enum VaultError {
     UnsupportedVersion(u16),
     #[error("malformed entry payload: {0}")]
     MalformedEntry(&'static str),
+    #[error("invalid entry label: {0}")]
+    InvalidLabel(&'static str),
     #[error("the vault has no {0} key slot")]
     SlotMissing(Slot),
     #[error("the vault already has a {0} key slot")]
@@ -49,6 +51,14 @@ pub enum VaultError {
     EntryIdMismatch,
     #[error("the re-wrapped DEK does not match the original; nothing was persisted")]
     RewrapMismatch,
+    #[error("no key source was given for the {0} key slot; revoke the slot or supply its source")]
+    SlotNotCovered(Slot),
+    #[error("a data key rotation is unfinished; finish it with every key source first")]
+    RotationPending,
+    #[error("the vault's keys were changed by another process; unlock it again and retry")]
+    KeyChanged,
+    #[error("entry {0:?} could only be read from a backup; save it again or delete it first")]
+    EntryNeedsRepair(CredentialRef),
     #[error("the OS random number generator failed")]
     Rng,
     #[error("key derivation failed: {0}")]

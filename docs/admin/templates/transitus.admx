@@ -206,6 +206,46 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="EscapeStrictMode" class="Machine" displayName="$(string.EscapeStrictMode)" explainText="$(string.EscapeStrictMode_Help)" key="Software\Policies\Transitus" valueName="EscapeStrictMode">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshHostKeyTofu" class="Machine" displayName="$(string.SshHostKeyTofu)" explainText="$(string.SshHostKeyTofu_Help)" key="Software\Policies\Transitus" valueName="SshHostKeyTofu">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshStrictKexRequired" class="Machine" displayName="$(string.SshStrictKexRequired)" explainText="$(string.SshStrictKexRequired_Help)" key="Software\Policies\Transitus" valueName="SshStrictKexRequired">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshAllowLegacyHostKeyAlgorithms" class="Machine" displayName="$(string.SshAllowLegacyHostKeyAlgorithms)" explainText="$(string.SshAllowLegacyHostKeyAlgorithms_Help)" key="Software\Policies\Transitus" valueName="SshAllowLegacyHostKeyAlgorithms">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="RdpClipboard" class="Machine" displayName="$(string.RdpClipboard)" explainText="$(string.RdpClipboard_Help)" key="Software\Policies\Transitus" valueName="RdpClipboard">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />

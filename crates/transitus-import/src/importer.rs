@@ -35,7 +35,7 @@ pub enum ItemStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewItem {
     pub item: ItemRef,
-    /// Display name; for credentials only their kind, never their value.
+    /// Display name; for credentials their label or else their kind, never their value.
     pub name: String,
     pub status: ItemStatus,
 }

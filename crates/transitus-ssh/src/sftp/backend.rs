@@ -214,7 +214,7 @@ impl FsTransferBackend {
         ctx.progress.set_done(offset);
 
         let mut reader = self.fs.open_read(&job.remote_path, offset).await?;
-        let moved = pump(
+        let moved = pump_to_file(
             &mut reader,
             &mut file,
             offset,
@@ -408,10 +408,37 @@ where
     }
 }
 
+/// [`pump`] into a local file. A buffered file accepts a write before it reaches the disk, so
+/// a copy that stops early flushes first: the temporary file a resume continues from then holds
+/// every byte reported as done.
+async fn pump_to_file<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    start: u64,
+    ctx: &TransferContext,
+    read_error: fn(&io::Error) -> TransferError,
+    write_error: fn(&io::Error) -> TransferError,
+) -> Result<u64, TransferError>
+where
+    R: AsyncRead + Unpin + ?Sized,
+    W: AsyncWrite + Unpin + ?Sized,
+{
+    let result = pump(reader, writer, start, ctx, read_error, write_error).await;
+    if result.is_err() {
+        let _ = writer.flush().await;
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::task::{Context, Poll};
     use std::time::Duration;
+
+    use tokio::io::ReadBuf;
 
     use super::*;
     use crate::sftp::test_support::{Fault, TestFs};
@@ -796,10 +823,114 @@ mod tests {
 
         assert_eq!(job.state, TransferState::Cancelled);
         assert!(!h.local("big").exists());
+        let kept = h.part("big").metadata().unwrap().len();
         assert!(
-            h.part("big").metadata().unwrap().len() >= 300_000,
-            "kept to resume from"
+            kept >= job.bytes_done.max(300_000),
+            "kept to resume from: {kept} bytes on disk, {} reported done",
+            job.bytes_done
         );
+    }
+
+    /// Accepts writes at once but lands them only on a flush, like a buffered file.
+    struct DeferredWriter {
+        pending: u64,
+        landed: Arc<AtomicU64>,
+    }
+
+    impl AsyncWrite for DeferredWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.pending += buf.len() as u64;
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            let pending = std::mem::take(&mut self.pending);
+            self.landed.fetch_add(pending, Ordering::SeqCst);
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Yields three small reads, then never again.
+    struct StallingReader(u8);
+
+    impl AsyncRead for StallingReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.0 == 0 {
+                return Poll::Pending;
+            }
+            self.0 -= 1;
+            buf.put_slice(&[7; 1024]);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Copies a stalling reader into a [`DeferredWriter`] and reports what landed.
+    struct DeferredBackend {
+        landed: Arc<AtomicU64>,
+    }
+
+    impl TransferBackend for DeferredBackend {
+        fn run(
+            &self,
+            _: TransferJob,
+            ctx: TransferContext,
+        ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>> {
+            Box::pin(async move {
+                let mut writer = DeferredWriter {
+                    pending: 0,
+                    landed: self.landed.clone(),
+                };
+                pump_to_file(
+                    &mut StallingReader(3),
+                    &mut writer,
+                    0,
+                    &ctx,
+                    remote_io_error,
+                    local_error,
+                )
+                .await
+                .map(|_| TransferOutcome::Completed)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_copy_into_a_file_lands_every_byte_it_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let landed = Arc::new(AtomicU64::new(0));
+        let queue = TransferQueue::current();
+        queue.register_backend(
+            TransferProtocol::Sftp,
+            Arc::new(DeferredBackend {
+                landed: landed.clone(),
+            }),
+        );
+        let id = queue
+            .enqueue(TransferRequest::download(
+                TransferProtocol::Sftp,
+                "/srv/f",
+                dir.path().join("f"),
+            ))
+            .unwrap();
+        until(|| queue.job(id).is_some_and(|j| j.bytes_done == 3 * 1024)).await;
+
+        assert!(queue.cancel(id));
+        let job = queue.wait(id).await.unwrap();
+
+        assert_eq!(job.state, TransferState::Cancelled);
+        assert_eq!(landed.load(Ordering::SeqCst), 3 * 1024);
     }
 
     #[tokio::test]

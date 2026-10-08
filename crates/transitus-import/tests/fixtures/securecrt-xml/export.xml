@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic. Element names for multistring and binary values are assumptions, see src/securecrt/xml.rs. -->
+<VanDyke version="3.0">
+	<key name="Sessions">
+		<key name="Default">
+			<dword name="Is Session">1</dword>
+			<string name="Protocol Name">SSH2</string>
+			<string name="Hostname"/>
+			<dword name="[SSH2] Port">22</dword>
+		</key>
+		<key name="Datacenter">
+			<key name="__FolderData__">
+				<string name="Folder List">Core</string>
+				<string name="Session List">router-telnet</string>
+				<dword name="Is Expanded">1</dword>
+			</key>
+			<key name="Core">
+				<key name="core-sw-1">
+					<dword name="Is Session">1</dword>
+					<string name="Protocol Name">SSH2</string>
+					<string name="Hostname">core-sw-1.example.test</string>
+					<dword name="[SSH2] Port">2222</dword>
+					<string name="Username">netops</string>
+					<string name="Firewall Name">None</string>
+					<string name="Identity Filename V2">C:\Users\netops\.ssh\core_ed25519</string>
+					<string name="SSH2 Authentications V2">publickey,keyboard-interactive,password</string>
+					<string name="Password V2">02:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff</string>
+					<string name="Emulation">Xterm</string>
+					<dword name="ANSI Color">1</dword>
+					<dword name="Keepalive Time">30</dword>
+					<multistring name="Port Forward Table V2">
+						<string>Local Port Forward,0,127.0.0.1,8080,10.0.0.5,80</string>
+					</multistring>
+					<multistring name="Description">
+						<string>Core switch, rack 1</string>
+						<string>Synthetic fixture</string>
+					</multistring>
+					<binary name="Window Placement">2c 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00</binary>
+				</key>
+			</key>
+			<key name="router-telnet">
+				<dword name="Is Session">1</dword>
+				<string name="Protocol Name">Telnet</string>
+				<string name="Hostname">edge-rtr.example.test</string>
+				<dword name="Port">23</dword>
+				<string name="Emulation">VT220</string>
+				<string name="Firewall Name">None</string>
+				<string name="Username">admin</string>
+				<string name="Password">u00112233445566778899aabbccddeeff00112233</string>
+				<multistring name="Description"/>
+			</key>
+		</key>
+		<key name="Lab">
+			<key name="console-a">
+				<dword name="Is Session">1</dword>
+				<string name="Protocol Name">Serial</string>
+				<dword name="Baud Rate">115200</dword>
+				<dword name="Parity">2</dword>
+				<dword name="Stop Bits">2</dword>
+				<dword name="Data Bits">7</dword>
+				<dword name="DSR Flow">0</dword>
+				<dword name="DTR Flow Control">1</dword>
+				<dword name="CTS Flow">0</dword>
+				<dword name="RTS Flow Control">1</dword>
+				<dword name="XON Flow">0</dword>
+				<string name="Com Port">COM7</string>
+				<dword name="Serial Break Length">100</dword>
+				<string name="Emulation">VT100</string>
+				<multistring name="Description"/>
+			</key>
+			<key name="jump-win">
+				<dword name="Is Session">1</dword>
+				<string name="Protocol Name">RDP</string>
+				<string name="Hostname">win-jump.example.test</string>
+				<dword name="[RDP] Port">3389</dword>
+				<string name="Username">labadmin</string>
+				<string name="Password V2">02:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100</string>
+				<multistring name="Description"/>
+			</key>
+			<key name="legacy-ssh1">
+				<dword name="Is Session">1</dword>
+				<string name="Protocol Name">SSH1</string>
+				<string name="Hostname">old-box.example.test</string>
+				<dword name="[SSH1] Port">22</dword>
+			</key>
+		</key>
+		<key name="top-level">
+			<dword name="Is Session">1</dword>
+			<string name="Protocol Name">SSH2</string>
+			<string name="Hostname">bastion.example.test</string>
+			<multistring name="Description"/>
+		</key>
+	</key>
+	<key name="Global Options">
+		<string name="Default Session">Default</string>
+		<dword name="Auto Save Options">1</dword>
+	</key>
+</VanDyke>

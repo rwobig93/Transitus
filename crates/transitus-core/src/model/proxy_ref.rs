@@ -16,32 +16,143 @@ pub enum ProxyRef {
         host: String,
         port: u16,
         credential: Option<CredentialRef>,
+        /// Proxy user name; the vault entry in `credential` holds the password.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
     },
     Socks {
         host: String,
         port: u16,
         credential: Option<CredentialRef>,
+        /// Proxy user name (SOCKS5) or user id (SOCKS4/4a).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "SocksVersion::is_default")]
+        version: SocksVersion,
     },
+}
+
+/// The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SocksVersion {
+    #[default]
+    V5,
+    /// IPv4 targets only, a user id but no password.
+    V4,
+    /// SOCKS4 plus host names resolved by the proxy.
+    V4a,
+}
+
+impl SocksVersion {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// SOCKS4 and 4a carry a user id but no password.
+    pub fn has_password(self) -> bool {
+        self == Self::V5
+    }
+}
+
+/// Longest proxy user name, in bytes (the SOCKS5 and SOCKS4 limit).
+pub const MAX_PROXY_USERNAME_LEN: usize = 255;
+
+/// Why a [`ProxyRef`] cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProxyRefError {
+    #[error("the proxy user name is longer than {MAX_PROXY_USERNAME_LEN} bytes")]
+    UsernameTooLong,
+    #[error("the proxy user name contains a control character")]
+    UsernameControl,
+    #[error("{0:?} proxies carry no password, so a credential cannot be used")]
+    NoPasswordInSocks4(SocksVersion),
+}
+
+impl ProxyRef {
+    pub fn http(host: impl Into<String>, port: u16, credential: Option<CredentialRef>) -> Self {
+        Self::Http {
+            host: host.into(),
+            port,
+            credential,
+            username: None,
+        }
+    }
+
+    /// A SOCKS5 proxy; set `version` for SOCKS4/4a.
+    pub fn socks(host: impl Into<String>, port: u16, credential: Option<CredentialRef>) -> Self {
+        Self::Socks {
+            host: host.into(),
+            port,
+            credential,
+            username: None,
+            version: SocksVersion::default(),
+        }
+    }
+
+    /// The proxy user name, if one is set.
+    pub fn username(&self) -> Option<&str> {
+        match self {
+            Self::Session(_) => None,
+            Self::Http { username, .. } | Self::Socks { username, .. } => username.as_deref(),
+        }
+    }
+
+    /// Checks the user name (at most 255 bytes, no control characters) and that a SOCKS4/4a
+    /// proxy has no credential.
+    pub fn validate(&self) -> Result<(), ProxyRefError> {
+        if let Some(name) = self.username() {
+            if name.len() > MAX_PROXY_USERNAME_LEN {
+                return Err(ProxyRefError::UsernameTooLong);
+            }
+            if name.chars().any(char::is_control) {
+                return Err(ProxyRefError::UsernameControl);
+            }
+        }
+        match self {
+            Self::Socks {
+                credential: Some(_),
+                version,
+                ..
+            } if !version.has_password() => Err(ProxyRefError::NoPasswordInSocks4(*version)),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Holder {
+        proxy: ProxyRef,
+    }
+
+    fn socks(version: SocksVersion, credential: Option<CredentialRef>) -> ProxyRef {
+        ProxyRef::Socks {
+            host: "socks.example".into(),
+            port: 1080,
+            credential,
+            username: Some("alice".into()),
+            version,
+        }
+    }
+
     #[test]
     fn round_trips_through_json() {
         let cases = [
             ProxyRef::Session(SessionId::random()),
+            ProxyRef::http("proxy.example", 8080, Some(CredentialRef::random())),
+            ProxyRef::socks("socks.example", 1080, None),
             ProxyRef::Http {
                 host: "proxy.example".into(),
                 port: 8080,
                 credential: Some(CredentialRef::random()),
+                username: Some("alice".into()),
             },
-            ProxyRef::Socks {
-                host: "socks.example".into(),
-                port: 1080,
-                credential: None,
-            },
+            socks(SocksVersion::V4a, None),
+            socks(SocksVersion::V5, Some(CredentialRef::random())),
         ];
 
         for original in cases {
@@ -49,5 +160,76 @@ mod tests {
             let reconstructed: ProxyRef = serde_json::from_str(&json).expect("deserialize");
             assert_eq!(original, reconstructed);
         }
+    }
+
+    #[test]
+    fn new_fields_round_trip_through_toml() {
+        for proxy in [
+            socks(SocksVersion::V4, None),
+            socks(SocksVersion::V4a, None),
+            socks(SocksVersion::V5, Some(CredentialRef::random())),
+        ] {
+            let original = Holder { proxy };
+            let text = toml::to_string(&original).expect("serialize");
+            assert_eq!(toml::from_str::<Holder>(&text).expect("load"), original);
+        }
+    }
+
+    #[test]
+    fn proxies_saved_before_username_and_version_load_with_defaults() {
+        let credential = CredentialRef::random();
+        let http = format!(
+            "[proxy]\nkind = \"Http\"\n[proxy.value]\nhost = \"p.example\"\nport = 8080\ncredential = {}\n",
+            serde_json::to_string(&credential).expect("id"),
+        );
+        let loaded: Holder = toml::from_str(&http).expect("old http proxy");
+        assert_eq!(
+            loaded.proxy,
+            ProxyRef::http("p.example", 8080, Some(credential))
+        );
+
+        let socks = "[proxy]\nkind = \"Socks\"\n[proxy.value]\nhost = \"s.example\"\nport = 1080\n";
+        let loaded: Holder = toml::from_str(socks).expect("old socks proxy");
+        assert_eq!(loaded.proxy, ProxyRef::socks("s.example", 1080, None));
+        // Defaults are not written back, so an unchanged proxy stays readable by an old build.
+        let text = toml::to_string(&loaded).expect("serialize");
+        assert!(
+            !text.contains("username") && !text.contains("version"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn validation_rejects_bad_user_names_and_socks4_credentials() {
+        let named = |name: &str| ProxyRef::Http {
+            host: "p".into(),
+            port: 1,
+            credential: None,
+            username: Some(name.into()),
+        };
+        assert_eq!(named("alice").validate(), Ok(()));
+        assert_eq!(named(&"a".repeat(255)).validate(), Ok(()));
+        assert_eq!(
+            named(&"a".repeat(256)).validate(),
+            Err(ProxyRefError::UsernameTooLong)
+        );
+        assert_eq!(
+            named("al\nice").validate(),
+            Err(ProxyRefError::UsernameControl)
+        );
+        assert_eq!(
+            socks(SocksVersion::V4, Some(CredentialRef::random())).validate(),
+            Err(ProxyRefError::NoPasswordInSocks4(SocksVersion::V4))
+        );
+        assert_eq!(
+            socks(SocksVersion::V4a, Some(CredentialRef::random())).validate(),
+            Err(ProxyRefError::NoPasswordInSocks4(SocksVersion::V4a))
+        );
+        assert_eq!(socks(SocksVersion::V4a, None).validate(), Ok(()));
+        assert_eq!(
+            socks(SocksVersion::V5, Some(CredentialRef::random())).validate(),
+            Ok(())
+        );
+        assert_eq!(ProxyRef::Session(SessionId::random()).validate(), Ok(()));
     }
 }

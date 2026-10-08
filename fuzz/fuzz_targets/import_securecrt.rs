@@ -1,11 +1,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use transitus_import::{Importer, SecureCrtImporter};
 
-// Input: the bytes of one SecureCRT session `.ini` file.
+// Input layout and invariants: fuzz/src/import_securecrt.rs.
 fuzz_target!(|data: &[u8]| {
-    if let Ok(bundle) = SecureCrtImporter::new().parse(data) {
-        bundle.validate().expect("an imported bundle validates");
-    }
+    transitus_fuzz::import_securecrt::run(data);
 });

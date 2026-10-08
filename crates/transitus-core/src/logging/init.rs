@@ -37,11 +37,31 @@ const CONTENT_LOGGING_TARGETS: &[&str] = &[
     "ironrdp_session::x224",
 ];
 
-/// The filter that applies [`CONTENT_LOGGING_TARGETS`]; every other target passes.
+/// Graphics targets that flood the default INFO log, each capped at WARN so warnings and errors
+/// still reach a bug report. The adapter, format and settings lines come from `iced_wgpu`, which
+/// stays uncapped. Measured on the first window at INFO (DX12 host, debug build): the log held
+/// 2092 lines, 1965 of them (127 remain with the cap) in 20 `wgpu_hal` INFO events, one HLSL
+/// shader dump per pipeline stage.
+///
+/// - `wgpu_hal`: the shader dumps above and backend setup.
+/// - `naga`: the shader translator whose output `wgpu_hal` dumps; no events measured on DX12.
+/// - `wgpu_core`: device and adapter bookkeeping; no events measured on DX12.
+const NOISY_TARGETS: &[&str] = &["wgpu_hal", "naga", "wgpu_core"];
+
+/// The filter that applies [`CONTENT_LOGGING_TARGETS`] (INFO) and [`NOISY_TARGETS`] (WARN); every
+/// other target passes.
 fn content_guard() -> Targets {
-    CONTENT_LOGGING_TARGETS.iter().fold(
+    let capped = CONTENT_LOGGING_TARGETS
+        .iter()
+        .map(|target| (*target, LevelFilter::INFO))
+        .chain(
+            NOISY_TARGETS
+                .iter()
+                .map(|target| (*target, LevelFilter::WARN)),
+        );
+    capped.fold(
         Targets::new().with_default(LevelFilter::TRACE),
-        |targets, target| targets.with_target(*target, LevelFilter::INFO),
+        |targets, (target, level)| targets.with_target(target, level),
     )
 }
 
@@ -144,10 +164,10 @@ fn build_subscriber(
     fs::create_dir_all(log_dir).map_err(InitError::CreateLogDir)?;
     harden_dir_permissions(log_dir).map_err(InitError::HardenPermissions)?;
 
-    // `tracing_appender::rolling::daily` opens (creating if necessary) the current period's
-    // log file synchronously before returning, so it is safe to harden permissions on it
-    // immediately below rather than racing a lazily-created file.
-    let appender = tracing_appender::rolling::daily(log_dir, LOG_FILE_PREFIX);
+    // The appender opens (creating if necessary) the current day's log file synchronously
+    // before returning, so it is safe to harden permissions on earlier files immediately below
+    // rather than racing a lazily-created file.
+    let appender = open_appender(log_dir).map_err(InitError::CreateLogDir)?;
     harden_log_file_permissions(log_dir).map_err(InitError::HardenPermissions)?;
 
     let (non_blocking, guard) = tracing_appender::non_blocking(appender);
@@ -169,6 +189,112 @@ fn build_subscriber(
             reload: reload_handle,
         },
     ))
+}
+
+#[cfg(unix)]
+fn open_appender(log_dir: &Path) -> io::Result<DailyFileWriter<SystemClock>> {
+    DailyFileWriter::open(log_dir, SystemClock)
+}
+
+#[cfg(not(unix))]
+fn open_appender(log_dir: &Path) -> io::Result<tracing_appender::rolling::RollingFileAppender> {
+    Ok(tracing_appender::rolling::daily(log_dir, LOG_FILE_PREFIX))
+}
+
+/// Seconds since the Unix epoch, injectable so rotation can be tested without waiting for
+/// midnight.
+#[cfg(unix)]
+trait Clock {
+    fn unix_seconds(&self) -> u64;
+}
+
+#[cfg(unix)]
+struct SystemClock;
+
+#[cfg(unix)]
+impl Clock for SystemClock {
+    fn unix_seconds(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    }
+}
+
+/// A file writer that rotates daily on the UTC date and creates every file with mode `0600`, so
+/// a file opened by a midnight rotation in a long-running process is as private as the first
+/// one. Files are named `transitus.YYYY-MM-DD`, the scheme `tracing-appender` uses.
+#[cfg(unix)]
+struct DailyFileWriter<C: Clock> {
+    dir: std::path::PathBuf,
+    clock: C,
+    day: u64,
+    file: fs::File,
+}
+
+#[cfg(unix)]
+impl<C: Clock> DailyFileWriter<C> {
+    const SECONDS_PER_DAY: u64 = 86_400;
+
+    fn open(dir: &Path, clock: C) -> io::Result<Self> {
+        let day = clock.unix_seconds() / Self::SECONDS_PER_DAY;
+        let file = Self::open_day(dir, day)?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            clock,
+            day,
+            file,
+        })
+    }
+
+    fn open_day(dir: &Path, day: u64) -> io::Result<fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(dir.join(format!("{LOG_FILE_PREFIX}.{}", Self::date_stamp(day))))
+    }
+
+    /// `YYYY-MM-DD` for a day count since the Unix epoch (proleptic Gregorian calendar).
+    fn date_stamp(day: u64) -> String {
+        let shifted = day + 719_468;
+        let era = shifted / 146_097;
+        let day_of_era = shifted % 146_097;
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_index = (5 * day_of_year + 2) / 153;
+        let day_of_month = day_of_year - (153 * month_index + 2) / 5 + 1;
+        let month = if month_index < 10 {
+            month_index + 3
+        } else {
+            month_index - 9
+        };
+        let year = year_of_era + era * 400 + u64::from(month <= 2);
+        format!("{year:04}-{month:02}-{day_of_month:02}")
+    }
+
+    fn rotate_if_due(&mut self) -> io::Result<()> {
+        let day = self.clock.unix_seconds() / Self::SECONDS_PER_DAY;
+        if day != self.day {
+            self.file = Self::open_day(&self.dir, day)?;
+            self.day = day;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl<C: Clock> io::Write for DailyFileWriter<C> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.rotate_if_due()?;
+        io::Write::write(&mut self.file, buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::Write::flush(&mut self.file)
+    }
 }
 
 #[cfg(unix)]
@@ -345,6 +471,97 @@ mod tests {
             assert!(contents.contains(kept), "{kept} is missing from the log");
         }
         let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    /// The graphics crates flood INFO with shader dumps; only their warnings and errors pass,
+    /// while the app's own and `iced_wgpu`'s adapter lines are kept.
+    #[test]
+    fn graphics_noise_targets_are_capped_at_warn() {
+        let log_dir = unique_log_dir("noise-guard");
+        let (subscriber, guard, _handle) =
+            build_subscriber(&log_dir, Level::INFO).expect("build_subscriber should succeed");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "naga", "naga-info-probe");
+            tracing::info!(target: "wgpu_hal::dx12::device", "hal-shader-info-probe");
+            tracing::info!(target: "wgpu_core::device", "core-info-probe");
+            tracing::warn!(target: "wgpu_hal::vulkan::instance", "hal-warn-probe");
+            tracing::info!(target: "iced_wgpu::window::compositor", "adapter-info-probe");
+            tracing::info!(target: "transitus_app", "app-info-probe");
+        });
+        drop(guard);
+
+        let contents = read_log_contents(&log_dir);
+        for dropped in [
+            "naga-info-probe",
+            "hal-shader-info-probe",
+            "core-info-probe",
+        ] {
+            assert!(!contents.contains(dropped), "{dropped} reached the log");
+        }
+        for kept in ["hal-warn-probe", "adapter-info-probe", "app-info-probe"] {
+            assert!(contents.contains(kept), "{kept} is missing from the log");
+        }
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    #[cfg(unix)]
+    struct TestClock(std::sync::Arc<AtomicU64>);
+
+    #[cfg(unix)]
+    impl Clock for TestClock {
+        fn unix_seconds(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daily_writer_creates_the_next_days_file_with_mode_0600() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        let log_dir = unique_log_dir("rotation");
+        fs::create_dir_all(&log_dir).expect("log dir");
+        // 2024-02-29 23:59:59 UTC, one second before a midnight rotation.
+        let now = Arc::new(AtomicU64::new(19_782 * 86_400 + 86_399));
+        let mut writer =
+            DailyFileWriter::open(&log_dir, TestClock(Arc::clone(&now))).expect("open writer");
+        writer.write_all(b"before-midnight\n").expect("first write");
+
+        now.store(19_783 * 86_400, Ordering::Relaxed);
+        writer.write_all(b"after-midnight\n").expect("second write");
+        writer.flush().expect("flush");
+
+        let day_one = log_dir.join("transitus.2024-02-29");
+        let day_two = log_dir.join("transitus.2024-03-01");
+        assert_eq!(
+            fs::read_to_string(&day_one).expect("first file"),
+            "before-midnight\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&day_two).expect("second file"),
+            "after-midnight\n"
+        );
+        for file in [&day_one, &day_two] {
+            let mode = fs::metadata(file).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{file:?} should be mode 0600");
+        }
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daily_writer_date_stamps_follow_the_gregorian_calendar() {
+        for (day, expected) in [
+            (0, "1970-01-01"),
+            (11_017, "2000-03-01"),
+            (19_782, "2024-02-29"),
+            (19_783, "2024-03-01"),
+            (19_723 + 365, "2024-12-31"),
+        ] {
+            assert_eq!(DailyFileWriter::<TestClock>::date_stamp(day), expected);
+        }
     }
 
     #[cfg(unix)]

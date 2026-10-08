@@ -19,6 +19,7 @@ mod bundle;
 mod error;
 mod export;
 pub mod format;
+mod ids;
 mod importer;
 mod native;
 mod putty;

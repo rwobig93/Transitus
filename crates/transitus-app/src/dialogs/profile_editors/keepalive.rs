@@ -74,6 +74,7 @@ pub enum Problem {
     PayloadTooLong,
     TooManyKeys,
     KeyInvalid,
+    KeyUnknown,
     CustomInterval,
     CustomIdle,
 }
@@ -172,6 +173,16 @@ impl Draft {
         }
     }
 
+    /// The typed key names as a payload.
+    fn key_sequence(&self) -> KeepaliveSequence {
+        KeepaliveSequence::Keys(
+            split_keys(&self.payload)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
     fn interval(text: &str) -> Option<Duration> {
         parse_seconds(text).filter(|d| (MIN_INTERVAL..=MAX_INTERVAL).contains(d))
     }
@@ -212,6 +223,8 @@ impl Draft {
                         problems.push(Problem::TooManyKeys);
                     } else if !keys.iter().all(|key| valid_key(key)) {
                         problems.push(Problem::KeyInvalid);
+                    } else if self.key_sequence().to_bytes().is_err() {
+                        problems.push(Problem::KeyUnknown);
                     }
                 }
             }
@@ -248,12 +261,7 @@ impl Draft {
         profile.custom = if self.custom_on {
             let payload = match self.kind {
                 PayloadKind::Text => KeepaliveSequence::Text(self.payload.clone()),
-                PayloadKind::Keys => KeepaliveSequence::Keys(
-                    split_keys(&self.payload)
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect(),
-                ),
+                PayloadKind::Keys => self.key_sequence(),
             };
             Some(CustomKeepalive {
                 payload,
@@ -647,7 +655,9 @@ mod tests {
         assert_eq!(editor.problems(), [Problem::TooManyKeys]);
         editor.edit(Edit::CustomPayload("a".repeat(MAX_KEY_CHARS + 1)));
         assert_eq!(editor.problems(), [Problem::KeyInvalid]);
-        editor.edit(Edit::CustomPayload("Enter".to_owned()));
+        editor.edit(Edit::CustomPayload("Enter Hyper".to_owned()));
+        assert_eq!(editor.problems(), [Problem::KeyUnknown]);
+        editor.edit(Edit::CustomPayload("Return F5 Up x".to_owned()));
         assert!(editor.problems().is_empty());
     }
 

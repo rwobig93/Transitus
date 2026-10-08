@@ -60,6 +60,7 @@ use russh::client::Msg;
 use russh::{Channel, ChannelMsg};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Mutex, broadcast, watch};
+use transitus_core::model::{X11Mode, X11Settings};
 use zeroize::Zeroizing;
 
 pub mod display;
@@ -116,6 +117,18 @@ impl X11ForwardConfig {
         self.trusted = true;
         self.trusted_confirmed = true;
         self
+    }
+
+    /// The engine config for a session's stored choice, `None` when X11 is off. A trusted
+    /// choice is returned unconfirmed and stays unavailable until
+    /// [`confirm_trusted`](Self::confirm_trusted) is called for this connection.
+    pub fn from_settings(settings: &X11Settings) -> Option<Self> {
+        (settings.mode != X11Mode::Off).then(|| Self {
+            trusted: settings.mode == X11Mode::Trusted,
+            trusted_confirmed: false,
+            screen: settings.screen,
+            display_override: settings.display_override.clone(),
+        })
     }
 
     fn trusted_mode(&self) -> bool {
@@ -612,6 +625,29 @@ impl fmt::Debug for X11Forwarder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_settings_convert_without_confirming_trusted_mode() {
+        let mut settings = X11Settings::default();
+        assert_eq!(X11ForwardConfig::from_settings(&settings), None);
+
+        settings.mode = X11Mode::Untrusted;
+        settings.screen = 2;
+        settings.display_override = Some("localhost:0".into());
+        let untrusted = X11ForwardConfig::from_settings(&settings).expect("on");
+        assert!(!untrusted.trusted && !untrusted.trusted_mode());
+        assert_eq!(untrusted.screen, 2);
+        assert_eq!(untrusted.display_override.as_deref(), Some("localhost:0"));
+
+        settings.mode = X11Mode::Trusted;
+        let trusted = X11ForwardConfig::from_settings(&settings).expect("on");
+        assert!(trusted.trusted && !trusted.trusted_confirmed);
+        assert!(
+            !trusted.trusted_mode(),
+            "storing the choice confirms nothing"
+        );
+        assert!(trusted.confirm_trusted().trusted_mode());
+    }
 
     #[test]
     fn config_defaults_to_untrusted_and_unconfirmed() {

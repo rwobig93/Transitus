@@ -12,17 +12,20 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    CredentialRef, Folder, FolderId, ProxyRef, Session, SessionId, SshConfigProfile,
-    SshConfigProfileId,
+    ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfile,
+    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session, SessionId,
+    SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 
 use super::form::{FormError, SessionForm};
-use super::profiles::ProfileInfo;
+use super::profiles::{DefaultIds, ProfileInfo};
 use super::protocol_tabs::ProtocolKind;
+use crate::dialogs::profile_editors::defaults::FileDefaults;
+use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
 
 /// Rotating backups kept per entity, the same as the other 2-2 stores.
@@ -86,6 +89,11 @@ pub struct EditorContext {
     pub folders: Vec<FolderInfo>,
     pub sessions: Vec<SessionInfo>,
     pub ssh_profiles: Vec<ProfileInfo<SshConfigProfileId>>,
+    pub color_profiles: Vec<ProfileInfo<ColorProfileId>>,
+    pub highlight_profiles: Vec<ProfileInfo<HighlightProfileId>>,
+    pub keepalive_profiles: Vec<ProfileInfo<KeepaliveProfileId>>,
+    /// The default profile of each type, which the "Use default" entries name.
+    pub defaults: DefaultIds,
     /// The vault's credential ids, set by the caller; the vault is not read from here.
     pub credentials: Vec<CredentialRef>,
     /// The local smart card readers an RDP session may redirect (7-11), listed at open.
@@ -172,6 +180,7 @@ impl From<LoadError> for EditorError {
 
 /// The folder, session and SSH profile stores under one data directory.
 pub struct EditorStore {
+    data_root: PathBuf,
     folders: TypedStore<Folder>,
     sessions: TypedStore<Session>,
     ssh_profiles: TypedStore<SshConfigProfile>,
@@ -181,6 +190,7 @@ impl EditorStore {
     /// Opens (creating if needed) the stores under `data_root`.
     pub fn open(data_root: &Path) -> io::Result<Self> {
         Ok(Self {
+            data_root: data_root.to_owned(),
             folders: TypedStore::open(data_root, MAX_BACKUPS)?,
             sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
             ssh_profiles: TypedStore::open(data_root, MAX_BACKUPS)?,
@@ -230,17 +240,40 @@ impl EditorStore {
             }
         }
         ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
+        let defaults = match FileDefaults::open(&self.data_root) {
+            Ok(defaults) => DefaultIds::read(&defaults),
+            Err(err) => {
+                tracing::warn!(error = %err, "the default profiles could not be read");
+                DefaultIds::default()
+            }
+        };
 
         Ok(EditorData {
             context: EditorContext {
                 folders: folder_infos(&folders),
                 sessions,
                 ssh_profiles,
+                color_profiles: self.profile_infos::<ColorProfile>()?,
+                highlight_profiles: self.profile_infos::<HighlightProfile>()?,
+                keepalive_profiles: self.profile_infos::<KeepaliveProfile>()?,
+                defaults,
                 credentials: Vec::new(),
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
             },
             session,
         })
+    }
+
+    /// The readable profiles of type `P` by name; a file that cannot be read is left out.
+    fn profile_infos<P: ProfileKind>(&self) -> io::Result<Vec<ProfileInfo<P::Id>>> {
+        Ok(ProfileStore::<P>::open(&self.data_root)?
+            .list()?
+            .into_iter()
+            .map(|entry| ProfileInfo {
+                id: entry.id,
+                name: entry.name,
+            })
+            .collect())
     }
 
     /// Saves the form: a new session is created, an existing one is updated in place. Returns
@@ -312,7 +345,9 @@ fn folder_infos(folders: &HashMap<FolderId, Folder>) -> Vec<FolderInfo> {
 
 #[cfg(test)]
 pub mod test_support {
-    use transitus_core::model::{ProtocolConfig, SshAuthMethod, SshSessionConfig};
+    use transitus_core::model::{
+        ProtocolConfig, SshAuthMethod, SshSessionConfig, TerminalSettings,
+    };
 
     use super::*;
 
@@ -322,6 +357,7 @@ pub mod test_support {
             name: name.to_owned(),
             parent,
             schema_version: Folder::SCHEMA_VERSION,
+            order: None,
         }
     }
 
@@ -339,8 +375,11 @@ pub mod test_support {
                 credential: None,
                 proxy: None,
                 transfer_mode: transitus_core::model::TransferMode::default(),
+                ..Default::default()
             }),
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         }
     }
 
@@ -439,7 +478,7 @@ mod tests {
             host_key_algorithms: Vec::new(),
             ciphers: Vec::new(),
             macs: Vec::new(),
-            compression: false,
+            compression: SshConfigProfile::compression_for(false),
             allow_legacy: false,
             schema_version: SshConfigProfile::SCHEMA_VERSION,
         };
@@ -453,6 +492,36 @@ mod tests {
         assert_eq!(context.sessions[1].host, "10.0.0.5");
         assert_eq!(context.ssh_profiles.len(), 1);
         assert_eq!(context.ssh_profiles[0].name, "Modern");
+    }
+
+    #[test]
+    fn the_terminal_profiles_and_the_saved_defaults_reach_the_context() {
+        use crate::dialogs::profile_editors::defaults::DefaultProfiles;
+
+        let (dir, store) = store_with(&[], &[]);
+        let color = ColorProfile::blank("Solarized".to_owned());
+        ProfileStore::<ColorProfile>::open(dir.path())
+            .expect("open")
+            .save(&color)
+            .expect("save");
+        let keepalive = KeepaliveProfile::blank("Quiet".to_owned());
+        ProfileStore::<KeepaliveProfile>::open(dir.path())
+            .expect("open")
+            .save(&keepalive)
+            .expect("save");
+        let mut defaults = FileDefaults::open(dir.path()).expect("defaults");
+        defaults
+            .set_default::<ColorProfile>(Some(color.id))
+            .expect("set");
+
+        let context = store.load_data(None).expect("load").context;
+
+        assert_eq!(context.color_profiles.len(), 1);
+        assert_eq!(context.color_profiles[0].name, "Solarized");
+        assert!(context.highlight_profiles.is_empty());
+        assert_eq!(context.keepalive_profiles[0].id, keepalive.id);
+        assert_eq!(context.defaults.color, Some(color.id));
+        assert_eq!(context.defaults.keepalive, None);
     }
 
     struct Chain(Vec<(SessionId, SessionId)>);
@@ -510,6 +579,38 @@ mod tests {
         let refs = Chain(vec![(b, c), (c, b)]);
 
         assert!(jump_loops(a, b, &refs));
+    }
+
+    #[test]
+    fn saving_an_unrelated_edit_keeps_the_terminal_settings_order_and_ssh_options() {
+        use super::super::form::{Edit, FieldPolicy};
+        use transitus_core::model::{
+            ColorProfileId, ProtocolConfig, SessionLogging, TerminalSettings,
+        };
+
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.order = Some(3);
+        sw.terminal = TerminalSettings {
+            color_profile: Some(ColorProfileId::random()),
+            logging: SessionLogging::On,
+            ..TerminalSettings::default()
+        };
+        if let ProtocolConfig::Ssh(config) = &mut sw.protocol {
+            config.options.agent_forwarding = true;
+        }
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut form = SessionForm::from_session(&sw, FieldPolicy::default());
+        form.edit(Edit::Name("renamed".to_owned())).expect("name");
+
+        let saved = store.save(&form).expect("save");
+
+        let stored = store.sessions.load(sw.id).expect("load").into_value();
+        assert_eq!(stored, saved);
+        assert_eq!(stored.name, "renamed");
+        assert_eq!(stored.terminal, sw.terminal);
+        assert_eq!(stored.order, Some(3));
+        assert_eq!(stored.protocol, sw.protocol);
     }
 
     #[test]

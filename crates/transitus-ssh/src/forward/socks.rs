@@ -12,36 +12,21 @@
 //!   reserved byte, an empty or control-character domain and port 0 are all rejected.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use transitus_core::logging::Secret;
 
+use crate::socks5_wire::{
+    ATYP_IPV4, AUTH_VERSION, Address, AddressError, CMD_CONNECT, METHOD_NO_AUTH,
+    METHOD_NONE_ACCEPTABLE, METHOD_USERNAME_PASSWORD, VERSION,
+};
+pub use crate::socks5_wire::{Parsed, reply};
+
 /// The largest message any stage can legitimately contain: an RFC 1929 request with a 255 byte
 /// username and a 255 byte password (`1 + 1 + 255 + 1 + 255`).
 pub const MAX_MESSAGE_LEN: usize = 513;
-
-const VERSION: u8 = 5;
-const AUTH_VERSION: u8 = 1;
-const METHOD_NO_AUTH: u8 = 0x00;
-const METHOD_USERNAME_PASSWORD: u8 = 0x02;
-const METHOD_NONE_ACCEPTABLE: u8 = 0xFF;
-const CMD_CONNECT: u8 = 0x01;
-const ATYP_IPV4: u8 = 0x01;
-const ATYP_DOMAIN: u8 = 0x03;
-const ATYP_IPV6: u8 = 0x04;
-
-/// SOCKS5 reply codes (RFC 1928 section 6).
-pub mod reply {
-    pub const SUCCEEDED: u8 = 0x00;
-    pub const GENERAL_FAILURE: u8 = 0x01;
-    pub const NOT_ALLOWED: u8 = 0x02;
-    pub const HOST_UNREACHABLE: u8 = 0x04;
-    pub const CONNECTION_REFUSED: u8 = 0x05;
-    pub const COMMAND_NOT_SUPPORTED: u8 = 0x07;
-    pub const ADDRESS_TYPE_NOT_SUPPORTED: u8 = 0x08;
-}
 
 /// Which client message [`parse`] should expect next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,16 +87,6 @@ pub enum SocksMessage {
     Request(SocksTarget),
 }
 
-/// Result of a parse attempt over the bytes received so far.
-#[derive(Debug)]
-pub enum Parsed<T> {
-    /// More input needed: the message needs at least this many bytes in total (always greater
-    /// than the input length and never above [`MAX_MESSAGE_LEN`]).
-    Need(usize),
-    /// A complete message; `consumed` bytes of the input belong to it.
-    Done { message: T, consumed: usize },
-}
-
 /// Why SOCKS negotiation failed. Never carries credentials.
 #[derive(Debug, thiserror::Error)]
 pub enum SocksError {
@@ -143,6 +118,17 @@ pub enum SocksError {
     Timeout,
     #[error("SOCKS negotiation I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<AddressError> for SocksError {
+    fn from(err: AddressError) -> Self {
+        match err {
+            AddressError::UnsupportedType(atyp) => SocksError::UnsupportedAddressType(atyp),
+            AddressError::EmptyDomain
+            | AddressError::DomainTooLong
+            | AddressError::InvalidDomain => SocksError::InvalidDomain,
+        }
+    }
 }
 
 impl SocksError {
@@ -258,55 +244,25 @@ pub fn parse_request(input: &[u8]) -> Result<Parsed<SocksTarget>, SocksError> {
     {
         return Err(SocksError::ReservedNonZero(reserved));
     }
-    let Some(&atyp) = input.get(3) else {
-        return Ok(Parsed::Need(4));
+    let (address, port, consumed) = match Address::decode(input.get(3..).unwrap_or_default())? {
+        Parsed::Need(total) => return Ok(Parsed::Need(3 + total)),
+        Parsed::Done {
+            message: (address, port),
+            consumed,
+        } => (address, port, 3 + consumed),
     };
-    let (addr_len, addr_at) = match atyp {
-        ATYP_IPV4 => (4, 4),
-        ATYP_IPV6 => (16, 4),
-        ATYP_DOMAIN => {
-            let Some(&len) = input.get(4) else {
-                return Ok(Parsed::Need(5));
-            };
-            if len == 0 {
-                return Err(SocksError::InvalidDomain);
-            }
-            (usize::from(len), 5)
-        }
-        other => return Err(SocksError::UnsupportedAddressType(other)),
-    };
-    let total = addr_at + addr_len + 2;
-    let Some(rest) = input.get(addr_at..total) else {
-        return Ok(Parsed::Need(total));
-    };
-    let (addr, port) = rest.split_at(addr_len);
-    let port = u16::from_be_bytes([port[0], port[1]]);
     if port == 0 {
         return Err(SocksError::InvalidPort);
     }
-    let host = match atyp {
-        ATYP_IPV4 => SocksHost::Ip(IpAddr::V4(Ipv4Addr::new(
-            addr[0], addr[1], addr[2], addr[3],
-        ))),
-        ATYP_IPV6 => {
-            let mut octets = [0u8; 16];
-            octets.copy_from_slice(addr);
-            SocksHost::Ip(IpAddr::V6(Ipv6Addr::from(octets)))
-        }
-        _ => SocksHost::Domain(validate_domain(addr)?),
+    let host = match address {
+        Address::V4(ip) => SocksHost::Ip(IpAddr::V4(ip)),
+        Address::V6(ip) => SocksHost::Ip(IpAddr::V6(ip)),
+        Address::Domain(name) => SocksHost::Domain(Address::printable_name(&name)?),
     };
     Ok(Parsed::Done {
         message: SocksTarget { host, port },
-        consumed: total,
+        consumed,
     })
-}
-
-fn validate_domain(bytes: &[u8]) -> Result<String, SocksError> {
-    let domain = std::str::from_utf8(bytes).map_err(|_| SocksError::InvalidDomain)?;
-    if domain.is_empty() || domain.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(SocksError::InvalidDomain);
-    }
-    Ok(domain.to_owned())
 }
 
 /// Access control for a dynamic forward's SOCKS listener.
@@ -451,6 +407,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
     use tokio::io::duplex;
 
     use super::*;

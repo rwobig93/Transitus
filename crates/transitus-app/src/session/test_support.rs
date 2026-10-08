@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,6 +40,12 @@ use crate::window_modes::WindowModes;
 )]
 mod sftp_server;
 pub use self::sftp_server::SftpFiles;
+
+/// The legacy SCP sink and source (shared with `transitus-ssh`'s tests) behind the `exec`
+/// requests of [`SshServer`].
+#[path = "../../../transitus-ssh/tests/common/scp_server.rs"]
+mod scp_server;
+use self::scp_server::ScpServer;
 
 /// Upper bound for one awaited test step.
 pub async fn bounded<F: std::future::Future>(future: F) -> F::Output {
@@ -224,11 +231,17 @@ pub const SSH_PASSWORD: &str = "correct horse";
 type Log = Arc<Mutex<Vec<String>>>;
 
 /// An SSH server on 127.0.0.1 accepting password [`SSH_PASSWORD`], echoing shell input and
-/// logging `pty-req`/`window-change`. [`kill`](Self::kill) drops every connection abruptly.
+/// logging `pty-req`/`window-change`/`exec`. It serves `scp -t` and `scp -f` from
+/// [`scp_root`](Self::scp_root). [`kill`](Self::kill) drops every connection abruptly.
+///
+/// russh pushes every message for a channel into a bounded queue (100 messages) and the whole
+/// connection waits while it is full, so a channel the handler keeps without reading stalls the
+/// server after about 98 echoed writes; the shell channel is drained for that reason.
 pub struct SshServer {
     pub addr: SocketAddr,
     pub host_key: PublicKey,
     log: Log,
+    scp_root: tempfile::TempDir,
     kill: watch::Sender<bool>,
     accept: tokio::task::JoinHandle<()>,
 }
@@ -258,6 +271,8 @@ impl SshServer {
         let addr = listener.local_addr().expect("addr");
         let log: Log = Arc::default();
         let (kill, _) = watch::channel(false);
+        let scp_root = tempfile::tempdir().expect("scp root");
+        let scp = ScpServer::new(scp_root.path());
         let accept_log = log.clone();
         let accept_kill = kill.clone();
         let accept = tokio::spawn(async move {
@@ -277,6 +292,7 @@ impl SshServer {
                     log: accept_log.clone(),
                     shells: Vec::new(),
                     sftp: sftp.clone(),
+                    scp: scp.clone(),
                     channels: HashMap::new(),
                 };
                 if let Ok(running) =
@@ -292,9 +308,15 @@ impl SshServer {
             addr,
             host_key,
             log,
+            scp_root,
             kill,
             accept,
         }
+    }
+
+    /// The directory the absolute remote paths of `scp` resolve below.
+    pub fn scp_root(&self) -> &Path {
+        self.scp_root.path()
     }
 
     pub fn log(&self) -> Vec<String> {
@@ -318,6 +340,8 @@ struct ServerHandler {
     shells: Vec<ChannelId>,
     /// Served over the `sftp` subsystem; refused when `None`.
     sftp: Option<SftpFiles>,
+    /// Serves the `scp` exec requests.
+    scp: ScpServer,
     /// Session channels not yet claimed by a subsystem.
     channels: HashMap<ChannelId, Channel<Msg>>,
 }
@@ -411,8 +435,43 @@ impl russh::server::Handler for ServerHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.shells.push(channel);
+        if let Some(mut stream) = self.channels.remove(&channel) {
+            tokio::spawn(async move { while stream.wait().await.is_some() {} });
+        }
         session.channel_success(channel)?;
         session.data(channel, b"welcome\r\n".to_vec())?;
+        Ok(())
+    }
+
+    /// Runs `scp -t` / `scp -f` against the SCP root; any other command is refused.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(data).into_owned();
+        self.log(format!("exec:{command}"));
+        let stream = self
+            .channels
+            .remove(&channel)
+            .filter(|_| command.starts_with("scp "));
+        let Some(stream) = stream else {
+            session.channel_failure(channel)?;
+            return Ok(());
+        };
+        session.channel_success(channel)?;
+        let handle = session.handle();
+        let scp = self.scp.clone();
+        tokio::spawn(async move {
+            let run = scp.serve(stream.into_stream(), &command).await;
+            if let Some(text) = run.stderr {
+                let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
+            }
+            let _ = handle.exit_status_request(channel, run.status).await;
+            let _ = handle.eof(channel).await;
+            let _ = handle.close(channel).await;
+        });
         Ok(())
     }
 

@@ -10,8 +10,9 @@
     },
     "args": {
       "disposition": "false positive",
-      "reason": "command-line parsing of the 15-10 test release server's own flags (--dist, --manifest, --version, --key-dir, --fault, ...); a test tool that only builds with the transitus-update e2e-test-hooks feature, listens on loopback only and is never packaged. Every value is checked before use: plain asset names, a key directory outside packaging/keys, a version parsed as SemVer",
+      "reason": "command-line parsing of the 15-10 test release server's own flags (--dist, --manifest, --version, --key-dir, --fault, ...); a test tool that only builds with the transitus-update e2e-test-hooks feature, listens on loopback only and is never packaged. Every value is checked before use: plain asset names, a key directory outside packaging/keys, a version parsed as SemVer; and the process.exec tree test in transitus-script host/system.rs re-running its own test binary as a helper (test module only)",
       "files": {
+        "crates/transitus-script/src/host/system.rs": 1,
         "crates/transitus-update/src/bin/update-e2e-server.rs": 1
       }
     },
@@ -30,13 +31,14 @@
     },
     "current-exe": {
       "disposition": "accept",
-      "reason": "portable-mode detection, the updater and the script launchers locate the running binary (one site is a unit test); the MSI relaunch helper copies the running binary out of the install folder and finds its own directory; the e2e test build reports its own path in its headless JSON output; same-user only, never a trust decision on the path",
+      "reason": "portable-mode detection, the updater and the script launchers locate the running binary (one site is a unit test); the MSI relaunch helper copies the running binary out of the install folder and finds its own directory; the e2e test build reports its own path in its headless JSON output; the process.exec tree tests in transitus-script host/system.rs start their own test binary as child and grandchild (test module only); same-user only, never a trust decision on the path",
       "files": {
         "crates/transitus-app/src/automation/python.rs": 1,
         "crates/transitus-app/src/updates/headless.rs": 1,
         "crates/transitus-cli/src/detach.rs": 1,
         "crates/transitus-cli/src/environment.rs": 1,
         "crates/transitus-core/src/paths.rs": 1,
+        "crates/transitus-script/src/host/system.rs": 2,
         "crates/transitus-update/src/install/mod.rs": 2,
         "crates/transitus-update/src/install/msi.rs": 1,
         "crates/transitus-update/src/relaunch.rs": 2
@@ -78,24 +80,25 @@
     "unsafe-usage": {
       "disposition": "accept",
       "informational": true,
-      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
+      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
         "crates/transitus-app/src/monitors/windows.rs": 5,
         "crates/transitus-app/src/os_contrast/windows.rs": 2,
+        "crates/transitus-rdp/src/channels/drive/windows.rs": 6,
+        "crates/transitus-script/src/host/process_tree/windows.rs": 12,
         "crates/transitus-script/src/python/limits_unix.rs": 1,
-        "crates/transitus-script/src/python/limits_windows.rs": 25,
+        "crates/transitus-script/src/python/limits_windows.rs": 6,
         "crates/transitus-script/src/rpc/transport_windows.rs": 14,
         "crates/transitus-ssh/src/fido/windows_hid.rs": 3,
         "crates/transitus-ssh/src/fido/windows_webauthn.rs": 8,
         "crates/transitus-ssh/src/gssapi/sspi.rs": 6,
         "crates/transitus-ssh/src/gssapi/system_gss.rs": 9,
-        "crates/transitus-ssh/src/smartcard/windows_cng/native.rs": 20,
+        "crates/transitus-ssh/src/smartcard/windows_cng/native.rs": 21,
         "crates/transitus-term/benches/scrollback_memory.rs": 4,
         "crates/transitus-update/src/install/msi.rs": 11,
         "crates/transitus-update/src/install/preflight.rs": 1,
         "crates/transitus-update/src/relaunch.rs": 21,
-        "crates/transitus-update/src/rollback_prompt.rs": 6,
-        "scripts/perf-review/rust/perf_support.rs": 1
+        "crates/transitus-update/src/rollback_prompt.rs": 6
       }
     }
   }

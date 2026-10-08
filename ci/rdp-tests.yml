@@ -35,14 +35,13 @@ rdp-interop:
   timeout: 30m
   rules:
     # Merge requests only when the RDP crate, its patched connector or this setup changed; the
-    # default branch and scheduled pipelines always run it.
+    # default branch always runs it. Not on schedules (nothing changes between pushes).
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - crates/transitus-rdp/**/*
         - vendor/ironrdp-connector/**/*
         - ci/rdp-*
         - Cargo.lock
-    - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   services:
     - name: $CI_RDP_XRDP_IMAGE

@@ -26,9 +26,12 @@
 //! Verified from Remmina's source (`remmina_crypt.c`, `remmina_pref.c`, `remmina_file.c`,
 //! `vnc_plugin.c`): the 3DES-CBC scheme, the `[remmina_pref]` `secret` key, the `.` keyring
 //! placeholder, the short VNC port (below 100 is a display number added to 5900) and the
-//! `rdp`/`tls`/`nla`/`ext` security values. Taken from Remmina's documentation but not
-//! checked against real files: the `ssh_auth` numbering (0 password, 1 identity file, 2 agent,
-//! 3 automatic public key, 4 Kerberos) and `ssh_privatekey` as the SSH key path key.
+//! `rdp`/`tls`/`nla`/`ext` security values. Also verified from Remmina's source: the
+//! `ssh_auth` numbering (`remmina_file.h` enum and `remmina_ssh_plugin.c` list: 0 password,
+//! 1 identity file, 2 agent, 3 automatic public key, 4 Kerberos/GSSAPI, 5 keyboard
+//! interactive) and `ssh_privatekey` as the SSH identity file key (`remmina_ssh.c`).
+//!
+//! Values are decoded like GLib's key-file reader (`\s`, `\n`, `\t`, `\r`, `\\`).
 //!
 //! Fuzz entry points (pure `&[u8] -> Result`): [`RemminaImporter::parse`] for one profile and
 //! [`RemminaSecret::from_pref`] for `remmina.pref`.
@@ -41,12 +44,11 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-use transitus_core::model::{Folder, FolderId, Session, SessionId};
-use uuid::{Builder, Uuid};
+use transitus_core::model::{Folder, FolderId, Session, SessionId, TerminalSettings};
 
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
+use crate::ids::IdNamespace;
 use crate::importer::{Importer, UnmappedField};
 
 use ini::{MAX_FILE_LEN, ProfileFile};
@@ -61,12 +63,7 @@ const PROFILE_EXTENSION: &str = "remmina";
 
 /// Ids come from the profile's identity, so importing the same profiles again finds its own
 /// earlier items instead of adding duplicates.
-fn stable_id(kind: &str, name: &str) -> Uuid {
-    let digest = Sha256::digest(format!("transitus-remmina-import:v1:{kind}:{name}"));
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    Builder::from_random_bytes(bytes).into_uuid()
-}
+const IDS: IdNamespace = IdNamespace::REMMINA;
 
 fn invalid(message: impl Into<String>) -> ImportError {
     ImportError::Invalid(message.into())
@@ -234,12 +231,14 @@ impl<'a> Collector<'a> {
         };
         let folder = self.folder_for(&mapped.group);
         self.bundle.entities.sessions.push(Session {
-            id: SessionId(stable_id("session", &mapped.key)),
+            id: SessionId(IDS.id("session", &mapped.key)),
             name: mapped.name,
             folder,
             tags: Vec::new(),
             protocol: config.protocol,
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         });
         self.bundle.credentials.extend(config.credentials);
         Ok(())
@@ -257,10 +256,11 @@ impl<'a> Collector<'a> {
             };
             let folder = *self.folders.entry(key).or_insert_with(|| {
                 let folder = Folder {
-                    id: FolderId(stable_id("folder", &path[..depth].join("/"))),
+                    id: FolderId(IDS.id("folder", &path[..depth].join("/"))),
                     name,
                     parent,
                     schema_version: Folder::SCHEMA_VERSION,
+                    order: None,
                 };
                 let id = folder.id;
                 self.bundle.entities.folders.push(folder);

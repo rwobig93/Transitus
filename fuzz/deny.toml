@@ -1,0 +1,31 @@
+# cargo-deny policy for the fuzz workspace, which the root deny.toml does not see (own
+# Cargo.lock). Run by `cargo xtask deny` with `--config fuzz/deny.toml check advisories sources
+# bans`; `licenses` is skipped because libfuzzer-sys is `(MIT OR Apache-2.0) AND NCSA`. Keep
+# [graph], [advisories] and [sources] in step with the root deny.toml, which carries the
+# reasoning for each setting. It lists only the root ignores that apply to the fuzz graph.
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "rsa: no fix upstream; needed by russh for RSA host key verification and RSA user-key signing, and by the RA2 VNC security type; the client signs locally and verifies server signatures, and RA2 decrypts a single server-supplied ciphertext per connection with a fresh blinded key, so no decryption oracle is offered to a network attacker" },
+]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# transitus-fuzz (publish = false) depends on the workspace crates by path, without a version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/unicode-rs/unicode-width", "https://github.com/unicode-rs/unicode-segmentation"]

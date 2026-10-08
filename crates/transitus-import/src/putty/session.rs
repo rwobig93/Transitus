@@ -2,17 +2,16 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use transitus_core::model::{
     CredentialRef, DataBits, FlowControl, Folder, FolderId, KeepaliveProfile, KeepaliveProfileId,
     Parity, ProtocolConfig, ProxyRef, SerialSessionConfig, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
+    SshSessionConfig, StopBits, TelnetSessionConfig, TerminalSettings, TransferMode,
 };
-use transitus_vault::{EntryKind, VaultEntry};
-use uuid::{Builder, Uuid};
+use transitus_vault::{EntryKind, EntryLabel, VaultEntry};
 
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
+use crate::ids::IdNamespace;
 use crate::importer::UnmappedField;
 
 use super::forward::PortForward;
@@ -26,12 +25,7 @@ const DEFAULT_TERMINAL_TYPE: &str = "xterm";
 /// Ids are derived from the session name, so importing the same PuTTY store again finds its
 /// own earlier items (identical ones are skipped, changed ones are conflicts) instead of
 /// adding duplicates.
-fn stable_id(kind: &str, name: &str) -> Uuid {
-    let digest = Sha256::digest(format!("transitus-putty-import:v1:{kind}:{name}"));
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    Builder::from_random_bytes(bytes).into_uuid()
-}
+const IDS: IdNamespace = IdNamespace::PUTTY;
 
 /// Why one session could not be mapped.
 enum Stop {
@@ -121,7 +115,7 @@ pub(super) struct SessionMapper {
 impl SessionMapper {
     pub(super) fn new() -> Self {
         Self {
-            folder: FolderId(stable_id("folder", FOLDER_NAME)),
+            folder: FolderId(IDS.id("folder", FOLDER_NAME)),
             bundle: ImportBundle::default(),
             keepalives: BTreeMap::new(),
         }
@@ -158,6 +152,7 @@ impl SessionMapper {
                 name: FOLDER_NAME.to_owned(),
                 parent: None,
                 schema_version: Folder::SCHEMA_VERSION,
+                order: None,
             });
         }
         self.bundle
@@ -194,12 +189,14 @@ impl SessionMapper {
                 .or_insert_with(|| keepalive_profile(seconds));
         }
         self.bundle.entities.sessions.push(Session {
-            id: SessionId(stable_id("session", name)),
+            id: SessionId(IDS.id("session", name)),
             name: name.to_owned(),
             folder: self.folder,
             tags: Vec::new(),
             protocol,
             schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
         });
         self.bundle.credentials.extend(credentials);
         Ok(extra)
@@ -223,10 +220,11 @@ impl SessionMapper {
                 if path.len() > MAX_PATH_BYTES {
                     return Err(fields.invalid("PublicKeyFile", "is too long"));
                 }
-                let id = CredentialRef(stable_id("key-file", name));
+                let id = CredentialRef(IDS.id("key-file", name));
                 credentials.push(VaultEntry {
                     id,
                     kind: EntryKind::KeyFileRef(PathBuf::from(path)),
+                    label: EntryLabel::lossy(&format!("PuTTY key {name}")),
                 });
                 Ok(id)
             })
@@ -243,6 +241,7 @@ impl SessionMapper {
             credential,
             proxy,
             transfer_mode: TransferMode::default(),
+            ..Default::default()
         })
     }
 
@@ -360,16 +359,8 @@ impl SessionMapper {
         Ok(match method {
             0 | -1 => None,
             // SOCKS5 only: a SOCKS4 proxy cannot be expressed.
-            2 => Some(ProxyRef::Socks {
-                host: host()?,
-                port,
-                credential: None,
-            }),
-            3 => Some(ProxyRef::Http {
-                host: host()?,
-                port,
-                credential: None,
-            }),
+            2 => Some(ProxyRef::socks(host()?, port, None)),
+            3 => Some(ProxyRef::http(host()?, port, None)),
             _ => return Err(Stop::Skip("ProxyMethod")),
         })
     }
@@ -407,7 +398,7 @@ impl SessionMapper {
 
 fn keepalive_profile(seconds: u64) -> KeepaliveProfile {
     KeepaliveProfile {
-        id: KeepaliveProfileId(stable_id("keepalive", &seconds.to_string())),
+        id: KeepaliveProfileId(IDS.id("keepalive", &seconds.to_string())),
         name: format!("PuTTY keepalive {seconds}s"),
         protocol_keepalive: Some(Duration::from_secs(seconds)),
         protocol_keepalive_count_max: None,

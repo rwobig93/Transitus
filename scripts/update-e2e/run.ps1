@@ -34,6 +34,12 @@ Version of the published (new) build, default 0.91.0.
 .PARAMETER Msi
 Also run the per-user MSI case (installs and uninstalls a product in this account's profile).
 
+.PARAMETER MsiInstallDir
+Needs -Msi. Installs the OLD MSI into this folder (`APPLICATIONFOLDER=<path>`), updates it through
+the app and checks that the new version runs from the same folder, that the default folder was
+never created and that the uninstall removes the folder and the remembered-folder registry value.
+The folder must not exist yet.
+
 .PARAMETER LogDir
 Folder that receives the logs (command log, server request logs, msiexec logs). Default: in the
 temp folder, removed at the end.
@@ -53,6 +59,9 @@ scripts/update-e2e/run.ps1
 .EXAMPLE
 scripts/update-e2e/run.ps1 -Msi -LogDir update-e2e-logs
 
+.EXAMPLE
+scripts/update-e2e/run.ps1 -Msi -MsiInstallDir $env:TEMP\tr-e2e
+
 .NOTES
 Author: Rick Wobig
 Source: scripts/update-e2e/run.ps1
@@ -71,6 +80,9 @@ param(
 	[switch]$Msi,
 
 	[Parameter(Mandatory = $false)]
+	[string]$MsiInstallDir = "",
+
+	[Parameter(Mandatory = $false)]
 	[string]$LogDir = "",
 
 	[Parameter(Mandatory = $false)]
@@ -86,6 +98,9 @@ $startTime = Get-Date
 $ErrorActionPreference = "Stop"
 
 try {
+	if ($MsiInstallDir -and -not $Msi) {
+		throw "-MsiInstallDir needs -Msi"
+	}
 	$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 	Set-Location $repoRoot
 
@@ -104,7 +119,7 @@ try {
 			$failed = $true
 		}
 		if ($Msi) {
-			$msiCase = [MsiCase]::new($work, $LogDir, $OldVersion, $NewVersion)
+			$msiCase = [MsiCase]::new($work, $LogDir, $OldVersion, $NewVersion, $MsiInstallDir)
 			if (-not $msiCase.Run()) {
 				$failed = $true
 			}
@@ -286,17 +301,33 @@ class MsiCase {
 	[string]$NewVersion
 	[string]$AppData
 	[string]$Exe
+	[string]$InstallDir
+	[bool]$Leftovers
 	[string]$ProductCode
 	[object]$Server
 	[Runner]$Runner
 	[string]$UpgradeCode = "{6F6E2F1A-6B0D-4F0E-9A7A-2F2F6E6F9C11}"
 
-	MsiCase([string]$work, [string]$logDir, [string]$oldVersion, [string]$newVersion) {
+	MsiCase([string]$work, [string]$logDir, [string]$oldVersion, [string]$newVersion, [string]$installDir) {
 		$this.Work = $work
 		$this.LogDir = $logDir
 		$this.OldVersion = $oldVersion
 		$this.NewVersion = $newVersion
 		$this.AppData = Join-Path $work "msi-appdata"
+		if ($installDir) {
+			$this.InstallDir = [System.IO.Path]::GetFullPath($installDir).TrimEnd("\")
+		}
+	}
+
+	# The per-user default folder of the package (the account's own profile, as the installer uses).
+	[string] DefaultDir() {
+		return (Join-Path $env:LOCALAPPDATA "Programs\Transitus")
+	}
+
+	# The InstallFolder value the package remembers for the next install (per-user hive).
+	[string] RememberedFolder() {
+		$key = Get-ItemProperty -Path "HKCU:\Software\Transitus" -ErrorAction SilentlyContinue
+		return [string]$key.InstallFolder
 	}
 
 	# The Windows Installer products registered under the Transitus upgrade code, for this user
@@ -399,22 +430,34 @@ public static class UpdateE2eToken {
 			if ($this.Products().Count -gt 0) {
 				throw "a Transitus MSI is already installed; the MSI case only runs where none is, so it never touches a real install"
 			}
+			if ($this.InstallDir) {
+				[Assert]::True(-not (Test-Path $this.InstallDir), "the custom install folder $($this.InstallDir) already exists")
+				[Assert]::True(-not (Test-Path $this.DefaultDir()), "the default install folder $($this.DefaultDir()) already exists")
+				[Assert]::Equal($this.RememberedFolder(), "", "remembered folder before the install")
+			}
 			$oldMsi = (Get-ChildItem (Join-Path $this.Work "dist-$($this.OldVersion)") -Filter "transitus-$($this.OldVersion)-windows-*.msi").FullName
 			$newMsi = (Get-ChildItem (Join-Path $this.Work "release-dist") -Filter "transitus-$($this.NewVersion)-windows-*.msi").FullName
 			[Assert]::True(([bool]$oldMsi -and [bool]$newMsi), "the old and new MSI were not built")
 
 			$installed = $true
-			$this.MsiExec(@("/i", "`"$oldMsi`"", "/qn", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "/l*v", "`"$(Join-Path $this.LogDir 'msi-install-old.log')`""), "installing the old MSI")
+			$installArguments = @("/i", "`"$oldMsi`"", "/qn", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "/l*v", "`"$(Join-Path $this.LogDir 'msi-install-old.log')`"")
+			if ($this.InstallDir) {
+				$installArguments += "APPLICATIONFOLDER=`"$($this.InstallDir)`""
+			}
+			$this.MsiExec($installArguments, "installing the old MSI")
 			$products = $this.Products()
 			[Assert]::Equal($products.Count, 1, "registered Transitus products after the install")
 			$this.ProductCode = $products[0]
 			$installer = New-Object -ComObject WindowsInstaller.Installer
 			$location = [string]$installer.ProductInfo($this.ProductCode, "InstallLocation")
 			if ([string]::IsNullOrEmpty($location)) {
-				$location = Join-Path $env:LOCALAPPDATA "Programs\Transitus"
+				$location = $this.DefaultDir()
 			}
 			$this.Exe = (Join-Path $location "transitus.exe")
 			[Assert]::True((Test-Path $this.Exe), "the per-user install has no transitus.exe at $($this.Exe)")
+			if ($this.InstallDir) {
+				$this.CheckFolder("after the install")
+			}
 
 			$this.StartServer()
 			$version = $this.App(@("--version"))
@@ -460,13 +503,31 @@ public static class UpdateE2eToken {
 				$this.Uninstall()
 			}
 		}
+		if ($this.Leftovers) {
+			return $false
+		}
 		[Logger]::Log("PASS msi", "Green")
 		return $true
+	}
+
+	# The custom folder is the one registered and remembered, and the default folder was never used.
+	[void] CheckFolder([string]$when) {
+		$products = $this.Products()
+		[Assert]::Equal($products.Count, 1, "registered Transitus products $when")
+		$installer = New-Object -ComObject WindowsInstaller.Installer
+		$location = ([string]$installer.ProductInfo($products[0], "InstallLocation")).TrimEnd("\")
+		[Assert]::Equal($location, $this.InstallDir, "InstallLocation $when")
+		[Assert]::Equal($this.RememberedFolder().TrimEnd("\"), $this.InstallDir, "remembered folder $when")
+		[Assert]::True((Test-Path (Join-Path $this.InstallDir "transitus.exe")), "no transitus.exe in $($this.InstallDir) $when")
+		[Assert]::True(-not (Test-Path $this.DefaultDir()), "the default folder $($this.DefaultDir()) exists $when")
 	}
 
 	[void] CheckInstalledNew() {
 		$version = $this.App(@("--version"))
 		[Assert]::Equal($version.Out, "transitus $($this.NewVersion)", "installed version after the update")
+		if ($this.InstallDir) {
+			$this.CheckFolder("after the update")
+		}
 
 		# The msiexec result of the 15-3 record: the verbose log is the evidence.
 		$updates = Join-Path $this.AppData "Local\Transitus\updates"
@@ -510,6 +571,10 @@ public static class UpdateE2eToken {
 		}
 		if ($this.Products().Count -gt 0) {
 			[Logger]::Log("A Transitus MSI is still installed; remove it with: msiexec /x <product code>", "Red")
+		}
+		if ($this.InstallDir -and ((Test-Path $this.InstallDir) -or $this.RememberedFolder())) {
+			[Logger]::Log("FAIL msi: the uninstall left $($this.InstallDir) or the remembered folder value (HKCU:\Software\Transitus) behind", "Red")
+			$this.Leftovers = $true
 		}
 	}
 }

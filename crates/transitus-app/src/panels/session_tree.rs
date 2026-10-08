@@ -83,6 +83,7 @@ use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
+use crate::windows::FromWindow;
 use crate::{strings, theme};
 
 pub use self::model::{MoveError, NameError, host_of, validate_name};
@@ -400,8 +401,10 @@ impl SessionTree {
     }
 
     /// Ticks while the panel is visible, and always listens for modifier keys and the end of a
-    /// drag. A hidden panel has no subscription, so it does no work at all.
-    pub fn subscription(&self) -> Subscription<Message> {
+    /// drag. A hidden panel has no subscription, so it does no work at all. Each message names
+    /// the window whose event produced it (see [`FromWindow`]): the panel lives in the main
+    /// window, so the host drops the others.
+    pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
         if !self.visible {
             return Subscription::none();
         }
@@ -412,7 +415,7 @@ impl SessionTree {
             event::listen_with(release_event),
         ];
         if self.watcher.is_some() {
-            parts.push(time::every(TICK).map(|_| Message::Tick));
+            parts.push(time::every(TICK).map(|_| (None, Message::Tick)));
         }
         // Escape only while there is something for it to cancel, so it stays free for the
         // panel framework otherwise. A rename's text input consumes Escape itself, so there it
@@ -1569,10 +1572,8 @@ fn small_key_button<'a>(
 
 /// The look of a row: selected, or highlighted as an accepted or refused drop target.
 fn row_style(theme: &Theme, selected: bool, drop: Option<bool>) -> container::Style {
-    let palette = theme.extended_palette();
     let background = match drop {
-        Some(true) => Some(palette.success.weak.color),
-        Some(false) => Some(palette.danger.weak.color),
+        Some(accepted) => Some(theme::Derived::drop_fill(theme, accepted)),
         None if selected => Some(theme::Derived::selected_row(theme).color),
         None => None,
     };
@@ -1597,20 +1598,24 @@ fn secondary_in_row(theme: &Theme, selected: bool) -> text::Style {
 fn modifiers_event(
     event: iced::Event,
     _status: event::Status,
-    _window: window::Id,
-) -> Option<Message> {
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
     match event {
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-            Some(Message::ModifiersChanged(modifiers))
+            Some((Some(window), Message::ModifiersChanged(modifiers)))
         }
         _ => None,
     }
 }
 
 /// Escape that no widget used, while a menu, delete prompt or cut is pending.
-fn escape_event(event: iced::Event, status: event::Status, _window: window::Id) -> Option<Message> {
+fn escape_event(
+    event: iced::Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
     (status == event::Status::Ignored)
-        .then(|| escape_pressed(&event))
+        .then(|| escape_pressed(&event, window))
         .flatten()
 }
 
@@ -1618,18 +1623,18 @@ fn escape_event(event: iced::Event, status: event::Status, _window: window::Id) 
 fn escape_in_rename(
     event: iced::Event,
     _status: event::Status,
-    _window: window::Id,
-) -> Option<Message> {
-    escape_pressed(&event)
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    escape_pressed(&event, window)
 }
 
-fn escape_pressed(event: &iced::Event) -> Option<Message> {
+fn escape_pressed(event: &iced::Event, window: window::Id) -> Option<FromWindow<Message>> {
     match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
             modifiers,
             ..
-        }) if modifiers.is_empty() => Some(Message::Cancel),
+        }) if modifiers.is_empty() => Some((Some(window), Message::Cancel)),
         _ => None,
     }
 }
@@ -1637,11 +1642,11 @@ fn escape_pressed(event: &iced::Event) -> Option<Message> {
 fn release_event(
     event: iced::Event,
     _status: event::Status,
-    _window: window::Id,
-) -> Option<Message> {
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
     match event {
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-            Some(Message::Released)
+            Some((Some(window), Message::Released))
         }
         _ => None,
     }
@@ -3222,16 +3227,27 @@ mod tests {
         node: NodeId,
         theme: &Theme,
     ) -> crate::panels::row_cues::paint::Image {
+        paint_row_scaled(h, node, theme, 1.0)
+    }
+
+    /// [`paint_row`] with `scale` pixels per logical pixel.
+    fn paint_row_scaled(
+        h: &Harness,
+        node: NodeId,
+        theme: &Theme,
+        scale: f32,
+    ) -> crate::panels::row_cues::paint::Image {
         let line = h
             .tree
             .rows
             .iter()
             .find(|r| r.node == node)
             .expect("the row exists");
-        crate::panels::row_cues::paint::render(
+        crate::panels::row_cues::paint::render_scaled(
             h.tree.row_view(line),
             theme,
             iced::Size::new(300, ROW_HEIGHT as u32),
+            scale,
             theme.palette().background,
         )
     }
@@ -3270,6 +3286,59 @@ mod tests {
 
         // Rows the pointer is not over say nothing.
         assert_eq!(row_cues::drop_label(h.tree.drop_hint(target(&core))), None);
+    }
+
+    #[test]
+    fn the_drop_words_are_drawn_after_the_row_label_and_readable_in_every_theme() {
+        use crate::contrast::Floors;
+        use crate::panels::row_cues::paint::GLYPH_SCALE;
+
+        let (mut h, lab, core, other, ..) = move_fixture();
+        let target = |folder: &Folder| DropTarget::Node(NodeId::Folder(folder.id));
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+            // Nothing is drawn right of the label while no drag is over the row.
+            let _ = h.send(Message::Exited(target(&core)));
+            let label_end = paint_row_scaled(&h, NodeId::Folder(core.id), &theme, GLYPH_SCALE)
+                .ink(0)
+                .pixels
+                .iter()
+                .map(|pixel| pixel.0)
+                .max()
+                .expect("the label is drawn");
+
+            let mut words = Vec::new();
+            for over in [&core, &other] {
+                let _ = h.send(Message::Entered(target(over)));
+                let ink = paint_row_scaled(&h, NodeId::Folder(over.id), &theme, GLYPH_SCALE)
+                    .ink(label_end + 1);
+                assert!(
+                    ink.pixels.len() > 40,
+                    "{}: the words are drawn ({} pixels)",
+                    app_theme.id,
+                    ink.pixels.len()
+                );
+                assert!(
+                    ink.contrast >= floors.text,
+                    "{}: the words contrast {:.2}",
+                    app_theme.id,
+                    ink.contrast
+                );
+                words.push(ink.pixels);
+                let _ = h.send(Message::Exited(target(over)));
+            }
+            assert_ne!(
+                words[0], words[1],
+                "{}: refused is not accepted",
+                app_theme.id
+            );
+        }
     }
 
     #[test]
@@ -3430,7 +3499,7 @@ mod tests {
     #[test]
     fn escape_is_heard_only_when_no_widget_used_it_except_in_a_rename() {
         let window = window::Id::unique();
-        let is_cancel = |message: Option<Message>| matches!(message, Some(Message::Cancel));
+        let is_cancel = |message: Option<FromWindow<Message>>| matches!(message, Some((Some(source), Message::Cancel)) if source == window);
 
         assert!(is_cancel(escape_event(
             escape(Modifiers::empty()),

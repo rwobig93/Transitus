@@ -110,13 +110,16 @@ pub(crate) fn credential_ref(entry: &VaultEntry) -> ItemRef {
     }
 }
 
-/// A display name for a credential that reveals only its kind.
-pub(crate) fn credential_label(entry: &VaultEntry) -> &'static str {
-    match entry.kind {
-        EntryKind::Password(_) => "password",
-        EntryKind::SshKey { .. } => "SSH key",
-        EntryKind::KeyFileRef(_) => "key file reference",
-    }
+/// A display name for a credential: its label, or else its kind, which is all it reveals.
+pub(crate) fn credential_label(entry: &VaultEntry) -> String {
+    entry.label.clone().unwrap_or_else(|| {
+        match entry.kind {
+            EntryKind::Password(_) => "password",
+            EntryKind::SshKey { .. } => "SSH key",
+            EntryKind::KeyFileRef(_) => "key file reference",
+        }
+        .to_owned()
+    })
 }
 
 /// A stored domain type an import handles generically.

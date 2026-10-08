@@ -1,5 +1,5 @@
 use crate::api::ApiError;
-use crate::host::MANIFEST_MARKER;
+use crate::host::manifest_block;
 use crate::rpc::Scope;
 
 /// The in-process capability keys of 8-2's manifest, which nothing can enforce on a Python
@@ -55,40 +55,6 @@ impl PythonManifest {
             .collect();
         Ok(Self { scopes })
     }
-}
-
-/// The TOML text of the manifest block, read by the rules of 8-2's `Manifest::parse`: comment
-/// lines right after the marker line, in the comment header before any code (a shebang and
-/// blank lines allowed).
-fn manifest_block(source: &str, comment: &str) -> Result<Option<String>, ApiError> {
-    let mut lines = source.lines().enumerate().peekable();
-    let mut body = None;
-    while let Some((index, line)) = lines.next() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || (index == 0 && trimmed.starts_with("#!")) {
-            continue;
-        }
-        let Some(text) = trimmed.strip_prefix(comment) else {
-            break;
-        };
-        if text.trim() != MANIFEST_MARKER {
-            continue;
-        }
-        if body.is_some() {
-            return Err(invalid("the script has more than one capability manifest"));
-        }
-        let mut toml = String::new();
-        while let Some(text) = lines
-            .peek()
-            .and_then(|(_, line)| line.trim().strip_prefix(comment))
-        {
-            toml.push_str(text);
-            toml.push('\n');
-            lines.next();
-        }
-        body = Some(toml);
-    }
-    Ok(body)
 }
 
 fn invalid(detail: impl std::fmt::Display) -> ApiError {

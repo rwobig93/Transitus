@@ -1047,6 +1047,46 @@ fn the_terminals_a_registry_opens_use_the_color_profile_of_their_spec() {
     );
 }
 
+#[test]
+fn the_terminals_a_registry_opens_use_the_highlight_profile_of_their_spec() {
+    use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
+    use transitus_core::profiles::{ProfileKind, Profiles};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut profile = HighlightProfile::blank("errors".to_owned());
+    profile.rules.push(HighlightRule {
+        regex: "ERROR".to_owned(),
+        enabled: true,
+        fg: None,
+        bg: None,
+        style: TextStyle::BOLD,
+    });
+    Profiles::<HighlightProfile>::open(dir.path())
+        .expect("open")
+        .store
+        .save(&profile)
+        .expect("save");
+    let mut sessions = Sessions::new(policy());
+    sessions.set_data_dir(dir.path());
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    spec.terminal.highlight_profile = Some(profile.id);
+
+    let mut highlighted = sessions.terminal_for(&super::pump::InputQueue::default(), &spec);
+    let mut plain = sessions.terminal_for(
+        &super::pump::InputQueue::default(),
+        &quick(QuickProtocol::Telnet, 23),
+    );
+
+    assert_eq!(
+        highlighted
+            .highlight_mut()
+            .active_profile()
+            .map(|p| p.name().to_owned()),
+        Some("errors".to_owned())
+    );
+    assert!(plain.highlight_mut().active_profile().is_none());
+}
+
 // ---- Leak regression (Tabby #11718 class) ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

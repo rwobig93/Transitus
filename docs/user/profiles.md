@@ -11,7 +11,7 @@ A profile is a named, reusable set of options. Transitus has four kinds: color, 
 | SSH algorithms | Yes | Yes. A session picks one, or uses the default, or the built-in **Modern** set |
 | Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or uses the default. Serial sessions have no keepalive |
 | Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or follows the app theme. See [Color profiles](#color-profiles) |
-| Highlight | Yes | Not yet implemented. Saved rules are tested in the editor but not applied to live terminals. See [Highlighting](highlighting.md) |
+| Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or highlights nothing. See [Highlighting](highlighting.md) |
 
 ## Quickstart: make a keepalive profile the default
 

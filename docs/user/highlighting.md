@@ -6,7 +6,9 @@ A highlight profile is an ordered list of rules. Each rule is a regular expressi
 
 ## Status
 
-You can create, edit and test highlight profiles, and set one as the default. Applying the default profile to terminal sessions is not yet implemented, so live terminals do not highlight anything today. Use the editor's test box to build rules now
+You can create, edit and test highlight profiles, and set one as the default. A terminal session (SSH, Telnet, Serial) highlights with the profile chosen in its **Highlight profile** field, or the default highlight profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, nothing is highlighted. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing
+
+A rule that does not compile (for example a hand-edited file) is skipped and logged by its number, and the rest of the profile still applies. Highlight colors are exactly what you set: Transitus does not adjust their contrast against the terminal background, including under a high-contrast theme. A selection is drawn over highlighted text
 
 ## Quickstart: build a rule set
 
@@ -48,4 +50,5 @@ The editor warns when a profile reaches 80 percent of a limit, because every rul
 | "Rule 3: ..." under the list | The pattern is not valid | Fix the pattern named in the message |
 | "A color is not valid: use #rrggbb, or leave it empty" | A color field is malformed | Correct it or clear it |
 | "The rules cannot be combined" | The rules together are too large to compile | Remove or simplify rules |
-| Nothing is highlighted in a session | Applying profiles to terminals is not implemented yet | See [Status](#status) |
+| Nothing is highlighted in a session | The session and the default have no highlight profile, or the tab was opened before you saved the profile | Choose a profile in the session's **Highlight profile** field, or set a default, then open a new tab |
+| A rule never matches in a session | The rule did not compile when the tab opened and was skipped | Open the profile in the editor, where the rule shows its error |

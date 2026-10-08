@@ -4,11 +4,9 @@
 //! # Stored rules and the engine
 //!
 //! A saved rule ([`transitus_core::model::HighlightRule`]) has a pattern, an enabled flag, two
-//! optional colors and a style. The engine (`transitus_term::highlight`) takes a different
-//! profile type, so [`engine_profile`] converts: only enabled rules are compiled, every rule gets
-//! priority 0 (the engine breaks ties in favour of the earlier rule, so **list order is the
-//! precedence**), and a rule is named after its position. The saved model has no priority field
-//! and no rule name; the editor does not invent them.
+//! optional colors and a style. The engine takes a different profile type; the conversion is
+//! [`CompiledRules`], shared with the terminal sessions: only enabled rules are compiled and
+//! **list order is the precedence**.
 //!
 //! # What the test box shows
 //!
@@ -26,11 +24,8 @@ use iced::widget::{
     text_input,
 };
 use iced::{Background, Color, Element, Font, Length};
-use transitus_core::model::{HighlightProfile, HighlightRule, Rgb, TextStyle};
-use transitus_term::cell::Color as CellColor;
-use transitus_term::highlight::{
-    self, CompiledProfile, MAX_PATTERN_BYTES, MAX_RULES, Overlay, ProfileError,
-};
+use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
+use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 
 use super::color_import;
 use super::shell::ProfileEditor;
@@ -38,6 +33,7 @@ use crate::strings;
 use crate::theme::MONO_FONT;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
+use crate::widgets::terminal::rules::{CompiledRules, ProfileFailure};
 
 /// Lines of the sample that are matched; the rest are ignored.
 pub const MAX_SAMPLE_LINES: usize = 200;
@@ -165,16 +161,6 @@ pub struct Analysis {
     pub hit_counts: Vec<usize>,
 }
 
-/// Why the rules as a whole do not compile.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProfileFailure {
-    TooManyRules {
-        count: usize,
-    },
-    /// The engine's own words.
-    Engine(String),
-}
-
 impl Analysis {
     /// Whether the profile compiles, so it may be saved.
     #[cfg(test)]
@@ -192,48 +178,6 @@ impl Analysis {
     pub fn total_hits(&self) -> usize {
         self.hit_counts.iter().sum()
     }
-}
-
-fn cell_color(color: Rgb) -> CellColor {
-    CellColor::Rgb(color.r, color.g, color.b)
-}
-
-/// The engine's overlay for a stored rule.
-fn overlay(rule: &HighlightRule) -> Overlay {
-    Overlay {
-        fg: rule.fg.map(cell_color),
-        bg: rule.bg.map(cell_color),
-        bold: rule.style.contains(TextStyle::BOLD),
-        italic: rule.style.contains(TextStyle::ITALIC),
-        underline: rule.style.contains(TextStyle::UNDERLINE),
-    }
-}
-
-/// The engine's profile for `rules`: the enabled ones, in order, paired with their position in
-/// `rules`. This is the bridge from what is stored to what the terminal's highlight engine
-/// compiles.
-pub fn engine_profile(
-    name: &str,
-    rules: &[HighlightRule],
-) -> (highlight::HighlightProfile, Vec<usize>) {
-    let mut positions = Vec::new();
-    let mut engine_rules = Vec::new();
-    for (index, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
-        positions.push(index);
-        engine_rules.push(highlight::HighlightRule {
-            name: format!("rule {}", index + 1),
-            pattern: rule.regex.clone(),
-            priority: 0,
-            overlay: overlay(rule),
-        });
-    }
-    (
-        highlight::HighlightProfile {
-            name: name.to_owned(),
-            rules: engine_rules,
-        },
-        positions,
-    )
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
@@ -271,35 +215,15 @@ pub fn analyze(rules: &[HighlightRule], sample: &str) -> Analysis {
         hit_counts: vec![0; rules.len()],
         ..Analysis::default()
     };
-    let (profile, mut positions) = engine_profile("", rules);
-    let compiled: Option<CompiledProfile> = match profile.compile() {
-        Ok(compiled) => Some(compiled),
-        Err(ProfileError::InvalidRules(errors)) => {
-            for error in errors {
-                if let Some(position) = positions.get(error.index) {
-                    analysis.rule_errors.push((*position, error.message));
-                }
-            }
-            // Keep testing with the rules that are valid.
-            let bad: Vec<usize> = analysis.rule_errors.iter().map(|(i, _)| *i).collect();
-            let valid: Vec<usize> = (0..rules.len())
-                .filter(|i| rules[*i].enabled && !bad.contains(i))
-                .collect();
-            let valid_rules: Vec<HighlightRule> = valid.iter().map(|i| rules[*i].clone()).collect();
-            // All of these are enabled, so the engine's rule numbers follow `valid`.
-            let (subset, _) = engine_profile("", &valid_rules);
-            positions = valid;
-            subset.compile().ok()
-        }
-        Err(ProfileError::TooManyRules { count, .. }) => {
-            analysis.profile_error = Some(ProfileFailure::TooManyRules { count });
-            None
-        }
-        Err(ProfileError::CombinedBuild(message)) => {
-            analysis.profile_error = Some(ProfileFailure::Engine(message));
-            None
-        }
-    };
+    // The test box keeps working with the rules that are valid.
+    let CompiledRules {
+        compiled,
+        positions,
+        rule_errors,
+        failure,
+    } = CompiledRules::new("", rules);
+    analysis.rule_errors = rule_errors;
+    analysis.profile_error = failure;
     for line in sample.lines().take(MAX_SAMPLE_LINES) {
         let line = truncated(line, MAX_SAMPLE_LINE_BYTES);
         let hits: Vec<Hit> = compiled
@@ -689,6 +613,8 @@ fn line_spans<'a>(line: &'a SampleLine, rules: &[RuleDraft]) -> Vec<Span<'a, (),
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::model::Rgb;
+
     use super::super::kind::ProfileKind;
     use super::*;
 

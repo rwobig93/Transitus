@@ -41,6 +41,7 @@
 mod backlog;
 mod colors;
 pub mod connect;
+mod highlight;
 pub mod prompt;
 pub mod pump;
 pub mod sftp;
@@ -79,6 +80,7 @@ use transitus_vault::Vault;
 use self::backlog::OutputBacklog;
 use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
+use self::highlight::HighlightProfiles;
 use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
 use self::spec::{ConnectSpec, SessionKey, SpecError};
@@ -529,10 +531,11 @@ impl Sessions {
         terminal
     }
 
-    /// A fresh terminal for `spec`, in the colors of its color profile when it has one.
+    /// A fresh terminal for `spec`, in the colors and with the highlight rules of its profiles.
     fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
         let mut terminal = self.terminal(input);
         ColorProfiles::new(self.data_dir.as_deref()).apply(&mut terminal, &spec.terminal);
+        HighlightProfiles::new(self.data_dir.as_deref()).apply(&mut terminal, &spec.terminal);
         terminal
     }
 

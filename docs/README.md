@@ -67,7 +67,6 @@ These parts exist in the code but are not available from the app yet, or are onl
 | --- | --- |
 | Credential vault | The vault library is complete. The app has no create or unlock flow, so it runs without a vault and asks for passwords when connecting ([Vault](user/vault.md)) |
 | Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
-| Highlight profiles | Editable, with a test box, but not applied to terminals ([Profiles](user/profiles.md)) |
 | Forwarding | Port, X11 and agent forwarding are implemented in the SSH engine. No session setting, panel or script call enables them ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it, and the file browser always needs SFTP ([SFTP](user/sftp.md)) |
 | Custom algorithms, Kerberos delegation | The session dialog stores them, but a connection does not apply them yet ([Sessions](user/sessions.md)) |

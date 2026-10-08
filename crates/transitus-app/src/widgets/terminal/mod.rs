@@ -54,6 +54,7 @@ mod glyph_atlas;
 mod ime;
 mod input;
 mod overlay;
+pub mod rules;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2091,6 +2092,45 @@ mod tests {
             (Some(c), None) => Grapheme::Char(c),
             _ => Grapheme::Cluster(text),
         }
+    }
+
+    #[test]
+    fn stored_rules_color_the_matching_cells_of_the_built_frame() {
+        use super::rules::CompiledRules;
+        use transitus_core::model::{HighlightRule, Rgb, TextStyle};
+
+        let rule = |regex: &str, fg: Option<Rgb>| HighlightRule {
+            regex: regex.to_owned(),
+            enabled: true,
+            fg,
+            bg: None,
+            style: TextStyle::empty(),
+        };
+        let red = Some(Rgb { r: 255, g: 0, b: 0 });
+        let rules = [rule("(unclosed", red), rule("ERROR", red)];
+        let compiled = CompiledRules::new("t", &rules)
+            .compiled
+            .expect("valid rule kept");
+        let mut terminal = terminal(2, 16);
+        terminal
+            .highlight_mut()
+            .set_session_override(Some(Arc::new(compiled)));
+        terminal.feed(b"ok ERROR here");
+
+        terminal.primitive(false);
+        let shared = terminal.lock_shared();
+        let fg = |col| shared.frame.cell(0, col).expect("cell").fg;
+
+        assert_eq!(
+            fg(0),
+            [0xe5, 0xe5, 0xe5, 0xff],
+            "plain text keeps the theme color"
+        );
+        assert!(
+            (3..8).all(|col| fg(col) == [0xff, 0, 0, 0xff]),
+            "ERROR is red"
+        );
+        assert_eq!(fg(8), [0xe5, 0xe5, 0xe5, 0xff]);
     }
 
     #[test]

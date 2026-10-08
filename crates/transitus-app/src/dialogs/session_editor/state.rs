@@ -74,6 +74,16 @@ impl EditorState {
         &self.context
     }
 
+    #[cfg(test)]
+    pub fn set_monitors(&mut self, monitors: Vec<transitus_display::Monitor>) {
+        self.context.monitors = monitors;
+    }
+
+    /// Replaces the smart card readers the RDP tab offers.
+    pub fn set_readers(&mut self, readers: Vec<String>) {
+        self.context.smartcard_readers = readers;
+    }
+
     pub fn tab(&self) -> Tab {
         self.tab
     }

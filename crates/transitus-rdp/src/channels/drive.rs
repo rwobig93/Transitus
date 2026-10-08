@@ -23,6 +23,9 @@
 //!   through the filesystem (`canonicalize`) and must still lie inside the folder, and a
 //!   dangling link is refused. Directory listings report links as themselves, never their
 //!   targets' metadata, and on Linux a FIFO or device is refused without blocking on it.
+//! - A read-only share ([`DriveShare::read_only`]) refuses every request that would change the
+//!   folder (opens for writing, creates, overwrites, writes, deletes, renames and attribute
+//!   changes) with `STATUS_MEDIA_WRITE_PROTECTED` and tells the server the volume is read-only.
 //! - The share root cannot be deleted or renamed; reads are capped at [`MAX_READ`] bytes per
 //!   request and at most [`MAX_OPEN`] handles are open at once.
 //!
@@ -94,6 +97,7 @@ const FILE_IS_A_DIRECTORY: u32 = 0xC000_00BA;
 const INSUFFICIENT_RESOURCES: u32 = 0xC000_009A;
 const INVALID_HANDLE: u32 = 0xC000_0008;
 const INVALID_PARAMETER: u32 = 0xC000_000D;
+const MEDIA_WRITE_PROTECTED: u32 = 0xC000_00A2;
 /// `FILE_CREATED` in a create response (ironrdp-rdpdr names only the other values).
 const FILE_CREATED: u8 = 0x02;
 /// `FILE_DEVICE_DISK` (MS-FSCC 2.5.10).
@@ -121,11 +125,12 @@ pub enum DriveShareError {
 pub struct DriveShare {
     root: Arc<ConfinedRoot>,
     name: String,
+    read_only: bool,
 }
 
 impl PartialEq for DriveShare {
     fn eq(&self, other: &Self) -> bool {
-        self.root() == other.root() && self.name == other.name
+        self.root() == other.root() && self.name == other.name && self.read_only == other.read_only
     }
 }
 
@@ -145,7 +150,29 @@ impl DriveShare {
         Ok(Self {
             root: Arc::new(ConfinedRoot::open(root)?),
             name,
+            read_only: false,
         })
+    }
+
+    /// Whether the server may only read the folder (it is writable by default).
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// Whether the folder is shared read-only.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Refuses a request that changes the folder when the share is read-only.
+    fn writable(&self) -> Result<(), NtStatus> {
+        if self.read_only {
+            Err(status(MEDIA_WRITE_PROTECTED))
+        } else {
+            Ok(())
+        }
     }
 
     /// The shared folder, canonical (as it was when shared).
@@ -349,6 +376,10 @@ impl DriveBackend {
                 | DesiredAccess::FILE_APPEND_DATA_OR_FILE_ADD_SUBDIRECTORY,
         );
         let disposition = req.create_disposition;
+        let changes = writable
+            || req
+                .create_options
+                .contains(CreateOptions::FILE_DELETE_ON_CLOSE);
         let (file, information) = if let Some(meta) = target.metadata()? {
             if disposition == CreateDisposition::FILE_CREATE {
                 return Err(NtStatus::OBJECT_NAME_COLLISION);
@@ -362,6 +393,9 @@ impl DriveBackend {
                 {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
+                if changes {
+                    self.share.writable()?;
+                }
                 (None, Information::FILE_OPENED)
             } else {
                 if want_dir {
@@ -374,6 +408,9 @@ impl DriveBackend {
                     }
                     _ => (false, Information::FILE_OPENED),
                 };
+                if changes || truncate {
+                    self.share.writable()?;
+                }
                 let file = target
                     .open_file(writable || truncate, truncate)
                     .map_err(|err| io_status(&err))?;
@@ -387,6 +424,7 @@ impl DriveBackend {
                 // other status of a lookup into EIO, so nothing could be created.
                 return Err(NtStatus::NO_SUCH_FILE);
             }
+            self.share.writable()?;
             let created = Information::from_bits_retain(FILE_CREATED);
             if want_dir {
                 target.create_dir().map_err(|err| io_status(&err))?;
@@ -456,15 +494,22 @@ impl DriveBackend {
     }
 
     fn write(&mut self, req: DeviceWriteRequest) -> RdpdrPdu {
-        let result = match self.open.get_mut(&req.device_io_request.file_id) {
-            Some(Handle {
-                file: Some(file),
-                writable: true,
-                ..
-            }) => write_at(file, req.offset, &req.write_data).map_err(|e| io_status(&e)),
-            Some(Handle { file: Some(_), .. }) => Err(NtStatus::ACCESS_DENIED),
-            Some(_) => Err(status(FILE_IS_A_DIRECTORY)),
-            None => Err(status(INVALID_HANDLE)),
+        let result = match (
+            self.share.writable(),
+            self.open.get_mut(&req.device_io_request.file_id),
+        ) {
+            (Err(refused), _) => Err(refused),
+            (
+                Ok(()),
+                Some(Handle {
+                    file: Some(file),
+                    writable: true,
+                    ..
+                }),
+            ) => write_at(file, req.offset, &req.write_data).map_err(|e| io_status(&e)),
+            (Ok(()), Some(Handle { file: Some(_), .. })) => Err(NtStatus::ACCESS_DENIED),
+            (Ok(()), Some(_)) => Err(status(FILE_IS_A_DIRECTORY)),
+            (Ok(()), None) => Err(status(INVALID_HANDLE)),
         };
         let (io_status, length) = match result {
             Ok(()) => (
@@ -561,6 +606,7 @@ impl DriveBackend {
             .open
             .get_mut(&req.device_io_request.file_id)
             .ok_or(status(INVALID_HANDLE))?;
+        self.share.writable()?;
         match &req.set_buffer {
             FileInformationClass::EndOfFile(info) => {
                 let length =
@@ -644,6 +690,9 @@ impl DriveBackend {
                 | FileSystemAttributes::FILE_UNICODE_ON_DISK;
             if !cfg!(windows) {
                 attributes |= FileSystemAttributes::FILE_CASE_SENSITIVE_SEARCH;
+            }
+            if self.share.read_only {
+                attributes |= FileSystemAttributes::FILE_READ_ONLY_VOLUME;
             }
             Some(FileSystemInformationClass::FileFsAttributeInformation(
                 FileFsAttributeInformation {
@@ -912,8 +961,8 @@ mod tests {
     use std::path::PathBuf;
 
     use ironrdp_rdpdr::pdu::efs::{
-        FileDispositionInformation, FileEndOfFileInformation, FileRenameInformation, MajorFunction,
-        MinorFunction, SharedAccess,
+        FileAllocationInformation, FileDispositionInformation, FileEndOfFileInformation,
+        FileRenameInformation, MajorFunction, MinorFunction, SharedAccess,
     };
 
     use super::*;
@@ -928,6 +977,10 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_with(false)
+    }
+
+    fn fixture_with(read_only: bool) -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let share = dir.path().join("share");
         let outside = dir.path().join("outside");
@@ -935,7 +988,8 @@ mod tests {
         fs::create_dir(&outside).expect("outside");
         fs::write(share.join("inside.txt"), b"inside").expect("inside");
         fs::write(outside.join("secret.txt"), b"secret").expect("secret");
-        let backend = DriveBackend::new(DriveShare::new(&share).expect("share"));
+        let shared = DriveShare::new(&share).expect("share").read_only(read_only);
+        let backend = DriveBackend::new(shared);
         Fixture {
             _dir: dir,
             share,
@@ -2072,6 +2126,200 @@ mod tests {
         );
         f.backend.close_id(root);
         assert!(f.share.join("sub").join("keep.txt").is_file());
+    }
+
+    fn protected() -> NtStatus {
+        status(MEDIA_WRITE_PROTECTED)
+    }
+
+    fn basic() -> FileInformationClass {
+        FileInformationClass::Basic(FileBasicInformation {
+            creation_time: 0,
+            last_access_time: 0,
+            last_write_time: 0,
+            change_time: 0,
+            file_attributes: FileAttributes::FILE_ATTRIBUTE_READONLY,
+        })
+    }
+
+    fn truncate_to(end_of_file: i64) -> FileInformationClass {
+        FileInformationClass::EndOfFile(FileEndOfFileInformation { end_of_file })
+    }
+
+    fn allocation() -> FileInformationClass {
+        FileInformationClass::Allocation(FileAllocationInformation { allocation_size: 0 })
+    }
+
+    #[test]
+    fn a_read_only_share_refuses_every_request_that_changes_the_folder() {
+        let mut f = fixture_with(true);
+        let write = || DesiredAccess::GENERIC_WRITE;
+        let file = || CreateOptions::FILE_NON_DIRECTORY_FILE;
+        for disposition in [
+            CreateDisposition::FILE_CREATE,
+            CreateDisposition::FILE_OPEN_IF,
+            CreateDisposition::FILE_OVERWRITE_IF,
+            CreateDisposition::FILE_SUPERSEDE,
+        ] {
+            assert_eq!(
+                f.backend
+                    .create_at("\\new.txt", disposition, file(), write()),
+                Err(protected()),
+                "{disposition:?} creates"
+            );
+        }
+        assert_eq!(
+            f.backend.create_at(
+                "\\made",
+                CreateDisposition::FILE_CREATE,
+                CreateOptions::FILE_DIRECTORY_FILE,
+                DesiredAccess::GENERIC_READ,
+            ),
+            Err(protected())
+        );
+        // A write access, an overwrite or a delete-on-close of what exists is refused too, even
+        // when only read access is asked.
+        assert_eq!(
+            f.backend.create_at(
+                "\\inside.txt",
+                CreateDisposition::FILE_OPEN,
+                file(),
+                write()
+            ),
+            Err(protected())
+        );
+        assert_eq!(
+            f.backend.create_at(
+                "\\inside.txt",
+                CreateDisposition::FILE_OVERWRITE,
+                file(),
+                DesiredAccess::GENERIC_READ
+            ),
+            Err(protected())
+        );
+        assert_eq!(
+            f.backend.create_at(
+                "\\inside.txt",
+                CreateDisposition::FILE_SUPERSEDE,
+                file(),
+                DesiredAccess::GENERIC_READ
+            ),
+            Err(protected())
+        );
+        assert_eq!(
+            f.backend.create_at(
+                "\\inside.txt",
+                CreateDisposition::FILE_OPEN,
+                file() | CreateOptions::FILE_DELETE_ON_CLOSE,
+                DesiredAccess::GENERIC_READ
+            ),
+            Err(protected())
+        );
+        assert_eq!(
+            f.backend.create_at(
+                "\\sub",
+                CreateDisposition::FILE_OPEN,
+                CreateOptions::FILE_DIRECTORY_FILE,
+                DesiredAccess::FILE_WRITE_DATA_OR_FILE_ADD_FILE
+            ),
+            Err(protected())
+        );
+        // A lookup of what is missing still says so.
+        assert_eq!(
+            f.backend.open_at("\\missing.txt"),
+            Err(NtStatus::NO_SUCH_FILE)
+        );
+        assert_eq!(
+            fs::read(f.share.join("inside.txt")).expect("kept"),
+            b"inside"
+        );
+        assert!(!f.share.join("new.txt").exists() && !f.share.join("made").exists());
+
+        // Reads and listings work as before; every change through the handle is refused.
+        let id = f.backend.open_at("\\inside.txt").expect("open");
+        assert_eq!(f.backend.read_all(id).expect("read"), b"inside");
+        assert_eq!(f.backend.write_all(id, b"changed"), protected());
+        for change in [
+            truncate_to(0),
+            delete(),
+            rename("\\renamed.txt"),
+            basic(),
+            allocation(),
+        ] {
+            assert_eq!(f.backend.set(id, change), protected());
+        }
+        f.backend.close_id(id);
+        let mut listed = f.backend.names("\\*").expect("list");
+        listed.sort();
+        assert_eq!(listed, ["inside.txt", "sub"]);
+        assert_eq!(
+            fs::read(f.share.join("inside.txt")).expect("kept"),
+            b"inside"
+        );
+        assert!(!f.share.join("renamed.txt").exists());
+    }
+
+    #[test]
+    fn a_handle_opened_for_writing_cannot_write_once_the_share_is_read_only() {
+        let mut f = fixture();
+        let id = f
+            .backend
+            .create_at(
+                "\\inside.txt",
+                CreateDisposition::FILE_OPEN,
+                CreateOptions::FILE_NON_DIRECTORY_FILE,
+                DesiredAccess::GENERIC_WRITE,
+            )
+            .expect("open for writing");
+        f.backend.share.read_only = true;
+        assert_eq!(f.backend.write_all(id, b"changed"), protected());
+        assert_eq!(f.backend.set(id, truncate_to(0)), protected());
+        assert_eq!(f.backend.set(id, delete()), protected());
+        assert_eq!(f.backend.close_id(id), NtStatus::SUCCESS);
+        assert_eq!(
+            fs::read(f.share.join("inside.txt")).expect("kept"),
+            b"inside"
+        );
+    }
+
+    #[test]
+    fn a_writable_share_keeps_changing_files() {
+        let mut f = fixture_with(false);
+        let id = f
+            .backend
+            .create_at(
+                "\\new.txt",
+                CreateDisposition::FILE_CREATE,
+                CreateOptions::FILE_NON_DIRECTORY_FILE,
+                DesiredAccess::GENERIC_WRITE,
+            )
+            .expect("create");
+        assert_eq!(f.backend.write_all(id, b"x"), NtStatus::SUCCESS);
+        assert_eq!(f.backend.set(id, basic()), NtStatus::SUCCESS);
+        assert_eq!(f.backend.set(id, delete()), NtStatus::SUCCESS);
+        f.backend.close_id(id);
+        assert!(!f.share.join("new.txt").exists());
+    }
+
+    #[test]
+    fn the_volume_attributes_say_whether_the_share_is_read_only() {
+        for read_only in [false, true] {
+            let mut f = fixture_with(read_only);
+            let reply = f
+                .backend
+                .volume_reply(FileSystemInformationClassLevel::FILE_FS_ATTRIBUTE_INFORMATION);
+            let attributes = FileSystemAttributes::from_bits_retain(u32::from_le_bytes(
+                reply[..4].try_into().expect("attributes"),
+            ));
+            assert_eq!(
+                attributes.contains(FileSystemAttributes::FILE_READ_ONLY_VOLUME),
+                read_only
+            );
+            assert!(attributes.contains(FileSystemAttributes::FILE_CASE_PRESERVED_NAMES));
+        }
+        let share = fixture().backend.share;
+        assert!(!share.is_read_only());
+        assert_ne!(share.clone().read_only(true), share);
     }
 
     #[test]

@@ -557,12 +557,11 @@ fn changed_view<'a>(shown: ChangedText, forbidden: bool) -> Element<'a, Message>
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::RdpSecurity;
+    use transitus_core::model::{RdpMonitorChoice, RdpSecurity};
     use transitus_rdp::{CertificateInfo, Fingerprint};
 
     use super::*;
     use crate::rdp_session::RdpKey;
-    use crate::rdp_session::monitor_picker::MonitorChoice;
 
     fn target() -> RdpTarget {
         RdpTarget {
@@ -616,7 +615,7 @@ mod tests {
                 card_sign_in: false,
             },
             String::new(),
-            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
+            MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
         );
         assert!(matches!(queue.update(Message::Submit), Outcome::None));
         queue.update(Message::Username(r" CORP\alice ".into()));
@@ -649,7 +648,7 @@ mod tests {
                 card_sign_in: false,
             },
             String::new(),
-            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
+            MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
         );
         queue.update(Message::Password("hunter2".into()));
         let Some(Pending::Account { password, .. }) = queue.items.front() else {
@@ -671,7 +670,7 @@ mod tests {
                 card_sign_in: true,
             },
             String::new(),
-            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
+            MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
         );
         queue.update(Message::Password("typed anyway".into()));
         let Outcome::Connect {
@@ -710,20 +709,24 @@ mod tests {
             "alice".into(),
             MonitorPicker::new(
                 vec![monitor("A", 0), monitor("B", 1920)],
-                &MonitorChoice::default(),
+                &RdpMonitorChoice::default(),
             ),
         );
         queue.update(Message::Monitors(monitor_picker::Message::OnMonitors(true)));
-        for index in 0..2 {
+        for name in ["A", "B"] {
             queue.update(Message::Monitors(monitor_picker::Message::Select(
-                index, false,
+                name.to_owned(),
+                false,
             )));
         }
         assert!(
             matches!(queue.update(Message::Submit), Outcome::None),
             "no monitor selected"
         );
-        queue.update(Message::Monitors(monitor_picker::Message::Select(1, true)));
+        queue.update(Message::Monitors(monitor_picker::Message::Select(
+            "B".to_owned(),
+            true,
+        )));
 
         let Outcome::Connect { monitors, .. } = queue.update(Message::Submit) else {
             panic!("connects");
@@ -732,7 +735,7 @@ mod tests {
         assert_eq!(setup.layout.len(), 1);
         assert_eq!(setup.layout.primary().name, "B");
         assert_eq!(setup.placement_scale, 1.25);
-        assert_ne!(monitors.choice(), MonitorChoice::default());
+        assert_ne!(monitors.choice(), RdpMonitorChoice::default());
     }
 
     #[test]
@@ -1061,7 +1064,7 @@ mod tests {
                 card_sign_in: false,
             },
             "alice".into(),
-            MonitorPicker::new(Vec::new(), &MonitorChoice::default()),
+            MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
         );
         queue
     }

@@ -76,9 +76,11 @@ pub enum FieldId {
     RdpNla,
     RdpScale,
     RdpReconnects,
+    RdpMonitors,
     // RDP channels (7-4)
     RdpClipboard,
     RdpDrive,
+    RdpDriveReadOnly,
     // RDP smart card (7-11)
     RdpSmartCard,
     // RDP smart card sign-in without NLA (7-12)
@@ -120,6 +122,7 @@ impl FieldId {
             | Self::ProxyUser
             | Self::ProxyCredential
             | Self::ProxyVersion => Self::Jump,
+            Self::RdpDriveReadOnly => Self::RdpDrive,
             other => other,
         }
     }
@@ -196,6 +199,7 @@ pub enum ErrorKind {
     RdpScaleInvalid,
     RdpReconnectsInvalid,
     RdpDrive(DriveProblem),
+    RdpMonitors(transitus_core::model::RdpMonitorChoiceError),
     Forward(RowError),
     X11ScreenInvalid,
     /// The custom algorithm list of this kind has entries the client cannot use.

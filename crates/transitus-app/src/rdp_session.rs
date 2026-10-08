@@ -55,7 +55,7 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelGate,
-    RdpChannelSettings, RdpSecurity, Session, SessionId,
+    RdpChannelSettings, RdpMonitorChoice, RdpSecurity, Session, SessionId,
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
@@ -69,7 +69,7 @@ use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::{EntryKind, Vault};
 
 use self::channels::TabChannels;
-use self::monitor_picker::{MonitorChoice, MonitorPicker, MonitorSetup};
+use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use crate::dialogs;
 use crate::keyboard_layout::KeyboardLayoutChoice;
@@ -359,8 +359,9 @@ pub struct RdpSessions {
     entries: BTreeMap<TabId, Entry>,
     /// User names entered this run, by tab key (the model has none).
     usernames: HashMap<String, String>,
-    /// 7-3: the monitor choice made this run, by tab key.
-    monitor_choices: HashMap<String, MonitorChoice>,
+    /// 7-3: the monitor choice made this run that differs from the session's saved one, by tab
+    /// key.
+    monitor_choices: HashMap<String, RdpMonitorChoice>,
     /// Lists the local monitors (the platform's; tests replace it).
     monitor_source: fn() -> Vec<Monitor>,
     tracker: Option<LiveTracker>,
@@ -526,6 +527,38 @@ impl RdpSessions {
         }
     }
 
+    /// The monitors the session of `key` saved; the tab when none or when the saved choice is
+    /// not valid.
+    fn saved_monitors(&self, key: &RdpKey) -> RdpMonitorChoice {
+        let RdpKey::Saved(id) = key else {
+            return RdpMonitorChoice::default();
+        };
+        match self.load(*id).map(|session| session.protocol) {
+            Some(ProtocolConfig::Rdp(rdp)) if rdp.display.monitors.validate().is_ok() => {
+                rdp.display.monitors
+            }
+            _ => RdpMonitorChoice::default(),
+        }
+    }
+
+    /// Where the account dialog's monitor picker starts: what was picked for `key` this run,
+    /// else the saved choice.
+    fn monitor_choice(&self, key: &RdpKey) -> RdpMonitorChoice {
+        self.monitor_choices
+            .get(&key.to_string())
+            .cloned()
+            .unwrap_or_else(|| self.saved_monitors(key))
+    }
+
+    /// Keeps `chosen` for this run when it is not the saved choice.
+    fn remember_monitors(&mut self, key: &RdpKey, chosen: RdpMonitorChoice) {
+        if chosen == self.saved_monitors(key) {
+            self.monitor_choices.remove(&key.to_string());
+        } else {
+            self.monitor_choices.insert(key.to_string(), chosen);
+        }
+    }
+
     /// Opens the account dialog for `target` (into `tab`, a restored or disconnected tab).
     fn ask_account(&mut self, target: Result<RdpTarget, String>, tab: Option<TabId>) -> Effects {
         let target = match target {
@@ -547,12 +580,8 @@ impl RdpSessions {
         let needs_password = !card_sign_in && self.vault_password(target.credential).is_none();
         let key = target.key.to_string();
         let username = self.usernames.get(&key).cloned().unwrap_or_default();
-        let monitors = MonitorPicker::new(
-            (self.monitor_source)(),
-            self.monitor_choices
-                .get(&key)
-                .unwrap_or(&MonitorChoice::default()),
-        );
+        let monitors =
+            MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
         self.prompts.ask_account(
             AccountRequest {
                 target,
@@ -879,8 +908,7 @@ impl RdpSessions {
                     password,
                     monitors,
                 } => {
-                    self.monitor_choices
-                        .insert(request.target.key.to_string(), monitors.choice());
+                    self.remember_monitors(&request.target.key, monitors.choice());
                     self.open(request, username, password, monitors.setup(), windows)
                 }
                 Outcome::Focus => Effects::task(focus_input()),

@@ -100,6 +100,13 @@ pub enum Message {
     },
     Tab(Tab),
     Edit(Edit),
+    /// List the local smart card readers again.
+    RefreshReaders,
+    /// The readers found for the dialog opened as `generation`.
+    ReadersListed {
+        generation: u64,
+        readers: Vec<String>,
+    },
     /// The text that narrows the jump host picker; not part of the session.
     JumpFilter(String),
     Save,
@@ -134,12 +141,32 @@ struct Dialog {
     state: DialogState,
 }
 
+/// Where the dialog lists the local smart card readers from (tests replace it).
+#[derive(Clone, Copy)]
+struct ReaderSource(fn() -> Vec<String>);
+
+impl Default for ReaderSource {
+    fn default() -> Self {
+        Self(transitus_rdp::SmartCardShare::local_readers)
+    }
+}
+
+impl ReaderSource {
+    /// The readers, listed on a blocking thread: the PC/SC service can take a while to answer.
+    async fn list(self) -> Vec<String> {
+        tokio::task::spawn_blocking(self.0)
+            .await
+            .unwrap_or_default()
+    }
+}
+
 /// Owns the editor dialog, if one is open.
 #[derive(Default)]
 pub struct SessionEditor {
     data_dir: Option<PathBuf>,
     dialog: Option<Dialog>,
     generation: u64,
+    readers: ReaderSource,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
 }
@@ -214,7 +241,11 @@ impl SessionEditor {
                 Arc::new(
                     EditorStore::open(&dir)
                         .map_err(EditorError::from)
-                        .and_then(|store| store.load_data(edit, index)),
+                        .and_then(|store| store.load_data(edit, index))
+                        .map(|mut data| {
+                            data.context.monitors = crate::monitors::local_monitors();
+                            data
+                        }),
                 )
             },
             move |result| Message::Loaded { generation, result },
@@ -239,6 +270,28 @@ impl SessionEditor {
             if generation == dialog.generation {
                 dialog.loaded(&result);
                 return dialog.initial_focus();
+            }
+            return Task::none();
+        }
+        if matches!(message, Message::RefreshReaders) {
+            if !matches!(dialog.state, DialogState::Ready(_)) {
+                return Task::none();
+            }
+            let generation = dialog.generation;
+            return Task::perform(self.readers.list(), move |readers| Message::ReadersListed {
+                generation,
+                readers,
+            });
+        }
+        if let Message::ReadersListed {
+            generation,
+            readers,
+        } = message
+        {
+            if generation == dialog.generation
+                && let DialogState::Ready(state) = &mut dialog.state
+            {
+                state.set_readers(readers);
             }
             return Task::none();
         }
@@ -1009,6 +1062,175 @@ mod tests {
         assert!(editor.dialog.is_none());
         assert_eq!(task.units(), 1, "the remembered widget is focused again");
         assert!(editor.restore.pending().is_none(), "and only once");
+    }
+
+    fn rdp_editor(lab: &Folder, policy: FieldPolicy) -> (tempfile::TempDir, SessionEditor) {
+        let (dir, store) = store_with(std::slice::from_ref(lab), &[]);
+        let mut editor = SessionEditor::default();
+        editor.set_data_dir(dir.path());
+        let _load = editor.open_new(Some(lab.id), Vec::new(), policy, None);
+        loaded(&mut editor, &store, None);
+        let _ = editor.update(Message::Edit(Edit::Kind(ProtocolKind::Rdp)));
+        let _ = editor.update(Message::Tab(Tab::Protocol(ProtocolKind::Rdp)));
+        (dir, editor)
+    }
+
+    fn two_monitors() -> Vec<transitus_display::Monitor> {
+        ["DP-1", "DP-2"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| transitus_display::Monitor {
+                name: name.to_owned(),
+                x: 1920 * i32::try_from(index).expect("small"),
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 1.0,
+                primary: index == 0,
+            })
+            .collect()
+    }
+
+    fn show_monitors(editor: &mut SessionEditor) {
+        let Some(DialogState::Ready(state)) = editor.dialog.as_mut().map(|d| &mut d.state) else {
+            panic!("ready");
+        };
+        state.set_monitors(two_monitors());
+    }
+
+    /// Every focusable control of the open tab is reached by Tab, in order.
+    fn tab_reaches_all(editor: &SessionEditor) -> usize {
+        let mut ui = view(editor);
+        let order = ui.focusables();
+        let mut seen = Vec::new();
+        for _ in 0..order.len() {
+            ui.tab();
+            seen.push(ui.focused_position().expect("something has focus"));
+        }
+        assert_eq!(seen, (0..order.len()).collect::<Vec<_>>());
+        order.len()
+    }
+
+    #[test]
+    fn the_rdp_tab_is_reached_by_tab_with_its_new_controls() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = rdp_editor(&lab, FieldPolicy::default());
+        let base = tab_reaches_all(&editor);
+
+        // The monitors are listed once the dialog has them: the tab and the monitors choice.
+        show_monitors(&mut editor);
+        assert_eq!(tab_reaches_all(&editor), base + 2);
+        let _ = editor.update(Message::Edit(Edit::Protocol(
+            protocol_tabs::ProtocolEdit::Rdp(protocol_tabs::RdpEdit::Monitors(
+                crate::rdp_session::monitor_picker::Message::OnMonitors(true),
+            )),
+        )));
+        assert_eq!(
+            tab_reaches_all(&editor),
+            base + 2 + 2 + 1,
+            "a check for each monitor and the span check"
+        );
+
+        // The read-only check is disabled until a folder is typed.
+        let before = tab_reaches_all(&editor);
+        let _ = editor.update(Message::Edit(Edit::Protocol(
+            protocol_tabs::ProtocolEdit::Rdp(protocol_tabs::RdpEdit::DriveFolder("/share".into())),
+        )));
+        assert_eq!(
+            tab_reaches_all(&editor),
+            before + 2,
+            "the read-only check is enabled and the warning's acceptance appears"
+        );
+    }
+
+    fn fake_readers() -> Vec<String> {
+        vec!["Fake Reader 0".to_owned()]
+    }
+
+    #[test]
+    fn refreshing_the_readers_lists_them_again_for_this_dialog_only() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = rdp_editor(&lab, FieldPolicy::default());
+        editor.readers = ReaderSource(fake_readers);
+        let generation = editor.generation;
+        assert_eq!(editor.update(Message::RefreshReaders).units(), 1);
+
+        let listed = |editor: &SessionEditor| {
+            editor
+                .state()
+                .expect("ready")
+                .context()
+                .smartcard_readers
+                .clone()
+        };
+        let _ = editor.update(Message::ReadersListed {
+            generation,
+            readers: fake_readers(),
+        });
+        assert_eq!(listed(&editor), fake_readers());
+        let _ = editor.update(Message::ReadersListed {
+            generation: generation + 1,
+            readers: Vec::new(),
+        });
+        assert_eq!(listed(&editor), fake_readers(), "an old dialog's answer");
+        let _ = editor.update(Message::ReadersListed {
+            generation,
+            readers: Vec::new(),
+        });
+        assert!(listed(&editor).is_empty(), "an unplugged reader is gone");
+
+        let mut loading = SessionEditor::default();
+        loading.set_data_dir(std::path::Path::new("."));
+        let _ = loading.open_new(None, Vec::new(), FieldPolicy::default(), None);
+        assert_eq!(loading.update(Message::RefreshReaders).units(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_reader_source_answers_what_it_lists() {
+        assert_eq!(ReaderSource(fake_readers).list().await, fake_readers());
+    }
+
+    #[test]
+    fn the_refresh_button_is_reached_and_pressed_from_the_keyboard() {
+        let lab = folder("Lab", None);
+        let (_dir, editor) = rdp_editor(&lab, FieldPolicy::default());
+        let mut ui = view(&editor);
+        let count = ui.focusables().len();
+        let mut pressed = Vec::new();
+        for _ in 0..count {
+            ui.tab();
+            pressed.extend(names(&ui.tap(Named::Enter)));
+        }
+        assert!(pressed.iter().any(|m| m == "RefreshReaders"), "{pressed:?}");
+
+        // Locked by the administrator, the row is plain text: no reader list, no button.
+        let (_dir, locked) = rdp_editor(&lab, FieldPolicy::locking([FieldId::RdpSmartCard]));
+        assert_eq!(
+            tab_reaches_all(&locked) + 2,
+            count,
+            "the reader list and the button"
+        );
+    }
+
+    #[test]
+    fn a_locked_drive_refuses_the_read_only_choice_too() {
+        let lab = folder("Lab", None);
+        let read_only = |policy: FieldPolicy| {
+            let (_dir, mut editor) = rdp_editor(&lab, policy);
+            let _ = editor.update(Message::Edit(Edit::Protocol(
+                protocol_tabs::ProtocolEdit::Rdp(protocol_tabs::RdpEdit::DriveReadOnly(true)),
+            )));
+            editor
+                .state()
+                .expect("ready")
+                .form()
+                .protocols()
+                .rdp
+                .drive
+                .read_only
+        };
+        assert!(read_only(FieldPolicy::default()));
+        assert!(!read_only(FieldPolicy::locking([FieldId::RdpDrive])));
     }
 
     #[test]

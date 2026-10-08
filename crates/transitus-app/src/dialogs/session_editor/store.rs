@@ -118,6 +118,8 @@ pub struct EditorContext {
     pub credentials: Vec<CredentialRef>,
     /// The local smart card readers an RDP session may redirect (7-11), listed at open.
     pub smartcard_readers: Vec<String>,
+    /// The local monitors an RDP session may use, listed when the dialog opens.
+    pub monitors: Vec<transitus_display::Monitor>,
 }
 
 /// Counts only: a debug print must not list every session's name and host.
@@ -292,6 +294,7 @@ impl EditorStore {
                 defaults,
                 credentials: Vec::new(),
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
+                monitors: Vec::new(),
             },
             session,
         })

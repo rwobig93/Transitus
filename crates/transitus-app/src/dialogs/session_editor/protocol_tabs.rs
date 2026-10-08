@@ -27,9 +27,9 @@
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{column, text, text_input};
+use iced::widget::{column, row, text, text_input};
 use transitus_core::model::{
-    ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
+    ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice, RdpSmartCardShare,
 };
 use transitus_core::model::{
     DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
@@ -37,6 +37,7 @@ use transitus_core::model::{
     StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_core::model::{InlineAlgorithms, VncClipboard, VncScaleMode, VncSecurityPreference};
+use transitus_display::Monitor;
 
 use super::Message;
 use super::fields::{Choice, FieldView, choice_list, note};
@@ -46,8 +47,10 @@ use super::profiles::profile_options;
 use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
 use super::store::EditorContext;
+use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 
 /// The protocols a session can use, one tab each.
@@ -412,11 +415,15 @@ pub enum RdpEdit {
     Nla(bool),
     Scale(String),
     Reconnects(String),
+    /// A change of the monitors the session uses.
+    Monitors(monitor_picker::Message),
     // 7-4 channels
     Clipboard(ClipboardSharing),
     DriveFolder(String),
     /// The user read the drive warning and accepts it.
     DriveAccepted(bool),
+    /// The server may only read the shared folder.
+    DriveReadOnly(bool),
     /// 7-11: the local reader to redirect, `None` for none.
     SmartCardReader(Option<String>),
     /// 7-12: sign in with the redirected card at the server's sign-in screen, NLA off.
@@ -429,8 +436,10 @@ impl RdpEdit {
             Self::Nla(_) => FieldId::RdpNla,
             Self::Scale(_) => FieldId::RdpScale,
             Self::Reconnects(_) => FieldId::RdpReconnects,
+            Self::Monitors(_) => FieldId::RdpMonitors,
             Self::Clipboard(_) => FieldId::RdpClipboard,
             Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
+            Self::DriveReadOnly(_) => FieldId::RdpDriveReadOnly,
             Self::SmartCardReader(_) => FieldId::RdpSmartCard,
             Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
         }
@@ -468,6 +477,10 @@ pub struct DriveForm {
     /// The folder the stored session shares (already accepted).
     pub saved: String,
     pub accepted: bool,
+    /// The server may only read the folder.
+    pub read_only: bool,
+    /// Whether the stored session shares its folder read-only.
+    pub saved_read_only: bool,
 }
 
 impl DriveForm {
@@ -477,17 +490,21 @@ impl DriveForm {
             .as_ref()
             .map(|drive| drive.path.display().to_string())
             .unwrap_or_default();
+        let read_only = channels.drive.as_ref().is_some_and(|drive| drive.read_only);
         Self {
             saved: folder.clone(),
             folder,
             accepted: false,
+            read_only,
+            saved_read_only: read_only,
         }
     }
 
-    /// Whether the warning has to be shown and accepted: a folder other than the stored one.
+    /// Whether the warning has to be shown and accepted: a folder other than the stored one,
+    /// or the stored folder no longer read-only.
     pub fn needs_acceptance(&self) -> bool {
         let folder = self.folder.trim();
-        !folder.is_empty() && folder != self.saved
+        !folder.is_empty() && (folder != self.saved || (self.saved_read_only && !self.read_only))
     }
 
     /// The share to store: `Ok(None)` shares nothing.
@@ -504,7 +521,10 @@ impl DriveForm {
         } else if self.needs_acceptance() && !self.accepted {
             Err(DriveProblem::NotAccepted)
         } else {
-            Ok(Some(RdpDriveShare::new(path)))
+            Ok(Some(RdpDriveShare {
+                read_only: self.read_only,
+                ..RdpDriveShare::new(path)
+            }))
         }
     }
 }
@@ -520,6 +540,8 @@ pub struct RdpForm {
     /// Percent; empty follows the screen's scale.
     pub scale: String,
     pub reconnects: String,
+    /// The monitors the session uses; a tab by default.
+    pub monitors: RdpMonitorChoice,
     /// Clipboard directions (7-4), off by default.
     pub clipboard: ClipboardSharing,
     /// The shared folder (7-4), none by default.
@@ -537,6 +559,7 @@ impl Default for RdpForm {
             nla: true,
             scale: String::new(),
             reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
+            monitors: RdpMonitorChoice::default(),
             clipboard: ClipboardSharing::default(),
             drive: DriveForm::default(),
             smartcard: None,
@@ -555,6 +578,7 @@ impl RdpForm {
                 .map(|scale| scale.to_string())
                 .unwrap_or_default(),
             reconnects: config.reconnect_attempts.to_string(),
+            monitors: config.display.monitors.clone(),
             clipboard: config.channels.clipboard,
             drive: DriveForm::from_config(&config.channels),
             smartcard: config
@@ -575,6 +599,7 @@ impl RdpForm {
             RdpEdit::Nla(on) => self.nla = on,
             RdpEdit::Scale(value) => self.scale = value,
             RdpEdit::Reconnects(value) => self.reconnects = value,
+            RdpEdit::Monitors(change) => change.apply(&mut self.monitors),
             RdpEdit::Clipboard(value) => self.clipboard = value,
             RdpEdit::DriveFolder(value) => {
                 // Every new folder needs the warning accepted again.
@@ -582,6 +607,11 @@ impl RdpForm {
                 self.drive.folder = value;
             }
             RdpEdit::DriveAccepted(accepted) => self.drive.accepted = accepted,
+            RdpEdit::DriveReadOnly(read_only) => {
+                // Letting the server change the files needs the warning accepted again.
+                self.drive.accepted &= read_only;
+                self.drive.read_only = read_only;
+            }
             RdpEdit::SmartCardReader(reader) => self.smartcard = reader,
             RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
         }
@@ -625,6 +655,9 @@ impl RdpForm {
         {
             config.reconnect_attempts = attempts;
         }
+        if policy.allows(FieldId::RdpMonitors) && self.monitors.validate().is_ok() {
+            config.display.monitors = self.monitors.clone();
+        }
         if policy.allows(FieldId::RdpClipboard) {
             config.channels.clipboard = self.clipboard;
         }
@@ -663,6 +696,14 @@ impl RdpForm {
             errors.push(FormError::new(
                 FieldId::RdpReconnects,
                 ErrorKind::RdpReconnectsInvalid,
+            ));
+        }
+        if policy.allows(FieldId::RdpMonitors)
+            && let Err(error) = self.monitors.validate()
+        {
+            errors.push(FormError::new(
+                FieldId::RdpMonitors,
+                ErrorKind::RdpMonitors(error),
             ));
         }
         if policy.allows(FieldId::RdpDrive)
@@ -898,7 +939,7 @@ pub fn view<'a>(
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
-        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, &context.smartcard_readers),
+        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, context),
     }
 }
 
@@ -1113,7 +1154,7 @@ fn ssh_view<'a>(
 fn rdp_view<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
-    readers: &[String],
+    context: &EditorContext,
 ) -> Element<'a, Message> {
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
     let nla = form.nla;
@@ -1166,10 +1207,40 @@ fn rdp_view<'a>(
                     .into()
             },
         ))
+        .push(rdp_monitor_rows(fields, form, &context.monitors))
         .push(rdp_channel_rows(fields, form))
-        .push(rdp_smartcard_rows(fields, form, readers))
+        .push(rdp_smartcard_rows(fields, form, &context.smartcard_readers))
         .push(rdp_smartcard_sign_in_rows(fields, form))
         .into()
+}
+
+/// The display row of the RDP tab: the tab or the local monitors, as the account dialog offers
+/// them. Hidden when the platform lists no monitors and the session saved none.
+fn rdp_monitor_rows<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+    monitors: &[Monitor],
+) -> Element<'a, Message> {
+    if monitors.is_empty() && form.monitors.is_default() {
+        return column![].into();
+    }
+    let choice = form.monitors.clone();
+    let shown = if choice.on_monitors {
+        strings::RDP_DISPLAY_ON_MONITORS
+    } else {
+        strings::RDP_DISPLAY_IN_TAB
+    };
+    let monitors = monitors.to_vec();
+    fields.row(
+        FieldId::RdpMonitors,
+        strings::EDITOR_RDP_DISPLAY,
+        shown.to_owned(),
+        move || {
+            monitor_picker::choice_view(&monitors, &choice, true, |change| {
+                Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::Monitors(change))))
+            })
+        },
+    )
 }
 
 /// The clipboard and drive rows of the RDP tab (7-4). A folder that is not shared yet shows
@@ -1216,14 +1287,30 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
     ]
     .spacing(10);
     let editable = fields.form.field_state(FieldId::RdpDrive) == RowState::Editable;
+    let read_only = form.drive.read_only;
+    let has_folder = !form.drive.folder.trim().is_empty();
+    rows = rows.push(fields.row(
+        FieldId::RdpDriveReadOnly,
+        strings::EDITOR_RDP_DRIVE_ACCESS,
+        strings::editor_rdp_drive_access(read_only).to_owned(),
+        move || {
+            key_check(read_only)
+                .label(strings::EDITOR_RDP_DRIVE_READ_ONLY)
+                .on_toggle_maybe(has_folder.then_some(move |on| rdp(RdpEdit::DriveReadOnly(on))))
+                .into()
+        },
+    ));
     if editable && form.drive.needs_acceptance() {
-        rows = rows
-            .push(text(strings::EDITOR_RDP_DRIVE_WARNING).style(text::danger))
-            .push(
-                key_check(form.drive.accepted)
-                    .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
-                    .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
-            );
+        let warning = if read_only {
+            strings::EDITOR_RDP_DRIVE_WARNING_READ_ONLY
+        } else {
+            strings::EDITOR_RDP_DRIVE_WARNING
+        };
+        rows = rows.push(text(warning).style(text::danger)).push(
+            key_check(form.drive.accepted)
+                .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
+                .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
+        );
     }
     rows.into()
 }
@@ -1264,9 +1351,17 @@ fn rdp_smartcard_rows<'a>(
         FieldId::RdpSmartCard,
         strings::EDITOR_RDP_SMARTCARD,
         shown,
-        move || choice_list(choices, Some(&current), move |v| rdp(
-            RdpEdit::SmartCardReader(v)
-        )),
+        move || {
+            row![
+                choice_list(choices, Some(&current), move |v| rdp(
+                    RdpEdit::SmartCardReader(v)
+                )),
+                key_button(text(strings::EDITOR_RDP_SMARTCARD_REFRESH))
+                    .on_press(Message::RefreshReaders)
+            ]
+            .spacing(8)
+            .into()
+        },
     )]
     .spacing(10);
     let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
@@ -1827,6 +1922,199 @@ mod tests {
         assert_eq!(
             saved_channels(&forms, &policy),
             RdpChannelSettings::default()
+        );
+    }
+
+    fn share_edits(folder: &std::path::Path) -> [ProtocolEdit; 2] {
+        [
+            ProtocolEdit::Rdp(RdpEdit::DriveFolder(folder.display().to_string())),
+            ProtocolEdit::Rdp(RdpEdit::DriveAccepted(true)),
+        ]
+    }
+
+    /// A read-only share is saved with its flag and reopens read-only; making it writable
+    /// asks for the warning again, making it read-only does not.
+    #[test]
+    fn the_read_only_choice_of_a_shared_folder_round_trips() {
+        let folder = std::env::temp_dir().join("transitus-share");
+        let mut forms = ProtocolForms::default();
+        for edit in share_edits(&folder) {
+            forms.edit(edit);
+        }
+        assert!(!forms.rdp.drive.read_only, "writable unless asked");
+        assert_eq!(
+            saved_channels(&forms, &none()).drive,
+            Some(RdpDriveShare::new(folder.clone()))
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(true)));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+        let saved = saved_channels(&forms, &none());
+        let read_only = RdpDriveShare {
+            read_only: true,
+            ..RdpDriveShare::new(folder.clone())
+        };
+        assert_eq!(saved.drive, Some(read_only.clone()));
+
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert!(reopened.rdp.drive.read_only);
+        assert!(!reopened.rdp.drive.needs_acceptance());
+        assert_eq!(
+            saved_channels(&reopened, &none()).drive,
+            Some(read_only.clone()),
+            "an untouched share keeps its flag"
+        );
+
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(false)));
+        assert!(reopened.rdp.drive.needs_acceptance());
+        assert_eq!(
+            reopened.validate(ProtocolKind::Rdp, &none()),
+            vec![FormError::new(
+                FieldId::RdpDrive,
+                ErrorKind::RdpDrive(DriveProblem::NotAccepted)
+            )]
+        );
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(true)));
+        assert_eq!(
+            saved_channels(&reopened, &none()).drive,
+            Some(RdpDriveShare::new(folder)),
+        );
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(true)));
+        assert!(!reopened.rdp.drive.needs_acceptance());
+    }
+
+    /// The drive lock covers the read-only choice: it is not validated or written, and the
+    /// stored flag stays.
+    #[test]
+    fn a_locked_drive_keeps_its_stored_read_only_choice() {
+        let policy = FieldPolicy::locking([FieldId::RdpDrive]);
+        assert!(!policy.allows(FieldId::RdpDriveReadOnly));
+        assert!(FieldPolicy::locking([FieldId::RdpClipboard]).allows(FieldId::RdpDriveReadOnly));
+
+        let folder = std::env::temp_dir().join("transitus-share");
+        let stored_share = RdpDriveShare {
+            read_only: true,
+            ..RdpDriveShare::new(folder)
+        };
+        let mut stored = stored_rdp();
+        stored.channels.drive = Some(stored_share.clone());
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(false)));
+        assert!(forms.validate(ProtocolKind::Rdp, &policy).is_empty());
+        let mut config = ProtocolConfig::Rdp(stored);
+        forms.apply(&mut config, &policy);
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.channels.drive, Some(stored_share));
+    }
+
+    fn monitor_choice(left_out: &[&str]) -> RdpMonitorChoice {
+        RdpMonitorChoice {
+            on_monitors: true,
+            left_out: left_out.iter().map(|name| (*name).to_owned()).collect(),
+            span: true,
+        }
+    }
+
+    fn saved_monitors(forms: &ProtocolForms) -> RdpMonitorChoice {
+        let mut config = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut config, &none());
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        saved.display.monitors
+    }
+
+    /// The monitor choice is saved by name with the monitors left out, and reopens as saved,
+    /// also with a monitor that is not connected now.
+    #[test]
+    fn the_monitor_choice_round_trips_and_keeps_monitors_that_are_not_connected() {
+        let mut forms = ProtocolForms::default();
+        assert_eq!(saved_monitors(&forms), RdpMonitorChoice::default());
+        for change in [
+            monitor_picker::Message::OnMonitors(true),
+            monitor_picker::Message::Select("DP-2".into(), false),
+            monitor_picker::Message::Select("gone".into(), false),
+            monitor_picker::Message::Span(true),
+        ] {
+            forms.edit(ProtocolEdit::Rdp(RdpEdit::Monitors(change)));
+        }
+        let wanted = monitor_choice(&["DP-2", "gone"]);
+        assert_eq!(saved_monitors(&forms), wanted);
+
+        let mut stored = stored_rdp();
+        stored.display.monitors = wanted.clone();
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert_eq!(reopened.rdp.monitors, wanted);
+        assert_eq!(saved_monitors(&reopened), wanted);
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::Monitors(
+            monitor_picker::Message::Select("gone".into(), true),
+        )));
+        assert_eq!(saved_monitors(&reopened), monitor_choice(&["DP-2"]));
+    }
+
+    /// The choice is checked against the limits of the model: nothing invalid is saved.
+    #[test]
+    fn a_monitor_choice_beyond_the_model_limits_is_refused() {
+        let mut forms = ProtocolForms::default();
+        for number in 0..33 {
+            forms.edit(ProtocolEdit::Rdp(RdpEdit::Monitors(
+                monitor_picker::Message::Select(format!("DP-{number}"), false),
+            )));
+        }
+        let error = |kind| FormError::new(FieldId::RdpMonitors, ErrorKind::RdpMonitors(kind));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![error(
+                transitus_core::model::RdpMonitorChoiceError::TooManyMonitors
+            )]
+        );
+        assert_eq!(saved_monitors(&forms), RdpMonitorChoice::default());
+
+        for (name, kind) in [
+            (
+                "x".repeat(129),
+                transitus_core::model::RdpMonitorChoiceError::NameTooLong,
+            ),
+            (
+                "DP\u{7}1".to_owned(),
+                transitus_core::model::RdpMonitorChoiceError::NameControl,
+            ),
+        ] {
+            let mut stored = stored_rdp();
+            stored.display.monitors.left_out.insert(name);
+            let forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+            assert_eq!(
+                forms.validate(ProtocolKind::Rdp, &none()),
+                vec![error(kind)]
+            );
+        }
+    }
+
+    /// The saved reader stays in the pick list when it is not attached, after a refresh too.
+    #[test]
+    fn the_saved_reader_stays_selectable_when_it_is_not_attached() {
+        let labels = |readers: &[&str], current: Option<&str>| -> Vec<String> {
+            let readers: Vec<String> = readers.iter().map(|r| (*r).to_owned()).collect();
+            smartcard_choices(&readers, current)
+                .into_iter()
+                .map(|choice| choice.label)
+                .collect()
+        };
+        assert_eq!(
+            labels(&["A", "B"], Some("A")),
+            [strings::EDITOR_RDP_SMARTCARD_NONE, "A", "B"]
+        );
+        assert_eq!(
+            labels(&["B"], Some("A")),
+            [
+                strings::EDITOR_RDP_SMARTCARD_NONE,
+                "B",
+                &strings::editor_rdp_smartcard_missing("A")
+            ]
         );
     }
 

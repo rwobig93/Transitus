@@ -535,6 +535,106 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     assert!(monitor_windows(&windows).is_empty());
 }
 
+/// Acceptance: the account dialog starts from the monitors the session saved; a change made
+/// there is for the run only and never written to the session.
+#[test]
+fn the_account_dialog_starts_from_the_saved_monitors_and_a_change_is_for_the_run_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    let left_out = two_monitors()[1].name.clone();
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "127.0.0.1".into();
+        config.port = 1;
+        config.display.monitors = RdpMonitorChoice {
+            on_monitors: true,
+            left_out: [left_out.clone()].into(),
+            span: false,
+        };
+    }
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let target = resolve(&session, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable");
+
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    rdp.monitor_source = two_monitors;
+    let mut windows = windows();
+    let account = |rdp: &mut RdpSessions, windows: &mut WindowModes, more: Vec<prompt::Message>| {
+        for message in [
+            prompt::Message::Username("alice".into()),
+            prompt::Message::Password("pw".into()),
+        ]
+        .into_iter()
+        .chain(more)
+        .chain([prompt::Message::Submit])
+        {
+            let _ = rdp.update(Message::Prompt(message), windows);
+        }
+    };
+
+    // Untouched: only the monitor that was not left out, and nothing kept for the run.
+    let _ = rdp.ask_account(Ok(target.clone()), None);
+    account(&mut rdp, &mut windows, Vec::new());
+    assert_eq!(monitor_windows(&windows).len(), 1);
+    assert!(rdp.monitor_choices.is_empty());
+
+    // Changed in the dialog: both monitors this time, and again on the next connect.
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.id())
+        .expect("a tab opened");
+    let group = rdp
+        .entries
+        .get(&tab)
+        .and_then(|entry| entry.group)
+        .expect("group");
+    let _ = windows.close_monitor_windows(group);
+    rdp.monitor_groups_closed(&[group]);
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    let more = vec![prompt::Message::Monitors(monitor_picker::Message::Select(
+        left_out.clone(),
+        true,
+    ))];
+    account(&mut rdp, &mut windows, more);
+    assert_eq!(monitor_windows(&windows).len(), 2);
+    assert_eq!(rdp.monitor_choices.len(), 1);
+
+    let stored = TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .load(session.id)
+        .expect("session")
+        .into_value();
+    assert_eq!(stored, session, "the session keeps its saved monitors");
+}
+
+#[test]
+fn a_saved_monitor_choice_beyond_the_limits_starts_the_dialog_on_a_tab() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.display.monitors = RdpMonitorChoice {
+            on_monitors: true,
+            left_out: (0..33).map(|n| format!("DP-{n}")).collect(),
+            span: false,
+        };
+    }
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    assert_eq!(
+        rdp.saved_monitors(&RdpKey::Saved(session.id)),
+        RdpMonitorChoice::default()
+    );
+}
+
 #[test]
 fn a_manual_reconnect_asks_for_the_account_again_with_the_user_name_remembered() {
     let mut rdp = RdpSessions::default();

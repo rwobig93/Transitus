@@ -982,6 +982,14 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         }
         ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
         ErrorKind::RdpDrive(problem) => problem.message(),
+        ErrorKind::RdpMonitors(error) => {
+            use transitus_core::model::RdpMonitorChoiceError as Error;
+            match error {
+                Error::TooManyMonitors => "At most 32 monitors can be left out",
+                Error::NameTooLong => "A monitor name is longer than 128 characters",
+                Error::NameControl => "A monitor name contains a control character",
+            }
+        }
         ErrorKind::Forward(error) => forward_problem(error.problem),
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
         ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
@@ -2584,6 +2592,13 @@ pub fn rdp_monitor_label(number: usize, monitor: &transitus_display::Monitor) ->
     )
 }
 
+/// A monitor the session leaves out that is not connected now (session editor).
+pub fn rdp_monitor_absent(name: &str) -> String {
+    format!("{name} (not connected)")
+}
+
+pub const EDITOR_RDP_DISPLAY: &str = "Display";
+
 /// The status bar part of a multi-monitor session.
 pub fn rdp_on_monitors(count: usize, span: bool) -> String {
     match (span, count) {
@@ -2610,6 +2625,19 @@ pub const EDITOR_RDP_DRIVE_NONE: &str = "None";
 pub const EDITOR_RDP_DRIVE_WARNING: &str = "The server, and anyone signed in to it, can read, \
      change and delete every file in this folder and its subfolders while the session is \
      connected. Share only a folder made for this.";
+pub const EDITOR_RDP_DRIVE_WARNING_READ_ONLY: &str = "The server, and anyone signed in to it, \
+     can read every file in this folder and its subfolders while the session is connected. \
+     Share only a folder made for this.";
+pub const EDITOR_RDP_DRIVE_ACCESS: &str = "Folder access";
+pub const EDITOR_RDP_DRIVE_READ_ONLY: &str = "Read-only (the server cannot change files)";
+
+pub const fn editor_rdp_drive_access(read_only: bool) -> &'static str {
+    if read_only {
+        "Read-only"
+    } else {
+        "Read and write"
+    }
+}
 pub const EDITOR_RDP_DRIVE_ACCEPT: &str = "Share this folder with the server";
 pub const EDITOR_RDP_DRIVE_NOT_ABSOLUTE: &str = "Enter the full path of the folder";
 pub const EDITOR_RDP_DRIVE_WHOLE_DISK: &str = "A whole disk cannot be shared, only a folder on it";
@@ -2667,6 +2695,7 @@ pub const CHANGED_IDENTITY_FORBIDDEN: &str =
 // 7-11 RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
 pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";
+pub const EDITOR_RDP_SMARTCARD_REFRESH: &str = "Refresh readers";
 pub const EDITOR_RDP_SMARTCARD_WARNING: &str = "The server can use the card in this reader \
      while the session is connected: it asks for the PIN itself, and a server that tries \
      wrong PINs can block the card. Redirect a reader only to a server you trust.";

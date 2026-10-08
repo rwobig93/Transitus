@@ -1,32 +1,40 @@
-//! The monitor choice of the RDP account dialog (7-3): the desktop in a tab (the default), or
-//! full screen on all or some of the local monitors, optionally spanned as one remote monitor.
-//! The choice is remembered per session for this run, like the user name; monitors are
-//! remembered by OS name, so a monitor plugged in later starts selected.
-
-use std::collections::BTreeSet;
+//! The monitor choice of the RDP account dialog (7-3) and of the session editor's RDP tab: the
+//! desktop in a tab (the default), or full screen on all or some of the local monitors,
+//! optionally spanned as one remote monitor. The dialog starts from the session's saved choice
+//! and what the user changes there is kept for this run only; monitors are remembered by OS
+//! name, so a monitor plugged in later starts selected.
 
 use iced::Element;
 use iced::widget::{column, text};
+use transitus_core::model::RdpMonitorChoice;
 use transitus_display::{Monitor, MonitorLayout};
 
 use crate::widgets::key_check::key_check;
 use crate::{monitors, strings};
 
-/// What the user chose last time (per session, this run).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MonitorChoice {
-    on_monitors: bool,
-    /// Monitors left out, by OS name.
-    left_out: BTreeSet<String>,
-    span: bool,
-}
-
-/// The picker's messages.
-#[derive(Clone, Debug)]
+/// One change of a monitor choice, from the dialog's picker or the editor's control.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     OnMonitors(bool),
-    Select(usize, bool),
+    /// The monitor of that OS name is used (`true`) or left out.
+    Select(String, bool),
     Span(bool),
+}
+
+impl Message {
+    /// Applies the change to `choice`.
+    pub fn apply(self, choice: &mut RdpMonitorChoice) {
+        match self {
+            Self::OnMonitors(on) => choice.on_monitors = on,
+            Self::Select(name, true) => {
+                choice.left_out.remove(&name);
+            }
+            Self::Select(name, false) => {
+                choice.left_out.insert(name);
+            }
+            Self::Span(span) => choice.span = span,
+        }
+    }
 }
 
 /// What a multi-monitor connect needs.
@@ -38,77 +46,116 @@ pub struct MonitorSetup {
     pub placement_scale: f32,
 }
 
+/// The monitor choices: the tab or the monitors, a check for each of `monitors` (and, with
+/// `show_absent`, for each left-out monitor that is not connected now) and the span check.
+/// `send` wraps each change in the caller's message.
+pub fn choice_view<'a, M: 'a>(
+    monitors: &[Monitor],
+    choice: &RdpMonitorChoice,
+    show_absent: bool,
+    send: impl Fn(Message) -> M + Clone + 'a,
+) -> Element<'a, M> {
+    let on_tab = send.clone();
+    let on_monitors = send.clone();
+    let mut content = column![
+        key_check(!choice.on_monitors)
+            .label(strings::RDP_DISPLAY_IN_TAB)
+            .on_toggle(move |tab| on_tab(Message::OnMonitors(!tab))),
+        key_check(choice.on_monitors)
+            .label(strings::RDP_DISPLAY_ON_MONITORS)
+            .on_toggle(move |on| on_monitors(Message::OnMonitors(on))),
+    ]
+    .spacing(6);
+    if choice.on_monitors {
+        let mut rows: Vec<(String, String, bool)> = monitors
+            .iter()
+            .enumerate()
+            .map(|(index, monitor)| {
+                (
+                    strings::rdp_monitor_label(index + 1, monitor),
+                    monitor.name.clone(),
+                    !choice.left_out.contains(&monitor.name),
+                )
+            })
+            .collect();
+        if show_absent {
+            rows.extend(
+                choice
+                    .left_out
+                    .iter()
+                    .filter(|name| !monitors.iter().any(|m| &m.name == *name))
+                    .map(|name| (strings::rdp_monitor_absent(name), name.clone(), false)),
+            );
+        }
+        let mut list = column(rows.into_iter().map(|(label, name, selected)| {
+            let send = send.clone();
+            key_check(selected)
+                .label(label)
+                .size(14)
+                .on_toggle(move |on| send(Message::Select(name.clone(), on)))
+                .into()
+        }))
+        .spacing(4)
+        .padding([0, 24]);
+        list = list.push(
+            key_check(choice.span)
+                .label(strings::RDP_SPAN_MONITORS)
+                .size(14)
+                .on_toggle(move |on| send(Message::Span(on))),
+        );
+        content = content.push(list);
+    }
+    content.into()
+}
+
 /// The picker state inside the dialog.
 #[derive(Clone, Debug)]
 pub struct MonitorPicker {
     monitors: Vec<Monitor>,
-    selected: Vec<bool>,
-    on_monitors: bool,
-    span: bool,
+    choice: RdpMonitorChoice,
 }
 
 impl MonitorPicker {
     /// The local `monitors` with `choice` applied. Without monitors the picker is hidden and
     /// the desktop goes to a tab.
-    pub fn new(monitors: Vec<Monitor>, choice: &MonitorChoice) -> Self {
-        let selected = monitors
-            .iter()
-            .map(|m| !choice.left_out.contains(&m.name))
-            .collect();
-        Self {
-            on_monitors: choice.on_monitors && !monitors.is_empty(),
-            span: choice.span,
-            monitors,
-            selected,
-        }
+    pub fn new(monitors: Vec<Monitor>, choice: &RdpMonitorChoice) -> Self {
+        let mut choice = choice.clone();
+        choice.on_monitors &= !monitors.is_empty();
+        Self { monitors, choice }
     }
 
     pub fn update(&mut self, message: Message) {
-        match message {
-            Message::OnMonitors(on) => self.on_monitors = on && !self.monitors.is_empty(),
-            Message::Select(index, on) => {
-                if let Some(selected) = self.selected.get_mut(index) {
-                    *selected = on;
-                }
-            }
-            Message::Span(span) => self.span = span,
-        }
+        let message = match message {
+            Message::OnMonitors(on) => Message::OnMonitors(on && !self.monitors.is_empty()),
+            other => other,
+        };
+        message.apply(&mut self.choice);
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = &Monitor> {
+        self.monitors
+            .iter()
+            .filter(|m| !self.choice.left_out.contains(&m.name))
     }
 
     /// Whether the dialog may connect: a tab, or at least one monitor.
     pub fn is_ready(&self) -> bool {
-        !self.on_monitors || self.selected.contains(&true)
+        !self.choice.on_monitors || self.chosen().next().is_some()
     }
 
-    /// The choice to remember.
-    pub fn choice(&self) -> MonitorChoice {
-        MonitorChoice {
-            on_monitors: self.on_monitors,
-            left_out: self
-                .monitors
-                .iter()
-                .zip(&self.selected)
-                .filter(|(_, selected)| !**selected)
-                .map(|(m, _)| m.name.clone())
-                .collect(),
-            span: self.span,
-        }
+    /// The choice to remember for this run.
+    pub fn choice(&self) -> RdpMonitorChoice {
+        self.choice.clone()
     }
 
     /// The monitors to connect on; `None` for a tab.
     pub fn setup(&self) -> Option<MonitorSetup> {
-        if !self.on_monitors {
+        if !self.choice.on_monitors {
             return None;
         }
-        let chosen = self
-            .monitors
-            .iter()
-            .zip(&self.selected)
-            .filter(|(_, selected)| **selected)
-            .map(|(m, _)| m.clone());
         Some(MonitorSetup {
-            layout: MonitorLayout::new(chosen)?,
-            span: self.span,
+            layout: MonitorLayout::new(self.chosen().cloned())?,
+            span: self.choice.span,
             placement_scale: monitors::placement_scale(&self.monitors),
         })
     }
@@ -118,42 +165,15 @@ impl MonitorPicker {
         if self.monitors.is_empty() {
             return None;
         }
-        let mut content = column![
-            key_check(!self.on_monitors)
-                .label(strings::RDP_DISPLAY_IN_TAB)
-                .on_toggle(|tab| Message::OnMonitors(!tab)),
-            key_check(self.on_monitors)
-                .label(strings::RDP_DISPLAY_ON_MONITORS)
-                .on_toggle(Message::OnMonitors),
-        ]
-        .spacing(6);
-        if self.on_monitors {
-            let mut list = column![].spacing(4).padding([0, 24]);
-            for (index, (monitor, selected)) in self.monitors.iter().zip(&self.selected).enumerate()
-            {
-                list = list.push(
-                    key_check(*selected)
-                        .label(strings::rdp_monitor_label(index + 1, monitor))
-                        .size(14)
-                        .on_toggle(move |on| Message::Select(index, on)),
-                );
-            }
-            list = list.push(
-                key_check(self.span)
-                    .label(strings::RDP_SPAN_MONITORS)
-                    .size(14)
-                    .on_toggle(Message::Span),
+        let mut content = column![choice_view(&self.monitors, &self.choice, false, |m| m)];
+        if !self.is_ready() {
+            content = content.push(
+                text(strings::RDP_SELECT_A_MONITOR)
+                    .size(12)
+                    .style(text::danger),
             );
-            if !self.is_ready() {
-                list = list.push(
-                    text(strings::RDP_SELECT_A_MONITOR)
-                        .size(12)
-                        .style(text::danger),
-                );
-            }
-            content = content.push(list);
         }
-        Some(content.into())
+        Some(content.spacing(6).into())
     }
 }
 
@@ -181,27 +201,32 @@ mod tests {
         ]
     }
 
+    fn names(picker: &MonitorPicker) -> Vec<String> {
+        picker
+            .setup()
+            .expect("monitors")
+            .layout
+            .monitors()
+            .iter()
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
     #[test]
     fn the_default_is_a_tab() {
-        let picker = MonitorPicker::new(three(), &MonitorChoice::default());
+        let picker = MonitorPicker::new(three(), &RdpMonitorChoice::default());
         assert!(picker.is_ready());
         assert_eq!(picker.setup(), None);
     }
 
     #[test]
     fn a_subset_is_connected_and_remembered_by_name() {
-        let mut picker = MonitorPicker::new(three(), &MonitorChoice::default());
+        let mut picker = MonitorPicker::new(three(), &RdpMonitorChoice::default());
         picker.update(Message::OnMonitors(true));
-        picker.update(Message::Select(0, false));
+        picker.update(Message::Select("A".into(), false));
         let setup = picker.setup().expect("monitors");
-        let names: Vec<_> = setup
-            .layout
-            .monitors()
-            .iter()
-            .map(|m| m.name.as_str())
-            .collect();
         assert_eq!(
-            names,
+            names(&picker),
             ["C", "B"],
             "the leftmost is primary without the OS primary"
         );
@@ -212,25 +237,35 @@ mod tests {
         let mut again = vec![monitor("D", 3840, false)];
         again.extend(three());
         let picker = MonitorPicker::new(again, &choice);
-        let names: Vec<_> = picker
-            .setup()
-            .expect("monitors")
-            .layout
-            .monitors()
-            .iter()
-            .map(|m| m.name.clone())
-            .collect();
-        assert_eq!(names, ["C", "B", "D"]);
+        assert_eq!(names(&picker), ["C", "B", "D"]);
+    }
+
+    #[test]
+    fn the_saved_choice_is_where_the_picker_starts() {
+        let saved = RdpMonitorChoice {
+            on_monitors: true,
+            left_out: ["B".to_owned(), "gone".to_owned()].into(),
+            span: true,
+        };
+        let picker = MonitorPicker::new(three(), &saved);
+        assert!(picker.is_ready());
+        assert_eq!(names(&picker), ["A", "C"]);
+        assert!(picker.setup().expect("monitors").span);
+        assert_eq!(
+            picker.choice(),
+            saved,
+            "a monitor that is not connected stays left out"
+        );
     }
 
     #[test]
     fn nothing_selected_cannot_connect_and_span_is_passed_on() {
-        let mut picker = MonitorPicker::new(three(), &MonitorChoice::default());
+        let mut picker = MonitorPicker::new(three(), &RdpMonitorChoice::default());
         picker.update(Message::OnMonitors(true));
         picker.update(Message::Span(true));
         assert!(picker.setup().expect("monitors").span);
-        for index in 0..3 {
-            picker.update(Message::Select(index, false));
+        for name in ["A", "B", "C"] {
+            picker.update(Message::Select(name.into(), false));
         }
         assert!(!picker.is_ready());
         assert_eq!(picker.setup(), None);
@@ -238,14 +273,32 @@ mod tests {
 
     #[test]
     fn without_monitors_there_is_nothing_to_pick() {
-        let choice = MonitorChoice {
+        let choice = RdpMonitorChoice {
             on_monitors: true,
-            ..MonitorChoice::default()
+            ..RdpMonitorChoice::default()
         };
         let mut picker = MonitorPicker::new(Vec::new(), &choice);
         picker.update(Message::OnMonitors(true));
         assert!(picker.view().is_none());
         assert!(picker.is_ready());
         assert_eq!(picker.setup(), None);
+    }
+
+    #[test]
+    fn a_change_applies_to_a_saved_choice() {
+        let mut choice = RdpMonitorChoice::default();
+        Message::OnMonitors(true).apply(&mut choice);
+        Message::Select("B".into(), false).apply(&mut choice);
+        Message::Span(true).apply(&mut choice);
+        assert_eq!(
+            choice,
+            RdpMonitorChoice {
+                on_monitors: true,
+                left_out: ["B".to_owned()].into(),
+                span: true,
+            }
+        );
+        Message::Select("B".into(), true).apply(&mut choice);
+        assert!(choice.left_out.is_empty());
     }
 }

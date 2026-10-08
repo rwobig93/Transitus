@@ -59,6 +59,7 @@ impl Session {
 /// [`CredentialRef`]; network protocols also carry an optional
 /// [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(tag = "protocol")]
 pub enum ProtocolConfig {
     Ssh(SshSessionConfig),
@@ -97,6 +98,7 @@ impl ProtocolConfig {
 /// PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only
 /// selects which one a session uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum SshAuthMethod {
     Password,
     PublicKey,
@@ -108,6 +110,7 @@ pub enum SshAuthMethod {
 /// choice: the client never negotiates between the two on its own, so a server that has no
 /// SFTP is never quietly switched to legacy SCP.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum TransferMode {
     /// SFTP only. A server without the `sftp` subsystem fails instead of falling back.
     #[default]
@@ -119,6 +122,7 @@ pub enum TransferMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshSessionConfig {
     pub host: String,
     pub port: u16,
@@ -154,6 +158,7 @@ impl Default for SshSessionConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct TelnetSessionConfig {
     pub host: String,
     pub port: u16,
@@ -163,6 +168,7 @@ pub struct TelnetSessionConfig {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum DataBits {
     Five,
     Six,
@@ -171,6 +177,7 @@ pub enum DataBits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum Parity {
     None,
     Odd,
@@ -178,12 +185,14 @@ pub enum Parity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum StopBits {
     One,
     Two,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum FlowControl {
     None,
     Software,
@@ -191,6 +200,7 @@ pub enum FlowControl {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SerialSessionConfig {
     pub port: String,
     pub baud_rate: u32,
@@ -206,6 +216,7 @@ pub struct SerialSessionConfig {
 /// RDP display negotiation (7-2). The resolution always follows the window; multi-monitor
 /// layout is 7-3's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpDisplaySettings {
     /// Desktop scale factor to ask the server for, in percent (100-500), overriding the OS
     /// scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
@@ -224,6 +235,7 @@ pub const MAX_MONITOR_NAME_LEN: usize = 128;
 /// The local monitors an RDP session uses. Monitors are remembered by OS name and the ones
 /// left out are stored, so a monitor plugged in later starts selected.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct RdpMonitorChoice {
     /// Full screen on the selected monitors instead of a tab.
@@ -270,6 +282,7 @@ impl RdpMonitorChoice {
 
 /// How an RDP session authenticates before the desktop is shown (security.md section 4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum RdpSecurity {
     /// Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must
     /// support it or the connection fails. The default.
@@ -288,6 +301,7 @@ fn rdp_default_reconnect_attempts() -> u32 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpSessionConfig {
     pub host: String,
     pub port: u16,
@@ -312,6 +326,7 @@ pub type ClipboardSharing = VncClipboard;
 /// What an RDP session shares with the server over virtual channels (7-4). Everything is off
 /// by default: the clipboard in both directions and every local folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct RdpChannelSettings {
     /// Clipboard text directions.
@@ -326,6 +341,7 @@ pub struct RdpChannelSettings {
 
 /// A local folder shared with an RDP server as a drive (7-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpDriveShare {
     pub path: std::path::PathBuf,
     /// The server may read the folder but not change it. Off for shares saved before this
@@ -346,6 +362,7 @@ impl RdpDriveShare {
 
 /// A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpSmartCardShare {
     pub reader: String,
     /// 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the
@@ -422,6 +439,7 @@ impl RdpChannelGate {
 /// VNC session settings (7-9). Every field defaults, so sessions saved before a field existed
 /// load unchanged. Multi-monitor layout is 7-6's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct VncDisplaySettings {
     /// Which RFB security type to negotiate.
@@ -441,6 +459,7 @@ pub struct VncDisplaySettings {
 /// How a VNC session picks its security type: the strongest both sides support, or one pinned
 /// type (the connection fails if the server does not offer it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum VncSecurityPreference {
     #[default]
     Auto,
@@ -456,6 +475,7 @@ pub enum VncSecurityPreference {
 
 /// How the remote desktop is scaled into the tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum VncScaleMode {
     /// Blur-free whole factors, falling back to fit.
     #[default]
@@ -467,6 +487,7 @@ pub enum VncScaleMode {
 
 /// Clipboard directions a VNC session allows (deny by default, like OSC 52).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum VncClipboard {
     #[default]
     Off,
@@ -486,6 +507,7 @@ impl VncClipboard {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct VncSessionConfig {
     pub host: String,
     pub port: u16,

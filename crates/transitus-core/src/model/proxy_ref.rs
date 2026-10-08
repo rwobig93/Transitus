@@ -8,6 +8,7 @@ use crate::model::{credential_ref::CredentialRef, session::SessionId};
 // `Session` variant's payload is a transparent id newtype, which cannot be
 // merged into an internally tagged enum's map representation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", content = "value")]
 pub enum ProxyRef {
     /// Chain through another session's connection (SSH ProxyJump-style).
@@ -34,6 +35,7 @@ pub enum ProxyRef {
 
 /// The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SocksVersion {
     #[default]

@@ -46,29 +46,6 @@ uuid_schema!(
     "Id of a vault entry; never the secret itself."
 );
 
-/// The per-protocol settings are passed through exactly as 2-1 stores them, so the schema
-/// documents only the discriminator; the field set per protocol is
-/// `transitus_core::model::ProtocolConfig`.
-pub(crate) struct ProtocolConfigSchema;
-
-impl JsonSchema for ProtocolConfigSchema {
-    fn schema_name() -> Cow<'static, str> {
-        "ProtocolConfig".into()
-    }
-
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({
-            "description": "Protocol settings exactly as stored for the session, tagged by `protocol`; the other fields depend on the protocol.",
-            "type": "object",
-            "properties": {
-                "protocol": { "type": "string", "enum": ["Ssh", "Telnet", "Serial", "Rdp", "Vnc"] }
-            },
-            "required": ["protocol"],
-            "additionalProperties": true
-        })
-    }
-}
-
 /// Identifies an open tab for its lifetime; not stable across restarts (use the session id).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -84,7 +61,8 @@ pub struct Session {
     #[schemars(with = "FolderIdSchema")]
     pub folder: FolderId,
     pub tags: Vec<String>,
-    #[schemars(with = "ProtocolConfigSchema")]
+    /// The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI
+    /// reads them.
     pub protocol: ProtocolConfig,
 }
 

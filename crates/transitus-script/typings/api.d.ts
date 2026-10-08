@@ -99,6 +99,8 @@ export interface CustomKeepalive {
 	payload: Record<string, string | string[]>;
 }
 
+export type DataBits = "Five" | "Six" | "Seven" | "Eight";
+
 export interface DeleteProfileRequest {
 	id: ProfileId;
 	kind: ProfileKind;
@@ -143,6 +145,8 @@ export type Event =
 	| { event: "tab_state_changed"; state: TabState; tab: TabId }
 	| { event: "tab_closed"; tab: TabId };
 
+export type FlowControl = "None" | "Software" | "Hardware";
+
 /** A folder of the session tree; `parent` is null at the top level. */
 export interface Folder {
 	id: FolderId;
@@ -181,6 +185,17 @@ export interface HighlightRule {
 	regex: string;
 	/** Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none. */
 	style: string;
+}
+
+/** Algorithm preferences stored on a session, shaped like [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the negotiation preference. */
+export interface InlineAlgorithms {
+	/** Explicit opt-in for legacy algorithms, as on a profile. */
+	allow_legacy?: boolean;
+	ciphers?: string[];
+	compression?: boolean;
+	host_key_algorithms?: string[];
+	kex?: string[];
+	macs?: string[];
 }
 
 export interface InvokeButtonRequest {
@@ -229,6 +244,14 @@ export interface MoveSessionRequest {
 export interface NoParams {
 }
 
+export type Parity = "None" | "Odd" | "Even";
+
+/** A stored port forward, mirroring the engine's forward kinds with string addresses. A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin policy before anything is bound. */
+export type PortForwardSpec =
+	| { allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: "local"; remote_host: string; remote_port: number }
+	| { allow_non_loopback_bind?: boolean; kind: "remote"; local_host: string; local_port: number; remote_bind_addr?: string; remote_bind_port?: number }
+	| { allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: "dynamic"; socks_auth_required?: boolean };
+
 /** A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored. */
 export type Profile =
 	| { kind: "color"; background: Rgb; cursor: Rgb; foreground: Rgb; id: string; name: string; palette: Rgb[]; schema_version: number }
@@ -265,10 +288,94 @@ export interface ProfileSummary {
 	name: string;
 }
 
-/** Protocol settings exactly as stored for the session, tagged by `protocol`; the other fields depend on the protocol. */
-export interface ProtocolConfig {
-	protocol: "Ssh" | "Telnet" | "Serial" | "Rdp" | "Vnc";
-	[key: string]: unknown;
+/** Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port). */
+export type ProtocolConfig =
+	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method: SshAuthMethod; credential?: string | null; host: string; options?: SshSessionOptions; port: number; proxy?: ProxyRef | null; transfer_mode?: TransferMode }
+	| { protocol: "Telnet"; credential?: string | null; host: string; port: number; proxy?: ProxyRef | null; terminal_type: string }
+	| { protocol: "Serial"; baud_rate: number; credential?: string | null; data_bits: DataBits; flow_control: FlowControl; parity: Parity; port: string; stop_bits: StopBits }
+	| { protocol: "Rdp"; channels?: RdpChannelSettings; credential?: string | null; display: RdpDisplaySettings; host: string; port: number; proxy?: ProxyRef | null; reconnect_attempts?: number; security?: RdpSecurity }
+	| { protocol: "Vnc"; credential?: string | null; display: VncDisplaySettings; host: string; port: number; proxy?: ProxyRef | null };
+
+/** A proxy hop a session connects through: another session used as a jump host, or a standalone HTTP/SOCKS proxy. */
+export type ProxyRef =
+	| { kind: "Session"; value: string }
+	| { kind: "Http"; value: ProxyRefHttpValue }
+	| { kind: "Socks"; value: ProxyRefSocksValue };
+
+export interface ProxyRefHttpValue {
+	credential?: string | null;
+	host: string;
+	port: number;
+	/** Proxy user name; the vault entry in `credential` holds the password. */
+	username?: string | null;
+}
+
+export interface ProxyRefSocksValue {
+	credential?: string | null;
+	host: string;
+	port: number;
+	/** Proxy user name (SOCKS5) or user id (SOCKS4/4a). */
+	username?: string | null;
+	version?: SocksVersion;
+}
+
+/** What an RDP session shares with the server over virtual channels (7-4). Everything is off by default: the clipboard in both directions and every local folder. */
+export interface RdpChannelSettings {
+	/** Clipboard text directions. */
+	clipboard?: VncClipboard;
+	/** The one local folder the server may use as a drive; `None` shares no files. Only this folder and what is inside it is visible to the server, never the rest of the disk. */
+	drive?: RdpDriveShare | null;
+	/** The one local smart card reader the server may use (7-11); `None` redirects none. Other local readers stay hidden from the server. */
+	smartcard?: RdpSmartCardShare | null;
+}
+
+/** RDP display negotiation (7-2). The resolution always follows the window; multi-monitor layout is 7-3's. */
+export interface RdpDisplaySettings {
+	/** Which local monitors the session uses; the default is a window (tab). */
+	monitors?: RdpMonitorChoice;
+	/** Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale. */
+	scale_percent?: number | null;
+}
+
+/** A local folder shared with an RDP server as a drive (7-4). */
+export interface RdpDriveShare {
+	path: string;
+	/** The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write. */
+	read_only?: boolean;
+}
+
+/** The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected. */
+export interface RdpMonitorChoice {
+	/** Names of the monitors not used for full screen. */
+	left_out?: string[];
+	/** Full screen on the selected monitors instead of a tab. */
+	on_monitors?: boolean;
+	/** One desktop spanning the selected monitors instead of one per monitor. */
+	span?: boolean;
+}
+
+/** How an RDP session authenticates before the desktop is shown (security.md section 4). */
+export type RdpSecurity = "Nla" | "TlsOnly";
+
+export interface RdpSessionConfig {
+	/** Virtual channels (7-4); sessions saved before 7-4 have none and share nothing. */
+	channels?: RdpChannelSettings;
+	credential?: string | null;
+	display: RdpDisplaySettings;
+	host: string;
+	port: number;
+	proxy?: ProxyRef | null;
+	/** How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off. */
+	reconnect_attempts?: number;
+	/** Sessions saved before 7-2 have none and get NLA. */
+	security?: RdpSecurity;
+}
+
+/** A local smart card reader redirected to an RDP server (7-11), by its PC/SC name. */
+export interface RdpSmartCardShare {
+	reader: string;
+	/** 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]). */
+	sign_in_without_nla?: boolean;
 }
 
 export interface ReadScrollbackRequest {
@@ -317,11 +424,23 @@ export interface SendTextRequest {
 	text: string;
 }
 
+export interface SerialSessionConfig {
+	baud_rate: number;
+	/** No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy. */
+	credential?: string | null;
+	data_bits: DataBits;
+	flow_control: FlowControl;
+	parity: Parity;
+	port: string;
+	stop_bits: StopBits;
+}
+
 /** A saved session. */
 export interface Session {
 	folder: FolderId;
 	id: SessionId;
 	name: string;
+	/** The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them. */
 	protocol: ProtocolConfig;
 	tags: string[];
 }
@@ -339,6 +458,20 @@ export interface SetDefaultProfileRequest {
 	kind: ProfileKind;
 }
 
+/** Filters picking one smart card key. A filter left unset matches any value; all unset means any key. */
+export interface SmartCardKeyChoice {
+	/** OpenSSH SHA-256 fingerprint (`SHA256:...`). */
+	fingerprint?: string | null;
+	key_label?: string | null;
+	token_label?: string | null;
+}
+
+/** The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks. */
+export type SocksVersion = "v5" | "v4" | "v4a";
+
+/** SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses. */
+export type SshAuthMethod = "Password" | "PublicKey" | "Agent" | "KeyboardInteractive";
+
 /** Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag. */
 export interface SshConfigProfile {
 	allow_legacy: boolean;
@@ -352,6 +485,36 @@ export interface SshConfigProfile {
 	name: string;
 	schema_version: number;
 }
+
+export interface SshSessionConfig {
+	/** Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). */
+	algorithm_profile?: string | null;
+	auth_method: SshAuthMethod;
+	credential?: string | null;
+	host: string;
+	/** Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed. */
+	options?: SshSessionOptions;
+	port: number;
+	proxy?: ProxyRef | null;
+	/** File transfer protocol (5-12); sessions saved before it existed have none and get SFTP. */
+	transfer_mode?: TransferMode;
+}
+
+/** Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every field defaults to off or empty, and a session that keeps all of them at the default does not write the table at all. */
+export interface SshSessionOptions {
+	/** Forward the local SSH agent to the server. */
+	agent_forwarding?: boolean;
+	/** Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored. */
+	algorithm_override?: InlineAlgorithms | null;
+	/** Delegate the Kerberos credential to the server (GSSAPI delegation). */
+	delegate_credentials?: boolean;
+	forwards?: PortForwardSpec[];
+	/** Which smart card key to sign with; `None` leaves the choice to the signer. */
+	smartcard_key?: SmartCardKeyChoice | null;
+	x11?: X11Settings;
+}
+
+export type StopBits = "One" | "Two";
 
 /** Identifies an open tab for its lifetime; not stable across restarts (use the session id). */
 export type TabId = number;
@@ -380,6 +543,17 @@ export type TabState =
 	| { state: "reconnecting" }
 	| { reason: string; state: "disconnected" };
 
+export interface TelnetSessionConfig {
+	credential?: string | null;
+	host: string;
+	port: number;
+	proxy?: ProxyRef | null;
+	terminal_type: string;
+}
+
+/** Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP. */
+export type TransferMode = "Sftp" | "Scp" | "SftpWithScpFallback";
+
 export interface UpdateProfileRequest {
 	id: ProfileId;
 	kind: ProfileKind;
@@ -400,6 +574,38 @@ export interface VaultRef {
 	id: VaultId;
 }
 
+/** Clipboard directions a VNC session allows (deny by default, like OSC 52). */
+export type VncClipboard = "Off" | "ToRemote" | "FromRemote" | "Both";
+
+/** VNC session settings (7-9). Every field defaults, so sessions saved before a field existed load unchanged. Multi-monitor layout is 7-6's. */
+export interface VncDisplaySettings {
+	/** VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in. */
+	allow_plaintext_credentials?: boolean;
+	/** Which clipboard directions are enabled; none by default. */
+	clipboard?: VncClipboard;
+	scale?: VncScaleMode;
+	/** Which RFB security type to negotiate. */
+	security?: VncSecurityPreference;
+	/** Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential. */
+	username?: string | null;
+	/** Open the session in view-only mode (no keyboard, pointer or clipboard sent). */
+	view_only?: boolean;
+}
+
+/** How the remote desktop is scaled into the tab. */
+export type VncScaleMode = "Fit" | "Smart" | "Actual";
+
+/** How a VNC session picks its security type: the strongest both sides support, or one pinned type (the connection fails if the server does not offer it). */
+export type VncSecurityPreference = "Auto" | "None" | "VncAuth" | "VeNCrypt" | "Tight" | "Ra2" | "Ard";
+
+export interface VncSessionConfig {
+	credential?: string | null;
+	display: VncDisplaySettings;
+	host: string;
+	port: number;
+	proxy?: ProxyRef | null;
+}
+
 /** Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required. */
 export interface WaitForRequest {
 	/** Text to wait for. */
@@ -414,6 +620,18 @@ export interface WaitForRequest {
 /** The text a wait-for matched. */
 export interface WaitMatch {
 	text: string;
+}
+
+/** How X11 is forwarded. */
+export type X11Mode = "off" | "untrusted" | "trusted";
+
+/** X11 forwarding choice for a session. */
+export interface X11Settings {
+	/** Local X server in `DISPLAY` syntax, overriding discovery. */
+	display_override?: string | null;
+	mode?: X11Mode;
+	/** Screen number sent in the request (the remote `DISPLAY`'s `.N`). */
+	screen?: number;
 }
 
 /** A TCP endpoint and what to send to it. */

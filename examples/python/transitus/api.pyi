@@ -120,6 +120,8 @@ class CustomKeepalive(TypedDict):
 	payload: dict[str, str | list[str]]
 	"""One key naming the kind: `Text` with the text to send, or `Keys` with a list of key names."""
 
+DataBits: TypeAlias = Literal["Five", "Six", "Seven", "Eight"]
+
 class DeleteProfileRequest(TypedDict):
 	id: ProfileId
 	kind: ProfileKind
@@ -191,6 +193,8 @@ class EventTabClosed(TypedDict):
 # A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
 Event: TypeAlias = EventSessionCreated | EventSessionUpdated | EventSessionDeleted | EventFolderCreated | EventFolderUpdated | EventFolderDeleted | EventProfileChanged | EventProfileDefaultChanged | EventTabOpened | EventTabStateChanged | EventTabClosed
 
+FlowControl: TypeAlias = Literal["None", "Software", "Hardware"]
+
 class Folder(TypedDict):
 	"""A folder of the session tree; `parent` is null at the top level."""
 
@@ -229,6 +233,17 @@ class HighlightRule(TypedDict):
 	regex: str
 	style: str
 	"""Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none."""
+
+class InlineAlgorithms(TypedDict):
+	"""Algorithm preferences stored on a session, shaped like [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the negotiation preference."""
+
+	allow_legacy: NotRequired[bool]
+	"""Explicit opt-in for legacy algorithms, as on a profile."""
+	ciphers: NotRequired[list[str]]
+	compression: NotRequired[bool]
+	host_key_algorithms: NotRequired[list[str]]
+	kex: NotRequired[list[str]]
+	macs: NotRequired[list[str]]
 
 class InvokeButtonRequest(TypedDict):
 	bar: ButtonBarId
@@ -269,6 +284,41 @@ class MoveSessionRequest(TypedDict):
 
 class NoParams(TypedDict):
 	"""Parameters of a method that takes none."""
+
+Parity: TypeAlias = Literal["None", "Odd", "Even"]
+
+class PortForwardSpecLocal(TypedDict):
+	"""`-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each connection to `remote_host:remote_port` as seen from the server."""
+
+	allow_non_loopback_bind: NotRequired[bool]
+	bind_addr: NotRequired[str]
+	bind_port: NotRequired[int]
+	kind: Literal["local"]
+	remote_host: str
+	remote_port: int
+
+class PortForwardSpecRemote(TypedDict):
+	"""`-R`: ask the server to listen on `remote_bind_addr:remote_bind_port` (port 0 lets the server choose) and connect each incoming connection to `local_host:local_port`. An empty address means all interfaces, `localhost` loopback only."""
+
+	allow_non_loopback_bind: NotRequired[bool]
+	kind: Literal["remote"]
+	local_host: str
+	local_port: int
+	remote_bind_addr: NotRequired[str]
+	remote_bind_port: NotRequired[int]
+
+class PortForwardSpecDynamic(TypedDict):
+	"""`-D`: a local SOCKS5 proxy on `bind_addr:bind_port` (port 0 picks a free one)."""
+
+	allow_non_loopback_bind: NotRequired[bool]
+	bind_addr: NotRequired[str]
+	bind_port: NotRequired[int]
+	kind: Literal["dynamic"]
+	socks_auth_required: NotRequired[bool]
+	"""Clients must present SOCKS credentials, which are never stored on the session."""
+
+# A stored port forward, mirroring the engine's forward kinds with string addresses. A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin policy before anything is bound.
+PortForwardSpec: TypeAlias = PortForwardSpecLocal | PortForwardSpecRemote | PortForwardSpecDynamic
 
 class ProfileColor(TypedDict):
 	kind: Literal["color"]
@@ -343,8 +393,153 @@ class ProfileSummary(TypedDict):
 	id: ProfileId
 	name: str
 
-# Protocol settings exactly as stored for the session, tagged by `protocol`; the other fields depend on the protocol.
-ProtocolConfig: TypeAlias = dict[str, Any]
+class ProtocolConfigSsh(TypedDict):
+	protocol: Literal["Ssh"]
+	algorithm_profile: NotRequired[str | None]
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	auth_method: SshAuthMethod
+	credential: NotRequired[str | None]
+	host: str
+	options: NotRequired[SshSessionOptions]
+	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	transfer_mode: NotRequired[TransferMode]
+	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+
+class ProtocolConfigTelnet(TypedDict):
+	protocol: Literal["Telnet"]
+	credential: NotRequired[str | None]
+	host: str
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	terminal_type: str
+
+class ProtocolConfigSerial(TypedDict):
+	protocol: Literal["Serial"]
+	baud_rate: int
+	credential: NotRequired[str | None]
+	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy."""
+	data_bits: DataBits
+	flow_control: FlowControl
+	parity: Parity
+	port: str
+	stop_bits: StopBits
+
+class ProtocolConfigRdp(TypedDict):
+	protocol: Literal["Rdp"]
+	channels: NotRequired[RdpChannelSettings]
+	"""Virtual channels (7-4); sessions saved before 7-4 have none and share nothing."""
+	credential: NotRequired[str | None]
+	display: RdpDisplaySettings
+	host: str
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	reconnect_attempts: NotRequired[int]
+	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off."""
+	security: NotRequired[RdpSecurity]
+	"""Sessions saved before 7-2 have none and get NLA."""
+
+class ProtocolConfigVnc(TypedDict):
+	protocol: Literal["Vnc"]
+	credential: NotRequired[str | None]
+	display: VncDisplaySettings
+	host: str
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+
+# Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
+ProtocolConfig: TypeAlias = ProtocolConfigSsh | ProtocolConfigTelnet | ProtocolConfigSerial | ProtocolConfigRdp | ProtocolConfigVnc
+
+class ProxyRefSession(TypedDict):
+	"""Chain through another session's connection (SSH ProxyJump-style)."""
+
+	kind: Literal["Session"]
+	value: str
+
+class ProxyRefHttp(TypedDict):
+	kind: Literal["Http"]
+	value: ProxyRefHttpValue
+
+class ProxyRefSocks(TypedDict):
+	kind: Literal["Socks"]
+	value: ProxyRefSocksValue
+
+# A proxy hop a session connects through: another session used as a jump host, or a standalone HTTP/SOCKS proxy.
+ProxyRef: TypeAlias = ProxyRefSession | ProxyRefHttp | ProxyRefSocks
+
+class ProxyRefHttpValue(TypedDict):
+	credential: NotRequired[str | None]
+	host: str
+	port: int
+	username: NotRequired[str | None]
+	"""Proxy user name; the vault entry in `credential` holds the password."""
+
+class ProxyRefSocksValue(TypedDict):
+	credential: NotRequired[str | None]
+	host: str
+	port: int
+	username: NotRequired[str | None]
+	"""Proxy user name (SOCKS5) or user id (SOCKS4/4a)."""
+	version: NotRequired[SocksVersion]
+
+class RdpChannelSettings(TypedDict):
+	"""What an RDP session shares with the server over virtual channels (7-4). Everything is off by default: the clipboard in both directions and every local folder."""
+
+	clipboard: NotRequired[VncClipboard]
+	"""Clipboard text directions."""
+	drive: NotRequired[RdpDriveShare | None]
+	"""The one local folder the server may use as a drive; `None` shares no files. Only this folder and what is inside it is visible to the server, never the rest of the disk."""
+	smartcard: NotRequired[RdpSmartCardShare | None]
+	"""The one local smart card reader the server may use (7-11); `None` redirects none. Other local readers stay hidden from the server."""
+
+class RdpDisplaySettings(TypedDict):
+	"""RDP display negotiation (7-2). The resolution always follows the window; multi-monitor layout is 7-3's."""
+
+	monitors: NotRequired[RdpMonitorChoice]
+	"""Which local monitors the session uses; the default is a window (tab)."""
+	scale_percent: NotRequired[int | None]
+	"""Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale."""
+
+class RdpDriveShare(TypedDict):
+	"""A local folder shared with an RDP server as a drive (7-4)."""
+
+	path: str
+	read_only: NotRequired[bool]
+	"""The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write."""
+
+class RdpMonitorChoice(TypedDict):
+	"""The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected."""
+
+	left_out: NotRequired[list[str]]
+	"""Names of the monitors not used for full screen."""
+	on_monitors: NotRequired[bool]
+	"""Full screen on the selected monitors instead of a tab."""
+	span: NotRequired[bool]
+	"""One desktop spanning the selected monitors instead of one per monitor."""
+
+# How an RDP session authenticates before the desktop is shown (security.md section 4).
+RdpSecurity: TypeAlias = Literal["Nla", "TlsOnly"]
+
+class RdpSessionConfig(TypedDict):
+	channels: NotRequired[RdpChannelSettings]
+	"""Virtual channels (7-4); sessions saved before 7-4 have none and share nothing."""
+	credential: NotRequired[str | None]
+	display: RdpDisplaySettings
+	host: str
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	reconnect_attempts: NotRequired[int]
+	"""How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off."""
+	security: NotRequired[RdpSecurity]
+	"""Sessions saved before 7-2 have none and get NLA."""
+
+class RdpSmartCardShare(TypedDict):
+	"""A local smart card reader redirected to an RDP server (7-11), by its PC/SC name."""
+
+	reader: str
+	sign_in_without_nla: NotRequired[bool]
+	"""7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`])."""
 
 class ReadScrollbackRequest(TypedDict):
 	lines: int
@@ -388,6 +583,16 @@ class SendTextRequest(TypedDict):
 	text: str
 	"""Sent exactly as given, as if typed; add `\\r` to press Enter."""
 
+class SerialSessionConfig(TypedDict):
+	baud_rate: int
+	credential: NotRequired[str | None]
+	"""No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy."""
+	data_bits: DataBits
+	flow_control: FlowControl
+	parity: Parity
+	port: str
+	stop_bits: StopBits
+
 class Session(TypedDict):
 	"""A saved session."""
 
@@ -395,6 +600,7 @@ class Session(TypedDict):
 	id: SessionId
 	name: str
 	protocol: ProtocolConfig
+	"""The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them."""
 	tags: list[str]
 
 # Id of a saved session.
@@ -407,6 +613,20 @@ class SetDefaultProfileRequest(TypedDict):
 	id: NotRequired[ProfileId | None]
 	"""The new default; there is none when absent."""
 	kind: ProfileKind
+
+class SmartCardKeyChoice(TypedDict):
+	"""Filters picking one smart card key. A filter left unset matches any value; all unset means any key."""
+
+	fingerprint: NotRequired[str | None]
+	"""OpenSSH SHA-256 fingerprint (`SHA256:...`)."""
+	key_label: NotRequired[str | None]
+	token_label: NotRequired[str | None]
+
+# The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
+SocksVersion: TypeAlias = Literal["v5", "v4", "v4a"]
+
+# SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses.
+SshAuthMethod: TypeAlias = Literal["Password", "PublicKey", "Agent", "KeyboardInteractive"]
 
 class SshConfigProfile(TypedDict):
 	"""Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag."""
@@ -421,6 +641,35 @@ class SshConfigProfile(TypedDict):
 	macs: list[str]
 	name: str
 	schema_version: int
+
+class SshSessionConfig(TypedDict):
+	algorithm_profile: NotRequired[str | None]
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`])."""
+	auth_method: SshAuthMethod
+	credential: NotRequired[str | None]
+	host: str
+	options: NotRequired[SshSessionOptions]
+	"""Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed."""
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	transfer_mode: NotRequired[TransferMode]
+	"""File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."""
+
+class SshSessionOptions(TypedDict):
+	"""Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every field defaults to off or empty, and a session that keeps all of them at the default does not write the table at all."""
+
+	agent_forwarding: NotRequired[bool]
+	"""Forward the local SSH agent to the server."""
+	algorithm_override: NotRequired[InlineAlgorithms | None]
+	"""Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored."""
+	delegate_credentials: NotRequired[bool]
+	"""Delegate the Kerberos credential to the server (GSSAPI delegation)."""
+	forwards: NotRequired[list[PortForwardSpec]]
+	smartcard_key: NotRequired[SmartCardKeyChoice | None]
+	"""Which smart card key to sign with; `None` leaves the choice to the signer."""
+	x11: NotRequired[X11Settings]
+
+StopBits: TypeAlias = Literal["One", "Two"]
 
 # Identifies an open tab for its lifetime; not stable across restarts (use the session id).
 TabId: TypeAlias = int
@@ -457,6 +706,16 @@ class TabStateDisconnected(TypedDict):
 # The connection state of a tab, as the GUI shows it.
 TabState: TypeAlias = TabStateConnecting | TabStateConnected | TabStateReconnecting | TabStateDisconnected
 
+class TelnetSessionConfig(TypedDict):
+	credential: NotRequired[str | None]
+	host: str
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+	terminal_type: str
+
+# Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
+TransferMode: TypeAlias = Literal["Sftp", "Scp", "SftpWithScpFallback"]
+
 class UpdateProfileRequest(TypedDict):
 	id: ProfileId
 	kind: ProfileKind
@@ -475,6 +734,37 @@ class VaultRef(TypedDict):
 
 	id: VaultId
 
+# Clipboard directions a VNC session allows (deny by default, like OSC 52).
+VncClipboard: TypeAlias = Literal["Off", "ToRemote", "FromRemote", "Both"]
+
+class VncDisplaySettings(TypedDict):
+	"""VNC session settings (7-9). Every field defaults, so sessions saved before a field existed load unchanged. Multi-monitor layout is 7-6's."""
+
+	allow_plaintext_credentials: NotRequired[bool]
+	"""VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in."""
+	clipboard: NotRequired[VncClipboard]
+	"""Which clipboard directions are enabled; none by default."""
+	scale: NotRequired[VncScaleMode]
+	security: NotRequired[VncSecurityPreference]
+	"""Which RFB security type to negotiate."""
+	username: NotRequired[str | None]
+	"""Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential."""
+	view_only: NotRequired[bool]
+	"""Open the session in view-only mode (no keyboard, pointer or clipboard sent)."""
+
+# How the remote desktop is scaled into the tab.
+VncScaleMode: TypeAlias = Literal["Fit", "Smart", "Actual"]
+
+# How a VNC session picks its security type: the strongest both sides support, or one pinned type (the connection fails if the server does not offer it).
+VncSecurityPreference: TypeAlias = Literal["Auto", "None", "VncAuth", "VeNCrypt", "Tight"] | Literal["Ra2"] | Literal["Ard"]
+
+class VncSessionConfig(TypedDict):
+	credential: NotRequired[str | None]
+	display: VncDisplaySettings
+	host: str
+	port: int
+	proxy: NotRequired[ProxyRef | None]
+
 class WaitForRequest(TypedDict):
 	"""Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required."""
 
@@ -490,6 +780,18 @@ class WaitMatch(TypedDict):
 	"""The text a wait-for matched."""
 
 	text: str
+
+# How X11 is forwarded.
+X11Mode: TypeAlias = Literal["off", "untrusted", "trusted"]
+
+class X11Settings(TypedDict):
+	"""X11 forwarding choice for a session."""
+
+	display_override: NotRequired[str | None]
+	"""Local X server in `DISPLAY` syntax, overriding discovery."""
+	mode: NotRequired[X11Mode]
+	screen: NotRequired[int]
+	"""Screen number sent in the request (the remote `DISPLAY`'s `.N`)."""
 
 class TransitusApi:
 	def version(self) -> ApiVersion:

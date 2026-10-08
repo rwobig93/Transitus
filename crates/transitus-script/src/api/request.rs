@@ -14,9 +14,8 @@ use uuid::Uuid;
 use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, Folder, FolderIdSchema,
-    LineEnding, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary,
-    ProtocolConfigSchema, ScreenText, Session, SessionIdSchema, TabId, TabInfo, VaultRef,
-    WaitMatch,
+    LineEnding, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary, ScreenText,
+    Session, SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
 };
 use super::version::ApiVersion;
 
@@ -58,7 +57,6 @@ pub struct CreateSessionRequest {
     pub folder: FolderId,
     #[serde(default)]
     pub tags: Vec<String>,
-    #[schemars(with = "ProtocolConfigSchema")]
     pub protocol: ProtocolConfig,
 }
 

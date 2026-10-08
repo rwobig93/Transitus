@@ -72,7 +72,7 @@ A connection is a `Transport` (`transitus-proto`) driven by a `ConnectionLifecyc
 
 ### Automation
 
-The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispatcher and a `Host` trait for what only the live GUI can answer (tabs, connecting). The GUI implements `Host` with `GuiHost`; the CLI implements an `ApiBackend` that is either local (headless stores) or a forward to a running GUI over the local JSON-RPC server. Lua and JavaScript engines run in process under limits and a capability manifest; Python runs out of process with a scoped token. The schema, editor typings and Python stubs are generated from the model
+The API is one model (`transitus-script::api`): a `Request` enum, an `Api` dispatcher and a `Host` trait for what only the live GUI can answer (tabs, connecting). The GUI implements `Host` with `GuiHost`; the CLI implements an `ApiBackend` that is either local (headless stores) or a forward to a running GUI over the local JSON-RPC server. Lua and JavaScript engines run in process under limits and a capability manifest; Python runs out of process with a scoped token. The schema, editor typings and Python stubs are generated from the model; the stored types (`ProtocolConfig` and everything under it, profiles) derive `JsonSchema` in `transitus-core` behind its `jsonschema` feature, which only `transitus-script` enables, so a new field or type there reaches the typings with no second description. A type serde stores in a shape the typings generator cannot read (an externally tagged enum) gets a `schema_with` function next to it
 
 ### Updates
 

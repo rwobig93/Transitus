@@ -5,6 +5,7 @@ use crate::model::{ColorProfileId, HighlightProfileId, KeepaliveProfileId};
 /// Whether a session writes its transcript to a log file. File format: the variants serialize as
 /// lowercase names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SessionLogging {
     /// Follow the app-wide logging setting.
@@ -19,6 +20,7 @@ pub enum SessionLogging {
 /// Per-session terminal choices for SSH, Telnet and serial sessions. A `None` profile means "use
 /// the default profile"; [`SessionLogging::Inherit`] means "use the app setting".
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct TerminalSettings {
     pub color_profile: Option<ColorProfileId>,

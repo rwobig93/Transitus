@@ -95,6 +95,9 @@ impl ApiStore {
     pub fn update_session(&self, session: Session) -> Result<Session, ApiError> {
         let previous = self.load_session(session.id)?;
         let mut next = session.into_domain();
+        // The API does not carry these two, so an update keeps what the GUI stored.
+        next.terminal = previous.terminal.clone();
+        next.order = previous.order;
         next.name = valid_name(next.name)?;
         self.policy.check(Some(&previous), &next)?;
         if next.folder != previous.folder {

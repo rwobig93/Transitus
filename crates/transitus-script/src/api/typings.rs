@@ -330,11 +330,13 @@ impl Method {
     }
 }
 
-/// `minItems` and `maxItems` are accepted but not rendered: no target language has a cheap
-/// fixed-length array, so the typing is a plain array and the API enforces the length.
-const KNOWN_KEYWORDS: [&str; 18] = [
+/// `minItems`, `maxItems` and `uniqueItems` are accepted but not rendered: no target language
+/// has a cheap fixed-length or duplicate-free array, so the typing is a plain array and the API
+/// enforces the rest.
+const KNOWN_KEYWORDS: [&str; 19] = [
     "minItems",
     "maxItems",
+    "uniqueItems",
     "$ref",
     "const",
     "enum",
@@ -355,12 +357,58 @@ const KNOWN_KEYWORDS: [&str; 18] = [
 
 impl Def {
     fn parse_all(document: &Value) -> Result<Vec<Self>, TypingsError> {
-        document["$defs"]
+        let mut defs = document["$defs"]
             .as_object()
             .ok_or_else(|| TypingsError::new("$defs", "missing"))?
-            .iter()
+            .clone();
+        Self::hoist_variant_structs(&mut defs)?;
+        defs.iter()
             .map(|(name, schema)| Self::parse(name, schema))
             .collect()
+    }
+
+    /// Moves a struct nested in a tagged variant's field (an adjacently tagged enum keeps its
+    /// payload in one) into a `$defs` entry named after the union, the tag and the field, so
+    /// no language needs an anonymous struct type.
+    fn hoist_variant_structs(defs: &mut Map<String, Value>) -> Result<(), TypingsError> {
+        let mut hoisted = Vec::new();
+        for (name, schema) in defs.iter_mut() {
+            let Some(variants) = schema.get_mut("oneOf").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for variant in variants {
+                let tag = variant
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .and_then(|properties| {
+                        properties
+                            .values()
+                            .find_map(|property| property.get("const")?.as_str())
+                    })
+                    .map(pascal_case);
+                let (Some(tag), Some(properties)) = (
+                    tag,
+                    variant.get_mut("properties").and_then(Value::as_object_mut),
+                ) else {
+                    continue;
+                };
+                for (field, property) in properties.iter_mut() {
+                    if property.get("properties").is_none() {
+                        continue;
+                    }
+                    let hoisted_name = format!("{name}{tag}{}", pascal_case(field));
+                    let reference =
+                        serde_json::json!({ "$ref": format!("#/$defs/{hoisted_name}") });
+                    hoisted.push((hoisted_name, std::mem::replace(property, reference)));
+                }
+            }
+        }
+        for (name, schema) in hoisted {
+            if defs.insert(name.clone(), schema).is_some() {
+                return Err(TypingsError::new(&name, "clashes with a type"));
+            }
+        }
+        Ok(())
     }
 
     /// Copies the fields of each variant's base struct into the variant, after the tag, so a
@@ -767,7 +815,13 @@ mod tests {
         let typings = typings();
 
         let py = typings.render(TypingsTarget::Python).expect("py");
-        for absent in ["ExecParams", "tcp_exchange", "Secret", "resolve", "console"] {
+        for absent in [
+            "ExecParams",
+            "tcp_exchange",
+            "Secret",
+            "def resolve(",
+            "console",
+        ] {
             assert!(!py.contains(absent), "api.pyi mentions {absent}");
         }
     }
@@ -832,6 +886,133 @@ mod tests {
         }
         let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
         assert!(ts.contains("{ kind: \"keepalive\"; custom?:"), "{ts}");
+    }
+
+    #[test]
+    fn a_struct_inside_a_tagged_variant_becomes_a_named_type() {
+        let document = serde_json::json!({
+            "$defs": {
+                "Hop": {
+                    "oneOf": [
+                        { "properties": {
+                            "kind": { "const": "Direct", "type": "string" },
+                            "value": { "type": "string" }
+                        }, "required": ["kind", "value"], "type": "object" },
+                        { "properties": {
+                            "kind": { "const": "Via", "type": "string" },
+                            "value": {
+                                "description": "Where to go.",
+                                "properties": { "host": { "type": "string" } },
+                                "required": ["host"],
+                                "type": "object"
+                            }
+                        }, "required": ["kind", "value"], "type": "object" }
+                    ]
+                }
+            }
+        });
+
+        let defs = Def::parse_all(&document).expect("supported");
+
+        let names: Vec<&str> = defs.iter().map(|def| def.name.as_str()).collect();
+        assert_eq!(names, ["Hop", "HopViaValue"]);
+        let Body::Tagged(variants) = &defs[0].body else {
+            panic!("Hop is not a tagged union");
+        };
+        assert_eq!(
+            variants[1].object.fields[1].ty,
+            Ty::Ref("HopViaValue".into())
+        );
+        assert_eq!(variants[0].object.fields[1].ty, Ty::String);
+        assert!(matches!(&defs[1].body, Body::Object(object) if object.fields.len() == 1));
+        assert_eq!(defs[1].doc.as_deref(), Some("Where to go."));
+    }
+
+    #[test]
+    fn a_hoisted_struct_may_not_take_the_name_of_an_existing_type() {
+        let variant = serde_json::json!({
+            "properties": {
+                "kind": { "const": "Via", "type": "string" },
+                "value": { "properties": { "host": { "type": "string" } }, "type": "object" }
+            },
+            "type": "object"
+        });
+        let document = serde_json::json!({
+            "$defs": {
+                "Hop": { "oneOf": [variant] },
+                "HopViaValue": { "type": "string" }
+            }
+        });
+
+        let err = Def::parse_all(&document).expect_err("clash");
+
+        assert!(err.to_string().contains("HopViaValue"), "{err}");
+    }
+
+    #[test]
+    fn set_valued_fields_are_plain_arrays() {
+        let schema = serde_json::json!({
+            "type": "array", "items": { "type": "string" }, "uniqueItems": true
+        });
+
+        assert_eq!(
+            Ty::parse("X", &schema).expect("supported"),
+            Ty::Array(Box::new(Ty::String))
+        );
+    }
+
+    #[test]
+    fn session_settings_are_typed_per_protocol_with_optional_markers_for_defaulted_fields() {
+        let typings = typings();
+
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        for shape in [
+            // SSH: required connection fields, defaulted extras optional.
+            "{ protocol: \"Ssh\"; algorithm_profile?: string | null; auth_method: SshAuthMethod;",
+            "options?: SshSessionOptions;",
+            "transfer_mode?: TransferMode }",
+            "\tdelegate_credentials?: boolean;",
+            "\tforwards?: PortForwardSpec[];",
+            "{ allow_non_loopback_bind?: boolean; bind_addr?: string; bind_port?: number; kind: \"local\"; remote_host: string; remote_port: number }",
+            "export interface InlineAlgorithms {",
+            "export type TransferMode = \"Sftp\" | \"Scp\" | \"SftpWithScpFallback\";",
+            // Proxies: the user name and SOCKS version.
+            "| { kind: \"Socks\"; value: ProxyRefSocksValue };",
+            "\tusername?: string | null;",
+            "\tversion?: SocksVersion;",
+            "export type SocksVersion = \"v5\" | \"v4\" | \"v4a\";",
+            // RDP: security, monitor choice and the read-only drive share.
+            "security?: RdpSecurity }",
+            "export type RdpSecurity = \"Nla\" | \"TlsOnly\";",
+            "export interface RdpMonitorChoice {",
+            "\tleft_out?: string[];",
+            "\tread_only?: boolean;",
+            // VNC and the other protocols.
+            "{ protocol: \"Vnc\"; credential?: string | null; display: VncDisplaySettings;",
+            "export type VncSecurityPreference =",
+            "{ protocol: \"Serial\"; baud_rate: number;",
+            "{ protocol: \"Telnet\";",
+        ] {
+            assert!(ts.contains(shape), "typescript lacks `{shape}`");
+        }
+        assert!(!ts.contains("interface ProtocolConfig"), "{ts}");
+
+        let lua = typings.render(TypingsTarget::LuaLs).expect("lua");
+        assert!(lua.contains("---@class ProtocolConfigRdp\n---@field protocol \"Rdp\""));
+        assert!(lua.contains("---@field read_only? boolean"), "{lua}");
+        assert!(lua.contains("---@field version? SocksVersion"), "{lua}");
+
+        let py = typings.render(TypingsTarget::Python).expect("py");
+        assert!(py.contains("class ProtocolConfigSsh(TypedDict):"), "{py}");
+        assert!(
+            py.contains("\tdelegate_credentials: NotRequired[bool]"),
+            "{py}"
+        );
+        assert!(py.contains("\thost: str\n"), "{py}");
+        assert!(
+            py.contains("ProxyRef: TypeAlias = ProxyRefSession | ProxyRefHttp | ProxyRefSocks"),
+            "{py}"
+        );
     }
 
     #[test]

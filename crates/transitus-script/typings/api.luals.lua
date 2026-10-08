@@ -99,6 +99,8 @@
 ---@field interval Duration
 ---@field payload table<string, string|string[]> # One key naming the kind: `Text` with the text to send, or `Keys` with a list of key names.
 
+---@alias DataBits "Five"|"Six"|"Seven"|"Eight"
+
 ---@class DeleteProfileRequest
 ---@field id ProfileId
 ---@field kind ProfileKind
@@ -166,6 +168,8 @@
 --- A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
 ---@alias Event EventSessionCreated|EventSessionUpdated|EventSessionDeleted|EventFolderCreated|EventFolderUpdated|EventFolderDeleted|EventProfileChanged|EventProfileDefaultChanged|EventTabOpened|EventTabStateChanged|EventTabClosed
 
+---@alias FlowControl "None"|"Software"|"Hardware"
+
 --- A folder of the session tree; `parent` is null at the top level.
 ---@class Folder
 ---@field id FolderId
@@ -199,6 +203,15 @@
 ---@field fg? Rgb
 ---@field regex string
 ---@field style string # Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none.
+
+--- Algorithm preferences stored on a session, shaped like [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the negotiation preference.
+---@class InlineAlgorithms
+---@field allow_legacy? boolean # Explicit opt-in for legacy algorithms, as on a profile.
+---@field ciphers? string[]
+---@field compression? boolean
+---@field host_key_algorithms? string[]
+---@field kex? string[]
+---@field macs? string[]
 
 ---@class InvokeButtonRequest
 ---@field bar ButtonBarId
@@ -234,6 +247,37 @@
 
 --- Parameters of a method that takes none.
 ---@class NoParams
+
+---@alias Parity "None"|"Odd"|"Even"
+
+--- `-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each connection to `remote_host:remote_port` as seen from the server.
+---@class PortForwardSpecLocal
+---@field allow_non_loopback_bind? boolean
+---@field bind_addr? string
+---@field bind_port? integer
+---@field kind "local"
+---@field remote_host string
+---@field remote_port integer
+
+--- `-R`: ask the server to listen on `remote_bind_addr:remote_bind_port` (port 0 lets the server choose) and connect each incoming connection to `local_host:local_port`. An empty address means all interfaces, `localhost` loopback only.
+---@class PortForwardSpecRemote
+---@field allow_non_loopback_bind? boolean
+---@field kind "remote"
+---@field local_host string
+---@field local_port integer
+---@field remote_bind_addr? string
+---@field remote_bind_port? integer
+
+--- `-D`: a local SOCKS5 proxy on `bind_addr:bind_port` (port 0 picks a free one).
+---@class PortForwardSpecDynamic
+---@field allow_non_loopback_bind? boolean
+---@field bind_addr? string
+---@field bind_port? integer
+---@field kind "dynamic"
+---@field socks_auth_required? boolean # Clients must present SOCKS credentials, which are never stored on the session.
+
+--- A stored port forward, mirroring the engine's forward kinds with string addresses. A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin policy before anything is bound.
+---@alias PortForwardSpec PortForwardSpecLocal|PortForwardSpecRemote|PortForwardSpecDynamic
 
 ---@class ProfileColor
 ---@field kind "color"
@@ -303,10 +347,125 @@
 ---@field id ProfileId
 ---@field name string
 
---- Protocol settings exactly as stored for the session, tagged by `protocol`; the other fields depend on the protocol.
----@class ProtocolConfig
----@field protocol "Ssh"|"Telnet"|"Serial"|"Rdp"|"Vnc"
----@field [string] any
+---@class ProtocolConfigSsh
+---@field protocol "Ssh"
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field auth_method SshAuthMethod
+---@field credential? string
+---@field host string
+---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
+---@field port integer
+---@field proxy? ProxyRef
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+
+---@class ProtocolConfigTelnet
+---@field protocol "Telnet"
+---@field credential? string
+---@field host string
+---@field port integer
+---@field proxy? ProxyRef
+---@field terminal_type string
+
+---@class ProtocolConfigSerial
+---@field protocol "Serial"
+---@field baud_rate integer
+---@field credential? string # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy.
+---@field data_bits DataBits
+---@field flow_control FlowControl
+---@field parity Parity
+---@field port string
+---@field stop_bits StopBits
+
+---@class ProtocolConfigRdp
+---@field protocol "Rdp"
+---@field channels? RdpChannelSettings # Virtual channels (7-4); sessions saved before 7-4 have none and share nothing.
+---@field credential? string
+---@field display RdpDisplaySettings
+---@field host string
+---@field port integer
+---@field proxy? ProxyRef
+---@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off.
+---@field security? RdpSecurity # Sessions saved before 7-2 have none and get NLA.
+
+---@class ProtocolConfigVnc
+---@field protocol "Vnc"
+---@field credential? string
+---@field display VncDisplaySettings
+---@field host string
+---@field port integer
+---@field proxy? ProxyRef
+
+--- Per-protocol session configuration. Every variant carries an optional [`CredentialRef`]; network protocols also carry an optional [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
+---@alias ProtocolConfig ProtocolConfigSsh|ProtocolConfigTelnet|ProtocolConfigSerial|ProtocolConfigRdp|ProtocolConfigVnc
+
+--- Chain through another session's connection (SSH ProxyJump-style).
+---@class ProxyRefSession
+---@field kind "Session"
+---@field value string
+
+---@class ProxyRefHttp
+---@field kind "Http"
+---@field value ProxyRefHttpValue
+
+---@class ProxyRefSocks
+---@field kind "Socks"
+---@field value ProxyRefSocksValue
+
+--- A proxy hop a session connects through: another session used as a jump host, or a standalone HTTP/SOCKS proxy.
+---@alias ProxyRef ProxyRefSession|ProxyRefHttp|ProxyRefSocks
+
+---@class ProxyRefHttpValue
+---@field credential? string
+---@field host string
+---@field port integer
+---@field username? string # Proxy user name; the vault entry in `credential` holds the password.
+
+---@class ProxyRefSocksValue
+---@field credential? string
+---@field host string
+---@field port integer
+---@field username? string # Proxy user name (SOCKS5) or user id (SOCKS4/4a).
+---@field version? SocksVersion
+
+--- What an RDP session shares with the server over virtual channels (7-4). Everything is off by default: the clipboard in both directions and every local folder.
+---@class RdpChannelSettings
+---@field clipboard? VncClipboard # Clipboard text directions.
+---@field drive? RdpDriveShare # The one local folder the server may use as a drive; `None` shares no files. Only this folder and what is inside it is visible to the server, never the rest of the disk.
+---@field smartcard? RdpSmartCardShare # The one local smart card reader the server may use (7-11); `None` redirects none. Other local readers stay hidden from the server.
+
+--- RDP display negotiation (7-2). The resolution always follows the window; multi-monitor layout is 7-3's.
+---@class RdpDisplaySettings
+---@field monitors? RdpMonitorChoice # Which local monitors the session uses; the default is a window (tab).
+---@field scale_percent? integer # Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
+
+--- A local folder shared with an RDP server as a drive (7-4).
+---@class RdpDriveShare
+---@field path string
+---@field read_only? boolean # The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write.
+
+--- The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected.
+---@class RdpMonitorChoice
+---@field left_out? string[] # Names of the monitors not used for full screen.
+---@field on_monitors? boolean # Full screen on the selected monitors instead of a tab.
+---@field span? boolean # One desktop spanning the selected monitors instead of one per monitor.
+
+--- How an RDP session authenticates before the desktop is shown (security.md section 4).
+---@alias RdpSecurity "Nla"|"TlsOnly"
+
+---@class RdpSessionConfig
+---@field channels? RdpChannelSettings # Virtual channels (7-4); sessions saved before 7-4 have none and share nothing.
+---@field credential? string
+---@field display RdpDisplaySettings
+---@field host string
+---@field port integer
+---@field proxy? ProxyRef
+---@field reconnect_attempts? integer # How many times a lost connection is retried with backoff before giving up; 0 turns auto-reconnect off.
+---@field security? RdpSecurity # Sessions saved before 7-2 have none and get NLA.
+
+--- A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
+---@class RdpSmartCardShare
+---@field reader string
+---@field sign_in_without_nla? boolean # 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
 
 ---@class ReadScrollbackRequest
 ---@field lines integer # How many of the newest scrollback lines to return.
@@ -343,12 +502,21 @@
 ---@field tab TabId
 ---@field text string # Sent exactly as given, as if typed; add `\r` to press Enter.
 
+---@class SerialSessionConfig
+---@field baud_rate integer
+---@field credential? string # No proxy field: a serial port is a local device, not reachable via an HTTP/SOCKS/session proxy.
+---@field data_bits DataBits
+---@field flow_control FlowControl
+---@field parity Parity
+---@field port string
+---@field stop_bits StopBits
+
 --- A saved session.
 ---@class Session
 ---@field folder FolderId
 ---@field id SessionId
 ---@field name string
----@field protocol ProtocolConfig
+---@field protocol ProtocolConfig # The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them.
 ---@field tags string[]
 
 --- Id of a saved session.
@@ -361,6 +529,18 @@
 ---@field id? ProfileId # The new default; there is none when absent.
 ---@field kind ProfileKind
 
+--- Filters picking one smart card key. A filter left unset matches any value; all unset means any key.
+---@class SmartCardKeyChoice
+---@field fingerprint? string # OpenSSH SHA-256 fingerprint (`SHA256:...`).
+---@field key_label? string
+---@field token_label? string
+
+--- The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
+---@alias SocksVersion "v5"|"v4"|"v4a"
+
+--- SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses.
+---@alias SshAuthMethod "Password"|"PublicKey"|"Agent"|"KeyboardInteractive"
+
 --- Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag.
 ---@class SshConfigProfile
 ---@field allow_legacy boolean
@@ -372,6 +552,27 @@
 ---@field macs string[]
 ---@field name string
 ---@field schema_version integer
+
+---@class SshSessionConfig
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]).
+---@field auth_method SshAuthMethod
+---@field credential? string
+---@field host string
+---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
+---@field port integer
+---@field proxy? ProxyRef
+---@field transfer_mode? TransferMode # File transfer protocol (5-12); sessions saved before it existed have none and get SFTP.
+
+--- Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every field defaults to off or empty, and a session that keeps all of them at the default does not write the table at all.
+---@class SshSessionOptions
+---@field agent_forwarding? boolean # Forward the local SSH agent to the server.
+---@field algorithm_override? InlineAlgorithms # Algorithm lists stored on the session itself. When set it wins over `SshSessionConfig::algorithm_profile`, which is then ignored.
+---@field delegate_credentials? boolean # Delegate the Kerberos credential to the server (GSSAPI delegation).
+---@field forwards? PortForwardSpec[]
+---@field smartcard_key? SmartCardKeyChoice # Which smart card key to sign with; `None` leaves the choice to the signer.
+---@field x11? X11Settings
+
+---@alias StopBits "One"|"Two"
 
 --- Identifies an open tab for its lifetime; not stable across restarts (use the session id).
 ---@alias TabId integer
@@ -406,6 +607,16 @@
 --- The connection state of a tab, as the GUI shows it.
 ---@alias TabState TabStateConnecting|TabStateConnected|TabStateReconnecting|TabStateDisconnected
 
+---@class TelnetSessionConfig
+---@field credential? string
+---@field host string
+---@field port integer
+---@field proxy? ProxyRef
+---@field terminal_type string
+
+--- Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
+---@alias TransferMode "Sftp"|"Scp"|"SftpWithScpFallback"
+
 ---@class UpdateProfileRequest
 ---@field id ProfileId
 ---@field kind ProfileKind
@@ -421,6 +632,31 @@
 ---@class VaultRef
 ---@field id VaultId
 
+--- Clipboard directions a VNC session allows (deny by default, like OSC 52).
+---@alias VncClipboard "Off"|"ToRemote"|"FromRemote"|"Both"
+
+--- VNC session settings (7-9). Every field defaults, so sessions saved before a field existed load unchanged. Multi-monitor layout is 7-6's.
+---@class VncDisplaySettings
+---@field allow_plaintext_credentials? boolean # VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in.
+---@field clipboard? VncClipboard # Which clipboard directions are enabled; none by default.
+---@field scale? VncScaleMode
+---@field security? VncSecurityPreference # Which RFB security type to negotiate.
+---@field username? string # Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump hosts on the way; the password comes from the session's vault credential.
+---@field view_only? boolean # Open the session in view-only mode (no keyboard, pointer or clipboard sent).
+
+--- How the remote desktop is scaled into the tab.
+---@alias VncScaleMode "Fit"|"Smart"|"Actual"
+
+--- How a VNC session picks its security type: the strongest both sides support, or one pinned type (the connection fails if the server does not offer it).
+---@alias VncSecurityPreference "Auto"|"None"|"VncAuth"|"VeNCrypt"|"Tight"|"Ra2"|"Ard"
+
+---@class VncSessionConfig
+---@field credential? string
+---@field display VncDisplaySettings
+---@field host string
+---@field port integer
+---@field proxy? ProxyRef
+
 --- Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required.
 ---@class WaitForRequest
 ---@field pattern string # Text to wait for.
@@ -431,6 +667,15 @@
 --- The text a wait-for matched.
 ---@class WaitMatch
 ---@field text string
+
+--- How X11 is forwarded.
+---@alias X11Mode "off"|"untrusted"|"trusted"
+
+--- X11 forwarding choice for a session.
+---@class X11Settings
+---@field display_override? string # Local X server in `DISPLAY` syntax, overriding discovery.
+---@field mode? X11Mode
+---@field screen? integer # Screen number sent in the request (the remote `DISPLAY`'s `.N`).
 
 --- A TCP endpoint and what to send to it.
 ---@class ExchangeParams

@@ -392,6 +392,15 @@
       ],
       "type": "object"
     },
+    "DataBits": {
+      "enum": [
+        "Five",
+        "Six",
+        "Seven",
+        "Eight"
+      ],
+      "type": "string"
+    },
     "DeleteProfileRequest": {
       "additionalProperties": false,
       "properties": {
@@ -699,6 +708,14 @@
         }
       ]
     },
+    "FlowControl": {
+      "enum": [
+        "None",
+        "Software",
+        "Hardware"
+      ],
+      "type": "string"
+    },
     "Folder": {
       "description": "A folder of the session tree; `parent` is null at the top level.",
       "properties": {
@@ -845,6 +862,49 @@
         "enabled",
         "style"
       ],
+      "type": "object"
+    },
+    "InlineAlgorithms": {
+      "description": "Algorithm preferences stored on a session, shaped like\n[`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the\nnegotiation preference.",
+      "properties": {
+        "allow_legacy": {
+          "default": false,
+          "description": "Explicit opt-in for legacy algorithms, as on a profile.",
+          "type": "boolean"
+        },
+        "ciphers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compression": {
+          "default": false,
+          "type": "boolean"
+        },
+        "host_key_algorithms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kex": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "macs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "InvokeButtonRequest": {
@@ -1016,6 +1076,130 @@
       "description": "Parameters of a method that takes none.",
       "type": "object"
     },
+    "Parity": {
+      "enum": [
+        "None",
+        "Odd",
+        "Even"
+      ],
+      "type": "string"
+    },
+    "PortForwardSpec": {
+      "description": "A stored port forward, mirroring the engine's forward kinds with string addresses.\n\nA bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin\npolicy before anything is bound.",
+      "oneOf": [
+        {
+          "description": "`-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each\nconnection to `remote_host:remote_port` as seen from the server.",
+          "properties": {
+            "allow_non_loopback_bind": {
+              "default": false,
+              "type": "boolean"
+            },
+            "bind_addr": {
+              "default": "127.0.0.1",
+              "type": "string"
+            },
+            "bind_port": {
+              "default": 0,
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "local",
+              "type": "string"
+            },
+            "remote_host": {
+              "type": "string"
+            },
+            "remote_port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "remote_host",
+            "remote_port"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`-R`: ask the server to listen on `remote_bind_addr:remote_bind_port` (port 0 lets the\nserver choose) and connect each incoming connection to `local_host:local_port`. An\nempty address means all interfaces, `localhost` loopback only.",
+          "properties": {
+            "allow_non_loopback_bind": {
+              "default": false,
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "remote",
+              "type": "string"
+            },
+            "local_host": {
+              "type": "string"
+            },
+            "local_port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "remote_bind_addr": {
+              "default": "localhost",
+              "type": "string"
+            },
+            "remote_bind_port": {
+              "default": 0,
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "local_host",
+            "local_port"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`-D`: a local SOCKS5 proxy on `bind_addr:bind_port` (port 0 picks a free one).",
+          "properties": {
+            "allow_non_loopback_bind": {
+              "default": false,
+              "type": "boolean"
+            },
+            "bind_addr": {
+              "default": "127.0.0.1",
+              "type": "string"
+            },
+            "bind_port": {
+              "default": 0,
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "dynamic",
+              "type": "string"
+            },
+            "socks_auth_required": {
+              "default": false,
+              "description": "Clients must present SOCKS credentials, which are never stored on the session.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Profile": {
       "description": "A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are\nset by the API when a profile is written: whatever a caller sends for them is ignored.",
       "oneOf": [
@@ -1150,22 +1334,376 @@
       "type": "object"
     },
     "ProtocolConfig": {
-      "additionalProperties": true,
-      "description": "Protocol settings exactly as stored for the session, tagged by `protocol`; the other fields depend on the protocol.",
-      "properties": {
-        "protocol": {
-          "enum": [
-            "Ssh",
-            "Telnet",
-            "Serial",
-            "Rdp",
-            "Vnc"
+      "description": "Per-protocol session configuration. Every variant carries an optional\n[`CredentialRef`]; network protocols also carry an optional\n[`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SshSessionConfig",
+          "properties": {
+            "protocol": {
+              "const": "Ssh",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
           ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TelnetSessionConfig",
+          "properties": {
+            "protocol": {
+              "const": "Telnet",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SerialSessionConfig",
+          "properties": {
+            "protocol": {
+              "const": "Serial",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/RdpSessionConfig",
+          "properties": {
+            "protocol": {
+              "const": "Rdp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/VncSessionConfig",
+          "properties": {
+            "protocol": {
+              "const": "Vnc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProxyRef": {
+      "description": "A proxy hop a session connects through: another session used as a jump\nhost, or a standalone HTTP/SOCKS proxy.",
+      "oneOf": [
+        {
+          "description": "Chain through another session's connection (SSH ProxyJump-style).",
+          "properties": {
+            "kind": {
+              "const": "Session",
+              "type": "string"
+            },
+            "value": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "Http",
+              "type": "string"
+            },
+            "value": {
+              "properties": {
+                "credential": {
+                  "format": "uuid",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "username": {
+                  "description": "Proxy user name; the vault entry in `credential` holds the password.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "host",
+                "port"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "Socks",
+              "type": "string"
+            },
+            "value": {
+              "properties": {
+                "credential": {
+                  "format": "uuid",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "username": {
+                  "description": "Proxy user name (SOCKS5) or user id (SOCKS4/4a).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "version": {
+                  "$ref": "#/$defs/SocksVersion"
+                }
+              },
+              "required": [
+                "host",
+                "port"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RdpChannelSettings": {
+      "description": "What an RDP session shares with the server over virtual channels (7-4). Everything is off\nby default: the clipboard in both directions and every local folder.",
+      "properties": {
+        "clipboard": {
+          "$ref": "#/$defs/VncClipboard",
+          "default": "Off",
+          "description": "Clipboard text directions."
+        },
+        "drive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpDriveShare"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The one local folder the server may use as a drive; `None` shares no files. Only this\nfolder and what is inside it is visible to the server, never the rest of the disk."
+        },
+        "smartcard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpSmartCardShare"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The one local smart card reader the server may use (7-11); `None` redirects none.\nOther local readers stay hidden from the server."
+        }
+      },
+      "type": "object"
+    },
+    "RdpDisplaySettings": {
+      "description": "RDP display negotiation (7-2). The resolution always follows the window; multi-monitor\nlayout is 7-3's.",
+      "properties": {
+        "monitors": {
+          "$ref": "#/$defs/RdpMonitorChoice",
+          "description": "Which local monitors the session uses; the default is a window (tab)."
+        },
+        "scale_percent": {
+          "default": null,
+          "description": "Desktop scale factor to ask the server for, in percent (100-500), overriding the OS\nscale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RdpDriveShare": {
+      "description": "A local folder shared with an RDP server as a drive (7-4).",
+      "properties": {
+        "path": {
           "type": "string"
+        },
+        "read_only": {
+          "description": "The server may read the folder but not change it. Off for shares saved before this\nexisted, which stay read and write.",
+          "type": "boolean"
         }
       },
       "required": [
-        "protocol"
+        "path"
+      ],
+      "type": "object"
+    },
+    "RdpMonitorChoice": {
+      "description": "The local monitors an RDP session uses. Monitors are remembered by OS name and the ones\nleft out are stored, so a monitor plugged in later starts selected.",
+      "properties": {
+        "left_out": {
+          "default": [],
+          "description": "Names of the monitors not used for full screen.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "on_monitors": {
+          "default": false,
+          "description": "Full screen on the selected monitors instead of a tab.",
+          "type": "boolean"
+        },
+        "span": {
+          "default": false,
+          "description": "One desktop spanning the selected monitors instead of one per monitor.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "RdpSecurity": {
+      "description": "How an RDP session authenticates before the desktop is shown (security.md section 4).",
+      "oneOf": [
+        {
+          "const": "Nla",
+          "description": "Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must\nsupport it or the connection fails. The default.",
+          "type": "string"
+        },
+        {
+          "const": "TlsOnly",
+          "description": "Legacy opt-out: TLS only, the server's own logon screen after connecting. A standing\nwarning is shown for the life of the session.",
+          "type": "string"
+        }
+      ]
+    },
+    "RdpSessionConfig": {
+      "properties": {
+        "channels": {
+          "$ref": "#/$defs/RdpChannelSettings",
+          "default": {
+            "clipboard": "Off",
+            "drive": null,
+            "smartcard": null
+          },
+          "description": "Virtual channels (7-4); sessions saved before 7-4 have none and share nothing."
+        },
+        "credential": {
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "display": {
+          "$ref": "#/$defs/RdpDisplaySettings"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reconnect_attempts": {
+          "default": 5,
+          "description": "How many times a lost connection is retried with backoff before giving up; 0 turns\nauto-reconnect off.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "security": {
+          "$ref": "#/$defs/RdpSecurity",
+          "default": "Nla",
+          "description": "Sessions saved before 7-2 have none and get NLA."
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "display"
+      ],
+      "type": "object"
+    },
+    "RdpSmartCardShare": {
+      "description": "A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.",
+      "properties": {
+        "reader": {
+          "type": "string"
+        },
+        "sign_in_without_nla": {
+          "default": false,
+          "description": "7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the\ncard signs in at the server's own sign-in screen. Off by default and for sessions saved\nbefore 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reader"
       ],
       "type": "object"
     },
@@ -1326,6 +1864,47 @@
       ],
       "type": "object"
     },
+    "SerialSessionConfig": {
+      "properties": {
+        "baud_rate": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential": {
+          "description": "No proxy field: a serial port is a local device, not reachable via\nan HTTP/SOCKS/session proxy.",
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_bits": {
+          "$ref": "#/$defs/DataBits"
+        },
+        "flow_control": {
+          "$ref": "#/$defs/FlowControl"
+        },
+        "parity": {
+          "$ref": "#/$defs/Parity"
+        },
+        "port": {
+          "type": "string"
+        },
+        "stop_bits": {
+          "$ref": "#/$defs/StopBits"
+        }
+      },
+      "required": [
+        "port",
+        "baud_rate",
+        "data_bits",
+        "parity",
+        "stop_bits",
+        "flow_control"
+      ],
+      "type": "object"
+    },
     "Session": {
       "description": "A saved session.",
       "properties": {
@@ -1339,7 +1918,8 @@
           "type": "string"
         },
         "protocol": {
-          "$ref": "#/$defs/ProtocolConfig"
+          "$ref": "#/$defs/ProtocolConfig",
+          "description": "The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI\nreads them."
         },
         "tags": {
           "items": {
@@ -1397,6 +1977,65 @@
         "kind"
       ],
       "type": "object"
+    },
+    "SmartCardKeyChoice": {
+      "description": "Filters picking one smart card key. A filter left unset matches any value; all unset means\nany key.",
+      "properties": {
+        "fingerprint": {
+          "default": null,
+          "description": "OpenSSH SHA-256 fingerprint (`SHA256:...`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key_label": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_label": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SocksVersion": {
+      "description": "The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.",
+      "oneOf": [
+        {
+          "enum": [
+            "v5"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "v4",
+          "description": "IPv4 targets only, a user id but no password.",
+          "type": "string"
+        },
+        {
+          "const": "v4a",
+          "description": "SOCKS4 plus host names resolved by the proxy.",
+          "type": "string"
+        }
+      ]
+    },
+    "SshAuthMethod": {
+      "description": "SSH authentication method. Concrete auth modules (FIDO, Kerberos,\nPKCS#11, agent forwarding) are implemented in phase 5 (D9); this only\nselects which one a session uses.",
+      "enum": [
+        "Password",
+        "PublicKey",
+        "Agent",
+        "KeyboardInteractive"
+      ],
+      "type": "string"
     },
     "SshConfigProfile": {
       "description": "Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order\nmatters - it is the negotiation preference list. Enforcement lands in\n5-1/5-3; this only models the data.\n\n`allow_legacy` is the per-profile legacy-algorithm opt-in from\n`security.md` section 3: legacy algorithms are never enabled silently,\nonly via this explicit, persistently-warned flag.",
@@ -1460,6 +2099,124 @@
         "schema_version"
       ],
       "type": "object"
+    },
+    "SshSessionConfig": {
+      "properties": {
+        "algorithm_profile": {
+          "description": "Reference to the [`crate::model::SshConfigProfile`] governing\nKEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,\nresolved via [`crate::model::resolve`]).",
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auth_method": {
+          "$ref": "#/$defs/SshAuthMethod"
+        },
+        "credential": {
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "options": {
+          "$ref": "#/$defs/SshSessionOptions",
+          "description": "Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card\nkey; absent in sessions saved before they existed."
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transfer_mode": {
+          "$ref": "#/$defs/TransferMode",
+          "default": "Sftp",
+          "description": "File transfer protocol (5-12); sessions saved before it existed have none and get SFTP."
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "auth_method"
+      ],
+      "type": "object"
+    },
+    "SshSessionOptions": {
+      "description": "Everything an SSH session can ask of the engine beyond connecting: port forwards, agent\nand X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key\nchoice. Every field defaults to off or empty, and a session that keeps all of them at the\ndefault does not write the table at all.",
+      "properties": {
+        "agent_forwarding": {
+          "default": false,
+          "description": "Forward the local SSH agent to the server.",
+          "type": "boolean"
+        },
+        "algorithm_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineAlgorithms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Algorithm lists stored on the session itself. When set it wins over\n`SshSessionConfig::algorithm_profile`, which is then ignored."
+        },
+        "delegate_credentials": {
+          "default": false,
+          "description": "Delegate the Kerberos credential to the server (GSSAPI delegation).",
+          "type": "boolean"
+        },
+        "forwards": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PortForwardSpec"
+          },
+          "type": "array"
+        },
+        "smartcard_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SmartCardKeyChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which smart card key to sign with; `None` leaves the choice to the signer."
+        },
+        "x11": {
+          "$ref": "#/$defs/X11Settings",
+          "default": {
+            "display_override": null,
+            "mode": "off",
+            "screen": 0
+          }
+        }
+      },
+      "type": "object"
+    },
+    "StopBits": {
+      "enum": [
+        "One",
+        "Two"
+      ],
+      "type": "string"
     },
     "TabId": {
       "description": "Identifies an open tab for its lifetime; not stable across restarts (use the session id).",
@@ -1586,6 +2343,65 @@
         }
       ]
     },
+    "TelnetSessionConfig": {
+      "properties": {
+        "credential": {
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "terminal_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "terminal_type"
+      ],
+      "type": "object"
+    },
+    "TransferMode": {
+      "description": "Which protocol carries file transfers for an SSH session (5-12). An explicit per-session\nchoice: the client never negotiates between the two on its own, so a server that has no\nSFTP is never quietly switched to legacy SCP.",
+      "oneOf": [
+        {
+          "const": "Sftp",
+          "description": "SFTP only. A server without the `sftp` subsystem fails instead of falling back.",
+          "type": "string"
+        },
+        {
+          "const": "Scp",
+          "description": "Legacy SCP over an exec channel only, for devices that have no SFTP subsystem.",
+          "type": "string"
+        },
+        {
+          "const": "SftpWithScpFallback",
+          "description": "SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem.",
+          "type": "string"
+        }
+      ]
+    },
     "UpdateProfileRequest": {
       "additionalProperties": false,
       "properties": {
@@ -1637,6 +2453,139 @@
       ],
       "type": "object"
     },
+    "VncClipboard": {
+      "description": "Clipboard directions a VNC session allows (deny by default, like OSC 52).",
+      "enum": [
+        "Off",
+        "ToRemote",
+        "FromRemote",
+        "Both"
+      ],
+      "type": "string"
+    },
+    "VncDisplaySettings": {
+      "description": "VNC session settings (7-9). Every field defaults, so sessions saved before a field existed\nload unchanged. Multi-monitor layout is 7-6's.",
+      "properties": {
+        "allow_plaintext_credentials": {
+          "default": false,
+          "description": "VeNCrypt Plain (no TLS) sends the password in cleartext; off unless opted in.",
+          "type": "boolean"
+        },
+        "clipboard": {
+          "$ref": "#/$defs/VncClipboard",
+          "default": "Off",
+          "description": "Which clipboard directions are enabled; none by default."
+        },
+        "scale": {
+          "$ref": "#/$defs/VncScaleMode",
+          "default": "Smart"
+        },
+        "security": {
+          "$ref": "#/$defs/VncSecurityPreference",
+          "default": "Auto",
+          "description": "Which RFB security type to negotiate."
+        },
+        "username": {
+          "default": null,
+          "description": "Username for the types that take one (VeNCrypt Plain, Apple ARD, RA2) and for SSH jump\nhosts on the way; the password comes from the session's vault credential.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "view_only": {
+          "default": false,
+          "description": "Open the session in view-only mode (no keyboard, pointer or clipboard sent).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "VncScaleMode": {
+      "description": "How the remote desktop is scaled into the tab.",
+      "oneOf": [
+        {
+          "enum": [
+            "Fit"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "Smart",
+          "description": "Blur-free whole factors, falling back to fit.",
+          "type": "string"
+        },
+        {
+          "const": "Actual",
+          "description": "One remote pixel per screen pixel.",
+          "type": "string"
+        }
+      ]
+    },
+    "VncSecurityPreference": {
+      "description": "How a VNC session picks its security type: the strongest both sides support, or one pinned\ntype (the connection fails if the server does not offer it).",
+      "oneOf": [
+        {
+          "enum": [
+            "Auto",
+            "None",
+            "VncAuth",
+            "VeNCrypt",
+            "Tight"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "Ra2",
+          "description": "RealVNC RA2/RA2ne (128 and 256 bit).",
+          "type": "string"
+        },
+        {
+          "const": "Ard",
+          "description": "Apple Remote Desktop.",
+          "type": "string"
+        }
+      ]
+    },
+    "VncSessionConfig": {
+      "properties": {
+        "credential": {
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "display": {
+          "$ref": "#/$defs/VncDisplaySettings"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "display"
+      ],
+      "type": "object"
+    },
     "WaitForRequest": {
       "additionalProperties": false,
       "description": "Waits until a terminal tab shows `pattern`, failing after `timeout_ms`, which is required.",
@@ -1678,6 +2627,52 @@
       "required": [
         "text"
       ],
+      "type": "object"
+    },
+    "X11Mode": {
+      "description": "How X11 is forwarded.",
+      "oneOf": [
+        {
+          "enum": [
+            "off"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "untrusted",
+          "description": "Restricted access through an untrusted cookie (`ssh -X`).",
+          "type": "string"
+        },
+        {
+          "const": "trusted",
+          "description": "Full access to the local X server (`ssh -Y`). Each connection still needs the user to\nconfirm the warning; storing the choice confirms nothing.",
+          "type": "string"
+        }
+      ]
+    },
+    "X11Settings": {
+      "description": "X11 forwarding choice for a session.",
+      "properties": {
+        "display_override": {
+          "default": null,
+          "description": "Local X server in `DISPLAY` syntax, overriding discovery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/X11Mode",
+          "default": "off"
+        },
+        "screen": {
+          "default": 0,
+          "description": "Screen number sent in the request (the remote `DISPLAY`'s `.N`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
       "type": "object"
     }
   },

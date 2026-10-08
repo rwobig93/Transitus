@@ -18,6 +18,7 @@ fn localhost() -> String {
 /// choice. Every field defaults to off or empty, and a session that keeps all of them at the
 /// default does not write the table at all.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshSessionOptions {
     #[serde(default)]
     pub forwards: Vec<PortForwardSpec>,
@@ -50,6 +51,7 @@ impl SshSessionOptions {
 /// A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin
 /// policy before anything is bound.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PortForwardSpec {
     /// `-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each
@@ -244,6 +246,7 @@ fn check_port(what: &'static str, port: u16) -> Result<(), SpecError> {
 
 /// How X11 is forwarded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum X11Mode {
     #[default]
@@ -257,6 +260,7 @@ pub enum X11Mode {
 
 /// X11 forwarding choice for a session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct X11Settings {
     #[serde(default)]
     pub mode: X11Mode,
@@ -271,6 +275,7 @@ pub struct X11Settings {
 /// Filters picking one smart card key. A filter left unset matches any value; all unset means
 /// any key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SmartCardKeyChoice {
     #[serde(default)]
     pub token_label: Option<String>,
@@ -285,6 +290,7 @@ pub struct SmartCardKeyChoice {
 /// [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the
 /// negotiation preference.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct InlineAlgorithms {
     #[serde(default)]
     pub kex: Vec<String>,

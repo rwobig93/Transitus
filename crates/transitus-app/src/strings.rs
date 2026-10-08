@@ -2129,8 +2129,45 @@ pub fn line_ending_label(ending: transitus_core::broadcast::LineEnding) -> &'sta
     }
 }
 
-pub fn command_confirm(targets: usize) -> String {
-    format!("Send to {targets} sessions?")
+pub const COMMAND_VNC_MARK: &str = "VNC";
+
+pub fn command_blocked(reason: crate::vnc::input::Refusal) -> String {
+    use crate::vnc::input::Refusal;
+    match reason {
+        Refusal::NotConnected => "not connected yet".to_owned(),
+        Refusal::ViewOnly => "view only".to_owned(),
+        Refusal::QueueFull => "busy".to_owned(),
+    }
+}
+
+/// The confirmation of a send to `targets` sessions, `vnc` of them VNC tabs.
+pub fn command_confirm(targets: usize, vnc: usize) -> String {
+    let question = format!("Send to {targets} sessions?");
+    if vnc == 0 {
+        question
+    } else {
+        format!("{question} {VNC_TYPED_KEYS_HINT}")
+    }
+}
+
+pub const VNC_TYPED_KEYS_HINT: &str = "VNC tabs receive typed keys";
+
+/// Why typed text or keys did not reach a VNC tab.
+pub fn vnc_send_refused(reason: crate::vnc::input::Refusal) -> String {
+    use crate::vnc::input::Refusal;
+    match reason {
+        Refusal::NotConnected => "The VNC tab is not connected".to_owned(),
+        Refusal::ViewOnly => "The VNC tab is view only".to_owned(),
+        Refusal::QueueFull => "The VNC tab's input is full or the text is too long".to_owned(),
+    }
+}
+
+/// Characters of a send that have no key on a VNC desktop and were left out.
+pub fn vnc_keys_skipped(skipped: usize) -> String {
+    match skipped {
+        1 => "1 character has no key and was not typed on VNC tabs".to_owned(),
+        skipped => format!("{skipped} characters have no key and were not typed on VNC tabs"),
+    }
 }
 
 pub fn command_sent(sent: usize, failed: usize) -> String {
@@ -2352,8 +2389,13 @@ pub fn button_bars_send_to_label(choice: &crate::panels::button_bar_panel::SendC
     }
 }
 
-pub fn button_bars_confirm_title(button: &str, sessions: usize) -> String {
-    format!("Send {button} to {sessions} sessions?")
+pub fn button_bars_confirm_title(button: &str, sessions: usize, vnc: usize) -> String {
+    let question = format!("Send {button} to {sessions} sessions?");
+    if vnc == 0 {
+        question
+    } else {
+        format!("{question} {VNC_TYPED_KEYS_HINT}")
+    }
 }
 
 /// The notice after a click that reached several sessions or skipped some; `failure` is the

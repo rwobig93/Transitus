@@ -19,7 +19,9 @@
 //! open tabs at click time; more sessions than the send panel's confirmation threshold wait for
 //! a confirmation). A click resolves variables once per target session and writes through
 //! [`SendSink`] (`Sessions::send`, the same path as typing); targets that are not connected are
-//! skipped and named in the notice. A string with `{delay:...}` is sent chunk by chunk: each
+//! skipped and named in the notice. A VNC tab is typed into instead: text and key tokens become
+//! key events, and characters with no key are counted in the notice. A string with
+//! `{delay:...}` is sent chunk by chunk: each
 //! chunk is resolved when it is written, and a [`Message::Resume`] task carries the rest across
 //! the pause. Strings with prompts first ask for the values in the panel, once per click.
 //!
@@ -76,14 +78,17 @@ use transitus_vault::{EntryKind, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use super::command_panel::{OpenTabs, PREFS_FILE};
+use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::vnc::input::Refusal;
+use crate::vnc::tab::VncTab;
 use crate::widgets::key_button::{KeyButton, key_button};
 use crate::widgets::key_select::key_select;
 use crate::window_modes::WindowModes;
-use crate::workspace::TabId;
+use crate::workspace::{Tab, TabId};
 
 const PANEL_ID: &str = "button-bars";
 /// The bar picker, the control that takes keyboard focus when the panel is focused (F6).
@@ -100,25 +105,6 @@ const WATCH_POLL: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(1);
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
-
-/// Where resolved text is written: `Sessions::send` in the app, a recorder in tests.
-pub trait SendSink {
-    /// False when the tab is gone, not connected, or its input queue is full.
-    fn send(&self, tab: TabId, bytes: &[u8]) -> bool;
-
-    /// The session behind `tab`, `None` when it is not a session tab.
-    fn session(&self, tab: TabId) -> Option<ActiveSession>;
-}
-
-impl SendSink for Sessions {
-    fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
-        Sessions::send(self, tab, bytes)
-    }
-
-    fn session(&self, tab: TabId) -> Option<ActiveSession> {
-        ActiveSession::from_sessions(tab, self)
-    }
-}
 
 /// Reads passwords from the app's vault, one credential at a time, at the moment of writing.
 pub struct VaultSecrets(Option<Arc<Mutex<Vault>>>);
@@ -143,19 +129,22 @@ impl SecretSource for VaultSecrets {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSession {
     pub tab: TabId,
+    pub kind: TabKind,
     /// The saved session, `None` for a quick connect.
     pub session: Option<SessionId>,
+    /// A VNC tab that is view-only counts as connected: the write says why it is refused.
     pub connected: bool,
     /// What built-in variables resolve against (its clock is set at click time).
     pub context: SessionContext,
 }
 
 impl ActiveSession {
-    /// The session the user is working in: the active session tab of the window that has
-    /// focus, else of the window used most recently, else any session tab of those windows.
+    /// The session the user is working in: the active session or VNC tab of the window that has
+    /// focus, else of the window used most recently, else any such tab of those windows.
     pub fn follow(windows: &WindowModes, sessions: &Sessions) -> Option<Self> {
-        let tab = Self::follow_tab(windows, |tab| sessions.spec(tab).is_some())?;
-        Self::from_sessions(tab, sessions)
+        let tabs = SendTabs::new(windows, sessions);
+        let tab = Self::follow_tab(windows, |tab| tabs.kind(tab).is_some())?;
+        tabs.session(tab)
     }
 
     fn follow_tab(windows: &WindowModes, is_session: impl Fn(TabId) -> bool) -> Option<TabId> {
@@ -188,6 +177,7 @@ impl ActiveSession {
         };
         Some(Self {
             tab,
+            kind: TabKind::Terminal,
             session: match spec.key {
                 SessionKey::Saved(id) => Some(id),
                 SessionKey::Quick(_) => None,
@@ -202,6 +192,24 @@ impl ActiveSession {
             },
         })
     }
+
+    /// The session of VNC tab `tab`, connected from the saved session `session` if any.
+    pub fn from_vnc(tab: &Tab, vnc: &VncTab, session: Option<SessionId>) -> Self {
+        let (host, port) = vnc.host_port();
+        Self {
+            tab: tab.id(),
+            kind: TabKind::Vnc,
+            session,
+            connected: vnc.refusal() != Some(Refusal::NotConnected),
+            context: SessionContext {
+                session: tab.title().to_owned(),
+                host: Some(host.to_owned()),
+                port: Some(port),
+                user: None,
+                now: DateTime::now(),
+            },
+        }
+    }
 }
 
 /// A string being sent: what is left to write after any pauses. Its `Debug` leaves out the
@@ -209,6 +217,7 @@ impl ActiveSession {
 #[derive(Clone)]
 pub struct SendPlan {
     tab: TabId,
+    kind: TabKind,
     context: SessionContext,
     answers: PromptAnswers,
     text: EscapedString,
@@ -223,6 +232,7 @@ impl SendPlan {
         context.now = DateTime::now();
         Self {
             tab: session.tab,
+            kind: session.kind,
             context,
             answers: PromptAnswers::defaults(&text.prompts()),
             text,
@@ -271,10 +281,25 @@ impl GroupSend {
         prefs.needs_confirmation(self.plans.len())
     }
 
+    /// How many of the sessions are VNC tabs.
+    fn vnc(&self) -> usize {
+        self.plans
+            .iter()
+            .filter(|plan| plan.kind == TabKind::Vnc)
+            .count()
+    }
+
     /// Whether the click is worth a notice: a single connected target needs none.
     fn is_reported(&self) -> bool {
         self.plans.len() != 1 || !self.not_connected.is_empty()
     }
+}
+
+/// What one send step did: the task that carries the rest after a delay, and how many characters
+/// had no key on a VNC tab.
+struct Written {
+    task: Task<Message>,
+    skipped: usize,
 }
 
 /// Why [`ButtonBarPanel::invoke`] did not run the button.
@@ -876,6 +901,7 @@ impl ButtonBarPanel {
                     return Err(InvokeError::NeedsInput);
                 }
                 self.advance(&SendPlan::new(&session, text), sink)
+                    .map(|written| written.task)
                     .map_err(InvokeError::Failed)
             }
         }
@@ -884,10 +910,13 @@ impl ButtonBarPanel {
     /// Starts every plan of `send` and reports how it went when more than one session is
     /// involved or one was skipped.
     fn deliver(&mut self, send: GroupSend, sink: &dyn SendSink) -> Task<Message> {
-        let (mut tasks, mut failure, mut failed) = (Vec::new(), None, 0);
+        let (mut tasks, mut failure, mut failed, mut skipped) = (Vec::new(), None, 0, 0);
         for plan in &send.plans {
             match self.advance(plan, sink) {
-                Ok(task) => tasks.push(task),
+                Ok(written) => {
+                    tasks.push(written.task);
+                    skipped = skipped.max(written.skipped);
+                }
                 Err(err) => {
                     failed += 1;
                     failure = Some(err);
@@ -903,14 +932,30 @@ impl ButtonBarPanel {
         } else {
             failure
         };
+        self.note_skipped(skipped);
         Task::batch(tasks)
+    }
+
+    /// Adds to the notice that characters had no key on a VNC tab.
+    fn note_skipped(&mut self, skipped: usize) {
+        if skipped == 0 {
+            return;
+        }
+        let note = strings::vnc_keys_skipped(skipped);
+        self.notice = Some(match self.notice.take() {
+            Some(notice) => format!("{notice}; {note}"),
+            None => note,
+        });
     }
 
     /// Writes the plan's chunks from `plan.next`; a delay ends the call with the task that
     /// resumes after it.
     fn run(&mut self, plan: SendPlan, sink: &dyn SendSink) -> Task<Message> {
         match self.advance(&plan, sink) {
-            Ok(task) => task,
+            Ok(written) => {
+                self.note_skipped(written.skipped);
+                written.task
+            }
             Err(notice) => {
                 self.notice = Some(notice);
                 Task::none()
@@ -918,28 +963,36 @@ impl ButtonBarPanel {
         }
     }
 
-    fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Task<Message>, String> {
+    fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Written, String> {
         let chunks = plan.text.chunks();
+        let mut skipped = 0;
         for (index, chunk) in chunks.iter().enumerate().skip(plan.next) {
             match chunk {
                 Chunk::Delay(delay) => {
                     let mut resume = plan.clone();
                     resume.next = index + 1;
-                    return Ok(sleep(*delay, resume));
+                    return Ok(Written {
+                        task: sleep(*delay, resume),
+                        skipped,
+                    });
                 }
-                Chunk::Write(segments) => self.write(plan, segments, sink)?,
+                Chunk::Write(segments) => skipped += self.write(plan, segments, sink)?,
             }
         }
-        Ok(Task::none())
+        Ok(Written {
+            task: Task::none(),
+            skipped,
+        })
     }
 
-    /// Resolves `segments` and hands them to the session; the only place a secret is read.
+    /// Resolves `segments` and hands them to the session; the only place a secret is read. A
+    /// VNC tab is typed into, and the number of characters it had no key for comes back.
     fn write(
         &self,
         plan: &SendPlan,
         segments: &[Segment],
         sink: &dyn SendSink,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let resolved = VariableResolver {
             context: &plan.context,
             secrets: &*self.secrets,
@@ -948,10 +1001,14 @@ impl ButtonBarPanel {
         .resolve(segments)
         .map_err(|err| strings::button_bars_resolve_error(&err))?;
         tracing::debug!(tab = ?plan.tab, sent = resolved.log_text(), "button bar text sent");
-        if resolved.write_with(|bytes| sink.send(plan.tab, bytes)) {
-            Ok(())
-        } else {
-            Err(strings::BUTTON_BARS_SEND_FAILED.to_owned())
+        match plan.kind {
+            TabKind::Terminal => resolved
+                .write_with(|bytes| sink.send(plan.tab, bytes))
+                .then_some(0)
+                .ok_or_else(|| strings::BUTTON_BARS_SEND_FAILED.to_owned()),
+            TabKind::Vnc => resolved
+                .write_pieces_with(|pieces| sink.type_pieces(plan.tab, pieces))
+                .map_err(strings::vnc_send_refused),
         }
     }
 
@@ -1149,7 +1206,8 @@ impl ButtonBarPanel {
         column![
             text(strings::button_bars_confirm_title(
                 &pending.button,
-                pending.send.plans.len()
+                pending.send.plans.len(),
+                pending.send.vnc()
             ))
             .size(TEXT_SIZE),
             row![
@@ -1247,7 +1305,7 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 mod tests {
     use std::cell::RefCell;
 
-    use transitus_core::button_bar::ScriptHookId;
+    use transitus_core::button_bar::{Piece, ScriptHookId};
     use transitus_core::model::Button;
     use transitus_core::storage::AtomicWriter;
 
@@ -1258,6 +1316,10 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         writes: RefCell<Vec<(TabId, Vec<u8>)>>,
+        /// What VNC tabs were typed.
+        typed: RefCell<Vec<(TabId, Vec<Piece<'static>>)>>,
+        /// Why VNC tabs refuse to be typed into, when they do.
+        refusal: Option<Refusal>,
         /// The sessions the sink knows besides whatever the test pushes.
         sessions: Vec<ActiveSession>,
     }
@@ -1289,9 +1351,22 @@ mod tests {
     }
 
     impl SendSink for Recorder {
+        fn kind(&self, tab: TabId) -> Option<TabKind> {
+            self.session(tab).map(|session| session.kind)
+        }
+
         fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
             self.writes.borrow_mut().push((tab, bytes.to_vec()));
             true
+        }
+
+        fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal> {
+            if let Some(refusal) = self.refusal {
+                return Err(refusal);
+            }
+            let owned = pieces.iter().cloned().map(Piece::into_owned).collect();
+            self.typed.borrow_mut().push((tab, owned));
+            Ok(0)
         }
 
         fn session(&self, tab: TabId) -> Option<ActiveSession> {
@@ -1333,6 +1408,7 @@ mod tests {
     fn active(session: Option<SessionId>) -> ActiveSession {
         ActiveSession {
             tab: TabId::test(1),
+            kind: TabKind::Terminal,
             session,
             connected: true,
             context: SessionContext {
@@ -1471,6 +1547,7 @@ mod tests {
         context.now = DateTime::from_unix(0);
         let plan = SendPlan {
             tab: active(None).tab,
+            kind: TabKind::Terminal,
             context,
             answers: PromptAnswers::default(),
             text: EscapedString::parse(&format!("a{{delay:1s}}{{vault:{}}}", credential.0))
@@ -1794,6 +1871,129 @@ mod tests {
             panel.notice.as_deref(),
             Some("Sent to 2 sessions; not connected: sw3")
         );
+    }
+
+    fn vnc_member(n: u64, name: &str, session: SessionId) -> ActiveSession {
+        let mut member = member(n, name, session, true);
+        member.kind = TabKind::Vnc;
+        member
+    }
+
+    fn typed_text(pieces: &[Piece<'static>]) -> String {
+        pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.to_string(),
+                Piece::Key(key) => format!("{{{key}}}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_click_on_a_vnc_tab_types_its_text_and_keys_and_writes_no_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let credential = CredentialRef::random();
+        let login = bar(
+            "Login",
+            &[(
+                "Login",
+                send(&format!(
+                    "ls {{host}}{{key:ctrl-c}}{{vault:{}}}\\r",
+                    credential.0
+                )),
+            )],
+        );
+        let mut panel = panel_with(&dir, vec![login]);
+        panel.secrets = Box::new(OneCredential(credential));
+        let mut tab = active(None);
+        tab.kind = TabKind::Vnc;
+        panel.set_active(Some(tab));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.written().is_empty(), "a desktop gets keys, not bytes");
+        let typed = sink.typed.borrow();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(
+            typed_text(&typed[0].1),
+            format!("ls 10.0.0.1{{ctrl-c}}{PASSWORD}\r")
+        );
+        assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn a_click_on_a_tab_that_refuses_input_fails_with_the_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Diag", &[("Ping", send("ping"))])]);
+        let mut tab = active(None);
+        tab.kind = TabKind::Vnc;
+        panel.set_active(Some(tab));
+        let sink = Recorder {
+            refusal: Some(Refusal::ViewOnly),
+            ..Recorder::default()
+        };
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.typed.borrow().is_empty());
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::vnc_send_refused(Refusal::ViewOnly).as_str())
+        );
+    }
+
+    #[test]
+    fn a_group_of_a_terminal_and_a_vnc_tab_gets_bytes_and_keys_and_the_confirmation_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 1);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            vnc_member(2, "desk", ids[1]),
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("ping\\r"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        let asked = panel.pending.as_ref().expect("asks first").send.vnc();
+        assert_eq!(asked, 1);
+        assert!(
+            strings::button_bars_confirm_title("Ping", 2, asked)
+                .contains(strings::VNC_TYPED_KEYS_HINT)
+        );
+        let _ = panel.update(Message::Confirmed, &sink);
+        assert_eq!(sink.written_to(TabId::test(1)), b"ping\r");
+        assert!(sink.written_to(TabId::test(2)).is_empty());
+        let typed = sink.typed.borrow();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0].0, TabId::test(2));
+        assert_eq!(typed_text(&typed[0].1), "ping\r");
+    }
+
+    #[test]
+    fn a_group_with_a_vnc_tab_under_the_threshold_is_not_asked_about() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [vnc_member(1, "a", ids[0]), vnc_member(2, "b", ids[1])];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("x"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(panel.pending.is_none());
+        assert_eq!(sink.typed.borrow().len(), 2);
     }
 
     #[test]

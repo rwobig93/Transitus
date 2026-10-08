@@ -523,16 +523,34 @@ async fn position_server() -> (SocketAddr, mpsc::UnboundedReceiver<(u16, u16)>) 
         while let Ok((mut io, _)) = listener.accept().await {
             let pointer = pointer.clone();
             tokio::spawn(async move {
-                let _ = serve_positions(&mut io, &pointer).await;
+                let _ = serve_positions(&mut io, &pointer, None).await;
             });
         }
     });
     (addr, pointer_rx)
 }
 
+/// The same server, reporting the key events (pressed, keysym) the clients send.
+async fn key_server() -> (SocketAddr, mpsc::UnboundedReceiver<(bool, u32)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (keys, keys_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut io, _)) = listener.accept().await {
+            let keys = keys.clone();
+            tokio::spawn(async move {
+                let (pointer, _unused) = mpsc::unbounded_channel();
+                let _ = serve_positions(&mut io, &pointer, Some(&keys)).await;
+            });
+        }
+    });
+    (addr, keys_rx)
+}
+
 async fn serve_positions(
     io: &mut TcpStream,
     pointer: &mpsc::UnboundedSender<(u16, u16)>,
+    keys: Option<&mpsc::UnboundedSender<(bool, u32)>>,
 ) -> std::io::Result<()> {
     io.write_all(b"RFB 003.008\n").await?;
     let mut greeting = [0u8; 12];
@@ -571,8 +589,13 @@ async fn serve_positions(
                 io.read_exact(&mut rest).await?;
             }
             4 => {
-                let mut rest = [0u8; 7];
-                io.read_exact(&mut rest).await?;
+                let down = io.read_u8().await? != 0;
+                let mut padding = [0u8; 2];
+                io.read_exact(&mut padding).await?;
+                let keysym = io.read_u32().await?;
+                if let Some(keys) = keys {
+                    let _ = keys.send((down, keysym));
+                }
             }
             5 => {
                 let _buttons = io.read_u8().await?;
@@ -1114,4 +1137,104 @@ async fn closing_a_restored_tab_frees_it_and_its_connection() {
     bounded(closed.recv())
         .await
         .expect("the server saw the close");
+}
+
+/// Text and key tokens sent to a VNC tab reach the server as key events, but only once the tab
+/// is connected, and characters with no key are counted instead of typed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_connected() {
+    use transitus_core::button_bar::{KeyToken, Piece};
+
+    use super::input::Refusal;
+    use crate::panels::command_panel::OpenTabs;
+    use crate::panels::send_sink::{SendSink, SendTabs, TabKind};
+    use crate::session::Sessions;
+
+    let (addr, mut keys) = key_server().await;
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        chains: &no_chains,
+    };
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let target = session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
+    let _ = vnc.open(resolved, &env, &mut windows);
+    let tab = only_tab(&windows);
+    let sessions = Sessions::new(policy());
+    let pieces = [Piece::Text("ls\n".into()), Piece::Key(KeyToken::Ctrl('c'))];
+
+    {
+        let tabs = SendTabs::new(&windows, &sessions);
+        assert_eq!(tabs.kind(tab), Some(TabKind::Vnc));
+        assert_eq!(
+            tabs.type_pieces(tab, &pieces),
+            Err(Refusal::NotConnected),
+            "a tab that is still connecting is never typed into"
+        );
+        let open = OpenTabs::collect(&windows, &sessions);
+        assert_eq!(open.rows.len(), 1);
+        assert_eq!(open.rows[0].kind, TabKind::Vnc);
+        assert_eq!(open.rows[0].blocked, Some(Refusal::NotConnected));
+        assert!(open.context.window_tabs.is_empty(), "it is no target yet");
+    }
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+
+    let open = OpenTabs::collect(&windows, &sessions);
+    assert_eq!(open.rows[0].blocked, None);
+    assert_eq!(open.context.window_tabs, [tab]);
+    assert_eq!(open.context.view_tabs, [tab]);
+    assert_eq!(open.context.current, Some(tab));
+    assert_eq!(
+        open.context.saved_sessions,
+        [(tab, target.id)],
+        "a group finds the tab by its saved session"
+    );
+    let tabs = SendTabs::new(&windows, &sessions);
+    assert_eq!(tabs.type_pieces(tab, &pieces), Ok(0));
+    let (l, s, enter, control, c) = (0x6c, 0x73, 0xFF0D, 0xFFE3, 0x63);
+    for expected in [
+        (true, l),
+        (false, l),
+        (true, s),
+        (false, s),
+        (true, enter),
+        (false, enter),
+        (true, control),
+        (true, c),
+        (false, c),
+        (false, control),
+    ] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
+
+    let odd = [Piece::Text("a\u{1}b\u{1F600}".into())];
+    assert_eq!(
+        tabs.type_pieces(tab, &odd),
+        Ok(2),
+        "two characters have no key"
+    );
+    for expected in [(true, 0x61), (false, 0x61), (true, 0x62), (false, 0x62)] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
 }

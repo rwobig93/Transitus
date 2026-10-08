@@ -41,9 +41,10 @@
 //!
 //! # Gaps (see the module docs of `tab` and `connect`)
 //!
-//! VNC tabs are not in the terminal status bar, command panel or button bars; a restored layout
-//! reconnects its VNC tabs but not their monitor windows; SetDesktopSize is sent only by "Fit
-//! remote to monitors" ([`multimonitor`], 7-6), never for a window resize.
+//! VNC tabs are not in the terminal status bar; a restored layout reconnects its VNC tabs but
+//! not their monitor windows; SetDesktopSize is sent only by "Fit remote to monitors"
+//! ([`multimonitor`], 7-6), never for a window resize. The send panel and button bars type into
+//! connected, interactive VNC tabs as key events ([`input::KeyStrokes`]).
 
 pub mod connect;
 pub mod input;

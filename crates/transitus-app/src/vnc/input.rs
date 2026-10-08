@@ -18,6 +18,7 @@
 
 use std::time::{Duration, Instant};
 
+use transitus_core::button_bar::{KeyToken, Piece};
 use transitus_display::input::WHEEL_UNITS_PER_NOTCH;
 use transitus_display::{KeyEvent, PointerButton, RemoteInputEvent, Scancode};
 
@@ -39,6 +40,121 @@ pub enum Outbound {
 
 /// The ISO_Level3_Shift keysym, which X servers treat as AltGr.
 const ISO_LEVEL3_SHIFT: u32 = 0xFE03;
+
+const CONTROL_L: u32 = 0xFFE3;
+const RETURN: u32 = 0xFF0D;
+const TAB: u32 = 0xFF09;
+const ESCAPE: u32 = 0xFF1B;
+const BACKSPACE: u32 = 0xFF08;
+
+/// Most key events one send may queue, well inside the session's input queue so a long text is
+/// refused whole instead of typed in part.
+pub const MAX_EVENTS: usize = 2000;
+
+/// Why text or keys were not typed into a VNC tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Still connecting, asking a question, reconnecting or closed.
+    NotConnected,
+    ViewOnly,
+    /// More keys than [`MAX_EVENTS`], or the session's input queue is full.
+    QueueFull,
+}
+
+/// Text and keys of a send as the key events a remote desktop gets for typing them, through the
+/// same keysyms as the keyboard ([`char_keysym`]). Characters that have no key are counted, never
+/// dropped unnoticed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct KeyStrokes {
+    events: Vec<Outbound>,
+    skipped: usize,
+}
+
+impl KeyStrokes {
+    pub fn from_pieces(pieces: &[Piece<'_>]) -> Self {
+        let mut strokes = Self::default();
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => strokes.text(text),
+                Piece::Key(key) => strokes.key(*key),
+            }
+        }
+        strokes
+    }
+
+    pub fn events(&self) -> &[Outbound] {
+        &self.events
+    }
+
+    /// How many characters had no key to press.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+
+    fn text(&mut self, text: &str) {
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\r' => {
+                    // CR LF is one Enter, as a line ending is.
+                    chars.next_if_eq(&'\n');
+                    self.tap(RETURN);
+                }
+                '\n' => self.tap(RETURN),
+                '\t' => self.tap(TAB),
+                '\x1b' => self.tap(ESCAPE),
+                '\x08' => self.tap(BACKSPACE),
+                // Unicode keysyms cover the whole range, but servers read the basic plane.
+                c if !c.is_control() && u32::from(c) <= 0xFFFF => self.tap(char_keysym(c)),
+                _ => self.skipped += 1,
+            }
+        }
+    }
+
+    /// A key token: Ctrl+letter (and NUL, which is Ctrl+Space) hold Control around the key.
+    fn key(&mut self, key: KeyToken) {
+        let (control, keysym) = match key {
+            KeyToken::Ctrl(letter) => (true, char_keysym(letter)),
+            KeyToken::Nul => (true, char_keysym(' ')),
+            KeyToken::Enter => (false, RETURN),
+            KeyToken::Tab => (false, TAB),
+            KeyToken::Esc => (false, ESCAPE),
+            KeyToken::Backspace => (false, BACKSPACE),
+            KeyToken::Delete => (false, 0xFFFF),
+            KeyToken::Insert => (false, 0xFF63),
+            KeyToken::Space => (false, char_keysym(' ')),
+            KeyToken::Up => (false, 0xFF52),
+            KeyToken::Down => (false, 0xFF54),
+            KeyToken::Right => (false, 0xFF53),
+            KeyToken::Left => (false, 0xFF51),
+            KeyToken::Home => (false, 0xFF50),
+            KeyToken::End => (false, 0xFF57),
+            KeyToken::PageUp => (false, 0xFF55),
+            KeyToken::PageDown => (false, 0xFF56),
+            KeyToken::Function(number) => (false, 0xFFBE + u32::from(number.saturating_sub(1))),
+        };
+        if control {
+            self.event(true, CONTROL_L);
+        }
+        self.tap(keysym);
+        if control {
+            self.event(false, CONTROL_L);
+        }
+    }
+
+    fn event(&mut self, down: bool, keysym: u32) {
+        self.events.push(Outbound::Key {
+            down,
+            keysym,
+            keycode: None,
+        });
+    }
+
+    fn tap(&mut self, keysym: u32) {
+        self.event(true, keysym);
+        self.event(false, keysym);
+    }
+}
 
 /// How soon after a Left Ctrl press a Right Alt press still makes the pair an AltGr press
 /// (Windows sends both with the same timestamp).
@@ -238,7 +354,7 @@ pub fn keysym(key: &KeyEvent) -> Option<u32> {
 }
 
 /// Latin-1 characters are their own keysym; the rest use the Unicode keysym range.
-fn char_keysym(c: char) -> u32 {
+pub fn char_keysym(c: char) -> u32 {
     match u32::from(c) {
         code @ (0x20..=0x7E | 0xA0..=0xFF) => code,
         code => 0x0100_0000 | code,
@@ -627,5 +743,125 @@ mod tests {
             })
             .collect();
         assert_eq!(clicks, vec![64, 0]);
+    }
+
+    fn typed(pieces: &[Piece<'_>]) -> (Vec<(bool, u32)>, usize) {
+        let strokes = KeyStrokes::from_pieces(pieces);
+        let events = strokes
+            .events()
+            .iter()
+            .map(|event| match event {
+                Outbound::Key {
+                    down,
+                    keysym,
+                    keycode: None,
+                } => (*down, *keysym),
+                other => panic!("typed input is keysym key events only: {other:?}"),
+            })
+            .collect();
+        (events, strokes.skipped())
+    }
+
+    fn text(text: &str) -> Piece<'_> {
+        Piece::Text(text.into())
+    }
+
+    #[test]
+    fn text_is_typed_as_a_press_and_release_per_character_and_a_newline_is_enter() {
+        let (events, skipped) = typed(&[text("ls\n")]);
+
+        assert_eq!(
+            events,
+            [
+                (true, 0x6C),
+                (false, 0x6C),
+                (true, 0x73),
+                (false, 0x73),
+                (true, RETURN),
+                (false, RETURN),
+            ]
+        );
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn typed_characters_use_the_keysyms_of_the_keyboard() {
+        let (events, _) = typed(&[text("A\u{e9}\u{20ac}")]);
+
+        let pressed: Vec<u32> = events.iter().filter(|e| e.0).map(|e| e.1).collect();
+        assert_eq!(
+            pressed,
+            ['A', '\u{e9}', '\u{20ac}'].map(char_keysym),
+            "the same mapping as a key press with text"
+        );
+        assert_eq!(pressed, [0x41, 0xE9, 0x0100_20AC]);
+    }
+
+    #[test]
+    fn control_characters_become_their_keys_and_a_crlf_is_one_enter() {
+        let (events, skipped) = typed(&[text("\r\n\t\x1b\x08\r")]);
+
+        let pressed: Vec<u32> = events.iter().filter(|e| e.0).map(|e| e.1).collect();
+        assert_eq!(pressed, [RETURN, TAB, ESCAPE, BACKSPACE, RETURN]);
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn characters_without_a_key_are_counted_and_not_typed() {
+        let (events, skipped) = typed(&[text("a\u{1}\u{7f}\u{85}b\u{1F600}")]);
+
+        let pressed: Vec<u32> = events.iter().filter(|e| e.0).map(|e| e.1).collect();
+        assert_eq!(pressed, [0x61, 0x62]);
+        assert_eq!(
+            skipped, 4,
+            "two controls, a C1 control and a character outside the plane"
+        );
+    }
+
+    #[test]
+    fn a_ctrl_token_holds_control_around_the_letter() {
+        let (events, _) = typed(&[Piece::Key(KeyToken::Ctrl('c'))]);
+
+        assert_eq!(
+            events,
+            [
+                (true, CONTROL_L),
+                (true, 0x63),
+                (false, 0x63),
+                (false, CONTROL_L)
+            ]
+        );
+    }
+
+    #[test]
+    fn key_tokens_press_their_keysyms() {
+        let keysym = |key| typed(&[Piece::Key(key)]).0[0].1;
+
+        assert_eq!(keysym(KeyToken::Enter), 0xFF0D);
+        assert_eq!(keysym(KeyToken::Tab), 0xFF09);
+        assert_eq!(keysym(KeyToken::Esc), 0xFF1B);
+        assert_eq!(keysym(KeyToken::Backspace), 0xFF08);
+        assert_eq!(keysym(KeyToken::Delete), 0xFFFF);
+        assert_eq!(keysym(KeyToken::Space), 0x20);
+        assert_eq!(keysym(KeyToken::Up), 0xFF52);
+        assert_eq!(keysym(KeyToken::Down), 0xFF54);
+        assert_eq!(keysym(KeyToken::Right), 0xFF53);
+        assert_eq!(keysym(KeyToken::Left), 0xFF51);
+        assert_eq!(keysym(KeyToken::Home), 0xFF50);
+        assert_eq!(keysym(KeyToken::End), 0xFF57);
+        assert_eq!(keysym(KeyToken::PageUp), 0xFF55);
+        assert_eq!(keysym(KeyToken::PageDown), 0xFF56);
+        assert_eq!(keysym(KeyToken::Function(1)), 0xFFBE);
+        assert_eq!(keysym(KeyToken::Function(12)), 0xFFC9);
+        // NUL is Ctrl+Space.
+        assert_eq!(
+            typed(&[Piece::Key(KeyToken::Nul)]).0,
+            [
+                (true, CONTROL_L),
+                (true, 0x20),
+                (false, 0x20),
+                (false, CONTROL_L)
+            ]
+        );
     }
 }

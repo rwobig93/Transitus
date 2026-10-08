@@ -19,6 +19,7 @@
 //! Anything else in braces, an unknown escape, or a lone brace is an error at save time, so a
 //! typo cannot silently send literal text to a device.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
@@ -155,6 +156,23 @@ impl fmt::Display for KeyToken {
                 .iter()
                 .find(|(_, key)| key == other)
                 .map_or(Ok(()), |(name, _)| f.write_str(name)),
+        }
+    }
+}
+
+/// A send as sessions that take keys rather than bytes (VNC) read it: typed text and keys in
+/// order, before either becomes terminal bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(Cow<'a, str>),
+    Key(KeyToken),
+}
+
+impl Piece<'_> {
+    pub fn into_owned(self) -> Piece<'static> {
+        match self {
+            Self::Text(text) => Piece::Text(Cow::Owned(text.into_owned())),
+            Self::Key(key) => Piece::Key(key),
         }
     }
 }

@@ -2,7 +2,7 @@
 
 Audience: end users who open Windows or Linux desktops over RDP or VNC
 
-RDP and VNC sessions open as a tab that shows the remote desktop. They use the same session tree, tabs and tiles as terminal sessions, but they are not terminals: the [multi-session send panel](broadcast.md), [button bars](button-bars.md) and the SFTP panel do not reach them
+RDP and VNC sessions open as a tab that shows the remote desktop. They use the same session tree, tabs and tiles as terminal sessions, but they are not terminals: the SFTP panel does not reach them, and the [multi-session send panel](broadcast.md) and [button bars](button-bars.md) reach VNC tabs but not RDP tabs
 
 ## Quickstart: connect with RDP
 

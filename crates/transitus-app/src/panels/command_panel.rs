@@ -3,10 +3,14 @@
 //! What a send reaches is decided by [`transitus_core::broadcast`] (target resolution, byte
 //! encoding, history, preferences); this file is the panel around it. The panel does not know the
 //! sessions: the app hands it a snapshot of the open session tabs ([`OpenTabs`], refreshed by
-//! `App::refresh_command_panel`) and takes back a [`Dispatch`] to deliver through
-//! [`Sessions::send`], the same bounded input path as typing. Sent text is neither logged nor
-//! shown in message debug output; it is recorded in the panel's history file unless recording is
-//! off or skipped for one line, and, on the hosts, in the per-session logs like any typed input.
+//! `App::refresh_command_panel`) and takes back a [`Dispatch`] to deliver through a
+//! [`SendSink`]: terminal tabs get bytes through [`Sessions::send`], the same bounded input path
+//! as typing, and VNC tabs are typed into as key events (a line is its text and an Enter press
+//! whatever the line ending; characters with no key are counted in the notice). A VNC tab that
+//! is still connecting or is view-only is listed with the reason and is no target. Sent text is
+//! neither logged nor shown in message debug output; it is recorded in the panel's history file
+//! unless recording is off or skipped for one line, and, on the hosts, in the per-session logs
+//! like any typed input.
 //!
 //! - Targets: the current tab, all tabs of the window, all tiles in view, a hand-picked set, or a
 //!   saved group (`BroadcastGroup`, stored one file per group under the data directory).
@@ -28,14 +32,15 @@ use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{
     BroadcastPrefs, LineEnding, RawError, Recall, RecallStep, SendMode, SendTarget, TargetContext,
 };
-use transitus_core::button_bar::KeyToken;
+use transitus_core::button_bar::{KeyToken, Piece};
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 
+use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
-use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::vnc::input::Refusal;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
@@ -129,6 +134,10 @@ pub enum Message {
 pub struct TabRow {
     pub id: TabId,
     pub title: String,
+    pub kind: TabKind,
+    /// Why a send cannot reach the tab now (a VNC tab that is connecting or view-only); such a
+    /// tab is listed but is no target.
+    pub blocked: Option<Refusal>,
 }
 
 /// The session tabs that are open, as the app sees them; see [`OpenTabs::collect`].
@@ -139,8 +148,8 @@ pub struct OpenTabs {
 }
 
 impl OpenTabs {
-    /// Reads the open session tabs. "The window" is the main window's workspace; in Session-list
-    /// mode, where the main window has none, it is every session window.
+    /// Reads the open session and VNC tabs. "The window" is the main window's workspace; in
+    /// Session-list mode, where the main window has none, it is every session window.
     pub fn collect(windows: &WindowModes, sessions: &Sessions) -> Self {
         let workspaces: Vec<_> = match windows.main_workspace() {
             Some(main) => vec![main],
@@ -149,23 +158,34 @@ impl OpenTabs {
                 .map(|(_, workspace)| workspace)
                 .collect(),
         };
-        let is_session = |tab: &&crate::workspace::Tab| sessions.spec(tab.id()).is_some();
+        let tabs = SendTabs::new(windows, sessions);
         let mut open = Self::default();
         for workspace in &workspaces {
-            for tab in workspace.tabs().filter(is_session) {
+            for tab in workspace.tabs() {
+                let Some(kind) = tabs.classify(tab) else {
+                    continue;
+                };
+                let blocked = tabs.refusal(tab);
                 open.rows.push(TabRow {
                     id: tab.id(),
                     title: tab.title().to_owned(),
+                    kind,
+                    blocked,
                 });
-                if let Some(SessionKey::Saved(session)) = sessions.spec(tab.id()).map(|s| &s.key) {
-                    open.context.saved_sessions.push((tab.id(), *session));
+                if blocked.is_none() {
+                    open.context.window_tabs.push(tab.id());
+                    if let Some(session) = tabs.saved_session(tab) {
+                        open.context.saved_sessions.push((tab.id(), session));
+                    }
                 }
             }
-            open.context
-                .view_tabs
-                .extend(workspace.visible_tabs().filter(is_session).map(|t| t.id()));
+            open.context.view_tabs.extend(
+                workspace
+                    .visible_tabs()
+                    .map(|tab| tab.id())
+                    .filter(|id| open.context.window_tabs.contains(id)),
+            );
         }
-        open.context.window_tabs = open.rows.iter().map(|row| row.id).collect();
         open.context.current = workspaces
             .first()
             .and_then(|workspace| workspace.active_tab())
@@ -179,7 +199,12 @@ impl OpenTabs {
 #[derive(Clone)]
 pub struct Dispatch {
     targets: Vec<TabId>,
+    /// What terminal tabs are written.
     bytes: Vec<u8>,
+    /// What VNC tabs are typed.
+    pieces: Vec<Piece<'static>>,
+    /// How many of the targets are VNC tabs.
+    vnc: usize,
     /// What was typed, for the history.
     text: String,
 }
@@ -196,22 +221,36 @@ impl fmt::Debug for Dispatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delivery {
     pub sent: usize,
-    /// Sessions that were not connected or whose input queue was full.
+    /// Sessions that were not connected, were view-only or whose input queue was full.
     pub failed: usize,
+    /// Characters that have no key on a VNC tab and were left out there.
+    pub skipped: usize,
 }
 
 impl Dispatch {
-    /// Writes the bytes to every target through the sessions' input path.
-    pub fn deliver(&self, sessions: &Sessions) -> Delivery {
-        let sent = self
-            .targets
-            .iter()
-            .filter(|tab| sessions.send(**tab, &self.bytes))
-            .count();
-        Delivery {
-            sent,
-            failed: self.targets.len() - sent,
+    /// Writes the bytes to every terminal target through the sessions' input path and types the
+    /// text into every VNC target.
+    pub fn deliver(&self, sink: &dyn SendSink) -> Delivery {
+        let mut delivery = Delivery {
+            sent: 0,
+            failed: 0,
+            skipped: 0,
+        };
+        for tab in &self.targets {
+            let skipped = match sink.kind(*tab) {
+                Some(TabKind::Terminal) => sink.send(*tab, &self.bytes).then_some(0),
+                Some(TabKind::Vnc) => sink.type_pieces(*tab, &self.pieces).ok(),
+                None => None,
+            };
+            match skipped {
+                Some(skipped) => {
+                    delivery.sent += 1;
+                    delivery.skipped = delivery.skipped.max(skipped);
+                }
+                None => delivery.failed += 1,
+            }
         }
+        delivery
     }
 }
 
@@ -354,7 +393,12 @@ impl CommandPanel {
 
     /// Records how a delivery went, for the notice line.
     pub fn delivered(&mut self, delivery: Delivery) {
-        self.notice = Some(strings::command_sent(delivery.sent, delivery.failed));
+        let mut notice = strings::command_sent(delivery.sent, delivery.failed);
+        if delivery.skipped > 0 {
+            notice.push_str("; ");
+            notice.push_str(&strings::vnc_keys_skipped(delivery.skipped));
+        }
+        self.notice = Some(notice);
     }
 
     fn target(&self) -> SendTarget<TabId> {
@@ -495,12 +539,21 @@ impl CommandPanel {
         if self.raw && self.input.is_empty() {
             return None;
         }
-        let Ok(bytes) = self.mode().encode(&self.input) else {
+        let mode = self.mode();
+        let (Ok(bytes), Ok(pieces)) = (mode.encode(&self.input), mode.pieces(&self.input)) else {
             return None;
         };
+        let vnc = self
+            .open
+            .rows
+            .iter()
+            .filter(|row| row.kind == TabKind::Vnc && targets.contains(&row.id))
+            .count();
         let dispatch = Dispatch {
             targets,
             bytes,
+            pieces: pieces.into_iter().map(Piece::into_owned).collect(),
+            vnc,
             text: self.input.clone(),
         };
         if self.prefs.needs_confirmation(dispatch.targets.len()) {
@@ -783,7 +836,8 @@ impl CommandPanel {
         if let Some(pending) = &self.pending {
             panel = panel.push(
                 row![
-                    text(strings::command_confirm(pending.targets.len())).size(TEXT_SIZE),
+                    text(strings::command_confirm(pending.targets.len(), pending.vnc))
+                        .size(TEXT_SIZE),
                     small_button(strings::COMMAND_CONFIRM, Some(Message::Confirm)),
                     small_button(strings::COMMAND_CANCEL, Some(Message::Cancel)),
                 ]
@@ -873,18 +927,31 @@ impl CommandPanel {
             } else {
                 strings::COMMAND_NOT_MEMBER_MARK
             };
-            row![
-                text(mark).size(TEXT_SIZE),
-                text(tab.title.as_str()).size(TEXT_SIZE).width(Length::Fill),
+            let open = tab.blocked.is_none();
+            let mut line = row![text(mark).size(TEXT_SIZE)];
+            if tab.kind == TabKind::Vnc {
+                line = line.push(text(strings::COMMAND_VNC_MARK).size(SMALL_TEXT_SIZE));
+            }
+            line = line.push(text(tab.title.as_str()).size(TEXT_SIZE).width(Length::Fill));
+            if let Some(reason) = tab.blocked {
+                line = line.push(
+                    text(strings::command_blocked(reason))
+                        .size(SMALL_TEXT_SIZE)
+                        .style(crate::theme::secondary_text),
+                );
+            }
+            line.push(
                 key_check(self.selected.contains(&id))
                     .label(strings::COMMAND_TAB_SELECT)
                     .text_size(SMALL_TEXT_SIZE)
-                    .on_toggle(move |on| Message::Selected(id, on)),
+                    .on_toggle_maybe(open.then_some(move |on: bool| Message::Selected(id, on))),
+            )
+            .push(
                 key_check(self.excluded.contains(&id))
                     .label(strings::COMMAND_TAB_EXCLUDE)
                     .text_size(SMALL_TEXT_SIZE)
-                    .on_toggle(move |on| Message::Excluded(id, on)),
-            ]
+                    .on_toggle_maybe(open.then_some(move |on: bool| Message::Excluded(id, on))),
+            )
             .spacing(GAP)
             .align_y(Alignment::Center)
             .into()
@@ -1037,7 +1104,14 @@ mod tests {
         let dispatch = panel.update(Message::Send).expect("under the threshold");
         let delivery = dispatch.deliver(&h.sessions);
 
-        assert_eq!(delivery, Delivery { sent: 2, failed: 0 });
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 0,
+                skipped: 0
+            }
+        );
         wait_until(|| {
             transports[0].written() == b"uptime\r" && transports[2].written() == b"uptime\r"
         })
@@ -1097,7 +1171,14 @@ mod tests {
             .expect("sends")
             .deliver(&h.sessions);
 
-        assert_eq!(delivery, Delivery { sent: 2, failed: 0 });
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 0,
+                skipped: 0
+            }
+        );
         wait_until(|| transports.iter().all(|t| t.written() == b"\x03q{")).await;
     }
 
@@ -1214,7 +1295,14 @@ mod tests {
             .expect("sends")
             .deliver(&h.sessions);
 
-        assert_eq!(delivery, Delivery { sent: 1, failed: 1 });
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 1,
+                failed: 1,
+                skipped: 0
+            }
+        );
         wait_until(|| transports[0].written() == b"x\r").await;
     }
 
@@ -1228,6 +1316,8 @@ mod tests {
                 .map(|id| TabRow {
                     id: *id,
                     title: "tab".to_owned(),
+                    kind: TabKind::Terminal,
+                    blocked: None,
                 })
                 .collect(),
             context: TargetContext {
@@ -1241,6 +1331,227 @@ mod tests {
         panel.set_open(open);
         let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
         (panel, tabs, sessions)
+    }
+
+    /// A sink over fake tabs: terminal tabs record bytes, VNC tabs record what they were typed.
+    #[derive(Default)]
+    struct FakeSink {
+        kinds: std::collections::HashMap<TabId, TabKind>,
+        refusals: std::collections::HashMap<TabId, Refusal>,
+        /// How many characters every VNC tab reports as keyless.
+        skipped: usize,
+        bytes: std::cell::RefCell<Vec<(TabId, Vec<u8>)>>,
+        typed: std::cell::RefCell<Vec<(TabId, Vec<Piece<'static>>)>>,
+    }
+
+    impl FakeSink {
+        fn over(panel: &CommandPanel) -> Self {
+            Self {
+                kinds: panel.open.rows.iter().map(|r| (r.id, r.kind)).collect(),
+                ..Self::default()
+            }
+        }
+
+        fn bytes_of(&self, tab: TabId) -> Vec<u8> {
+            let bytes = self.bytes.borrow();
+            bytes
+                .iter()
+                .filter(|(to, _)| *to == tab)
+                .flat_map(|(_, bytes)| bytes.clone())
+                .collect()
+        }
+
+        fn typed_to(&self, tab: TabId) -> Vec<Piece<'static>> {
+            let typed = self.typed.borrow();
+            typed
+                .iter()
+                .filter(|(to, _)| *to == tab)
+                .flat_map(|(_, pieces)| pieces.clone())
+                .collect()
+        }
+    }
+
+    impl SendSink for FakeSink {
+        fn kind(&self, tab: TabId) -> Option<TabKind> {
+            self.kinds.get(&tab).copied()
+        }
+
+        fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
+            self.bytes.borrow_mut().push((tab, bytes.to_vec()));
+            true
+        }
+
+        fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal> {
+            if let Some(refusal) = self.refusals.get(&tab) {
+                return Err(*refusal);
+            }
+            let owned = pieces.iter().cloned().map(Piece::into_owned).collect();
+            self.typed.borrow_mut().push((tab, owned));
+            Ok(self.skipped)
+        }
+
+        fn session(&self, _tab: TabId) -> Option<crate::panels::button_bar_panel::ActiveSession> {
+            None
+        }
+    }
+
+    /// Three fake tabs for the window target; the second is a VNC tab.
+    fn mixed_tabs() -> (CommandPanel, Vec<TabId>, Vec<SessionId>) {
+        let (mut panel, tabs, sessions) = fake_tabs(3);
+        let mut open = panel.open.clone();
+        open.rows[1].kind = TabKind::Vnc;
+        panel.set_open(open);
+        (panel, tabs, sessions)
+    }
+
+    #[test]
+    fn a_line_is_written_to_terminal_tabs_and_typed_into_vnc_tabs() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let _ = panel.update(Message::EndingChosen(LineEnding::Lf));
+        typed(&mut panel, "ls");
+        let sink = FakeSink::over(&panel);
+
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&sink);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 3,
+                failed: 0,
+                skipped: 0
+            }
+        );
+        assert_eq!(sink.bytes_of(tabs[0]), b"ls\n");
+        assert_eq!(sink.bytes_of(tabs[2]), b"ls\n");
+        assert!(sink.bytes_of(tabs[1]).is_empty(), "a desktop gets no bytes");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [Piece::Text("ls".into()), Piece::Key(KeyToken::Enter)],
+            "the line ending is an Enter press"
+        );
+        assert!(sink.typed_to(tabs[0]).is_empty());
+    }
+
+    #[test]
+    fn raw_key_tokens_are_bytes_for_terminals_and_key_presses_for_vnc_tabs() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:ctrl-c}q");
+        let sink = FakeSink::over(&panel);
+
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&sink);
+
+        assert_eq!(delivery.sent, 3);
+        assert_eq!(sink.bytes_of(tabs[0]), b"\x03q");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [Piece::Key(KeyToken::Ctrl('c')), Piece::Text("q".into())]
+        );
+    }
+
+    #[test]
+    fn a_group_with_an_ssh_and_a_vnc_member_delivers_to_both_with_the_right_encoding() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        saved_group(&mut panel, &tabs, &[0, 1], "mixed");
+        assert!(matches!(panel.choice, TargetChoice::Group(..)));
+        typed(&mut panel, "uptime");
+        let sink = FakeSink::over(&panel);
+
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&sink);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 0,
+                skipped: 0
+            }
+        );
+        assert_eq!(sink.bytes_of(tabs[0]), b"uptime\r");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [Piece::Text("uptime".into()), Piece::Key(KeyToken::Enter)]
+        );
+        assert!(sink.bytes_of(tabs[2]).is_empty() && sink.typed_to(tabs[2]).is_empty());
+    }
+
+    #[test]
+    fn a_vnc_tab_that_refuses_counts_as_failed_and_keyless_characters_are_reported() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        typed(&mut panel, "x");
+        let mut sink = FakeSink::over(&panel);
+        sink.refusals.insert(tabs[1], Refusal::ViewOnly);
+        let dispatch = panel.update(Message::Send).expect("sends");
+
+        let delivery = dispatch.deliver(&sink);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 1,
+                skipped: 0
+            }
+        );
+        assert!(sink.typed_to(tabs[1]).is_empty());
+
+        sink.refusals.clear();
+        sink.skipped = 2;
+        let delivery = dispatch.deliver(&sink);
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 3,
+                failed: 0,
+                skipped: 2
+            }
+        );
+        panel.delivered(delivery);
+        let notice = panel.notice().expect("a notice");
+        assert!(notice.contains(&strings::vnc_keys_skipped(2)), "{notice}");
+    }
+
+    #[test]
+    fn the_confirmation_names_typed_keys_only_when_a_vnc_tab_is_a_target() {
+        let (mut panel, _tabs, _) = mixed_tabs();
+        panel.prefs.confirm_threshold = 1;
+        typed(&mut panel, "reboot");
+
+        assert!(panel.update(Message::Send).is_none());
+        let pending = panel.pending.as_ref().expect("asks first");
+        assert_eq!((pending.targets.len(), pending.vnc), (3, 1));
+        assert!(strings::command_confirm(3, 1).contains(strings::VNC_TYPED_KEYS_HINT));
+        assert!(!strings::command_confirm(3, 0).contains(strings::VNC_TYPED_KEYS_HINT));
+        drop(panel.content());
+        assert!(panel.update(Message::Confirm).is_some());
+
+        let (mut terminals, ..) = fake_tabs(3);
+        terminals.prefs.confirm_threshold = 1;
+        typed(&mut terminals, "reboot");
+        assert!(terminals.update(Message::Send).is_none());
+        assert_eq!(terminals.pending.as_ref().expect("asks").vnc, 0);
+    }
+
+    #[test]
+    fn a_vnc_tab_that_cannot_be_typed_into_is_listed_with_the_reason_but_is_no_target() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let mut open = panel.open.clone();
+        open.rows[1].blocked = Some(Refusal::ViewOnly);
+        open.context.window_tabs.retain(|tab| *tab != tabs[1]);
+        panel.set_open(open);
+
+        assert_eq!(panel.targets(), [tabs[0], tabs[2]]);
+        let toggles: Vec<Message> = Probe::new(panel.content())
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .collect();
+        let count =
+            |wanted: &dyn Fn(&Message) -> bool| toggles.iter().filter(|m| wanted(m)).count();
+        assert_eq!(count(&|m| matches!(m, Message::Selected(..))), 2);
+        assert_eq!(count(&|m| matches!(m, Message::Excluded(..))), 2);
+        assert!(!strings::command_blocked(Refusal::ViewOnly).is_empty());
     }
 
     #[test]
@@ -1794,7 +2105,11 @@ mod tests {
         typed(&mut panel, "x");
         let _ = panel.update(Message::Send);
         let _ = panel.update(Message::Excluded(tabs[0], true));
-        panel.delivered(Delivery { sent: 1, failed: 1 });
+        panel.delivered(Delivery {
+            sent: 1,
+            failed: 1,
+            skipped: 0,
+        });
         let _ = panel.update(Message::RawToggled(true));
         drop(panel.content());
         drop(CommandPanel::new().content());

@@ -339,6 +339,11 @@ impl Tab {
         let chrome = (chrome.as_mut() as &mut dyn Any).downcast_mut::<T>()?;
         Some((display, chrome))
     }
+
+    /// The chrome of a remote display tab when it is a `T`.
+    pub fn chrome_as<T: Chrome>(&self) -> Option<&T> {
+        (self.chrome.as_deref()? as &dyn Any).downcast_ref::<T>()
+    }
 }
 
 impl std::fmt::Debug for Tab {

@@ -70,6 +70,7 @@ use crate::layout::{self, Screen};
 use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
+use crate::panels::send_sink::SendTabs;
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
@@ -515,7 +516,8 @@ impl App {
                 else {
                     return Task::none();
                 };
-                return bars.update(message, &self.sessions).map(Message::ButtonBar);
+                let tabs = SendTabs::new(&self.windows, &self.sessions);
+                return bars.update(message, &tabs).map(Message::ButtonBar);
             }
             Message::RemoteDisplay(message) => {
                 crate::widgets::remote_display::demo::route(&mut self.panels, message);
@@ -688,7 +690,7 @@ impl App {
             return;
         };
         if let Some(dispatch) = panel.update(message) {
-            panel.delivered(dispatch.deliver(&self.sessions));
+            panel.delivered(dispatch.deliver(&SendTabs::new(&self.windows, &self.sessions)));
         }
         self.mark_broadcast_members();
         if groups_change

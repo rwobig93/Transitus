@@ -71,9 +71,11 @@ pub mod sftp_panel;
 pub mod state;
 // 6-1: the multi-session send panel.
 pub mod command_panel;
+// The tabs the send panel and button bars write to.
 #[cfg(test)]
 pub(crate) mod focus_probe;
 pub(crate) mod row_cues;
+pub mod send_sink;
 mod view;
 
 use std::any::Any;

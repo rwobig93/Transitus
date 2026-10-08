@@ -2,7 +2,19 @@
 
 Audience: end users who run the same command on several terminal sessions at once
 
-The **Send to sessions** panel, docked at the bottom, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs. RDP and VNC tabs are not included
+The **Send to sessions** panel, docked at the bottom, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs, and VNC tabs, which receive keystrokes rather than lines. RDP tabs are not included
+
+## VNC tabs
+
+A VNC tab is listed with a `VNC` mark before its title. A send types into the remote desktop, as if on its keyboard:
+
+- Text is typed one character at a time with the keys of your keyboard layout, so it lands in whichever window has focus on the remote desktop. The line ending choice does not apply: a line is its text followed by one Enter press
+- In raw mode a `{key:NAME}` token presses that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go)
+- A character that has no key, such as a control character other than Enter, Tab, Esc and Backspace or an emoji, is left out. The notice says how many, for example `1 character has no key and was not typed on VNC tabs`
+- Only a connected tab that is not view-only is a target. A VNC tab that is still connecting, asking about a server identity or password, or set to view only is listed with the reason, cannot be ticked and receives nothing
+- Because a send types into a desktop, the confirmation for a large send adds `VNC tabs receive typed keys` when a VNC tab is among the targets, and the threshold is the same as for terminals
+- A group can mix SSH and VNC sessions. Only VNC tabs of saved sessions can be saved in a group
+- A send of more than about 1000 characters is refused by a VNC tab as a whole and counted as not delivered
 
 ## Quickstart: run a command on three switches
 

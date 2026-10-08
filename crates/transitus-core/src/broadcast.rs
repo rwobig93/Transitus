@@ -17,7 +17,7 @@ use std::hash::Hash;
 
 use serde::{Deserialize, Serialize};
 
-use crate::button_bar::KeyToken;
+use crate::button_bar::{KeyToken, Piece};
 use crate::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use crate::storage::Versioned;
 
@@ -177,14 +177,33 @@ impl SendMode {
     /// are literal braces, anything else is sent as typed. A `{` or `}` that is none of these
     /// is an error, never sent by accident.
     pub fn encode_raw(text: &str) -> Result<Vec<u8>, RawError> {
-        let position = |at: usize| text[..at].chars().count() + 1;
         let mut bytes = Vec::with_capacity(text.len());
+        for piece in Self::raw_pieces(text)? {
+            match piece {
+                Piece::Text(text) => bytes.extend_from_slice(text.as_bytes()),
+                Piece::Key(key) => bytes.extend(key.bytes()),
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// What a session that takes keys rather than bytes (VNC) is sent: a line is its text and
+    /// an Enter press whatever the line ending, raw text is read as [`SendMode::encode_raw`] does.
+    pub fn pieces(self, text: &str) -> Result<Vec<Piece<'_>>, RawError> {
+        match self {
+            Self::Line(_) => Ok(vec![Piece::Text(text.into()), Piece::Key(KeyToken::Enter)]),
+            Self::Raw => Self::raw_pieces(text),
+        }
+    }
+
+    fn raw_pieces(text: &str) -> Result<Vec<Piece<'_>>, RawError> {
+        let position = |at: usize| text[..at].chars().count() + 1;
+        let mut pieces = Vec::new();
+        let mut run = String::new();
         let mut chars = text.char_indices().peekable();
         while let Some((at, c)) = chars.next() {
             match c {
-                '{' | '}' if chars.next_if(|&(_, next)| next == c).is_some() => {
-                    bytes.push(c as u8);
-                }
+                '{' | '}' if chars.next_if(|&(_, next)| next == c).is_some() => run.push(c),
                 '{' => {
                     let body = &text[at + 1..];
                     let end = body.find('}').ok_or(RawError::Unclosed(position(at)))?;
@@ -195,14 +214,20 @@ impl SendMode {
                         name: name.to_owned(),
                         position: position(at),
                     })?;
-                    bytes.extend(key.bytes());
+                    if !run.is_empty() {
+                        pieces.push(Piece::Text(std::mem::take(&mut run).into()));
+                    }
+                    pieces.push(Piece::Key(key));
                     while chars.next_if(|&(i, _)| i <= at + 1 + end).is_some() {}
                 }
                 '}' => return Err(RawError::UnmatchedClose(position(at))),
-                other => bytes.extend_from_slice(other.encode_utf8(&mut [0; 4]).as_bytes()),
+                other => run.push(other),
             }
         }
-        Ok(bytes)
+        if !run.is_empty() {
+            pieces.push(Piece::Text(run.into()));
+        }
+        Ok(pieces)
     }
 }
 
@@ -489,6 +514,46 @@ mod tests {
         );
         assert_eq!(raw("héllo ✓").expect("utf-8"), "héllo ✓".as_bytes());
         assert_eq!(raw("").expect("empty"), b"");
+    }
+
+    #[test]
+    fn a_line_is_its_text_and_an_enter_key_whatever_the_ending() {
+        for ending in LineEnding::ALL {
+            assert_eq!(
+                SendMode::Line(ending).pieces("ls -l").expect("line"),
+                [Piece::Text("ls -l".into()), Piece::Key(KeyToken::Enter)]
+            );
+        }
+        assert_eq!(
+            SendMode::Line(LineEnding::Cr)
+                .pieces("echo {key:up}")
+                .expect("braces are text in a line"),
+            [
+                Piece::Text("echo {key:up}".into()),
+                Piece::Key(KeyToken::Enter)
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_text_is_text_and_key_pieces_in_order() {
+        assert_eq!(
+            SendMode::Raw.pieces("q{key:esc}:w{{x}}{key:ctrl-c}"),
+            Ok(vec![
+                Piece::Text("q".into()),
+                Piece::Key(KeyToken::Esc),
+                Piece::Text(":w{x}".into()),
+                Piece::Key(KeyToken::Ctrl('c')),
+            ])
+        );
+        assert_eq!(SendMode::Raw.pieces(""), Ok(Vec::new()));
+        assert_eq!(
+            SendMode::Raw.pieces("{key:nope}"),
+            Err(RawError::UnknownKey {
+                name: "nope".to_owned(),
+                position: 1
+            })
+        );
     }
 
     #[test]

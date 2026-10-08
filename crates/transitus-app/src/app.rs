@@ -78,7 +78,7 @@ use crate::session::sftp::SessionSftp;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
 use crate::session_lock::{self, SessionLock, VaultAtStart};
-use crate::settings_screen::{self, SettingsModel};
+use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::updates::{self, Updates};
@@ -330,6 +330,7 @@ impl App {
         self.refresh_update_activity();
         if self.screen == Screen::Settings {
             self.settings.sync_updates(&self.updates);
+            self.sync_settings_panels();
         }
         Task::batch([task, self.sync_modal_keyboard()])
     }
@@ -375,6 +376,7 @@ impl App {
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
                 self.settings.update(message);
+                self.apply_settings_requests();
                 if local_api {
                     self.sync_local_api();
                 }
@@ -630,6 +632,34 @@ impl App {
         } else {
             task
         }
+    }
+
+    /// Carries out the panel changes the settings screen recorded.
+    fn apply_settings_requests(&mut self) {
+        for request in self.settings.take_requests() {
+            match request {
+                SettingsRequest::PanelTabTitles(on) => self.panels.set_edge_labels(on),
+                SettingsRequest::SendDefaults(defaults) => {
+                    if let Some(panel) = self
+                        .panels
+                        .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+                    {
+                        panel.set_defaults(defaults);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows the settings screen what the panels use now (the send panel's own line ending
+    /// choice also changes its default).
+    fn sync_settings_panels(&mut self) {
+        let send = self
+            .panels
+            .host::<CommandPanel>(&CommandPanel::panel_id())
+            .map(CommandPanel::defaults)
+            .unwrap_or_default();
+        self.settings.sync_panels(self.panels.edge_labels(), send);
     }
 
     /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
@@ -2177,6 +2207,90 @@ mod tests {
         let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
         assert_eq!(panel.notice(), Some(strings::command_sent(0, 1).as_str()));
         drop(app.view(app.windows.main_window()));
+    }
+
+    // ---- Settings rows owned by the panels ----
+
+    #[test]
+    fn the_panel_tab_titles_row_sets_the_edge_labels_and_saves_the_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let saved = || std::fs::read_to_string(dir.path().join("panel-layout.toml")).unwrap();
+        assert!(!app.panels.edge_labels());
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::PanelTabTitlesToggled(true),
+        ));
+
+        assert!(app.panels.edge_labels());
+        assert!(saved().contains("edge_labels = true"), "{}", saved());
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::PanelTabTitlesToggled(false),
+        ));
+        assert!(!app.panels.edge_labels());
+        assert!(saved().contains("edge_labels = false"), "{}", saved());
+    }
+
+    #[test]
+    fn the_send_defaults_rows_reach_the_send_panel_and_its_file() {
+        use transitus_core::broadcast::LineEnding;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = CommandPanel::panel_id();
+        app.panels
+            .host_mut::<CommandPanel>(&id)
+            .expect("registered")
+            .open(dir.path(), &dir.path().join("data"));
+
+        let mut settings = |message| {
+            let _ = app.update(Message::Settings(message));
+        };
+        settings(settings_screen::Message::SendLineEndingSelected(
+            LineEnding::CrLf,
+        ));
+        settings(settings_screen::Message::SendThresholdEdited(
+            "25".to_owned(),
+        ));
+        settings(settings_screen::Message::SendThresholdSubmitted);
+
+        let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
+        assert_eq!(
+            panel.defaults(),
+            command_panel::SendDefaults {
+                ending: LineEnding::CrLf,
+                threshold: 25
+            }
+        );
+        let saved = std::fs::read_to_string(dir.path().join(command_panel::PREFS_FILE)).unwrap();
+        assert!(
+            saved.contains("CrLf") && saved.contains("confirm_threshold = 25"),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn the_settings_screen_follows_a_line_ending_chosen_in_the_send_panel() {
+        use transitus_core::broadcast::LineEnding;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::Layout(layout::Message::Show(Screen::Settings)));
+        let ending = |app: &App| {
+            settings_screen::SettingsModel::rows(&app.settings)
+                .into_iter()
+                .find(|row| row.id == settings_screen::RowId::SendLineEnding)
+                .expect("row")
+                .value
+        };
+        assert_eq!(ending(&app), "CR");
+
+        let _ = app.update(Message::CommandPanel(command_panel::Message::EndingChosen(
+            LineEnding::Lf,
+        )));
+
+        assert_eq!(ending(&app), "LF");
     }
 
     // ---- Local automation API (8-3) ----

@@ -2827,6 +2827,40 @@ pub fn local_api_failed(reason: &str) -> String {
     format!("The local automation API could not start: {reason}")
 }
 
+// Settings screen: panels and sending, SSH host keys
+pub const SECTION_PANELS_SENDING: &str = "Panels and sending";
+pub const LABEL_PANEL_TAB_TITLES: &str = "Titles on panel tabs";
+pub const PANEL_TAB_TITLES_ENABLE: &str =
+    "Show each panel's name beside its icon on the left and right edges";
+pub const LABEL_SEND_LINE_ENDING: &str = "Line ending of sent lines";
+pub const NOTE_SEND_LINE_ENDING: &str =
+    "The send panel starts from this choice; raw sends add no line ending";
+pub const LABEL_SEND_CONFIRM_THRESHOLD: &str = "Ask before sending to more than";
+pub const NOTE_SEND_CONFIRM_THRESHOLD: &str = "A number of sessions from 1 to 1000";
+pub const SEND_THRESHOLD_PLACEHOLDER: &str = "Sessions";
+pub const NOTE_SEND_CONFIRM_THRESHOLD_INVALID: &str =
+    "Enter a whole number of sessions from 1 to 1000";
+pub const SECTION_SSH_HOST_KEYS: &str = "SSH host keys";
+pub const NOTE_HOST_KEYS_RESTART: &str =
+    "Host key settings apply to sessions opened after Transitus restarts";
+pub const LABEL_HOST_KEY_TOFU: &str = "Ask before trusting a new host";
+pub const NOTE_HOST_KEY_TOFU: &str =
+    "Default: Yes. No refuses hosts that are not in the known hosts list";
+pub const LABEL_HOST_KEY_STRICT_KEX: &str = "Require strict key exchange";
+pub const NOTE_HOST_KEY_STRICT_KEX: &str =
+    "Default: No, which only warns. Yes refuses servers that do not support it";
+pub const LABEL_HOST_KEY_LEGACY: &str = "Accept legacy host key algorithms";
+pub const NOTE_HOST_KEY_LEGACY: &str =
+    "Default: No. Yes accepts DSA, short RSA and SHA-1 ssh-rsa host keys";
+
+pub const fn host_key_choice_label(choice: Option<bool>) -> &'static str {
+    match choice {
+        None => "Default",
+        Some(true) => "Yes",
+        Some(false) => "No",
+    }
+}
+
 // Vault unlock
 pub const VAULT_LOCKED_BUTTON: &str = "Vault: locked";
 pub const VAULT_LOCK_BUTTON: &str = "Lock vault";

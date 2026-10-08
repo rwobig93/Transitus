@@ -215,6 +215,37 @@ impl Dispatch {
     }
 }
 
+/// The send panel's defaults the settings screen edits: the line ending a send starts from and
+/// the number of sessions above which a send waits for a confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendDefaults {
+    pub ending: LineEnding,
+    pub threshold: usize,
+}
+
+impl Default for SendDefaults {
+    fn default() -> Self {
+        let prefs = BroadcastPrefs::default();
+        Self {
+            ending: prefs.line_ending,
+            threshold: prefs.confirm_threshold,
+        }
+    }
+}
+
+impl SendDefaults {
+    /// The thresholds the settings screen accepts.
+    pub const THRESHOLDS: std::ops::RangeInclusive<usize> = 1..=1000;
+
+    /// A threshold typed by the user: a whole number inside [`Self::THRESHOLDS`].
+    pub fn parse_threshold(text: &str) -> Option<usize> {
+        text.trim()
+            .parse()
+            .ok()
+            .filter(|threshold| Self::THRESHOLDS.contains(threshold))
+    }
+}
+
 /// Where the panel keeps its files.
 struct Stores {
     prefs: SingletonStore<BroadcastPrefs>,
@@ -861,6 +892,21 @@ impl CommandPanel {
         .spacing(2.0)
         .into()
     }
+
+    /// The defaults a send starts from, as saved.
+    pub fn defaults(&self) -> SendDefaults {
+        SendDefaults {
+            ending: self.prefs.line_ending,
+            threshold: self.prefs.confirm_threshold,
+        }
+    }
+
+    /// Makes `defaults` the line ending and confirmation threshold from now on and saves them.
+    pub fn set_defaults(&mut self, defaults: SendDefaults) {
+        self.prefs.line_ending = defaults.ending;
+        self.prefs.confirm_threshold = defaults.threshold;
+        self.save_prefs();
+    }
 }
 
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
@@ -1369,6 +1415,42 @@ mod tests {
         let (mut panel, ..) = fake_tabs(1);
         panel.open(&config, &dir.path().join("data"));
         (panel, dir, config)
+    }
+
+    #[test]
+    fn new_defaults_are_saved_and_come_back_after_a_restart() {
+        let (mut panel, _dir, config) = stored_panel();
+        let defaults = SendDefaults {
+            ending: LineEnding::CrLf,
+            threshold: 9,
+        };
+
+        panel.set_defaults(defaults);
+
+        assert_eq!(panel.defaults(), defaults);
+        let saved = saved_prefs(&config);
+        assert!(saved.contains("CrLf"), "{saved}");
+        assert!(saved.contains("confirm_threshold = 9"), "{saved}");
+        let mut again = CommandPanel::new();
+        again.open(&config, &config);
+        assert_eq!(again.defaults(), defaults);
+        assert_eq!(again.mode(), SendMode::Line(LineEnding::CrLf));
+    }
+
+    #[test]
+    fn the_threshold_is_a_whole_number_from_1_to_1000() {
+        for (text, expected) in [
+            ("1", Some(1)),
+            (" 1000 ", Some(1000)),
+            ("0", None),
+            ("1001", None),
+            ("-3", None),
+            ("2.5", None),
+            ("many", None),
+            ("", None),
+        ] {
+            assert_eq!(SendDefaults::parse_threshold(text), expected, "{text:?}");
+        }
     }
 
     #[test]

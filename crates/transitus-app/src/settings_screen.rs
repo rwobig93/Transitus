@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Element, Length};
+use transitus_core::broadcast::LineEnding;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
     ThemeChoice, TimeWindow, UpdateMode, UserSettings, WindowMode,
@@ -30,6 +31,7 @@ use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
+use crate::panels::command_panel::SendDefaults;
 use crate::strings;
 use crate::theme::{ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
@@ -74,9 +76,29 @@ pub enum RowId {
     UpdateLastCheck,
     UpdateCheckNow,
     VaultIdleLock,
+    PanelTabTitles,
+    SendLineEnding,
+    SendConfirmThreshold,
+    HostKeyTofu,
+    HostKeyStrictKex,
+    HostKeyLegacy,
 }
 
 impl RowId {
+    /// The rows of the Panels and sending section, in display order.
+    const PANELS: [Self; 3] = [
+        Self::PanelTabTitles,
+        Self::SendLineEnding,
+        Self::SendConfirmThreshold,
+    ];
+
+    /// The rows of the SSH host keys section, in display order.
+    const HOST_KEYS: [Self; 3] = [
+        Self::HostKeyTofu,
+        Self::HostKeyStrictKex,
+        Self::HostKeyLegacy,
+    ];
+
     /// The rows of the Terminal input section, in display order.
     const TERMINAL_INPUT: [Self; 3] = [
         Self::CopyOnSelect,
@@ -348,6 +370,30 @@ impl std::fmt::Display for ClockChoice {
     }
 }
 
+/// A host key option: Default leaves the value to the layer below, Yes and No set it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostKeyChoice(Option<bool>);
+
+impl HostKeyChoice {
+    const ALL: [Self; 3] = [Self(None), Self(Some(true)), Self(Some(false))];
+}
+
+impl std::fmt::Display for HostKeyChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(strings::host_key_choice_label(self.0))
+    }
+}
+
+/// A change the app carries out for a preference another module owns. The screen only records
+/// it ([`SettingsModel::take_requests`]); it never reaches into the panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsRequest {
+    /// Show or hide the titles on the left and right panel edge tabs.
+    PanelTabTitles(bool),
+    /// New starting line ending and confirmation threshold of the send panel.
+    SendDefaults(SendDefaults),
+}
+
 /// What the screen shows for one setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -374,6 +420,9 @@ enum Edit {
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
     VaultIdleLock(Option<u32>),
+    HostKeyTofu(Option<bool>),
+    HostKeyStrictKex(Option<bool>),
+    HostKeyLegacy(Option<bool>),
 }
 
 impl Edit {
@@ -390,6 +439,9 @@ impl Edit {
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
+            Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
+            Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
+            Edit::HostKeyLegacy(_) => RowId::HostKeyLegacy,
         }
     }
 
@@ -406,6 +458,9 @@ impl Edit {
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
+            Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
+            Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
+            Edit::HostKeyLegacy(choice) => user.ssh_host_key.allow_legacy_hostkey_algos = *choice,
         }
     }
 }
@@ -434,6 +489,14 @@ pub enum Message {
     /// [`SettingsModel::take_check_request`].
     CheckForUpdates,
     VaultIdleLockSelected(IdleLockChoice),
+    /// The panel edge tab titles switch; the app applies it to the panels.
+    PanelTabTitlesToggled(bool),
+    SendLineEndingSelected(LineEnding),
+    SendThresholdEdited(String),
+    SendThresholdSubmitted,
+    HostKeyTofuSelected(HostKeyChoice),
+    HostKeyStrictKexSelected(HostKeyChoice),
+    HostKeyLegacySelected(HostKeyChoice),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -466,6 +529,14 @@ pub struct SettingsModel {
     updates: UpdateInfo,
     /// Check now was pressed and the app has not sent the check yet.
     check_request: bool,
+    /// What the panels show now, read from their owners ([`SettingsModel::sync_panels`]).
+    panel_tab_titles: bool,
+    send: SendDefaults,
+    threshold_draft: String,
+    /// The last submitted threshold was not a number from 1 to 1000.
+    threshold_invalid: bool,
+    /// Changes the app has to carry out for the panels.
+    requests: Vec<SettingsRequest>,
 }
 
 impl SettingsModel {
@@ -508,7 +579,29 @@ impl SettingsModel {
             window_mode_request: None,
             updates: UpdateInfo::default(),
             check_request: false,
+            panel_tab_titles: false,
+            send: SendDefaults::default(),
+            threshold_draft: SendDefaults::default().threshold.to_string(),
+            threshold_invalid: false,
+            requests: Vec::new(),
         }
+    }
+
+    /// Takes the panel changes the user made since the last call, in order; the app carries
+    /// them out.
+    pub fn take_requests(&mut self) -> Vec<SettingsRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// Shows what the panels currently use. A threshold being typed stays as typed until the
+    /// panel's value changes.
+    pub fn sync_panels(&mut self, tab_titles: bool, send: SendDefaults) {
+        self.panel_tab_titles = tab_titles;
+        if send.threshold != self.send.threshold {
+            self.threshold_draft = send.threshold.to_string();
+            self.threshold_invalid = false;
+        }
+        self.send = send;
     }
 
     /// Takes the Check now request, if the button was pressed while it was usable; the app then
@@ -584,6 +677,13 @@ impl SettingsModel {
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
+            // Panel preferences live in their own files, not in the settings file.
+            RowId::PanelTabTitles | RowId::SendLineEnding | RowId::SendConfirmThreshold => {
+                return RowState::Editable;
+            }
+            RowId::HostKeyTofu => self.locked.ssh_host_key_tofu,
+            RowId::HostKeyStrictKex => self.locked.ssh_host_key_strict_kex,
+            RowId::HostKeyLegacy => self.locked.ssh_host_key_legacy,
             RowId::UpdateChecks => self.locked.background_checks,
             RowId::UpdateMode | RowId::UpdateWindowStart | RowId::UpdateWindowEnd => {
                 switched_off = !self.effective.background_checks;
@@ -748,7 +848,88 @@ impl SettingsModel {
             strings::vault_idle_lock_label(self.effective.vault_idle_lock_minutes),
             None,
         )))
+        .chain(self.panel_rows())
+        .chain(self.host_key_rows())
         .collect()
+    }
+
+    /// The Panels and sending section.
+    fn panel_rows(&self) -> Vec<Row> {
+        let row = |id, label, value: String, note: Option<&'static str>| Row {
+            id,
+            label,
+            value,
+            state: self.row_state(id),
+            note,
+        };
+        vec![
+            row(
+                RowId::PanelTabTitles,
+                strings::LABEL_PANEL_TAB_TITLES,
+                strings::on_off_label(self.panel_tab_titles).to_owned(),
+                None,
+            ),
+            row(
+                RowId::SendLineEnding,
+                strings::LABEL_SEND_LINE_ENDING,
+                strings::line_ending_label(self.send.ending).to_owned(),
+                Some(strings::NOTE_SEND_LINE_ENDING),
+            ),
+            row(
+                RowId::SendConfirmThreshold,
+                strings::LABEL_SEND_CONFIRM_THRESHOLD,
+                self.send.threshold.to_string(),
+                Some(if self.threshold_invalid {
+                    strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID
+                } else {
+                    strings::NOTE_SEND_CONFIRM_THRESHOLD
+                }),
+            ),
+        ]
+    }
+
+    /// The SSH host keys section: the policy's value while the administrator sets one, else the
+    /// user's choice.
+    fn host_key_rows(&self) -> Vec<Row> {
+        let user = self.effective.ssh_host_key_user;
+        let admin = self.effective.ssh_host_key_admin;
+        let row = |id, label, user: Option<bool>, admin: Option<bool>, hint| {
+            let state = self.row_state(id);
+            Row {
+                id,
+                label,
+                value: strings::host_key_choice_label(admin.or(user)).to_owned(),
+                state,
+                note: Some(if state == RowState::AdminLocked {
+                    strings::LOCKED_BY_POLICY
+                } else {
+                    hint
+                }),
+            }
+        };
+        vec![
+            row(
+                RowId::HostKeyTofu,
+                strings::LABEL_HOST_KEY_TOFU,
+                user.tofu,
+                admin.tofu,
+                strings::NOTE_HOST_KEY_TOFU,
+            ),
+            row(
+                RowId::HostKeyStrictKex,
+                strings::LABEL_HOST_KEY_STRICT_KEX,
+                user.strict_kex_required,
+                admin.strict_kex_required,
+                strings::NOTE_HOST_KEY_STRICT_KEX,
+            ),
+            row(
+                RowId::HostKeyLegacy,
+                strings::LABEL_HOST_KEY_LEGACY,
+                user.allow_legacy_hostkey_algos,
+                admin.allow_legacy_hostkey_algos,
+                strings::NOTE_HOST_KEY_LEGACY,
+            ),
+        ]
     }
 
     /// The Updates section. While the administrator turned updates off it is a single line.
@@ -918,8 +1099,48 @@ impl SettingsModel {
                 return;
             }
             Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
+            Message::PanelTabTitlesToggled(on) => {
+                self.panel_tab_titles = on;
+                self.requests.push(SettingsRequest::PanelTabTitles(on));
+                return;
+            }
+            Message::SendLineEndingSelected(ending) => {
+                self.request_send_defaults(SendDefaults {
+                    ending,
+                    ..self.send
+                });
+                return;
+            }
+            Message::SendThresholdEdited(draft) => {
+                self.threshold_draft = draft;
+                self.threshold_invalid = false;
+                return;
+            }
+            Message::SendThresholdSubmitted => {
+                match SendDefaults::parse_threshold(&self.threshold_draft) {
+                    Some(threshold) => {
+                        self.threshold_invalid = false;
+                        self.request_send_defaults(SendDefaults {
+                            threshold,
+                            ..self.send
+                        });
+                    }
+                    None => self.threshold_invalid = true,
+                }
+                return;
+            }
+            Message::HostKeyTofuSelected(HostKeyChoice(choice)) => Edit::HostKeyTofu(choice),
+            Message::HostKeyStrictKexSelected(HostKeyChoice(choice)) => {
+                Edit::HostKeyStrictKex(choice)
+            }
+            Message::HostKeyLegacySelected(HostKeyChoice(choice)) => Edit::HostKeyLegacy(choice),
         };
         self.apply(edit);
+    }
+
+    fn request_send_defaults(&mut self, defaults: SendDefaults) {
+        self.send = defaults;
+        self.requests.push(SettingsRequest::SendDefaults(defaults));
     }
 
     /// Saves `edit` unless its row cannot be edited, then reloads the resolved settings.
@@ -998,7 +1219,15 @@ impl SettingsModel {
                 &RowId::TERMINAL_INPUT,
             ))
             .push(section(strings::SECTION_UPDATES, &RowId::UPDATES))
-            .push(section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]));
+            .push(section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]))
+            .push(section(strings::SECTION_PANELS_SENDING, &RowId::PANELS))
+            .push(
+                section(strings::SECTION_SSH_HOST_KEYS, &RowId::HOST_KEYS).push(
+                    text(strings::NOTE_HOST_KEYS_RESTART)
+                        .size(12)
+                        .style(secondary_text),
+                ),
+            );
 
         content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
         if themes.errors.is_empty() {
@@ -1137,6 +1366,43 @@ impl SettingsModel {
                 )
                 .into()
             }
+            (RowId::PanelTabTitles, true) => key_check(self.panel_tab_titles)
+                .label(strings::PANEL_TAB_TITLES_ENABLE)
+                .on_toggle(Message::PanelTabTitlesToggled)
+                .into(),
+            (RowId::SendLineEnding, true) => {
+                let choice = |value| Choice {
+                    value,
+                    label: strings::line_ending_label(value),
+                };
+                key_select(
+                    LineEnding::ALL.map(choice),
+                    Some(choice(self.send.ending)),
+                    |c| Message::SendLineEndingSelected(c.value),
+                )
+                .into()
+            }
+            (RowId::SendConfirmThreshold, true) => row![
+                text_input(strings::SEND_THRESHOLD_PLACEHOLDER, &self.threshold_draft)
+                    .on_input(Message::SendThresholdEdited)
+                    .on_submit(Message::SendThresholdSubmitted)
+                    .width(Length::Fixed(100.0)),
+                key_button(text(strings::BUTTON_APPLY)).on_press(Message::SendThresholdSubmitted),
+            ]
+            .spacing(8)
+            .into(),
+            (RowId::HostKeyTofu, true) => host_key_select(
+                self.effective.ssh_host_key_user.tofu,
+                Message::HostKeyTofuSelected,
+            ),
+            (RowId::HostKeyStrictKex, true) => host_key_select(
+                self.effective.ssh_host_key_user.strict_kex_required,
+                Message::HostKeyStrictKexSelected,
+            ),
+            (RowId::HostKeyLegacy, true) => host_key_select(
+                self.effective.ssh_host_key_user.allow_legacy_hostkey_algos,
+                Message::HostKeyLegacySelected,
+            ),
             _ => text(row.value.clone()).into(),
         };
 
@@ -1152,6 +1418,14 @@ impl SettingsModel {
     }
 }
 
+/// The Default / Yes / No list of a host key row, showing the user's own choice.
+fn host_key_select<'a>(
+    current: Option<bool>,
+    on_select: fn(HostKeyChoice) -> Message,
+) -> Element<'a, Message> {
+    key_select(HostKeyChoice::ALL, Some(HostKeyChoice(current)), on_select).into()
+}
+
 fn path_text(path: Option<&Path>) -> String {
     path.map(|p| p.display().to_string()).unwrap_or_default()
 }
@@ -1165,7 +1439,7 @@ fn resolve_defaults() -> EffectiveSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use transitus_core::settings::TerminalInputSettings;
+    use transitus_core::settings::{SshHostKeySettings, TerminalInputSettings};
 
     fn model_with(locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1829,6 +2103,215 @@ mod tests {
         assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
     }
 
+    fn sent_by(ending: LineEnding, threshold: usize) -> SendDefaults {
+        SendDefaults { ending, threshold }
+    }
+
+    #[test]
+    fn the_panel_rows_show_what_the_panels_use() {
+        let (mut model, _dir) = saving_model();
+        for (id, value) in [
+            (RowId::PanelTabTitles, "Off"),
+            (RowId::SendLineEnding, "CR"),
+            (RowId::SendConfirmThreshold, "5"),
+        ] {
+            let row = find(&model, id);
+            assert_eq!((row.value.as_str(), row.state), (value, RowState::Editable));
+        }
+
+        model.sync_panels(true, sent_by(LineEnding::CrLf, 12));
+
+        assert_eq!(find(&model, RowId::PanelTabTitles).value, "On");
+        assert_eq!(find(&model, RowId::SendLineEnding).value, "CR+LF");
+        assert_eq!(find(&model, RowId::SendConfirmThreshold).value, "12");
+    }
+
+    #[test]
+    fn each_panel_edit_makes_one_request_and_writes_no_settings_file() {
+        let (mut model, dir) = saving_model();
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+
+        model.update(Message::PanelTabTitlesToggled(true));
+        model.update(Message::SendLineEndingSelected(LineEnding::Lf));
+        model.update(Message::SendThresholdEdited(" 40 ".to_owned()));
+        model.update(Message::SendThresholdSubmitted);
+
+        assert_eq!(
+            model.take_requests(),
+            [
+                SettingsRequest::PanelTabTitles(true),
+                SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 5)),
+                SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 40)),
+            ]
+        );
+        assert!(model.take_requests().is_empty(), "a request is taken once");
+        assert_eq!(find(&model, RowId::PanelTabTitles).value, "On");
+        assert_eq!(find(&model, RowId::SendLineEnding).value, "LF");
+        assert_eq!(find(&model, RowId::SendConfirmThreshold).value, "40");
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn a_threshold_outside_1_to_1000_is_refused_with_a_message_until_it_is_fixed() {
+        let (mut model, _dir) = saving_model();
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+
+        for bad in ["0", "1001", "many", "", "2.5", "-1"] {
+            model.update(Message::SendThresholdEdited(bad.to_owned()));
+            model.update(Message::SendThresholdSubmitted);
+
+            let row = find(&model, RowId::SendConfirmThreshold);
+            assert_eq!(row.value, "5", "{bad:?} changes nothing");
+            assert_eq!(
+                row.note,
+                Some(strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID),
+                "{bad:?}"
+            );
+            assert!(model.take_requests().is_empty(), "{bad:?}");
+        }
+
+        model.update(Message::SendThresholdEdited("1000".to_owned()));
+        assert_eq!(
+            find(&model, RowId::SendConfirmThreshold).note,
+            Some(strings::NOTE_SEND_CONFIRM_THRESHOLD),
+            "typing again clears the message"
+        );
+        model.update(Message::SendThresholdSubmitted);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::SendDefaults(sent_by(LineEnding::Cr, 1000))]
+        );
+    }
+
+    #[test]
+    fn a_threshold_being_typed_survives_a_refresh_from_the_panel() {
+        let (mut model, _dir) = saving_model();
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.update(Message::SendThresholdEdited("7".to_owned()));
+
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.update(Message::SendThresholdSubmitted);
+
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::SendDefaults(sent_by(LineEnding::Cr, 7))]
+        );
+
+        // A change made in the panel itself replaces the draft.
+        model.sync_panels(false, sent_by(LineEnding::Lf, 20));
+        model.update(Message::SendThresholdSubmitted);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 20))]
+        );
+    }
+
+    #[test]
+    fn the_host_key_rows_start_on_default_and_each_choice_is_saved_and_reloaded() {
+        let (mut model, dir) = saving_model();
+        for id in RowId::HOST_KEYS {
+            let row = find(&model, id);
+            assert_eq!(
+                (row.value.as_str(), row.state),
+                ("Default", RowState::Editable)
+            );
+        }
+
+        model.update(Message::HostKeyTofuSelected(HostKeyChoice(Some(false))));
+        model.update(Message::HostKeyStrictKexSelected(HostKeyChoice(Some(true))));
+        model.update(Message::HostKeyLegacySelected(HostKeyChoice(Some(true))));
+
+        let expected = SshHostKeySettings {
+            tofu: Some(false),
+            strict_kex_required: Some(true),
+            allow_legacy_hostkey_algos: Some(true),
+        };
+        assert_eq!(model.effective().ssh_host_key_user, expected);
+        let reloaded = SettingsModel::load(dir.path());
+        assert_eq!(reloaded.effective().ssh_host_key_user, expected);
+        assert_eq!(find(&reloaded, RowId::HostKeyTofu).value, "No");
+        assert_eq!(find(&reloaded, RowId::HostKeyStrictKex).value, "Yes");
+
+        model.update(Message::HostKeyTofuSelected(HostKeyChoice(None)));
+        assert_eq!(model.effective().ssh_host_key_user.tofu, None);
+        assert_eq!(find(&model, RowId::HostKeyTofu).value, "Default");
+        assert!(model.take_requests().is_empty(), "no panel is involved");
+    }
+
+    #[test]
+    fn a_policy_locked_host_key_row_shows_the_policy_value_and_ignores_edits() {
+        let user = SshHostKeySettings {
+            tofu: Some(false),
+            strict_kex_required: Some(false),
+            allow_legacy_hostkey_algos: Some(true),
+        };
+        let admin = SshHostKeySettings {
+            tofu: Some(true),
+            strict_kex_required: Some(true),
+            allow_legacy_hostkey_algos: Some(false),
+        };
+        let none = HostKeyChoice(None);
+        for (locked_row, edit, policy_value) in [
+            (
+                RowId::HostKeyTofu,
+                Message::HostKeyTofuSelected(none),
+                "Yes",
+            ),
+            (
+                RowId::HostKeyStrictKex,
+                Message::HostKeyStrictKexSelected(none),
+                "Yes",
+            ),
+            (
+                RowId::HostKeyLegacy,
+                Message::HostKeyLegacySelected(none),
+                "No",
+            ),
+        ] {
+            let (mut model, dir) = model_with(LockedFields {
+                ssh_host_key_tofu: locked_row == RowId::HostKeyTofu,
+                ssh_host_key_strict_kex: locked_row == RowId::HostKeyStrictKex,
+                ssh_host_key_legacy: locked_row == RowId::HostKeyLegacy,
+                ..LockedFields::default()
+            });
+            model.effective.ssh_host_key_user = user;
+            model.effective.ssh_host_key_admin = admin;
+
+            model.update(edit);
+
+            assert_eq!(model.effective().ssh_host_key_user, user, "{locked_row:?}");
+            assert!(!settings_file_exists(&dir), "{locked_row:?} wrote the file");
+            for id in RowId::HOST_KEYS {
+                let row = find(&model, id);
+                if id == locked_row {
+                    assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
+                    assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY), "{id:?}");
+                    assert_eq!(row.value, policy_value, "{id:?} shows the policy value");
+                } else {
+                    assert_eq!(row.state, RowState::Editable, "{id:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_host_key_rows_cannot_be_edited_when_the_settings_failed_to_load() {
+        let (mut model, dir) = saving_model();
+        model.load_error = Some("unreadable".to_owned());
+
+        model.update(Message::HostKeyLegacySelected(HostKeyChoice(Some(true))));
+
+        assert_eq!(find(&model, RowId::HostKeyLegacy).state, RowState::Fixed);
+        assert_eq!(
+            model
+                .effective()
+                .ssh_host_key_user
+                .allow_legacy_hostkey_algos,
+            None
+        );
+        assert!(!settings_file_exists(&dir));
+    }
+
     #[test]
     fn with_checks_off_the_mode_rows_are_disabled_with_a_reason_and_check_now_still_works() {
         let (mut model, dir) = saving_model();
@@ -2282,11 +2765,16 @@ mod tests {
         /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the local
         /// API switch and the three terminal input switches.
         const BASE_CONTROLS: usize = 9;
-        /// The vault's idle lock list, the last control.
+        /// The vault's idle lock list.
         const VAULT_CONTROLS: usize = 1;
+        /// Then the panel tab titles switch, the send line ending list, the confirmation
+        /// threshold field with its Apply button, and the three host key lists.
+        const PANEL_CONTROLS: usize = 4;
+        const HOST_KEY_CONTROLS: usize = 3;
         /// Then the Updates section in Notify mode: the checks switch, the mode list and the
         /// Check now button.
-        const CONTROLS: usize = BASE_CONTROLS + 3 + VAULT_CONTROLS;
+        const CONTROLS: usize =
+            BASE_CONTROLS + 3 + VAULT_CONTROLS + PANEL_CONTROLS + HOST_KEY_CONTROLS;
         /// In Automatic mode the install window's two lists join them.
         const AUTO_CONTROLS: usize = CONTROLS + 2;
 
@@ -2380,6 +2868,35 @@ mod tests {
                 "{:?}",
                 messages[12]
             );
+            // The panel switch, the threshold field and its button do nothing on Down.
+            for at in [13, 15, 16] {
+                assert!(
+                    messages[at].is_empty(),
+                    "Down does nothing on control {at}: {:?}",
+                    messages[at]
+                );
+            }
+            assert!(
+                matches!(
+                    messages[14][..],
+                    [Message::SendLineEndingSelected(LineEnding::Lf)]
+                ),
+                "{:?}",
+                messages[14]
+            );
+            for (at, expected) in [(17, "Tofu"), (18, "StrictKex"), (19, "Legacy")] {
+                let ok = match (&messages[at][..], at) {
+                    ([Message::HostKeyTofuSelected(c)], 17)
+                    | ([Message::HostKeyStrictKexSelected(c)], 18)
+                    | ([Message::HostKeyLegacySelected(c)], 19) => c.0 == Some(true),
+                    _ => false,
+                };
+                assert!(
+                    ok,
+                    "Down picks Yes on the {expected} list: {:?}",
+                    messages[at]
+                );
+            }
         }
 
         #[test]
@@ -2425,6 +2942,16 @@ mod tests {
                 matches!(messages[11][..], [Message::CheckForUpdates]),
                 "{:?}",
                 messages[11]
+            );
+            assert!(
+                matches!(messages[13][..], [Message::PanelTabTitlesToggled(true)]),
+                "{:?}",
+                messages[13]
+            );
+            assert!(
+                matches!(messages[16][..], [Message::SendThresholdSubmitted]),
+                "{:?}",
+                messages[16]
             );
         }
 
@@ -2488,7 +3015,19 @@ mod tests {
             model.effective.updates_enabled = false;
             model.effective.background_checks = false;
 
-            assert_eq!(focusable(&model), BASE_CONTROLS + VAULT_CONTROLS);
+            assert_eq!(
+                focusable(&model),
+                BASE_CONTROLS + VAULT_CONTROLS + PANEL_CONTROLS + HOST_KEY_CONTROLS
+            );
+        }
+
+        #[test]
+        fn a_policy_locked_host_key_list_is_not_a_tab_stop() {
+            let (mut model, _dir) = first_options();
+            model.locked.ssh_host_key_strict_kex = true;
+            model.locked.ssh_host_key_legacy = true;
+
+            assert_eq!(focusable(&model), CONTROLS - 2);
         }
     }
 }

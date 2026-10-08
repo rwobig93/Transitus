@@ -260,7 +260,6 @@ impl Dock {
     }
 
     /// Turns the titles beside the icons of the left and right edge tabs on or off.
-    #[allow(dead_code, reason = "called through Panels::set_edge_labels")]
     pub fn set_edge_labels(&mut self, on: bool) {
         self.layout.edge_labels = on;
     }

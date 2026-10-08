@@ -70,9 +70,9 @@
     },
     "temp-dir": {
       "disposition": "accept",
-      "reason": "three unit tests, and the Python run directory (random name, 0700, create-new)",
+      "reason": "five unit tests, and the Python run directory (random name, 0700, create-new)",
       "files": {
-        "crates/transitus-app/src/dialogs/session_editor/protocol_tabs.rs": 1,
+        "crates/transitus-app/src/dialogs/session_editor/protocol_tabs.rs": 3,
         "crates/transitus-core/src/logging/init.rs": 1,
         "crates/transitus-script/src/python/run_dir.rs": 1,
         "crates/transitus-update/src/install/msi.rs": 1

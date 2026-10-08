@@ -31,7 +31,9 @@
 //! and store" and pressing it. On a changed host key focus starts on Close, Escape dismisses,
 //! Tab reaches Override and the fingerprint field (Shift+Tab from Close) has no Enter-to-submit,
 //! so replacing a stored key takes a deliberate press of the Override button (absent altogether
-//! under the 7-16 policy).
+//! under the 7-16 policy). The trusted X11 question works like the host key one: focus starts
+//! on "Do not forward", Escape denies, and allowing takes Tab to "Forward (trusted)" and a press.
+//! It is asked per connection, remembers nothing, and no answer (closed dialog, timeout) denies.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -46,7 +48,9 @@ use transitus_ssh::BoxFuture;
 use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPromptRequest, HostKeyPromptResponse, HostKeyPrompter,
 };
-use transitus_ssh::prompt::{AuthPrompter, PromptKind, PromptRequest, PromptResponse};
+use transitus_ssh::prompt::{
+    AuthPrompter, PromptKind, PromptRequest, PromptResponse, TrustedX11Request,
+};
 use zeroize::Zeroizing;
 
 use super::spec::ConnectSpec;
@@ -118,6 +122,12 @@ pub enum HubEvent {
         id: PromptId,
         request: Box<HostKeyPromptRequest>,
         reply: Reply<HostKeyPromptResponse>,
+    },
+    /// May the connection to this host forward trusted X11 (`true` allows)?
+    TrustedX11 {
+        id: PromptId,
+        request: Box<TrustedX11Request>,
+        reply: Reply<bool>,
     },
     /// A connection was refused because the host key changed (a notice; nothing waits).
     HostKeyChanged(Box<ChangedHostKey>),
@@ -200,6 +210,17 @@ impl AuthPrompter for PromptHub {
             PromptResponse::Cancelled,
         ))
     }
+
+    fn confirm_trusted_x11<'a>(&'a self, request: &'a TrustedX11Request) -> BoxFuture<'a, bool> {
+        Box::pin(self.ask(
+            |id, reply| HubEvent::TrustedX11 {
+                id,
+                request: Box::new(request.clone()),
+                reply,
+            },
+            false,
+        ))
+    }
 }
 
 impl HostKeyPrompter for PromptHub {
@@ -242,6 +263,11 @@ enum Pending {
         request: Box<HostKeyPromptRequest>,
         reply: Reply<HostKeyPromptResponse>,
     },
+    TrustedX11 {
+        id: PromptId,
+        request: Box<TrustedX11Request>,
+        reply: Reply<bool>,
+    },
     Changed {
         change: Box<ChangedHostKey>,
         typed: String,
@@ -266,13 +292,16 @@ impl Pending {
         match self {
             Self::Auth { reply, .. } => reply.is_closed(),
             Self::HostKey { reply, .. } => reply.is_closed(),
+            Self::TrustedX11 { reply, .. } => reply.is_closed(),
             Self::Changed { .. } | Self::Username { .. } | Self::Notice { .. } => false,
         }
     }
 
     fn id(&self) -> Option<PromptId> {
         match self {
-            Self::Auth { id, .. } | Self::HostKey { id, .. } => Some(*id),
+            Self::Auth { id, .. } | Self::HostKey { id, .. } | Self::TrustedX11 { id, .. } => {
+                Some(*id)
+            }
             _ => None,
         }
     }
@@ -288,6 +317,9 @@ impl Drop for Pending {
             Self::HostKey { reply, .. } => {
                 reply.send(HostKeyPromptResponse::Reject);
             }
+            Self::TrustedX11 { reply, .. } => {
+                reply.send(false);
+            }
             _ => {}
         }
     }
@@ -301,6 +333,8 @@ pub enum Message {
     Submit,
     Cancel,
     HostKey(HostKeyPromptResponse),
+    /// The answer to the trusted X11 question: `true` allows forwarding.
+    TrustedX11(bool),
     /// Replace the stored key with the changed one (after typing its fingerprint).
     Override,
     /// Close a notice or a changed-key dialog.
@@ -314,6 +348,7 @@ impl fmt::Debug for Message {
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
             Self::HostKey(answer) => write!(f, "HostKey({answer:?})"),
+            Self::TrustedX11(allow) => write!(f, "TrustedX11({allow})"),
             Self::Override => f.write_str("Override"),
             Self::Dismiss => f.write_str("Dismiss"),
         }
@@ -392,6 +427,9 @@ impl PromptQueue {
             }
             HubEvent::HostKey { id, request, reply } => {
                 self.push(Pending::HostKey { id, request, reply });
+            }
+            HubEvent::TrustedX11 { id, request, reply } => {
+                self.push(Pending::TrustedX11 { id, request, reply });
             }
             HubEvent::HostKeyChanged(change) => {
                 // One dialog per host: a reconnect that hits the same change replaces it.
@@ -512,6 +550,14 @@ impl PromptQueue {
                 reply.send(HostKeyPromptResponse::Reject);
                 (true, Outcome::Nothing)
             }
+            (Pending::TrustedX11 { reply, .. }, Message::TrustedX11(allow)) => {
+                reply.send(allow);
+                (true, Outcome::Nothing)
+            }
+            (Pending::TrustedX11 { reply, .. }, Message::Cancel) => {
+                reply.send(false);
+                (true, Outcome::Nothing)
+            }
             (Pending::Changed { typed, .. }, Message::Input(_, value)) => {
                 *typed = value;
                 (false, Outcome::Nothing)
@@ -575,6 +621,7 @@ impl PromptQueue {
                 request, answers, ..
             } => auth_view(request, answers),
             Pending::HostKey { request, .. } => host_key_view(request),
+            Pending::TrustedX11 { request, .. } => trusted_x11_view(request),
             Pending::Changed {
                 change,
                 typed,
@@ -632,6 +679,9 @@ impl PromptQueue {
             }
             Pending::HostKey { .. } => {
                 ModalKeys::new("host-key").cancel(Message::HostKey(HostKeyPromptResponse::Reject))
+            }
+            Pending::TrustedX11 { .. } => {
+                ModalKeys::new("trusted-x11").cancel(Message::TrustedX11(false))
             }
             Pending::Changed { .. } => ModalKeys::new("changed-host-key").cancel(Message::Dismiss),
             Pending::Username { .. } => ModalKeys::new("username")
@@ -743,6 +793,32 @@ fn host_key_view(request: &HostKeyPromptRequest) -> Element<'_, Message> {
             .spacing(8),
         )
         .into()
+}
+
+fn trusted_x11_view(request: &TrustedX11Request) -> Element<'_, Message> {
+    column![
+        text(strings::trusted_x11_title(
+            &clean_remote_text(&request.host, 255),
+            request.port
+        ))
+        .size(18),
+        text(request.warning),
+        row![
+            space::horizontal(),
+            // Deny has focus and is what Escape answers; forwarding means moving focus to the
+            // other button and pressing it. Nothing is remembered for the next connection.
+            key_button(text(strings::TRUSTED_X11_DENY))
+                .id(PROMPT_INPUT_ID)
+                .style(button::primary)
+                .on_press(Message::TrustedX11(false)),
+            key_button(text(strings::TRUSTED_X11_ALLOW))
+                .style(button::danger)
+                .on_press(Message::TrustedX11(true)),
+        ]
+        .spacing(8),
+    ]
+    .spacing(8)
+    .into()
 }
 
 fn changed_view<'a>(
@@ -1547,6 +1623,187 @@ mod tests {
             names(&ui.send(&[press(Named::Escape, false)], None)),
             ["Dismiss"]
         );
+    }
+
+    // ---- trusted X11 (17-91) ----
+
+    fn x11_request() -> TrustedX11Request {
+        TrustedX11Request {
+            host: "dest.example".into(),
+            port: 2222,
+            warning: transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING,
+        }
+    }
+
+    /// The question as a connection asks it and the dialog queue that shows it; the handle
+    /// resolves to the answer the connection gets (false when the dialog went away).
+    async fn x11_question() -> (PromptQueue, tokio::task::JoinHandle<bool>) {
+        let (hub, mut rx) = PromptHub::new();
+        let mut queue = PromptQueue::default();
+        let asking = tokio::spawn(async move { hub.confirm_trusted_x11(&x11_request()).await });
+        assert_eq!(
+            queue.on_hub(bounded(rx.recv()).await.expect("event")),
+            Outcome::Focus
+        );
+        (queue, asking)
+    }
+
+    /// Opens the dialog, lets `keys` press keys on it and hands the messages to the queue.
+    async fn ask_x11(
+        keys: impl FnOnce(&mut Ui<'_, Message>) -> Vec<Message>,
+    ) -> (Vec<String>, Option<bool>) {
+        let (mut queue, asking) = x11_question().await;
+        let sent = {
+            let mut ui = Ui::new(queue.view().expect("dialog shown"));
+            keys(&mut ui)
+        };
+        let printed = names(&sent);
+        for message in sent {
+            queue.update(message);
+        }
+        if queue.is_empty() {
+            (printed, Some(bounded(asking).await.expect("connection")))
+        } else {
+            (printed, None)
+        }
+    }
+
+    #[test]
+    fn the_trusted_x11_warning_shown_is_the_engines() {
+        assert_eq!(
+            strings::EDITOR_X11_TRUSTED_WARNING,
+            transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING
+        );
+        assert_eq!(x11_request().warning, strings::EDITOR_X11_TRUSTED_WARNING);
+        let title = strings::trusted_x11_title("dest.example", 2222);
+        assert_eq!(title, "Allow trusted X11 forwarding to dest.example:2222?");
+    }
+
+    #[tokio::test]
+    async fn the_trusted_x11_dialog_starts_on_do_not_forward_and_enter_denies() {
+        let (sent, answer) = ask_x11(|ui| {
+            ui.focus(PROMPT_INPUT_ID);
+            assert_eq!(ui.focused(), Some(focus_id()));
+            assert_eq!(ui.focused_position(), Some(0), "Do not forward is first");
+            assert_eq!(ui.focusables().len(), 2, "no remember checkbox");
+            ui.tap(Named::Enter)
+        })
+        .await;
+        assert_eq!(sent, ["TrustedX11(false)"]);
+        assert_eq!(answer, Some(false));
+    }
+
+    #[tokio::test]
+    async fn escape_denies_trusted_x11_from_every_focus() {
+        for tabs in [None, Some(0), Some(1)] {
+            let (sent, answer) = ask_x11(|ui| {
+                if let Some(tabs) = tabs {
+                    ui.focus(PROMPT_INPUT_ID);
+                    for _ in 0..tabs {
+                        ui.tab();
+                    }
+                    assert_eq!(ui.focused_position(), Some(tabs));
+                }
+                ui.send(&escape(), None)
+            })
+            .await;
+            assert_eq!(sent, ["TrustedX11(false)"], "Escape after {tabs:?} tabs");
+            assert_eq!(answer, Some(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn forwarding_trusted_x11_needs_focus_on_its_button_and_a_deliberate_press() {
+        let (sent, answer) = ask_x11(|ui| {
+            ui.focus(PROMPT_INPUT_ID);
+            ui.tab();
+            assert_eq!(ui.focused_position(), Some(1));
+            ui.tap(Named::Enter)
+        })
+        .await;
+        assert_eq!(sent, ["TrustedX11(true)"]);
+        assert_eq!(answer, Some(true));
+
+        // Enter with nothing focused has no default to fall back on.
+        let (sent, answer) = ask_x11(|ui| ui.tap(Named::Enter)).await;
+        assert!(sent.is_empty(), "published {sent:?}");
+        assert_eq!(answer, None);
+        let (queue, _asking) = x11_question().await;
+        let keys = queue.front_keys().expect("dialog shown");
+        assert!(keys.default_message().is_none());
+        assert!(keys.cancel_message().is_some(), "Escape still denies");
+    }
+
+    #[tokio::test]
+    async fn an_enter_held_down_cannot_answer_the_trusted_x11_question() {
+        let (sent, answer) = ask_x11(|ui| {
+            ui.focus(PROMPT_INPUT_ID);
+            let mut events: Vec<iced::Event> = (0..20).map(|_| press(Named::Enter, true)).collect();
+            events.push(crate::dialogs::keys::harness::release(Named::Enter));
+            ui.send(&events, None)
+        })
+        .await;
+        assert!(sent.is_empty(), "nothing was answered: {sent:?}");
+        assert_eq!(answer, None, "the question is still open");
+
+        // Even a Tab to the forward button and a held key do not press it.
+        let (sent, answer) = ask_x11(|ui| {
+            ui.focus(PROMPT_INPUT_ID);
+            ui.tab();
+            let events: Vec<iced::Event> = (0..20).map(|_| press(Named::Enter, true)).collect();
+            ui.send(&events, None)
+        })
+        .await;
+        assert!(sent.is_empty(), "nothing was answered: {sent:?}");
+        assert_eq!(answer, None);
+    }
+
+    #[tokio::test]
+    async fn closing_the_dialog_or_losing_the_connection_denies_trusted_x11() {
+        let (queue, asking) = x11_question().await;
+        drop(queue);
+        assert!(!bounded(asking).await.expect("connection"));
+
+        // A connection that stops waiting (its time ran out) takes the dialog away.
+        let (hub, mut rx) = PromptHub::new();
+        let mut queue = PromptQueue::default();
+        let request = x11_request();
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            hub.confirm_trusted_x11(&request),
+        );
+        let (answer, event) = tokio::join!(waited, bounded(rx.recv()));
+        assert!(answer.is_err(), "nobody answered");
+        queue.on_hub(event.expect("question"));
+        let withdrawn = bounded(rx.recv()).await.expect("withdrawn");
+        assert!(matches!(withdrawn, HubEvent::Withdrawn(_)));
+        queue.on_hub(withdrawn);
+        assert!(queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn trusted_x11_questions_of_two_connections_are_answered_one_at_a_time() {
+        let (hub, mut rx) = PromptHub::new();
+        let mut queue = PromptQueue::default();
+        let ask = |host: &str| {
+            let hub = hub.clone();
+            let request = TrustedX11Request {
+                host: host.into(),
+                ..x11_request()
+            };
+            tokio::spawn(async move { hub.confirm_trusted_x11(&request).await })
+        };
+        let first = ask("one.example");
+        queue.on_hub(bounded(rx.recv()).await.expect("first"));
+        let second = ask("two.example");
+        queue.on_hub(bounded(rx.recv()).await.expect("second"));
+        assert_eq!(queue.len(), 2);
+
+        queue.update(Message::TrustedX11(true));
+        assert!(bounded(first).await.expect("first"));
+        assert_eq!(queue.len(), 1, "the other question is still open");
+        queue.update(Message::TrustedX11(false));
+        assert!(!bounded(second).await.expect("second"));
     }
 
     #[tokio::test]

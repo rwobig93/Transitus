@@ -4,7 +4,7 @@ Audience: end users who want to run graphical programs on an SSH host and see th
 
 X11 forwarding is off by default and is turned on per session. When it is on, a graphical program started in the SSH session opens its window on your local screen
 
-Status: untrusted forwarding works when the session connects. Trusted forwarding needs a confirmation each time the session connects, which is not available yet: a session set to **Trusted** connects without X11 and its status bar says so; see [Forwarding](forwarding.md#limits)
+Status: untrusted forwarding works when the session connects. Trusted forwarding asks for your confirmation each time the session connects, see [Trusted mode](#trusted-mode)
 
 ## Quickstart
 
@@ -39,11 +39,22 @@ If the server cannot be reached, Transitus shows a warning naming the address it
 | Untrusted | Show windows and receive input for its own windows only - the X server blocks reading other windows and injecting keystrokes into them | Yes |
 | Trusted | Everything you can do in your X server: read the screen, capture keystrokes, control other windows | No |
 
-Trusted mode gives the remote host full access to your local X server for as long as the connection is open. Choose it only for hosts you fully control. It will need an explicit confirmation each time a session connects, and a warning is shown whenever a session uses it. That confirmation is not available yet, so a session set to **Trusted** connects without X11
-
 Untrusted mode needs the X SECURITY extension in your X server. Some servers do not have it, including XWayland. Without it the session runs with no X11 and a warning says untrusted forwarding is unavailable. Transitus never switches to trusted mode on its own
 
 In both modes the remote host only ever receives a random substitute for your X authentication cookie. Transitus swaps in the real one locally, so your real cookie never leaves your machine
+
+### Trusted mode
+
+Trusted mode gives the remote host full access to your local X server for as long as the connection is open. Choose it only for hosts you fully control
+
+Every time a session set to **Trusted** connects, and every time it reconnects, Transitus asks first:
+
+1. After you sign in, a dialog titled **Allow trusted X11 forwarding to host:port?** names the host the session connects to and repeats the warning. Nothing is sent to the host until you answer
+2. **Do not forward** is selected when the dialog opens, and Escape picks it too. Pressing Enter on the selected button denies. To allow, press Tab to **Forward (trusted)** and activate it
+3. If you allow, the session starts with trusted forwarding and the status bar shows the trusted-forwarding warning for as long as the session is open
+4. If you deny, or do not answer within 2 minutes, the session still connects but without X11, and the status bar says X11 forwarding was not enabled. Transitus never switches to untrusted forwarding in its place
+
+The answer is not remembered: the next connection asks again. If your administrator has turned X11 forwarding off, the session connects without X11 and you are not asked; see [SSH forwarding policy](../admin/ssh-forwarding-policy.md)
 
 ## Troubleshooting
 

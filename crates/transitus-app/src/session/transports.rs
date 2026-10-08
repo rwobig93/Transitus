@@ -14,9 +14,10 @@
 //!   else "Modern", each checked against the admin algorithm policy (see [`AlgorithmRules`]).
 //! - Auth: every available method, the session's auth method first (see [`AuthFactory`]);
 //!   Kerberos delegation only when the session (or the jump host's session) asks for it.
-//! - Agent forwarding, untrusted X11 forwarding and port forwards as the session asks, for the
-//!   destination only; trusted X11 is not started (its confirmation does not exist yet). Port
-//!   forwards start on every connect through [`SessionForwards`].
+//! - Agent forwarding, X11 forwarding and port forwards as the session asks, for the
+//!   destination only; trusted X11 asks the user before every connection (and reconnect) and
+//!   runs without X11 when not allowed. Port forwards start on every connect through
+//!   [`SessionForwards`].
 //! - SSH jump hosts use the destination's username (hops have no username in the model).
 
 use std::borrow::Cow;
@@ -28,7 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
     CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig,
-    SshAuthMethod, SshConfigProfile, SshConfigProfileId, X11Mode,
+    SshAuthMethod, SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::TypedStore;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
@@ -59,7 +60,7 @@ use transitus_ssh::signer::{KeySource, KeySpec, LocalKeySigner};
 use transitus_ssh::smartcard::SmartCardSigner;
 use transitus_ssh::transport::SshTransport;
 use transitus_ssh::verifier::HostKeyVerifier;
-use transitus_ssh::x11::{X11Environment, X11ForwardConfig, X11Forwarder};
+use transitus_ssh::x11::{TrustedPrompt, X11Environment, X11ForwardConfig, X11Forwarder};
 use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
 use transitus_vault::{EntryKind, Vault};
 
@@ -687,7 +688,7 @@ struct Destination {
     profile: Option<SshConfigProfileId>,
     custom: Option<InlineAlgorithms>,
     agent_forwarding: bool,
-    /// Untrusted X11 forwarding; `None` when off or when it cannot be used.
+    /// X11 forwarding (trusted ones ask first); `None` when off or when it cannot be used.
     x11: Option<X11Forwarder>,
 }
 
@@ -1050,29 +1051,26 @@ impl SystemConnector {
         if ssh.chain.is_some() {
             config.probe = self.env.chain_probe.clone();
         }
-        let mut warnings: Vec<Warning> = ssh
+        let warnings: Vec<Warning> = ssh
             .denied
             .iter()
             .map(|feature| Warning::ForwardingDenied(*feature))
             .collect();
-        match options.x11.mode {
-            X11Mode::Off => {}
-            X11Mode::Untrusted => {
-                // Trusted mode is never derived from this: it needs its own confirmation.
-                let x11 = X11Forwarder::deferred(
-                    X11ForwardConfig {
-                        trusted: false,
-                        trusted_confirmed: false,
-                        screen: options.x11.screen,
-                        display_override: options.x11.display_override.clone(),
-                    },
-                    X11Environment::from_process(),
-                    &config,
-                );
-                x11.attach(&mut config);
-                destination.x11 = Some(x11);
+        // Off, or taken out by the admin policy, never gets here with a mode.
+        if let Some(x11_config) = X11ForwardConfig::from_settings(&options.x11) {
+            let trusted = x11_config.trusted;
+            let mut x11 =
+                X11Forwarder::deferred(x11_config, X11Environment::from_process(), &config);
+            if trusted {
+                // Trusted mode is never on by itself: every connection asks the user first.
+                x11 = x11.with_trusted_prompt(TrustedPrompt::new(
+                    self.env.prompter.clone(),
+                    ssh.host.as_str(),
+                    ssh.port,
+                ));
             }
-            X11Mode::Trusted => warnings.push(Warning::X11TrustedNotConfirmed),
+            x11.attach(&mut config);
+            destination.x11 = Some(x11);
         }
         let request = destination.request(
             SessionRequest::shell(PtyRequest {
@@ -1255,7 +1253,7 @@ impl Connector for SystemConnector {
 mod tests {
     use transitus_core::model::{
         FolderId, ProtocolConfig, Session, SessionId, SshSessionConfig, SshSessionOptions,
-        TerminalSettings, TransferMode, X11Settings,
+        TerminalSettings, TransferMode, X11Mode, X11Settings,
     };
     use transitus_ssh::forward::ForwardPolicy;
     use transitus_ssh::verifier::PinnedHostKeys;

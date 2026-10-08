@@ -23,6 +23,9 @@ use super::{
     connect, is_connected, refusal, rules, saved, states_until, system_harness,
     system_harness_with, wait_for_screen,
 };
+use transitus_ssh::x11::X11ForwardConfig;
+
+use crate::session::prompt::Message as PromptMessage;
 use crate::session::test_support::{FakeXServer, bounded, wait_until};
 use crate::session::transports::AlgorithmRules;
 
@@ -390,20 +393,129 @@ async fn untrusted_x11_without_a_local_server_warns_and_the_shell_works() {
     assert!(logged(&server, "x11-req:").is_empty());
 }
 
+const X11_NOT_ALLOWED: Warning = Warning::Ssh(SshWarning::X11TrustedNotAllowed);
+const X11_TRUSTED: Warning = Warning::Ssh(SshWarning::X11TrustedForwardingEnabled);
+
+fn trusted_x11_requests(server: &SshServer) -> usize {
+    logged(server, "x11-req:").len()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn trusted_x11_connects_without_x11_and_says_so() {
+async fn trusted_x11_is_requested_only_after_the_user_allows_it() {
     let server = SshServer::start().await;
     let x = FakeXServer::start().await;
     let mut h = system_harness(Some(&server), FakeBackend::new());
     let options = x11(X11Mode::Trusted, format!("tcp:127.0.0.1:{}", x.port));
 
     let tab = connect(&mut h, spec_with(&server, options));
+    h.pump_until(|h| !h.x11_asked.is_empty()).await;
 
-    assert!(warnings(&h, tab).contains(&Warning::X11TrustedNotConfirmed));
+    // The question names the destination and carries the engine's warning; nothing is sent yet.
+    let [asked] = &h.x11_asked[..] else {
+        panic!("{:?}", h.x11_asked);
+    };
+    assert_eq!(asked.host, "127.0.0.1");
+    assert_eq!(asked.port, server.addr.port());
+    assert_eq!(asked.warning, X11ForwardConfig::TRUSTED_WARNING);
+    assert_eq!(trusted_x11_requests(&server), 0, "waiting for the answer");
+    assert!(x.trust_levels().is_empty());
+    assert_ne!(h.sessions.state(tab), Some(&ConnectionState::Connected));
+
+    h.prompt(PromptMessage::TrustedX11(true));
     states_until(&mut h, tab, is_connected).await;
     wait_for_screen(&mut h, tab, "welcome").await;
-    assert!(logged(&server, "x11-req:").is_empty(), "no X11 at all");
-    assert!(x.trust_levels().is_empty(), "the X server was not touched");
+
+    assert_eq!(trusted_x11_requests(&server), 1);
+    assert!(
+        x.trust_levels().is_empty(),
+        "trusted: no restricted authorization was generated"
+    );
+    let shown = warnings(&h, tab);
+    assert!(shown.contains(&X11_TRUSTED), "{shown:?}");
+    assert!(!shown.contains(&X11_NOT_ALLOWED), "{shown:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn declining_trusted_x11_connects_without_any_x11_and_says_so() {
+    let server = SshServer::start().await;
+    let x = FakeXServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    h.x11_answer = Some(false);
+    let options = x11(X11Mode::Trusted, format!("tcp:127.0.0.1:{}", x.port));
+
+    let tab = connected(&mut h, spec_with(&server, options)).await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+    h.pump_until(|h| warnings(h, tab).contains(&X11_NOT_ALLOWED))
+        .await;
+
+    assert_eq!(h.x11_asked.len(), 1);
+    assert_eq!(trusted_x11_requests(&server), 0, "no X11 at all");
+    assert!(
+        x.trust_levels().is_empty(),
+        "and no untrusted fallback: the X server was not touched"
+    );
+    assert!(!warnings(&h, tab).contains(&X11_TRUSTED));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_asks_the_trusted_x11_question_again() {
+    let server = SshServer::start().await;
+    let x = FakeXServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    h.x11_answer = Some(true);
+    let options = x11(X11Mode::Trusted, format!("tcp:127.0.0.1:{}", x.port));
+
+    let tab = connected(&mut h, spec_with(&server, options)).await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+    assert_eq!(h.x11_asked.len(), 1);
+    assert_eq!(trusted_x11_requests(&server), 1);
+
+    h.sessions.disconnect(tab);
+    h.x11_answer = Some(false);
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    h.pump_until(|h| warnings(h, tab).contains(&X11_NOT_ALLOWED))
+        .await;
+
+    assert_eq!(h.x11_asked.len(), 2, "the first allow was not remembered");
+    assert_eq!(
+        trusted_x11_requests(&server),
+        1,
+        "nothing new was requested"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trusted_x11_questions_of_two_tabs_are_separate() {
+    let server = SshServer::start().await;
+    let x = FakeXServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let options = x11(X11Mode::Trusted, format!("tcp:127.0.0.1:{}", x.port));
+
+    let first = connect(&mut h, spec_with(&server, options.clone()));
+    let second = connect(&mut h, spec_with(&server, options));
+    h.pump_until(|h| h.x11_asked.len() == 2).await;
+    assert_eq!(h.sessions.prompts.len(), 2, "one dialog per connection");
+    assert_eq!(trusted_x11_requests(&server), 0);
+
+    // The first dialog on screen is answered; the other connection keeps waiting.
+    h.prompt(PromptMessage::TrustedX11(true));
+    assert_eq!(h.sessions.prompts.len(), 1);
+    wait_until(|| trusted_x11_requests(&server) == 1).await;
+
+    h.prompt(PromptMessage::TrustedX11(false));
+    assert!(h.sessions.prompts.is_empty());
+    h.pump_until(|h| {
+        let tabs_with = |warning: &Warning| {
+            [first, second]
+                .iter()
+                .filter(|tab| warnings(h, **tab).contains(warning))
+                .count()
+        };
+        tabs_with(&X11_TRUSTED) == 1 && tabs_with(&X11_NOT_ALLOWED) == 1
+    })
+    .await;
+    assert_eq!(trusted_x11_requests(&server), 1, "only the allowed tab");
 }
 
 // ---- Custom algorithms under the admin policy ----

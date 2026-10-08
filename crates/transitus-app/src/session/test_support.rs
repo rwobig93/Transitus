@@ -19,6 +19,7 @@ use transitus_core::settings::{EffectiveSettings, LockedFields, WindowMode};
 use transitus_proto::transport::{
     ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
 };
+use transitus_ssh::prompt::TrustedX11Request;
 use transitus_ssh::russh;
 use transitus_ssh::russh::keys::ssh_key::Algorithm;
 use transitus_ssh::russh::keys::{PrivateKey, PublicKey};
@@ -773,6 +774,11 @@ pub struct Harness {
     /// host keys.
     hub: Option<mpsc::UnboundedReceiver<HubEvent>>,
     password: Option<String>,
+    /// How the trusted X11 question is answered: `Some(allow)` presses that button, `None`
+    /// leaves the dialog open.
+    pub x11_answer: Option<bool>,
+    /// Every trusted X11 question asked so far.
+    pub x11_asked: Vec<TrustedX11Request>,
     /// Auth prompts answered so far.
     pub prompts_answered: usize,
     pub dir: tempfile::TempDir,
@@ -799,6 +805,8 @@ impl Harness {
             locked,
             hub: None,
             password: None,
+            x11_answer: None,
+            x11_asked: Vec::new(),
             prompts_answered: 0,
             dir,
         }
@@ -815,7 +823,8 @@ impl Harness {
         self
     }
 
-    fn prompt(&mut self, message: super::prompt::Message) {
+    /// Presses a button of the dialog on screen.
+    pub fn prompt(&mut self, message: super::prompt::Message) {
         let _ = self.sessions.update(
             super::Message::Prompt(message),
             &self.effective,
@@ -833,6 +842,14 @@ impl Harness {
             }
         }
         for event in events {
+            if let HubEvent::TrustedX11 { request, .. } = &event {
+                self.x11_asked.push((**request).clone());
+                self.hub(event);
+                if let Some(allow) = self.x11_answer {
+                    self.prompt(Prompt::TrustedX11(allow));
+                }
+                continue;
+            }
             let answer = match &event {
                 HubEvent::Auth { .. } => Some(self.password.clone()),
                 HubEvent::HostKey { .. } => None,

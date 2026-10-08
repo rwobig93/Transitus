@@ -21,7 +21,11 @@
 //!   gives the remote host full access to the local X server for as long as the connection
 //!   lives. It needs an explicit confirmation flag and emits
 //!   [`SshWarning::X11TrustedForwardingEnabled`] whenever it is requested; the UI must show
-//!   [`X11ForwardConfig::TRUSTED_WARNING`] before setting the flag.
+//!   [`X11ForwardConfig::TRUSTED_WARNING`] before setting the flag. A caller that cannot
+//!   decide up front gives the forwarder a [`TrustedPrompt`]
+//!   ([`X11Forwarder::with_trusted_prompt`]): it is asked before every `x11-req`, so each
+//!   connection and reconnect needs its own allow, and a refusal or timeout means no X11 at all
+//!   ([`SshWarning::X11TrustedNotAllowed`]), never untrusted forwarding.
 //!
 //! # Wiring
 //!
@@ -53,7 +57,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use russh::client::Msg;
@@ -75,6 +79,7 @@ use crate::client::SshConnectConfig;
 use crate::error::SshError;
 use crate::events::{SshEvent, SshWarning};
 use crate::handler::{InboundChannelKind, InboundChannels, SessionShared};
+use crate::prompt::{AuthPrompter, TrustedX11Request};
 use crate::pty::wait_reply;
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 
@@ -87,6 +92,8 @@ pub const MAX_RELAYED_CHANNELS: usize = 64;
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound on the local X server handshake and SECURITY exchange.
 const LOCAL_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the user has to answer the trusted forwarding question; no answer refuses.
+pub const TRUSTED_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Bound on the revoke write at teardown.
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long [`X11Forwarder::close`] waits for relays to end.
@@ -164,6 +171,8 @@ struct Arm {
     state: Result<Ready, X11Error>,
     /// The cookie the remote host is given; never the server's.
     fake_cookie: Zeroizing<[u8; COOKIE_LEN]>,
+    /// Relays use the user's own cookie (confirmed trusted mode).
+    trusted: bool,
     /// A session asked the server for X11 on this arm.
     requested: AtomicBool,
     closed: watch::Sender<bool>,
@@ -235,6 +244,46 @@ impl Arm {
     }
 }
 
+/// Asks the user before every trusted `x11-req` of a forwarder whose config is trusted but
+/// unconfirmed; see [`X11Forwarder::with_trusted_prompt`].
+#[derive(Clone)]
+pub struct TrustedPrompt {
+    prompter: Arc<dyn AuthPrompter>,
+    request: TrustedX11Request,
+    timeout: Duration,
+}
+
+impl TrustedPrompt {
+    /// Asks `prompter` about the destination `host:port`, giving up (and refusing) after
+    /// [`TRUSTED_PROMPT_TIMEOUT`].
+    pub fn new(prompter: Arc<dyn AuthPrompter>, host: impl Into<String>, port: u16) -> Self {
+        Self {
+            prompter,
+            request: TrustedX11Request {
+                host: host.into(),
+                port,
+                warning: X11ForwardConfig::TRUSTED_WARNING,
+            },
+            timeout: TRUSTED_PROMPT_TIMEOUT,
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// `true` only when the user allowed trusted forwarding in time.
+    async fn allowed(&self) -> bool {
+        tokio::time::timeout(
+            self.timeout,
+            self.prompter.confirm_trusted_x11(&self.request),
+        )
+        .await
+        .unwrap_or(false)
+    }
+}
+
 /// Everything needed to build an [`Arm`], kept so a reconnect can build the next one.
 struct Plan {
     config: X11ForwardConfig,
@@ -253,11 +302,21 @@ impl Plan {
         }
     }
 
+    /// The config an arm is built from: `confirmed` is the user's allow for this connection.
+    fn config_for(&self, confirmed: bool) -> X11ForwardConfig {
+        if confirmed {
+            self.config.clone().confirm_trusted()
+        } else {
+            self.config.clone()
+        }
+    }
+
     /// An arm that never accepts a channel, so the first `x11-req` builds a real one.
     fn idle_arm(&self) -> Arm {
         Arm {
             state: Err(X11Error::Closed),
             fake_cookie: Zeroizing::new([0u8; COOKIE_LEN]),
+            trusted: self.config.trusted_mode(),
             requested: AtomicBool::new(false),
             closed: watch::channel(true).0,
             active: AtomicUsize::new(0),
@@ -268,15 +327,17 @@ impl Plan {
 
     /// Builds a fresh arm: resolves and checks the local server and, for untrusted mode,
     /// obtains the untrusted cookie. A problem is kept as the arm's state.
-    async fn build_arm(&self) -> Arm {
+    async fn build_arm(&self, confirmed: bool) -> Arm {
+        let config = self.config_for(confirmed);
         let mut fake_cookie = Zeroizing::new([0u8; COOKIE_LEN]);
         let state = match getrandom::fill(&mut fake_cookie[..]) {
             Err(_) => Err(X11Error::Random),
-            Ok(()) => self.prepare().await,
+            Ok(()) => self.prepare(&config).await,
         };
         Arm {
             state,
             fake_cookie,
+            trusted: config.trusted_mode(),
             requested: AtomicBool::new(false),
             closed: watch::channel(false).0,
             active: AtomicUsize::new(0),
@@ -285,8 +346,7 @@ impl Plan {
         }
     }
 
-    async fn prepare(&self) -> Result<Ready, X11Error> {
-        let config = &self.config;
+    async fn prepare(&self, config: &X11ForwardConfig) -> Result<Ready, X11Error> {
         if config.trusted && !config.trusted_confirmed {
             return Err(X11Error::TrustedNotConfirmed);
         }
@@ -336,6 +396,8 @@ struct Inner {
     arm: StdMutex<Arc<Arm>>,
     /// Serializes replacing the arm.
     rearm: Mutex<()>,
+    /// Asked before every `x11-req` of a trusted, unconfirmed config.
+    prompt: OnceLock<TrustedPrompt>,
 }
 
 impl Inner {
@@ -347,14 +409,15 @@ impl Inner {
     }
 
     /// The arm a new `x11-req` belongs to: the current one while it is live, otherwise a
-    /// fresh one (the previous connection ended, or setup failed and may work now).
-    async fn arm_for_request(&self) -> Arc<Arm> {
+    /// fresh one (the previous connection ended, or setup failed and may work now). `confirmed`
+    /// is the user's allow for trusted forwarding on this connection.
+    async fn arm_for_request(&self, confirmed: bool) -> Arc<Arm> {
         let _serial = self.rearm.lock().await;
         let current = self.current();
         if current.ready().is_some() && !current.is_closed() {
             return current;
         }
-        let fresh = Arc::new(self.plan.build_arm().await);
+        let fresh = Arc::new(self.plan.build_arm(confirmed).await);
         *self
             .arm
             .lock()
@@ -417,7 +480,7 @@ impl X11Forwarder {
 
     async fn build(config: X11ForwardConfig, source: Source, connect: &SshConnectConfig) -> Self {
         let plan = Plan::new(config, source, connect);
-        let first = Arc::new(plan.build_arm().await);
+        let first = Arc::new(plan.build_arm(false).await);
         Self::with_arm(plan, first)
     }
 
@@ -427,6 +490,7 @@ impl X11Forwarder {
                 plan,
                 arm: StdMutex::new(first),
                 rearm: Mutex::new(()),
+                prompt: OnceLock::new(),
             }),
         }
     }
@@ -449,7 +513,24 @@ impl X11Forwarder {
 
     /// Whether this forwarder relays with the user's own cookie (confirmed trusted mode).
     pub fn is_trusted(&self) -> bool {
-        self.inner.plan.config.trusted_mode()
+        self.inner.current().trusted
+    }
+
+    /// Makes a trusted, unconfirmed config ask `prompt` before every `x11-req` instead of being
+    /// unavailable: only an explicit allow enables trusted forwarding for that connection
+    /// (nothing is remembered, a reconnect asks again); a refusal or timeout runs the session
+    /// without X11 and emits [`SshWarning::X11TrustedNotAllowed`]. Has no effect once set, or on
+    /// a config that is not trusted.
+    pub fn with_trusted_prompt(self, prompt: TrustedPrompt) -> Self {
+        let _ = self.inner.prompt.set(prompt);
+        self
+    }
+
+    /// The prompt to run for the next request, when the config is trusted but unconfirmed.
+    fn pending_prompt(&self) -> Option<&TrustedPrompt> {
+        let config = &self.inner.plan.config;
+        let prompt = self.inner.prompt.get()?;
+        (config.trusted && !config.trusted_confirmed).then_some(prompt)
     }
 
     /// The local server channels are relayed to, if one was found.
@@ -490,13 +571,27 @@ impl X11Forwarder {
         timeout: Duration,
         pending: &mut VecDeque<ChannelMsg>,
     ) -> Result<(), SshError> {
-        let arm = self.inner.arm_for_request().await;
+        // Before the local server is contacted or anything is sent: no answer means no X11.
+        let confirmed = match self.pending_prompt() {
+            None => false,
+            Some(prompt) if prompt.allowed().await => true,
+            Some(_) => {
+                tracing::warn!("trusted X11 forwarding was not allowed for this session");
+                let _ = self
+                    .inner
+                    .plan
+                    .events
+                    .send(SshEvent::Warning(SshWarning::X11TrustedNotAllowed));
+                return Ok(());
+            }
+        };
+        let arm = self.inner.arm_for_request(confirmed).await;
         if let Err(err) = &arm.state {
             tracing::warn!(reason = %err, "X11 forwarding unavailable");
             arm.warn(SshWarning::X11ForwardingUnavailable(err.to_string()));
             return Ok(());
         }
-        if self.is_trusted() {
+        if arm.trusted {
             tracing::warn!("trusted X11 forwarding requested for this session");
             arm.warn(SshWarning::X11TrustedForwardingEnabled);
         }

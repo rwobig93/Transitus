@@ -52,9 +52,6 @@ pub enum Warning {
     SessionLog { error: String },
     /// A port forward of the session did not start (bound port, policy, server refusal, ...).
     Forward { forward: String, error: String },
-    /// The session asks for trusted X11, whose per-connection confirmation does not exist yet;
-    /// it connects without X11 rather than falling back to untrusted.
-    X11TrustedNotConfirmed,
     /// The admin policy turned a forwarding feature of the session off; it connects without it.
     ForwardingDenied(ForwardingFeature),
 }
@@ -610,11 +607,19 @@ mod tests {
             error: "could not bind".into(),
         };
         assert!(warning.text().contains("L [::1]:auto -> db:5432"));
-        assert!(
-            Warning::X11TrustedNotConfirmed
-                .text()
-                .contains("without X11")
-        );
+    }
+
+    #[test]
+    fn a_declined_trusted_x11_question_stays_in_the_bar_once_per_connection() {
+        let mut status = SessionStatus::new(Protocol::Ssh, "router:22");
+        let declined = SshEvent::Warning(SshWarning::X11TrustedNotAllowed);
+        status.on_ssh_event(&declined);
+        status.on_ssh_event(&declined);
+        let [warning] = status.warnings() else {
+            panic!("{:?}", status.warnings());
+        };
+        assert_eq!(*warning, Warning::Ssh(SshWarning::X11TrustedNotAllowed));
+        assert!(warning.text().contains("X11 forwarding was not enabled"));
     }
 
     #[test]

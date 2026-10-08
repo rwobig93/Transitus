@@ -1862,9 +1862,6 @@ pub fn session_warning(warning: &SessionWarning) -> String {
         SessionWarning::Forward { forward, error } => {
             format!("Warning: the port forward {forward} did not start: {error}")
         }
-        SessionWarning::X11TrustedNotConfirmed => "Warning: trusted X11 forwarding needs a \
-            confirmation that is not available yet, so this session runs without X11"
-            .to_owned(),
         SessionWarning::ForwardingDenied(feature) => forwarding_denied(*feature).to_owned(),
     }
 }
@@ -1903,6 +1900,9 @@ fn ssh_warning(warning: &SshWarning) -> String {
             "Warning: {}",
             transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING
         ),
+        SshWarning::X11TrustedNotAllowed => "Warning: X11 forwarding was not enabled; trusted \
+            forwarding was not allowed for this connection"
+            .to_owned(),
         SshWarning::X11ForwardingRefused => "Warning: the server refused X11 forwarding".to_owned(),
         SshWarning::X11ChannelRejected(reason) => {
             format!("Warning: an X11 connection was refused: {reason}")
@@ -1971,6 +1971,13 @@ pub const HOSTKEY_OVERRIDE_ADVICE: &str = "The connection was refused. Someone m
     and type its SHA256 fingerprint below.";
 pub const HOSTKEY_OVERRIDE_PLACEHOLDER: &str = "SHA256:...";
 pub const HOSTKEY_OVERRIDE: &str = "Trust the new key";
+
+pub const TRUSTED_X11_DENY: &str = "Do not forward";
+pub const TRUSTED_X11_ALLOW: &str = "Forward (trusted)";
+
+pub fn trusted_x11_title(host: &str, port: u16) -> String {
+    format!("Allow trusted X11 forwarding to {host}:{port}?")
+}
 
 pub fn hostkey_unknown_intro(host: &str, port: u16) -> String {
     format!("The authenticity of {host} port {port} cannot be established.")

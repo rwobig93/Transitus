@@ -37,5 +37,5 @@ The Windows templates group the four policies under **Transitus > SSH forwarding
 ## Not covered
 
 - Per-host allow lists: a switch applies to every SSH session
-- The trusted X11 confirmation, which is a separate per-connection step
+- The trusted X11 confirmation, which is a separate per-connection step; with X11 forwarding turned off by the policy users are not asked
 - SFTP, SCP and the rest of the SSH session are not affected

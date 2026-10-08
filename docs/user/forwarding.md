@@ -11,7 +11,7 @@ Transitus forwards local, remote and dynamic (SOCKS5) ports, X11 and the SSH age
 | Local forward (`-L`) | Yes | Yes |
 | Remote forward (`-R`) | Yes | Yes |
 | Dynamic forward, SOCKS5 (`-D`) | Yes | Yes, except one that requires SOCKS credentials, see [Limits](#limits) |
-| X11 forwarding, see [X11 forwarding](x11-forwarding.md) | Yes | Untrusted mode only, see [Limits](#limits) |
+| X11 forwarding, see [X11 forwarding](x11-forwarding.md) | Yes | Yes, trusted mode after a confirmation on every connection |
 | Agent forwarding | Yes | Yes |
 | Jump hosts and proxies | Yes, the **Jump host** field of the [session dialog](sessions.md#jump-hosts-and-proxies) | Yes |
 
@@ -51,5 +51,4 @@ X11 forwarding is untrusted by default, with a substitute cookie: see [X11 forwa
 ## Limits
 
 - A dynamic forward with **Require a SOCKS user name and password** does not start: Transitus does not store SOCKS credentials and cannot ask for them yet, and it never starts such a forward open. The status bar names it in a warning
-- **Trusted** X11 needs a confirmation each time the session connects, which is not available yet. Until it is, a session set to **Trusted** connects without X11 and the status bar says so. It never falls back to untrusted on its own
 - There is no panel to add or remove forwards while a session is connected

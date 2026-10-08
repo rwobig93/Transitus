@@ -303,9 +303,15 @@ async fn turning_x11_off_requests_no_x11_in_either_mode_and_says_so() {
 
     for mode in [X11Mode::Untrusted, X11Mode::Trusted] {
         let mut h = harness(&server, gate);
+        // A user who would allow trusted forwarding is never even asked.
+        h.x11_answer = Some(true);
         let tab = connected(&mut h, spec_with(&server, x11(mode, display()))).await;
         settle(&mut h).await;
 
+        assert!(
+            h.x11_asked.is_empty(),
+            "{mode:?}: no question under the policy"
+        );
         assert!(logged(&server, "x11-req:").is_empty(), "{mode:?}");
         assert!(
             x.trust_levels().is_empty(),
@@ -314,7 +320,7 @@ async fn turning_x11_off_requests_no_x11_in_either_mode_and_says_so() {
         assert_eq!(
             warnings(&h, tab),
             [denied(ForwardingFeature::X11Forwarding)],
-            "{mode:?}: the policy is named, not the missing trusted confirmation"
+            "{mode:?}: the policy is named, not a declined confirmation"
         );
         close_tab(&mut h, tab);
     }

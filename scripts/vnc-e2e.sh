@@ -45,7 +45,7 @@ fi
 docker run -d --name vnc-e2e-tigervnc -p "127.0.0.1:$base:5900" "$tigervnc_image" >/dev/null
 docker run -d --name vnc-e2e-tigervnc-auth -p "127.0.0.1:$((base + 6)):5900" \
     transitus-vnc-tigervnc:local >/dev/null
-docker run -d --name vnc-e2e-x11vnc-p "127.0.0.1:$((base + 1)):5900" \
+docker run -d --name vnc-e2e-x11vnc -p "127.0.0.1:$((base + 1)):5900" \
     -p "127.0.0.1:$((base + 2)):5901" transitus-vnc-x11vnc:local >/dev/null
 docker run -d --name vnc-e2e-wayvnc -p "127.0.0.1:$((base + 3)):5900" \
     -p "127.0.0.1:$((base + 4)):5901" -p "127.0.0.1:$((base + 5)):5902" \

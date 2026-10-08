@@ -26,11 +26,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VNC_GEOMETRY=1280x800 \
     VNC_PASSWORD=hunter2
 
-# tigervnc-standalone-server: Xvnc; tigervnc-common: vncpasswd (obscures the password into the
-# rfbauth file).
+# tigervnc-standalone-server: Xvnc; tigervnc-tools: vncpasswd (obscures the password into the
+# rfbauth file; it is not in tigervnc-common).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        'tigervnc-standalone-server=1.12.*' 'tigervnc-common=1.12.*' \
+        'tigervnc-standalone-server=1.12.*' 'tigervnc-tools=1.12.*' \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /etc/vnc /tmp/.X11-unix \
     && chmod 1777 /tmp/.X11-unix \

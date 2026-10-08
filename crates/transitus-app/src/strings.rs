@@ -26,6 +26,7 @@ use transitus_term::gate::Verdict;
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 
 use crate::dialogs::profile_editors::ProfileType;
+use crate::dialogs::profile_editors::button_bar::{ButtonProblem, MAX_LABEL_CHARS, MAX_TEXT_BYTES};
 use crate::dialogs::profile_editors::color::Slot as ColorSlot;
 use crate::dialogs::profile_editors::color_import::{Format as ImportFormat, ImportError};
 use crate::dialogs::profile_editors::defaults::DefaultsError;
@@ -1966,12 +1967,77 @@ pub const BUTTON_BARS_IMPORT: &str = "Import";
 pub const BUTTON_BARS_EDIT: &str = "Edit bars...";
 pub const BAR_NEW_NAME: &str = "New button bar";
 pub const BAR_BUTTONS_HEADING: &str = "Buttons";
-pub const BAR_BUTTONS_READ_ONLY: &str = "The buttons cannot be edited here yet";
-pub const BAR_ACTION_SENDS_TEXT: &str = "sends text";
-pub const BAR_ACTION_RUNS_SCRIPT: &str = "runs a script";
+pub const BAR_BUTTON_ADD: &str = "Add button";
+pub const BAR_BUTTON_UP: &str = "Up";
+pub const BAR_BUTTON_DOWN: &str = "Down";
+pub const BAR_BUTTON_REMOVE: &str = "Remove";
+pub const BAR_PLACEHOLDER_LABEL: &str = "Label";
+pub const BAR_PLACEHOLDER_TEXT: &str = "Text to send, e.g. show version\\r";
+pub const BAR_CHOOSE_SCRIPT: &str = "Choose a script";
+pub const BAR_NO_SCRIPTS: &str = "The script library has no scripts to run";
+pub const BAR_SYNTAX_HINT: &str = "In the text: \\r \\n \\t \\\\ for control characters and a backslash, {host} {user} {prompt:Label} {vault:id} {delay:500ms} {key:ctrl-c} for variables, pauses and keys";
 
-pub fn bar_button_summary(label: &str, action: &str) -> String {
-    format!("{label} ({action})")
+pub fn bar_button_count(count: usize, limit: usize) -> String {
+    format!("{count} of {limit} buttons")
+}
+
+pub fn bar_kind_label(runs_script: bool) -> &'static str {
+    if runs_script {
+        "Run script"
+    } else {
+        "Send text"
+    }
+}
+
+pub fn bar_preview(preview: &str) -> String {
+    format!("Sends: {preview}")
+}
+
+/// A key or a variable in the preview, shown by its name and never resolved.
+pub fn bar_preview_name(name: impl Display) -> String {
+    format!("<{name}>")
+}
+
+pub fn bar_preview_delay(delay: std::time::Duration) -> String {
+    if delay.subsec_millis() == 0 {
+        format!("<wait {} s>", delay.as_secs())
+    } else {
+        format!("<wait {} ms>", delay.as_millis())
+    }
+}
+
+pub fn bar_preview_prompt(label: &str) -> String {
+    format!("<ask {label}>")
+}
+
+pub const BAR_PREVIEW_VAULT: &str = "<vault password>";
+
+pub fn bar_button_problem(problem: &ButtonProblem) -> String {
+    match problem {
+        ButtonProblem::LabelEmpty => "Enter a label".to_owned(),
+        ButtonProblem::LabelTooLong => {
+            format!("Use at most {MAX_LABEL_CHARS} characters for the label")
+        }
+        ButtonProblem::LabelControl => "The label cannot hold control characters".to_owned(),
+        ButtonProblem::TextTooLong => format!("Use at most {MAX_TEXT_BYTES} bytes of text"),
+        ButtonProblem::Escape(error) => format!("The text is not valid: {error}"),
+        ButtonProblem::NoScript => "Choose the script to run".to_owned(),
+        ButtonProblem::ScriptMissing(name) => {
+            format!("The script `{name}` is not in the script library")
+        }
+    }
+}
+
+/// A problem that stops a save, worded with the button it belongs to (counting from 1).
+pub fn bar_save_problem(position: usize, label: &str, problem: &ButtonProblem) -> String {
+    format!(
+        "Button {position} ({label}): {}",
+        bar_button_problem(problem)
+    )
+}
+
+pub fn bar_too_many_buttons(limit: usize) -> String {
+    format!("A bar has at most {limit} buttons")
 }
 pub const BUTTON_BARS_DISMISS: &str = "Dismiss";
 pub const BUTTON_BARS_SEND: &str = "Send";

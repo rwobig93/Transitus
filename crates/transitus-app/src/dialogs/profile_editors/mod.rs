@@ -18,6 +18,8 @@
 //! `App::view` draws [`toolbar`] next to the navigation buttons and wraps the whole window with
 //! [`ProfileEditors::overlay`]; the dialog's messages come back through
 //! `Message::ProfileEditors`. Saving needs no message elsewhere: the stores are the hand-off.
+//! Just before it sends `Message::Open`, the app gives the dialog the names of the script
+//! library ([`ProfileEditors::set_scripts`]), which the button bar editor checks hooks against.
 //!
 //! # Keyboard
 //!
@@ -52,6 +54,7 @@ pub mod ssh_config;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, space, text};
@@ -120,9 +123,18 @@ macro_rules! profile_types {
         }
 
         impl Open {
-            fn new(ty: ProfileType, data_dir: &Path) -> io::Result<Self> {
+            fn new(ty: ProfileType, data_dir: &Path, scripts: &Arc<[String]>) -> io::Result<Self> {
                 match ty {
-                    $(ProfileType::$variant => Ok(Self::$variant(Box::new(Pane::open(data_dir)?))),)+
+                    $(ProfileType::$variant => {
+                        Ok(Self::$variant(Box::new(Pane::open(data_dir, Arc::clone(scripts))?)))
+                    })+
+                }
+            }
+
+            /// The control the open editor wants focused after the last edit, once.
+            fn take_focus(&mut self) -> Option<Id> {
+                match self {
+                    $(Self::$variant(pane) => pane.take_focus(),)+
                 }
             }
 
@@ -203,6 +215,8 @@ struct Dialog {
 #[derive(Default)]
 pub struct ProfileEditors {
     data_dir: Option<PathBuf>,
+    /// The names of the library scripts a button can run, as of the last [`Self::set_scripts`].
+    scripts: Arc<[String]>,
     dialog: Option<Dialog>,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
@@ -214,11 +228,17 @@ impl ProfileEditors {
         self.data_dir = Some(data_dir.to_owned());
     }
 
+    /// Sets the names of the library scripts a button bar may run, for the types opened from now
+    /// on; the app calls it just before it opens the dialog.
+    pub fn set_scripts(&mut self, names: Vec<String>) {
+        self.scripts = names.into();
+    }
+
     fn open_type(&self, ty: ProfileType) -> State {
         let Some(dir) = self.data_dir.as_deref() else {
             return State::Failed(strings::PROFILES_STORE_UNAVAILABLE.to_owned());
         };
-        match Open::new(ty, dir) {
+        match Open::new(ty, dir, &self.scripts) {
             Ok(open) => State::Ready(open),
             Err(reason) => State::Failed(strings::profile_store_unavailable(&reason.to_string())),
         }
@@ -261,7 +281,10 @@ impl ProfileEditors {
                 self.leave(Some(ty));
             }
             Message::Close => self.leave(None),
-            message => self.forward(message),
+            message => {
+                self.forward(message);
+                focus = self.edit_focus();
+            }
         }
         if was_open && self.dialog.is_none() {
             return self.restore.restore();
@@ -274,6 +297,20 @@ impl ProfileEditors {
             focus = iced::widget::operation::focus(shell::SAVE_ID);
         }
         focus
+    }
+
+    /// Focuses the control the open editor asked for after its last edit (a button bar row that
+    /// moved).
+    fn edit_focus(&mut self) -> Task<Message> {
+        match self.dialog.as_mut() {
+            Some(Dialog {
+                state: State::Ready(open),
+                ..
+            }) => open
+                .take_focus()
+                .map_or_else(Task::none, iced::widget::operation::focus),
+            _ => Task::none(),
+        }
     }
 
     /// Whether the open type shows a discard or delete question.
@@ -658,6 +695,62 @@ mod tests {
         let _ = editors.update(Message::Keepalive(ShellMessage::New));
 
         assert!(!color_shell(&editors).is_new());
+    }
+
+    /// A new bar named "Ops" with one button that runs `backup.lua`, saved.
+    fn save_script_bar(editors: &mut ProfileEditors) {
+        use button_bar::{Edit, Kind};
+
+        for message in [
+            ShellMessage::New,
+            ShellMessage::Name("Ops".to_owned()),
+            ShellMessage::Edit(Edit::AddButton),
+            ShellMessage::Edit(Edit::Label(0, "Backup".to_owned())),
+            ShellMessage::Edit(Edit::Kind(0, Kind::Script)),
+            ShellMessage::Edit(Edit::Hook(0, "backup.lua".to_owned())),
+            ShellMessage::Save,
+        ] {
+            let _ = editors.update(Message::ButtonBar(message));
+        }
+    }
+
+    fn stored_bars(dir: &tempfile::TempDir) -> usize {
+        ProfileStore::<ButtonBar>::open(dir.path())
+            .expect("open")
+            .list()
+            .expect("list")
+            .len()
+    }
+
+    #[test]
+    fn the_scripts_given_before_opening_decide_which_hooks_a_bar_may_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        save_script_bar(&mut editors);
+        assert_eq!(stored_bars(&dir), 0, "the library had no such script");
+
+        editors.set_scripts(vec!["backup.lua".to_owned()]);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        save_script_bar(&mut editors);
+        assert_eq!(stored_bars(&dir), 1);
+    }
+
+    #[test]
+    fn an_edit_that_moves_a_button_row_asks_for_focus_and_typing_does_not() {
+        use button_bar::Edit;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+        let mut edit = |edit| editors.update(Message::ButtonBar(ShellMessage::Edit(edit)));
+
+        assert_eq!(edit(Edit::AddButton).units(), 1, "the new label");
+        assert_eq!(edit(Edit::AddButton).units(), 1);
+        assert_eq!(edit(Edit::Label(1, "x".to_owned())).units(), 0);
+        assert_eq!(edit(Edit::MoveUp(1)).units(), 1, "the moved row");
+        assert_eq!(edit(Edit::RemoveButton(0)).units(), 1);
     }
 
     // ---- keyboard (12-42) ----

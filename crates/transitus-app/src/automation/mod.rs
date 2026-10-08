@@ -384,6 +384,21 @@ impl Automation {
         }
     }
 
+    /// The names of the library scripts a button bar can run, as its script hooks name them;
+    /// none while the library cannot be read.
+    pub fn script_names(&self) -> Vec<String> {
+        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
+            return Vec::new();
+        };
+        match library.list(scripts.registry()) {
+            Ok(list) => list.into_iter().map(|script| script.name).collect(),
+            Err(err) => {
+                tracing::warn!(error = %err, "the script library could not be listed");
+                Vec::new()
+            }
+        }
+    }
+
     fn refresh(&self, panel: &mut ScriptsPanel) {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());

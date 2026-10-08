@@ -421,6 +421,10 @@ impl App {
             }
             Message::ProfileEditors(message) => {
                 let was_open = self.profile_editors.is_open();
+                if matches!(message, profile_editors::Message::Open(_)) {
+                    self.profile_editors
+                        .set_scripts(self.automation.script_names());
+                }
                 let task = self
                     .profile_editors
                     .update(message)

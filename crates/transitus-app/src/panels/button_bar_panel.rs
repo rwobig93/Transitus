@@ -2433,6 +2433,42 @@ mod tests {
     }
 
     #[test]
+    fn the_buttons_edited_in_the_dialog_show_after_a_reload_without_an_external_edit_notice() {
+        use crate::dialogs::profile_editors::button_bar::Edit;
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::dialogs::profile_editors::{self as editors, ProfileEditors, ProfileType};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = shown_panel(&dir, &[]);
+        let mut dialog = ProfileEditors::default();
+        dialog.set_data_dir(dir.path());
+        let _ = dialog.update(editors::Message::Open(ProfileType::ButtonBar));
+        for message in [
+            ShellMessage::New,
+            ShellMessage::Name("Ops".to_owned()),
+            ShellMessage::Edit(Edit::AddButton),
+            ShellMessage::Edit(Edit::Label(0, "Version".to_owned())),
+            ShellMessage::Edit(Edit::Text(0, "show version\\r".to_owned())),
+            ShellMessage::Save,
+            ShellMessage::ToggleDefault,
+        ] {
+            let _ = dialog.update(editors::Message::ButtonBar(message));
+        }
+        let _ = dialog.update(editors::Message::Close);
+
+        let _ = panel.update(Message::Reload, &Recorder::default());
+        for _ in 0..10 {
+            std::thread::sleep(FAST_POLL);
+            let _ = panel.update(Message::Tick, &Recorder::default());
+        }
+
+        let shown = panel.shown().expect("the bar is shown");
+        assert_eq!(shown.buttons.len(), 1);
+        assert_eq!(shown.buttons[0].label, "Version");
+        assert_eq!(panel.notice, None, "its own save is not an external edit");
+    }
+
+    #[test]
     fn a_reload_drops_the_bar_the_editor_deleted_and_the_default_it_cleared() {
         let dir = tempfile::tempdir().expect("tempdir");
         let lab = bar("Lab", &[("Ping", send("ping"))]);

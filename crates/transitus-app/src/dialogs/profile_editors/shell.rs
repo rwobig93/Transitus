@@ -9,7 +9,9 @@
 use std::fmt::Debug;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
+use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Element, Length};
 pub use transitus_core::profiles::MAX_NAME_CHARS;
@@ -72,6 +74,16 @@ pub trait ProfileEditor: Sized {
     /// Called after `saved` was written: the draft is now what is stored.
     fn mark_saved(&mut self, saved: &Self::Profile);
 
+    /// Tells the editor which library scripts a profile can run; called after every `open`.
+    /// Editors whose profiles run none ignore it.
+    fn set_scripts(&mut self, _scripts: Arc<[String]>) {}
+
+    /// The control to focus after the last edit moved or removed the one that had focus; taken
+    /// once.
+    fn take_focus(&mut self) -> Option<Id> {
+        None
+    }
+
     fn view(&self) -> Element<'_, Self::Edit>;
 }
 
@@ -86,13 +98,18 @@ pub struct Pane<E: ProfileEditor> {
 }
 
 impl<E: ProfileEditor> Pane<E> {
-    /// Opens the stores under `data_root` and reads the list.
-    pub fn open(data_root: &Path) -> io::Result<Self> {
+    /// Opens the stores under `data_root` and reads the list; `scripts` are the library scripts
+    /// a profile can run.
+    pub fn open(data_root: &Path, scripts: Arc<[String]>) -> io::Result<Self> {
         let env = Env::open(data_root)?;
-        Ok(Self {
-            shell: Shell::open(&env),
-            env,
-        })
+        let mut shell = Shell::open(&env);
+        shell.set_scripts(scripts);
+        Ok(Self { shell, env })
+    }
+
+    /// See [`Shell::take_focus`].
+    pub fn take_focus(&mut self) -> Option<Id> {
+        self.shell.take_focus()
     }
 
     pub fn update(&mut self, message: MessageOf<E>) -> Outcome {
@@ -195,6 +212,8 @@ pub struct Shell<E: ProfileEditor> {
     current: Option<Current<E>>,
     confirm: Option<Confirm<IdOf<E>>>,
     notice: Option<Notice>,
+    /// The library scripts handed to every editor the shell opens.
+    scripts: Arc<[String]>,
 }
 
 impl<E: ProfileEditor> Shell<E> {
@@ -206,9 +225,20 @@ impl<E: ProfileEditor> Shell<E> {
             current: None,
             confirm: None,
             notice: None,
+            scripts: Arc::default(),
         };
         shell.refresh(env);
         shell
+    }
+
+    /// Sets the library scripts the editors opened from now on offer.
+    pub fn set_scripts(&mut self, scripts: Arc<[String]>) {
+        self.scripts = scripts;
+    }
+
+    /// The control the open editor wants focused after the last edit, once.
+    pub fn take_focus(&mut self) -> Option<Id> {
+        self.current.as_mut()?.editor.take_focus()
     }
 
     fn refresh(&mut self, env: &Env<E::Profile>) {
@@ -353,7 +383,7 @@ impl<E: ProfileEditor> Shell<E> {
             Nav::Close => return Outcome::Leave,
             Nav::New => {
                 let blank = E::Profile::blank(E::new_profile_name().to_owned());
-                self.current = Some(Current::new(blank, true));
+                self.current = Some(Current::new(blank, true, &self.scripts));
             }
             Nav::Duplicate => {
                 let copy = self
@@ -365,11 +395,11 @@ impl<E: ProfileEditor> Shell<E> {
                         current.base.duplicate(name)
                     });
                 if let Some(copy) = copy {
-                    self.current = Some(Current::new(copy, true));
+                    self.current = Some(Current::new(copy, true, &self.scripts));
                 }
             }
             Nav::Select(id) => match env.store.load(id) {
-                Ok(profile) => self.current = Some(Current::new(profile, false)),
+                Ok(profile) => self.current = Some(Current::new(profile, false, &self.scripts)),
                 Err(err) => {
                     self.notice = Some(Notice::Error(strings::profile_load_error(&err)));
                     self.refresh(env);
@@ -505,10 +535,12 @@ impl<E: ProfileEditor> Shell<E> {
 }
 
 impl<E: ProfileEditor> Current<E> {
-    fn new(profile: E::Profile, is_new: bool) -> Self {
+    fn new(profile: E::Profile, is_new: bool, scripts: &Arc<[String]>) -> Self {
+        let mut editor = E::open(&profile);
+        editor.set_scripts(Arc::clone(scripts));
         Self {
             name: profile.name().to_owned(),
-            editor: E::open(&profile),
+            editor,
             base: profile,
             is_new,
             problems: Vec::new(),

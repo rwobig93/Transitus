@@ -1,81 +1,574 @@
-//! The button bar tab: bars are created, renamed, duplicated, deleted and made the default here;
-//! their buttons are listed but not edited yet.
+//! The button bar tab: bars are created, renamed, duplicated, deleted and made the default here,
+//! and their buttons are added, edited, reordered and removed.
 //!
 //! The shell owns the name, the list, "Duplicate", delete and "Set as default" (the default bar
 //! and the sessions' overrides live in the bar assignments, see `kind::BarUsage` and
-//! `defaults::BarDefaults`). What is left for this editor is the read-only summary of the
-//! buttons, which a save writes back unchanged.
+//! `defaults::BarDefaults`). This editor owns the buttons: each is a label plus either a text to
+//! send (the syntax of `transitus_core::button_bar`, checked while typing) or a script of the
+//! library to run. Nothing here resolves a variable or reads the vault: the preview shows
+//! variables and keys by name.
+//!
+//! A save needs every button valid, and a script hook has to name a script the library has (the
+//! rule an import applies), so a bar cannot be saved with a button that does nothing.
 
-use std::convert::Infallible;
+use std::fmt;
+use std::sync::Arc;
 
-use iced::Element;
-use iced::widget::{column, text};
-use transitus_core::button_bar::ButtonAction;
+use iced::advanced::widget::Id;
+use iced::widget::{button, column, container, row, text, text_input};
+use iced::{Alignment, Element, Length};
+use transitus_core::button_bar::{ButtonAction, EscapedString, ParseError, ScriptHookId, Segment};
 use transitus_core::model::{Button, ButtonBar};
+use transitus_core::variables::Variable;
 
 use super::shell::ProfileEditor;
 use crate::strings;
-use crate::theme::secondary_text;
+use crate::theme::{MONO_FONT, secondary_text};
+use crate::widgets::key_button::key_button;
+use crate::widgets::key_select::key_select;
 
-/// The draft of a bar: its buttons, shown as they are.
+/// The most buttons a bar holds.
+pub const MAX_BUTTONS: usize = 64;
+/// The longest label, in characters.
+pub const MAX_LABEL_CHARS: usize = 40;
+/// The longest text a button sends, in bytes.
+pub const MAX_TEXT_BYTES: usize = 4096;
+
+/// The "Add button" control, focused again when the last row is removed.
+const ADD_ID: &str = "bar-button-add";
+const LABEL_WIDTH: f32 = 180.0;
+const KIND_WIDTH: f32 = 130.0;
+
+/// What a button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Send,
+    Script,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Send, Kind::Script];
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(strings::bar_kind_label(*self == Kind::Script))
+    }
+}
+
+/// What is wrong with a button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ButtonProblem {
+    LabelEmpty,
+    LabelTooLong,
+    LabelControl,
+    TextTooLong,
+    Escape(ParseError),
+    NoScript,
+    /// The hook names no script of the library.
+    ScriptMissing(String),
+}
+
+/// One change made in the button list.
+#[derive(Clone, Debug)]
+pub enum Edit {
+    AddButton,
+    RemoveButton(usize),
+    MoveUp(usize),
+    MoveDown(usize),
+    Label(usize, String),
+    Kind(usize, Kind),
+    Text(usize, String),
+    Hook(usize, String),
+}
+
+/// The parts of a row that take focus.
+#[derive(Clone, Copy)]
+enum Part {
+    Label,
+    Kind,
+    Text,
+    Up,
+    Down,
+    Remove,
+}
+
+impl Part {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Label => "label",
+            Self::Kind => "kind",
+            Self::Text => "text",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Remove => "remove",
+        }
+    }
+}
+
+/// A button as typed. Both kinds keep what was typed for them, so switching the kind back and
+/// forth loses nothing.
+#[derive(Clone, Debug)]
+struct ButtonDraft {
+    /// Names the row's controls; stays with the button when it moves.
+    uid: u64,
+    label: String,
+    kind: Kind,
+    text: String,
+    /// `text` parsed, kept so typing parses once and the view and the save only read it.
+    parsed: Result<EscapedString, ParseError>,
+    hook: Option<String>,
+}
+
+impl ButtonDraft {
+    fn blank(uid: u64) -> Self {
+        Self {
+            uid,
+            label: String::new(),
+            kind: Kind::Send,
+            text: String::new(),
+            parsed: EscapedString::parse(""),
+            hook: None,
+        }
+    }
+
+    fn of(uid: u64, button: &Button) -> Self {
+        let mut draft = Self::blank(uid);
+        draft.label.clone_from(&button.label);
+        match &button.action {
+            ButtonAction::SendString(string) => draft.set_text(string.source().to_owned()),
+            ButtonAction::RunScriptHook(hook) => {
+                draft.kind = Kind::Script;
+                draft.hook = Some(hook.0.clone());
+            }
+        }
+        draft
+    }
+
+    fn set_text(&mut self, text: String) {
+        self.parsed = EscapedString::parse(&text);
+        self.text = text;
+    }
+
+    /// The same button, whatever the unused kind holds.
+    fn same_as(&self, other: &Self) -> bool {
+        self.label == other.label
+            && self.kind == other.kind
+            && match self.kind {
+                Kind::Send => self.text == other.text,
+                Kind::Script => self.hook == other.hook,
+            }
+    }
+
+    fn id(&self, part: Part) -> Id {
+        Id::from(format!("bar-button-{}-{}", self.uid, part.name()))
+    }
+
+    fn problems(&self, scripts: &[String]) -> Vec<ButtonProblem> {
+        let mut problems = Vec::new();
+        if self.label.trim().is_empty() {
+            problems.push(ButtonProblem::LabelEmpty);
+        } else if self.label.chars().count() > MAX_LABEL_CHARS {
+            problems.push(ButtonProblem::LabelTooLong);
+        }
+        if self.label.chars().any(char::is_control) {
+            problems.push(ButtonProblem::LabelControl);
+        }
+        match self.kind {
+            Kind::Send => {
+                if self.text.len() > MAX_TEXT_BYTES {
+                    problems.push(ButtonProblem::TextTooLong);
+                }
+                if let Err(error) = &self.parsed {
+                    problems.push(ButtonProblem::Escape(error.clone()));
+                }
+            }
+            Kind::Script => match &self.hook {
+                None => problems.push(ButtonProblem::NoScript),
+                Some(hook) if !scripts.contains(hook) => {
+                    problems.push(ButtonProblem::ScriptMissing(hook.clone()));
+                }
+                Some(_) => {}
+            },
+        }
+        problems
+    }
+
+    /// The button, when the draft describes one (see [`Self::problems`] for what is missing).
+    fn button(&self) -> Option<Button> {
+        let action = match self.kind {
+            Kind::Send => ButtonAction::SendString(self.parsed.clone().ok()?),
+            Kind::Script => ButtonAction::RunScriptHook(ScriptHookId(self.hook.clone()?)),
+        };
+        Some(Button {
+            label: self.label.clone(),
+            action,
+        })
+    }
+
+    /// What the button sends, with variables and keys by name: nothing is resolved and the vault
+    /// is never read.
+    fn preview(&self) -> Option<String> {
+        let string = self
+            .parsed
+            .as_ref()
+            .ok()
+            .filter(|_| self.kind == Kind::Send)?;
+        if string.segments().is_empty() {
+            return None;
+        }
+        Some(
+            string
+                .segments()
+                .iter()
+                .map(|segment| match segment {
+                    Segment::Text(text) => visible(text),
+                    Segment::Key(key) => strings::bar_preview_name(key),
+                    Segment::Delay(delay) => strings::bar_preview_delay(*delay),
+                    Segment::Variable(Variable::Builtin(builtin)) => {
+                        strings::bar_preview_name(builtin.name())
+                    }
+                    Segment::Variable(Variable::Prompt(prompt)) => {
+                        strings::bar_preview_prompt(&prompt.label)
+                    }
+                    Segment::Variable(Variable::Vault(_)) => strings::BAR_PREVIEW_VAULT.to_owned(),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// `text` with its control characters written as the escapes that produce them.
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\r' => "\\r".to_owned(),
+            '\n' => "\\n".to_owned(),
+            '\t' => "\\t".to_owned(),
+            '\x1b' => "\\e".to_owned(),
+            '\0' => "\\0".to_owned(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+/// The draft of a bar: its buttons, as typed.
 pub struct ButtonBarEditor {
-    buttons: Vec<Button>,
+    saved: Vec<ButtonDraft>,
+    buttons: Vec<ButtonDraft>,
+    /// The names of the library scripts a button can run.
+    scripts: Arc<[String]>,
+    next_uid: u64,
+    /// The control that gets focus after the last edit, until [`ProfileEditor::take_focus`].
+    focus: Option<Id>,
+}
+
+impl ButtonBarEditor {
+    fn drafts(&mut self, buttons: &[Button]) -> Vec<ButtonDraft> {
+        buttons
+            .iter()
+            .map(|button| {
+                self.next_uid += 1;
+                ButtonDraft::of(self.next_uid, button)
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn problems(&self, index: usize) -> Vec<ButtonProblem> {
+        self.buttons
+            .get(index)
+            .map(|draft| draft.problems(&self.scripts))
+            .unwrap_or_default()
+    }
+
+    fn focus_part(&mut self, index: usize, part: Part) {
+        self.focus = self.buttons.get(index).map(|draft| draft.id(part));
+    }
 }
 
 impl ProfileEditor for ButtonBarEditor {
     type Profile = ButtonBar;
-    /// Nothing in the view changes the draft.
-    type Edit = Infallible;
+    type Edit = Edit;
 
     fn new_profile_name() -> &'static str {
         strings::BAR_NEW_NAME
     }
 
     fn open(profile: &ButtonBar) -> Self {
-        Self {
-            buttons: profile.buttons.clone(),
-        }
+        let mut editor = Self {
+            saved: Vec::new(),
+            buttons: Vec::new(),
+            scripts: Arc::default(),
+            next_uid: 0,
+            focus: None,
+        };
+        editor.buttons = editor.drafts(&profile.buttons);
+        editor.saved.clone_from(&editor.buttons);
+        editor
     }
 
-    fn edit(&mut self, edit: Infallible) {
-        match edit {}
+    fn set_scripts(&mut self, scripts: Arc<[String]>) {
+        self.scripts = scripts;
+    }
+
+    fn take_focus(&mut self) -> Option<Id> {
+        self.focus.take()
+    }
+
+    fn edit(&mut self, edit: Edit) {
+        self.focus = None;
+        let len = self.buttons.len();
+        match edit {
+            Edit::AddButton if self.buttons.len() < MAX_BUTTONS => {
+                self.next_uid += 1;
+                self.buttons.push(ButtonDraft::blank(self.next_uid));
+                self.focus_part(self.buttons.len() - 1, Part::Label);
+            }
+            Edit::AddButton => {}
+            Edit::RemoveButton(index) if index < len => {
+                self.buttons.remove(index);
+                // Focus stays at the same place in the list: the row that took its place, else
+                // the one before, else the Add control.
+                let neighbour = index.min(self.buttons.len().saturating_sub(1));
+                if self.buttons.is_empty() {
+                    self.focus = Some(Id::new(ADD_ID));
+                } else {
+                    self.focus_part(neighbour, Part::Remove);
+                }
+            }
+            Edit::MoveUp(index) if index > 0 && index < len => {
+                self.buttons.swap(index - 1, index);
+                // A row at the top has no Up control left.
+                self.focus_part(index - 1, if index > 1 { Part::Up } else { Part::Down });
+            }
+            Edit::MoveDown(index) if index + 1 < len => {
+                self.buttons.swap(index, index + 1);
+                self.focus_part(
+                    index + 1,
+                    if index + 2 < len {
+                        Part::Down
+                    } else {
+                        Part::Up
+                    },
+                );
+            }
+            Edit::Label(index, label) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.label = label;
+                }
+            }
+            Edit::Kind(index, kind) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.kind = kind;
+                }
+            }
+            Edit::Text(index, text) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.set_text(text);
+                }
+            }
+            Edit::Hook(index, hook) => {
+                if let Some(draft) = self.buttons.get_mut(index) {
+                    draft.hook = Some(hook);
+                }
+            }
+            Edit::RemoveButton(_) | Edit::MoveUp(_) | Edit::MoveDown(_) => {}
+        }
     }
 
     fn build(&self, base: &ButtonBar) -> Result<ButtonBar, Vec<String>> {
-        Ok(base.clone())
+        let mut problems = Vec::new();
+        if self.buttons.len() > MAX_BUTTONS {
+            problems.push(strings::bar_too_many_buttons(MAX_BUTTONS));
+        }
+        let mut buttons = Vec::with_capacity(self.buttons.len());
+        for (index, draft) in self.buttons.iter().enumerate() {
+            let found = draft.problems(&self.scripts);
+            match draft.button() {
+                Some(button) if found.is_empty() => buttons.push(button),
+                _ => problems.extend(
+                    found
+                        .iter()
+                        .map(|problem| strings::bar_save_problem(index + 1, &draft.label, problem)),
+                ),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(ButtonBar {
+            buttons,
+            ..base.clone()
+        })
     }
 
     fn is_dirty(&self) -> bool {
-        false
+        self.buttons.len() != self.saved.len()
+            || self
+                .buttons
+                .iter()
+                .zip(&self.saved)
+                .any(|(draft, saved)| !draft.same_as(saved))
     }
 
     fn mark_saved(&mut self, saved: &ButtonBar) {
-        self.buttons.clone_from(&saved.buttons);
+        self.buttons = self.drafts(&saved.buttons);
+        self.saved.clone_from(&self.buttons);
     }
 
-    fn view(&self) -> Element<'_, Infallible> {
-        let mut list = column![text(strings::BAR_BUTTONS_HEADING)].spacing(4);
+    fn view(&self) -> Element<'_, Edit> {
+        let count = self.buttons.len();
+        let mut list = column![
+            text(strings::BAR_BUTTONS_HEADING),
+            text(strings::bar_button_count(count, MAX_BUTTONS))
+                .size(12)
+                .style(secondary_text),
+        ]
+        .spacing(8);
         if self.buttons.is_empty() {
             list = list.push(text(strings::BUTTON_BARS_EMPTY_BAR).style(secondary_text));
         }
-        for button in &self.buttons {
-            let kind = match button.action {
-                ButtonAction::SendString(_) => strings::BAR_ACTION_SENDS_TEXT,
-                ButtonAction::RunScriptHook(_) => strings::BAR_ACTION_RUNS_SCRIPT,
-            };
-            list = list.push(text(strings::bar_button_summary(&button.label, kind)));
+        for (index, draft) in self.buttons.iter().enumerate() {
+            list = list.push(self.row_view(index, draft));
         }
-        list.push(text(strings::BAR_BUTTONS_READ_ONLY).style(secondary_text))
+        list.push(
+            key_button(text(strings::BAR_BUTTON_ADD))
+                .id(ADD_ID)
+                .on_press_maybe((count < MAX_BUTTONS).then_some(Edit::AddButton)),
+        )
+        .push(
+            text(strings::BAR_SYNTAX_HINT)
+                .size(12)
+                .style(secondary_text),
+        )
+        .into()
+    }
+}
+
+impl ButtonBarEditor {
+    fn row_view<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
+        let count = self.buttons.len();
+        let action: Element<'a, Edit> = match draft.kind {
+            Kind::Send => text_input(strings::BAR_PLACEHOLDER_TEXT, &draft.text)
+                .id(draft.id(Part::Text))
+                .on_input(move |typed| Edit::Text(index, typed))
+                .font(MONO_FONT)
+                .width(Length::Fill)
+                .into(),
+            Kind::Script => key_select(&*self.scripts, draft.hook.as_ref(), move |name: String| {
+                Edit::Hook(index, name)
+            })
+            .placeholder(strings::BAR_CHOOSE_SCRIPT)
+            .id(draft.id(Part::Text))
+            .width(Length::Fill)
+            .into(),
+        };
+        let controls = row![
+            text_input(strings::BAR_PLACEHOLDER_LABEL, &draft.label)
+                .id(draft.id(Part::Label))
+                .on_input(move |typed| Edit::Label(index, typed))
+                .width(LABEL_WIDTH),
+            key_select(Kind::ALL, Some(draft.kind), move |kind| Edit::Kind(
+                index, kind
+            ))
+            .id(draft.id(Part::Kind))
+            .width(KIND_WIDTH),
+            action,
+            key_button(text(strings::BAR_BUTTON_UP))
+                .id(draft.id(Part::Up))
+                .on_press_maybe((index > 0).then_some(Edit::MoveUp(index)))
+                .style(button::secondary),
+            key_button(text(strings::BAR_BUTTON_DOWN))
+                .id(draft.id(Part::Down))
+                .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(index)))
+                .style(button::secondary),
+            key_button(text(strings::BAR_BUTTON_REMOVE))
+                .id(draft.id(Part::Remove))
+                .on_press(Edit::RemoveButton(index))
+                .style(button::danger),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut cell = column![controls].spacing(4);
+        if draft.kind == Kind::Script && self.scripts.is_empty() {
+            cell = cell.push(text(strings::BAR_NO_SCRIPTS).size(12).style(secondary_text));
+        }
+        for problem in draft.problems(&self.scripts) {
+            cell = cell.push(
+                text(strings::bar_button_problem(&problem))
+                    .size(12)
+                    .style(text::danger),
+            );
+        }
+        if let Some(preview) = draft.preview() {
+            cell = cell.push(
+                text(strings::bar_preview(&preview))
+                    .size(12)
+                    .font(MONO_FONT)
+                    .style(secondary_text),
+            );
+        }
+        container(cell)
+            .padding(8)
+            .width(Length::Fill)
+            .style(container::bordered_box)
             .into()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::button_bar::{EscapedString, ScriptHookId};
-
     use super::super::kind::ProfileKind;
     use super::*;
+
+    const LIBRARY: [&str; 2] = ["backup.lua", "network/audit.py"];
+
+    fn library(names: &[&str]) -> Arc<[String]> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// An editor over `bar` that sees `names` in the script library.
+    fn editor_over(bar: &ButtonBar, names: &[&str]) -> ButtonBarEditor {
+        let mut editor = ButtonBarEditor::open(bar);
+        editor.set_scripts(library(names));
+        editor
+    }
+
+    fn empty_editor() -> ButtonBarEditor {
+        editor_over(&ButtonBar::blank("Empty".to_owned()), &LIBRARY)
+    }
+
+    /// Adds a button that sends `text`.
+    fn add_send(editor: &mut ButtonBarEditor, label: &str, text: &str) {
+        editor.edit(Edit::AddButton);
+        let index = editor.buttons.len() - 1;
+        editor.edit(Edit::Label(index, label.to_owned()));
+        editor.edit(Edit::Text(index, text.to_owned()));
+    }
+
+    fn add_script(editor: &mut ButtonBarEditor, label: &str, hook: &str) {
+        editor.edit(Edit::AddButton);
+        let index = editor.buttons.len() - 1;
+        editor.edit(Edit::Label(index, label.to_owned()));
+        editor.edit(Edit::Kind(index, Kind::Script));
+        editor.edit(Edit::Hook(index, hook.to_owned()));
+    }
+
+    fn labels(editor: &ButtonBarEditor) -> Vec<&str> {
+        editor
+            .buttons
+            .iter()
+            .map(|draft| draft.label.as_str())
+            .collect()
+    }
+
+    fn problems_of(editor: &ButtonBarEditor) -> Vec<String> {
+        editor
+            .build(&ButtonBar::blank("Base".to_owned()))
+            .expect_err("does not build")
+    }
 
     fn sample() -> ButtonBar {
         let mut bar = ButtonBar::blank("Ops".to_owned());
@@ -97,20 +590,361 @@ mod tests {
     #[test]
     fn a_save_keeps_the_buttons_of_the_bar() {
         let bar = sample();
-        let editor = ButtonBarEditor::open(&bar);
+        let editor = editor_over(&bar, &LIBRARY);
 
         assert!(!editor.is_dirty());
         assert_eq!(editor.build(&bar).expect("build"), bar);
     }
 
     #[test]
-    fn the_view_builds_for_a_bar_with_and_without_buttons() {
-        drop(ButtonBarEditor::open(&sample()).view());
-        drop(ButtonBarEditor::open(&ButtonBar::blank("Empty".to_owned())).view());
+    fn the_view_builds_for_a_bar_with_and_without_buttons_and_problems() {
+        drop(editor_over(&sample(), &LIBRARY).view());
+        drop(empty_editor().view());
+        let mut editor = editor_over(&sample(), &[]);
+        add_send(&mut editor, "", "oops\\q");
+        drop(editor.view());
+    }
+
+    #[test]
+    fn buttons_are_added_moved_and_removed() {
+        let mut editor = empty_editor();
+        for label in ["a", "b", "c"] {
+            add_send(&mut editor, label, "x");
+        }
+        assert_eq!(labels(&editor), ["a", "b", "c"]);
+
+        editor.edit(Edit::MoveUp(2));
+        assert_eq!(labels(&editor), ["a", "c", "b"]);
+        editor.edit(Edit::MoveDown(0));
+        assert_eq!(labels(&editor), ["c", "a", "b"]);
+        editor.edit(Edit::MoveUp(0));
+        editor.edit(Edit::MoveDown(2));
+        editor.edit(Edit::MoveDown(9));
+        assert_eq!(labels(&editor), ["c", "a", "b"], "the ends do not move");
+
+        editor.edit(Edit::RemoveButton(1));
+        editor.edit(Edit::RemoveButton(5));
+        assert_eq!(labels(&editor), ["c", "b"]);
+        assert!(editor.is_dirty());
+        let bar = editor
+            .build(&ButtonBar::blank("Base".to_owned()))
+            .expect("build");
+        let built: Vec<&str> = bar.buttons.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(built, ["c", "b"]);
+    }
+
+    #[test]
+    fn an_invalid_escape_is_worded_under_the_button_and_blocks_the_save() {
+        let mut editor = empty_editor();
+        add_send(&mut editor, "Bad", "show\\q");
+
+        assert_eq!(
+            editor.problems(0),
+            [ButtonProblem::Escape(ParseError::UnknownEscape('q'))]
+        );
+        let shown = strings::bar_button_problem(&editor.problems(0)[0]);
+        assert!(shown.contains("unknown escape `\\q`"), "{shown}");
+        let blocked = problems_of(&editor);
+        assert_eq!(blocked.len(), 1);
+        assert!(
+            blocked[0].starts_with("Button 1 (Bad): "),
+            "names the button: {blocked:?}"
+        );
+
+        editor.edit(Edit::Text(0, "show\\r".to_owned()));
+        assert!(editor.problems(0).is_empty());
+        assert!(editor.build(&ButtonBar::blank("Base".to_owned())).is_ok());
+    }
+
+    #[test]
+    fn every_kind_of_bad_token_is_reported_and_a_vault_id_is_checked_by_syntax_only() {
+        let mut editor = empty_editor();
+        let bad = [
+            "\\",
+            "{host",
+            "}",
+            "{key:nope}",
+            "{delay:61s}",
+            "{delay:0ms}",
+            "{vault:not-an-id}",
+            "{nope}",
+            "{prompt:}",
+        ];
+        for text in bad {
+            add_send(&mut editor, "B", text);
+        }
+        for (index, text) in bad.iter().enumerate() {
+            assert!(
+                matches!(&editor.problems(index)[..], [ButtonProblem::Escape(_)]),
+                "{text}"
+            );
+        }
+
+        let mut valid = empty_editor();
+        add_send(
+            &mut valid,
+            "V",
+            "{vault:67e55044-10b1-426f-9247-bb680e5fe0c8}{delay:60s}{key:F5}",
+        );
+        assert!(valid.problems(0).is_empty(), "no vault is consulted");
+    }
+
+    #[test]
+    fn a_script_hook_has_to_name_a_library_script_like_an_import() {
+        let mut editor = empty_editor();
+        add_script(&mut editor, "Gone", "gone.lua");
+        editor.edit(Edit::AddButton);
+        editor.edit(Edit::Label(1, "Unset".to_owned()));
+        editor.edit(Edit::Kind(1, Kind::Script));
+
+        assert_eq!(
+            editor.problems(0),
+            [ButtonProblem::ScriptMissing("gone.lua".to_owned())]
+        );
+        assert_eq!(editor.problems(1), [ButtonProblem::NoScript]);
+        let blocked = problems_of(&editor);
+        assert_eq!(blocked.len(), 2);
+        assert!(blocked[0].contains("gone.lua"), "{blocked:?}");
+
+        editor.edit(Edit::Hook(0, "network/audit.py".to_owned()));
+        editor.edit(Edit::Hook(1, "backup.lua".to_owned()));
+        let bar = editor
+            .build(&ButtonBar::blank("Base".to_owned()))
+            .expect("both scripts exist");
+        assert_eq!(
+            bar.buttons[0].action,
+            ButtonAction::RunScriptHook(ScriptHookId("network/audit.py".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_stored_hook_that_left_the_library_blocks_the_save_until_it_is_changed() {
+        let bar = sample();
+        let mut editor = editor_over(&bar, &["other.lua"]);
+
+        assert!(!editor.is_dirty());
+        assert_eq!(problems_of(&editor).len(), 1);
+        editor.edit(Edit::Kind(1, Kind::Send));
+        editor.edit(Edit::Text(1, "echo\\r".to_owned()));
+        assert!(editor.build(&bar).is_ok());
+    }
+
+    #[test]
+    fn limits_hold_for_the_count_the_label_and_the_text() {
+        let mut editor = empty_editor();
+        for _ in 0..MAX_BUTTONS + 3 {
+            add_send(&mut editor, "Same", "x");
+        }
+        assert_eq!(editor.buttons.len(), MAX_BUTTONS, "no 65th button");
+        assert!(
+            editor.build(&ButtonBar::blank("B".to_owned())).is_ok(),
+            "labels may repeat"
+        );
+
+        let mut over = ButtonBar::blank("Over".to_owned());
+        over.buttons = editor
+            .buttons
+            .iter()
+            .chain(&editor.buttons[..1])
+            .filter_map(ButtonDraft::button)
+            .collect();
+        let over = editor_over(&over, &LIBRARY);
+        assert_eq!(
+            problems_of(&over),
+            [strings::bar_too_many_buttons(MAX_BUTTONS)]
+        );
+
+        let mut single = empty_editor();
+        add_send(&mut single, &"l".repeat(MAX_LABEL_CHARS), "x");
+        assert!(single.problems(0).is_empty());
+        single.edit(Edit::Label(0, "l".repeat(MAX_LABEL_CHARS + 1)));
+        assert_eq!(single.problems(0), [ButtonProblem::LabelTooLong]);
+        single.edit(Edit::Label(0, " ".to_owned()));
+        assert_eq!(single.problems(0), [ButtonProblem::LabelEmpty]);
+        single.edit(Edit::Label(0, "a\tb".to_owned()));
+        assert_eq!(single.problems(0), [ButtonProblem::LabelControl]);
+        single.edit(Edit::Label(0, "ok".to_owned()));
+        single.edit(Edit::Text(0, "x".repeat(MAX_TEXT_BYTES)));
+        assert!(single.problems(0).is_empty());
+        single.edit(Edit::Text(0, "x".repeat(MAX_TEXT_BYTES + 1)));
+        assert_eq!(single.problems(0), [ButtonProblem::TextTooLong]);
+    }
+
+    #[test]
+    fn dirty_follows_the_list_and_ignores_what_the_other_kind_holds() {
+        let bar = sample();
+        let mut editor = editor_over(&bar, &LIBRARY);
+
+        editor.edit(Edit::Label(0, "Versions".to_owned()));
+        assert!(editor.is_dirty());
+        editor.edit(Edit::Label(0, "Version".to_owned()));
+        assert!(!editor.is_dirty(), "typed back to what is stored");
+
+        editor.edit(Edit::Kind(0, Kind::Script));
+        assert!(editor.is_dirty());
+        editor.edit(Edit::Kind(0, Kind::Send));
+        assert!(!editor.is_dirty(), "the text was kept");
+
+        editor.edit(Edit::MoveDown(0));
+        assert!(editor.is_dirty());
+        let built = editor.build(&bar).expect("build");
+        editor.mark_saved(&built);
+        assert!(!editor.is_dirty());
+        editor.edit(Edit::RemoveButton(0));
+        assert!(editor.is_dirty());
+    }
+
+    #[test]
+    fn the_preview_shows_variables_and_keys_by_name_and_resolves_nothing() {
+        let mut editor = empty_editor();
+        add_send(
+            &mut editor,
+            "P",
+            "ssh \\{x\\} {user}@{host}\\r{key:ctrl-c}{delay:500ms}{delay:2s}{prompt:Name|bob}\
+             {vault:67e55044-10b1-426f-9247-bb680e5fe0c8}",
+        );
+
+        assert_eq!(
+            editor.buttons[0].preview().as_deref(),
+            Some(
+                "ssh {x} <user>@<host>\\r<ctrl-c><wait 500 ms><wait 2 s><ask Name>\
+                 <vault password>"
+            )
+        );
+        editor.edit(Edit::Text(0, "oops\\q".to_owned()));
+        assert_eq!(
+            editor.buttons[0].preview(),
+            None,
+            "an invalid text has none"
+        );
+        editor.edit(Edit::Text(0, String::new()));
+        assert_eq!(editor.buttons[0].preview(), None, "nothing to show");
+        editor.edit(Edit::Text(0, "x".to_owned()));
+        editor.edit(Edit::Kind(0, Kind::Script));
+        assert_eq!(editor.buttons[0].preview(), None, "a script sends nothing");
+        assert_eq!(
+            strings::bar_preview("<host>\\r"),
+            "Sends: <host>\\r",
+            "the line is introduced"
+        );
+    }
+
+    mod keyboard {
+        use iced::keyboard::key::Named;
+
+        use super::*;
+        use crate::dialogs::keys::harness::Ui;
+
+        fn id(uid: u64, part: &str) -> String {
+            format!("{:?}", Id::from(format!("bar-button-{uid}-{part}")))
+        }
+
+        /// A send button then a script button, so both kinds of third control are in the tab
+        /// order.
+        fn two_rows() -> ButtonBarEditor {
+            let mut editor = empty_editor();
+            add_send(&mut editor, "First", "one");
+            add_script(&mut editor, "Second", "backup.lua");
+            editor
+        }
+
+        fn tab_order(editor: &ButtonBarEditor) -> Vec<String> {
+            let mut ui = Ui::new(editor.view());
+            let count = ui.focusables().len();
+            (0..count)
+                .map(|_| {
+                    ui.tab();
+                    ui.focused().expect("a control has focus")
+                })
+                .collect()
+        }
+
+        #[test]
+        fn tab_walks_every_row_in_reading_order_and_skips_what_cannot_be_pressed() {
+            let order = tab_order(&two_rows());
+
+            let expected: Vec<String> = [
+                id(1, "label"),
+                id(1, "kind"),
+                id(1, "text"),
+                // The first row cannot move up and the last cannot move down.
+                id(1, "down"),
+                id(1, "remove"),
+                id(2, "label"),
+                id(2, "kind"),
+                id(2, "text"),
+                id(2, "up"),
+                id(2, "remove"),
+                format!("{:?}", Id::new(ADD_ID)),
+            ]
+            .into();
+            assert_eq!(order, expected);
+        }
+
+        #[test]
+        fn the_row_controls_act_from_the_keyboard() {
+            let editor = two_rows();
+            let mut ui = Ui::new(editor.view());
+
+            ui.focus(Id::from("bar-button-1-down".to_owned()));
+            assert_eq!(format!("{:?}", ui.tap(Named::Space)), "[MoveDown(0)]");
+            ui.focus(Id::from("bar-button-2-up".to_owned()));
+            assert_eq!(format!("{:?}", ui.tap(Named::Enter)), "[MoveUp(1)]");
+            ui.focus(Id::from("bar-button-2-remove".to_owned()));
+            assert_eq!(format!("{:?}", ui.tap(Named::Space)), "[RemoveButton(1)]");
+            ui.focus(Id::new(ADD_ID));
+            assert_eq!(format!("{:?}", ui.tap(Named::Enter)), "[AddButton]");
+        }
+
+        #[test]
+        fn a_row_that_moves_keeps_the_focus_on_its_control() {
+            let mut editor = two_rows();
+            add_send(&mut editor, "Third", "three");
+
+            editor.edit(Edit::MoveUp(2));
+            let moved = editor.take_focus().expect("focus follows the row");
+            let mut ui = Ui::new(editor.view());
+            ui.focus(moved);
+            assert_eq!(ui.focused(), Some(id(3, "up")), "still the same button");
+            drop(ui);
+            assert_eq!(labels(&editor), ["First", "Third", "Second"]);
+
+            // Moving it to the top leaves no Up control, so the Down control takes the focus.
+            editor.edit(Edit::MoveUp(1));
+            let moved = editor.take_focus().expect("focus follows the row");
+            let mut ui = Ui::new(editor.view());
+            ui.focus(moved);
+            assert_eq!(ui.focused(), Some(id(3, "down")));
+            drop(ui);
+            assert_eq!(editor.take_focus(), None, "taken once");
+        }
+
+        #[test]
+        fn removing_and_adding_rows_place_the_focus_sensibly() {
+            let mut editor = two_rows();
+            editor.edit(Edit::RemoveButton(0));
+            assert_eq!(
+                editor.take_focus(),
+                Some(Id::from("bar-button-2-remove".to_owned()))
+            );
+
+            editor.edit(Edit::RemoveButton(0));
+            assert_eq!(editor.take_focus(), Some(Id::new(ADD_ID)));
+
+            editor.edit(Edit::AddButton);
+            let added = editor.buttons[0].uid;
+            assert_eq!(
+                editor.take_focus(),
+                Some(Id::from(format!("bar-button-{added}-label")))
+            );
+
+            editor.edit(Edit::Label(0, "typed".to_owned()));
+            assert_eq!(editor.take_focus(), None, "typing asks for nothing");
+        }
     }
 
     mod through_the_dialog_shell {
-        use transitus_core::button_bar::BarAssignments;
+        use transitus_core::button_bar::{BarAssignments, BarExport, HookError, ScriptHooks};
         use transitus_core::model::{
             ButtonBarId, FolderId, ProtocolConfig, Session, SessionId, SshSessionConfig,
             TerminalSettings,
@@ -121,7 +955,7 @@ mod tests {
         use super::super::super::shell::{Env, Notice, Outcome, Shell, ShellMessage};
         use super::*;
 
-        type Msg = ShellMessage<ButtonBarId, Infallible>;
+        type Msg = ShellMessage<ButtonBarId, Edit>;
 
         struct Fixture {
             dir: tempfile::TempDir,
@@ -229,6 +1063,115 @@ mod tests {
             assert!(f.shell.problems().is_empty());
         }
 
+        /// Edits that add a send button and a script button to the open bar.
+        fn two_buttons() -> Vec<Msg> {
+            [
+                Edit::AddButton,
+                Edit::Label(0, "Version".to_owned()),
+                Edit::Text(0, "show version\\r".to_owned()),
+                Edit::AddButton,
+                Edit::Label(1, "Backup".to_owned()),
+                Edit::Kind(1, Kind::Script),
+                Edit::Hook(1, "backup.lua".to_owned()),
+            ]
+            .into_iter()
+            .map(ShellMessage::Edit)
+            .collect()
+        }
+
+        impl Fixture {
+            /// Saves a bar with `name` and `edits`, in a dialog that sees `scripts`.
+            fn create_with(&mut self, name: &str, scripts: &[&str], edits: Vec<Msg>) {
+                self.shell.set_scripts(library(scripts));
+                self.send(ShellMessage::New);
+                self.send(ShellMessage::Name(name.to_owned()));
+                for edit in edits {
+                    self.send(edit);
+                }
+                self.send(ShellMessage::Save);
+            }
+        }
+
+        struct Registered(&'static [&'static str]);
+
+        impl ScriptHooks for Registered {
+            fn is_registered(&self, hook: &ScriptHookId) -> bool {
+                self.0.contains(&hook.0.as_str())
+            }
+
+            fn run(&self, _hook: &ScriptHookId) -> Result<(), HookError> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn the_buttons_edited_in_the_dialog_are_saved_and_read_back_the_same() {
+            let mut f = fixture();
+
+            f.create_with("Ops", &LIBRARY, two_buttons());
+
+            assert!(f.shell.problems().is_empty());
+            assert!(!f.shell.is_dirty(), "saved");
+            let stored = f.stored();
+            assert_eq!(stored.len(), 1);
+            assert_eq!(
+                stored[0].buttons,
+                vec![
+                    Button {
+                        label: "Version".to_owned(),
+                        action: ButtonAction::SendString(
+                            EscapedString::parse("show version\\r").expect("parse"),
+                        ),
+                    },
+                    Button {
+                        label: "Backup".to_owned(),
+                        action: ButtonAction::RunScriptHook(ScriptHookId("backup.lua".to_owned())),
+                    },
+                ]
+            );
+            f.send(ShellMessage::Select(stored[0].id));
+            let reopened = f.shell.editor().expect("open");
+            assert!(!reopened.is_dirty());
+            assert_eq!(reopened.build(&stored[0]).expect("build"), stored[0]);
+        }
+
+        #[test]
+        fn a_bar_that_cannot_be_built_is_not_written_and_says_why() {
+            let mut f = fixture();
+
+            f.create_with("Ops", &[], two_buttons());
+
+            assert!(f.stored().is_empty(), "the unknown hook blocked the save");
+            assert_eq!(f.shell.problems().len(), 1);
+            assert!(f.shell.is_dirty());
+            for edit in [
+                Edit::Kind(1, Kind::Send),
+                Edit::Text(1, "bad\\q".to_owned()),
+            ] {
+                f.send(ShellMessage::Edit(edit));
+            }
+            f.send(ShellMessage::Save);
+            assert!(f.stored().is_empty(), "an invalid escape blocks it too");
+
+            f.send(ShellMessage::Edit(Edit::Text(1, "ok\\r".to_owned())));
+            f.send(ShellMessage::Save);
+            assert_eq!(f.stored()[0].buttons.len(), 2);
+        }
+
+        #[test]
+        fn a_saved_bar_exports_and_imports_unchanged() {
+            let mut f = fixture();
+            f.create_with("Ops", &LIBRARY, two_buttons());
+            let stored = f.stored();
+
+            let text = BarExport::from_bars(&stored).to_toml().expect("export");
+            let imported = BarExport::import(&text, &Registered(&LIBRARY)).expect("import");
+
+            assert_eq!(imported.len(), 1);
+            assert_eq!(imported[0].name, "Ops");
+            assert_eq!(imported[0].buttons, stored[0].buttons);
+        }
+
         #[test]
         fn a_duplicate_is_an_unsaved_copy_with_a_fresh_id_and_the_same_buttons() {
             let mut f = fixture();
@@ -239,6 +1182,7 @@ mod tests {
                 .save(&original)
                 .expect("save");
             f.shell = Shell::open(&f.env);
+            f.shell.set_scripts(library(&LIBRARY));
             f.send(ShellMessage::Select(original.id));
 
             f.send(ShellMessage::Duplicate);

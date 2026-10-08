@@ -6,7 +6,7 @@ A button bar is a named row of buttons in the **Button bars** panel at the botto
 
 ## Status
 
-Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar cannot be edited in the app yet: they come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script cannot answer a prompt, so invoking a button whose string has a `{prompt:...}` fails with an invalid request error. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`
+Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar are edited in the same dialog (see [Editing the buttons of a bar](#editing-the-buttons-of-a-bar)) or come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script cannot answer a prompt, so invoking a button whose string has a `{prompt:...}` fails with an invalid request error. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`
 
 ## Quickstart: import a bar and click it
 
@@ -74,6 +74,23 @@ A quick connect session has no override, so it always shows the default bar. Ass
 
 Deleting a bar that sessions use as their own choice names those sessions and asks what they show instead: **Use default** or another bar. Deleting the default bar leaves no default; the panel then shows the first bar by name. The panel updates when you close the dialog
 
+## Editing the buttons of a bar
+
+Select a bar in the **Button bar** tab and use the **Buttons** list below its name. A bar holds at most 64 buttons. Each row has
+
+- a **Label** of 1 to 40 characters without control characters. Two buttons may share a label
+- a kind, **Send text** or **Run script**
+- for **Send text**, the text to send, written in the syntax of [What a button string can contain](#what-a-button-string-can-contain). It holds at most 4096 bytes. For **Run script**, a script chosen from your script library
+- **Up**, **Down** and **Remove**, which move the button one place or delete it
+
+**Add button** appends a row. Nothing is stored until you choose **Save**, and Escape asks before dropping changes
+
+The text is checked while you type. A mistake is shown under the row in words, for example ``The text is not valid: unknown escape `\q` ``, and the bar cannot be saved until it is fixed. A `{vault:...}` token is checked for its form only, because the vault may be locked. Under a valid text a line `Sends: ...` shows the result with variables and keys by their names, for example `Sends: ping <ask Address>\r`. It never resolves a variable or reads the vault
+
+A script must be in the scripts folder when you open the dialog, the same rule an import applies. A script that is not there (for example one you deleted after assigning it) is reported as `The script ... is not in the script library`, and the bar cannot be saved until you pick another script or switch the button to **Send text**. Add scripts in the Scripts panel, then reopen the dialog
+
+The keyboard reaches every control with Tab, in reading order. After **Up** or **Down** the focus stays on the button you moved, and after **Remove** it stays at the same place in the list. Enter saves the bar, as in the other tabs
+
 ## What a button string can contain
 
 | Syntax | Meaning |
@@ -87,7 +104,7 @@ Deleting a bar that sessions use as their own choice names those sessions and as
 | `{prompt:Label}` `{prompt:Label\|default}` | Asks once per click. Answers are inserted as plain text |
 | `{vault:<credential id>}` | The password of a [vault](vault.md) credential, never logged |
 
-Anything else in braces, an unknown escape or a stray brace is rejected when the bar is imported, so a typo cannot send literal text to a device. A string with a delay is sent in pieces, each resolved when it is written. If a variable is not available for the session, nothing is sent and the panel says so, for example `host is not available for this session`
+Anything else in braces, an unknown escape or a stray brace is rejected when the bar is imported or saved, so a typo cannot send literal text to a device. A string with a delay is sent in pieces, each resolved when it is written. If a variable is not available for the session, nothing is sent and the panel says so, for example `host is not available for this session`
 
 A script button names a library script by its path below the scripts folder, for example `action = { RunScriptHook = 'network/backup.lua' }`. Clicking it starts the script in the [Scripts panel](scripting.md). A bar whose script hook names no library script is refused as a whole on import
 
@@ -105,4 +122,6 @@ A script button names a library script by its path below the scripts folder, for
 | "Button bar file format N is not supported" | Wrong `format` | Use `format = 1` |
 | Buttons are greyed out | The target is not a connected terminal session | Select a connected tab, or choose a group in **Send to** |
 | "No session of the group is open" | None of the group's saved sessions has an open tab | Connect to a session of the group |
+| "Button N (label): The text is not valid: ..." when saving | The text of that button has a mistake | Fix the text the message names |
+| "Button N (label): The script ... is not in the script library" when saving | The script was removed or renamed | Pick another script, or put it back in the scripts folder and reopen the dialog |
 | "Not imported: button ... runs the script hook ..., which is not available" | The script is not in the library | Put it in the scripts folder, press **Refresh** in the Scripts panel, then import again |

@@ -398,6 +398,42 @@ fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
 }
 
 #[test]
+fn the_bar_editor_is_offered_exactly_the_scripts_a_button_hook_accepts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (events, _rx) = mpsc::unbounded_channel();
+    let api = Api::open(
+        dir.path(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(events.clone(), None)),
+    )
+    .expect("api");
+    let library = ScriptLibrary::in_data_dir(dir.path());
+    library.ensure().expect("library");
+    std::fs::create_dir_all(library.root().join("network")).expect("folder");
+    std::fs::write(library.root().join("backup.lua"), "").expect("script");
+    std::fs::write(library.root().join("network").join("audit.lua"), "").expect("nested");
+    std::fs::write(library.root().join("notes.txt"), "").expect("not a script");
+    let scripts = Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin()));
+    let hooks = LibraryHooks {
+        library: library.clone(),
+        scripts: scripts.clone(),
+        events,
+    };
+    let mut automation = Automation::default();
+    assert!(automation.script_names().is_empty(), "no library yet");
+
+    automation.library = Some(library);
+    automation.scripts = Some(scripts);
+
+    let names = automation.script_names();
+    assert_eq!(names, ["backup.lua", "network/audit.lua"]);
+    for name in &names {
+        assert!(hooks.is_registered(&ScriptHookId(name.clone())), "{name}");
+    }
+    assert!(!hooks.is_registered(&ScriptHookId("notes.txt".to_owned())));
+}
+
+#[test]
 fn a_run_log_is_capped_for_the_panel() {
     let (events, mut rx) = mpsc::unbounded_channel();
     let log = PanelLog {

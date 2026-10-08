@@ -53,9 +53,10 @@
     },
     "missing-user-entrypoint": {
       "disposition": "accept",
-      "reason": "CI-only test-server images (xrdp, wayvnc, x11vnc) that need root to start their servers; never shipped",
+      "reason": "CI-only test-server images (xrdp, wayvnc, x11vnc, tigervnc) that need root to start their servers; never shipped",
       "files": {
         "ci/rdp-xrdp.Dockerfile": 1,
+        "ci/vnc-tigervnc.Dockerfile": 1,
         "ci/vnc-wayvnc.Dockerfile": 1,
         "ci/vnc-x11vnc.Dockerfile": 1
       }

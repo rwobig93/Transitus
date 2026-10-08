@@ -20,7 +20,7 @@ Seeded from the 11-1 security review (117 findings, all accepted or false positi
 | `args-os` | 10 | False positive | Command-line parsing of the program's own arguments, including the `--version` flag and the updater's internal first-argument flags (`--rollback-update`, the MSI relaunch helper, whose values are re-validated) and the arguments passed on to a relaunch; 15-9 `--check-for-updates [--json]` (check only) and the e2e flags `--e2e-update`/`--e2e-crash-on-start` (test builds with the `e2e-update-hooks` feature only, kept out of release packages by `xtask package`) |
 | `args` | 2 | False positive | Command-line parsing of the 15-10 test release server's own flags (`crates/transitus-update/src/bin/update-e2e-server.rs`); it only builds with the `e2e-test-hooks` feature, listens on loopback only and is never packaged; the values it takes are validated before use; the process.exec tree test helper in transitus-script host/system.rs reads its own role from argv (test module only) |
 | `insecure-hashes` | 1 | Accept | SHA-1 is mandated by the RA2 VNC security type |
-| `missing-user-entrypoint` | 3 | Accept | CI-only test-server images (xrdp, wayvnc, x11vnc), never shipped |
+| `missing-user-entrypoint` | 4 | Accept | CI-only test-server images (xrdp, wayvnc, x11vnc, tigervnc), never shipped |
 | `arbitrary-sleep` | 1 | False positive | 20 ms retry while the Windows named pipe of the local API is busy, at most 50 times |
 | `private-key` | 1 | False positive | PEM header names in doc comments, no key material |
 

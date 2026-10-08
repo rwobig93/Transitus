@@ -21,6 +21,16 @@
 //! Unlock press unlocks the vault. The dialog does not start on Unlock when a connection opened
 //! it, so a stray Enter cannot unlock a keyring vault.
 //!
+//! # Creating and managing
+//!
+//! Without a vault the toolbar offers "Create vault" (`dialogs::vault_setup`); the new vault is
+//! adopted unlocked. Connections, button bars and scripts were handed the vault (or none) at
+//! start, so they use a vault created later after a restart; the session editor's picker and
+//! the credential manager use it at once. While the vault is unlocked the toolbar offers the
+//! credential manager (`dialogs::vault_manager`); opened from the session editor while the
+//! vault is locked, the manager asks for the unlock first. Any lock closes the manager and wipes
+//! what was typed in it.
+//!
 //! # Idle lock
 //!
 //! [`Vault::touch`] runs on keyboard, mouse and touch input in any window, at most once a
@@ -50,11 +60,12 @@
 //! reader decrypts one entry when it needs it and drops it after use. Connections that are
 //! already open keep running with what they signed in with.
 
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
-use iced::widget::{container, text};
+use iced::widget::{container, row, text};
 use iced::{Element, Subscription, Task, event, keyboard, mouse, time, touch, window};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
@@ -63,6 +74,8 @@ use transitus_core::storage::TypedStore;
 use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
 use uuid::Uuid;
 
+use crate::dialogs::vault_manager::{self, VaultManager};
+use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
 use crate::strings;
 use crate::widgets::key_button::key_button;
@@ -80,8 +93,8 @@ const SKIP_COOLDOWN: Duration = Duration::from_secs(60);
 /// User input counts towards the idle time at most this often.
 const INPUT_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Backups kept by the session store (only read here).
-const STORE_BACKUPS: usize = 5;
+/// Backups kept by the session store (only read here and by the credential manager).
+pub const STORE_BACKUPS: usize = 5;
 
 /// The toolbar button's id.
 pub const TOOLBAR_ID: &str = "vault-toolbar";
@@ -136,6 +149,103 @@ pub enum Message {
     OpenUnlock,
     /// A connection asked through [`UnlockHub`].
     Requested,
+    /// The toolbar's "Create vault" button.
+    Create,
+    /// The toolbar's "Credentials" button.
+    Manage,
+}
+
+/// A vault entry as pickers and the credential manager show it: its id and, while the vault is
+/// unlocked, its label. The label is made safe to draw (control characters and characters that
+/// reorder text are dropped) and `Debug` never prints it, so labels stay out of logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CredentialName {
+    pub id: CredentialRef,
+    label: Option<String>,
+}
+
+impl fmt::Debug for CredentialName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialName")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CredentialName {
+    pub fn new(id: CredentialRef, label: Option<String>) -> Self {
+        let label = label
+            .map(|label| Self::drawable(&label))
+            .filter(|label| !label.is_empty());
+        Self { id, label }
+    }
+
+    /// Every entry of `vault`, sorted for display: with its label while the vault is unlocked
+    /// (decrypting the labels only, never a secret), the id alone while it is locked.
+    pub fn list(vault: &Vault) -> transitus_vault::Result<Vec<Self>> {
+        let listed = if vault.is_unlocked() {
+            vault.list_labels()?
+        } else {
+            vault
+                .list_entries()?
+                .into_iter()
+                .map(|id| (id, None))
+                .collect()
+        };
+        let mut names: Vec<Self> = listed
+            .into_iter()
+            .map(|(id, label)| Self::new(id, label))
+            .collect();
+        names.sort_by_cached_key(|name| name.display().to_lowercase());
+        Ok(names)
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    /// The label, or the short id when there is none (or the vault is locked).
+    pub fn display(&self) -> String {
+        self.label
+            .clone()
+            .unwrap_or_else(|| strings::credential_label(self.id))
+    }
+
+    fn drawable(label: &str) -> String {
+        let kept: String = label
+            .chars()
+            .filter(|&c| !c.is_control() && !Self::reorders(c))
+            .collect();
+        kept.trim().to_owned()
+    }
+
+    /// Characters that change how the text around them is ordered or joined.
+    fn reorders(c: char) -> bool {
+        matches!(
+            c,
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+    }
+}
+
+/// What opening the credential manager shows first ([`SessionLock::open_manager`]).
+pub enum ManagerOpening {
+    Manager(Task<vault_manager::Message>),
+    /// The vault is locked: the unlock dialog, and the manager once it unlocked.
+    Unlock(Task<vault_unlock::Message>),
+    /// There is no vault: the dialog that creates one.
+    Setup(Task<vault_setup::Message>),
+}
+
+/// Where the vault lives and where the saved sessions are.
+struct Dirs {
+    vault: PathBuf,
+    data: PathBuf,
 }
 
 /// The vault the app starts with. See the module docs.
@@ -382,6 +492,14 @@ pub struct SessionLock {
     hub_rx: Option<mpsc::UnboundedReceiver<()>>,
     /// Saved sessions whose connect waits for the dialog.
     deferred: Vec<SessionId>,
+    /// Unknown until [`SessionLock::set_dirs`]; nothing can be created without them.
+    dirs: Option<Dirs>,
+    setup: VaultSetup,
+    keks: Keks,
+    manager: VaultManager,
+    /// The manager was asked for while the vault was locked: open it once the unlock dialog
+    /// closes with the vault unlocked.
+    manager_pending: bool,
 }
 
 impl SessionLock {
@@ -400,9 +518,141 @@ impl SessionLock {
             hub,
             hub_rx: Some(hub_rx),
             deferred: Vec::new(),
+            dirs: None,
+            setup: VaultSetup::default(),
+            keks: Keks::default(),
+            manager: VaultManager::default(),
+            manager_pending: false,
         };
         lock.refresh_state();
         lock
+    }
+
+    /// Where a new vault is created (`vault_dir`) and where the saved sessions the credential
+    /// manager counts references in are (`data_dir`).
+    pub fn set_dirs(&mut self, data_dir: &Path, vault_dir: PathBuf) {
+        self.dirs = Some(Dirs {
+            vault: vault_dir,
+            data: data_dir.to_owned(),
+        });
+    }
+
+    /// Opens the "Create vault" dialog while there is no vault.
+    pub fn open_setup(&mut self) -> Task<vault_setup::Message> {
+        match &self.dirs {
+            Some(dirs) if self.state == VaultState::Missing => {
+                self.setup.open(vault_setup::holds_a_vault(&dirs.vault))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Hands a message to the "Create vault" dialog; adopts the vault it created.
+    pub fn setup_update(&mut self, message: vault_setup::Message) -> Task<vault_setup::Message> {
+        let (task, request) = self.setup.update(message);
+        match request {
+            Some(vault_setup::Request::Create(chosen)) => Task::batch([task, self.create(chosen)]),
+            Some(vault_setup::Request::Created(vault)) => {
+                self.adopt(vault.into_shared());
+                task
+            }
+            Some(vault_setup::Request::Closed) | None => task,
+        }
+    }
+
+    /// The creation the dialog asked for; `None` without a vault folder.
+    fn creation(&self, chosen: Chosen) -> Option<CreateAttempt> {
+        self.dirs.as_ref().map(|dirs| CreateAttempt {
+            dir: dirs.vault.clone(),
+            chosen,
+            keks: self.keks.clone(),
+        })
+    }
+
+    /// Runs a creation on a blocking thread (the key derivation takes a while).
+    fn create(&self, chosen: Chosen) -> Task<vault_setup::Message> {
+        let Some(attempt) = self.creation(chosen) else {
+            return Task::done(vault_setup::Message::Finished(Err(SetupFailure::Other(
+                strings::VAULT_UNLOCK_NO_VAULT.to_owned(),
+            ))));
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || attempt.run())
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(SetupFailure::Other(
+                            strings::VAULT_SETUP_INTERRUPTED.to_owned(),
+                        ))
+                    })
+            },
+            vault_setup::Message::Finished,
+        )
+    }
+
+    /// Takes a vault created while the app runs. Only when there was none.
+    fn adopt(&mut self, vault: Arc<Mutex<Vault>>) {
+        if self.vault.is_some() {
+            return;
+        }
+        self.method = UnlockMethod::of(&guard(&vault));
+        self.vault = Some(vault);
+        self.refresh_state();
+        tracing::info!("a new vault is in use");
+    }
+
+    /// Opens the credential manager: at once while the vault is unlocked, after the unlock
+    /// dialog while it is locked, and the "Create vault" dialog without a vault.
+    pub fn open_manager(&mut self) -> ManagerOpening {
+        match self.state {
+            VaultState::Unlocked => ManagerOpening::Manager(self.open_manager_now()),
+            VaultState::Locked => {
+                self.manager_pending = true;
+                ManagerOpening::Unlock(self.dialog.open(self.method, Opened::ByUser))
+            }
+            VaultState::Missing => ManagerOpening::Setup(self.open_setup()),
+        }
+    }
+
+    fn open_manager_now(&mut self) -> Task<vault_manager::Message> {
+        match self.vault.as_deref() {
+            Some(vault) => self.manager.open(vault),
+            None => Task::none(),
+        }
+    }
+
+    /// Whether the manager waited for the unlock dialog, which closed with the vault unlocked;
+    /// the caller then opens it with [`SessionLock::open_manager`]. Ask after every unlock
+    /// dialog message.
+    pub fn manager_after_unlock(&mut self) -> bool {
+        if self.dialog.is_open() {
+            return false;
+        }
+        std::mem::take(&mut self.manager_pending) && self.state == VaultState::Unlocked
+    }
+
+    pub fn is_manager_open(&self) -> bool {
+        self.manager.is_open()
+    }
+
+    /// Hands a message to the credential manager.
+    pub fn manager_update(
+        &mut self,
+        message: vault_manager::Message,
+    ) -> Task<vault_manager::Message> {
+        let Some(vault) = self.vault.clone() else {
+            return Task::none();
+        };
+        if self.state != VaultState::Unlocked {
+            self.manager.discard();
+            return Task::none();
+        }
+        let sessions = self.dirs.as_ref().map(|dirs| dirs.data.as_path());
+        let (task, request) = self.manager.update(message, &vault, sessions);
+        if let Some(vault_manager::Request::Lock) = request {
+            self.lock();
+        }
+        task
     }
 
     /// The shared vault handle for credential lookups, if a vault is attached.
@@ -438,8 +688,9 @@ impl SessionLock {
         self.idle = minutes.map(|minutes| Duration::from_secs(u64::from(minutes) * 60));
     }
 
+    /// Whether one of the vault's dialogs (unlock, create, manager) is open.
     pub fn is_dialog_open(&self) -> bool {
-        self.dialog.is_open()
+        self.dialog.is_open() || self.setup.is_open() || self.manager.is_open()
     }
 
     /// Opens the unlock dialog at start when the vault waits for its master password.
@@ -477,6 +728,9 @@ impl SessionLock {
                     }
                 }
             }
+            // The app opens these through `open_setup` and `open_manager`: their dialogs
+            // answer with their own message types.
+            Message::Create | Message::Manage => {}
         }
         Task::none()
     }
@@ -604,22 +858,26 @@ impl SessionLock {
     }
 
     /// Reads the state from the vault. Only called when no unlock attempt runs, so the wait is
-    /// at most one entry read.
+    /// at most one entry read. A vault that is not unlocked closes the credential manager.
     fn refresh_state(&mut self) {
         self.state = match self.vault.as_deref() {
             None => VaultState::Missing,
             Some(vault) if guard(vault).is_unlocked() => VaultState::Unlocked,
             Some(_) => VaultState::Locked,
         };
+        if self.state != VaultState::Unlocked {
+            self.manager.discard();
+        }
     }
 
-    /// The ids of the credentials in the vault, for pickers. Only ids: the listing reads file
-    /// names, decrypts nothing and works while the vault is locked. Empty without a vault.
-    pub fn credential_refs(&self) -> Vec<CredentialRef> {
+    /// The credentials in the vault, for pickers: with their labels while the vault is
+    /// unlocked (only the labels are decrypted), ids alone while it is locked. Empty without a
+    /// vault.
+    pub fn credential_names(&self) -> Vec<CredentialName> {
         let Some(vault) = self.vault.as_ref() else {
             return Vec::new();
         };
-        guard(vault).list_entries().unwrap_or_else(|err| {
+        CredentialName::list(&guard(vault)).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the vault's credentials could not be listed");
             Vec::new()
         })
@@ -636,16 +894,31 @@ impl SessionLock {
         }
     }
 
-    /// The toolbar button: "Vault: locked" opens the dialog, "Lock vault" locks it. Nothing
-    /// without a vault. The words carry the state, not a color.
+    /// The toolbar's vault buttons: "Create vault" without a vault (once the app knows where
+    /// it goes), "Vault: locked" to unlock, and "Credentials" and "Lock vault" while unlocked.
+    /// The words carry the state, not a color.
     pub fn toolbar(&self) -> Option<Element<'_, Message>> {
-        let (label, message) = match self.state {
+        let buttons: &[(&str, Message)] = match self.state {
+            VaultState::Missing if self.dirs.is_some() => {
+                &[(strings::VAULT_CREATE_BUTTON, Message::Create)]
+            }
             VaultState::Missing => return None,
-            VaultState::Locked => (strings::VAULT_LOCKED_BUTTON, Message::OpenUnlock),
-            VaultState::Unlocked => (strings::VAULT_LOCK_BUTTON, Message::Lock),
+            VaultState::Locked => &[(strings::VAULT_LOCKED_BUTTON, Message::OpenUnlock)],
+            VaultState::Unlocked => &[
+                (strings::VAULT_MANAGE_BUTTON, Message::Manage),
+                (strings::VAULT_LOCK_BUTTON, Message::Lock),
+            ],
         };
-        let button = key_button(text(label)).id(TOOLBAR_ID).on_press(message);
-        Some(container(button).padding(6).into())
+        let buttons = buttons.iter().enumerate().map(|(index, (label, message))| {
+            let button = key_button(text(*label)).on_press(*message);
+            let button = if index == 0 {
+                button.id(TOOLBAR_ID)
+            } else {
+                button
+            };
+            button.into()
+        });
+        Some(container(row(buttons).spacing(6)).padding(6).into())
     }
 
     /// Draws the unlock dialog over `base` while it is open.
@@ -655,6 +928,18 @@ impl SessionLock {
         wrap: impl Fn(vault_unlock::Message) -> M + 'a,
     ) -> Element<'a, M> {
         self.dialog.overlay(base, wrap)
+    }
+
+    /// Draws the "Create vault" dialog and the credential manager over `base` (the main window)
+    /// while one is open. The unlock dialog goes over them ([`SessionLock::overlay`]).
+    pub fn overlay_main<'a, M: 'a>(
+        &'a self,
+        base: Element<'a, M>,
+        setup: impl Fn(vault_setup::Message) -> M + 'a,
+        manager: impl Fn(vault_manager::Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        let base = self.manager.overlay(base, manager);
+        self.setup.overlay(base, setup)
     }
 
     #[cfg(test)]

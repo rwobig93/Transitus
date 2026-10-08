@@ -173,13 +173,13 @@ fn locking_drops_the_vault_key_wipes_reads_and_is_idempotent() {
 
 #[test]
 fn the_credential_ids_are_listed_without_unlocking_and_empty_without_a_vault() {
-    assert!(SessionLock::new(None).credential_refs().is_empty());
+    assert!(SessionLock::new(None).credential_names().is_empty());
 
     let dir = tempfile::tempdir().expect("tempdir");
     let id = password_vault(dir.path());
     let lock = locked_at_start(dir.path());
 
-    assert_eq!(lock.credential_refs(), vec![id]);
+    assert_eq!(lock.credential_names(), vec![CredentialName::new(id, None)]);
 }
 
 #[test]
@@ -305,43 +305,59 @@ fn skip_leaves_the_vault_locked() {
     assert_eq!(lock.dialog.opened_by(), Some(Opened::ByUser));
 }
 
+/// Everything logged by every test in this binary.
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("lock").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = Capture;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+impl Capture {
+    /// The process-wide capture, installed by the first test that asks: a scoped subscriber
+    /// misses an event whose callsite another test thread registers at the same moment. No
+    /// other code in this binary sets a global subscriber.
+    fn global() -> &'static Self {
+        static CAPTURE: std::sync::OnceLock<Capture> = std::sync::OnceLock::new();
+        CAPTURE.get_or_init(|| {
+            let capture = Capture::default();
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::fmt()
+                    .with_writer(capture.clone())
+                    .with_max_level(tracing::Level::TRACE)
+                    .finish(),
+            )
+            .expect("no other test sets a global subscriber");
+            capture
+        })
+    }
+
+    fn logged(&self) -> String {
+        String::from_utf8(self.0.lock().expect("lock").clone()).expect("utf8")
+    }
+}
+
 #[test]
 fn a_wrong_password_never_reaches_the_log() {
-    #[derive(Clone, Default)]
-    struct Capture(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("lock").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-        type Writer = Capture;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
     const TYPED: &str = "Tr0ub4dor&3-typed";
     let dir = tempfile::tempdir().expect("tempdir");
     password_vault(dir.path());
-    // A process-wide subscriber: a scoped one misses an event whose callsite another test thread
-    // registers at the same moment. No other test in this binary sets one.
-    let capture = Capture::default();
-    tracing::subscriber::set_global_default(
-        tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::TRACE)
-            .finish(),
-    )
-    .expect("no other test sets a global subscriber");
+    let capture = Capture::global();
 
     let mut lock = locked_at_start(dir.path());
     let _ = lock.open_at_start();
@@ -350,7 +366,7 @@ fn a_wrong_password_never_reaches_the_log() {
     let (result, _) = unlock_with(&mut lock, TYPED);
     assert_eq!(result, Err(Failure::WrongPassword));
 
-    let logged = String::from_utf8(capture.0.lock().expect("lock").clone()).expect("utf8");
+    let logged = capture.logged();
     assert!(
         logged.contains("not unlocked"),
         "the capture works: {logged}"
@@ -416,7 +432,7 @@ fn reading_credentials_is_not_activity() {
 
     for _ in 0..3 {
         guard(&vault).get_entry(entry.id).expect("read");
-        let _ = lock.credential_refs();
+        let _ = lock.credential_names();
     }
 
     assert!(lock.check_idle_at(start + 15 * MINUTE));
@@ -798,4 +814,196 @@ fn the_vault_is_free_while_an_attempt_waits_out_its_minimum_time() {
 
     assert_eq!(result, Err(Failure::WrongPassword));
     assert!(waited.expect("it paused") > Duration::from_secs(20));
+}
+
+/// A session lock without a vault that creates one in `{dir}/vault`, with cheap key costs and
+/// an in-memory keyring.
+fn without_a_vault(dir: &Path) -> SessionLock {
+    let mut lock = SessionLock::new(None);
+    lock.set_dirs(dir, dir.join("vault"));
+    let keyring = MemoryKeyring::default();
+    lock.keks = Keks::for_tests(move |id| KeyringKek::with_store(Box::new(keyring.clone()), id));
+    lock
+}
+
+/// Creates the vault through the dialog as the user does, running the creation here instead
+/// of on a blocking thread.
+fn create_through_the_dialog(lock: &mut SessionLock, password: &str) {
+    let _ = lock.open_setup();
+    assert!(lock.setup.is_open());
+    let _ = lock.setup_update(vault_setup::Message::Password(password.to_owned()));
+    let _ = lock.setup_update(vault_setup::Message::Confirm(password.to_owned()));
+    let (_, request) = lock.setup.update(vault_setup::Message::Create);
+    let Some(vault_setup::Request::Create(chosen)) = request else {
+        panic!("no creation: {request:?}");
+    };
+    let result = lock.creation(chosen).expect("a vault folder").run();
+    let _ = lock.setup_update(vault_setup::Message::Finished(result));
+}
+
+fn toolbar_buttons(lock: &SessionLock) -> usize {
+    lock.toolbar().map_or(0, |toolbar| {
+        crate::dialogs::keys::harness::Ui::new(toolbar)
+            .focusables()
+            .len()
+    })
+}
+
+#[test]
+fn a_vault_created_with_a_master_password_is_used_at_once_and_locks_and_unlocks_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    assert_eq!(toolbar_buttons(&lock), 1, "Create vault");
+
+    create_through_the_dialog(&mut lock, PASSWORD);
+
+    assert!(!lock.is_dialog_open());
+    assert_eq!(lock.state(), VaultState::Unlocked);
+    assert_eq!(lock.method, UnlockMethod::Password);
+    assert!(lock.unlock_hub().is_some());
+    assert!(dir.path().join("vault").join(VAULT_FILE).is_file());
+    assert_eq!(toolbar_buttons(&lock), 2, "Credentials and Lock vault");
+
+    lock.lock();
+    assert_eq!(lock.state(), VaultState::Locked);
+    let _ = lock.update(Message::OpenUnlock);
+    let (result, _) = unlock_with(&mut lock, PASSWORD);
+    assert_eq!(result, Ok(()));
+    assert_eq!(lock.state(), VaultState::Unlocked);
+}
+
+#[test]
+fn create_is_offered_only_without_a_vault_and_an_existing_one_is_never_replaced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_dir = dir.path().join("vault");
+    password_vault(&vault_dir);
+    let before = std::fs::read(vault_dir.join(VAULT_FILE)).expect("vault file");
+
+    let mut opened = locked_at_start(&vault_dir);
+    opened.set_dirs(dir.path(), vault_dir.clone());
+    let _ = opened.open_setup();
+    assert!(!opened.setup.is_open(), "there is a vault");
+
+    // A vault the app could not open at start is still there.
+    let mut lock = without_a_vault(dir.path());
+    let _ = lock.open_setup();
+    assert!(lock.setup.is_open());
+    let (_, request) = lock.setup.update(vault_setup::Message::Create);
+    assert!(request.is_none(), "nothing can be created");
+    let attempt = lock
+        .creation(Chosen::Password(Secret::new(PASSWORD.to_owned())))
+        .expect("a vault folder");
+    assert!(matches!(attempt.run(), Err(SetupFailure::Exists)));
+    assert_eq!(
+        std::fs::read(vault_dir.join(VAULT_FILE)).expect("vault file"),
+        before
+    );
+}
+
+#[test]
+fn the_manager_waits_for_the_unlock_and_closes_wiping_its_form_when_the_vault_locks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    password_vault(dir.path());
+    let mut lock = locked_at_start(dir.path());
+
+    assert!(matches!(lock.open_manager(), ManagerOpening::Unlock(_)));
+    assert!(!lock.is_manager_open());
+    assert!(!lock.manager_after_unlock(), "the dialog is still open");
+    let (result, _) = unlock_with(&mut lock, PASSWORD);
+    assert_eq!(result, Ok(()));
+    assert!(lock.manager_after_unlock());
+    assert!(!lock.manager_after_unlock(), "only once");
+
+    assert!(matches!(lock.open_manager(), ManagerOpening::Manager(_)));
+    assert!(lock.is_manager_open());
+    let _ = lock.manager_update(vault_manager::Message::New);
+    let _ = lock.manager_update(vault_manager::Message::Name("late".to_owned()));
+    let _ = lock.manager_update(vault_manager::Message::Password("typed".to_owned()));
+
+    let _ = lock.update(Message::Lock);
+    assert!(!lock.is_manager_open(), "closed, the form dropped");
+    let _ = lock.manager_update(vault_manager::Message::Save);
+    assert!(!lock.is_manager_open());
+    assert_eq!(lock.credential_names().len(), 1, "nothing was added");
+
+    // A skipped unlock does not bring the manager.
+    assert!(matches!(lock.open_manager(), ManagerOpening::Unlock(_)));
+    let _ = lock.dialog_update(vault_unlock::Message::Skip);
+    assert!(!lock.manager_after_unlock());
+}
+
+#[test]
+fn the_manager_lock_button_locks_the_vault() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    create_through_the_dialog(&mut lock, PASSWORD);
+    assert!(matches!(lock.open_manager(), ManagerOpening::Manager(_)));
+
+    let _ = lock.manager_update(vault_manager::Message::Lock);
+
+    assert!(!lock.is_manager_open());
+    assert_eq!(lock.state(), VaultState::Locked);
+}
+
+fn add_through_the_manager(lock: &mut SessionLock, name: &str, password: &str) {
+    for message in [
+        vault_manager::Message::New,
+        vault_manager::Message::Name(name.to_owned()),
+        vault_manager::Message::Password(password.to_owned()),
+        vault_manager::Message::Save,
+    ] {
+        let _ = lock.manager_update(message);
+    }
+}
+
+#[test]
+fn pickers_show_labels_while_unlocked_and_short_ids_while_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    create_through_the_dialog(&mut lock, PASSWORD);
+    let _ = lock.open_manager();
+    add_through_the_manager(&mut lock, "prod bastion", "hunter2");
+
+    let names = lock.credential_names();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].display(), "prod bastion");
+
+    lock.lock();
+    let names = lock.credential_names();
+    assert_eq!(names[0].display(), strings::credential_label(names[0].id));
+    assert_eq!(names[0].label(), None);
+}
+
+#[test]
+fn secrets_and_names_typed_into_the_vault_dialogs_never_reach_the_log() {
+    const MASTER: &str = "MASTER-SENTINEL-password";
+    const NAME: &str = "LABEL-SENTINEL";
+    const SECRET: &str = "ENTRY-SENTINEL";
+    let capture = Capture::global();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+
+    create_through_the_dialog(&mut lock, MASTER);
+    let _ = lock.open_manager();
+    add_through_the_manager(&mut lock, NAME, SECRET);
+    let id = lock.credential_names()[0].id;
+    for message in [
+        vault_manager::Message::Select(id),
+        vault_manager::Message::Delete,
+        vault_manager::Message::ConfirmDelete,
+    ] {
+        tracing::debug!(?message, manager = ?lock.manager, "manager message");
+        let _ = lock.manager_update(message);
+    }
+    let typed = vault_setup::Message::Password(MASTER.to_owned());
+    let names = lock.credential_names();
+    tracing::debug!(?typed, setup = ?lock.setup, ?names, "setup message");
+
+    let logged = capture.logged();
+    assert!(
+        logged.contains("vault created"),
+        "the capture works: {logged}"
+    );
+    assert!(logged.contains("vault entry deleted"), "{logged}");
+    assert!(!logged.contains("SENTINEL"), "logged: {logged}");
 }

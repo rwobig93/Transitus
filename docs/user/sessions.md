@@ -26,7 +26,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Folder | all | The folder must exist |
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
-| Credential | all | A vault credential, or none. See [Vault](vault.md) |
+| Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
 | Connect through | SSH, Telnet, RDP, VNC | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
 | Authentication | SSH | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
 | Algorithm profile | SSH | **Use default** or a saved [SSH algorithm profile](profiles.md) |
@@ -166,6 +166,6 @@ Transcript logging is off by default and has no switch in the window yet. To tur
 | --- | --- | --- |
 | Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
-| Password asked although a credential is chosen | No vault exists, or its unlock was skipped | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. See [Vault](vault.md#unlocking) |
+| Password asked although a credential is chosen | No vault exists, its unlock was skipped, or the vault was created after Transitus started | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. After creating a vault, restart Transitus. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |
 | Warning "does not support strict key exchange" | The server is vulnerable to Terrapin | Update the server's SSH software |

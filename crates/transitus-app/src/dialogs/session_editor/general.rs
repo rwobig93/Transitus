@@ -6,9 +6,11 @@
 //!
 //! # Credentials
 //!
-//! The picker offers vault credential *ids* (`CredentialRef`) and shows a short form of the id.
-//! The vault holds no display names, and this dialog never decrypts an entry, so no secret is
-//! read, shown or logged; the secret is fetched at connect time.
+//! The picker offers vault credentials (`CredentialRef`) by their labels, which the caller reads
+//! while the vault is unlocked (only labels are decrypted), and by a short form of the id while
+//! it is locked or for an entry without a label. This dialog never decrypts an entry, so no
+//! secret is read, shown or logged; the secret is fetched at connect time. "Manage
+//! credentials..." below the picker asks the app for the credential manager.
 //!
 //! # Connecting through
 //!
@@ -23,7 +25,7 @@
 use std::net::Ipv6Addr;
 
 use iced::Element;
-use iced::widget::{column, text, text_input};
+use iced::widget::{button, column, text, text_input};
 use transitus_core::model::{
     CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
 };
@@ -38,6 +40,10 @@ use super::{Message, NAME_ID};
 use crate::panels::session_tree::validate_name;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::key_button::key_button;
+
+/// "Manage credentials..." under the credential picker.
+pub const MANAGE_CREDENTIALS_ID: &str = "session-editor-manage-credentials";
 
 /// The longest host name DNS allows.
 const MAX_HOST_LEN: usize = 253;
@@ -402,12 +408,12 @@ pub fn credential_options(
         value: None,
         label: strings::EDITOR_NO_CREDENTIAL.to_owned(),
     }];
-    options.extend(context.credentials.iter().map(|id| Choice {
-        value: Some(*id),
-        label: strings::credential_label(*id),
+    options.extend(context.credentials.iter().map(|name| Choice {
+        value: Some(name.id),
+        label: name.display(),
     }));
     if let Some(id) = current
-        && !context.credentials.contains(&id)
+        && !context.credentials.iter().any(|name| name.id == id)
     {
         options.push(Choice {
             value: Some(id),
@@ -593,6 +599,12 @@ pub fn view<'a>(
         content =
             content.push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
     }
+    content = content.push(
+        key_button(text(strings::EDITOR_MANAGE_CREDENTIALS))
+            .id(MANAGE_CREDENTIALS_ID)
+            .style(button::secondary)
+            .on_press(Message::ManageCredentials),
+    );
 
     if is_network {
         content = content.push(connect_through(fields, context, jump_filter));
@@ -687,7 +699,9 @@ mod tests {
     use transitus_core::model::{ProxyRef, SshAuthMethod, SshSessionConfig, TerminalSettings};
 
     use super::*;
+    use crate::dialogs::session_editor::form::SessionForm;
     use crate::dialogs::session_editor::store::{FolderInfo, SessionInfo};
+    use crate::session_lock::CredentialName;
 
     struct Known {
         folders: Vec<FolderId>,
@@ -1197,7 +1211,7 @@ mod tests {
         assert_eq!(saved.protocol.credential(), stored.protocol.credential());
     }
 
-    fn context(sessions: &[(&str, SessionId)], credentials: Vec<CredentialRef>) -> EditorContext {
+    fn context(sessions: &[(&str, SessionId)], credentials: Vec<CredentialName>) -> EditorContext {
         EditorContext {
             folders: vec![FolderInfo {
                 id: FolderId::random(),
@@ -1332,20 +1346,65 @@ mod tests {
     }
 
     #[test]
-    fn the_credential_picker_shows_ids_only_and_keeps_an_unlisted_current_one() {
-        let listed = CredentialRef::random();
+    fn the_credential_picker_shows_labels_or_ids_and_keeps_an_unlisted_current_one() {
+        let labelled = CredentialRef::random();
+        let unnamed = CredentialRef::random();
         let unlisted = CredentialRef::random();
-        let ctx = context(&[], vec![listed]);
+        let ctx = context(
+            &[],
+            vec![
+                CredentialName::new(labelled, Some("prod bastion".to_owned())),
+                CredentialName::new(unnamed, None),
+            ],
+        );
 
         let options = credential_options(&ctx, Some(unlisted));
 
-        assert_eq!(options.len(), 3);
+        assert_eq!(options.len(), 4);
         assert_eq!(options[0].value, None);
-        assert_eq!(options[1].label, strings::credential_label(listed));
-        assert_eq!(options[2].value, Some(unlisted));
+        assert_eq!(options[1].value, Some(labelled));
+        assert_eq!(options[1].label, "prod bastion");
+        assert_eq!(options[2].label, strings::credential_label(unnamed));
+        assert_eq!(options[3].value, Some(unlisted));
         assert_eq!(
-            options[2].label,
+            options[3].label,
             strings::credential_unavailable_label(unlisted)
         );
+    }
+
+    #[test]
+    fn a_label_that_could_reorder_or_break_the_picker_is_drawn_without_those_characters() {
+        let id = CredentialRef::random();
+        let ctx = context(
+            &[],
+            vec![CredentialName::new(
+                id,
+                Some("\u{202e}yek\u{200b} prod\u{7f}".to_owned()),
+            )],
+        );
+
+        let options = credential_options(&ctx, None);
+
+        assert_eq!(options[1].label, "yek prod");
+    }
+
+    #[test]
+    fn the_picker_offers_the_credential_manager() {
+        use crate::dialogs::keys::harness::Ui;
+
+        let form = SessionForm::new_session(None, FieldPolicy::default());
+        let ctx = context(&[], Vec::new());
+        let fields = FieldView {
+            form: &form,
+            errors: &[],
+        };
+        let mut ui = Ui::new(view(&fields, &ctx, ""));
+        ui.focus(MANAGE_CREDENTIALS_ID);
+        let pressed: Vec<String> = ui
+            .tap(iced::keyboard::key::Named::Enter)
+            .iter()
+            .map(|message| format!("{message:?}"))
+            .collect();
+        assert_eq!(pressed, ["ManageCredentials"]);
     }
 }

@@ -1,0 +1,574 @@
+use std::sync::Mutex;
+
+use iced::keyboard::key::Named;
+use tempfile::TempDir;
+use transitus_core::model::{
+    FolderId, ProtocolConfig, SessionId, SshSessionConfig, TerminalSettings,
+};
+use transitus_vault::{MasterPasswordKek, Vault, VaultError};
+
+use super::*;
+use crate::dialogs::keys::harness::{Ui, press};
+
+/// Text in a key format the SSH client reads (only its header is checked here), with the line
+/// breaks a paste must keep.
+const KEY: &str =
+    "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: test\nPublic-Lines: 1\n";
+
+/// An unlocked vault in a temp dir.
+fn vault() -> (TempDir, Mutex<Vault>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kek = MasterPasswordKek::for_tests(Secret::new("master password".to_owned())).expect("kek");
+    let vault = Vault::create(dir.path(), &kek).expect("create");
+    (dir, Mutex::new(vault))
+}
+
+fn opened(vault: &Mutex<Vault>) -> VaultManager {
+    let mut manager = VaultManager::default();
+    let _ = manager.open(vault);
+    manager
+}
+
+fn send(manager: &mut VaultManager, vault: &Mutex<Vault>, message: Message) -> Option<Request> {
+    manager.update(message, vault, None).1
+}
+
+fn send_all(manager: &mut VaultManager, vault: &Mutex<Vault>, messages: Vec<Message>) {
+    for message in messages {
+        send(manager, vault, message);
+    }
+}
+
+fn open(manager: &VaultManager) -> &Open {
+    manager.open.as_ref().expect("open")
+}
+
+fn form(manager: &VaultManager) -> &EntryForm {
+    match &open(manager).view {
+        View::Form(form) => form,
+        _ => panic!("no form"),
+    }
+}
+
+fn names(manager: &VaultManager) -> Vec<String> {
+    open(manager)
+        .entries
+        .iter()
+        .map(CredentialName::display)
+        .collect()
+}
+
+fn entry(vault: &Mutex<Vault>, id: CredentialRef) -> VaultEntry {
+    guard(vault).get_entry(id).expect("entry").into_value()
+}
+
+fn only_id(manager: &VaultManager) -> CredentialRef {
+    let entries = &open(manager).entries;
+    assert_eq!(entries.len(), 1);
+    entries[0].id
+}
+
+fn password_of(entry: &VaultEntry) -> &str {
+    match &entry.kind {
+        EntryKind::Password(password) => password.expose_secret(),
+        other => panic!("not a password: {other:?}"),
+    }
+}
+
+fn add_password(manager: &mut VaultManager, vault: &Mutex<Vault>, name: &str, password: &str) {
+    send_all(
+        manager,
+        vault,
+        vec![
+            Message::New,
+            Message::Name(name.to_owned()),
+            Message::Password(password.to_owned()),
+            Message::Save,
+        ],
+    );
+    assert!(matches!(open(manager).view, View::List), "saved");
+}
+
+fn select_and(manager: &mut VaultManager, vault: &Mutex<Vault>, action: Message) {
+    let id = only_id(manager);
+    send_all(manager, vault, vec![Message::Select(id), action]);
+}
+
+#[test]
+fn a_password_entry_is_added_by_name_and_its_secret_is_never_put_back_in_a_field() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+
+    add_password(&mut manager, &vault, "prod db", "s3cret-pw");
+
+    assert_eq!(names(&manager), ["prod db"]);
+    let id = only_id(&manager);
+    let stored = entry(&vault, id);
+    assert_eq!(password_of(&stored), "s3cret-pw");
+    assert_eq!(stored.label.as_deref(), Some("prod db"));
+
+    select_and(&mut manager, &vault, Message::Edit);
+    let form = form(&manager);
+    assert_eq!(
+        form.kind,
+        EntryChoice::Password,
+        "the kind is read from the entry"
+    );
+    assert_eq!(form.name, "prod db");
+    assert!(form.password.as_str().is_empty(), "never prefilled");
+    assert!(!form.reveal.is_shown());
+}
+
+#[test]
+fn an_edit_with_empty_secret_fields_keeps_the_secret_and_a_typed_one_replaces_it() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "prod db", "first-pw");
+    let id = only_id(&manager);
+
+    select_and(&mut manager, &vault, Message::Edit);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Name("prod database".to_owned()), Message::Save],
+    );
+    let stored = entry(&vault, id);
+    assert_eq!(password_of(&stored), "first-pw", "kept");
+    assert_eq!(stored.label.as_deref(), Some("prod database"));
+
+    select_and(&mut manager, &vault, Message::Edit);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Password("second-pw".to_owned()), Message::Save],
+    );
+    let stored = entry(&vault, id);
+    assert_eq!(password_of(&stored), "second-pw", "replaced");
+    assert_eq!(stored.label.as_deref(), Some("prod database"));
+    assert_eq!(only_id(&manager), id, "the same entry, not a new one");
+}
+
+#[test]
+fn a_new_entry_needs_a_name_and_its_secret() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+
+    send_all(&mut manager, &vault, vec![Message::New, Message::Save]);
+    assert_eq!(
+        open(&manager).error.as_deref(),
+        Some(strings::VAULT_ENTRY_NAME_PROBLEM)
+    );
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Name("prod".to_owned()), Message::Save],
+    );
+    assert_eq!(
+        open(&manager).error.as_deref(),
+        Some(strings::VAULT_ENTRY_PASSWORD_REQUIRED)
+    );
+    assert!(guard(&vault).list_entries().expect("list").is_empty());
+}
+
+#[test]
+fn an_ssh_key_is_taken_from_the_clipboard_with_its_line_breaks_or_from_a_file() {
+    let (dir, vault) = vault();
+    let mut manager = opened(&vault);
+
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Kind(EntryChoice::SshKey),
+            Message::Name("pasted".to_owned()),
+            Message::KeyPasted(Some(KEY.to_owned())),
+            Message::Passphrase("phrase".to_owned()),
+            Message::Save,
+        ],
+    );
+    let file = dir.path().join("id_ed25519");
+    std::fs::write(&file, KEY).expect("key file");
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Kind(EntryChoice::SshKey),
+            Message::Name("from file".to_owned()),
+            Message::KeyPath(file.display().to_string()),
+            Message::Save,
+        ],
+    );
+
+    assert_eq!(names(&manager), ["from file", "pasted"]);
+    for name in &open(&manager).entries {
+        match entry(&vault, name.id).kind {
+            EntryKind::SshKey {
+                private_key,
+                passphrase,
+            } => {
+                assert_eq!(private_key.expose_secret(), KEY.as_bytes());
+                let expected = (name.label() == Some("pasted")).then_some("phrase");
+                assert_eq!(
+                    passphrase.as_ref().map(|p| p.expose_secret().as_str()),
+                    expected
+                );
+            }
+            other => panic!("not a key: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn text_that_is_no_private_key_is_refused_and_the_form_is_kept() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Kind(EntryChoice::SshKey),
+            Message::Name("junk".to_owned()),
+            Message::KeyPasted(Some("hello world".to_owned())),
+            Message::Save,
+        ],
+    );
+
+    assert_eq!(
+        open(&manager).error.as_deref(),
+        Some(strings::VAULT_ENTRY_NOT_A_KEY)
+    );
+    assert!(form(&manager).pasted.is_some(), "still in the form");
+    assert!(guard(&vault).list_entries().expect("list").is_empty());
+}
+
+#[test]
+fn a_stored_keys_passphrase_changes_only_with_the_key_given_again() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Kind(EntryChoice::SshKey),
+            Message::Name("key".to_owned()),
+            Message::KeyPasted(Some(KEY.to_owned())),
+            Message::Save,
+        ],
+    );
+
+    select_and(&mut manager, &vault, Message::Edit);
+    assert_eq!(form(&manager).kind, EntryChoice::SshKey);
+    assert!(
+        form(&manager).pasted.is_none(),
+        "the stored key is not read back"
+    );
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Passphrase("new".to_owned()), Message::Save],
+    );
+
+    assert_eq!(
+        open(&manager).error.as_deref(),
+        Some(strings::VAULT_ENTRY_KEY_FOR_PASSPHRASE)
+    );
+}
+
+#[test]
+fn a_key_file_reference_is_shown_when_edited_and_its_new_path_saved() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Kind(EntryChoice::KeyFile),
+            Message::Name("file".to_owned()),
+            Message::FilePath("/home/u/.ssh/id_old".to_owned()),
+            Message::Save,
+        ],
+    );
+    let id = only_id(&manager);
+
+    select_and(&mut manager, &vault, Message::Edit);
+    assert_eq!(form(&manager).kind, EntryChoice::KeyFile);
+    assert_eq!(form(&manager).file_path, "/home/u/.ssh/id_old");
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::FilePath("/home/u/.ssh/id_new".to_owned()),
+            Message::Save,
+        ],
+    );
+
+    match entry(&vault, id).kind {
+        EntryKind::KeyFileRef(path) => assert_eq!(path, PathBuf::from("/home/u/.ssh/id_new")),
+        other => panic!("not a key file: {other:?}"),
+    }
+}
+
+#[test]
+fn rename_changes_the_label_and_keeps_the_secret() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "old name", "kept-pw");
+    let id = only_id(&manager);
+
+    select_and(&mut manager, &vault, Message::Rename);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Name("new name".to_owned()), Message::Save],
+    );
+
+    assert_eq!(names(&manager), ["new name"]);
+    assert_eq!(password_of(&entry(&vault, id)), "kept-pw");
+}
+
+fn session(credential: Option<CredentialRef>, proxy: Option<ProxyRef>) -> Session {
+    Session {
+        id: SessionId::random(),
+        name: "s".to_owned(),
+        folder: FolderId::random(),
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Ssh(SshSessionConfig {
+            host: "h".to_owned(),
+            port: 22,
+            credential,
+            proxy,
+            ..Default::default()
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+        terminal: TerminalSettings::default(),
+        order: None,
+    }
+}
+
+#[test]
+fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
+    let (dir, vault) = vault();
+    let data = tempfile::tempdir().expect("data dir");
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "bastion", "pw");
+    let id = only_id(&manager);
+    let store = TypedStore::<Session>::open(data.path(), STORE_BACKUPS).expect("store");
+    for each in [
+        session(Some(id), None),
+        session(None, Some(ProxyRef::http("proxy", 8080, Some(id)))),
+        session(Some(CredentialRef::random()), None),
+    ] {
+        store.save(&each).expect("save");
+    }
+
+    send(&mut manager, &vault, Message::Select(id));
+    let _ = manager.update(Message::Delete, &vault, Some(data.path()));
+    let View::Delete(question) = &open(&manager).view else {
+        panic!("no question");
+    };
+    assert_eq!(question.references, Some(2), "its own and a proxy's");
+    let asked = strings::vault_delete_question(&question.name, question.references);
+    assert!(asked.contains("\"bastion\"") && asked.contains("2 saved sessions"));
+
+    send(&mut manager, &vault, Message::Back);
+    assert_eq!(names(&manager), ["bastion"], "Keep keeps it");
+
+    let _ = manager.update(Message::Delete, &vault, Some(data.path()));
+    send(&mut manager, &vault, Message::ConfirmDelete);
+
+    assert!(names(&manager).is_empty());
+    assert!(matches!(
+        guard(&vault).get_entry(id),
+        Err(VaultError::EntryNotFound(_))
+    ));
+    let leftovers = std::fs::read_dir(dir.path().join("entries"))
+        .expect("entries")
+        .filter_map(Result::ok)
+        .filter(|file| {
+            file.file_name()
+                .to_string_lossy()
+                .contains(&id.0.to_string())
+        })
+        .count();
+    assert_eq!(leftovers, 0);
+}
+
+#[test]
+fn a_failed_save_leaves_the_entry_unchanged_and_the_form_as_typed() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "prod", "old-pw");
+    let id = only_id(&manager);
+    select_and(&mut manager, &vault, Message::Edit);
+    send(&mut manager, &vault, Message::Password("new-pw".to_owned()));
+
+    guard(&vault).lock();
+    send(&mut manager, &vault, Message::Save);
+
+    let error = open(&manager).error.clone().expect("error");
+    assert!(error.contains("locked"), "{error}");
+    assert!(!error.contains("new-pw"));
+    assert_eq!(form(&manager).password.as_str(), "new-pw", "kept to retry");
+    let kek = MasterPasswordKek::for_tests(Secret::new("master password".to_owned())).expect("kek");
+    guard(&vault).unlock(&kek).expect("unlock");
+    assert_eq!(password_of(&entry(&vault, id)), "old-pw");
+}
+
+#[test]
+fn switching_the_kind_of_a_new_entry_wipes_the_other_kinds_secrets() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Password("typed".to_owned()),
+            Message::Show(true),
+            Message::Kind(EntryChoice::KeyFile),
+        ],
+    );
+
+    let form = form(&manager);
+    assert!(form.password.is_empty());
+    assert!(!form.reveal.is_shown(), "hidden again");
+}
+
+#[test]
+fn nothing_typed_or_named_reaches_debug_output() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "LABEL-SENTINEL", "SECRET-SENTINEL");
+    select_and(&mut manager, &vault, Message::Edit);
+    let messages = [
+        Message::Name("LABEL-SENTINEL".to_owned()),
+        Message::Password("SECRET-SENTINEL".to_owned()),
+        Message::Passphrase("SECRET-SENTINEL".to_owned()),
+        Message::KeyPasted(Some("SECRET-SENTINEL".to_owned())),
+        Message::KeyPath("SECRET-SENTINEL".to_owned()),
+        Message::FilePath("SECRET-SENTINEL".to_owned()),
+    ];
+    let printed = format!("{messages:?} {manager:?} {:?}", open(&manager).entries);
+    assert!(!printed.contains("SENTINEL"), "{printed}");
+}
+
+#[test]
+fn every_secret_the_form_holds_is_zeroizing() {
+    fn wiped_when_dropped(
+        _: &Option<Zeroizing<Vec<u8>>>,
+        _: &Zeroizing<String>,
+        _: &Zeroizing<String>,
+    ) {
+    }
+    let form = EntryForm::new();
+    wiped_when_dropped(
+        &form.pasted,
+        form.password.zeroizing(),
+        form.passphrase.zeroizing(),
+    );
+}
+
+mod keyboard {
+    use super::*;
+
+    fn pressed(ui: &mut Ui<'_, Message>, key: Named) -> Vec<String> {
+        ui.tap(key).iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    fn escape(ui: &mut Ui<'_, Message>) -> Vec<String> {
+        ui.send(&[press(Named::Escape, false)], None)
+            .iter()
+            .map(|m| format!("{m:?}"))
+            .collect()
+    }
+
+    #[test]
+    fn the_list_tabs_through_its_entries_and_buttons_and_escape_closes_it() {
+        let (_dir, vault) = vault();
+        let mut manager = opened(&vault);
+        add_password(&mut manager, &vault, "a", "pw");
+        let id = only_id(&manager);
+        send(&mut manager, &vault, Message::Select(id));
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+
+        let order: Vec<Option<String>> = ui.focusables().into_iter().map(|(id, _)| id).collect();
+        let expected = [
+            Some(format!("{:?}", row_id(0))),
+            Some(Ui::<Message>::named(NEW_ID)),
+            Some(Ui::<Message>::named(EDIT_ID)),
+            Some(Ui::<Message>::named(RENAME_ID)),
+            Some(Ui::<Message>::named(DELETE_ID)),
+            Some(Ui::<Message>::named(LOCK_ID)),
+            Some(Ui::<Message>::named(CLOSE_ID)),
+        ];
+        assert_eq!(order, expected);
+        assert_eq!(escape(&mut ui), ["Close"]);
+        assert!(
+            pressed(&mut ui, Named::Enter).is_empty(),
+            "no default action"
+        );
+    }
+
+    #[test]
+    fn a_form_tabs_name_kind_secret_show_back_save_and_enter_saves() {
+        let (_dir, vault) = vault();
+        let mut manager = opened(&vault);
+        send(&mut manager, &vault, Message::New);
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+
+        let order: Vec<Option<String>> = ui.focusables().into_iter().map(|(id, _)| id).collect();
+        let expected: Vec<Option<String>> =
+            [NAME_ID, KIND_ID, PASSWORD_ID, SHOW_ID, BACK_ID, SAVE_ID]
+                .into_iter()
+                .map(|id| Some(Ui::<Message>::named(id)))
+                .collect();
+        assert_eq!(order, expected);
+        ui.focus(NAME_ID);
+        assert_eq!(pressed(&mut ui, Named::Enter), ["Save"]);
+        assert_eq!(escape(&mut ui), ["Back"]);
+    }
+
+    #[test]
+    fn leaving_a_form_with_typed_text_asks_and_enter_keeps_editing() {
+        let (_dir, vault) = vault();
+        let mut manager = opened(&vault);
+        send_all(
+            &mut manager,
+            &vault,
+            vec![
+                Message::New,
+                Message::Password("typed".to_owned()),
+                Message::Back,
+            ],
+        );
+        assert!(open(&manager).asking_discard);
+
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+        assert_eq!(pressed(&mut ui, Named::Enter), ["KeepEditing"]);
+        assert_eq!(escape(&mut ui), ["KeepEditing"]);
+        drop(ui);
+
+        send(&mut manager, &vault, Message::Discard);
+        assert!(matches!(open(&manager).view, View::List), "discarded");
+    }
+
+    #[test]
+    fn the_delete_question_has_no_enter_default_and_escape_keeps_the_entry() {
+        let (_dir, vault) = vault();
+        let mut manager = opened(&vault);
+        add_password(&mut manager, &vault, "a", "pw");
+        select_and(&mut manager, &vault, Message::Delete);
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+
+        assert!(pressed(&mut ui, Named::Enter).is_empty(), "nothing focused");
+        assert_eq!(escape(&mut ui), ["Back"]);
+        ui.focus(KEEP_ID);
+        assert_eq!(pressed(&mut ui, Named::Enter), ["Back"]);
+    }
+}

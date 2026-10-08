@@ -1,0 +1,1036 @@
+//! The credential manager: lists the vault's entries by name and adds, edits, renames and
+//! deletes them. `session_lock` owns it, opens it from the toolbar and the session editor's
+//! "Manage credentials..." while the vault is unlocked (after the unlock dialog otherwise), and
+//! closes it, wiping everything typed, whenever the vault locks.
+//!
+//! # What it reads
+//!
+//! The list decrypts labels only (`Vault::list_labels`), never a secret; an entry's kind is in
+//! its encrypted secret, so the list shows names and the kind appears when one entry is opened
+//! for editing (that one entry is decrypted, its kind and key file path read and the secret
+//! dropped at once). A stored secret is never shown or put in a field: editing a password or a
+//! key replaces it, and empty secret fields keep what is stored.
+//!
+//! # Entries
+//!
+//! - Password: typed into a masked field.
+//! - SSH key: pasted from the clipboard (kept as bytes, never drawn, so line breaks survive) or
+//!   read from a typed file path when saved, with an optional passphrase. Only the private key
+//!   formats the SSH client reads are taken. The passphrase belongs to the key: changing it
+//!   means giving the key again.
+//! - Key file reference: a path, not secret, so it is shown and edited as text.
+//!
+//! Every write is one atomic vault write (`put_entry`, or `set_label` for a name alone); one
+//! that fails leaves the entry as it was and the form as typed. Delete asks first, naming the
+//! entry and how many saved sessions use it (as their credential or their proxy's); those
+//! sessions keep the reference and ask for a password when they connect. Deleting removes the
+//! entry's file, its backups and any temp file a crashed write left.
+//!
+//! # Keyboard
+//!
+//! The dialog contract (`dialogs`): the list focuses its first entry (or New), a form its name
+//! field, the delete question "Keep". Escape closes the list, leaves a form (asking first when
+//! something was typed, with "Keep editing" as Enter's answer) and answers the delete question
+//! with Keep; Enter saves a form and does nothing in the delete question but press the focused
+//! button.
+//!
+//! # Security
+//!
+//! Typed secrets live in [`SecretField`]s and a pasted key in a `Zeroizing` buffer; they are
+//! wiped when the form closes, after a save, when the dialog closes and when the vault locks.
+//! `Message` and the dialog's `Debug` print no secret, label or path, and error texts come from
+//! the vault and key errors, which carry none. "Show" is a toggle that hides again by itself.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use iced::advanced::widget::Id;
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::{Element, Length, Task};
+use transitus_core::logging::Secret;
+use transitus_core::model::{CredentialRef, ProxyRef, Session};
+use transitus_core::storage::TypedStore;
+use transitus_ssh::keys::{KeyFormat, detect_format, key_text, read_key_file};
+use transitus_vault::{EntryKind, EntryLabel, Vault, VaultEntry};
+use zeroize::Zeroizing;
+
+use super::secret_field::{Reveal, SecretField};
+use super::{FocusRestore, ModalKeys};
+use crate::session_lock::{CredentialName, STORE_BACKUPS};
+use crate::strings;
+use crate::widgets::key_button::key_button;
+use crate::widgets::key_check::key_check;
+use crate::widgets::key_select::key_select;
+use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+
+pub const NEW_ID: &str = "vault-manager-new";
+pub const EDIT_ID: &str = "vault-manager-edit";
+pub const RENAME_ID: &str = "vault-manager-rename";
+pub const DELETE_ID: &str = "vault-manager-delete";
+pub const LOCK_ID: &str = "vault-manager-lock";
+pub const CLOSE_ID: &str = "vault-manager-close";
+pub const NAME_ID: &str = "vault-manager-name";
+pub const KIND_ID: &str = "vault-manager-kind";
+pub const PASSWORD_ID: &str = "vault-manager-password";
+pub const PASTE_ID: &str = "vault-manager-paste-key";
+pub const CLEAR_KEY_ID: &str = "vault-manager-clear-key";
+pub const KEY_PATH_ID: &str = "vault-manager-key-path";
+pub const PASSPHRASE_ID: &str = "vault-manager-passphrase";
+pub const FILE_PATH_ID: &str = "vault-manager-file-path";
+pub const SHOW_ID: &str = "vault-manager-show";
+pub const BACK_ID: &str = "vault-manager-back";
+pub const SAVE_ID: &str = "vault-manager-save";
+pub const KEEP_EDITING_ID: &str = "vault-manager-keep-editing";
+pub const DISCARD_ID: &str = "vault-manager-discard";
+pub const KEEP_ID: &str = "vault-manager-keep";
+pub const CONFIRM_DELETE_ID: &str = "vault-manager-confirm-delete";
+
+const DIALOG_WIDTH: f32 = 560.0;
+const LIST_HEIGHT: f32 = 260.0;
+/// The largest key file read; private keys are a few kilobytes.
+const MAX_KEY_FILE_BYTES: u64 = 256 * 1024;
+
+/// The id of the entry row at `index`.
+fn row_id(index: usize) -> Id {
+    Id::from(format!("vault-manager-entry-{index}"))
+}
+
+/// The kinds of entry the manager makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryChoice {
+    Password,
+    SshKey,
+    KeyFile,
+}
+
+impl EntryChoice {
+    const ALL: [Self; 3] = [Self::Password, Self::SshKey, Self::KeyFile];
+
+    fn of(kind: &EntryKind) -> Self {
+        match kind {
+            EntryKind::Password(_) => Self::Password,
+            EntryKind::SshKey { .. } => Self::SshKey,
+            EntryKind::KeyFileRef(_) => Self::KeyFile,
+        }
+    }
+
+    /// Whether the form has typed secrets for "Show".
+    fn has_typed_secret(self) -> bool {
+        self != Self::KeyFile
+    }
+}
+
+impl fmt::Display for EntryChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(strings::vault_entry_kind(*self))
+    }
+}
+
+/// How many saved sessions use a credential.
+pub struct References;
+
+impl References {
+    /// Saved sessions in `data_dir` whose credential, or whose proxy's, is `id`. `None` when a
+    /// session file cannot be read, so the count is unknown.
+    pub fn count(data_dir: &Path, id: CredentialRef) -> Option<usize> {
+        let store = TypedStore::<Session>::open(data_dir, STORE_BACKUPS).ok()?;
+        let mut count = 0;
+        for session in store.list().ok()? {
+            let session = store.load(session).ok()?.into_value();
+            let proxy = match session.protocol.proxy() {
+                Some(ProxyRef::Http { credential, .. } | ProxyRef::Socks { credential, .. }) => {
+                    *credential
+                }
+                Some(ProxyRef::Session(_)) | None => None,
+            };
+            if session.protocol.credential() == Some(id) || proxy == Some(id) {
+                count += 1;
+            }
+        }
+        Some(count)
+    }
+}
+
+/// Messages of the dialog. Typed text is never printed (see `Debug`).
+#[derive(Clone)]
+pub enum Message {
+    /// What had focus when the dialog opened (see [`FocusRestore`]).
+    Remembered(Id),
+    Select(CredentialRef),
+    New,
+    Edit,
+    Rename,
+    Delete,
+    Lock,
+    Close,
+    Name(String),
+    Kind(EntryChoice),
+    Password(String),
+    Passphrase(String),
+    KeyPath(String),
+    FilePath(String),
+    PasteKey,
+    KeyPasted(Option<String>),
+    ClearKey,
+    Show(bool),
+    /// The showing that began as this generation timed out.
+    Hide(u64),
+    Save,
+    /// Leave a form or the delete question.
+    Back,
+    KeepEditing,
+    Discard,
+    ConfirmDelete,
+}
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Remembered(id) => return write!(f, "Remembered({id:?})"),
+            Self::Select(id) => return write!(f, "Select({id:?})"),
+            Self::Kind(kind) => return write!(f, "Kind({kind:?})"),
+            Self::Show(show) => return write!(f, "Show({show})"),
+            Self::Hide(generation) => return write!(f, "Hide({generation})"),
+            Self::New => "New",
+            Self::Edit => "Edit",
+            Self::Rename => "Rename",
+            Self::Delete => "Delete",
+            Self::Lock => "Lock",
+            Self::Close => "Close",
+            Self::Name(_) => "Name(<redacted>)",
+            Self::Password(_) => "Password(<redacted>)",
+            Self::Passphrase(_) => "Passphrase(<redacted>)",
+            Self::KeyPath(_) => "KeyPath(<redacted>)",
+            Self::FilePath(_) => "FilePath(<redacted>)",
+            Self::PasteKey => "PasteKey",
+            Self::KeyPasted(_) => "KeyPasted(<redacted>)",
+            Self::ClearKey => "ClearKey",
+            Self::Save => "Save",
+            Self::Back => "Back",
+            Self::KeepEditing => "KeepEditing",
+            Self::Discard => "Discard",
+            Self::ConfirmDelete => "ConfirmDelete",
+        };
+        f.write_str(name)
+    }
+}
+
+impl Message {
+    /// Drops a message nobody takes, wiping the secret it carries.
+    fn wipe(self) {
+        match self {
+            Self::Password(typed) | Self::Passphrase(typed) => drop(Zeroizing::new(typed)),
+            Self::KeyPasted(Some(pasted)) => drop(Zeroizing::new(pasted)),
+            _ => {}
+        }
+    }
+}
+
+/// What the dialog asks its owner to do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Lock the vault (the dialog has closed).
+    Lock,
+}
+
+/// The add or edit form.
+struct EntryForm {
+    /// `None`: a new entry.
+    target: Option<CredentialRef>,
+    kind: EntryChoice,
+    name: String,
+    /// The name when the form opened.
+    original_name: String,
+    password: SecretField,
+    /// A key pasted from the clipboard.
+    pasted: Option<Zeroizing<Vec<u8>>>,
+    key_path: String,
+    passphrase: SecretField,
+    file_path: String,
+    /// The key file path when the form opened.
+    original_file_path: String,
+    reveal: Reveal,
+}
+
+impl EntryForm {
+    fn new() -> Self {
+        Self::with(None, EntryChoice::Password, String::new(), String::new())
+    }
+
+    fn with(
+        target: Option<CredentialRef>,
+        kind: EntryChoice,
+        name: String,
+        file_path: String,
+    ) -> Self {
+        Self {
+            target,
+            kind,
+            original_name: name.clone(),
+            name,
+            password: SecretField::default(),
+            pasted: None,
+            key_path: String::new(),
+            passphrase: SecretField::default(),
+            original_file_path: file_path.clone(),
+            file_path,
+            reveal: Reveal::default(),
+        }
+    }
+
+    /// The form for entry `name`: its kind (and key file path) read from the entry, whose
+    /// secret is dropped at once.
+    fn edit(vault: &Vault, name: &CredentialName) -> Result<Self, String> {
+        let entry = vault
+            .get_entry(name.id)
+            .map_err(|err| strings::vault_entry_unreadable(&err.to_string()))?
+            .into_value();
+        let file_path = match &entry.kind {
+            EntryKind::KeyFileRef(path) => path.display().to_string(),
+            EntryKind::Password(_) | EntryKind::SshKey { .. } => String::new(),
+        };
+        let kind = EntryChoice::of(&entry.kind);
+        drop(entry);
+        let label = name.label().unwrap_or_default().to_owned();
+        Ok(Self::with(Some(name.id), kind, label, file_path))
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Name(typed) => self.name = typed,
+            Message::Kind(kind) if self.target.is_none() && kind != self.kind => {
+                // The other kind's secrets are not needed any more.
+                self.kind = kind;
+                self.password.clear();
+                self.passphrase.clear();
+                self.pasted = None;
+                self.reveal.hide();
+            }
+            Message::Password(typed) => self.password.set(typed),
+            Message::Passphrase(typed) => self.passphrase.set(typed),
+            Message::KeyPath(typed) => {
+                self.pasted = None;
+                self.key_path = typed;
+            }
+            Message::FilePath(typed) => self.file_path = typed,
+            Message::PasteKey => return iced::clipboard::read().map(Message::KeyPasted),
+            Message::KeyPasted(pasted) => {
+                let mut pasted = Zeroizing::new(pasted.unwrap_or_default());
+                if !pasted.trim().is_empty() {
+                    self.key_path.clear();
+                    self.pasted = Some(Zeroizing::new(std::mem::take(&mut *pasted).into_bytes()));
+                }
+            }
+            Message::ClearKey => self.pasted = None,
+            Message::Show(show) => return self.reveal.toggle(show, Message::Hide),
+            Message::Hide(generation) => self.reveal.expire(generation),
+            other => other.wipe(),
+        }
+        Task::none()
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.name != self.original_name
+            || !self.password.is_empty()
+            || self.pasted.is_some()
+            || !self.key_path.is_empty()
+            || !self.passphrase.is_empty()
+            || self.file_path != self.original_file_path
+    }
+
+    /// Writes the form into the vault. On failure nothing is written and the form is kept.
+    fn save(&self, vault: &mut Vault) -> Result<(), String> {
+        let label = EntryLabel::parse(&self.name)
+            .map_err(|_| strings::VAULT_ENTRY_NAME_PROBLEM.to_owned())?;
+        let result = match (self.target, self.replacement()?) {
+            (target, Some(kind)) => vault.put_entry(&VaultEntry {
+                id: target.unwrap_or_else(CredentialRef::random),
+                kind,
+                label: Some(label),
+            }),
+            (Some(id), None) if label != self.original_name => vault.set_label(id, Some(&label)),
+            (_, None) => Ok(()),
+        };
+        result.map_err(|err| strings::vault_change_failed(&err))
+    }
+
+    /// The secret to store, or `None` to keep the stored one (an edit with nothing typed).
+    fn replacement(&self) -> Result<Option<EntryKind>, String> {
+        let new = self.target.is_none();
+        match self.kind {
+            EntryChoice::Password => {
+                if self.password.is_empty() {
+                    return if new {
+                        Err(strings::VAULT_ENTRY_PASSWORD_REQUIRED.to_owned())
+                    } else {
+                        Ok(None)
+                    };
+                }
+                Ok(Some(EntryKind::Password(self.password.to_secret())))
+            }
+            EntryChoice::SshKey => {
+                let Some(private_key) = self.key()? else {
+                    return if new {
+                        Err(strings::VAULT_ENTRY_KEY_REQUIRED.to_owned())
+                    } else if !self.passphrase.is_empty() {
+                        Err(strings::VAULT_ENTRY_KEY_FOR_PASSPHRASE.to_owned())
+                    } else {
+                        Ok(None)
+                    };
+                };
+                let passphrase = (!self.passphrase.is_empty()).then(|| self.passphrase.to_secret());
+                Ok(Some(EntryKind::SshKey {
+                    private_key,
+                    passphrase,
+                }))
+            }
+            EntryChoice::KeyFile => {
+                let path = self.file_path.trim();
+                if path.is_empty() {
+                    return Err(strings::VAULT_ENTRY_PATH_REQUIRED.to_owned());
+                }
+                if !new && path == self.original_file_path {
+                    return Ok(None);
+                }
+                Ok(Some(EntryKind::KeyFileRef(PathBuf::from(path))))
+            }
+        }
+    }
+
+    /// The private key: the pasted one, or the file's contents. `None` when neither is given.
+    fn key(&self) -> Result<Option<Secret<Vec<u8>>>, String> {
+        let key = if let Some(pasted) = &self.pasted {
+            Secret::new(pasted.to_vec())
+        } else {
+            let path = Path::new(self.key_path.trim());
+            if path.as_os_str().is_empty() {
+                return Ok(None);
+            }
+            let too_large = std::fs::metadata(path)
+                .map_err(|err| strings::vault_key_file_unreadable(&err.to_string()))?
+                .len()
+                > MAX_KEY_FILE_BYTES;
+            if too_large {
+                return Err(strings::VAULT_ENTRY_KEY_TOO_LARGE.to_owned());
+            }
+            read_key_file(path)
+                .map_err(|err| strings::vault_key_file_unreadable(&err.to_string()))?
+        };
+        let known = key_text(&key).is_ok_and(|text| detect_format(text) != KeyFormat::Unknown);
+        if known {
+            Ok(Some(key))
+        } else {
+            Err(strings::VAULT_ENTRY_NOT_A_KEY.to_owned())
+        }
+    }
+}
+
+/// The delete question.
+struct DeleteQuestion {
+    id: CredentialRef,
+    name: String,
+    /// `None`: a saved session could not be read.
+    references: Option<usize>,
+}
+
+/// What the dialog shows.
+enum View {
+    List,
+    Form(Box<EntryForm>),
+    Rename {
+        id: CredentialRef,
+        name: String,
+        original: String,
+    },
+    Delete(DeleteQuestion),
+}
+
+impl View {
+    fn is_dirty(&self) -> bool {
+        match self {
+            Self::Form(form) => form.is_dirty(),
+            Self::Rename { name, original, .. } => name != original,
+            Self::List | Self::Delete(_) => false,
+        }
+    }
+}
+
+/// The open dialog.
+struct Open {
+    entries: Vec<CredentialName>,
+    selected: Option<CredentialRef>,
+    view: View,
+    /// The discard question over a form.
+    asking_discard: bool,
+    error: Option<String>,
+}
+
+fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
+    vault.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn focus(id: impl Into<Id>) -> Task<Message> {
+    iced::widget::operation::focus(id)
+}
+
+impl Open {
+    fn new(vault: &Vault) -> Self {
+        let mut open = Self {
+            entries: Vec::new(),
+            selected: None,
+            view: View::List,
+            asking_discard: false,
+            error: None,
+        };
+        open.refresh(vault);
+        open
+    }
+
+    /// Reads the list again; keeps the selection while the entry exists.
+    fn refresh(&mut self, vault: &Vault) {
+        match CredentialName::list(vault) {
+            Ok(entries) => self.entries = entries,
+            Err(err) => self.error = Some(strings::vault_list_failed(&err.to_string())),
+        }
+        if !self
+            .entries
+            .iter()
+            .any(|entry| Some(entry.id) == self.selected)
+        {
+            self.selected = None;
+        }
+    }
+
+    fn focus_list(&self) -> Task<Message> {
+        if self.entries.is_empty() {
+            focus(NEW_ID)
+        } else {
+            focus(row_id(0))
+        }
+    }
+
+    fn selected(&self) -> Option<CredentialName> {
+        let id = self.selected?;
+        self.entries.iter().find(|entry| entry.id == id).cloned()
+    }
+
+    fn update(
+        &mut self,
+        message: Message,
+        vault: &Mutex<Vault>,
+        sessions: Option<&Path>,
+    ) -> Task<Message> {
+        if self.asking_discard {
+            return match message {
+                Message::KeepEditing | Message::Back => self.keep_editing(),
+                Message::Discard => self.back_to_list(),
+                // Typing goes on under the question; Enter in a field does not save.
+                Message::Save => Task::none(),
+                other => self.edit(other),
+            };
+        }
+        let in_list = matches!(self.view, View::List);
+        match message {
+            Message::Select(id) if in_list => self.selected = Some(id),
+            Message::New if in_list => return self.show(View::Form(Box::new(EntryForm::new()))),
+            Message::Edit if in_list => {
+                let Some(name) = self.selected() else {
+                    return Task::none();
+                };
+                let form = EntryForm::edit(&guard(vault), &name);
+                match form {
+                    Ok(form) => return self.show(View::Form(Box::new(form))),
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            Message::Rename if in_list => {
+                if let Some(name) = self.selected() {
+                    let current = name.label().unwrap_or_default().to_owned();
+                    return self.show(View::Rename {
+                        id: name.id,
+                        name: current.clone(),
+                        original: current,
+                    });
+                }
+            }
+            Message::Delete if in_list => {
+                if let Some(name) = self.selected() {
+                    return self.show(View::Delete(DeleteQuestion {
+                        id: name.id,
+                        name: name.display(),
+                        references: sessions.and_then(|dir| References::count(dir, name.id)),
+                    }));
+                }
+            }
+            Message::ConfirmDelete => {
+                if let View::Delete(question) = &self.view {
+                    let id = question.id;
+                    let mut vault = guard(vault);
+                    match vault.delete_entry(id) {
+                        Ok(()) => tracing::info!(?id, "vault entry deleted"),
+                        Err(err) => self.error = Some(strings::vault_change_failed(&err)),
+                    }
+                    self.refresh(&vault);
+                    return self.back_to_list();
+                }
+            }
+            Message::Back => match self.view {
+                View::List => {}
+                View::Delete(_) => return self.back_to_list(),
+                View::Form(_) | View::Rename { .. } if self.view.is_dirty() => {
+                    self.asking_discard = true;
+                    return focus(KEEP_EDITING_ID);
+                }
+                View::Form(_) | View::Rename { .. } => return self.back_to_list(),
+            },
+            Message::Save => return self.save(vault),
+            other => return self.edit(other),
+        }
+        Task::none()
+    }
+
+    /// Typing and the form's own buttons.
+    fn edit(&mut self, message: Message) -> Task<Message> {
+        match &mut self.view {
+            View::Form(form) => form.update(message),
+            View::Rename { name, .. } => {
+                if let Message::Name(typed) = message {
+                    *name = typed;
+                }
+                Task::none()
+            }
+            View::List | View::Delete(_) => {
+                message.wipe();
+                Task::none()
+            }
+        }
+    }
+
+    fn show(&mut self, view: View) -> Task<Message> {
+        let first = match view {
+            View::Delete(_) => KEEP_ID,
+            View::List | View::Form(_) | View::Rename { .. } => NAME_ID,
+        };
+        self.error = None;
+        self.view = view;
+        focus(first)
+    }
+
+    fn keep_editing(&mut self) -> Task<Message> {
+        self.asking_discard = false;
+        focus(NAME_ID)
+    }
+
+    /// Back to the list; whatever the form held is wiped as it is dropped.
+    fn back_to_list(&mut self) -> Task<Message> {
+        self.view = View::List;
+        self.asking_discard = false;
+        self.focus_list()
+    }
+
+    fn save(&mut self, vault: &Mutex<Vault>) -> Task<Message> {
+        let result = match &mut self.view {
+            View::Form(form) => {
+                form.reveal.hide();
+                form.save(&mut guard(vault))
+            }
+            View::Rename { id, name, .. } => EntryLabel::parse(name)
+                .map_err(|_| strings::VAULT_ENTRY_NAME_PROBLEM.to_owned())
+                .and_then(|label| {
+                    guard(vault)
+                        .set_label(*id, Some(&label))
+                        .map_err(|err| strings::vault_change_failed(&err))
+                }),
+            View::List | View::Delete(_) => return Task::none(),
+        };
+        match result {
+            Ok(()) => {
+                self.error = None;
+                self.refresh(&guard(vault));
+                self.back_to_list()
+            }
+            Err(error) => {
+                self.error = Some(error);
+                Task::none()
+            }
+        }
+    }
+}
+
+/// The dialog's state; closed by default.
+#[derive(Default)]
+pub struct VaultManager {
+    open: Option<Open>,
+    restore: FocusRestore,
+}
+
+impl fmt::Debug for VaultManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultManager")
+            .field("open", &self.is_open())
+            .finish_non_exhaustive()
+    }
+}
+
+impl VaultManager {
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Opens the dialog on the entries of `vault`, which must be unlocked. Does nothing while
+    /// it is open.
+    pub fn open(&mut self, vault: &Mutex<Vault>) -> Task<Message> {
+        if self.open.is_some() {
+            return Task::none();
+        }
+        let open = Open::new(&guard(vault));
+        let focus = open.focus_list();
+        self.open = Some(open);
+        FocusRestore::capture()
+            .map(Message::Remembered)
+            .chain(focus)
+    }
+
+    /// Closes without giving focus back, wiping what was typed: the vault locked.
+    pub fn discard(&mut self) {
+        self.open = None;
+    }
+
+    /// Hands a message to the dialog. `vault` is the vault it manages (unlocked), and
+    /// `sessions` the data folder whose saved sessions the delete question counts.
+    pub fn update(
+        &mut self,
+        message: Message,
+        vault: &Mutex<Vault>,
+        sessions: Option<&Path>,
+    ) -> (Task<Message>, Option<Request>) {
+        let in_list = self
+            .open
+            .as_ref()
+            .is_some_and(|open| matches!(open.view, View::List));
+        match message {
+            Message::Remembered(id) => {
+                if self.open.is_some() {
+                    self.restore.remember(id);
+                }
+            }
+            Message::Close if in_list => {
+                self.open = None;
+                return (self.restore.restore(), None);
+            }
+            Message::Lock if in_list => {
+                self.open = None;
+                return (self.restore.restore(), Some(Request::Lock));
+            }
+            message => match self.open.as_mut() {
+                Some(open) => return (open.update(message, vault, sessions), None),
+                None => message.wipe(),
+            },
+        }
+        (Task::none(), None)
+    }
+
+    /// Draws the dialog over `base` while it is open.
+    pub fn overlay<'a, M: 'a>(
+        &'a self,
+        base: Element<'a, M>,
+        wrap: impl Fn(Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        match self.view() {
+            Some(dialog) => super::modal(base, dialog.map(wrap)),
+            None => base,
+        }
+    }
+
+    pub fn view(&self) -> Option<Element<'_, Message>> {
+        let open = self.open.as_ref()?;
+        let (content, keys) = match &open.view {
+            View::List => (
+                Self::list_view(open),
+                ModalKeys::new("vault-manager").cancel(Message::Close),
+            ),
+            View::Form(form) => (
+                Self::form_view(form, open.asking_discard),
+                Self::editing_keys(open.asking_discard),
+            ),
+            View::Rename { name, .. } => (
+                Self::rename_view(name, open.asking_discard),
+                Self::editing_keys(open.asking_discard),
+            ),
+            View::Delete(question) => (
+                Self::delete_view(question),
+                ModalKeys::new("vault-manager").cancel(Message::Back),
+            ),
+        };
+        let mut content = content;
+        if let Some(error) = &open.error {
+            content = content.push(text(error.as_str()).style(text::danger));
+        }
+        let dialog: Element<'_, Message> = container(content)
+            .padding(16)
+            .max_width(DIALOG_WIDTH)
+            .style(container::rounded_box)
+            .into();
+        Some(keys.wrap(dialog))
+    }
+
+    fn editing_keys(asking_discard: bool) -> ModalKeys<Message> {
+        let keys = ModalKeys::new("vault-manager");
+        if asking_discard {
+            keys.cancel(Message::KeepEditing)
+                .default_action(Message::KeepEditing)
+        } else {
+            keys.cancel(Message::Back).default_action(Message::Save)
+        }
+    }
+
+    fn list_view(open: &Open) -> iced::widget::Column<'_, Message> {
+        let mut content = column![text(strings::VAULT_MANAGER_TITLE).size(18)].spacing(10);
+        if open.entries.is_empty() {
+            content = content.push(text(strings::VAULT_MANAGER_EMPTY));
+        } else {
+            let rows = open.entries.iter().enumerate().map(|(index, entry)| {
+                let selected = open.selected == Some(entry.id);
+                key_button(marked(text(entry.display()), selected, DEFAULT_TEXT_SIZE))
+                    .id(row_id(index))
+                    .width(Length::Fill)
+                    .style(if selected {
+                        button::primary
+                    } else {
+                        button::secondary
+                    })
+                    .on_press(Message::Select(entry.id))
+                    .into()
+            });
+            content = content.push(
+                container(scrollable(column(rows).spacing(2)))
+                    .max_height(LIST_HEIGHT)
+                    .width(Length::Fill),
+            );
+        }
+        let chosen = open.selected.is_some();
+        let pick = |label, id, message| {
+            key_button(text(label))
+                .id(id)
+                .style(button::secondary)
+                .on_press_maybe(chosen.then_some(message))
+        };
+        content.push(
+            row![
+                key_button(text(strings::VAULT_MANAGER_NEW))
+                    .id(NEW_ID)
+                    .on_press(Message::New),
+                pick(strings::VAULT_MANAGER_EDIT, EDIT_ID, Message::Edit),
+                pick(strings::VAULT_MANAGER_RENAME, RENAME_ID, Message::Rename),
+                pick(strings::VAULT_MANAGER_DELETE, DELETE_ID, Message::Delete),
+                space::horizontal(),
+                key_button(text(strings::VAULT_LOCK_BUTTON))
+                    .id(LOCK_ID)
+                    .style(button::secondary)
+                    .on_press(Message::Lock),
+                key_button(text(strings::VAULT_UNLOCK_CLOSE))
+                    .id(CLOSE_ID)
+                    .style(button::secondary)
+                    .on_press(Message::Close),
+            ]
+            .spacing(8),
+        )
+    }
+
+    fn labelled<'a>(
+        label: &'static str,
+        control: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        row![text(label).width(150), control.into()]
+            .spacing(12)
+            .into()
+    }
+
+    fn note(content: &'static str) -> Element<'static, Message> {
+        text(content)
+            .size(12)
+            .style(crate::theme::secondary_text)
+            .into()
+    }
+
+    fn form_view(form: &EntryForm, asking_discard: bool) -> iced::widget::Column<'_, Message> {
+        let title = if form.target.is_some() {
+            strings::VAULT_MANAGER_EDIT_TITLE
+        } else {
+            strings::VAULT_MANAGER_NEW_TITLE
+        };
+        let editing = form.target.is_some();
+        let mut content = column![
+            text(title).size(18),
+            Self::labelled(
+                strings::VAULT_ENTRY_NAME,
+                text_input(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
+                    .id(NAME_ID)
+                    .on_input(Message::Name)
+                    .on_submit(Message::Save),
+            ),
+        ]
+        .spacing(10);
+        let kind: Element<'_, Message> = if editing {
+            text(form.kind.to_string()).into()
+        } else {
+            key_select(EntryChoice::ALL.to_vec(), Some(form.kind), Message::Kind)
+                .id(KIND_ID)
+                .into()
+        };
+        content = content.push(Self::labelled(strings::VAULT_ENTRY_KIND, kind));
+        match form.kind {
+            EntryChoice::Password => {
+                content = content.push(Self::labelled(
+                    if editing {
+                        strings::VAULT_ENTRY_NEW_PASSWORD
+                    } else {
+                        strings::VAULT_ENTRY_PASSWORD
+                    },
+                    form.password
+                        .input(PASSWORD_ID, "", &form.reveal)
+                        .on_input(Message::Password)
+                        .on_submit(Message::Save),
+                ));
+                if editing {
+                    content = content.push(Self::note(strings::VAULT_ENTRY_KEEP_PASSWORD));
+                }
+            }
+            EntryChoice::SshKey => {
+                let mut key = row![
+                    key_button(text(strings::VAULT_ENTRY_PASTE_KEY))
+                        .id(PASTE_ID)
+                        .style(button::secondary)
+                        .on_press(Message::PasteKey)
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+                if let Some(pasted) = &form.pasted {
+                    key = key
+                        .push(text(strings::vault_key_pasted(pasted.len())))
+                        .push(
+                            key_button(text(strings::VAULT_ENTRY_CLEAR_KEY))
+                                .id(CLEAR_KEY_ID)
+                                .style(button::secondary)
+                                .on_press(Message::ClearKey),
+                        );
+                }
+                content = content
+                    .push(Self::labelled(strings::VAULT_ENTRY_PRIVATE_KEY, key))
+                    .push(Self::labelled(
+                        strings::VAULT_ENTRY_KEY_FILE,
+                        text_input(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.key_path)
+                            .id(KEY_PATH_ID)
+                            .on_input(Message::KeyPath)
+                            .on_submit(Message::Save),
+                    ))
+                    .push(Self::labelled(
+                        strings::VAULT_ENTRY_PASSPHRASE,
+                        form.passphrase
+                            .input(PASSPHRASE_ID, "", &form.reveal)
+                            .on_input(Message::Passphrase)
+                            .on_submit(Message::Save),
+                    ))
+                    .push(Self::note(if editing {
+                        strings::VAULT_ENTRY_KEEP_KEY
+                    } else {
+                        strings::VAULT_ENTRY_KEY_NOTE
+                    }));
+            }
+            EntryChoice::KeyFile => {
+                content = content.push(Self::labelled(
+                    strings::VAULT_ENTRY_PATH,
+                    text_input(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.file_path)
+                        .id(FILE_PATH_ID)
+                        .on_input(Message::FilePath)
+                        .on_submit(Message::Save),
+                ));
+            }
+        }
+        if form.kind.has_typed_secret() {
+            content = content.push(
+                key_check(form.reveal.is_shown())
+                    .label(strings::VAULT_SHOW_SECRETS)
+                    .id(SHOW_ID)
+                    .on_toggle(Message::Show),
+            );
+        }
+        content.push(Self::editing_buttons(asking_discard))
+    }
+
+    fn rename_view(name: &str, asking_discard: bool) -> iced::widget::Column<'_, Message> {
+        column![
+            text(strings::VAULT_MANAGER_RENAME_TITLE).size(18),
+            Self::labelled(
+                strings::VAULT_ENTRY_NAME,
+                text_input(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)
+                    .id(NAME_ID)
+                    .on_input(Message::Name)
+                    .on_submit(Message::Save),
+            ),
+            Self::editing_buttons(asking_discard),
+        ]
+        .spacing(10)
+    }
+
+    /// Back and Save, or the discard question in their place.
+    fn editing_buttons<'a>(asking_discard: bool) -> Element<'a, Message> {
+        if asking_discard {
+            return column![
+                text(strings::VAULT_MANAGER_DISCARD_QUESTION),
+                row![
+                    space::horizontal(),
+                    key_button(text(strings::VAULT_MANAGER_DISCARD))
+                        .id(DISCARD_ID)
+                        .style(button::secondary)
+                        .on_press(Message::Discard),
+                    key_button(text(strings::VAULT_MANAGER_KEEP_EDITING))
+                        .id(KEEP_EDITING_ID)
+                        .on_press(Message::KeepEditing),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8)
+            .into();
+        }
+        row![
+            space::horizontal(),
+            key_button(text(strings::VAULT_MANAGER_BACK))
+                .id(BACK_ID)
+                .style(button::secondary)
+                .on_press(Message::Back),
+            key_button(text(strings::VAULT_MANAGER_SAVE))
+                .id(SAVE_ID)
+                .on_press(Message::Save),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    fn delete_view(question: &DeleteQuestion) -> iced::widget::Column<'_, Message> {
+        column![
+            text(strings::VAULT_MANAGER_DELETE_TITLE).size(18),
+            text(strings::vault_delete_question(
+                &question.name,
+                question.references
+            )),
+            row![
+                space::horizontal(),
+                key_button(text(strings::VAULT_MANAGER_KEEP))
+                    .id(KEEP_ID)
+                    .style(button::secondary)
+                    .on_press(Message::Back),
+                key_button(text(strings::VAULT_MANAGER_DELETE))
+                    .id(CONFIRM_DELETE_ID)
+                    .style(button::danger)
+                    .on_press(Message::ConfirmDelete),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10)
+    }
+}
+
+#[cfg(test)]
+mod tests;

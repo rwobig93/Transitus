@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use transitus_core::model::CredentialRef;
 use transitus_core::storage::{
-    FileLock, LoadError, Loaded, SingletonStore, StoreError, TypedStore, Versioned,
+    AtomicWriter, FileLock, LoadError, Loaded, SingletonStore, StoreError, TypedStore, Versioned,
 };
 use uuid::Uuid;
 
@@ -363,14 +363,17 @@ impl Vault {
         Ok(())
     }
 
-    /// Deletes the entry and every backup of it, so no ciphertext of a deleted credential
-    /// stays on disk.
+    /// Deletes the entry, every backup of it and any temp file a crashed write of it left
+    /// behind, so no ciphertext of a deleted credential stays on disk.
     pub fn delete_entry(&mut self, id: CredentialRef) -> Result<()> {
         self.unlocked()?;
         // A rotation in another process must not write the entry back after this.
         let _lock = self.vault_lock()?;
         self.entries.purge(id)?;
-        Ok(())
+        let file_name = format!("{}.toml", id.0);
+        Self::remove_files_in(self.entries.dir(), |path| {
+            AtomicWriter::temp_target(path) == Some(file_name.as_str())
+        })
     }
 
     /// Ids of stored entries, read from file names; nothing is decrypted.

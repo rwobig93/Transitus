@@ -237,7 +237,7 @@ impl Vault {
         Self::remove_files_in(dir, |path| AtomicWriter::temp_target(path).is_some())
     }
 
-    fn remove_files_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<()> {
+    pub(crate) fn remove_files_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<()> {
         let files = match fs::read_dir(dir) {
             Ok(files) => files,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),

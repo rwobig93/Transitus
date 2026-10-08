@@ -39,6 +39,8 @@ use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
 use crate::dialogs::session_editor::{
     EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
 };
+use crate::dialogs::vault_manager::EntryChoice;
+use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
 use crate::layout::Region;
 use crate::panels::session_tree::{
     MenuCommand, MoveError, NameError, QuickConnectError, QuickProtocol,
@@ -943,6 +945,7 @@ pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
 pub const EDITOR_NO_FOLDERS: &str =
     "There are no folders yet. Create a folder in the session tree first.";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
+pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_TELNET_WARNING: &str =
     "Telnet is not encrypted: everything sent, including passwords, can be read on the network";
 
@@ -997,8 +1000,8 @@ pub const fn flow_control_label(flow: FlowControl) -> &'static str {
     }
 }
 
-/// The first characters of a credential id: the vault keeps no display names and the dialog
-/// never decrypts an entry, so the id is all there is to show.
+/// The first characters of a credential id, shown for an entry without a label and while the
+/// vault is locked (its labels are encrypted).
 fn short_credential_id(id: CredentialRef) -> String {
     id.0.simple().to_string().chars().take(8).collect()
 }
@@ -3034,6 +3037,144 @@ pub fn vault_unlock_failed(reason: &str) -> String {
 
 pub fn vault_open_failed(reason: &str) -> String {
     format!("The credential vault could not be opened, so Transitus runs without it: {reason}")
+}
+
+// Vault creation and the credential manager
+pub const VAULT_CREATE_BUTTON: &str = "Create vault";
+pub const VAULT_MANAGE_BUTTON: &str = "Credentials";
+pub const VAULT_CREATED_RESTART: &str =
+    "The vault was created. Connections, button bars and scripts use it after Transitus restarts";
+pub const VAULT_SHOW_SECRETS: &str = "Show";
+pub const VAULT_SETUP_TITLE: &str = "Create a credential vault";
+pub const VAULT_SETUP_INTRO: &str =
+    "The vault keeps passwords and keys encrypted on this computer. Choose how it opens";
+pub const VAULT_SETUP_PASSWORD: &str = "With a master password";
+pub const VAULT_SETUP_KEYRING: &str = "With the system keyring";
+pub const VAULT_SETUP_PASSWORD_PLACEHOLDER: &str = "Master password";
+pub const VAULT_SETUP_CONFIRM_PLACEHOLDER: &str = "Master password again";
+pub const VAULT_SETUP_NO_RECOVERY: &str =
+    "Nothing opens the vault without this password, and it cannot be recovered";
+pub const VAULT_SETUP_KEYRING_NOTE: &str = "The vault's key is kept in your system keyring (Windows Credential Manager or the Secret Service), so the vault opens without a password whenever you are signed in";
+pub const VAULT_SETUP_EXISTS: &str = "This folder already holds a vault. Transitus never replaces one; move it away by hand to start over";
+pub const VAULT_SETUP_BUSY: &str = "Creating the vault...";
+pub const VAULT_SETUP_CANCEL: &str = "Cancel";
+pub const VAULT_SETUP_CREATE: &str = "Create";
+pub const VAULT_SETUP_INTERRUPTED: &str = "the creation was interrupted";
+
+/// The strength hint under the master password: its length, and what still keeps Create off.
+pub fn vault_password_hint(
+    problem: Option<PasswordProblem>,
+    typed: usize,
+    confirmation_typed: bool,
+) -> String {
+    match problem {
+        Some(PasswordProblem::TooShort { typed }) => {
+            format!("At least {MIN_PASSWORD_CHARS} characters ({typed} so far)")
+        }
+        Some(PasswordProblem::Mismatch) if confirmation_typed => {
+            "The two passwords are not the same".to_owned()
+        }
+        Some(PasswordProblem::Mismatch) => "Type the password again below".to_owned(),
+        None => format!("{typed} characters"),
+    }
+}
+
+pub fn vault_setup_failed(failure: &SetupFailure) -> String {
+    match failure {
+        SetupFailure::Exists => VAULT_SETUP_EXISTS.to_owned(),
+        SetupFailure::KeyringUnavailable(reason) => format!(
+            "The system keyring cannot keep the vault's key ({reason}). Choose a master password instead"
+        ),
+        SetupFailure::Other(reason) => format!("The vault was not created: {reason}"),
+    }
+}
+
+pub const VAULT_MANAGER_TITLE: &str = "Credentials";
+pub const VAULT_MANAGER_EMPTY: &str = "The vault holds no credentials yet";
+pub const VAULT_MANAGER_NEW: &str = "New";
+pub const VAULT_MANAGER_EDIT: &str = "Edit";
+pub const VAULT_MANAGER_RENAME: &str = "Rename";
+pub const VAULT_MANAGER_DELETE: &str = "Delete";
+pub const VAULT_MANAGER_NEW_TITLE: &str = "New credential";
+pub const VAULT_MANAGER_EDIT_TITLE: &str = "Edit credential";
+pub const VAULT_MANAGER_RENAME_TITLE: &str = "Rename credential";
+pub const VAULT_MANAGER_DELETE_TITLE: &str = "Delete credential";
+pub const VAULT_MANAGER_BACK: &str = "Back";
+pub const VAULT_MANAGER_SAVE: &str = "Save";
+pub const VAULT_MANAGER_KEEP: &str = "Keep";
+pub const VAULT_MANAGER_DISCARD_QUESTION: &str = "Discard what you typed?";
+pub const VAULT_MANAGER_DISCARD: &str = "Discard";
+pub const VAULT_MANAGER_KEEP_EDITING: &str = "Keep editing";
+pub const VAULT_ENTRY_NAME: &str = "Name";
+pub const VAULT_ENTRY_NAME_PLACEHOLDER: &str = "For example: prod bastion key";
+pub const VAULT_ENTRY_NAME_PROBLEM: &str =
+    "Give a name of 1 to 128 characters without control characters";
+pub const VAULT_ENTRY_KIND: &str = "Kind";
+pub const VAULT_ENTRY_PASSWORD: &str = "Password";
+pub const VAULT_ENTRY_NEW_PASSWORD: &str = "New password";
+pub const VAULT_ENTRY_KEEP_PASSWORD: &str = "Leave it empty to keep the stored password";
+pub const VAULT_ENTRY_PRIVATE_KEY: &str = "Private key";
+pub const VAULT_ENTRY_PASTE_KEY: &str = "Paste from clipboard";
+pub const VAULT_ENTRY_CLEAR_KEY: &str = "Clear";
+pub const VAULT_ENTRY_KEY_FILE: &str = "Or read from file";
+pub const VAULT_ENTRY_PATH: &str = "Key file";
+pub const VAULT_ENTRY_PATH_PLACEHOLDER: &str = "Full path of the file";
+pub const VAULT_ENTRY_PASSPHRASE: &str = "Passphrase";
+pub const VAULT_ENTRY_KEY_NOTE: &str = "Copy the private key (OpenSSH, PuTTY or PEM) and paste it, or give its file. Leave the passphrase empty when the key has none";
+pub const VAULT_ENTRY_KEEP_KEY: &str =
+    "Leave the key empty to keep the stored one; give the key again to change it or its passphrase";
+pub const VAULT_ENTRY_PASSWORD_REQUIRED: &str = "Type the password to store";
+pub const VAULT_ENTRY_KEY_REQUIRED: &str = "Paste the private key or give its file";
+pub const VAULT_ENTRY_KEY_FOR_PASSPHRASE: &str = "Give the key again to change its passphrase";
+pub const VAULT_ENTRY_PATH_REQUIRED: &str = "Give the path of the key file";
+pub const VAULT_ENTRY_KEY_TOO_LARGE: &str = "That file is too large to be a private key";
+pub const VAULT_ENTRY_NOT_A_KEY: &str =
+    "That is not a private key Transitus can read (OpenSSH, PuTTY or PEM)";
+
+pub const fn vault_entry_kind(kind: EntryChoice) -> &'static str {
+    match kind {
+        EntryChoice::Password => "Password",
+        EntryChoice::SshKey => "SSH key",
+        EntryChoice::KeyFile => "Key file reference",
+    }
+}
+
+pub fn vault_key_pasted(bytes: usize) -> String {
+    format!("A key is ready to save ({bytes} bytes)")
+}
+
+pub fn vault_entry_unreadable(reason: &str) -> String {
+    format!("The credential could not be read: {reason}")
+}
+
+pub fn vault_key_file_unreadable(reason: &str) -> String {
+    format!("The key file could not be read: {reason}")
+}
+
+pub fn vault_list_failed(reason: &str) -> String {
+    format!("The credentials could not be listed: {reason}")
+}
+
+/// A vault write that failed. The vault's errors carry no key material or entry text.
+pub fn vault_change_failed(err: &transitus_vault::VaultError) -> String {
+    format!("Nothing was changed: {err}")
+}
+
+/// The delete question: the entry and how many saved sessions use it (`None`: unknown).
+pub fn vault_delete_question(name: &str, references: Option<usize>) -> String {
+    let users = match references {
+        Some(0) => "No saved session uses it.".to_owned(),
+        Some(1) => {
+            "1 saved session uses it and will ask for a password when it connects.".to_owned()
+        }
+        Some(count) => {
+            format!("{count} saved sessions use it and will ask for a password when they connect.")
+        }
+        None => {
+            "Some saved sessions could not be read, so whether they use it is unknown.".to_owned()
+        }
+    };
+    format!("Delete \"{name}\"? {users} This cannot be undone")
 }
 
 pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {

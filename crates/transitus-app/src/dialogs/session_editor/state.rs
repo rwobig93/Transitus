@@ -85,6 +85,11 @@ impl EditorState {
         self.context.smartcard_readers = readers;
     }
 
+    /// Replaces the vault credentials the pickers offer.
+    pub fn set_credentials(&mut self, credentials: Vec<crate::session_lock::CredentialName>) {
+        self.context.credentials = credentials;
+    }
+
     /// Replaces what the SSH tab knows about the smart card keys.
     pub fn set_card_keys(&mut self, keys: KeyListing) {
         self.context.smartcard_keys = keys;

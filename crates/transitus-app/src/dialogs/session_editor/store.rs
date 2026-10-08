@@ -7,7 +7,7 @@
 //! one that now chains back to this session, is refused instead of saved.
 //!
 //! Nothing here reads a credential: a session holds only a `CredentialRef`, and the vault is
-//! asked for its ids by the caller.
+//! asked for its entries' ids and labels by the caller.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -15,9 +15,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfile,
-    HighlightProfileId, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session,
-    SessionId, SshConfigProfile, SshConfigProfileId,
+    ColorProfile, ColorProfileId, Folder, FolderId, HighlightProfile, HighlightProfileId,
+    InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session, SessionId,
+    SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 use transitus_ssh::profile::AlgorithmProfile;
@@ -30,6 +30,7 @@ use super::ssh_smartcard::KeyListing;
 use crate::dialogs::profile_editors::defaults::FileDefaults;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
+use crate::session_lock::CredentialName;
 
 /// Rotating backups kept per entity, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
@@ -115,8 +116,9 @@ pub struct EditorContext {
     pub keepalive_profiles: Vec<ProfileInfo<KeepaliveProfileId>>,
     /// The default profile of each type, which the "Use default" entries name.
     pub defaults: DefaultIds,
-    /// The vault's credential ids, set by the caller; the vault is not read from here.
-    pub credentials: Vec<CredentialRef>,
+    /// The vault's credentials (with their labels while the vault is unlocked), set by the
+    /// caller; the vault is not read from here.
+    pub credentials: Vec<CredentialName>,
     /// The local smart card readers an RDP session may redirect (7-11), listed at open.
     pub smartcard_readers: Vec<String>,
     /// The smart card keys an SSH session may sign in with, read when the user asks.

@@ -26,7 +26,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Script examples and the Python client](scripting-examples.md) | Worked examples and the `transitus` Python package |
 | [Run scripts from the command line and on a schedule](cli-scheduling.md) | The full guide to the CLI |
 | [Import and export](user/import-export.md) | The engine, its formats and its status |
-| [Credential vault](user/vault.md) | How secrets are protected, and what works today |
+| [Credential vault](user/vault.md) | Creating a vault, managing its credentials, and how secrets are protected |
 | [Settings and data folders](user/settings.md) | The settings screen, themes, where files live, backups |
 | [Updates](user/updates.md) | The update notice, what each button does, install types, automatic mode, going back, `transitus --check-for-updates` |
 
@@ -65,7 +65,7 @@ These parts exist in the code but are not available from the app yet, or are onl
 
 | Area | State |
 | --- | --- |
-| Credential vault | The app opens, unlocks and locks an existing vault, but cannot create one or add, edit or delete entries, so without a vault it asks for passwords when connecting ([Vault](user/vault.md)) |
+| Credential vault | Connections, button bars and scripts use a vault created in the app only after a restart. Changing the master password and rotating the data key have no window yet ([Vault](user/vault.md)) |
 | Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
 | Forwarding | Sessions start their port, X11 (trusted after a confirmation on every connection) and agent forwarding when they connect. SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |

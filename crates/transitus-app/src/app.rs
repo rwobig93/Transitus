@@ -52,7 +52,6 @@ use std::sync::{Mutex, PoisonError};
 use iced::theme::Mode;
 use iced::widget::{column, row, space};
 use iced::{Alignment, Element, Length, Subscription, Task, system, window};
-use transitus_core::model::CredentialRef;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
 use transitus_ssh::jump::ChainConnector;
@@ -64,8 +63,8 @@ use crate::automation::{self, Automation};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
-use crate::dialogs::vault_unlock;
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
+use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout::{self, Screen};
 use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
@@ -78,7 +77,7 @@ use crate::rdp_session::{self, RdpSessions};
 use crate::session::sftp::SessionSftp;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
-use crate::session_lock::{self, SessionLock, VaultAtStart};
+use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, VaultAtStart};
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
@@ -100,6 +99,10 @@ pub enum Message {
     SessionLock(session_lock::Message),
     /// The vault unlock dialog.
     VaultUnlock(vault_unlock::Message),
+    /// The "Create vault" dialog.
+    VaultSetup(vault_setup::Message),
+    /// The credential manager.
+    VaultManager(vault_manager::Message),
     /// The dockable panels: tabs, pin, collapse, resize, shortcuts.
     Panels(panels::Message),
     /// The session tree panel (routed to it by id, see `route_session_tree`).
@@ -197,6 +200,8 @@ impl App {
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
+        app.session_lock
+            .set_dirs(paths.data_dir(), paths.vault_dir());
         let open = open.chain(app.session_lock.open_at_start().map(Message::VaultUnlock));
         let vault_requests = app.session_lock.request_task().map(Message::SessionLock);
         // Panels are registered by now, so the saved layout applies to all of them.
@@ -425,6 +430,12 @@ impl App {
                     };
                 }
             }
+            Message::SessionLock(session_lock::Message::Create) => {
+                return self.session_lock.open_setup().map(Message::VaultSetup);
+            }
+            Message::SessionLock(session_lock::Message::Manage) => {
+                return self.open_vault_manager();
+            }
             Message::SessionLock(message) => {
                 return self.session_lock.update(message).map(Message::VaultUnlock);
             }
@@ -435,7 +446,30 @@ impl App {
                 for id in resumed {
                     tasks.push(self.session_tree_action(session_tree::Action::Connect(id)));
                 }
+                if self.session_lock.manager_after_unlock() {
+                    tasks.push(self.open_vault_manager());
+                }
                 return Task::batch(tasks);
+            }
+            Message::VaultSetup(message) => {
+                let had_vault = self.session_lock.vault().is_some();
+                let task = self.session_lock.setup_update(message);
+                if !had_vault && self.session_lock.vault().is_some() {
+                    self.sessions
+                        .notify(strings::VAULT_CREATED_RESTART.to_owned());
+                    self.refresh_editor_credentials();
+                }
+                return task.map(Message::VaultSetup);
+            }
+            Message::VaultManager(message) => {
+                let task = self.session_lock.manager_update(message);
+                if !self.session_lock.is_manager_open() {
+                    self.refresh_editor_credentials();
+                }
+                return task.map(Message::VaultManager);
+            }
+            Message::SessionEditor(session_editor::Message::ManageCredentials) => {
+                return self.open_vault_manager();
             }
             Message::Panels(message) => {
                 let task = self.panels.update(message);
@@ -891,6 +925,11 @@ impl App {
                 let main = self.updates.overlay(main, Message::Updates);
                 let main = self.rdp.overlay(main, Message::Rdp);
                 let main = self.sessions.overlay(main, Message::Session);
+                let main = self.session_lock.overlay_main(
+                    main,
+                    Message::VaultSetup,
+                    Message::VaultManager,
+                );
                 self.session_lock.overlay(main, Message::VaultUnlock)
             }
             Some(WindowRole::Workspace) => {
@@ -1060,7 +1099,7 @@ impl App {
     }
 
     /// Whether a modal dialog is open: the session editor, the profile editors, a session or
-    /// RDP prompt, or the vault unlock dialog.
+    /// RDP prompt, or a vault dialog (unlock, create, credential manager).
     fn modal_open(&self) -> bool {
         self.session_lock.is_dialog_open()
             || self.session_editor.is_open()
@@ -1235,18 +1274,35 @@ impl App {
         }
     }
 
-    /// What the session editor needs from the rest of the app: the vault's credential ids for
-    /// its picker, the fields the administrator policy locks, and the session tree's index of the
+    /// Opens the credential manager, or first the unlock or "Create vault" dialog it needs.
+    fn open_vault_manager(&mut self) -> Task<Message> {
+        match self.session_lock.open_manager() {
+            ManagerOpening::Manager(task) => task.map(Message::VaultManager),
+            ManagerOpening::Unlock(task) => task.map(Message::VaultUnlock),
+            ManagerOpening::Setup(task) => task.map(Message::VaultSetup),
+        }
+    }
+
+    /// Gives an open session editor the vault's credentials again (they changed).
+    fn refresh_editor_credentials(&mut self) {
+        if self.session_editor.is_open() {
+            self.session_editor
+                .set_credentials(self.session_lock.credential_names());
+        }
+    }
+
+    /// What the session editor needs from the rest of the app: the vault's credentials for its
+    /// picker, the fields the administrator policy locks, and the session tree's index of the
     /// saved sessions for the jump host picker (`None` while the tree has no current copy).
     fn session_editor_inputs(
         &self,
     ) -> (
-        Vec<CredentialRef>,
+        Vec<CredentialName>,
         FieldPolicy,
         Option<Vec<session_editor::SessionInfo>>,
     ) {
         (
-            self.session_lock.credential_refs(),
+            self.session_lock.credential_names(),
             FieldPolicy::from_settings(self.settings.locked()),
             self.panels
                 .host::<SessionTree>(&SessionTree::panel_id())

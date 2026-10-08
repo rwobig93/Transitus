@@ -31,7 +31,8 @@
 //!
 //! # Not in the dialog
 //!
-//! Vault unlock and credential storage (the picker lists ids the caller reads from the vault),
+//! Vault unlock and credential storage (the picker lists the names the caller reads from the
+//! vault, and "Manage credentials..." asks the app for the credential manager),
 //! the profile editors (4-9), and deep per-protocol validation (the protocol crates).
 
 mod fields;
@@ -53,7 +54,7 @@ use std::sync::Arc;
 use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Element, Length, Task};
-use transitus_core::model::{CredentialRef, FolderId, SessionId};
+use transitus_core::model::{FolderId, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
@@ -62,6 +63,7 @@ use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
 use self::store::{EditorData, EditorStore};
 use super::{FocusRestore, ModalKeys};
+use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::key_button::key_button;
@@ -119,6 +121,9 @@ pub enum Message {
     },
     /// The text that narrows the jump host picker; not part of the session.
     JumpFilter(String),
+    /// "Manage credentials..." under the credential picker: the app opens the credential
+    /// manager over the dialog and hands the changed list back ([`SessionEditor::set_credentials`]).
+    ManageCredentials,
     Save,
     /// Cancel or close; asks first when there are unsaved changes.
     Cancel,
@@ -146,7 +151,7 @@ struct Dialog {
     /// is ignored.
     generation: u64,
     target: Target,
-    credentials: Vec<CredentialRef>,
+    credentials: Vec<CredentialName>,
     policy: FieldPolicy,
     state: DialogState,
 }
@@ -203,7 +208,7 @@ impl SessionEditor {
     pub fn open_new(
         &mut self,
         folder: Option<FolderId>,
-        credentials: Vec<CredentialRef>,
+        credentials: Vec<CredentialName>,
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
@@ -214,7 +219,7 @@ impl SessionEditor {
     pub fn open_edit(
         &mut self,
         id: SessionId,
-        credentials: Vec<CredentialRef>,
+        credentials: Vec<CredentialName>,
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
@@ -224,7 +229,7 @@ impl SessionEditor {
     fn open(
         &mut self,
         target: Target,
-        credentials: Vec<CredentialRef>,
+        credentials: Vec<CredentialName>,
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
@@ -404,6 +409,18 @@ impl SessionEditor {
     /// Whether the dialog is open (a modal over the main window).
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    /// Replaces the vault credentials the pickers offer, after the credential manager changed
+    /// them. Nothing happens while the dialog is closed.
+    pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        if let DialogState::Ready(state) = &mut dialog.state {
+            state.set_credentials(credentials.clone());
+        }
+        dialog.credentials = credentials;
     }
 
     #[cfg(test)]
@@ -694,13 +711,29 @@ mod tests {
         let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
         let mut editor = SessionEditor::default();
         editor.set_data_dir(dir.path());
-        let credential = CredentialRef::random();
-        let _load = editor.open_new(Some(lab.id), vec![credential], FieldPolicy::default(), None);
+        let credential = CredentialName::new(
+            transitus_core::model::CredentialRef::random(),
+            Some("prod".to_owned()),
+        );
+        let _load = editor.open_new(
+            Some(lab.id),
+            vec![credential.clone()],
+            FieldPolicy::default(),
+            None,
+        );
         loaded(&mut editor, &store, None);
 
         let state = editor.state().expect("ready");
-
         assert_eq!(state.context().credentials, vec![credential]);
+
+        // The credential manager changed the vault while the dialog was open.
+        let renamed = CredentialName::new(
+            transitus_core::model::CredentialRef::random(),
+            Some("staging".to_owned()),
+        );
+        editor.set_credentials(vec![renamed.clone()]);
+        let state = editor.state().expect("ready");
+        assert_eq!(state.context().credentials, vec![renamed]);
     }
 
     #[test]

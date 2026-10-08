@@ -614,10 +614,20 @@ fn delete_entry_leaves_no_ciphertext_or_backup_behind() {
     };
     assert!(mentions(entry.id) > 1, "re-saves created backups");
 
+    let entries = dir.path().join("entries");
+    let leftover = entries.join(format!(".{}.toml.tmp-Ab12Cd", entry.id.0));
+    fs::copy(entry_file(dir.path(), entry.id), &leftover).expect("leftover temp file");
+    let other = entries.join(format!(".{}.toml.tmp-Ab12Cd", kept.id.0));
+    fs::copy(entry_file(dir.path(), kept.id), &other).expect("leftover temp file");
+
     vault.delete_entry(entry.id).expect("delete");
 
-    assert_eq!(mentions(entry.id), 0);
-    assert_eq!(mentions(kept.id), 1);
+    assert_eq!(
+        mentions(entry.id),
+        0,
+        "file, backups and temp file are gone"
+    );
+    assert_eq!(mentions(kept.id), 2, "another entry's files are left alone");
 }
 
 /// Two vaults using the same OS keyring never share an entry, so moving one vault off the

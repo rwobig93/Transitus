@@ -7,9 +7,16 @@
 //! - **Pointer**: RFB sends the whole button mask with every position; wheel notches are
 //!   button 4/5 (vertical) and 6/7 (horizontal) clicks. The forward button has no RFB bit.
 //!
+//! - **AltGr on Windows** arrives as a synthetic Left Ctrl press right before a Right Alt press.
+//!   Sent as is, the server sees Ctrl+Alt+character instead of the character, so the pair is
+//!   folded into one ISO_Level3_Shift (the key X servers know as AltGr); a Left Ctrl that is
+//!   not followed by Right Alt within [`ALTGR_WINDOW`] is a real Ctrl and is sent unchanged.
+//!
 //! Stuck modifiers after a focus change (TigerVNC #962/#1051/#1468) are handled before this:
 //! the display's `InputMapper` releases what the remote holds on focus loss and re-syncs
 //! modifiers on focus gain, and those events arrive here like any other key.
+
+use std::time::{Duration, Instant};
 
 use transitus_display::input::WHEEL_UNITS_PER_NOTCH;
 use transitus_display::{KeyEvent, PointerButton, RemoteInputEvent, Scancode};
@@ -30,24 +37,98 @@ pub enum Outbound {
     },
 }
 
+/// The ISO_Level3_Shift keysym, which X servers treat as AltGr.
+const ISO_LEVEL3_SHIFT: u32 = 0xFE03;
+
+/// How soon after a Left Ctrl press a Right Alt press still makes the pair an AltGr press
+/// (Windows sends both with the same timestamp).
+const ALTGR_WINDOW: Duration = Duration::from_millis(20);
+
+/// Folds the Left Ctrl + Right Alt pair Windows sends for AltGr into one level 3 shift.
+#[derive(Clone, Debug)]
+struct AltGrState {
+    enabled: bool,
+    /// A Left Ctrl press held back until the next event shows whether it is AltGr's.
+    held_ctrl: Option<(KeyEvent, Instant)>,
+    /// The pending Left Ctrl release belongs to an AltGr press and is not sent.
+    swallowing_ctrl: bool,
+    level3_down: bool,
+}
+
+impl Default for AltGrState {
+    fn default() -> Self {
+        Self {
+            enabled: cfg!(windows),
+            held_ctrl: None,
+            swallowing_ctrl: false,
+            level3_down: false,
+        }
+    }
+}
+
 /// Tracks the button mask and wheel remainder of one session.
 #[derive(Clone, Debug, Default)]
 pub struct VncInput {
     buttons: u8,
     wheel: (i32, i32),
+    altgr: AltGrState,
 }
 
 impl VncInput {
     pub fn translate(&mut self, event: RemoteInputEvent) -> Vec<Outbound> {
+        self.translate_at(event, Instant::now())
+    }
+
+    fn translate_at(&mut self, event: RemoteInputEvent, now: Instant) -> Vec<Outbound> {
+        if let RemoteInputEvent::Key(key) = event {
+            return self.key(key, now);
+        }
+        let mut out = self.release_held_ctrl();
+        out.extend(self.pointer_event(event));
+        out
+    }
+
+    /// The held-back Left Ctrl turned out to be a real Ctrl.
+    fn release_held_ctrl(&mut self) -> Vec<Outbound> {
+        let held = self.altgr.held_ctrl.take();
+        held.and_then(|(ctrl, _)| plain_key(&ctrl))
+            .into_iter()
+            .collect()
+    }
+
+    fn key(&mut self, key: KeyEvent, now: Instant) -> Vec<Outbound> {
+        if !self.altgr.enabled {
+            return plain_key(&key).into_iter().collect();
+        }
+        let is_ctrl = key.scancode == Some(Scancode::CONTROL_LEFT);
+        let is_alt_right = key.scancode == Some(Scancode::ALT_RIGHT);
+        if let Some((_, at)) = self.altgr.held_ctrl
+            && is_alt_right
+            && key.pressed
+            && now.saturating_duration_since(at) <= ALTGR_WINDOW
+        {
+            self.altgr.held_ctrl = None;
+            self.altgr.swallowing_ctrl = true;
+            self.altgr.level3_down = true;
+            return vec![level3(&key)];
+        }
+        let mut out = self.release_held_ctrl();
+        if is_ctrl && key.pressed {
+            self.altgr.held_ctrl = Some((key, now));
+        } else if is_ctrl && self.altgr.swallowing_ctrl {
+            self.altgr.swallowing_ctrl = false;
+        } else if is_alt_right && self.altgr.level3_down {
+            self.altgr.level3_down = key.pressed;
+            out.push(level3(&key));
+        } else {
+            out.extend(plain_key(&key));
+        }
+        out
+    }
+
+    fn pointer_event(&mut self, event: RemoteInputEvent) -> Vec<Outbound> {
         match event {
-            RemoteInputEvent::Key(key) => keysym(&key)
-                .map(|keysym| Outbound::Key {
-                    down: key.pressed,
-                    keysym,
-                    keycode: key.scancode.map(Scancode::qnum),
-                })
-                .into_iter()
-                .collect(),
+            RemoteInputEvent::Key(_) => Vec::new(),
             RemoteInputEvent::PointerMove { x, y } => vec![self.pointer(x, y)],
             RemoteInputEvent::PointerButton {
                 button,
@@ -124,6 +205,24 @@ fn button_bit(button: PointerButton) -> Option<u8> {
         PointerButton::Right => Some(1 << 2),
         PointerButton::Back => Some(1 << 7),
         PointerButton::Forward => None,
+    }
+}
+
+/// The key as the server gets it when nothing is folded.
+fn plain_key(key: &KeyEvent) -> Option<Outbound> {
+    keysym(key).map(|keysym| Outbound::Key {
+        down: key.pressed,
+        keysym,
+        keycode: key.scancode.map(Scancode::qnum),
+    })
+}
+
+/// The level 3 shift standing in for a Right Alt event of an AltGr press.
+fn level3(key: &KeyEvent) -> Outbound {
+    Outbound::Key {
+        down: key.pressed,
+        keysym: ISO_LEVEL3_SHIFT,
+        keycode: key.scancode.map(Scancode::qnum),
     }
 }
 
@@ -282,6 +381,171 @@ mod tests {
                 .translate(key(Some(Scancode::new(0x7F)), None, true))
                 .is_empty()
         );
+    }
+
+    /// A translator with the AltGr fold on, whatever the platform, and a clock to step.
+    struct AltGrRig {
+        input: VncInput,
+        start: Instant,
+    }
+
+    impl AltGrRig {
+        fn new() -> Self {
+            let mut input = VncInput::default();
+            input.altgr.enabled = true;
+            Self {
+                input,
+                start: Instant::now(),
+            }
+        }
+
+        fn at(&mut self, millis: u64, event: RemoteInputEvent) -> Vec<Outbound> {
+            self.input
+                .translate_at(event, self.start + Duration::from_millis(millis))
+        }
+    }
+
+    fn out(down: bool, keysym: u32, scancode: Option<Scancode>) -> Outbound {
+        Outbound::Key {
+            down,
+            keysym,
+            keycode: scancode.map(Scancode::qnum),
+        }
+    }
+
+    #[test]
+    fn altgr_folds_the_ctrl_alt_pair_into_a_level3_shift_and_keeps_the_character() {
+        let mut rig = AltGrRig::new();
+        let q = Some(Scancode::new(0x10));
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        let mut sent = Vec::new();
+        sent.extend(rig.at(0, key(ctrl, None, true)));
+        sent.extend(rig.at(1, key(alt, None, true)));
+        sent.extend(rig.at(5, key(q, Some('@'), true)));
+        sent.extend(rig.at(90, key(q, Some('@'), false)));
+        // Windows releases the fake Ctrl first, then Right Alt.
+        sent.extend(rig.at(100, key(ctrl, None, false)));
+        sent.extend(rig.at(101, key(alt, None, false)));
+        assert_eq!(
+            sent,
+            vec![
+                out(true, 0xFE03, alt),
+                out(true, u32::from(b'@'), q),
+                out(false, u32::from(b'@'), q),
+                out(false, 0xFE03, alt),
+            ]
+        );
+        // The same with the releases the other way round.
+        let mut sent = Vec::new();
+        sent.extend(rig.at(200, key(ctrl, None, true)));
+        sent.extend(rig.at(201, key(alt, None, true)));
+        sent.extend(rig.at(300, key(alt, None, false)));
+        sent.extend(rig.at(301, key(ctrl, None, false)));
+        assert_eq!(sent, vec![out(true, 0xFE03, alt), out(false, 0xFE03, alt)]);
+        // Nothing is left swallowed: the next real Ctrl is sent.
+        let mut sent = rig.at(400, key(ctrl, None, true));
+        sent.extend(rig.at(401, key(Some(Scancode::new(0x2E)), Some('c'), true)));
+        assert_eq!(sent[0], out(true, 0xFFE3, ctrl));
+    }
+
+    #[test]
+    fn a_real_ctrl_is_sent_before_the_next_key_and_its_release_is_not_lost() {
+        let mut rig = AltGrRig::new();
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let c = Some(Scancode::new(0x2E));
+        assert!(rig.at(0, key(ctrl, None, true)).is_empty(), "held back");
+        assert_eq!(
+            rig.at(3, key(c, Some('c'), true)),
+            vec![out(true, 0xFFE3, ctrl), out(true, u32::from(b'c'), c)]
+        );
+        assert_eq!(
+            rig.at(60, key(c, Some('c'), false)),
+            vec![out(false, u32::from(b'c'), c)]
+        );
+        assert_eq!(
+            rig.at(70, key(ctrl, None, false)),
+            vec![out(false, 0xFFE3, ctrl)]
+        );
+        // A lone tap of Ctrl still reaches the server, press then release.
+        assert!(rig.at(100, key(ctrl, None, true)).is_empty());
+        assert_eq!(
+            rig.at(150, key(ctrl, None, false)),
+            vec![out(true, 0xFFE3, ctrl), out(false, 0xFFE3, ctrl)]
+        );
+        // Ctrl with the mouse: the pointer event flushes it first.
+        assert!(rig.at(200, key(ctrl, None, true)).is_empty());
+        let click = rig.at(210, RemoteInputEvent::PointerMove { x: 1, y: 2 });
+        assert_eq!(click.len(), 2);
+        assert_eq!(click[0], out(true, 0xFFE3, ctrl));
+    }
+
+    #[test]
+    fn right_alt_after_the_window_or_on_its_own_is_a_real_alt_and_left_alt_is_unaffected() {
+        let mut rig = AltGrRig::new();
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        // A held Ctrl and a much later Right Alt (genuine Ctrl+Alt_R): both are sent.
+        assert!(rig.at(0, key(ctrl, None, true)).is_empty());
+        assert_eq!(
+            rig.at(21, key(alt, None, true)),
+            vec![out(true, 0xFFE3, ctrl), out(true, 0xFFEA, alt)]
+        );
+        assert_eq!(
+            rig.at(40, key(alt, None, false)),
+            vec![out(false, 0xFFEA, alt)]
+        );
+        assert_eq!(
+            rig.at(41, key(ctrl, None, false)),
+            vec![out(false, 0xFFE3, ctrl)]
+        );
+        // Right Alt alone is Alt_R.
+        assert_eq!(
+            rig.at(100, key(alt, None, true)),
+            vec![out(true, 0xFFEA, alt)]
+        );
+        // Ctrl+Alt+Delete style chords use the left Alt and pass straight through.
+        let left = Some(Scancode::ALT_LEFT);
+        assert!(rig.at(200, key(ctrl, None, true)).is_empty());
+        assert_eq!(
+            rig.at(201, key(left, None, true)),
+            vec![out(true, 0xFFE3, ctrl), out(true, 0xFFE9, left)]
+        );
+    }
+
+    #[test]
+    fn focus_loss_while_altgr_is_held_releases_the_level3_shift() {
+        let mut rig = AltGrRig::new();
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        rig.at(0, key(ctrl, None, true));
+        rig.at(1, key(alt, None, true));
+        // The display releases what the remote holds, in any order.
+        let mut sent = rig.at(500, key(ctrl, None, false));
+        sent.extend(rig.at(500, key(alt, None, false)));
+        assert_eq!(sent, vec![out(false, 0xFE03, alt)]);
+        assert!(!rig.input.altgr.level3_down);
+    }
+
+    #[test]
+    fn without_the_fold_ctrl_and_alt_are_sent_as_they_come() {
+        let mut input = VncInput::default();
+        input.altgr.enabled = false;
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        assert_eq!(
+            input.translate(key(ctrl, None, true)),
+            vec![out(true, 0xFFE3, ctrl)]
+        );
+        assert_eq!(
+            input.translate(key(alt, None, true)),
+            vec![out(true, 0xFFEA, alt)]
+        );
+    }
+
+    #[test]
+    fn the_fold_is_on_by_default_on_windows_only() {
+        assert_eq!(VncInput::default().altgr.enabled, cfg!(windows));
     }
 
     #[test]

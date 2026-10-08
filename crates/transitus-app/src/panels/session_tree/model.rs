@@ -16,9 +16,10 @@
 //! top level from the UI is a folder; the top-level sessions above exist only for broken data
 //! and a move into a real folder repairs them.
 //!
-//! Sorting is folders first, then sessions, each by case-insensitive name and then by id, so the
-//! order is total and does not depend on the order the store lists files. The model has no
-//! stored sibling order; a drop changes the parent only.
+//! Sorting is folders first, then sessions. Within each group an explicit `order` comes first
+//! (lower first), then the siblings without one, each by case-insensitive name and then by id,
+//! so the order is total and does not depend on the order the store lists files. A drop changes
+//! the parent only; [`TreeModel::move_within_parent`] changes the sibling order.
 //!
 //! # Cost
 //!
@@ -134,6 +135,22 @@ pub enum DropTarget {
 pub struct MovePlan {
     pub node: NodeId,
     pub to: Option<FolderId>,
+}
+
+/// Which way a node moves among its siblings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
+}
+
+/// A new explicit `order` for one node. `from` is the order the model saw, so the store can
+/// refuse the write when the stored one is no longer that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderChange {
+    pub node: NodeId,
+    pub from: Option<u32>,
+    pub to: u32,
 }
 
 /// Why a drop is not allowed.
@@ -320,6 +337,85 @@ impl TreeModel {
                 .get(&id)
                 .map(|entry| entry.session.folder)
                 .filter(|folder| self.folders.contains_key(folder)),
+        }
+    }
+
+    // ---- sibling order ----
+
+    /// Whether `node` has a sibling of its own kind above (`Up`) or below (`Down`) it.
+    pub fn can_move(&self, node: NodeId, direction: Direction) -> bool {
+        let Some(children) = self.children.get(&self.parent_of(node)) else {
+            return false;
+        };
+        let (index, total) = match node {
+            NodeId::Folder(id) => (
+                children.folders.iter().position(|f| *f == id),
+                children.folders.len(),
+            ),
+            NodeId::Session(id) => (
+                children.sessions.iter().position(|s| *s == id),
+                children.sessions.len(),
+            ),
+        };
+        match (index, direction) {
+            (Some(index), Direction::Up) => index > 0,
+            (Some(index), Direction::Down) => index + 1 < total,
+            (None, _) => false,
+        }
+    }
+
+    /// The orders to store so `node` swaps places with its neighbour in `direction`. Every
+    /// sibling of the same kind is numbered `0..n` in the new display order, and only those
+    /// whose stored order differs are returned: two once the siblings are numbered, all of them
+    /// the first time (or after a script left gaps or ties). Folders and sessions are ordered
+    /// apart, so a session never moves above a folder. Empty at either end.
+    pub fn move_within_parent(&self, node: NodeId, direction: Direction) -> Vec<OrderChange> {
+        if !self.can_move(node, direction) {
+            return Vec::new();
+        }
+        let Some(children) = self.children.get(&self.parent_of(node)) else {
+            return Vec::new();
+        };
+        let mut siblings: Vec<NodeId> = match node {
+            NodeId::Folder(_) => children
+                .folders
+                .iter()
+                .copied()
+                .map(NodeId::Folder)
+                .collect(),
+            NodeId::Session(_) => children
+                .sessions
+                .iter()
+                .copied()
+                .map(NodeId::Session)
+                .collect(),
+        };
+        let Some(index) = siblings.iter().position(|sibling| *sibling == node) else {
+            return Vec::new();
+        };
+        match direction {
+            Direction::Up => siblings.swap(index, index - 1),
+            Direction::Down => siblings.swap(index, index + 1),
+        }
+        siblings
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, sibling)| {
+                let to = u32::try_from(position).ok()?;
+                let from = self.order_of(sibling);
+                (from != Some(to)).then_some(OrderChange {
+                    node: sibling,
+                    from,
+                    to,
+                })
+            })
+            .collect()
+    }
+
+    fn order_of(&self, node: NodeId) -> Option<u32> {
+        match node {
+            NodeId::Folder(id) => self.folders.get(&id).and_then(|e| e.folder.order),
+            NodeId::Session(id) => self.sessions.get(&id).and_then(|e| e.session.order),
         }
     }
 
@@ -720,11 +816,29 @@ impl TreeModel {
         for list in children.values_mut() {
             list.folders.sort_by(|a, b| {
                 let (a, b) = (&self.folders[a], &self.folders[b]);
-                (&a.name_lc, a.folder.id.0).cmp(&(&b.name_lc, b.folder.id.0))
+                (
+                    a.folder.order.unwrap_or(u32::MAX),
+                    &a.name_lc,
+                    a.folder.id.0,
+                )
+                    .cmp(&(
+                        b.folder.order.unwrap_or(u32::MAX),
+                        &b.name_lc,
+                        b.folder.id.0,
+                    ))
             });
             list.sessions.sort_by(|a, b| {
                 let (a, b) = (&self.sessions[a], &self.sessions[b]);
-                (&a.name_lc, a.session.id.0).cmp(&(&b.name_lc, b.session.id.0))
+                (
+                    a.session.order.unwrap_or(u32::MAX),
+                    &a.name_lc,
+                    a.session.id.0,
+                )
+                    .cmp(&(
+                        b.session.order.unwrap_or(u32::MAX),
+                        &b.name_lc,
+                        b.session.id.0,
+                    ))
             });
         }
         self.children = children;
@@ -1038,6 +1152,242 @@ mod tests {
                 "Cloud", "  web", "Lab", "  core", "    sw-1", "    SW-2", "  Edge"
             ]
         );
+    }
+
+    fn with_order(mut session: Session, order: Option<u32>) -> Session {
+        session.order = order;
+        session
+    }
+
+    fn folder_with_order(name: &str, parent: Option<FolderId>, order: Option<u32>) -> Folder {
+        Folder {
+            order,
+            ..folder(name, parent)
+        }
+    }
+
+    /// A folder `F` holding sessions `s0`, `s1`, ... with the given orders.
+    fn model_of(orders: &[Option<u32>]) -> (TreeModel, Vec<Session>) {
+        let parent = folder("F", None);
+        let sessions: Vec<Session> = orders
+            .iter()
+            .enumerate()
+            .map(|(i, order)| with_order(session(&format!("s{i}"), parent.id, "h", &[]), *order))
+            .collect();
+        let mut model = TreeModel::default();
+        model.replace_all([parent], sessions.clone());
+        (model, sessions)
+    }
+
+    /// Stores what `changes` say, as the repo would.
+    fn commit(model: &mut TreeModel, changes: &[OrderChange]) {
+        let applied: Vec<Change> = changes
+            .iter()
+            .map(|change| match change.node {
+                NodeId::Folder(id) => {
+                    let mut folder = model.folder(id).expect("folder").clone();
+                    folder.order = Some(change.to);
+                    Change::Folder(folder)
+                }
+                NodeId::Session(id) => {
+                    let mut session = model.session(id).expect("session").clone();
+                    session.order = Some(change.to);
+                    Change::Session(session)
+                }
+            })
+            .collect();
+        model.apply(applied);
+    }
+
+    /// The names under `F`, in display order.
+    fn listed(model: &TreeModel) -> Vec<String> {
+        names(model)
+            .into_iter()
+            .skip(1)
+            .map(|name| name.trim().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn ordered_siblings_come_first_then_the_rest_by_name() {
+        let parent = folder("F", None);
+        let sessions = [
+            with_order(session("zed", parent.id, "h", &[]), Some(0)),
+            with_order(session("alpha", parent.id, "h", &[]), None),
+            with_order(session("mid", parent.id, "h", &[]), Some(1)),
+            with_order(session("Bravo", parent.id, "h", &[]), None),
+            with_order(session("beta", parent.id, "h", &[]), Some(1)),
+        ];
+        let mut model = TreeModel::default();
+        model.replace_all([parent], sessions);
+
+        // The tie at order 1 falls back to the name; unordered ones follow, by name.
+        assert_eq!(listed(&model), ["zed", "beta", "mid", "alpha", "Bravo"]);
+    }
+
+    #[test]
+    fn folders_stay_above_sessions_whatever_their_order() {
+        let parent = folder("F", None);
+        let late = folder_with_order("late", Some(parent.id), Some(9));
+        let early = folder_with_order("early", Some(parent.id), Some(0));
+        let first = with_order(session("first", parent.id, "h", &[]), Some(0));
+        let mut model = TreeModel::default();
+        model.replace_all([parent, late, early], [first]);
+
+        assert_eq!(listed(&model), ["early", "late", "first"]);
+    }
+
+    #[test]
+    fn the_order_is_the_same_whatever_order_the_store_lists_files() {
+        let (model, sessions) = model_of(&[Some(2), None, Some(0), None, Some(1)]);
+        let mut again = TreeModel::default();
+        let mut reversed = sessions.clone();
+        reversed.reverse();
+        let parent = model.folder(sessions[0].folder).expect("F").clone();
+        again.replace_all([parent], reversed);
+
+        assert_eq!(listed(&again), listed(&model));
+        assert_eq!(listed(&model), ["s2", "s4", "s0", "s1", "s3"]);
+    }
+
+    #[test]
+    fn nothing_moves_with_no_siblings_or_one() {
+        let (empty, _) = model_of(&[]);
+        let stranger = NodeId::Session(SessionId::random());
+        assert!(!empty.can_move(stranger, Direction::Down));
+        assert!(
+            empty
+                .move_within_parent(stranger, Direction::Down)
+                .is_empty()
+        );
+
+        let (one, sessions) = model_of(&[None]);
+        let only = NodeId::Session(sessions[0].id);
+        for direction in [Direction::Up, Direction::Down] {
+            assert!(!one.can_move(only, direction));
+            assert!(one.move_within_parent(only, direction).is_empty());
+        }
+    }
+
+    #[test]
+    fn two_siblings_swap_and_number_both_the_first_time() {
+        let (mut model, s) = model_of(&[None, None]);
+        let (a, b) = (NodeId::Session(s[0].id), NodeId::Session(s[1].id));
+        assert!(!model.can_move(a, Direction::Up));
+        assert!(model.can_move(a, Direction::Down));
+
+        let changes = model.move_within_parent(a, Direction::Down);
+
+        assert_eq!(
+            changes,
+            [
+                OrderChange {
+                    node: b,
+                    from: None,
+                    to: 0
+                },
+                OrderChange {
+                    node: a,
+                    from: None,
+                    to: 1
+                },
+            ]
+        );
+        commit(&mut model, &changes);
+        assert_eq!(listed(&model), ["s1", "s0"]);
+        // At the end now: nothing to do, and the way back swaps just the two.
+        assert!(model.move_within_parent(a, Direction::Down).is_empty());
+        assert_eq!(model.move_within_parent(a, Direction::Up).len(), 2);
+    }
+
+    #[test]
+    fn once_numbered_a_move_changes_only_the_two_that_swap() {
+        let (mut model, s) = model_of(&[None; 5]);
+        let ids: Vec<NodeId> = s.iter().map(|x| NodeId::Session(x.id)).collect();
+        let first = model.move_within_parent(ids[0], Direction::Down);
+        assert_eq!(first.len(), 5, "the first move numbers every sibling");
+        commit(&mut model, &first);
+        assert_eq!(listed(&model), ["s1", "s0", "s2", "s3", "s4"]);
+
+        let changes = model.move_within_parent(ids[3], Direction::Up);
+
+        assert_eq!(
+            changes,
+            [
+                OrderChange {
+                    node: ids[3],
+                    from: Some(3),
+                    to: 2
+                },
+                OrderChange {
+                    node: ids[2],
+                    from: Some(2),
+                    to: 3
+                },
+            ]
+        );
+        commit(&mut model, &changes);
+        assert_eq!(listed(&model), ["s1", "s0", "s3", "s2", "s4"]);
+    }
+
+    #[test]
+    fn only_the_siblings_that_lack_their_number_are_written() {
+        let (model, s) = model_of(&[Some(0), Some(1), None, None]);
+
+        let changes = model.move_within_parent(NodeId::Session(s[3].id), Direction::Up);
+
+        let touched: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
+        assert_eq!(
+            touched,
+            [NodeId::Session(s[3].id), NodeId::Session(s[2].id)],
+            "s0 and s1 already hold 0 and 1"
+        );
+    }
+
+    #[test]
+    fn gaps_and_ties_left_by_a_script_are_renumbered() {
+        let (mut model, s) = model_of(&[Some(5), Some(10), Some(10), Some(20)]);
+        // Display: s0 (5), s1 (10), s2 (10), s3 (20); the tie sorts by name.
+        let changes = model.move_within_parent(NodeId::Session(s[3].id), Direction::Up);
+        assert_eq!(changes.len(), 4);
+        commit(&mut model, &changes);
+
+        assert_eq!(listed(&model), ["s0", "s1", "s3", "s2"]);
+        let orders: Vec<_> = s
+            .iter()
+            .map(|x| model.session(x.id).and_then(|x| x.order))
+            .collect();
+        assert_eq!(orders, [Some(0), Some(1), Some(3), Some(2)]);
+    }
+
+    #[test]
+    fn a_session_never_moves_above_a_folder_nor_a_folder_below_a_session() {
+        let parent = folder("F", None);
+        let f1 = folder("f1", Some(parent.id));
+        let f2 = folder("f2", Some(parent.id));
+        let s1 = session("s1", parent.id, "h", &[]);
+        let mut model = TreeModel::default();
+        model.replace_all([parent, f1.clone(), f2.clone()], [s1.clone()]);
+
+        let session_node = NodeId::Session(s1.id);
+        assert!(!model.can_move(session_node, Direction::Up));
+        assert!(
+            model
+                .move_within_parent(session_node, Direction::Up)
+                .is_empty()
+        );
+        let last_folder = NodeId::Folder(f2.id);
+        assert!(!model.can_move(last_folder, Direction::Down));
+        assert!(
+            model
+                .move_within_parent(last_folder, Direction::Down)
+                .is_empty()
+        );
+
+        let changes = model.move_within_parent(last_folder, Direction::Up);
+        assert!(changes.iter().all(|c| matches!(c.node, NodeId::Folder(_))));
+        commit(&mut model, &changes);
+        assert_eq!(listed(&model), ["f2", "f1", "s1"]);
     }
 
     #[test]

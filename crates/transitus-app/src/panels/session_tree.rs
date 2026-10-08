@@ -45,7 +45,8 @@
 //!   under the pointer is the target, and a release anywhere (also outside the panel) ends it.
 //!   Dropping on a folder moves into it, on a session moves next to it, and while a folder is
 //!   dragged a "top level" strip appears below the list. Only the pressed node moves, and a
-//!   drop changes the parent only: the stored model has no sibling order.
+//!   drop changes the parent only. The order among siblings is set with the Move up and Move
+//!   down buttons or Alt+Up and Alt+Down (see [`model::TreeModel::move_within_parent`]).
 //! - There is no popup widget in iced 0.14 that can be placed at the pointer, so the context
 //!   menu (right click) opens as a strip of actions above the list.
 //! - Long lists are drawn through a fixed-row-height window (see [`model::visible_window`]), so
@@ -86,12 +87,15 @@ use transitus_core::model::{FolderId, SessionId};
 use transitus_script::api::Event;
 
 use self::keys::{Reach, Span, TreeKey};
-use self::model::{Change, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel};
+use self::model::{
+    Change, Direction, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel,
+};
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::named_icon_button;
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
@@ -232,6 +236,8 @@ pub enum Message {
     ToggleFolder(FolderId),
     ExpandAll,
     CollapseAll,
+    /// Swap the current row with its neighbour (the toolbar buttons).
+    MoveSibling(Direction),
     ModifiersChanged(Modifiers),
     Scrolled {
         offset_y: f32,
@@ -496,6 +502,7 @@ impl SessionTree {
                 self.model.collapse_all();
                 Outcome::task(self.refresh_rows())
             }
+            Message::MoveSibling(direction) => Self::refocus_tree(self.move_sibling(direction)),
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
                 Outcome::none()
@@ -769,6 +776,31 @@ impl SessionTree {
         Outcome::task(Task::batch([task, self.reveal_current()]))
     }
 
+    /// Swaps the current row with its neighbour in `direction` and stores the new orders. The
+    /// selection follows the row. If the stored order is not what the tree last saw, nothing is
+    /// written and the tree is read again.
+    fn move_sibling(&mut self, direction: Direction) -> Outcome {
+        let Some(node) = self.current_node() else {
+            return Outcome::none();
+        };
+        let changes = self.model.move_within_parent(node, direction);
+        if changes.is_empty() {
+            return Outcome::none();
+        }
+        let Some(saved) = self.run(|repo| repo.reorder(&changes)) else {
+            // A failure may have left some files written; show what is really there.
+            return if self.repo.is_some() {
+                Outcome::task(self.load_task())
+            } else {
+                Outcome::none()
+            };
+        };
+        self.apply_changes(saved);
+        let task = self.refresh_rows();
+        self.pick(node);
+        Outcome::task(Task::batch([task, self.reveal_current()]))
+    }
+
     // ---- keyboard ----
 
     /// The index of the row the keyboard acts on: the current row, else the first selected one.
@@ -840,6 +872,7 @@ impl SessionTree {
         };
         match key {
             TreeKey::Move(step, reach) => self.move_current(step, reach),
+            TreeKey::MoveSibling(direction) => self.move_sibling(direction),
             TreeKey::Collapse => self.collapse_current(),
             TreeKey::Expand => self.expand_current(),
             TreeKey::ToggleSelect => {
@@ -1232,9 +1265,32 @@ impl SessionTree {
 
     fn toolbar(&self) -> Element<'_, Message> {
         let connectable = self.selection.sessions(&self.rows).len();
+        let current = self.current_node();
+        let move_button = |glyph, name, direction| {
+            let enabled = current.is_some_and(|node| self.model.can_move(node, direction));
+            named_icon_button(
+                glyph,
+                name,
+                enabled.then_some(Message::MoveSibling(direction)),
+            )
+            .labelled(true)
+            .size(SMALL_TEXT_SIZE)
+            .padding([2.0, 6.0])
+            .style(button::secondary)
+        };
         row![
             small_button(strings::TREE_NEW_FOLDER, Some(Message::NewFolder)),
             small_button(strings::TREE_NEW_SESSION, Some(Message::NewSession)),
+            move_button(
+                strings::TREE_MOVE_UP_ICON,
+                strings::TREE_MOVE_UP,
+                Direction::Up
+            ),
+            move_button(
+                strings::TREE_MOVE_DOWN_ICON,
+                strings::TREE_MOVE_DOWN,
+                Direction::Down
+            ),
             small_button(strings::TREE_EXPAND_ALL, Some(Message::ExpandAll)),
             small_button(strings::TREE_COLLAPSE_ALL, Some(Message::CollapseAll)),
             small_button(
@@ -3481,6 +3537,150 @@ mod tests {
         assert!(h.tick_until(|h| h.tree.cut.is_none()));
     }
 
+    // ---- sibling order ----
+
+    /// Lab > alpha, bravo, charlie, none of them ordered yet.
+    fn order_fixture() -> (Harness, Session, Session, Session) {
+        let lab = folder("Lab", None);
+        let a = session("alpha", lab.id, "10.0.0.1", &[]);
+        let b = session("bravo", lab.id, "10.0.0.2", &[]);
+        let c = session("charlie", lab.id, "10.0.0.3", &[]);
+        let h = Harness::new(
+            std::slice::from_ref(&lab),
+            &[a.clone(), b.clone(), c.clone()],
+        );
+        (h, a, b, c)
+    }
+
+    fn stored_order(h: &Harness, session: &Session) -> Option<u32> {
+        h.stored()
+            .sessions
+            .iter()
+            .find(|s| s.id == session.id)
+            .expect("stored")
+            .order
+    }
+
+    #[test]
+    fn alt_down_moves_the_current_row_and_the_selection_follows() {
+        let (mut h, a, b, c) = order_fixture();
+        let _ = h.send(Message::Pressed(node_of(&b)));
+
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
+        settle(&mut h);
+
+        assert_eq!(h.names(), ["Lab", "  alpha", "  charlie", "  bravo"]);
+        assert_eq!(selected(&h), ["bravo"]);
+        assert_eq!(current(&h).as_deref(), Some("bravo"));
+        // The first move numbers every sibling.
+        assert_eq!(
+            [&a, &c, &b].map(|s| stored_order(&h, s)),
+            [Some(0), Some(1), Some(2)]
+        );
+        // Each is an update: nothing was created or deleted.
+        assert_eq!(h.events.len(), 3);
+        for s in [&a, &b, &c] {
+            assert!(h.events.contains(&Event::SessionUpdated { session: s.id }));
+        }
+    }
+
+    #[test]
+    fn a_later_move_writes_and_reports_only_the_two_that_swap() {
+        let (mut h, a, b, c) = order_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
+        settle(&mut h);
+        h.events.clear();
+
+        // The toolbar button does the same as the key.
+        let _ = h.send(Message::MoveSibling(Direction::Down));
+        settle(&mut h);
+
+        assert_eq!(h.names(), ["Lab", "  bravo", "  charlie", "  alpha"]);
+        assert_eq!(h.events.len(), 2, "{:?}", h.events);
+        assert!(h.events.contains(&Event::SessionUpdated { session: a.id }));
+        assert!(h.events.contains(&Event::SessionUpdated { session: c.id }));
+        assert_eq!(stored_order(&h, &b), Some(0), "bravo kept its number");
+    }
+
+    #[test]
+    fn alt_up_at_the_top_and_alt_down_at_the_bottom_do_nothing() {
+        let (mut h, a, b, c) = order_fixture();
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Up), SPAN));
+        let _ = h.send(Message::Pressed(node_of(&c)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
+        settle(&mut h);
+
+        assert_eq!(h.names(), ["Lab", "  alpha", "  bravo", "  charlie"]);
+        assert!(h.events.is_empty());
+        assert!(h.tree.notice.is_none());
+        for s in [&a, &b, &c] {
+            assert_eq!(stored_order(&h, s), None, "sessions keep their old look");
+        }
+    }
+
+    #[test]
+    fn a_session_does_not_move_above_the_folders_beside_it() {
+        let lab = folder("Lab", None);
+        let sub = folder("sub", Some(lab.id));
+        let a = session("alpha", lab.id, "h", &[]);
+        let mut h = Harness::new(&[lab, sub], std::slice::from_ref(&a));
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Up), SPAN));
+
+        assert_eq!(h.names(), ["Lab", "  sub", "  alpha"]);
+        assert!(h.events.is_empty());
+    }
+
+    #[test]
+    fn the_order_survives_a_reload_of_the_store() {
+        let (mut h, _, b, _) = order_fixture();
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Up), SPAN));
+
+        let stored = h.stored();
+        let mut fresh = TreeModel::default();
+        fresh.replace_all(stored.folders, stored.sessions);
+
+        let listed: Vec<String> = fresh
+            .rows()
+            .iter()
+            .filter_map(|row| fresh.name_of(row.node).map(str::to_owned))
+            .collect();
+        assert_eq!(listed, ["Lab", "bravo", "alpha", "charlie"]);
+    }
+
+    #[test]
+    fn a_move_refused_because_the_stored_order_changed_reloads_and_says_so() {
+        let (mut h, a, b, c) = order_fixture();
+        // A script orders charlie first, which the panel has not heard of yet.
+        let outside = h.outside();
+        outside
+            .update_session(c.id, |s| s.order = Some(0))
+            .expect("outside order");
+
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let outcome = key(&mut h, TreeKey::MoveSibling(Direction::Down));
+
+        assert!(
+            h.tree
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("changed elsewhere")),
+            "{:?}",
+            h.tree.notice
+        );
+        assert!(outcome.task.units() > 0, "the store is read again");
+        assert_eq!(stored_order(&h, &a), None, "nothing else was written");
+        assert_eq!(stored_order(&h, &b), None);
+        assert_eq!(stored_order(&h, &c), Some(0));
+        // The tree catches up with the outside edit.
+        assert!(h.tick_until(|h| h.names() == ["Lab", "  charlie", "  alpha", "  bravo"]));
+    }
+
     // ---- row cues beyond color (12-53) ----
 
     /// The row view of `node` drawn at 300 px wide, as pixels.
@@ -3867,29 +4067,29 @@ mod tests {
     #[test]
     fn the_toolbar_and_every_prompt_button_are_tab_stops() {
         // Nothing selected: New folder, New session, Expand all, Collapse all (Connect
-        // selected is disabled and skipped), the search box, the row list, the protocol list,
-        // the quick-connect input and Go.
+        // selected and both Move buttons are disabled and skipped), the search box, the row
+        // list, the protocol list, the quick-connect input and Go.
         let (mut h, _, _, _, a, _) = move_fixture();
         assert_eq!(tab_stops(h.tree.content()), 9);
 
-        // A selection enables Connect selected.
+        // A selection enables Connect selected, and alpha, first in its folder, can move down.
         let _ = h.send(Message::Pressed(node_of(&a)));
-        assert_eq!(tab_stops(h.tree.content()), 10);
+        assert_eq!(tab_stops(h.tree.content()), 11);
 
         // The menu strip adds its five commands and Close.
         let _ = key(&mut h, TreeKey::Menu);
-        assert_eq!(tab_stops(h.tree.content()), 16);
+        assert_eq!(tab_stops(h.tree.content()), 17);
         let _ = h.tree.update(Message::Cancel);
 
         // The delete prompt adds Delete and Cancel.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 12);
+        assert_eq!(tab_stops(h.tree.content()), 13);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.
         h.tree.notice = Some("notice".into());
-        assert_eq!(tab_stops(h.tree.content()), 11);
-        let _ = h.send(Message::SearchChanged("alpha".into()));
         assert_eq!(tab_stops(h.tree.content()), 12);
+        let _ = h.send(Message::SearchChanged("alpha".into()));
+        assert_eq!(tab_stops(h.tree.content()), 13);
     }
 }

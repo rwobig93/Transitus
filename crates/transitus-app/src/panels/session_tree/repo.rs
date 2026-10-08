@@ -17,7 +17,7 @@ use std::time::Duration;
 use transitus_core::model::{Folder, FolderId, Session, SessionId};
 use transitus_core::storage::{LoadError, StoreChange, StoreError, StoreWatcher, TypedStore};
 
-use super::model::{Change, DeletePlan, DuplicatePlan};
+use super::model::{Change, DeletePlan, DuplicatePlan, NodeId, OrderChange};
 
 /// Rotating backups kept per entity, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
@@ -30,6 +30,8 @@ pub enum RepoError {
     Load(LoadError),
     /// The entity was removed (by another process) before the edit could be applied.
     Gone,
+    /// The stored sibling order is no longer the one the edit was made against.
+    Changed,
 }
 
 impl fmt::Display for RepoError {
@@ -39,6 +41,7 @@ impl fmt::Display for RepoError {
             Self::Store(err) => err.fmt(f),
             Self::Load(err) => err.fmt(f),
             Self::Gone => f.write_str("the item no longer exists"),
+            Self::Changed => f.write_str("the order was changed elsewhere, the tree was reloaded"),
         }
     }
 }
@@ -250,6 +253,46 @@ impl SessionRepo {
         Ok(session)
     }
 
+    /// Stores the new orders and returns the entities as saved. Every stored entity is read and
+    /// compared with the order the caller saw before the first write, so an order changed from
+    /// outside in the meantime refuses the whole reorder with [`RepoError::Changed`] and nothing
+    /// is written.
+    pub fn reorder(&self, changes: &[OrderChange]) -> Result<Vec<Change>, RepoError> {
+        let mut folders = Vec::new();
+        let mut sessions = Vec::new();
+        for change in changes {
+            match change.node {
+                NodeId::Folder(id) => {
+                    let mut folder = self.folders.load(id)?.into_value();
+                    if folder.order != change.from {
+                        return Err(RepoError::Changed);
+                    }
+                    folder.order = Some(change.to);
+                    folders.push(folder);
+                }
+                NodeId::Session(id) => {
+                    let mut session = self.sessions.load(id)?.into_value();
+                    if session.order != change.from {
+                        return Err(RepoError::Changed);
+                    }
+                    session.order = Some(change.to);
+                    sessions.push(session);
+                }
+            }
+        }
+        for folder in &folders {
+            self.folders.save(folder)?;
+        }
+        for session in &sessions {
+            self.sessions.save(session)?;
+        }
+        Ok(folders
+            .into_iter()
+            .map(Change::Folder)
+            .chain(sessions.into_iter().map(Change::Session))
+            .collect())
+    }
+
     /// Deletes the planned sessions, then the planned folders (each before its parent), so an
     /// interrupted delete never leaves a session whose folder is gone. Stops at the first
     /// failure; what was already deleted stays deleted (each file keeps its backups).
@@ -299,7 +342,6 @@ impl SessionRepo {
 mod tests {
     use std::time::Instant;
 
-    use super::super::model::NodeId;
     use super::super::test_support::{folder, session};
     use super::*;
 
@@ -393,6 +435,95 @@ mod tests {
         let snapshot = repo.load_all().expect("load");
         assert_eq!(snapshot.folders, vec![keep]);
         assert_eq!(snapshot.sessions, vec![b]);
+    }
+
+    #[test]
+    fn a_reorder_is_stored_and_touches_only_the_named_entities() {
+        let (_dir, repo) = repo();
+        let lab = folder("Lab", None);
+        let a = session("a", lab.id, "h", &[]);
+        let b = session("b", lab.id, "h", &[]);
+        let c = session("c", lab.id, "h", &[]);
+        repo.save_folder(&lab).expect("save");
+        for s in [&a, &b, &c] {
+            repo.save_session(s).expect("save");
+        }
+
+        let saved = repo
+            .reorder(&[
+                OrderChange {
+                    node: NodeId::Session(b.id),
+                    from: None,
+                    to: 0,
+                },
+                OrderChange {
+                    node: NodeId::Session(a.id),
+                    from: None,
+                    to: 1,
+                },
+            ])
+            .expect("reorder");
+
+        assert_eq!(saved.len(), 2);
+        let stored = repo.load_all().expect("load");
+        let order_of = |id: SessionId| stored.sessions.iter().find(|s| s.id == id).map(|s| s.order);
+        assert_eq!(order_of(a.id), Some(Some(1)));
+        assert_eq!(order_of(b.id), Some(Some(0)));
+        assert_eq!(
+            order_of(c.id),
+            Some(None),
+            "an unnamed sibling is not written"
+        );
+        assert_eq!(stored.folders, vec![lab]);
+    }
+
+    #[test]
+    fn a_reorder_against_a_changed_order_writes_nothing() {
+        let (_dir, repo) = repo();
+        let lab = folder("Lab", None);
+        let mut a = session("a", lab.id, "h", &[]);
+        let b = session("b", lab.id, "h", &[]);
+        repo.save_folder(&lab).expect("save");
+        repo.save_session(&b).expect("save");
+        // A script ordered `a` after the panel last looked.
+        a.order = Some(7);
+        repo.save_session(&a).expect("script save");
+
+        let result = repo.reorder(&[
+            OrderChange {
+                node: NodeId::Session(b.id),
+                from: None,
+                to: 0,
+            },
+            OrderChange {
+                node: NodeId::Session(a.id),
+                from: None,
+                to: 1,
+            },
+        ]);
+
+        assert!(matches!(result, Err(RepoError::Changed)));
+        let stored = repo.load_all().expect("load").sessions;
+        let find = |id: SessionId| stored.iter().find(|s| s.id == id).expect("stored");
+        assert_eq!(
+            find(b.id).order,
+            None,
+            "the first entity was not written either"
+        );
+        assert_eq!(find(a.id).order, Some(7));
+    }
+
+    #[test]
+    fn reordering_a_removed_entity_reports_it_gone() {
+        let (_dir, repo) = repo();
+
+        let result = repo.reorder(&[OrderChange {
+            node: NodeId::Folder(FolderId::random()),
+            from: None,
+            to: 0,
+        }]);
+
+        assert!(matches!(result, Err(RepoError::Gone)));
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub enum FieldId {
     X11,
     SshAlgorithms,
     SshDelegation,
+    SshSmartCardKey,
     SshTransferMode,
     // Telnet tab
     TelnetTerminalType,

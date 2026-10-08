@@ -108,6 +108,9 @@ pub enum SignerError {
     /// Free-form failure from an out-of-crate backend (FIDO, PKCS#11, CNG, ...).
     #[error("{0}")]
     Backend(String),
+    /// A signer restricted to one key found none that matches.
+    #[error("the chosen smart card key was not found")]
+    ChosenKeyNotFound,
     /// The key is valid but this signer must not offer it; the caller skips it silently.
     #[error("{0}")]
     Unsupported(&'static str),

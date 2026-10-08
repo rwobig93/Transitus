@@ -69,6 +69,12 @@ Transitus first asks the server which methods it accepts, then tries the method 
 
 Passphrases, PINs, security key touches and keyboard-interactive questions appear as dialogs over the window. Without an unlocked vault, saved credentials cannot be read and Transitus asks for the password instead (see [Vault](vault.md)). For the platform setup of Kerberos and smart cards see the admin pages [Kerberos](../admin/kerberos.md) and [Smart card on Linux](../admin/smartcard-linux.md)
 
+#### Choosing a smart card key
+
+By default every key on every connected card is tried in turn. To sign in with one key, open the SSH tab of the session editor and press **Choose key...** next to **Smart card key (optional)**. Transitus reads the keys on the cards (never asking for a PIN) and lists them as token, key label and the start of the SHA256 fingerprint. **Any key** goes back to trying every key. **Refresh keys** reads the cards again after you plug one in
+
+With a key chosen, only that key is offered and Transitus never falls back to another card key. If the card is not connected, or the key is gone, the connection report says "the chosen smart card key was not found" and the other sign-in methods go on. A stored choice whose card is absent stays in the list marked "not present", so you can see and keep it. Listing keys on Linux needs the PKCS#11 module path under [Settings](settings.md); the same module is used when connecting. A key is chosen by its token label, key label and fingerprint together, so a card re-issued with a new key under the same labels is not used until you choose it again. A jump host signs in with the key chosen in its own saved session
+
 Transitus remembers the signature counter of every security key in `ssh/fido-counters` in the data folder. A key whose counter does not increase between uses (a cloned key or a replayed signature) is refused, also after a restart. Delete a line from that file only after you knowingly reset or replaced a key. If the file ever fills up (10,000 keys), signing with keys it has not seen yet is refused rather than forgetting older ones
 
 ### Host keys

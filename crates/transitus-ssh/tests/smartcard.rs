@@ -26,15 +26,16 @@ use russh::keys::ssh_key::public::{EcdsaPublicKey, KeyData};
 use russh::keys::ssh_key::{Algorithm, EcdsaCurve, Signature};
 use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey};
 use softhsm::{Exposure, KeyKind, KeySpec, Token, softhsm};
-use transitus_ssh::auth::{AuthMethodKind, AuthRegistry, AuthSuccess};
+use transitus_core::model::SmartCardKeyChoice;
+use transitus_ssh::auth::{AttemptResult, AuthError, AuthMethodKind, AuthRegistry, AuthSuccess};
 use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
 use transitus_ssh::prompt::{NoPrompter, PromptKind};
 use transitus_ssh::signer::{SignerContext, SignerError, SshSigner};
 use transitus_ssh::smartcard::pkcs11::Pkcs11Backend;
 use transitus_ssh::smartcard::{
-    CardBackend, CngCertificate, CngError, CngKey, CngProvider, KeyFilter, SignScheme,
-    SmartCardSigner,
+    CardBackend, CngCertificate, CngError, CngKey, CngProvider, KeyFilter, MAX_LISTED_KEYS,
+    SignScheme, SmartCardSigner,
 };
 
 /// The shared SoftHSM2 fixture and a guard serializing this test against the others in the
@@ -440,7 +441,86 @@ async fn softhsm_key_filter_narrows_the_offered_identities() {
     assert_eq!(identities[0].public_key, token.keys[0]);
 
     let nothing = base().with_filter(KeyFilter::default().token_label("no such token"));
-    assert!(nothing.identities(&context).await.unwrap().is_empty());
+    assert!(matches!(
+        nothing.identities(&context).await,
+        Err(SignerError::ChosenKeyNotFound)
+    ));
+    assert!(
+        base().identities(&context).await.unwrap().len() >= 2,
+        "unfiltered offers every key"
+    );
+}
+
+#[tokio::test]
+async fn softhsm_lists_every_key_without_a_pin_and_a_choice_signs_with_only_that_key() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p17-pick",
+        "112233",
+        &[
+            KeySpec::new(KeyKind::P256, "first", 1, Exposure::PublicKey),
+            KeySpec::new(KeyKind::P256, "second", 2, Exposure::PublicKey),
+        ],
+    );
+    let base = || SmartCardSigner::pkcs11_module(hsm.module.clone());
+
+    // Listing has no prompter to ask for a PIN, and reports public data only.
+    let mut listed = base().list_keys().await.unwrap();
+    listed.retain(|info| info.token == "p17-pick");
+    listed.sort_by(|a, b| a.label.cmp(&b.label));
+    assert_eq!(
+        listed
+            .iter()
+            .map(|info| info.label.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    for (info, key) in listed.iter().zip(&token.keys) {
+        assert_eq!(
+            info.fingerprint,
+            key.fingerprint(HashAlg::Sha256).to_string()
+        );
+        assert_eq!(info.algorithm, "ecdsa-sha2-nistp256");
+    }
+
+    // The choice made from the list offers exactly that key, and only it is signed with.
+    let filter = KeyFilter::from(&listed[1].choice());
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["112233"])]);
+    let chosen = base().with_filter(filter.clone());
+    let server = TestServer::start(key_server(token.keys.clone(), false)).await;
+    authenticate(&server, chosen, prompter.clone())
+        .await
+        .unwrap_or_else(|err| panic!("{err}; server log: {:?}", server.log()));
+    assert_eq!(pin_prompts(&prompter), ["p17-pick"]);
+
+    // A server that accepts only the other key is not offered it: no fallback.
+    let other_only = TestServer::start(key_server(vec![token.keys[0].clone()], false)).await;
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["112233"])]);
+    let result = authenticate(&other_only, base().with_filter(filter), prompter.clone()).await;
+    assert!(result.is_err(), "the other key must not be tried");
+
+    // A choice that matches no key on the cards signs nothing and says so.
+    let gone = SmartCardKeyChoice {
+        fingerprint: Some("SHA256:gone".to_owned()),
+        ..listed[1].choice()
+    };
+    let prompter = ScriptedPrompter::new(vec![]);
+    let err = authenticate(
+        &server,
+        base().with_filter(KeyFilter::from(&gone)),
+        prompter.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(pin_prompts(&prompter).is_empty(), "no key was signed with");
+    let SshError::Auth(AuthError::Exhausted { attempts }) = err else {
+        panic!("unexpected error {err}");
+    };
+    assert!(attempts.iter().any(|attempt| matches!(
+        &attempt.result,
+        AttemptResult::NotApplicable { reason }
+            if reason == "the chosen smart card key was not found"
+    )));
 }
 
 #[tokio::test]
@@ -884,6 +964,28 @@ async fn cng_key_authenticates_after_a_pin_prompt_and_clears_the_pin_cache_at_th
             .iter()
             .all(|(scheme, _)| *scheme == SignScheme::EcdsaP256)
     );
+}
+
+#[tokio::test]
+async fn cng_lists_its_keys_without_opening_one_and_stops_at_the_limit() {
+    let (cert, public) = software_p256_cert("CN=Alice Card");
+    let (provider, log) = fake_cng(vec![cert], "424242", false);
+    let listed = SmartCardSigner::cng(provider).list_keys().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].label, "CN=Alice Card");
+    assert_eq!(listed[0].token, "Microsoft Smart Card Key Storage Provider");
+    assert_eq!(
+        listed[0].fingerprint,
+        public.fingerprint(HashAlg::Sha256).to_string()
+    );
+    assert!(log.lock().unwrap().events.is_empty(), "no key was opened");
+
+    let many = (0..MAX_LISTED_KEYS + 3)
+        .map(|n| software_p256_cert(&format!("CN=Card {n}")).0)
+        .collect();
+    let (provider, _log) = fake_cng(many, "424242", false);
+    let listed = SmartCardSigner::cng(provider).list_keys().await.unwrap();
+    assert_eq!(listed.len(), MAX_LISTED_KEYS);
 }
 
 #[tokio::test]

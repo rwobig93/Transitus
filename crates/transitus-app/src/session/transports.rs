@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use tokio::sync::{broadcast, watch};
 use transitus_core::model::{
     CredentialRef, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig,
-    SshAuthMethod, SshConfigProfile, SshConfigProfileId,
+    SmartCardKeyChoice, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::TypedStore;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
@@ -57,7 +57,7 @@ use transitus_ssh::pty::{
 };
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::signer::{KeySource, KeySpec, LocalKeySigner};
-use transitus_ssh::smartcard::SmartCardSigner;
+use transitus_ssh::smartcard::{KeyFilter, SmartCardSigner};
 use transitus_ssh::transport::SshTransport;
 use transitus_ssh::verifier::HostKeyVerifier;
 use transitus_ssh::x11::{TrustedPrompt, X11Environment, X11ForwardConfig, X11Forwarder};
@@ -443,12 +443,14 @@ impl AuthFactory {
     /// files, security keys (5-13), smart cards (5-14), Kerberos (5-10, delegating the ticket
     /// when `delegate_credentials`), the stored password and finally a password prompt.
     /// While the vault is locked a stored credential first asks for the vault to be unlocked;
-    /// without a vault, or when that is skipped, the password is asked for instead.
+    /// without a vault, or when that is skipped, the password is asked for instead. A
+    /// `smartcard_key` restricts the smart card signers to that key.
     pub fn registry(
         &self,
         method: &SshAuthMethod,
         credential: Option<CredentialRef>,
         delegate_credentials: bool,
+        smartcard_key: Option<&SmartCardKeyChoice>,
     ) -> AuthRegistry {
         let mut registry = AuthRegistry::standard(Self::order(method));
         let credentials = self.credentials();
@@ -486,7 +488,8 @@ impl AuthFactory {
             }
         }
         if self.sources.smart_card {
-            self.register_smart_card(&mut registry);
+            let filter = smartcard_key.map(KeyFilter::from).unwrap_or_default();
+            self.register_smart_card(&mut registry, &filter);
         }
         if let Some(kerberos) = self.kerberos(delegate_credentials) {
             registry.register_gssapi(Arc::new(kerberos));
@@ -501,19 +504,27 @@ impl AuthFactory {
         registry
     }
 
-    fn register_smart_card(&self, registry: &mut AuthRegistry) {
-        // PKCS#11 only when a module is configured: loading a discovered module for every
-        // connection would slow down everyone without a card.
-        if let Some(module) = self.pkcs11_module.as_deref() {
-            match SmartCardSigner::pkcs11(Some(module)) {
-                Ok(signer) => {
-                    registry.register_signer(Arc::new(signer));
-                }
-                Err(err) => tracing::info!(error = %err, "PKCS#11 smart card signer unavailable"),
+    /// The PKCS#11 signer, only when a module is configured: loading a discovered module for
+    /// every connection would slow down everyone without a card.
+    fn pkcs11_signer(&self, filter: &KeyFilter) -> Option<SmartCardSigner> {
+        let module = self.pkcs11_module.as_deref()?;
+        match SmartCardSigner::pkcs11(Some(module)) {
+            Ok(signer) => Some(signer.with_filter(filter.clone())),
+            Err(err) => {
+                tracing::info!(error = %err, "PKCS#11 smart card signer unavailable");
+                None
             }
         }
+    }
+
+    fn register_smart_card(&self, registry: &mut AuthRegistry, filter: &KeyFilter) {
+        if let Some(signer) = self.pkcs11_signer(filter) {
+            registry.register_signer(Arc::new(signer));
+        }
         #[cfg(windows)]
-        registry.register_signer(Arc::new(SmartCardSigner::windows_cng()));
+        registry.register_signer(Arc::new(
+            SmartCardSigner::windows_cng().with_filter(filter.clone()),
+        ));
     }
 }
 
@@ -720,7 +731,11 @@ impl ChainEnvironment for AppChainEnv {
                 .map_err(HopSetupError)?;
             let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| ssh.auth_method.clone());
             let delegate = ssh.is_some_and(|ssh| ssh.options.delegate_credentials);
-            let registry = self.0.auth.registry(&method, hop.credential, delegate);
+            let smartcard_key = ssh.and_then(|ssh| ssh.options.smartcard_key.as_ref());
+            let registry = self
+                .0
+                .auth
+                .registry(&method, hop.credential, delegate, smartcard_key);
             Ok(SshHopSetup::new(
                 config,
                 self.0.verifier.clone(),
@@ -1039,6 +1054,7 @@ impl SystemConnector {
             &ssh.auth_method,
             ssh.credential,
             options.delegate_credentials,
+            options.smartcard_key.as_ref(),
         );
         let mut destination = Destination {
             profile: ssh.algorithm_profile,
@@ -1410,6 +1426,7 @@ mod tests {
             &SshAuthMethod::Password,
             Some(CredentialRef::random()),
             false,
+            None,
         );
         let kinds: Vec<AuthMethodKind> = registry.plan().iter().map(|m| m.kind()).collect();
         assert_eq!(
@@ -1422,6 +1439,30 @@ mod tests {
             "no vault: the stored password is not registered, the prompt is"
         );
         assert!(registry.signers().is_empty());
+    }
+
+    #[test]
+    fn the_sessions_smart_card_key_restricts_the_card_signer() {
+        let mut factory = factory(AuthSources::prompts_only());
+        factory.pkcs11_module = Some(PathBuf::from("no-such-module.so"));
+        let choice = SmartCardKeyChoice {
+            token_label: Some("work card".into()),
+            key_label: Some("PIV AUTH".into()),
+            fingerprint: Some("SHA256:abc".into()),
+        };
+
+        let chosen = KeyFilter::from(&choice);
+        let signer = factory
+            .pkcs11_signer(&chosen)
+            .expect("a module is configured");
+        assert_eq!(signer.filter(), &chosen);
+        let any = factory
+            .pkcs11_signer(&KeyFilter::default())
+            .expect("a module");
+        assert!(!any.filter().is_set(), "no choice offers every key");
+
+        factory.pkcs11_module = None;
+        assert!(factory.pkcs11_signer(&chosen).is_none());
     }
 
     fn stored_keepalive(dir: &Path, name: &str) -> KeepaliveProfile {

@@ -12,6 +12,7 @@
 
 use super::form::{Edit, FormError, SessionForm};
 use super::protocol_tabs::ProtocolKind;
+use super::ssh_smartcard::KeyListing;
 use super::store::{EditorContext, EditorError, EditorStore};
 use crate::strings;
 
@@ -82,6 +83,11 @@ impl EditorState {
     /// Replaces the smart card readers the RDP tab offers.
     pub fn set_readers(&mut self, readers: Vec<String>) {
         self.context.smartcard_readers = readers;
+    }
+
+    /// Replaces what the SSH tab knows about the smart card keys.
+    pub fn set_card_keys(&mut self, keys: KeyListing) {
+        self.context.smartcard_keys = keys;
     }
 
     pub fn tab(&self) -> Tab {

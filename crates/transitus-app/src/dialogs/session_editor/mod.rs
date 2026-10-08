@@ -42,6 +42,7 @@ mod protocol_tabs;
 mod proxy_hop;
 mod ssh_algorithms;
 mod ssh_forwarding;
+mod ssh_smartcard;
 mod state;
 mod store;
 mod terminal;
@@ -53,9 +54,11 @@ use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Element, Length, Task};
 use transitus_core::model::{CredentialRef, FolderId, SessionId};
+use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
 use self::form::{Edit, SessionForm};
+use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
 use self::store::{EditorData, EditorStore};
 use super::{FocusRestore, ModalKeys};
@@ -106,6 +109,13 @@ pub enum Message {
     ReadersListed {
         generation: u64,
         readers: Vec<String>,
+    },
+    /// Read the keys on the smart cards for the SSH tab's key picker.
+    ListCardKeys,
+    /// The keys (or why they could not be read) for the dialog opened as `generation`.
+    CardKeysListed {
+        generation: u64,
+        result: Result<Vec<CardKeyInfo>, String>,
     },
     /// The text that narrows the jump host picker; not part of the session.
     JumpFilter(String),
@@ -167,6 +177,9 @@ pub struct SessionEditor {
     dialog: Option<Dialog>,
     generation: u64,
     readers: ReaderSource,
+    card_keys: KeyLister,
+    /// The effective `pkcs11_module_path` setting, which the key picker reads cards through.
+    pkcs11_module: Option<PathBuf>,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
 }
@@ -175,6 +188,12 @@ impl SessionEditor {
     /// Tells the editor where the stores are; until then opening it shows an error.
     pub fn set_data_dir(&mut self, data_dir: &Path) {
         self.data_dir = Some(data_dir.to_owned());
+    }
+
+    /// Tells the editor which PKCS#11 module the smart card key picker reads (the effective
+    /// setting); call it before opening the dialog.
+    pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
+        self.pkcs11_module = module;
     }
 
     /// Opens the dialog for a new session, in `folder` when given. `credentials` are the vault's
@@ -292,6 +311,28 @@ impl SessionEditor {
                 && let DialogState::Ready(state) = &mut dialog.state
             {
                 state.set_readers(readers);
+            }
+            return Task::none();
+        }
+        if matches!(message, Message::ListCardKeys) {
+            let generation = dialog.generation;
+            let DialogState::Ready(state) = &mut dialog.state else {
+                return Task::none();
+            };
+            if state.context().smartcard_keys.is_listing() {
+                return Task::none();
+            }
+            state.set_card_keys(KeyListing::Listing);
+            return Task::perform(
+                self.card_keys.list(self.pkcs11_module.clone()),
+                move |result| Message::CardKeysListed { generation, result },
+            );
+        }
+        if let Message::CardKeysListed { generation, result } = message {
+            if generation == dialog.generation
+                && let DialogState::Ready(state) = &mut dialog.state
+            {
+                state.set_card_keys(KeyListing::of(result));
             }
             return Task::none();
         }
@@ -1210,6 +1251,139 @@ mod tests {
             count,
             "the reader list and the button"
         );
+    }
+
+    fn fake_card_keys(module: Option<&Path>) -> Result<Vec<CardKeyInfo>, String> {
+        let token = module.map_or_else(String::new, |module| module.display().to_string());
+        Ok(vec![CardKeyInfo {
+            token,
+            label: "PIV AUTH".to_owned(),
+            fingerprint: "SHA256:abcdefgh1234".to_owned(),
+            algorithm: "ecdsa-sha2-nistp256".to_owned(),
+        }])
+    }
+
+    fn card_keys(editor: &SessionEditor) -> KeyListing {
+        editor
+            .state()
+            .expect("ready")
+            .context()
+            .smartcard_keys
+            .clone()
+    }
+
+    #[test]
+    fn choosing_a_key_reads_the_cards_once_for_this_dialog_only() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        editor.card_keys = KeyLister::with(fake_card_keys);
+        let generation = editor.generation;
+        assert_eq!(card_keys(&editor), KeyListing::NotListed);
+
+        assert_eq!(editor.update(Message::ListCardKeys).units(), 1);
+        assert_eq!(card_keys(&editor), KeyListing::Listing);
+        assert_eq!(
+            editor.update(Message::ListCardKeys).units(),
+            0,
+            "already reading"
+        );
+
+        let keys = fake_card_keys(None);
+        let _ = editor.update(Message::CardKeysListed {
+            generation: generation + 1,
+            result: keys.clone(),
+        });
+        assert_eq!(
+            card_keys(&editor),
+            KeyListing::Listing,
+            "an old dialog's answer"
+        );
+        let _ = editor.update(Message::CardKeysListed {
+            generation,
+            result: keys.clone(),
+        });
+        assert_eq!(card_keys(&editor), KeyListing::of(keys));
+
+        let _ = editor.update(Message::CardKeysListed {
+            generation,
+            result: Err("no card service".to_owned()),
+        });
+        assert_eq!(
+            card_keys(&editor),
+            KeyListing::Failed("no card service".to_owned())
+        );
+        assert_eq!(
+            editor.update(Message::ListCardKeys).units(),
+            1,
+            "refresh after a failure"
+        );
+
+        let mut loading = SessionEditor::default();
+        loading.set_data_dir(std::path::Path::new("."));
+        let _ = loading.open_new(None, Vec::new(), FieldPolicy::default(), None);
+        assert_eq!(loading.update(Message::ListCardKeys).units(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_key_lister_reads_through_the_configured_module() {
+        let lister = KeyLister::with(fake_card_keys);
+        let module = PathBuf::from("/usr/lib/opensc-pkcs11.so");
+        let keys = lister.list(Some(module.clone())).await.unwrap();
+        assert_eq!(keys[0].token, module.display().to_string());
+        assert_eq!(lister.list(None).await.unwrap()[0].token, "");
+    }
+
+    #[test]
+    fn a_listed_key_can_be_chosen_and_is_saved_with_the_session() {
+        let lab = folder("Lab", None);
+        let (dir, mut editor) = ready_editor(&lab);
+        let generation = editor.generation;
+        let _ = editor.update(Message::Edit(Edit::Name("card host".to_owned())));
+        let _ = editor.update(Message::Edit(Edit::Host("10.0.0.7".to_owned())));
+        let _ = editor.update(Message::CardKeysListed {
+            generation,
+            result: fake_card_keys(None),
+        });
+        let listing = card_keys(&editor);
+        let KeyListing::Listed(keys) = &listing else {
+            panic!("listed");
+        };
+        let offered = ssh_smartcard::choices(&listing, None);
+        assert_eq!(offered.len(), 2, "any key, then the listed one");
+        assert_eq!(offered[1].value, Some(keys[0].choice()));
+
+        let id = editor.state().expect("ready").form().id();
+        let _ = editor.update(Message::Edit(Edit::Protocol(
+            protocol_tabs::ProtocolEdit::Ssh(protocol_tabs::SshEdit::SmartCardKey(
+                offered[1].value.clone(),
+            )),
+        )));
+        let _ = editor.update(Message::Save);
+
+        let saved: Session = TypedStore::<Session>::open(dir.path(), 1)
+            .expect("open")
+            .load(id)
+            .expect("saved")
+            .into_value();
+        let ProtocolConfig::Ssh(ssh) = saved.protocol else {
+            panic!("ssh session");
+        };
+        assert_eq!(ssh.options.smartcard_key, Some(keys[0].choice()));
+    }
+
+    #[test]
+    fn the_choose_key_button_is_reached_and_pressed_from_the_keyboard() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let _ = editor.update(Message::Tab(Tab::Protocol(ProtocolKind::Ssh)));
+        let mut ui = view(&editor);
+        let count = ui.focusables().len();
+        let mut pressed = Vec::new();
+        for _ in 0..count {
+            ui.tab();
+            pressed.extend(names(&ui.tap(Named::Enter)));
+        }
+        assert!(pressed.iter().any(|m| m == "ListCardKeys"), "{pressed:?}");
     }
 
     #[test]

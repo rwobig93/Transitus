@@ -36,7 +36,9 @@ use transitus_core::model::{
     RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
     StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
-use transitus_core::model::{InlineAlgorithms, VncClipboard, VncScaleMode, VncSecurityPreference};
+use transitus_core::model::{
+    InlineAlgorithms, SmartCardKeyChoice, VncClipboard, VncScaleMode, VncSecurityPreference,
+};
 use transitus_display::Monitor;
 
 use super::Message;
@@ -46,6 +48,7 @@ use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::profiles::profile_options;
 use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
+use super::ssh_smartcard;
 use super::store::EditorContext;
 use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
@@ -132,6 +135,8 @@ pub enum SshEdit {
     Algorithms(AlgorithmsEdit),
     /// Delegate the Kerberos ticket to the server.
     Delegate(bool),
+    /// The smart card key to sign in with; `None` is any key.
+    SmartCardKey(Option<SmartCardKeyChoice>),
     Transfer(TransferMode),
     Forwarding(ForwardingEdit),
 }
@@ -143,6 +148,7 @@ impl SshEdit {
             Self::Profile(_) => FieldId::SshProfile,
             Self::Algorithms(_) => FieldId::SshAlgorithms,
             Self::Delegate(_) => FieldId::SshDelegation,
+            Self::SmartCardKey(_) => FieldId::SshSmartCardKey,
             Self::Transfer(_) => FieldId::SshTransferMode,
             Self::Forwarding(edit) => edit.field(),
         }
@@ -159,6 +165,8 @@ pub struct SshForm {
     /// The algorithm set stored on the session, which wins over the profile.
     pub algorithms: AlgorithmsForm,
     pub delegate_credentials: bool,
+    /// The smart card key to sign in with; `None` offers every key on the cards.
+    pub smartcard_key: Option<SmartCardKeyChoice>,
     pub transfer_mode: TransferMode,
     /// Port forwards, agent forwarding and X11.
     pub forwarding: ForwardingForm,
@@ -171,6 +179,7 @@ impl Default for SshForm {
             algorithm_profile: None,
             algorithms: AlgorithmsForm::default(),
             delegate_credentials: false,
+            smartcard_key: None,
             transfer_mode: TransferMode::default(),
             forwarding: ForwardingForm::default(),
         }
@@ -184,6 +193,12 @@ impl SshForm {
             algorithm_profile: config.algorithm_profile,
             algorithms: AlgorithmsForm::from_options(&config.options),
             delegate_credentials: config.options.delegate_credentials,
+            // A choice that restricts nothing is the same as none.
+            smartcard_key: config
+                .options
+                .smartcard_key
+                .clone()
+                .filter(|choice| *choice != SmartCardKeyChoice::default()),
             transfer_mode: config.transfer_mode,
             forwarding: ForwardingForm::from_options(&config.options),
         }
@@ -195,6 +210,7 @@ impl SshForm {
             SshEdit::Profile(profile) => self.algorithm_profile = profile,
             SshEdit::Algorithms(edit) => self.algorithms.edit(edit),
             SshEdit::Delegate(on) => self.delegate_credentials = on,
+            SshEdit::SmartCardKey(choice) => self.smartcard_key = choice,
             SshEdit::Transfer(mode) => self.transfer_mode = mode,
             SshEdit::Forwarding(edit) => self.forwarding.edit(edit),
         }
@@ -210,6 +226,9 @@ impl SshForm {
         self.algorithms.apply(&mut config.options, policy);
         if policy.allows(FieldId::SshDelegation) {
             config.options.delegate_credentials = self.delegate_credentials;
+        }
+        if policy.allows(FieldId::SshSmartCardKey) {
+            config.options.smartcard_key = self.smartcard_key.clone();
         }
         if policy.allows(FieldId::SshTransferMode) {
             config.transfer_mode = self.transfer_mode;
@@ -1144,6 +1163,7 @@ fn ssh_view<'a>(
             note(strings::EDITOR_SSH_DELEGATION_NOTE),
         ]
         .spacing(4),
+        ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
         transfer_rows,
         ssh_forwarding::view(fields, &form.forwarding),
     ]
@@ -1664,6 +1684,54 @@ mod tests {
         assert_eq!(saved.auth_method, stored.auth_method);
     }
 
+    fn card_key(label: &str) -> SmartCardKeyChoice {
+        SmartCardKeyChoice {
+            token_label: Some("work card".to_owned()),
+            key_label: Some(label.to_owned()),
+            fingerprint: Some(format!("SHA256:{label}")),
+        }
+    }
+
+    #[test]
+    fn the_smart_card_key_is_saved_read_back_and_cleared_by_any_key() {
+        let stored = stored_ssh();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        assert_eq!(forms.ssh.smartcard_key, None);
+
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(Some(card_key(
+            "PIV AUTH",
+        )))));
+        let saved = saved_ssh(&forms, stored, &none());
+        assert_eq!(saved.options.smartcard_key, Some(card_key("PIV AUTH")));
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved.clone()));
+        assert_eq!(reopened.ssh.smartcard_key, Some(card_key("PIV AUTH")));
+
+        reopened.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(None)));
+        let cleared = saved_ssh(&reopened, saved, &none());
+        assert_eq!(cleared.options.smartcard_key, None);
+    }
+
+    #[test]
+    fn a_stored_choice_that_restricts_nothing_reads_as_any_key() {
+        let mut stored = stored_ssh();
+        stored.options.smartcard_key = Some(SmartCardKeyChoice::default());
+        let forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
+        assert_eq!(forms.ssh.smartcard_key, None);
+    }
+
+    #[test]
+    fn a_locked_smart_card_key_stays_as_stored() {
+        let mut stored = stored_ssh();
+        stored.options.smartcard_key = Some(card_key("PIV AUTH"));
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(None)));
+        let policy = FieldPolicy::locking([FieldId::SshSmartCardKey]);
+
+        let saved = saved_ssh(&forms, stored, &policy);
+
+        assert_eq!(saved.options.smartcard_key, Some(card_key("PIV AUTH")));
+    }
+
     #[test]
     fn locked_transfer_and_delegation_fields_stay_as_stored() {
         let mut stored = stored_ssh();
@@ -1699,8 +1767,8 @@ mod tests {
     }
 
     /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
-    /// delegation check, the transfer mode and the forwarding group (add, agent, X11 mode); a
-    /// custom set adds its four lists and two checks.
+    /// delegation check, the smart card key list and its button, the transfer mode and the
+    /// forwarding group (add, agent, X11 mode); a custom set adds its four lists and two checks.
     #[test]
     fn tab_reaches_the_new_ssh_controls() {
         use crate::dialogs::keys::harness::Ui;
@@ -1719,7 +1787,7 @@ mod tests {
                 .len()
         };
         let mut forms = ProtocolForms::default();
-        assert_eq!(stops(&forms), 5 + 3);
+        assert_eq!(stops(&forms), 5 + 2 + 3);
 
         forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
             AlgorithmsEdit::Custom {
@@ -1727,7 +1795,7 @@ mod tests {
                 start: EditorContext::default().start_algorithms(None),
             },
         )));
-        assert_eq!(stops(&forms), 5 + 3 + 6);
+        assert_eq!(stops(&forms), 5 + 2 + 3 + 6);
     }
 
     fn stored_rdp() -> RdpSessionConfig {

@@ -1138,6 +1138,42 @@ pub const EDITOR_LABEL_SSH_DELEGATION: &str = "Kerberos delegation";
 pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate my Kerberos ticket to the server";
 pub const EDITOR_SSH_DELEGATION_NOTE: &str =
     "Lets the server use your Kerberos ticket; enable only for hosts you trust";
+pub const EDITOR_LABEL_SSH_SMARTCARD_KEY: &str = "Smart card key (optional)";
+pub const EDITOR_SSH_SMARTCARD_ANY: &str = "Any key";
+pub const EDITOR_SSH_SMARTCARD_CHOOSE: &str = "Choose key...";
+pub const EDITOR_SSH_SMARTCARD_REFRESH: &str = "Refresh keys";
+pub const EDITOR_SSH_SMARTCARD_LISTING: &str = "Reading the smart cards...";
+pub const EDITOR_SSH_SMARTCARD_EMPTY: &str = "No keys were found on the connected smart cards";
+pub const EDITOR_SSH_SMARTCARD_NOTE: &str =
+    "Signs in with this key only; with any key, every key on the cards is tried in turn";
+
+/// A smart card key as the picker shows it: the token, the key label and the start of the
+/// fingerprint, whichever of them are known.
+pub fn editor_ssh_smartcard_key(
+    token: Option<&str>,
+    label: Option<&str>,
+    fingerprint: Option<&str>,
+) -> String {
+    let fingerprint = fingerprint.map(|fingerprint| {
+        let start: String = fingerprint.chars().take(15).collect();
+        format!("{start}...")
+    });
+    [
+        token.map(str::to_owned),
+        label.map(str::to_owned),
+        fingerprint,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" - ")
+}
+
+pub fn editor_ssh_smartcard_missing(key: &str) -> String {
+    format!("{key} (not present)")
+}
+
 pub const EDITOR_LABEL_SSH_TRANSFER: &str = "File transfer";
 pub const EDITOR_SSH_TRANSFER_SCP_NOTE: &str =
     "SCP cannot list folders, so the file browser works with typed paths";

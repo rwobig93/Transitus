@@ -23,6 +23,12 @@
 //! [`SmartCardSigner::with_openssh_certificate`] and offered as certificate identities for the
 //! token key they certify, after the plain keys (5-1 ordering).
 //!
+//! ## Choosing a key
+//! [`SmartCardSigner::list_keys`] reports the keys on the cards without any PIN, for a picker.
+//! A session's [`SmartCardKeyChoice`] becomes a [`KeyFilter`] (`KeyFilter::from`); a signer
+//! with a set filter offers only matching keys and, when none matches, fails with
+//! [`SignerError::ChosenKeyNotFound`] instead of falling back to another key.
+//!
 //! ## PIN handling
 //! The PIN is requested through the session's [`AuthPrompter`](crate::prompt::AuthPrompter)
 //! as [`PromptKind::Pin`](crate::prompt::PromptKind), only when a token is first used, held
@@ -46,9 +52,10 @@ use russh::keys::ssh_key::{Algorithm, EcdsaCurve, Mpint, Signature};
 use russh::keys::{Certificate, HashAlg, PublicKey};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use transitus_core::logging::Secret;
+use transitus_core::model::SmartCardKeyChoice;
 
 use crate::BoxFuture;
-use crate::prompt::{PromptField, PromptKind, PromptRequest, PromptResponse};
+use crate::prompt::{NoPrompter, PromptField, PromptKind, PromptRequest, PromptResponse};
 use crate::signer::{SignerContext, SignerError, SignerIdentity, SshSigner};
 
 pub mod pkcs11;
@@ -248,9 +255,45 @@ impl CardKey {
     }
 }
 
+/// The most keys [`SmartCardSigner::list_keys`] reports; a picker has no use for more.
+pub const MAX_LISTED_KEYS: usize = 64;
+
+/// What a picker shows about a key: public data only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardKeyInfo {
+    /// The token label or key storage provider the key lives on.
+    pub token: String,
+    /// The key or certificate label.
+    pub label: String,
+    /// OpenSSH SHA-256 fingerprint (`SHA256:...`).
+    pub fingerprint: String,
+    /// The OpenSSH key algorithm name (`ssh-rsa`, `ecdsa-sha2-nistp256`, ...).
+    pub algorithm: String,
+}
+
+impl CardKeyInfo {
+    fn of(key: &CardKey) -> Self {
+        Self {
+            token: key.token.clone(),
+            label: key.label.clone(),
+            fingerprint: key.public_key.fingerprint(HashAlg::Sha256).to_string(),
+            algorithm: key.public_key.algorithm().to_string(),
+        }
+    }
+
+    /// The choice that selects exactly this key.
+    pub fn choice(&self) -> SmartCardKeyChoice {
+        SmartCardKeyChoice {
+            token_label: Some(self.token.clone()),
+            key_label: Some(self.label.clone()),
+            fingerprint: Some(self.fingerprint.clone()),
+        }
+    }
+}
+
 /// Restricts which keys a [`SmartCardSigner`] offers (a multi-token setup, or a profile that
 /// names its card). Unset fields match everything; all set fields must match.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyFilter {
     token_label: Option<String>,
     key_label: Option<String>,
@@ -276,17 +319,39 @@ impl KeyFilter {
         self
     }
 
+    /// Whether the filter restricts anything.
+    pub fn is_set(&self) -> bool {
+        self.token_label.is_some() || self.key_label.is_some() || self.fingerprint.is_some()
+    }
+
     pub fn matches(&self, key: &CardKey) -> bool {
-        self.token_label
-            .as_ref()
-            .is_none_or(|label| *label == key.token)
+        self.accepts(&key.token, &key.label, || {
+            key.public_key.fingerprint(HashAlg::Sha256).to_string()
+        })
+    }
+
+    /// Whether the key described by `info` passes the filter.
+    pub fn matches_info(&self, info: &CardKeyInfo) -> bool {
+        self.accepts(&info.token, &info.label, || info.fingerprint.clone())
+    }
+
+    fn accepts(&self, token: &str, label: &str, fingerprint: impl FnOnce() -> String) -> bool {
+        self.token_label.as_deref().is_none_or(|want| want == token)
+            && self.key_label.as_deref().is_none_or(|want| want == label)
             && self
-                .key_label
-                .as_ref()
-                .is_none_or(|label| *label == key.label)
-            && self.fingerprint.as_ref().is_none_or(|fingerprint| {
-                *fingerprint == key.public_key.fingerprint(HashAlg::Sha256).to_string()
-            })
+                .fingerprint
+                .as_deref()
+                .is_none_or(|want| want == fingerprint())
+    }
+}
+
+impl From<&SmartCardKeyChoice> for KeyFilter {
+    fn from(choice: &SmartCardKeyChoice) -> Self {
+        Self {
+            token_label: choice.token_label.clone(),
+            key_label: choice.key_label.clone(),
+            fingerprint: choice.fingerprint.clone(),
+        }
     }
 }
 
@@ -367,11 +432,35 @@ impl SmartCardSigner {
         self
     }
 
+    /// The filter keys must pass.
+    pub fn filter(&self) -> &KeyFilter {
+        &self.filter
+    }
+
     /// Also offer `certificate` (an OpenSSH user certificate) as a certificate identity when
     /// it certifies one of the token's keys.
     pub fn with_openssh_certificate(mut self, certificate: Certificate) -> Self {
         self.certificates.push(certificate);
         self
+    }
+
+    /// The keys currently on the cards, up to [`MAX_LISTED_KEYS`], for a picker. Reads public
+    /// objects only, never asks for a PIN, and ignores the filter.
+    pub fn list_keys(&self) -> BoxFuture<'_, Result<Vec<CardKeyInfo>, SignerError>> {
+        Box::pin(async move {
+            let context = SignerContext {
+                host: "",
+                port: 0,
+                username: "",
+                prompter: &NoPrompter,
+            };
+            let keys = self.backend.keys(&context).await?;
+            Ok(keys
+                .iter()
+                .take(MAX_LISTED_KEYS)
+                .map(CardKeyInfo::of)
+                .collect())
+        })
     }
 }
 
@@ -387,7 +476,12 @@ impl SshSigner for SmartCardSigner {
         Box::pin(async move {
             let keys = self.backend.keys(context).await?;
             let mut identities = Vec::with_capacity(keys.len());
-            for key in keys.iter().filter(|key| self.filter.matches(key)) {
+            let chosen: Vec<&CardKey> =
+                keys.iter().filter(|key| self.filter.matches(key)).collect();
+            if self.filter.is_set() && chosen.is_empty() {
+                return Err(SignerError::ChosenKeyNotFound);
+            }
+            for key in chosen {
                 tracing::debug!(
                     backend = self.backend.name(),
                     token = %key.token,
@@ -714,6 +808,37 @@ mod tests {
                 .fingerprint("SHA256:nope")
                 .matches(&key)
         );
+    }
+
+    #[test]
+    fn a_stored_choice_maps_to_the_filter_that_selects_exactly_that_key() {
+        let public_key = ecdsa(EcdsaCurve::NistP256).public_key().clone();
+        let key = |token: &str, label: &str, public_key: &PublicKey| CardKey {
+            public_key: public_key.clone(),
+            label: label.into(),
+            token: token.into(),
+            has_certificate: false,
+        };
+        let card = key("work card", "PIV AUTH", &public_key);
+        let info = CardKeyInfo::of(&card);
+        assert_eq!(info.algorithm, "ecdsa-sha2-nistp256");
+
+        let choice = info.choice();
+        let filter = KeyFilter::from(&choice);
+        assert!(filter.is_set());
+        assert!(filter.matches(&card) && filter.matches_info(&info));
+        // Same labels, another key: the fingerprint keeps it out.
+        let renewed = key(
+            "work card",
+            "PIV AUTH",
+            ecdsa(EcdsaCurve::NistP256).public_key(),
+        );
+        assert!(!filter.matches(&renewed));
+        assert!(!filter.matches(&key("other card", "PIV AUTH", &public_key)));
+        assert!(!filter.matches(&key("work card", "SIGN", &public_key)));
+
+        let any = KeyFilter::from(&SmartCardKeyChoice::default());
+        assert!(!any.is_set() && any.matches(&card));
     }
 
     struct Recorder {

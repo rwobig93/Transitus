@@ -1178,11 +1178,15 @@ impl App {
             session_tree::Action::Edit(id) => {
                 let (credentials, policy, index) = self.session_editor_inputs();
                 self.session_editor
+                    .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+                self.session_editor
                     .open_edit(id, credentials, policy, index)
                     .map(Message::SessionEditor)
             }
             session_tree::Action::NewSession { folder } => {
                 let (credentials, policy, index) = self.session_editor_inputs();
+                self.session_editor
+                    .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
                 self.session_editor
                     .open_new(folder, credentials, policy, index)
                     .map(Message::SessionEditor)

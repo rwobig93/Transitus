@@ -26,6 +26,7 @@ use super::form::{FormError, SessionForm};
 use super::profiles::{DefaultIds, ProfileInfo};
 use super::protocol_tabs::ProtocolKind;
 use super::ssh_algorithms::AlgorithmsForm;
+use super::ssh_smartcard::KeyListing;
 use crate::dialogs::profile_editors::defaults::FileDefaults;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
@@ -118,6 +119,8 @@ pub struct EditorContext {
     pub credentials: Vec<CredentialRef>,
     /// The local smart card readers an RDP session may redirect (7-11), listed at open.
     pub smartcard_readers: Vec<String>,
+    /// The smart card keys an SSH session may sign in with, read when the user asks.
+    pub smartcard_keys: KeyListing,
     /// The local monitors an RDP session may use, listed when the dialog opens.
     pub monitors: Vec<transitus_display::Monitor>,
 }
@@ -294,6 +297,7 @@ impl EditorStore {
                 defaults,
                 credentials: Vec::new(),
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
+                smartcard_keys: KeyListing::default(),
                 monitors: Vec::new(),
             },
             session,

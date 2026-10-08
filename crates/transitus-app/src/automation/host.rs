@@ -16,9 +16,11 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{BroadcastGroup, ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
-    self, ApiError, ErrorKind, Host, HostFuture, ScreenText, TabInfo, TabKind, TabState, WaitMatch,
-    WaitPattern,
+    self, ApiError, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText, TabInfo, TabKind,
+    TabState, WaitMatch, WaitPattern,
 };
+use transitus_ssh::profile::AlgorithmValidator;
+use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, Vault, VaultError};
 
 use super::Event;
@@ -377,6 +379,12 @@ fn gui_gone() -> ApiError {
 }
 
 impl Host for GuiHost {
+    fn profile_validators(&self) -> ProfileValidators {
+        ProfileValidators::default()
+            .with_highlight(HighlightValidator)
+            .with_ssh_config(AlgorithmValidator)
+    }
+
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
         self.ask(HostCall::Tabs)
     }

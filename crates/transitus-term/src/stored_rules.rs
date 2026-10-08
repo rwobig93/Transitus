@@ -7,11 +7,13 @@
 //! precedence**), and a rule is named after its position. The saved model has no priority field
 //! and no rule name. The profile editor's test box and a terminal session both compile through
 //! here, so a rule means the same in both. A rule that does not compile is left out and the
-//! others still work.
+//! others still work. [`HighlightValidator`] is the save-time check of a whole profile.
 
-use transitus_core::model::{HighlightRule, Rgb, TextStyle};
-use transitus_term::cell::Color as CellColor;
-use transitus_term::highlight::{self, CompiledProfile, Overlay, ProfileError};
+use transitus_core::model::{HighlightProfile as StoredProfile, HighlightRule, Rgb, TextStyle};
+use transitus_core::profiles::ProfileValidator;
+
+use crate::cell::Color as CellColor;
+use crate::highlight::{self, CompiledProfile, Overlay, ProfileError};
 
 /// Why the rules as a whole do not compile.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +89,35 @@ impl CompiledRules {
     }
 }
 
+/// The save-time check of a stored highlight profile: every rule, enabled or not, must compile
+/// and the set must be within the engine's limits. The editor and the automation API share it,
+/// so a profile one accepts the other does too.
+pub struct HighlightValidator;
+
+impl ProfileValidator<StoredProfile> for HighlightValidator {
+    fn validate(&self, profile: &StoredProfile) -> Result<(), Vec<String>> {
+        let result = CompiledRules::new(&profile.name, &profile.rules);
+        let mut problems: Vec<String> = result
+            .rule_errors
+            .iter()
+            .map(|(position, message)| format!("rule {}: {message}", position + 1))
+            .collect();
+        match result.failure {
+            Some(ProfileFailure::TooManyRules { count }) => problems.push(format!(
+                "{count} rules are more than the {} allowed",
+                highlight::MAX_RULES
+            )),
+            Some(ProfileFailure::Engine(message)) => problems.push(message),
+            None => {}
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    }
+}
+
 fn cell_color(color: Rgb) -> CellColor {
     CellColor::Rgb(color.r, color.g, color.b)
 }
@@ -130,9 +161,50 @@ fn engine_profile(
 
 #[cfg(test)]
 mod tests {
-    use transitus_term::highlight::MAX_RULES;
+    use transitus_core::model::HighlightProfileId;
 
     use super::*;
+    use crate::highlight::MAX_RULES;
+
+    fn profile(rules: Vec<HighlightRule>) -> StoredProfile {
+        StoredProfile {
+            id: HighlightProfileId::random(),
+            name: "p".to_owned(),
+            rules,
+            schema_version: StoredProfile::SCHEMA_VERSION,
+        }
+    }
+
+    #[test]
+    fn the_validator_names_each_rule_that_does_not_compile() {
+        let rules = vec![
+            rule("a", true),
+            rule("(bad", true),
+            rule("(also bad", false),
+        ];
+
+        let problems = HighlightValidator
+            .validate(&profile(rules))
+            .expect_err("invalid");
+
+        assert_eq!(
+            problems.len(),
+            1,
+            "a disabled rule is not compiled: {problems:?}"
+        );
+        assert!(problems[0].starts_with("rule 2: "), "{problems:?}");
+    }
+
+    #[test]
+    fn the_validator_refuses_more_rules_than_the_engine_allows() {
+        let accepted = profile(vec![rule("x", true); MAX_RULES]);
+        let refused = profile(vec![rule("x", true); MAX_RULES + 1]);
+
+        assert_eq!(HighlightValidator.validate(&accepted), Ok(()));
+        let problems = HighlightValidator.validate(&refused).expect_err("too many");
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains(&MAX_RULES.to_string()), "{problems:?}");
+    }
 
     fn rule(regex: &str, enabled: bool) -> HighlightRule {
         HighlightRule {

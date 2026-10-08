@@ -57,6 +57,23 @@ macro_rules! id_type {
         #[serde(transparent)]
         pub struct $name(pub ::uuid::Uuid);
 
+        // Inline, so a profile's `id` is a plain UUID string and its schema defines no type of
+        // its own next to the API's own id types.
+        #[cfg(feature = "jsonschema")]
+        impl ::schemars::JsonSchema for $name {
+            fn inline_schema() -> bool {
+                true
+            }
+
+            fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                stringify!($name).into()
+            }
+
+            fn json_schema(_: &mut ::schemars::SchemaGenerator) -> ::schemars::Schema {
+                ::schemars::json_schema!({ "type": "string", "format": "uuid" })
+            }
+        }
+
         impl $name {
             /// Generates a new random id.
             pub fn random() -> Self {

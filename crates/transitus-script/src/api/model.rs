@@ -148,7 +148,7 @@ impl From<domain::Folder> for Folder {
     }
 }
 
-/// The profile types a session can refer to.
+/// The profile types: the ones a session can refer to, and button bars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileKind {
@@ -156,6 +156,51 @@ pub enum ProfileKind {
     Highlight,
     Keepalive,
     SshConfig,
+    ButtonBar,
+}
+
+impl ProfileKind {
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Color => "color",
+            Self::Highlight => "highlight",
+            Self::Keepalive => "keepalive",
+            Self::SshConfig => "ssh_config",
+            Self::ButtonBar => "button_bar",
+        }
+    }
+}
+
+/// A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are
+/// set by the API when a profile is written: whatever a caller sends for them is ignored.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Profile {
+    Color(domain::ColorProfile),
+    Highlight(domain::HighlightProfile),
+    Keepalive(domain::KeepaliveProfile),
+    SshConfig(domain::SshConfigProfile),
+    ButtonBar(domain::ButtonBar),
+}
+
+impl Profile {
+    pub fn kind(&self) -> ProfileKind {
+        match self {
+            Self::Color(_) => ProfileKind::Color,
+            Self::Highlight(_) => ProfileKind::Highlight,
+            Self::Keepalive(_) => ProfileKind::Keepalive,
+            Self::SshConfig(_) => ProfileKind::SshConfig,
+            Self::ButtonBar(_) => ProfileKind::ButtonBar,
+        }
+    }
+}
+
+/// What deleting a profile did to the sessions that used it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfileDeleted {
+    /// How many sessions were pointed at the replacement (or at the default) first.
+    pub reassigned: u32,
 }
 
 /// A profile by id and name, enough to point a session at it.
@@ -325,6 +370,16 @@ pub enum Event {
     FolderDeleted {
         #[schemars(with = "FolderIdSchema")]
         folder: FolderId,
+    },
+    /// A profile was created, changed or deleted.
+    ProfileChanged {
+        kind: ProfileKind,
+        #[schemars(with = "ProfileIdSchema")]
+        id: Uuid,
+    },
+    /// The default profile of a kind was set or cleared.
+    ProfileDefaultChanged {
+        kind: ProfileKind,
     },
     TabOpened {
         tab: TabInfo,

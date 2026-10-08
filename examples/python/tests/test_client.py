@@ -26,6 +26,7 @@ from transitus._transport import open_channel
 
 # region Globals
 
+NIL_UUID = "00000000-0000-0000-0000-000000000000"
 FIXTURE_ENV = "TRANSITUS_RPC_FIXTURE"
 PYTHON_DIR = Path(__file__).resolve().parent.parent
 STUB_SOURCE = PYTHON_DIR.parent.parent / "crates" / "transitus-script" / "typings" / "api.pyi"
@@ -85,7 +86,7 @@ class ApiRoundTripTests(ServerTestCase):
 	def test_the_owner_token_reports_every_scope_and_the_version_matches(self) -> None:
 		client = self.connect()
 
-		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "tabs:read", "tabs:write", "vault:list"])
+		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "vault:list"])
 		self.assertEqual(client.api.version(), {"major": 1, "minor": 0})
 
 	def test_list_sessions_returns_the_fixture_sessions(self) -> None:
@@ -110,6 +111,25 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual(updated["name"], "edge1-renamed")
 		self.assertEqual(fetched, updated)
 		self.assertNotIn(created["id"], [session["id"] for session in client.sessions.list()])
+
+	def test_a_profile_is_created_updated_made_the_default_and_deleted(self) -> None:
+		client = self.connect()
+		profile = {"kind": "keepalive", "id": NIL_UUID, "name": "Idle", "schema_version": 1, "protocol_keepalive": {"secs": 30, "nanos": 0}}
+
+		created = client.profiles.create(kind="keepalive", profile=profile)
+		updated = client.profiles.update(kind="keepalive", id=created["id"], profile={**created, "protocol_keepalive": {"secs": 45, "nanos": 0}})
+		client.profiles.set_default(kind="keepalive", id=created["id"])
+		fetched = client.profiles.get(kind="keepalive", id=created["id"])
+		with self.assertRaises(RpcError) as duplicate:
+			client.profiles.create(kind="keepalive", profile=profile)
+		deleted = client.profiles.delete(kind="keepalive", id=created["id"])
+
+		self.assertNotEqual(created["id"], NIL_UUID)
+		self.assertEqual(updated["protocol_keepalive"], {"secs": 45, "nanos": 0})
+		self.assertEqual(fetched, updated)
+		self.assertEqual(duplicate.exception.kind, "invalid_request")
+		self.assertEqual(deleted, {"reassigned": 0})
+		self.assertEqual(client.profiles.list(kind="keepalive"), [])
 
 	def test_a_server_error_carries_its_code_and_kind(self) -> None:
 		client = self.connect()
@@ -146,6 +166,16 @@ class ScopeAndAuthTests(ServerTestCase):
 
 		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
 		self.assertEqual(len(client.sessions.list()), 2, "nothing was created")
+
+	def test_a_read_only_token_is_refused_a_profile_write_by_the_server(self) -> None:
+		client = self.connect("read_only_token")
+		profile = {"kind": "keepalive", "id": NIL_UUID, "name": "Blocked", "schema_version": 1}
+
+		with self.assertRaises(RpcError) as raised:
+			client.profiles.create(kind="keepalive", profile=profile)
+
+		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
+		self.assertEqual(client.profiles.list(kind="keepalive"), [], "nothing was created")
 
 	def test_a_wrong_token_is_rejected_and_the_connection_closed(self) -> None:
 		with self.assertRaises(RpcError) as raised:

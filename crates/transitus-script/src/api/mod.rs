@@ -23,6 +23,7 @@ mod schema;
 mod service;
 mod store;
 mod typings;
+mod validators;
 mod version;
 
 pub use cancel::CancelToken;
@@ -31,19 +32,22 @@ pub use error::{ApiError, EngineId, ErrorKind, Frame, ScriptError};
 pub use events::Events;
 pub use host::{Host, HostFuture, SecretGrant};
 pub use model::{
-    BroadcastResult, BroadcastTarget, ButtonBarSummary, Event, Folder, LineEnding, ProfileKind,
-    ProfileSummary, ScreenText, Session, TabId, TabInfo, TabKind, TabState, VaultRef, WaitMatch,
+    BroadcastResult, BroadcastTarget, ButtonBarSummary, Event, Folder, LineEnding, Profile,
+    ProfileDeleted, ProfileKind, ProfileSummary, ScreenText, Session, TabId, TabInfo, TabKind,
+    TabState, VaultRef, WaitMatch,
 };
 pub use policy::SessionPolicy;
 pub use request::{
-    BroadcastRequest, CreateFolderRequest, CreateSessionRequest, FolderRequest,
-    InvokeButtonRequest, ListProfilesRequest, ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT,
-    MethodInfo, MoveFolderRequest, MoveSessionRequest, NoParams, ReadScrollbackRequest,
-    RenameFolderRequest, Request, SendKeysRequest, SendTextRequest, SessionRequest, TabRequest,
-    UpdateSessionRequest, WaitForRequest, WaitPattern,
+    BroadcastRequest, CreateFolderRequest, CreateProfileRequest, CreateSessionRequest,
+    DeleteProfileRequest, FolderRequest, InvokeButtonRequest, ListProfilesRequest,
+    ListSessionsRequest, MAX_SCROLLBACK_LINES, MAX_WAIT, MethodInfo, MoveFolderRequest,
+    MoveSessionRequest, NoParams, ProfileRequest, ReadScrollbackRequest, RenameFolderRequest,
+    Request, SendKeysRequest, SendTextRequest, SessionRequest, SetDefaultProfileRequest,
+    TabRequest, UpdateProfileRequest, UpdateSessionRequest, WaitForRequest, WaitPattern,
 };
 pub use schema::ApiSchema;
 pub use service::Api;
 pub use store::ApiStore;
 pub use typings::{Typings, TypingsError, TypingsTarget};
+pub use validators::{ProfileValidators, SharedValidator};
 pub use version::ApiVersion;

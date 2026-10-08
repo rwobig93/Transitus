@@ -83,7 +83,8 @@ impl Typings {
         let document = schema.document();
         let version = serde_json::from_value(document["x-api-version"].clone())
             .map_err(|err| TypingsError::new("x-api-version", err.to_string()))?;
-        let defs = Def::parse_all(document)?;
+        let mut defs = Def::parse_all(document)?;
+        Def::inline_bases(&mut defs)?;
         let methods = Method::parse_all(document)?;
         let engine = EngineSurface::schema();
         let engine_defs = Def::parse_all(&engine)?
@@ -210,6 +211,9 @@ struct Variant {
     suffix: String,
     doc: Option<String>,
     object: Object,
+    /// The struct whose fields sit next to the tag (an enum variant holding a struct); they are
+    /// copied into `object` by [`Def::inline_bases`].
+    base: Option<String>,
 }
 
 #[derive(Debug)]
@@ -219,7 +223,7 @@ struct Object {
     open: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Field {
     name: String,
     ty: Ty,
@@ -326,7 +330,11 @@ impl Method {
     }
 }
 
-const KNOWN_KEYWORDS: [&str; 16] = [
+/// `minItems` and `maxItems` are accepted but not rendered: no target language has a cheap
+/// fixed-length array, so the typing is a plain array and the API enforces the length.
+const KNOWN_KEYWORDS: [&str; 18] = [
+    "minItems",
+    "maxItems",
     "$ref",
     "const",
     "enum",
@@ -353,6 +361,51 @@ impl Def {
             .iter()
             .map(|(name, schema)| Self::parse(name, schema))
             .collect()
+    }
+
+    /// Copies the fields of each variant's base struct into the variant, after the tag, so a
+    /// tagged union of structs reads as one object per variant in every language.
+    fn inline_bases(defs: &mut [Self]) -> Result<(), TypingsError> {
+        let structs: Vec<(String, Vec<Field>)> = defs
+            .iter()
+            .filter_map(|def| match &def.body {
+                Body::Object(object) if !object.open => {
+                    Some((def.name.clone(), object.fields.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        for def in defs {
+            let Body::Tagged(variants) = &mut def.body else {
+                continue;
+            };
+            for variant in variants {
+                let Some(base) = variant.base.take() else {
+                    continue;
+                };
+                let (_, fields) =
+                    structs
+                        .iter()
+                        .find(|(name, _)| *name == base)
+                        .ok_or_else(|| {
+                            TypingsError::new(&def.name, format!("`{base}` is not a closed struct"))
+                        })?;
+                if let Some(clash) = fields.iter().find(|field| {
+                    variant
+                        .object
+                        .fields
+                        .iter()
+                        .any(|own| own.name == field.name)
+                }) {
+                    return Err(TypingsError::new(
+                        &def.name,
+                        format!("`{base}` has the tag field `{}`", clash.name),
+                    ));
+                }
+                variant.object.fields.extend(fields.iter().cloned());
+            }
+        }
+        Ok(())
     }
 
     fn parse(name: &str, schema: &Value) -> Result<Self, TypingsError> {
@@ -391,10 +444,20 @@ impl Variant {
                 _ => None,
             })
             .ok_or_else(|| TypingsError::new(at, "a union variant has no constant tag field"))?;
+        let base = match schema.get("$ref").and_then(Value::as_str) {
+            None => None,
+            Some(reference) => Some(
+                reference
+                    .strip_prefix("#/$defs/")
+                    .ok_or_else(|| TypingsError::new(at, format!("external $ref `{reference}`")))?
+                    .to_owned(),
+            ),
+        };
         Ok(Self {
             suffix: pascal_case(&tag),
             doc: doc(schema),
             object,
+            base,
         })
     }
 }
@@ -734,6 +797,41 @@ mod tests {
             names,
             ["Connecting", "Connected", "Reconnecting", "Disconnected"]
         );
+    }
+
+    #[test]
+    fn a_tagged_union_of_structs_carries_each_structs_fields_after_the_tag() {
+        let typings = typings();
+
+        let Some(Def {
+            body: Body::Tagged(variants),
+            ..
+        }) = typings.def("Profile")
+        else {
+            panic!("Profile is not a tagged union");
+        };
+        let keepalive = variants
+            .iter()
+            .find(|variant| variant.suffix == "Keepalive")
+            .expect("keepalive variant");
+        let fields: Vec<&str> = keepalive
+            .object
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(fields.first(), Some(&"kind"));
+        for own in [
+            "id",
+            "name",
+            "protocol_keepalive",
+            "tcp_keepalive",
+            "custom",
+        ] {
+            assert!(fields.contains(&own), "{own} is missing from {fields:?}");
+        }
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+        assert!(ts.contains("{ kind: \"keepalive\"; custom?:"), "{ts}");
     }
 
     #[test]

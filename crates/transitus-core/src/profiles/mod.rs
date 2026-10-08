@@ -6,6 +6,7 @@
 //! - [`store`] is [`ProfileStore`] (list, load, save, delete) and the name rules.
 //! - [`defaults`] is which profile of a type is the default, kept in `profiles/defaults.toml`
 //!   ([`FileDefaults`]) or, for button bars, in the bar assignments ([`BarDefaults`]).
+//! - [`validate`] is the check of what a keepalive profile holds ([`KeepaliveValidator`]).
 //! - [`Profiles`] is the store of one type together with its default, the unit the profile
 //!   editors dialog and the automation API both work on.
 
@@ -13,6 +14,7 @@ pub mod defaults;
 pub mod kind;
 pub mod store;
 pub mod usage;
+pub mod validate;
 
 #[cfg(test)]
 mod tests;
@@ -29,6 +31,10 @@ pub use store::{
     ProfileEntry, ProfileStore, ProfileValidator, SaveError, check_name,
 };
 pub use usage::{BarUsage, Referrer, SessionUsage, Usage};
+pub use validate::{
+    KeepaliveValidator, MAX_INTERVAL, MAX_KEY_CHARS, MAX_KEYS, MAX_PAYLOAD_BYTES, MAX_PROBES,
+    MIN_INTERVAL, valid_key,
+};
 
 /// Rotating backups kept per profile, the same as the other 2-2 stores.
 pub(crate) const MAX_BACKUPS: usize = 5;

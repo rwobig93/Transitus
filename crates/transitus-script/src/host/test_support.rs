@@ -162,6 +162,11 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
     });
     let (folder, session) = (folder.0.to_string(), session.0.to_string());
     let bar = ButtonBarId::random().0.to_string();
+    let profile = uuid::Uuid::new_v4().to_string();
+    let keepalive = json!({
+        "kind": "keepalive", "id": profile, "name": "keep", "schema_version": 1,
+        "protocol_keepalive": { "secs": 30, "nanos": 0 },
+    });
     vec![
         ("sessions.list", Value::Null, Scope::SessionsRead),
         (
@@ -176,6 +181,31 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             Scope::SessionsRead,
         ),
         ("button_bars.list", Value::Null, Scope::SessionsRead),
+        (
+            "profiles.get",
+            json!({ "kind": "keepalive", "id": profile }),
+            Scope::SessionsRead,
+        ),
+        (
+            "profiles.create",
+            json!({ "kind": "keepalive", "profile": keepalive }),
+            Scope::ProfilesWrite,
+        ),
+        (
+            "profiles.update",
+            json!({ "kind": "keepalive", "id": profile, "profile": keepalive }),
+            Scope::ProfilesWrite,
+        ),
+        (
+            "profiles.set_default",
+            json!({ "kind": "keepalive", "id": profile }),
+            Scope::ProfilesWrite,
+        ),
+        (
+            "profiles.delete",
+            json!({ "kind": "keepalive", "id": profile }),
+            Scope::ProfilesWrite,
+        ),
         (
             "sessions.create",
             json!({ "name": "tcp", "folder": folder, "protocol": telnet }),

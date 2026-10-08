@@ -94,9 +94,12 @@ impl Entity {
             Event::FolderCreated { folder }
             | Event::FolderUpdated { folder }
             | Event::FolderDeleted { folder } => Some(Self::Folder(folder)),
-            Event::TabOpened { .. } | Event::TabStateChanged { .. } | Event::TabClosed { .. } => {
-                None
-            }
+            // The GUI's store watcher does not watch profiles, so nothing announces them twice.
+            Event::ProfileChanged { .. }
+            | Event::ProfileDefaultChanged { .. }
+            | Event::TabOpened { .. }
+            | Event::TabStateChanged { .. }
+            | Event::TabClosed { .. } => None,
         }
     }
 

@@ -28,6 +28,9 @@ time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.53.1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 transitus-script = { version = "0.1.0", path = "../transitus-script" }
+# The profile checks a headless run's API writes make: highlight regexes and SSH algorithm names.
+transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
+transitus-term = { version = "0.1.0", path = "../transitus-term" }
 
 # The private directory of a headless run's temporary local API socket; same as transitus-core.
 [target.'cfg(unix)'.dependencies]

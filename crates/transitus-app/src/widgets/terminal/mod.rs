@@ -54,7 +54,7 @@ mod glyph_atlas;
 mod ime;
 mod input;
 mod overlay;
-pub mod rules;
+pub use transitus_term::stored_rules as rules;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};

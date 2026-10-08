@@ -25,6 +25,7 @@ use russh::Preferred;
 use transitus_core::model::{
     InlineAlgorithms, SshConfigProfile as StoredProfile, SshConfigProfileId,
 };
+use transitus_core::profiles::ProfileValidator;
 use transitus_core::settings::SshAlgorithmPolicy;
 use uuid::Uuid;
 
@@ -579,6 +580,19 @@ impl TryFrom<&InlineAlgorithms> for AlgorithmProfile {
     }
 }
 
+/// The save-time gate of [`AlgorithmProfile::from_core`] as the core store's validator, with
+/// each issue worded as its `Display` does. The automation API uses it; the editor words the
+/// same issues from its own strings.
+pub struct AlgorithmValidator;
+
+impl ProfileValidator<StoredProfile> for AlgorithmValidator {
+    fn validate(&self, profile: &StoredProfile) -> Result<(), Vec<String>> {
+        AlgorithmProfile::from_core(profile)
+            .map(drop)
+            .map_err(|error| error.issues.iter().map(ToString::to_string).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use russh::kex;
@@ -1004,6 +1018,22 @@ mod tests {
         ));
         profile.allow_legacy = true;
         assert!(AlgorithmProfile::from_core(&profile).is_ok());
+    }
+
+    #[test]
+    fn the_validator_lists_every_issue_and_accepts_a_good_profile() {
+        let mut profile = stored("custom");
+        assert_eq!(AlgorithmValidator.validate(&profile), Ok(()));
+        profile.kex.insert(0, "curve9999-sha256".into());
+        profile.ciphers.push("rot13".into());
+
+        let problems = AlgorithmValidator
+            .validate(&profile)
+            .expect_err("unknown names");
+
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("`curve9999-sha256`"), "{problems:?}");
+        assert!(problems[1].contains("`rot13`"), "{problems:?}");
     }
 
     #[test]

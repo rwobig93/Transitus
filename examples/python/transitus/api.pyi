@@ -59,6 +59,21 @@ class BroadcastTargetGroup(TypedDict):
 # Which tabs a broadcast goes to.
 BroadcastTarget: TypeAlias = BroadcastTargetCurrentTab | BroadcastTargetAllTabsInWindow | BroadcastTargetAllTilesInView | BroadcastTargetTabs | BroadcastTargetGroup
 
+class Button(TypedDict):
+	"""A single button: a label and what clicking it does (6-2). Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`]."""
+
+	action: dict[str, str]
+	"""One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name."""
+	label: str
+
+class ButtonBar(TypedDict):
+	"""A named, ordered set of buttons."""
+
+	buttons: list[Button]
+	id: str
+	name: str
+	schema_version: int
+
 # Id of a button bar.
 ButtonBarId: TypeAlias = str
 
@@ -69,16 +84,53 @@ class ButtonBarSummary(TypedDict):
 	id: ButtonBarId
 	name: str
 
+class ColorProfile(TypedDict):
+	"""A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors."""
+
+	background: Rgb
+	cursor: Rgb
+	foreground: Rgb
+	id: str
+	name: str
+	palette: list[Rgb]
+	"""Exactly 16 colors: the ANSI palette, black first."""
+	schema_version: int
+
 class CreateFolderRequest(TypedDict):
 	name: str
 	parent: NotRequired[FolderId | None]
 	"""The parent folder; top level when absent."""
+
+class CreateProfileRequest(TypedDict):
+	kind: ProfileKind
+	profile: Profile
+	"""The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored."""
 
 class CreateSessionRequest(TypedDict):
 	folder: FolderId
 	name: str
 	protocol: ProtocolConfig
 	tags: NotRequired[list[str]]
+
+class CustomKeepalive(TypedDict):
+	"""Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling."""
+
+	idle_threshold: Duration
+	interval: Duration
+	payload: dict[str, str | list[str]]
+	"""One key naming the kind: `Text` with the text to send, or `Keys` with a list of key names."""
+
+class DeleteProfileRequest(TypedDict):
+	id: ProfileId
+	kind: ProfileKind
+	replacement: NotRequired[ProfileId | None]
+	"""While saved sessions use the profile: the profile of the same kind they use instead."""
+	use_default: NotRequired[bool]
+	"""While saved sessions use the profile: have them use the default instead."""
+
+class Duration(TypedDict):
+	nanos: int
+	secs: int
 
 # The language a script ran in.
 EngineId: TypeAlias = Literal["lua", "javascript", "python"]
@@ -110,6 +162,19 @@ class EventFolderDeleted(TypedDict):
 	event: Literal["folder_deleted"]
 	folder: FolderId
 
+class EventProfileChanged(TypedDict):
+	"""A profile was created, changed or deleted."""
+
+	event: Literal["profile_changed"]
+	id: ProfileId
+	kind: ProfileKind
+
+class EventProfileDefaultChanged(TypedDict):
+	"""The default profile of a kind was set or cleared."""
+
+	event: Literal["profile_default_changed"]
+	kind: ProfileKind
+
 class EventTabOpened(TypedDict):
 	event: Literal["tab_opened"]
 	tab: TabInfo
@@ -124,7 +189,7 @@ class EventTabClosed(TypedDict):
 	tab: TabId
 
 # A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
-Event: TypeAlias = EventSessionCreated | EventSessionUpdated | EventSessionDeleted | EventFolderCreated | EventFolderUpdated | EventFolderDeleted | EventTabOpened | EventTabStateChanged | EventTabClosed
+Event: TypeAlias = EventSessionCreated | EventSessionUpdated | EventSessionDeleted | EventFolderCreated | EventFolderUpdated | EventFolderDeleted | EventProfileChanged | EventProfileDefaultChanged | EventTabOpened | EventTabStateChanged | EventTabClosed
 
 class Folder(TypedDict):
 	"""A folder of the session tree; `parent` is null at the top level."""
@@ -147,12 +212,41 @@ class Frame(TypedDict):
 	line: NotRequired[int | None]
 	source: NotRequired[str | None]
 
+class HighlightProfile(TypedDict):
+	"""A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip."""
+
+	id: str
+	name: str
+	rules: list[HighlightRule]
+	schema_version: int
+
+class HighlightRule(TypedDict):
+	"""A single highlight match rule."""
+
+	bg: NotRequired[Rgb | None]
+	enabled: bool
+	fg: NotRequired[Rgb | None]
+	regex: str
+	style: str
+	"""Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none."""
+
 class InvokeButtonRequest(TypedDict):
 	bar: ButtonBarId
 	button: int
 	"""Index of the button within the bar, from 0."""
 	tab: TabId
 	"""The tab the button acts on."""
+
+class KeepaliveProfile(TypedDict):
+	"""Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval."""
+
+	custom: NotRequired[CustomKeepalive | None]
+	id: str
+	name: str
+	protocol_keepalive: NotRequired[Duration | None]
+	protocol_keepalive_count_max: NotRequired[int | None]
+	schema_version: int
+	tcp_keepalive: NotRequired[Duration | None]
 
 # The line terminator a broadcast line ends with.
 LineEnding: TypeAlias = Literal["cr", "lf", "crlf"]
@@ -176,11 +270,72 @@ class MoveSessionRequest(TypedDict):
 class NoParams(TypedDict):
 	"""Parameters of a method that takes none."""
 
+class ProfileColor(TypedDict):
+	kind: Literal["color"]
+	background: Rgb
+	cursor: Rgb
+	foreground: Rgb
+	id: str
+	name: str
+	palette: list[Rgb]
+	"""Exactly 16 colors: the ANSI palette, black first."""
+	schema_version: int
+
+class ProfileHighlight(TypedDict):
+	kind: Literal["highlight"]
+	id: str
+	name: str
+	rules: list[HighlightRule]
+	schema_version: int
+
+class ProfileKeepalive(TypedDict):
+	kind: Literal["keepalive"]
+	custom: NotRequired[CustomKeepalive | None]
+	id: str
+	name: str
+	protocol_keepalive: NotRequired[Duration | None]
+	protocol_keepalive_count_max: NotRequired[int | None]
+	schema_version: int
+	tcp_keepalive: NotRequired[Duration | None]
+
+class ProfileSshConfig(TypedDict):
+	kind: Literal["ssh_config"]
+	allow_legacy: bool
+	ciphers: list[str]
+	compression: list[str]
+	"""Compression algorithm names in preference order; `none` is a valid entry. Profiles saved when this was an on/off flag load as the matching canonical list."""
+	host_key_algorithms: list[str]
+	id: str
+	kex: list[str]
+	macs: list[str]
+	name: str
+	schema_version: int
+
+class ProfileButtonBar(TypedDict):
+	kind: Literal["button_bar"]
+	buttons: list[Button]
+	id: str
+	name: str
+	schema_version: int
+
+# A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
+Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileSshConfig | ProfileButtonBar
+
+class ProfileDeleted(TypedDict):
+	"""What deleting a profile did to the sessions that used it."""
+
+	reassigned: int
+	"""How many sessions were pointed at the replacement (or at the default) first."""
+
 # Id of a profile of any kind.
 ProfileId: TypeAlias = str
 
-# The profile types a session can refer to.
-ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config"]
+# The profile types: the ones a session can refer to, and button bars.
+ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config", "button_bar"]
+
+class ProfileRequest(TypedDict):
+	id: ProfileId
+	kind: ProfileKind
 
 class ProfileSummary(TypedDict):
 	"""A profile by id and name, enough to point a session at it."""
@@ -199,6 +354,13 @@ class ReadScrollbackRequest(TypedDict):
 class RenameFolderRequest(TypedDict):
 	id: FolderId
 	name: str
+
+class Rgb(TypedDict):
+	"""A packed 24-bit RGB color."""
+
+	b: int
+	g: int
+	r: int
 
 class ScreenText(TypedDict):
 	"""The visible screen of a terminal tab as text, one string per row."""
@@ -241,6 +403,25 @@ SessionId: TypeAlias = str
 class SessionRequest(TypedDict):
 	id: SessionId
 
+class SetDefaultProfileRequest(TypedDict):
+	id: NotRequired[ProfileId | None]
+	"""The new default; there is none when absent."""
+	kind: ProfileKind
+
+class SshConfigProfile(TypedDict):
+	"""Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag."""
+
+	allow_legacy: bool
+	ciphers: list[str]
+	compression: list[str]
+	"""Compression algorithm names in preference order; `none` is a valid entry. Profiles saved when this was an on/off flag load as the matching canonical list."""
+	host_key_algorithms: list[str]
+	id: str
+	kex: list[str]
+	macs: list[str]
+	name: str
+	schema_version: int
+
 # Identifies an open tab for its lifetime; not stable across restarts (use the session id).
 TabId: TypeAlias = int
 
@@ -275,6 +456,12 @@ class TabStateDisconnected(TypedDict):
 
 # The connection state of a tab, as the GUI shows it.
 TabState: TypeAlias = TabStateConnecting | TabStateConnected | TabStateReconnecting | TabStateDisconnected
+
+class UpdateProfileRequest(TypedDict):
+	id: ProfileId
+	kind: ProfileKind
+	profile: Profile
+	"""The full profile as it should be stored, of the same `kind`; `id` above names the profile to replace, so the one inside is ignored."""
 
 class UpdateSessionRequest(TypedDict):
 	session: Session
@@ -339,6 +526,16 @@ class TransitusFolders:
 class TransitusProfiles:
 	def list(self, *, kind: ProfileKind) -> builtins.list[ProfileSummary]:
 		"""Profiles of one kind by id and name."""
+	def get(self, *, id: ProfileId, kind: ProfileKind) -> Profile:
+		"""One saved profile in full."""
+	def create(self, *, kind: ProfileKind, profile: Profile) -> Profile:
+		"""Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor."""
+	def update(self, *, id: ProfileId, kind: ProfileKind, profile: Profile) -> Profile:
+		"""Replaces a saved profile under the same checks as creating one."""
+	def delete(self, *, id: ProfileId, kind: ProfileKind, replacement: ProfileId | None = ..., use_default: bool = ...) -> ProfileDeleted:
+		"""Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first."""
+	def set_default(self, *, id: ProfileId | None = ..., kind: ProfileKind) -> None:
+		"""Makes a profile the default of its kind, or leaves the kind without a default."""
 
 class TransitusTabs:
 	def list(self) -> builtins.list[TabInfo]:

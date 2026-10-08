@@ -35,6 +35,21 @@ export type BroadcastTarget =
 	| { kind: "tabs"; tabs: TabId[] }
 	| { group: BroadcastGroupId; kind: "group" };
 
+/** A single button: a label and what clicking it does (6-2). Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`]. */
+export interface Button {
+	/** One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name. */
+	action: Record<string, string>;
+	label: string;
+}
+
+/** A named, ordered set of buttons. */
+export interface ButtonBar {
+	buttons: Button[];
+	id: string;
+	name: string;
+	schema_version: number;
+}
+
 /** Id of a button bar. */
 export type ButtonBarId = string;
 
@@ -45,10 +60,28 @@ export interface ButtonBarSummary {
 	name: string;
 }
 
+/** A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors. */
+export interface ColorProfile {
+	background: Rgb;
+	cursor: Rgb;
+	foreground: Rgb;
+	id: string;
+	name: string;
+	/** Exactly 16 colors: the ANSI palette, black first. */
+	palette: Rgb[];
+	schema_version: number;
+}
+
 export interface CreateFolderRequest {
 	name: string;
 	/** The parent folder; top level when absent. */
 	parent?: FolderId | null;
+}
+
+export interface CreateProfileRequest {
+	kind: ProfileKind;
+	/** The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored. */
+	profile: Profile;
 }
 
 export interface CreateSessionRequest {
@@ -56,6 +89,28 @@ export interface CreateSessionRequest {
 	name: string;
 	protocol: ProtocolConfig;
 	tags?: string[];
+}
+
+/** Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling. */
+export interface CustomKeepalive {
+	idle_threshold: Duration;
+	interval: Duration;
+	/** One key naming the kind: `Text` with the text to send, or `Keys` with a list of key names. */
+	payload: Record<string, string | string[]>;
+}
+
+export interface DeleteProfileRequest {
+	id: ProfileId;
+	kind: ProfileKind;
+	/** While saved sessions use the profile: the profile of the same kind they use instead. */
+	replacement?: ProfileId | null;
+	/** While saved sessions use the profile: have them use the default instead. */
+	use_default?: boolean;
+}
+
+export interface Duration {
+	nanos: number;
+	secs: number;
 }
 
 /** The language a script ran in. */
@@ -82,6 +137,8 @@ export type Event =
 	| { event: "folder_created"; folder: FolderId }
 	| { event: "folder_updated"; folder: FolderId }
 	| { event: "folder_deleted"; folder: FolderId }
+	| { event: "profile_changed"; id: ProfileId; kind: ProfileKind }
+	| { event: "profile_default_changed"; kind: ProfileKind }
 	| { event: "tab_opened"; tab: TabInfo }
 	| { event: "tab_state_changed"; state: TabState; tab: TabId }
 	| { event: "tab_closed"; tab: TabId };
@@ -108,12 +165,41 @@ export interface Frame {
 	source?: string | null;
 }
 
+/** A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip. */
+export interface HighlightProfile {
+	id: string;
+	name: string;
+	rules: HighlightRule[];
+	schema_version: number;
+}
+
+/** A single highlight match rule. */
+export interface HighlightRule {
+	bg?: Rgb | null;
+	enabled: boolean;
+	fg?: Rgb | null;
+	regex: string;
+	/** Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none. */
+	style: string;
+}
+
 export interface InvokeButtonRequest {
 	bar: ButtonBarId;
 	/** Index of the button within the bar, from 0. */
 	button: number;
 	/** The tab the button acts on. */
 	tab: TabId;
+}
+
+/** Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval. */
+export interface KeepaliveProfile {
+	custom?: CustomKeepalive | null;
+	id: string;
+	name: string;
+	protocol_keepalive?: Duration | null;
+	protocol_keepalive_count_max?: number | null;
+	schema_version: number;
+	tcp_keepalive?: Duration | null;
 }
 
 /** The line terminator a broadcast line ends with. */
@@ -143,11 +229,35 @@ export interface MoveSessionRequest {
 export interface NoParams {
 }
 
+/** A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored. */
+export type Profile =
+	| { kind: "color"; background: Rgb; cursor: Rgb; foreground: Rgb; id: string; name: string; palette: Rgb[]; schema_version: number }
+	| { kind: "highlight"; id: string; name: string; rules: HighlightRule[]; schema_version: number }
+	| { kind: "keepalive"; custom?: CustomKeepalive | null; id: string; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version: number; tcp_keepalive?: Duration | null }
+	| { kind: "ssh_config"; allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id: string; kex: string[]; macs: string[]; name: string; schema_version: number }
+	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number };
+
+/** What deleting a profile did to the sessions that used it. */
+export interface ProfileDeleted {
+	/** How many sessions were pointed at the replacement (or at the default) first. */
+	reassigned: number;
+}
+
 /** Id of a profile of any kind. */
 export type ProfileId = string;
 
-/** The profile types a session can refer to. */
-export type ProfileKind = "color" | "highlight" | "keepalive" | "ssh_config";
+/** The profile types: the ones a session can refer to, and button bars. */
+export type ProfileKind =
+	| "color"
+	| "highlight"
+	| "keepalive"
+	| "ssh_config"
+	| "button_bar";
+
+export interface ProfileRequest {
+	id: ProfileId;
+	kind: ProfileKind;
+}
 
 /** A profile by id and name, enough to point a session at it. */
 export interface ProfileSummary {
@@ -170,6 +280,13 @@ export interface ReadScrollbackRequest {
 export interface RenameFolderRequest {
 	id: FolderId;
 	name: string;
+}
+
+/** A packed 24-bit RGB color. */
+export interface Rgb {
+	b: number;
+	g: number;
+	r: number;
 }
 
 /** The visible screen of a terminal tab as text, one string per row. */
@@ -216,6 +333,26 @@ export interface SessionRequest {
 	id: SessionId;
 }
 
+export interface SetDefaultProfileRequest {
+	/** The new default; there is none when absent. */
+	id?: ProfileId | null;
+	kind: ProfileKind;
+}
+
+/** Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag. */
+export interface SshConfigProfile {
+	allow_legacy: boolean;
+	ciphers: string[];
+	/** Compression algorithm names in preference order; `none` is a valid entry. Profiles saved when this was an on/off flag load as the matching canonical list. */
+	compression: string[];
+	host_key_algorithms: string[];
+	id: string;
+	kex: string[];
+	macs: string[];
+	name: string;
+	schema_version: number;
+}
+
 /** Identifies an open tab for its lifetime; not stable across restarts (use the session id). */
 export type TabId = number;
 
@@ -242,6 +379,13 @@ export type TabState =
 	| { state: "connected" }
 	| { state: "reconnecting" }
 	| { reason: string; state: "disconnected" };
+
+export interface UpdateProfileRequest {
+	id: ProfileId;
+	kind: ProfileKind;
+	/** The full profile as it should be stored, of the same `kind`; `id` above names the profile to replace, so the one inside is ignored. */
+	profile: Profile;
+}
 
 export interface UpdateSessionRequest {
 	/** The full session as it should be stored; `id` names the session to replace. */
@@ -361,6 +505,16 @@ export interface Transitus {
 	profiles: {
 		/** Profiles of one kind by id and name. */
 		list(params: ListProfilesRequest): Promise<ProfileSummary[]>;
+		/** One saved profile in full. */
+		get(params: ProfileRequest): Promise<Profile>;
+		/** Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor. */
+		create(params: CreateProfileRequest): Promise<Profile>;
+		/** Replaces a saved profile under the same checks as creating one. */
+		update(params: UpdateProfileRequest): Promise<Profile>;
+		/** Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first. */
+		delete(params: DeleteProfileRequest): Promise<ProfileDeleted>;
+		/** Makes a profile the default of its kind, or leaves the kind without a default. */
+		set_default(params: SetDefaultProfileRequest): Promise<void>;
 	};
 	tabs: {
 		/** Every open tab. */

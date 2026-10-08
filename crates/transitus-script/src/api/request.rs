@@ -9,12 +9,14 @@ use regex::{Regex, RegexBuilder};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{ButtonBarId, FolderId, ProtocolConfig, SessionId};
+use uuid::Uuid;
 
 use super::error::{ApiError, ErrorKind};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, Folder, FolderIdSchema,
-    LineEnding, ProfileKind, ProfileSummary, ProtocolConfigSchema, ScreenText, Session,
-    SessionIdSchema, TabId, TabInfo, VaultRef, WaitMatch,
+    LineEnding, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary,
+    ProtocolConfigSchema, ScreenText, Session, SessionIdSchema, TabId, TabInfo, VaultRef,
+    WaitMatch,
 };
 use super::version::ApiVersion;
 
@@ -116,6 +118,58 @@ pub struct MoveFolderRequest {
 #[serde(deny_unknown_fields)]
 pub struct ListProfilesRequest {
     pub kind: ProfileKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileRequest {
+    pub kind: ProfileKind,
+    #[schemars(with = "ProfileIdSchema")]
+    pub id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateProfileRequest {
+    pub kind: ProfileKind,
+    /// The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored.
+    pub profile: Profile,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateProfileRequest {
+    pub kind: ProfileKind,
+    #[schemars(with = "ProfileIdSchema")]
+    pub id: Uuid,
+    /// The full profile as it should be stored, of the same `kind`; `id` above names the
+    /// profile to replace, so the one inside is ignored.
+    pub profile: Profile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteProfileRequest {
+    pub kind: ProfileKind,
+    #[schemars(with = "ProfileIdSchema")]
+    pub id: Uuid,
+    /// While saved sessions use the profile: the profile of the same kind they use instead.
+    #[serde(default)]
+    #[schemars(with = "Option<ProfileIdSchema>")]
+    pub replacement: Option<Uuid>,
+    /// While saved sessions use the profile: have them use the default instead.
+    #[serde(default)]
+    pub use_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetDefaultProfileRequest {
+    pub kind: ProfileKind,
+    /// The new default; there is none when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<ProfileIdSchema>")]
+    pub id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -409,6 +463,16 @@ methods! {
     DeleteFolder = "folders.delete", FolderRequest => ();
     /// Profiles of one kind by id and name.
     ListProfiles = "profiles.list", ListProfilesRequest => Vec<ProfileSummary>;
+    /// One saved profile in full.
+    GetProfile = "profiles.get", ProfileRequest => Profile;
+    /// Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor.
+    CreateProfile = "profiles.create", CreateProfileRequest => Profile;
+    /// Replaces a saved profile under the same checks as creating one.
+    UpdateProfile = "profiles.update", UpdateProfileRequest => Profile;
+    /// Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first.
+    DeleteProfile = "profiles.delete", DeleteProfileRequest => ProfileDeleted;
+    /// Makes a profile the default of its kind, or leaves the kind without a default.
+    SetDefaultProfile = "profiles.set_default", SetDefaultProfileRequest => ();
     /// Every open tab.
     ListTabs = "tabs.list", NoParams => Vec<TabInfo>;
     /// Disconnects a tab and leaves it open.

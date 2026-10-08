@@ -48,6 +48,18 @@
 --- Which tabs a broadcast goes to.
 ---@alias BroadcastTarget BroadcastTargetCurrentTab|BroadcastTargetAllTabsInWindow|BroadcastTargetAllTilesInView|BroadcastTargetTabs|BroadcastTargetGroup
 
+--- A single button: a label and what clicking it does (6-2). Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`].
+---@class Button
+---@field action table<string, string> # One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name.
+---@field label string
+
+--- A named, ordered set of buttons.
+---@class ButtonBar
+---@field buttons Button[]
+---@field id string
+---@field name string
+---@field schema_version integer
+
 --- Id of a button bar.
 ---@alias ButtonBarId string
 
@@ -57,15 +69,45 @@
 ---@field id ButtonBarId
 ---@field name string
 
+--- A terminal color scheme: the 16-color ANSI palette plus the standalone background/foreground/cursor colors.
+---@class ColorProfile
+---@field background Rgb
+---@field cursor Rgb
+---@field foreground Rgb
+---@field id string
+---@field name string
+---@field palette Rgb[] # Exactly 16 colors: the ANSI palette, black first.
+---@field schema_version integer
+
 ---@class CreateFolderRequest
 ---@field name string
 ---@field parent? FolderId # The parent folder; top level when absent.
+
+---@class CreateProfileRequest
+---@field kind ProfileKind
+---@field profile Profile # The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored.
 
 ---@class CreateSessionRequest
 ---@field folder FolderId
 ---@field name string
 ---@field protocol ProtocolConfig
 ---@field tags? string[]
+
+--- Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling.
+---@class CustomKeepalive
+---@field idle_threshold Duration
+---@field interval Duration
+---@field payload table<string, string|string[]> # One key naming the kind: `Text` with the text to send, or `Keys` with a list of key names.
+
+---@class DeleteProfileRequest
+---@field id ProfileId
+---@field kind ProfileKind
+---@field replacement? ProfileId # While saved sessions use the profile: the profile of the same kind they use instead.
+---@field use_default? boolean # While saved sessions use the profile: have them use the default instead.
+
+---@class Duration
+---@field nanos integer
+---@field secs integer
 
 --- The language a script ran in.
 ---@alias EngineId "lua"|"javascript"|"python"
@@ -97,6 +139,17 @@
 ---@field event "folder_deleted"
 ---@field folder FolderId
 
+--- A profile was created, changed or deleted.
+---@class EventProfileChanged
+---@field event "profile_changed"
+---@field id ProfileId
+---@field kind ProfileKind
+
+--- The default profile of a kind was set or cleared.
+---@class EventProfileDefaultChanged
+---@field event "profile_default_changed"
+---@field kind ProfileKind
+
 ---@class EventTabOpened
 ---@field event "tab_opened"
 ---@field tab TabInfo
@@ -111,7 +164,7 @@
 ---@field tab TabId
 
 --- A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
----@alias Event EventSessionCreated|EventSessionUpdated|EventSessionDeleted|EventFolderCreated|EventFolderUpdated|EventFolderDeleted|EventTabOpened|EventTabStateChanged|EventTabClosed
+---@alias Event EventSessionCreated|EventSessionUpdated|EventSessionDeleted|EventFolderCreated|EventFolderUpdated|EventFolderDeleted|EventProfileChanged|EventProfileDefaultChanged|EventTabOpened|EventTabStateChanged|EventTabClosed
 
 --- A folder of the session tree; `parent` is null at the top level.
 ---@class Folder
@@ -132,10 +185,35 @@
 ---@field line? integer
 ---@field source? string
 
+--- A named, ordered set of highlight rules. Rules are a `Vec`, not a set: match precedence depends on order, so it must survive a round trip.
+---@class HighlightProfile
+---@field id string
+---@field name string
+---@field rules HighlightRule[]
+---@field schema_version integer
+
+--- A single highlight match rule.
+---@class HighlightRule
+---@field bg? Rgb
+---@field enabled boolean
+---@field fg? Rgb
+---@field regex string
+---@field style string # Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none.
+
 ---@class InvokeButtonRequest
 ---@field bar ButtonBarId
 ---@field button integer # Index of the button within the bar, from 0.
 ---@field tab TabId # The tab the button acts on.
+
+--- Keepalive behavior for a session's transport: protocol-level keepalive (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom key/command sent on an idle interval.
+---@class KeepaliveProfile
+---@field custom? CustomKeepalive
+---@field id string
+---@field name string
+---@field protocol_keepalive? Duration
+---@field protocol_keepalive_count_max? integer
+---@field schema_version integer
+---@field tcp_keepalive? Duration
 
 --- The line terminator a broadcast line ends with.
 ---@alias LineEnding "cr"|"lf"|"crlf"
@@ -157,11 +235,68 @@
 --- Parameters of a method that takes none.
 ---@class NoParams
 
+---@class ProfileColor
+---@field kind "color"
+---@field background Rgb
+---@field cursor Rgb
+---@field foreground Rgb
+---@field id string
+---@field name string
+---@field palette Rgb[] # Exactly 16 colors: the ANSI palette, black first.
+---@field schema_version integer
+
+---@class ProfileHighlight
+---@field kind "highlight"
+---@field id string
+---@field name string
+---@field rules HighlightRule[]
+---@field schema_version integer
+
+---@class ProfileKeepalive
+---@field kind "keepalive"
+---@field custom? CustomKeepalive
+---@field id string
+---@field name string
+---@field protocol_keepalive? Duration
+---@field protocol_keepalive_count_max? integer
+---@field schema_version integer
+---@field tcp_keepalive? Duration
+
+---@class ProfileSshConfig
+---@field kind "ssh_config"
+---@field allow_legacy boolean
+---@field ciphers string[]
+---@field compression string[] # Compression algorithm names in preference order; `none` is a valid entry. Profiles saved when this was an on/off flag load as the matching canonical list.
+---@field host_key_algorithms string[]
+---@field id string
+---@field kex string[]
+---@field macs string[]
+---@field name string
+---@field schema_version integer
+
+---@class ProfileButtonBar
+---@field kind "button_bar"
+---@field buttons Button[]
+---@field id string
+---@field name string
+---@field schema_version integer
+
+--- A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
+---@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileSshConfig|ProfileButtonBar
+
+--- What deleting a profile did to the sessions that used it.
+---@class ProfileDeleted
+---@field reassigned integer # How many sessions were pointed at the replacement (or at the default) first.
+
 --- Id of a profile of any kind.
 ---@alias ProfileId string
 
---- The profile types a session can refer to.
----@alias ProfileKind "color"|"highlight"|"keepalive"|"ssh_config"
+--- The profile types: the ones a session can refer to, and button bars.
+---@alias ProfileKind "color"|"highlight"|"keepalive"|"ssh_config"|"button_bar"
+
+---@class ProfileRequest
+---@field id ProfileId
+---@field kind ProfileKind
 
 --- A profile by id and name, enough to point a session at it.
 ---@class ProfileSummary
@@ -180,6 +315,12 @@
 ---@class RenameFolderRequest
 ---@field id FolderId
 ---@field name string
+
+--- A packed 24-bit RGB color.
+---@class Rgb
+---@field b integer
+---@field g integer
+---@field r integer
 
 --- The visible screen of a terminal tab as text, one string per row.
 ---@class ScreenText
@@ -216,6 +357,22 @@
 ---@class SessionRequest
 ---@field id SessionId
 
+---@class SetDefaultProfileRequest
+---@field id? ProfileId # The new default; there is none when absent.
+---@field kind ProfileKind
+
+--- Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag.
+---@class SshConfigProfile
+---@field allow_legacy boolean
+---@field ciphers string[]
+---@field compression string[] # Compression algorithm names in preference order; `none` is a valid entry. Profiles saved when this was an on/off flag load as the matching canonical list.
+---@field host_key_algorithms string[]
+---@field id string
+---@field kex string[]
+---@field macs string[]
+---@field name string
+---@field schema_version integer
+
 --- Identifies an open tab for its lifetime; not stable across restarts (use the session id).
 ---@alias TabId integer
 
@@ -248,6 +405,11 @@
 
 --- The connection state of a tab, as the GUI shows it.
 ---@alias TabState TabStateConnecting|TabStateConnected|TabStateReconnecting|TabStateDisconnected
+
+---@class UpdateProfileRequest
+---@field id ProfileId
+---@field kind ProfileKind
+---@field profile Profile # The full profile as it should be stored, of the same `kind`; `id` above names the profile to replace, so the one inside is ignored.
 
 ---@class UpdateSessionRequest
 ---@field session Session # The full session as it should be stored; `id` names the session to replace.
@@ -325,6 +487,11 @@
 
 ---@class TransitusProfiles
 ---@field list fun(params: ListProfilesRequest): ProfileSummary[] # Profiles of one kind by id and name.
+---@field get fun(params: ProfileRequest): Profile # One saved profile in full.
+---@field create fun(params: CreateProfileRequest): Profile # Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor.
+---@field update fun(params: UpdateProfileRequest): Profile # Replaces a saved profile under the same checks as creating one.
+---@field delete fun(params: DeleteProfileRequest): ProfileDeleted # Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first.
+---@field set_default fun(params: SetDefaultProfileRequest) # Makes a profile the default of its kind, or leaves the kind without a default.
 
 ---@class TransitusTabs
 ---@field list fun(): TabInfo[] # Every open tab.

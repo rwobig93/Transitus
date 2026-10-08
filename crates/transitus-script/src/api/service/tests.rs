@@ -10,6 +10,9 @@ use transitus_core::storage::TypedStore;
 use super::*;
 use crate::api::model::{Event, ScreenText, Session, TabId, TabInfo};
 use crate::api::request::WaitPattern;
+use crate::api::validators::ProfileValidators;
+
+mod profiles;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
 #[derive(Default)]
@@ -18,9 +21,14 @@ struct FakeHost {
     broadcasts: Mutex<Vec<(SendTarget<TabId>, Vec<u8>)>>,
     vault: Vec<CredentialRef>,
     secret_reads: AtomicUsize,
+    validators: ProfileValidators,
 }
 
 impl Host for FakeHost {
+    fn profile_validators(&self) -> ProfileValidators {
+        self.validators.clone()
+    }
+
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
         Box::pin(async { Ok(Vec::new()) })
     }

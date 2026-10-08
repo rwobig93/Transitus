@@ -20,17 +20,21 @@ bitflags! {
 
 /// A single highlight match rule.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct HighlightRule {
     pub regex: String,
     pub enabled: bool,
     pub fg: Option<Rgb>,
     pub bg: Option<Rgb>,
+    /// Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none.
+    #[cfg_attr(feature = "jsonschema", schemars(with = "String"))]
     pub style: TextStyle,
 }
 
 /// A named, ordered set of highlight rules. Rules are a `Vec`, not a set:
 /// match precedence depends on order, so it must survive a round trip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct HighlightProfile {
     pub id: HighlightProfileId,
     pub name: String,

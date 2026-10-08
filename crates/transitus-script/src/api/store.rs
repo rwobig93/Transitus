@@ -13,6 +13,9 @@ use super::events::Events;
 use super::model::{ButtonBarSummary, Event, Folder, ProfileKind, ProfileSummary, Session};
 use super::policy::SessionPolicy;
 use super::request::CreateSessionRequest;
+use super::validators::ProfileValidators;
+
+mod profiles;
 
 /// Rotating backups kept per entity, the same as the GUI's stores.
 const MAX_BACKUPS: usize = 5;
@@ -26,18 +29,29 @@ pub struct ApiStore {
     sessions: TypedStore<domain::Session>,
     folders: TypedStore<domain::Folder>,
     policy: SessionPolicy,
+    validators: ProfileValidators,
     events: Events,
 }
 
 impl ApiStore {
+    /// The store with the profile checks of `transitus-core` only; see
+    /// [`with_profile_validators`](Self::with_profile_validators).
     pub fn open(data_root: &Path, policy: SessionPolicy, events: Events) -> Result<Self, ApiError> {
         Ok(Self {
             root: data_root.to_owned(),
             sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
             folders: TypedStore::open(data_root, MAX_BACKUPS)?,
             policy,
+            validators: ProfileValidators::default(),
             events,
         })
+    }
+
+    /// Makes profile writes pass `validators` before anything is stored.
+    #[must_use]
+    pub fn with_profile_validators(mut self, validators: ProfileValidators) -> Self {
+        self.validators = validators;
+        self
     }
 
     pub fn events(&self) -> &Events {
@@ -194,6 +208,7 @@ impl ApiStore {
             ProfileKind::Highlight => self.summaries::<HighlightProfile>(|p| (p.id.0, &p.name))?,
             ProfileKind::Keepalive => self.summaries::<KeepaliveProfile>(|p| (p.id.0, &p.name))?,
             ProfileKind::SshConfig => self.summaries::<SshConfigProfile>(|p| (p.id.0, &p.name))?,
+            ProfileKind::ButtonBar => self.summaries::<ButtonBar>(|p| (p.id.0, &p.name))?,
         };
         profiles.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         Ok(profiles)

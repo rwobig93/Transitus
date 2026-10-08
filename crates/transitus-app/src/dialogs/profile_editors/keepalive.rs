@@ -13,24 +13,15 @@ use std::time::Duration;
 use iced::widget::{column, row, text, text_input};
 use iced::{Element, Length};
 use transitus_core::model::{CustomKeepalive, KeepaliveProfile, KeepaliveSequence};
+// The limits are the core validator's, which the automation API applies to the same profiles.
+use transitus_core::profiles::{
+    MAX_INTERVAL, MAX_KEYS, MAX_PAYLOAD_BYTES, MAX_PROBES, MIN_INTERVAL, valid_key,
+};
 
 use super::shell::ProfileEditor;
 use crate::strings;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
-
-/// The shortest interval a probe may have.
-pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
-/// The longest interval or idle time (a day).
-pub const MAX_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-/// The most missed probes that may be tolerated.
-pub const MAX_PROBES: u32 = 100;
-/// The longest literal payload.
-pub const MAX_PAYLOAD_BYTES: usize = 256;
-/// The most keys in a key sequence.
-pub const MAX_KEYS: usize = 16;
-/// The longest key name.
-pub const MAX_KEY_CHARS: usize = 32;
 
 /// What the custom keepalive sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,14 +118,6 @@ fn payload_text(payload: &KeepaliveSequence) -> (PayloadKind, String) {
         KeepaliveSequence::Text(text) => (PayloadKind::Text, text.clone()),
         KeepaliveSequence::Keys(keys) => (PayloadKind::Keys, keys.join(" ")),
     }
-}
-
-fn valid_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.chars().count() <= MAX_KEY_CHARS
-        && key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '_'))
 }
 
 /// Key names typed separated by spaces or commas.
@@ -459,6 +442,8 @@ impl ProfileEditor for KeepaliveEditor {
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::profiles::MAX_KEY_CHARS;
+
     use super::super::kind::ProfileKind;
     use super::*;
 

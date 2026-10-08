@@ -167,6 +167,56 @@
         }
       ]
     },
+    "Button": {
+      "description": "A single button: a label and what clicking it does (6-2). Strings are parsed when the bar\nis saved or loaded, see [`crate::button_bar`].",
+      "properties": {
+        "action": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`,\n`{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name.",
+          "type": "object"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "action"
+      ],
+      "type": "object"
+    },
+    "ButtonBar": {
+      "description": "A named, ordered set of buttons.",
+      "properties": {
+        "buttons": {
+          "items": {
+            "$ref": "#/$defs/Button"
+          },
+          "type": "array"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "buttons",
+        "schema_version"
+      ],
+      "type": "object"
+    },
     "ButtonBarId": {
       "description": "Id of a button bar.",
       "format": "uuid",
@@ -195,6 +245,51 @@
       ],
       "type": "object"
     },
+    "ColorProfile": {
+      "description": "A terminal color scheme: the 16-color ANSI palette plus the standalone\nbackground/foreground/cursor colors.",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/Rgb"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Rgb"
+        },
+        "foreground": {
+          "$ref": "#/$defs/Rgb"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "palette": {
+          "description": "Exactly 16 colors: the ANSI palette, black first.",
+          "items": {
+            "$ref": "#/$defs/Rgb"
+          },
+          "maxItems": 16,
+          "minItems": 16,
+          "type": "array"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "palette",
+        "background",
+        "foreground",
+        "cursor",
+        "schema_version"
+      ],
+      "type": "object"
+    },
     "CreateFolderRequest": {
       "additionalProperties": false,
       "properties": {
@@ -216,6 +311,23 @@
       },
       "required": [
         "name"
+      ],
+      "type": "object"
+    },
+    "CreateProfileRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProfileKind"
+        },
+        "profile": {
+          "$ref": "#/$defs/Profile",
+          "description": "The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored."
+        }
+      },
+      "required": [
+        "kind",
+        "profile"
       ],
       "type": "object"
     },
@@ -243,6 +355,92 @@
         "name",
         "folder",
         "protocol"
+      ],
+      "type": "object"
+    },
+    "CustomKeepalive": {
+      "description": "Sends `payload` on `interval` once the connection has been idle for\n`idle_threshold`, consumed by 2-6's transport keepalive handling.",
+      "properties": {
+        "idle_threshold": {
+          "$ref": "#/$defs/Duration"
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration"
+        },
+        "payload": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "description": "One key naming the kind: `Text` with the text to send, or `Keys` with a list of key names.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "payload",
+        "interval",
+        "idle_threshold"
+      ],
+      "type": "object"
+    },
+    "DeleteProfileRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProfileId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProfileKind"
+        },
+        "replacement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "While saved sessions use the profile: the profile of the same kind they use instead."
+        },
+        "use_default": {
+          "default": false,
+          "description": "While saved sessions use the profile: have them use the default instead.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
+    "Duration": {
+      "properties": {
+        "nanos": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "secs",
+        "nanos"
       ],
       "type": "object"
     },
@@ -410,6 +608,44 @@
           "type": "object"
         },
         {
+          "description": "A profile was created, changed or deleted.",
+          "properties": {
+            "event": {
+              "const": "profile_changed",
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/$defs/ProfileId"
+            },
+            "kind": {
+              "$ref": "#/$defs/ProfileKind"
+            }
+          },
+          "required": [
+            "event",
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The default profile of a kind was set or cleared.",
+          "properties": {
+            "event": {
+              "const": "profile_default_changed",
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ProfileKind"
+            }
+          },
+          "required": [
+            "event",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "event": {
               "const": "tab_opened",
@@ -540,6 +776,77 @@
       },
       "type": "object"
     },
+    "HighlightProfile": {
+      "description": "A named, ordered set of highlight rules. Rules are a `Vec`, not a set:\nmatch precedence depends on order, so it must survive a round trip.",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/HighlightRule"
+          },
+          "type": "array"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rules",
+        "schema_version"
+      ],
+      "type": "object"
+    },
+    "HighlightRule": {
+      "description": "A single highlight match rule.",
+      "properties": {
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgb"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgb"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "regex": {
+          "type": "string"
+        },
+        "style": {
+          "description": "Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "regex",
+        "enabled",
+        "style"
+      ],
+      "type": "object"
+    },
     "InvokeButtonRequest": {
       "additionalProperties": false,
       "properties": {
@@ -561,6 +868,67 @@
         "tab",
         "bar",
         "button"
+      ],
+      "type": "object"
+    },
+    "KeepaliveProfile": {
+      "description": "Keepalive behavior for a session's transport: protocol-level keepalive\n(for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom\nkey/command sent on an idle interval.",
+      "properties": {
+        "custom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomKeepalive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "protocol_keepalive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "protocol_keepalive_count_max": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tcp_keepalive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "schema_version"
       ],
       "type": "object"
     },
@@ -648,20 +1016,122 @@
       "description": "Parameters of a method that takes none.",
       "type": "object"
     },
+    "Profile": {
+      "description": "A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are\nset by the API when a profile is written: whatever a caller sends for them is ignored.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ColorProfile",
+          "properties": {
+            "kind": {
+              "const": "color",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/HighlightProfile",
+          "properties": {
+            "kind": {
+              "const": "highlight",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/KeepaliveProfile",
+          "properties": {
+            "kind": {
+              "const": "keepalive",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SshConfigProfile",
+          "properties": {
+            "kind": {
+              "const": "ssh_config",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ButtonBar",
+          "properties": {
+            "kind": {
+              "const": "button_bar",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProfileDeleted": {
+      "description": "What deleting a profile did to the sessions that used it.",
+      "properties": {
+        "reassigned": {
+          "description": "How many sessions were pointed at the replacement (or at the default) first.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "reassigned"
+      ],
+      "type": "object"
+    },
     "ProfileId": {
       "description": "Id of a profile of any kind.",
       "format": "uuid",
       "type": "string"
     },
     "ProfileKind": {
-      "description": "The profile types a session can refer to.",
+      "description": "The profile types: the ones a session can refer to, and button bars.",
       "enum": [
         "color",
         "highlight",
         "keepalive",
-        "ssh_config"
+        "ssh_config",
+        "button_bar"
       ],
       "type": "string"
+    },
+    "ProfileRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProfileId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProfileKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
     },
     "ProfileSummary": {
       "description": "A profile by id and name, enough to point a session at it.",
@@ -732,6 +1202,35 @@
       "required": [
         "id",
         "name"
+      ],
+      "type": "object"
+    },
+    "Rgb": {
+      "description": "A packed 24-bit RGB color.",
+      "properties": {
+        "b": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "g": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "r": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "r",
+        "g",
+        "b"
       ],
       "type": "object"
     },
@@ -875,6 +1374,93 @@
       ],
       "type": "object"
     },
+    "SetDefaultProfileRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new default; there is none when absent."
+        },
+        "kind": {
+          "$ref": "#/$defs/ProfileKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SshConfigProfile": {
+      "description": "Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order\nmatters - it is the negotiation preference list. Enforcement lands in\n5-1/5-3; this only models the data.\n\n`allow_legacy` is the per-profile legacy-algorithm opt-in from\n`security.md` section 3: legacy algorithms are never enabled silently,\nonly via this explicit, persistently-warned flag.",
+      "properties": {
+        "allow_legacy": {
+          "type": "boolean"
+        },
+        "ciphers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compression": {
+          "description": "Compression algorithm names in preference order; `none` is a valid entry. Profiles\nsaved when this was an on/off flag load as the matching canonical list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "host_key_algorithms": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "kex": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "macs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kex",
+        "host_key_algorithms",
+        "ciphers",
+        "macs",
+        "compression",
+        "allow_legacy",
+        "schema_version"
+      ],
+      "type": "object"
+    },
     "TabId": {
       "description": "Identifies an open tab for its lifetime; not stable across restarts (use the session id).",
       "format": "uint64",
@@ -999,6 +1585,27 @@
           "type": "object"
         }
       ]
+    },
+    "UpdateProfileRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProfileId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProfileKind"
+        },
+        "profile": {
+          "$ref": "#/$defs/Profile",
+          "description": "The full profile as it should be stored, of the same `kind`; `id` above names the\nprofile to replace, so the one inside is ignored."
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "profile"
+      ],
+      "type": "object"
     },
     "UpdateSessionRequest": {
       "additionalProperties": false,
@@ -1240,6 +1847,56 @@
           "$ref": "#/$defs/ProfileSummary"
         },
         "type": "array"
+      }
+    },
+    {
+      "description": "One saved profile in full.",
+      "name": "profiles.get",
+      "params": {
+        "$ref": "#/$defs/ProfileRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Profile"
+      }
+    },
+    {
+      "description": "Saves a new profile; its name must be unused among the kind and its settings valid, as in the profile editor.",
+      "name": "profiles.create",
+      "params": {
+        "$ref": "#/$defs/CreateProfileRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Profile"
+      }
+    },
+    {
+      "description": "Replaces a saved profile under the same checks as creating one.",
+      "name": "profiles.update",
+      "params": {
+        "$ref": "#/$defs/UpdateProfileRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/Profile"
+      }
+    },
+    {
+      "description": "Deletes a profile; while sessions use it a replacement or the default must be named, and they are pointed there first.",
+      "name": "profiles.delete",
+      "params": {
+        "$ref": "#/$defs/DeleteProfileRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/ProfileDeleted"
+      }
+    },
+    {
+      "description": "Makes a profile the default of its kind, or leaves the kind without a default.",
+      "name": "profiles.set_default",
+      "params": {
+        "$ref": "#/$defs/SetDefaultProfileRequest"
+      },
+      "result": {
+        "type": "null"
       }
     },
     {

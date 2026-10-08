@@ -9,7 +9,7 @@
 //!
 //! - Reconnect: off for SSH and Telnet (a silent reconnect could hide a host key change),
 //!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting").
-//! - Keepalive: the app's default keepalive profile (profile editors), no per-session choice.
+//! - Keepalive: the session's keepalive profile, else the app's default (profile editors).
 //! - Algorithms: the session's SSH profile, else the default, else "Modern"; no admin
 //!   algorithm policy exists yet, so the default (unrestricted) policy applies.
 //! - Auth: every available method, the session's auth method first (see [`AuthFactory`]).
@@ -22,11 +22,11 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use tokio::sync::broadcast;
 use transitus_core::model::{
-    CredentialRef, KeepaliveProfile, SerialSessionConfig, SshAuthMethod, SshConfigProfile,
-    SshConfigProfileId,
+    CredentialRef, KeepaliveProfile, KeepaliveProfileId, SerialSessionConfig, SshAuthMethod,
+    SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::TypedStore;
-use transitus_proto::keepalive::{KeepaliveHooks, ProtocolKeepaliveHook};
+use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy};
 use transitus_proto::transport::{
     ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
@@ -432,22 +432,16 @@ pub struct ProfileSet {
 }
 
 impl ProfileSet {
-    /// Reads the default keepalive profile and every SSH algorithm profile. Problems are
-    /// logged and leave the built-ins.
-    pub fn load(data_dir: &Path) -> Self {
+    /// Reads the session's keepalive profile (`keepalive`, else the default) and every SSH
+    /// algorithm profile. Problems are logged and leave the built-ins; an unreadable choice
+    /// falls back to the default.
+    pub fn load(data_dir: &Path, keepalive: Option<KeepaliveProfileId>) -> Self {
         let defaults = FileDefaults::open(data_dir).ok();
-        let keepalive = defaults
-            .as_ref()
-            .and_then(DefaultProfiles::default_id::<KeepaliveProfile>)
-            .and_then(|id| {
-                TypedStore::<KeepaliveProfile>::open(data_dir, 1)
-                    .ok()?
-                    .load(id)
-                    .map_err(
-                        |err| tracing::warn!(error = %err, "default keepalive profile unreadable"),
-                    )
-                    .ok()
-                    .map(transitus_core::storage::Loaded::into_value)
+        let keepalive = keepalive
+            .and_then(|id| Self::keepalive_profile(data_dir, id))
+            .or_else(|| {
+                let id = defaults.as_ref()?.default_id::<KeepaliveProfile>()?;
+                Self::keepalive_profile(data_dir, id)
             });
         let ssh_default = defaults
             .as_ref()
@@ -477,6 +471,15 @@ impl ProfileSet {
             ssh_default,
             ssh_library,
         }
+    }
+
+    fn keepalive_profile(data_dir: &Path, id: KeepaliveProfileId) -> Option<KeepaliveProfile> {
+        TypedStore::<KeepaliveProfile>::open(data_dir, 1)
+            .ok()?
+            .load(id)
+            .map_err(|err| tracing::warn!(error = %err, "keepalive profile unreadable"))
+            .ok()
+            .map(transitus_core::storage::Loaded::into_value)
     }
 
     /// The profile a session uses (5-3); no fallback on failure.
@@ -584,11 +587,13 @@ pub struct ChainSshTransport {
 }
 
 impl ChainSshTransport {
-    /// Keepalive hooks (`keepalive@openssh.com` to the destination); they hold the client
-    /// weakly, so a scheduler never keeps a closed chain alive.
+    /// Keepalive hooks (`keepalive@openssh.com` to the destination, and the custom payload
+    /// written through the session channel like typed input); they hold the client weakly, so
+    /// a scheduler never keeps a closed chain alive.
     fn keepalive(&self) -> Option<(KeepaliveProfile, KeepaliveHooks)> {
         let profile = self.shared.keepalive.clone()?;
         let tap = self.tap.clone();
+        let live = Arc::downgrade(&self.live);
         let timeout = transitus_ssh::client::DEFAULT_KEEPALIVE_REPLY_TIMEOUT;
         let hook = ProtocolKeepaliveHook::new(move || {
             let client = tap.get();
@@ -604,7 +609,21 @@ impl ChainSshTransport {
             profile,
             KeepaliveHooks {
                 protocol: Some(hook),
-                custom_write: None,
+                custom_write: Some(CustomKeepaliveHook::new(move |payload| {
+                    let control = live.upgrade().and_then(|slot| {
+                        slot_lock(&slot)
+                            .as_ref()
+                            .map(|(_, control)| control.clone())
+                    });
+                    async move {
+                        let control = control.ok_or(TransportError::Closed)?;
+                        let bytes = transitus_ssh::transport::keepalive_bytes(&payload)?;
+                        control
+                            .send(bytes)
+                            .await
+                            .map_err(|err| TransportError::Keepalive(err.to_string()))
+                    }
+                })),
             },
         ))
     }
@@ -797,11 +816,12 @@ pub struct SystemConnector {
 }
 
 impl SystemConnector {
-    fn profiles(&self) -> ProfileSet {
+    /// The profiles a connection uses; `keepalive` is the session's own keepalive profile.
+    fn profiles(&self, keepalive: Option<KeepaliveProfileId>) -> ProfileSet {
         self.env
             .data_dir
             .as_deref()
-            .map(ProfileSet::load)
+            .map(|dir| ProfileSet::load(dir, keepalive))
             .unwrap_or_default()
     }
 
@@ -821,13 +841,19 @@ impl SystemConnector {
         ChainConnector::new(Arc::new(AppChainEnv(shared))).with_probe(self.env.chain_probe.clone())
     }
 
-    fn launch_ssh(&self, ssh: &SshTarget, cols: u16, rows: u16) -> Result<Launch, String> {
+    fn launch_ssh(
+        &self,
+        ssh: &SshTarget,
+        keepalive: Option<KeepaliveProfileId>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Launch, String> {
         let username = ssh
             .username
             .clone()
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| "no username".to_owned())?;
-        let profiles = self.profiles();
+        let profiles = self.profiles(keepalive);
         let legacy = profiles.ssh_profile(ssh.algorithm_profile)?.legacy_report();
         let shared = self.shared(&username, profiles);
         let registry = self.env.auth.registry(&ssh.auth_method, ssh.credential);
@@ -899,10 +925,11 @@ impl SystemConnector {
         config: &transitus_core::model::TelnetSessionConfig,
         chain: Option<&ProxyChain>,
         username: Option<&str>,
+        keepalive_choice: Option<KeepaliveProfileId>,
         cols: u16,
         rows: u16,
     ) -> Result<Launch, String> {
-        let profiles = self.profiles();
+        let profiles = self.profiles(keepalive_choice);
         let keepalive_profile = profiles.keepalive.clone();
         let mut telnet = TelnetConfig::from_session(config);
         telnet.cols = cols;
@@ -915,7 +942,7 @@ impl SystemConnector {
                 profile,
                 KeepaliveHooks {
                     protocol: Some(transport.keepalive_hook()),
-                    custom_write: None,
+                    custom_write: Some(transport.custom_keepalive_hook()),
                 },
             )
         });
@@ -976,17 +1003,25 @@ fn serial_launch<B: PortBackend>(
 
 impl Connector for SystemConnector {
     fn chain_connector(&self, username: &str) -> Option<ChainConnector> {
-        Some(self.chain_connector(self.shared(username, self.profiles())))
+        Some(self.chain_connector(self.shared(username, self.profiles(None))))
     }
 
     fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String> {
+        let keepalive = spec.terminal.keepalive_profile;
         match &spec.target {
-            Target::Ssh(ssh) => self.launch_ssh(ssh, cols, rows),
+            Target::Ssh(ssh) => self.launch_ssh(ssh, keepalive, cols, rows),
             Target::Telnet {
                 config,
                 chain,
                 username,
-            } => self.launch_telnet(config, chain.as_ref(), username.as_deref(), cols, rows),
+            } => self.launch_telnet(
+                config,
+                chain.as_ref(),
+                username.as_deref(),
+                keepalive,
+                cols,
+                rows,
+            ),
             Target::Serial(serial) => Ok(self.launch_serial(serial)),
         }
     }
@@ -1043,6 +1078,60 @@ mod tests {
             "no vault: the stored password is not registered, the prompt is"
         );
         assert!(registry.signers().is_empty());
+    }
+
+    fn stored_keepalive(dir: &Path, name: &str) -> KeepaliveProfile {
+        let profile = KeepaliveProfile {
+            id: KeepaliveProfileId::random(),
+            name: name.into(),
+            protocol_keepalive: None,
+            protocol_keepalive_count_max: None,
+            tcp_keepalive: None,
+            custom: None,
+            schema_version: KeepaliveProfile::SCHEMA_VERSION,
+        };
+        TypedStore::<KeepaliveProfile>::open(dir, 1)
+            .expect("store")
+            .save(&profile)
+            .expect("save");
+        profile
+    }
+
+    #[test]
+    fn the_sessions_keepalive_profile_wins_over_the_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default = stored_keepalive(dir.path(), "default");
+        let chosen = stored_keepalive(dir.path(), "chosen");
+        FileDefaults::open(dir.path())
+            .expect("defaults")
+            .set_default::<KeepaliveProfile>(Some(default.id))
+            .expect("set");
+
+        assert_eq!(
+            ProfileSet::load(dir.path(), None).keepalive,
+            Some(default.clone())
+        );
+        assert_eq!(
+            ProfileSet::load(dir.path(), Some(chosen.id)).keepalive,
+            Some(chosen)
+        );
+        assert_eq!(
+            ProfileSet::load(dir.path(), Some(KeepaliveProfileId::random())).keepalive,
+            Some(default),
+            "a choice that is gone falls back to the default"
+        );
+    }
+
+    #[test]
+    fn a_session_choice_applies_without_a_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = stored_keepalive(dir.path(), "chosen");
+
+        assert_eq!(
+            ProfileSet::load(dir.path(), Some(chosen.id)).keepalive,
+            Some(chosen)
+        );
+        assert_eq!(ProfileSet::load(dir.path(), None).keepalive, None);
     }
 
     #[test]

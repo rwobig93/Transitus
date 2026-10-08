@@ -9,7 +9,7 @@ A profile is a named, reusable set of options. Transitus has four kinds: color, 
 | Profile | Can be created and edited | Used when a session connects |
 | --- | --- | --- |
 | SSH algorithms | Yes | Yes. A session picks one, or uses the default, or the built-in **Modern** set |
-| Keepalive | Yes | Yes for the protocol and TCP probes, from the default profile only. There is no per-session choice. The custom keepalive is not sent yet |
+| Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or uses the default. Serial sessions have no keepalive |
 | Color | Yes | Not yet implemented. Terminals take their colors from the app theme (see [Settings](settings.md#theme)) |
 | Highlight | Yes | Not yet implemented. Saved rules are tested in the editor but not applied to live terminals. See [Highlighting](highlighting.md) |
 
@@ -60,7 +60,7 @@ Keepalive stops idle connections from being dropped by firewalls and NAT. A prof
 
 SSH sessions use the protocol probe (`keepalive@openssh.com`) and the TCP probe, and give up when the server stops answering. Telnet sessions use the TCP probe and a Telnet NOP as the protocol probe. If the connection ends because the server stopped answering, the tab says so
 
-The custom keepalive can be edited and saved, but it is not yet implemented in connections: nothing sends the text or keys
+The custom keepalive is written to the session like typed input, only while you are not typing and the host is not sending. SSH sends it through the session channel. Telnet escapes it like typed input, so a carriage return is followed by a NUL unless the connection is in binary mode. A key name the app does not know sends nothing and leaves the connection open
 
 ## Color profiles
 

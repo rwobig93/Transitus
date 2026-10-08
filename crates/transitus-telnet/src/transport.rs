@@ -31,7 +31,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, PollSender};
 
-use transitus_proto::keepalive::{ProtocolKeepaliveHook, apply_tcp_keepalive};
+use transitus_proto::keepalive::{CustomKeepaliveHook, ProtocolKeepaliveHook, apply_tcp_keepalive};
 use transitus_proto::transport::{
     ConnectTarget, ErrorKind, Transport, TransportError, TransportEvent, TransportHalves,
     TransportState,
@@ -244,6 +244,30 @@ impl TelnetTransport {
                     .ok_or_else(|| TransportError::Keepalive("not connected".into()))?;
                 sender
                     .try_send(WriteCommand::Frame(vec![IAC, NOP]))
+                    .map_err(|error| TransportError::Keepalive(error.to_string()))
+            }
+        })
+    }
+
+    /// A hook writing a profile's custom keepalive payload as user input: encoded like typed
+    /// bytes (`IAC` doubled, `CR` per the negotiated mode) and queued as one frame, so it never
+    /// interleaves inside another write. An unknown key name is a miss, as is a queue that is
+    /// not connected or full. May be created before `connect`.
+    pub fn custom_keepalive_hook(&self) -> CustomKeepaliveHook {
+        let shared = self.shared.clone();
+        CustomKeepaliveHook::new(move |payload| {
+            let shared = shared.clone();
+            async move {
+                let bytes = payload
+                    .to_bytes()
+                    .map_err(|error| TransportError::Keepalive(error.to_string()))?;
+                let sender = shared
+                    .sender()
+                    .ok_or_else(|| TransportError::Keepalive("not connected".into()))?;
+                let mut frame = Vec::with_capacity(bytes.len() + bytes.len() / 8);
+                lock(&shared.session).encode_input(&bytes, &mut frame);
+                sender
+                    .try_send(WriteCommand::Frame(frame))
                     .map_err(|error| TransportError::Keepalive(error.to_string()))
             }
         })

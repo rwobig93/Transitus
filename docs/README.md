@@ -68,11 +68,10 @@ These parts exist in the code but are not available from the app yet, or are onl
 | Credential vault | The vault library is complete. The app has no create or unlock flow, so it runs without a vault and asks for passwords when connecting ([Vault](user/vault.md)) |
 | Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
 | Color and highlight profiles | Editable, with a preview and a test box, but not applied to terminals. Terminal colors follow the app theme ([Profiles](user/profiles.md)) |
-| Keepalive | Protocol and TCP probes use the default profile. The custom text or key keepalive is saved but not sent |
 | Forwarding | Port, X11 and agent forwarding are implemented in the SSH engine. No session setting, panel or script call enables them ([Forwarding](user/forwarding.md)) |
 | SCP | A stored `transfer_mode` selects it. The session dialog does not, and the file browser always needs SFTP ([SFTP](user/sftp.md)) |
 | Button bars | No editor. Bars are imported from, and exported to, the clipboard ([Button bars](user/button-bars.md)) |
-| Sessions | No stored SSH user name, no tag editor, no per-session keepalive or color. Session logging has no switch in the window |
+| Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |
 | RDP and VNC | RDP through a jump host or proxy is refused. VNC tabs are not restored with a saved layout, and VNC and RDP tabs are not reached by the send panel or button bars |
 | Settings | The theme choice offers only the built-in themes, and custom themes can only replace those by id |
 | Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |

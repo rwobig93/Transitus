@@ -9,7 +9,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
-use transitus_core::model::{KeepaliveProfile, KeepaliveProfileId};
+use transitus_core::model::{
+    CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence,
+};
 use transitus_proto::keepalive::{ActivityTracker, KeepaliveHooks, KeepaliveScheduler};
 use transitus_proto::lifecycle::TaskProbe;
 use transitus_proto::transport::{
@@ -393,6 +395,80 @@ async fn keepalive_scheduler_sends_iac_nop_on_the_configured_interval() {
 
     assert_eq!(read_exact(&mut session.server, 2).await, [IAC, NOP]);
     assert_eq!(read_exact(&mut session.server, 2).await, [IAC, NOP]);
+    drop(scheduler);
+}
+
+fn custom_keepalive_profile(payload: KeepaliveSequence) -> KeepaliveProfile {
+    KeepaliveProfile {
+        id: KeepaliveProfileId::random(),
+        name: "telnet custom".into(),
+        protocol_keepalive: None,
+        protocol_keepalive_count_max: None,
+        tcp_keepalive: None,
+        custom: Some(CustomKeepalive {
+            payload,
+            interval: Duration::from_millis(100),
+            idle_threshold: Duration::from_millis(100),
+        }),
+        schema_version: KeepaliveProfile::SCHEMA_VERSION,
+    }
+}
+
+fn custom_keepalive_scheduler(
+    transport: &TelnetTransport,
+    payload: KeepaliveSequence,
+) -> KeepaliveScheduler {
+    let hooks = KeepaliveHooks {
+        protocol: None,
+        custom_write: Some(transport.custom_keepalive_hook()),
+    };
+    KeepaliveScheduler::spawn(
+        custom_keepalive_profile(payload),
+        hooks,
+        Arc::new(ActivityTracker::new()),
+        broadcast::channel(8).0,
+        TaskProbe::new(),
+    )
+}
+
+#[tokio::test]
+async fn custom_keepalive_is_sent_as_user_input_after_the_idle_period() {
+    let mut session = connect().await;
+    let scheduler =
+        custom_keepalive_scheduler(&session.transport, KeepaliveSequence::Text("ka\r".into()));
+
+    // Outside BINARY mode a bare CR is followed by NUL, as for typed input.
+    assert_eq!(read_exact(&mut session.server, 4).await, b"ka\r\0");
+    assert_eq!(read_exact(&mut session.server, 4).await, b"ka\r\0");
+    drop(scheduler);
+}
+
+#[tokio::test]
+async fn custom_keepalive_follows_the_negotiated_binary_mode() {
+    let mut session = connect().await;
+    negotiate_everything(&mut session).await;
+    let scheduler = custom_keepalive_scheduler(
+        &session.transport,
+        KeepaliveSequence::Keys(vec!["Ctrl+C".into(), "Enter".into()]),
+    );
+
+    assert_eq!(read_exact(&mut session.server, 2).await, b"\x03\r");
+    drop(scheduler);
+}
+
+#[tokio::test]
+async fn custom_keepalive_with_an_unknown_key_sends_nothing_and_keeps_the_session() {
+    let mut session = connect().await;
+    let scheduler = custom_keepalive_scheduler(
+        &session.transport,
+        KeepaliveSequence::Keys(vec!["Hyper".into()]),
+    );
+
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    session.halves.writer.write_all(b"hi").await.unwrap();
+
+    assert_eq!(read_exact(&mut session.server, 2).await, b"hi");
+    assert_eq!(session.transport.state(), TransportState::Connected);
     drop(scheduler);
 }
 

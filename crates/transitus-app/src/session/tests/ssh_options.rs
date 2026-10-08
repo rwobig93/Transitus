@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use transitus_core::model::{
-    InlineAlgorithms, PortForwardSpec, ProtocolConfig, Session, SessionId, SshAuthMethod,
+    InlineAlgorithms, PortForwardSpec, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
     SshSessionConfig, SshSessionOptions, X11Mode, X11Settings,
 };
 use transitus_core::settings::ProxyMode;
@@ -20,27 +20,63 @@ use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, MODERN_PROFILE_I
 
 use super::{
     BarAction, ConnectSpec, ConnectionState, Harness, SshServer, TabId, Warning, bar, close_tab,
-    connect, is_connected, refusal, rules, saved, states_until, system_harness, wait_for_screen,
+    connect, is_connected, refusal, rules, saved, states_until, system_harness,
+    system_harness_with, wait_for_screen,
 };
 use crate::session::test_support::{FakeXServer, bounded, wait_until};
+use crate::session::transports::AlgorithmRules;
+
+/// A saved SSH session on `server` with `options`, optionally behind `proxy`.
+fn ssh_session(
+    name: &str,
+    server: &SshServer,
+    options: SshSessionOptions,
+    proxy: Option<ProxyRef>,
+) -> Session {
+    saved(
+        name,
+        ProtocolConfig::Ssh(SshSessionConfig {
+            host: "127.0.0.1".into(),
+            port: server.addr.port(),
+            auth_method: SshAuthMethod::Password,
+            proxy,
+            options,
+            ..SshSessionConfig::default()
+        }),
+    )
+}
 
 /// A saved SSH session on `server` with `options`, connecting as alice.
 fn spec_with(server: &SshServer, options: SshSessionOptions) -> ConnectSpec {
-    let config = ProtocolConfig::Ssh(SshSessionConfig {
-        host: "127.0.0.1".into(),
-        port: server.addr.port(),
-        auth_method: SshAuthMethod::Password,
-        options,
-        ..SshSessionConfig::default()
-    });
     ConnectSpec::from_session(
-        &saved("router", config),
+        &ssh_session("router", server, options, None),
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
         false,
     )
     .expect("spec")
     .with_username("alice")
+}
+
+/// The destination `inner` reached through the jump host `bastion`; both are the one test
+/// server and each keeps its own saved options.
+fn chain_spec(
+    server: &SshServer,
+    hop: SshSessionOptions,
+    destination: SshSessionOptions,
+) -> ConnectSpec {
+    let bastion = ssh_session("bastion", server, hop, None);
+    let inner = ssh_session(
+        "inner",
+        server,
+        destination,
+        Some(ProxyRef::Session(bastion.id)),
+    );
+    let store: HashMap<SessionId, Session> =
+        [(bastion.id, bastion), (inner.id, inner.clone())].into();
+    ConnectSpec::from_session(&inner, &store, &ProxyMode::System, false)
+        .expect("chain")
+        .with_username("alice")
 }
 
 fn forwarding(forwards: Vec<PortForwardSpec>) -> SshSessionOptions {
@@ -473,5 +509,116 @@ async fn a_custom_algorithm_set_cannot_bypass_the_admin_algorithm_policy() {
         .await,
         None,
         "without a policy the legacy custom set connects"
+    );
+}
+
+// ---- Jump-host chains: each hop keeps to its own saved session ----
+
+/// Why the chain did not start, or `None` when it connected.
+async fn chain_refusal(
+    server: &SshServer,
+    rules: AlgorithmRules,
+    spec: ConnectSpec,
+) -> Option<String> {
+    let mut h = system_harness_with(Some(server), FakeBackend::new(), rules);
+    let tab = connect(&mut h, spec);
+    let seen = states_until(&mut h, tab, |state| {
+        is_connected(state) || matches!(state, ConnectionState::Disconnected(_))
+    })
+    .await;
+    let refused = match seen.last() {
+        Some(ConnectionState::Disconnected(reason)) => Some(reason.text()),
+        _ => None,
+    };
+    close_tab(&mut h, tab);
+    refused
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jump_hops_agent_and_x11_options_never_reach_the_destination() {
+    let server = SshServer::start().await;
+    let x = FakeXServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let everything = SshSessionOptions {
+        agent_forwarding: true,
+        ..x11(X11Mode::Untrusted, format!("tcp:127.0.0.1:{}", x.port))
+    };
+
+    let tab = connected(
+        &mut h,
+        chain_spec(&server, everything.clone(), SshSessionOptions::default()),
+    )
+    .await;
+    wait_for_screen(&mut h, tab, "welcome").await;
+    assert!(logged(&server, "agent-req").is_empty(), "the hop's agent");
+    assert!(logged(&server, "x11-req:").is_empty(), "the hop's X11");
+    assert!(x.trust_levels().is_empty(), "the X server was not touched");
+    assert!(warnings(&h, tab).is_empty(), "{:?}", warnings(&h, tab));
+    close_tab(&mut h, tab);
+
+    let tab = connected(
+        &mut h,
+        chain_spec(&server, SshSessionOptions::default(), everything),
+    )
+    .await;
+    h.pump_until(|h| warnings(h, tab).contains(&Warning::Ssh(SshWarning::AgentForwardingEnabled)))
+        .await;
+    wait_until(|| !logged(&server, "x11-req:").is_empty()).await;
+    assert_eq!(logged(&server, "agent-req"), ["agent-req"], "once");
+    assert_eq!(logged(&server, "x11-req:").len(), 1, "once");
+    assert_eq!(x.trust_levels(), [1], "untrusted");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jump_hops_own_algorithm_set_is_subject_to_the_admin_policy() {
+    let server = SshServer::start().await;
+    let forbid_legacy = || {
+        rules(AlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: None,
+        })
+    };
+    let only_modern = || {
+        rules(AlgorithmPolicy {
+            forbid_legacy: false,
+            allowed_profiles: Some(vec![MODERN_PROFILE_ID]),
+        })
+    };
+    let legacy = || with_algorithms(custom(&AlgorithmProfile::legacy_network_gear()));
+    let modern = || with_algorithms(custom(&AlgorithmProfile::modern()));
+    // The destination is a plain session, so only the hop can be what the policy refuses.
+    let via = |hop: SshSessionOptions| chain_spec(&server, hop, SshSessionOptions::default());
+
+    let refused = chain_refusal(&server, forbid_legacy(), via(legacy()))
+        .await
+        .expect("a legacy set on the hop is refused");
+    assert!(
+        refused.contains("forbids legacy SSH algorithms")
+            && refused.contains(AlgorithmProfile::INLINE_NAME),
+        "{refused}"
+    );
+    let refused = chain_refusal(&server, only_modern(), via(modern()))
+        .await
+        .expect("a custom set on the hop is not a listed profile");
+    assert!(
+        refused.contains("does not allow SSH algorithm profile")
+            && refused.contains(AlgorithmProfile::INLINE_NAME),
+        "{refused}"
+    );
+
+    for (policy, label) in [
+        (forbid_legacy(), "forbid legacy"),
+        (only_modern(), "allowed list"),
+    ] {
+        assert_eq!(
+            chain_refusal(&server, policy, via(SshSessionOptions::default())).await,
+            None,
+            "{label}: a hop without a custom set still connects"
+        );
+    }
+    assert_eq!(
+        chain_refusal(&server, AlgorithmRules::default(), via(legacy())).await,
+        None,
+        "without a policy the hop's legacy set connects"
     );
 }

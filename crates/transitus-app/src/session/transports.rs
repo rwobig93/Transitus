@@ -322,6 +322,28 @@ const DEFAULT_KEYS: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
 /// OpenSSH's default security key files.
 const DEFAULT_SK_KEYS: [&str; 2] = ["id_ed25519_sk", "id_ecdsa_sk"];
 
+/// Test-only record, per thread, of the delegation flag of each Kerberos backend a registry
+/// built: a registry does not expose the backend's configuration.
+#[cfg(test)]
+struct DelegationLog;
+
+#[cfg(test)]
+thread_local! {
+    static DELEGATIONS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+impl DelegationLog {
+    fn record(backend: &KerberosBackend) {
+        DELEGATIONS.with_borrow_mut(|log| log.push(backend.config().delegate_credentials));
+    }
+
+    /// The flags recorded since the last call.
+    fn take() -> Vec<bool> {
+        DELEGATIONS.with_borrow_mut(std::mem::take)
+    }
+}
+
 /// Builds a session's (or a jump hop's) [`AuthRegistry`] from its configuration.
 #[derive(Clone)]
 pub struct AuthFactory {
@@ -360,10 +382,13 @@ impl AuthFactory {
     /// the ticket only when the session asks for it.
     pub fn kerberos(&self, delegate_credentials: bool) -> Option<KerberosBackend> {
         self.sources.kerberos.then(|| {
-            KerberosBackend::system(KerberosConfig {
+            let backend = KerberosBackend::system(KerberosConfig {
                 delegate_credentials,
                 ..KerberosConfig::default()
-            })
+            });
+            #[cfg(test)]
+            DelegationLog::record(&backend);
+            backend
         })
     }
 
@@ -1178,6 +1203,14 @@ impl Connector for SystemConnector {
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::model::{
+        FolderId, ProtocolConfig, Session, SessionId, SshSessionConfig, SshSessionOptions,
+        TerminalSettings, TransferMode, X11Settings,
+    };
+    use transitus_ssh::forward::ForwardPolicy;
+    use transitus_ssh::verifier::PinnedHostKeys;
+
+    use super::super::prompt::PromptHub;
     use super::*;
 
     #[test]
@@ -1406,6 +1439,182 @@ mod tests {
                 .ssh_profile(Some(SshConfigProfileId::random()))
                 .is_err(),
             "an unknown profile fails instead of falling back"
+        );
+    }
+
+    // ---- Jump hops and Kerberos delegation ----
+
+    fn connector(kerberos: bool, profiles: AlgorithmPolicy) -> SystemConnector {
+        SystemConnector {
+            env: ConnectEnv {
+                data_dir: None,
+                verifier: Arc::new(PinnedHostKeys::new([])),
+                prompter: Arc::new(PromptHub::new().0),
+                auth: factory(AuthSources {
+                    kerberos,
+                    ..AuthSources::prompts_only()
+                }),
+                serial_ports: SerialPorts::System,
+                chain_probe: ResourceProbe::new(),
+                rules: AlgorithmRules {
+                    profiles,
+                    ..AlgorithmRules::default()
+                },
+            },
+        }
+    }
+
+    fn saved_hop(options: SshSessionOptions) -> SshHop {
+        let session = Session {
+            id: SessionId::random(),
+            name: "bastion".into(),
+            folder: FolderId::random(),
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                host: "bastion.lan".into(),
+                options,
+                ..SshSessionConfig::default()
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
+        };
+        SshHop::from_session(&session).expect("an SSH session is a jump host")
+    }
+
+    /// What the chain's environment hands the connector for `hop`.
+    async fn hop_setup(
+        connector: &SystemConnector,
+        hop: &SshHop,
+    ) -> Result<SshHopSetup, HopSetupError> {
+        let env = AppChainEnv(connector.shared("alice", connector.profiles(None)));
+        env.ssh_hop(hop).await
+    }
+
+    #[tokio::test]
+    async fn a_jump_hop_never_forwards_the_agent_or_x11() {
+        let hop = saved_hop(SshSessionOptions {
+            agent_forwarding: true,
+            x11: X11Settings {
+                mode: X11Mode::Untrusted,
+                ..X11Settings::default()
+            },
+            ..SshSessionOptions::default()
+        });
+
+        let setup = hop_setup(&connector(false, AlgorithmPolicy::default()), &hop)
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+
+        assert!(!setup.config.agent_forwarding);
+        assert!(setup.config.forwarding_agent.is_none());
+        assert!(setup.config.inbound_channels.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_jump_hops_own_algorithm_set_is_validated_and_subject_to_the_admin_policy() {
+        let mut only_ctr = custom(&AlgorithmProfile::modern());
+        only_ctr.ciphers = vec!["aes256-ctr".into()];
+        let hop = |set: InlineAlgorithms| {
+            saved_hop(SshSessionOptions {
+                algorithm_override: Some(set),
+                ..SshSessionOptions::default()
+            })
+        };
+        let open = connector(false, AlgorithmPolicy::default());
+
+        let setup = hop_setup(&open, &hop(only_ctr))
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(setup.config.algorithms.cipher.len(), 1, "the hop's own set");
+
+        let forbid_legacy = connector(
+            false,
+            AlgorithmPolicy {
+                forbid_legacy: true,
+                allowed_profiles: None,
+            },
+        );
+        let legacy = hop(custom(&AlgorithmProfile::legacy_network_gear()));
+        let Err(refused) = hop_setup(&forbid_legacy, &legacy).await else {
+            panic!("a legacy set on a hop must be refused under forbid_legacy");
+        };
+        assert!(
+            refused.0.contains("forbids legacy SSH algorithms"),
+            "{refused}"
+        );
+
+        let only_modern = connector(
+            false,
+            AlgorithmPolicy {
+                forbid_legacy: false,
+                allowed_profiles: Some(vec![transitus_ssh::profile::MODERN_PROFILE_ID]),
+            },
+        );
+        let modern = hop(custom(&AlgorithmProfile::modern()));
+        let Err(refused) = hop_setup(&only_modern, &modern).await else {
+            panic!("a custom set on a hop is not a listed profile");
+        };
+        assert!(
+            refused.0.contains("does not allow SSH algorithm profile"),
+            "{refused}"
+        );
+    }
+
+    fn direct_target(delegate_credentials: bool) -> SshTarget {
+        SshTarget {
+            host: "127.0.0.1".into(),
+            port: 1,
+            username: Some("alice".into()),
+            auth_method: SshAuthMethod::Password,
+            credential: None,
+            algorithm_profile: None,
+            transfer_mode: TransferMode::default(),
+            chain: None,
+            options: SshSessionOptions {
+                delegate_credentials,
+                ..SshSessionOptions::default()
+            },
+            forward_policy: ForwardPolicy::LOOPBACK_ONLY,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_destinations_delegation_flag_reaches_the_registry() {
+        let connector = connector(true, AlgorithmPolicy::default());
+        DelegationLog::take();
+        for delegate in [true, false] {
+            let _launch = connector
+                .launch_ssh(&direct_target(delegate), None, 80, 24)
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(DelegationLog::take(), [delegate]);
+        }
+    }
+
+    // A hop follows its own saved session, not the destination; owner decision B49 may change
+    // that, flip this test with it.
+    #[tokio::test]
+    async fn a_jump_hops_delegation_flag_follows_its_own_saved_session() {
+        let connector = connector(true, AlgorithmPolicy::default());
+        DelegationLog::take();
+        for delegate in [true, false] {
+            let hop = saved_hop(SshSessionOptions {
+                delegate_credentials: delegate,
+                ..SshSessionOptions::default()
+            });
+            hop_setup(&connector, &hop)
+                .await
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(DelegationLog::take(), [delegate]);
+        }
+        let ad_hoc = SshHop::ad_hoc("bastion.lan", 22);
+        hop_setup(&connector, &ad_hoc)
+            .await
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            DelegationLog::take(),
+            [false],
+            "no saved session, no delegation"
         );
     }
 }

@@ -39,6 +39,7 @@ Saving is blocked while a row has a problem, and the message appears under that 
 ## How forwards behave
 
 - **Loopback by default.** Local and dynamic forwards listen on `127.0.0.1` unless the row says otherwise. Listening on other addresses needs **Allow connections from other machines** on that row and is refused when the administrator policy forbids it. When it is allowed, the session shows a warning that the forward is reachable from other machines
+- **Remote forwards and the server.** A remote forward bound to `localhost` can still be exposed to other machines by a server configured with `GatewayPorts yes`; that is a server setting outside Transitus's control
 - **Remote forwards are matched.** Only connections that match a forward the client requested are accepted. Every other channel the server opens is rejected
 - **SOCKS5 is parsed defensively.** The dynamic forward's handshake is bounded and fails closed
 - **Limits.** Each forward carries at most 256 simultaneous connections and bounds the SOCKS handshake and the connect to the local target of a remote forward to 10 seconds each

@@ -58,9 +58,9 @@ use transitus_core::settings::{EffectiveSettings, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Credentials, DEFAULT_KEYBOARD_LAYOUT, DesktopLayout, Dialer,
-    FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv,
-    TrustDecision, TrustPrompter, UntrustedCertificate,
+    BoxFuture, CertificateTrust, Credentials, DesktopLayout, Dialer, FilePinStore, MultiMonitor,
+    RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv, TrustDecision, TrustPrompter,
+    UntrustedCertificate,
 };
 use transitus_vault::{EntryKind, Vault};
 
@@ -68,6 +68,7 @@ use self::channels::TabChannels;
 use self::monitor_picker::{MonitorChoice, MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use crate::dialogs;
+use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::connect::{ConnectionState, SessionConnection};
@@ -290,6 +291,8 @@ struct Entry {
     /// open.
     monitors: Option<MonitorSetup>,
     group: Option<MonitorGroup>,
+    /// The KLID announced to the server and given to the displays' input mappers.
+    keyboard_layout: u32,
     /// Clipboard and shared folder (7-4), set when the session starts.
     channels: TabChannels,
     _guard: Option<LiveGuard>,
@@ -534,10 +537,12 @@ impl RdpSessions {
                 placement.tab
             }
         };
+        // Read once per session; the server keeps the layout it is told until the next connect.
+        let keyboard_layout = KeyboardLayoutChoice::detect().klid;
         if let Some(display) = display(windows, tab) {
             display
                 .input_mut()
-                .set_keyboard_layout(Some(KeyboardLayout(DEFAULT_KEYBOARD_LAYOUT)));
+                .set_keyboard_layout(Some(KeyboardLayout(keyboard_layout)));
         }
         let previous = self.entries.remove(&tab);
         // 7-3: the previous session's monitor windows go with it.
@@ -556,6 +561,7 @@ impl RdpSessions {
             reason: None,
             monitors,
             group: None,
+            keyboard_layout,
             channels: TabChannels::default(),
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
@@ -617,6 +623,8 @@ impl RdpSessions {
         let target = &entry.target;
         let mut config = RdpConfig::new(target.host.clone(), target.port, credentials);
         config.security = target.security;
+        let keyboard_layout = entry.keyboard_layout;
+        config.keyboard_layout = keyboard_layout;
         if let Some(request) = entry.request {
             config.desktop = DesktopLayout::from_request(request, target.scale_percent);
         }
@@ -652,7 +660,7 @@ impl RdpSessions {
                 for display in windows.monitor_displays_mut(group) {
                     display
                         .input_mut()
-                        .set_keyboard_layout(Some(KeyboardLayout(DEFAULT_KEYBOARD_LAYOUT)));
+                        .set_keyboard_layout(Some(KeyboardLayout(keyboard_layout)));
                 }
                 entry.group = Some(group);
                 task

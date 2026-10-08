@@ -9,6 +9,7 @@ mod chrome_keys;
 #[cfg(test)]
 mod contrast;
 mod dialogs;
+mod keyboard_layout;
 mod layout;
 mod monitor_windows;
 mod monitors;

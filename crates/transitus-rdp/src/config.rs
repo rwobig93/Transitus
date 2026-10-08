@@ -78,7 +78,8 @@ pub struct RdpConfig {
     pub credentials: Credentials,
     /// The desktop to ask for at connect time; later changes go through display control.
     pub desktop: DesktopLayout,
-    /// Windows keyboard layout identifier (KLID) announced to the server.
+    /// Windows keyboard layout identifier (KLID) announced to the server; the app sets the
+    /// local layout, [`DEFAULT_KEYBOARD_LAYOUT`] stands when it is unknown.
     pub keyboard_layout: u32,
     /// This computer's name as the server shows it; cut to 15 characters.
     pub client_name: String,

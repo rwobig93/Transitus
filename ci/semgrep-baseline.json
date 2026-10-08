@@ -82,6 +82,7 @@
       "informational": true,
       "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
+        "crates/transitus-app/src/keyboard_layout/windows.rs": 2,
         "crates/transitus-app/src/monitors/windows.rs": 5,
         "crates/transitus-app/src/os_contrast/windows.rs": 2,
         "crates/transitus-rdp/src/channels/drive/windows.rs": 6,

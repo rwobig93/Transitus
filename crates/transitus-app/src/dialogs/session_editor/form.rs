@@ -17,6 +17,7 @@ use transitus_ssh::algorithms::AlgorithmKind;
 
 use super::general::{GeneralForm, JumpDraft};
 use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
+use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
 use super::terminal::TerminalEdit;
@@ -34,6 +35,12 @@ pub enum FieldId {
     Port,
     Credential,
     Jump,
+    JumpSession,
+    ProxyHost,
+    ProxyPort,
+    ProxyUser,
+    ProxyCredential,
+    ProxyVersion,
     TerminalColor,
     TerminalHighlight,
     TerminalKeepalive,
@@ -88,11 +95,31 @@ impl FieldId {
                 | Self::Port
                 | Self::Credential
                 | Self::Jump
+                | Self::JumpSession
+                | Self::ProxyHost
+                | Self::ProxyPort
+                | Self::ProxyUser
+                | Self::ProxyCredential
+                | Self::ProxyVersion
                 | Self::TerminalColor
                 | Self::TerminalHighlight
                 | Self::TerminalKeepalive
                 | Self::SessionLogging
         )
+    }
+
+    /// The field whose lock covers this one: the fields below the "connect through" choice are
+    /// locked with it.
+    const fn lock_owner(self) -> Self {
+        match self {
+            Self::JumpSession
+            | Self::ProxyHost
+            | Self::ProxyPort
+            | Self::ProxyUser
+            | Self::ProxyCredential
+            | Self::ProxyVersion => Self::Jump,
+            other => other,
+        }
     }
 }
 
@@ -134,7 +161,7 @@ impl FieldPolicy {
 
     /// Whether `field` may be edited, validated and written.
     pub fn allows(&self, field: FieldId) -> bool {
-        !self.locked.contains(&field)
+        !self.locked.contains(&field.lock_owner())
     }
 }
 
@@ -150,6 +177,12 @@ pub enum ErrorKind {
     JumpSelf,
     JumpMissing,
     JumpLoop,
+    ProxyHostEmpty,
+    ProxyHostInvalid,
+    ProxyPortInvalid,
+    ProxyUserInvalid,
+    /// A SOCKS4 or SOCKS4a proxy carries no password.
+    ProxyCredentialWithSocks4,
     TerminalTypeInvalid,
     DeviceInvalid,
     BaudRateInvalid,
@@ -187,6 +220,11 @@ pub enum Edit {
     Port(String),
     Credential(Option<CredentialRef>),
     Jump(JumpDraft),
+    /// The kind of hop to connect through; a proxy draft already typed carries over between the
+    /// HTTP and SOCKS kinds.
+    JumpKind(JumpKind),
+    /// A field of the HTTP or SOCKS proxy hop.
+    Proxy(ProxyEdit),
     /// A terminal choice of the General tab (SSH, Telnet and serial).
     Terminal(TerminalEdit),
     /// A field of the protocol tab.
@@ -202,7 +240,8 @@ impl Edit {
             Self::Host(_) => FieldId::Host,
             Self::Port(_) => FieldId::Port,
             Self::Credential(_) => FieldId::Credential,
-            Self::Jump(_) => FieldId::Jump,
+            Self::Jump(_) | Self::JumpKind(_) => FieldId::Jump,
+            Self::Proxy(edit) => edit.field(),
             Self::Terminal(edit) => edit.field(),
             Self::Protocol(edit) => edit.field(),
         }
@@ -317,6 +356,8 @@ impl SessionForm {
             Edit::Port(value) => self.general.port = value,
             Edit::Credential(credential) => self.general.credential = credential,
             Edit::Jump(jump) => self.general.jump = jump,
+            Edit::JumpKind(kind) => self.general.set_jump_kind(kind),
+            Edit::Proxy(edit) => self.general.jump.edit_proxy(edit),
             Edit::Terminal(edit) => self.general.terminal.edit(edit),
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }

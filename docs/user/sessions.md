@@ -27,7 +27,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
 | Credential | all | A vault credential, or none. See [Vault](vault.md) |
-| Jump host | SSH, Telnet, RDP, VNC | Another saved session to connect through. A loop is refused. An RDP session with a jump host or proxy is not connected: RDP through a jump host is not available yet |
+| Connect through | SSH, Telnet, RDP, VNC | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies). An RDP session with a jump host or proxy is not connected: RDP through a jump host is not available yet |
 | Authentication | SSH | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
 | Algorithm profile | SSH | **Use default** or a saved [SSH algorithm profile](profiles.md) |
 | Custom algorithms | SSH | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
@@ -39,7 +39,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
 
-An administrator policy can lock the jump host field (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host is ignored when it connects and only the administrator's proxy applies
+An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host is ignored when it connects and only the administrator's proxy applies
 
 ## Open, reconnect and close
 
@@ -102,7 +102,12 @@ Sessions use the default [keepalive profile](profiles.md) if one is set. There i
 
 ### Jump hosts and proxies
 
-Choosing a **Jump host** connects through that saved session first, like OpenSSH `ProxyJump`. The jump host can itself have a jump host, so a chain can have several hops, and each hop verifies its own host key. A session can also carry an HTTP CONNECT or SOCKS proxy in its stored data; the dialog does not edit those and shows them as **Configured proxy (kept as is)**. A loop is detected before anything connects
+**Connect through** chooses the hop a session reaches its host by:
+
+- **Another session** connects through that saved session first, like OpenSSH `ProxyJump`. A filter box narrows the list by name or host. The jump host can itself have a jump host, so a chain can have several hops, and each hop verifies its own host key. A loop is refused
+- **HTTP proxy** and **SOCKS proxy** connect through a proxy server. Enter its host and port (defaults 8080 and 1080), an optional user name, and an optional vault credential holding the password. The password is never stored in the session; only the credential is referenced. A SOCKS proxy has a version: **SOCKS 5** (default), **SOCKS 4a** or **SOCKS 4**. SOCKS 4 and 4a send a user name but no password, so a credential is refused for them. The user name is at most 255 bytes without control characters
+
+A proxy stored by an earlier version opens in these fields and saves unchanged. Switching between the two proxy kinds keeps the host, port and user name
 
 ## Telnet
 

@@ -39,6 +39,7 @@ mod form;
 mod general;
 mod profiles;
 mod protocol_tabs;
+mod proxy_hop;
 mod ssh_algorithms;
 mod ssh_forwarding;
 mod state;
@@ -67,6 +68,7 @@ use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked, underlined};
 pub use self::form::FieldId;
 pub use self::form::{ErrorKind, FieldPolicy};
 pub use self::protocol_tabs::ProtocolKind;
+pub use self::proxy_hop::JumpKind;
 pub use self::ssh_forwarding::{ForwardKind, ForwardProblem};
 pub use self::store::{EditorError, SessionInfo};
 
@@ -892,13 +894,13 @@ mod tests {
         assert_eq!(
             ssh,
             rdp + 4,
-            "profiles x3 and logging come after the jump host"
+            "profiles x3 and logging come after the connect-through choice"
         );
         assert_eq!(telnet, ssh);
         assert_eq!(
             serial,
-            ssh - 4,
-            "no host, port or jump host (its filter and its picker), but the terminal group"
+            ssh - 3,
+            "no host, port or connect-through choice, but the terminal group"
         );
 
         let mut ui = view(&editor);
@@ -909,6 +911,60 @@ mod tests {
             seen.push(ui.focused_position().expect("something has focus"));
         }
         assert_eq!(seen, (0..order.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn tab_reaches_every_field_of_each_connect_through_kind() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let direct = view(&editor).focusables().len();
+
+        // (kind, fields below the choice): the filter (the picker has no session to offer here); host, port, user, credential; and
+        // the SOCKS version as well.
+        for (kind, extra) in [
+            (JumpKind::Session, 1),
+            (JumpKind::Http, 4),
+            (JumpKind::Socks, 5),
+        ] {
+            let _ = editor.update(Message::Edit(Edit::JumpKind(kind)));
+            let mut ui = view(&editor);
+            let order = ui.focusables();
+            assert_eq!(order.len(), direct + extra, "{kind:?}");
+
+            let mut seen = Vec::new();
+            for _ in 0..order.len() {
+                ui.tab();
+                seen.push(ui.focused_position().expect("something has focus"));
+            }
+            assert_eq!(seen, (0..order.len()).collect::<Vec<_>>(), "{kind:?}");
+        }
+        let _ = editor.update(Message::Edit(Edit::JumpKind(JumpKind::Direct)));
+        assert_eq!(view(&editor).focusables().len(), direct);
+    }
+
+    #[test]
+    fn a_locked_connect_through_choice_shows_no_fields() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editor = SessionEditor::default();
+        editor.set_data_dir(dir.path());
+        let policy = FieldPolicy::locking([FieldId::Jump]);
+        let _load = editor.open_new(Some(lab.id), Vec::new(), policy, None);
+        loaded(&mut editor, &store, None);
+        let locked = view(&editor).focusables().len();
+        let _ = editor.update(Message::Edit(Edit::JumpKind(JumpKind::Http)));
+
+        assert!(
+            !editor.state().expect("ready").form().is_dirty(),
+            "the locked choice refuses the edit"
+        );
+        assert_eq!(view(&editor).focusables().len(), locked);
+        let (_dir, open) = ready_editor(&lab);
+        assert_eq!(
+            view(&open).focusables().len(),
+            locked + 1,
+            "only the choice itself differs"
+        );
     }
 
     #[test]

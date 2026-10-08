@@ -10,26 +10,28 @@
 //! The vault holds no display names, and this dialog never decrypts an entry, so no secret is
 //! read, shown or logged; the secret is fetched at connect time.
 //!
-//! # Jump host
+//! # Connecting through
 //!
-//! The picker lists the chosen session and at most `MAX_JUMP_SESSIONS` of the other saved
-//! sessions, narrowed by a filter box on name or host. Choosing one that is this session, that no
-//! longer exists, or whose own chain of jump hosts leads back here is refused
-//! ([`ErrorKind::JumpSelf`], [`ErrorKind::JumpMissing`], [`ErrorKind::JumpLoop`]). An HTTP or
-//! SOCKS proxy already stored on the session is kept as it is ([`JumpDraft::Kept`]) and can be
-//! replaced by a jump host or cleared, but not edited here.
+//! A session connects directly, through another saved session (a jump host) or through an HTTP or
+//! SOCKS proxy ([`JumpDraft`]); the proxy hop is edited by [`super::proxy_hop`] and its password
+//! is a vault credential. The session picker lists the chosen session and at most
+//! `MAX_JUMP_SESSIONS` of the other saved sessions, narrowed by a filter box on name or host.
+//! Choosing one that is this session, that no longer exists, or whose own chain of jump hosts
+//! leads back here is refused ([`ErrorKind::JumpSelf`], [`ErrorKind::JumpMissing`],
+//! [`ErrorKind::JumpLoop`]).
 
 use std::net::Ipv6Addr;
 
 use iced::Element;
 use iced::widget::{column, text, text_input};
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId,
+    CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SocksVersion,
 };
 
 use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
+use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
 use super::store::{EditorContext, References, SessionInfo, jump_loops};
 use super::terminal::{self, TerminalForm};
 use super::{Message, NAME_ID};
@@ -40,15 +42,87 @@ use crate::strings;
 /// The longest host name DNS allows.
 const MAX_HOST_LEN: usize = 253;
 
-/// The jump host choice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the session connects through.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JumpDraft {
     /// Connect directly.
     None,
+    /// "Another session" is chosen but no session is yet; refused when saving.
+    Unchosen,
     /// Jump through this saved session.
     Session(SessionId),
-    /// Keep the HTTP or SOCKS proxy the stored session has (`GeneralForm::kept_proxy`).
-    Kept,
+    /// Through an HTTP CONNECT proxy.
+    Http(ProxyDraft),
+    /// Through a SOCKS proxy of this version.
+    Socks(ProxyDraft, SocksVersion),
+}
+
+impl JumpDraft {
+    pub fn kind(&self) -> JumpKind {
+        match self {
+            Self::None => JumpKind::Direct,
+            Self::Unchosen | Self::Session(_) => JumpKind::Session,
+            Self::Http(_) => JumpKind::Http,
+            Self::Socks(..) => JumpKind::Socks,
+        }
+    }
+
+    fn of(proxy: Option<&ProxyRef>) -> Self {
+        match proxy {
+            None => Self::None,
+            Some(ProxyRef::Session(id)) => Self::Session(*id),
+            Some(ProxyRef::Http {
+                host,
+                port,
+                credential,
+                username,
+            }) => Self::Http(ProxyDraft::stored(
+                host,
+                *port,
+                username.as_deref(),
+                *credential,
+            )),
+            Some(ProxyRef::Socks {
+                host,
+                port,
+                credential,
+                username,
+                version,
+            }) => Self::Socks(
+                ProxyDraft::stored(host, *port, username.as_deref(), *credential),
+                *version,
+            ),
+        }
+    }
+
+    /// The proxy hop's draft, with its SOCKS version for a SOCKS hop.
+    pub fn proxy(&self) -> Option<(&ProxyDraft, Option<SocksVersion>)> {
+        match self {
+            Self::Http(draft) => Some((draft, None)),
+            Self::Socks(draft, version) => Some((draft, Some(*version))),
+            _ => None,
+        }
+    }
+
+    /// Applies an edit to the proxy hop; nothing happens while the draft is no proxy.
+    pub fn edit_proxy(&mut self, edit: ProxyEdit) {
+        match (self, edit) {
+            (Self::Socks(_, version), ProxyEdit::Version(chosen)) => *version = chosen,
+            (Self::Http(draft) | Self::Socks(draft, _), edit) => draft.edit(edit),
+            _ => {}
+        }
+    }
+
+    /// The value the stored session gets, or `None` while the draft cannot be stored yet.
+    fn stored(&self) -> Option<Option<ProxyRef>> {
+        match self {
+            Self::None => Some(None),
+            Self::Unchosen => None,
+            Self::Session(id) => Some(Some(ProxyRef::Session(*id))),
+            Self::Http(draft) => draft.to_ref(None).map(Some),
+            Self::Socks(draft, version) => draft.to_ref(Some(*version)).map(Some),
+        }
+    }
 }
 
 /// The General tab's draft.
@@ -63,8 +137,6 @@ pub struct GeneralForm {
     pub credential: Option<CredentialRef>,
     pub jump: JumpDraft,
     pub terminal: TerminalForm,
-    /// The stored session's HTTP or SOCKS proxy, if it has one; see [`JumpDraft::Kept`].
-    kept_proxy: Option<ProxyRef>,
 }
 
 impl GeneralForm {
@@ -80,18 +152,12 @@ impl GeneralForm {
             credential: None,
             jump: JumpDraft::None,
             terminal: TerminalForm::default(),
-            kept_proxy: None,
         }
     }
 
     pub fn from_session(session: &Session) -> Self {
         let protocol = ProtocolKind::of(&session.protocol);
         let (host, port) = read_endpoint(&session.protocol);
-        let (jump, kept_proxy) = match session.protocol.proxy() {
-            None => (JumpDraft::None, None),
-            Some(ProxyRef::Session(id)) => (JumpDraft::Session(*id), None),
-            Some(other) => (JumpDraft::Kept, Some(other.clone())),
-        };
         Self {
             name: session.name.clone(),
             folder: Some(session.folder),
@@ -99,15 +165,35 @@ impl GeneralForm {
             host,
             port,
             credential: session.protocol.credential(),
-            jump,
+            jump: JumpDraft::of(session.protocol.proxy()),
             terminal: TerminalForm::from_session(session),
-            kept_proxy,
         }
     }
 
-    /// Whether a proxy that is neither a jump host nor nothing is stored.
-    pub fn has_kept_proxy(&self) -> bool {
-        self.kept_proxy.is_some()
+    /// Changes what the session connects through. A proxy already typed carries over between
+    /// HTTP and SOCKS, the port following the default of the new kind; any other change starts
+    /// the new kind empty.
+    pub fn set_jump_kind(&mut self, kind: JumpKind) {
+        let old = self.jump.kind();
+        if old == kind {
+            return;
+        }
+        let carried = self.jump.proxy().map(|(draft, _)| {
+            let mut draft = draft.clone();
+            draft.follow_port(old, kind);
+            draft
+        });
+        let version = match &self.jump {
+            JumpDraft::Socks(_, version) => *version,
+            _ => SocksVersion::default(),
+        };
+        let draft = || carried.clone().unwrap_or_else(|| ProxyDraft::blank(kind));
+        self.jump = match kind {
+            JumpKind::Direct => JumpDraft::None,
+            JumpKind::Session => JumpDraft::Unchosen,
+            JumpKind::Http => JumpDraft::Http(draft()),
+            JumpKind::Socks => JumpDraft::Socks(draft(), version),
+        };
     }
 
     /// Changes the protocol. A port still at the old protocol's default follows to the new
@@ -167,15 +253,24 @@ impl GeneralForm {
             if policy.allows(FieldId::Port) && self.port_number().is_none() {
                 report(FieldId::Port, ErrorKind::PortInvalid);
             }
-            if policy.allows(FieldId::Jump)
-                && let JumpDraft::Session(jump) = self.jump
-            {
-                if jump == id {
-                    report(FieldId::Jump, ErrorKind::JumpSelf);
-                } else if !refs.has_session(jump) {
-                    report(FieldId::Jump, ErrorKind::JumpMissing);
-                } else if jump_loops(id, jump, refs) {
-                    report(FieldId::Jump, ErrorKind::JumpLoop);
+            if policy.allows(FieldId::Jump) {
+                match self.jump {
+                    JumpDraft::Unchosen => report(FieldId::JumpSession, ErrorKind::JumpMissing),
+                    JumpDraft::Session(jump) if jump == id => {
+                        report(FieldId::JumpSession, ErrorKind::JumpSelf);
+                    }
+                    JumpDraft::Session(jump) if !refs.has_session(jump) => {
+                        report(FieldId::JumpSession, ErrorKind::JumpMissing);
+                    }
+                    JumpDraft::Session(jump) if jump_loops(id, jump, refs) => {
+                        report(FieldId::JumpSession, ErrorKind::JumpLoop);
+                    }
+                    _ => {}
+                }
+                if let Some((draft, version)) = self.jump.proxy() {
+                    for error in draft.errors(version) {
+                        report(error.field, error.kind);
+                    }
                 }
             }
         }
@@ -211,12 +306,9 @@ impl GeneralForm {
         }
         if policy.allows(FieldId::Jump)
             && let Some(proxy) = endpoint.proxy
+            && let Some(stored) = self.jump.stored()
         {
-            *proxy = match self.jump {
-                JumpDraft::None => None,
-                JumpDraft::Session(id) => Some(ProxyRef::Session(id)),
-                JumpDraft::Kept => self.kept_proxy.clone(),
-            };
+            *proxy = stored;
         }
         self.terminal.apply(session, self.protocol, policy);
     }
@@ -229,7 +321,7 @@ fn port_text(port: Option<u16>) -> String {
 /// Why `raw` cannot be a host: empty, too long, or holding whitespace, control characters or
 /// the separators of URLs and `user@host` entries. A colon is only accepted in an IPv6
 /// address, because the port is a field of its own.
-fn host_error(raw: &str) -> Option<ErrorKind> {
+pub(super) fn host_error(raw: &str) -> Option<ErrorKind> {
     let host = raw.trim();
     if host.is_empty() {
         return Some(ErrorKind::HostEmpty);
@@ -335,25 +427,15 @@ pub struct JumpChoices {
     pub hidden: usize,
 }
 
-/// The jump host choices: direct, the kept proxy if the session has one, the chosen session,
-/// and the other saved sessions whose name or host contains `filter`, up to
-/// [`MAX_JUMP_SESSIONS`] sessions in all.
+/// The jump host choices: the chosen session and the other saved sessions whose name or host
+/// contains `filter`, up to [`MAX_JUMP_SESSIONS`] sessions in all.
 pub fn jump_options(
     form: &GeneralForm,
     id: SessionId,
     context: &EditorContext,
     filter: &str,
 ) -> JumpChoices {
-    let mut options = vec![Choice {
-        value: JumpDraft::None,
-        label: strings::EDITOR_NO_JUMP.to_owned(),
-    }];
-    if form.has_kept_proxy() {
-        options.push(Choice {
-            value: JumpDraft::Kept,
-            label: strings::EDITOR_JUMP_KEPT_PROXY.to_owned(),
-        });
-    }
+    let mut options = Vec::new();
     let choice = |session: &SessionInfo| Choice {
         value: JumpDraft::Session(session.id),
         label: strings::session_option_label(&session.name, &session.host),
@@ -513,39 +595,7 @@ pub fn view<'a>(
     }
 
     if is_network {
-        let jumps = jump_options(general, form.id(), context, jump_filter);
-        let hidden = jumps.hidden;
-        let shown_jump = jumps
-            .options
-            .iter()
-            .find(|choice| choice.value == general.jump)
-            .map(|choice| choice.label.clone())
-            .unwrap_or_default();
-        let current_jump = general.jump;
-        let filter = jump_filter.to_owned();
-        content = content.push(fields.row(
-            FieldId::Jump,
-            strings::EDITOR_LABEL_JUMP,
-            shown_jump,
-            move || {
-                column![
-                    text_input(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
-                        .on_input(Message::JumpFilter),
-                    choice_list(jumps.options, Some(&current_jump), |v| {
-                        Message::Edit(Edit::Jump(v))
-                    }),
-                ]
-                .spacing(4)
-                .into()
-            },
-        ));
-        if hidden > 0 && form.field_state(FieldId::Jump) == RowState::Editable {
-            content = content.push(
-                text(strings::editor_jump_more(hidden))
-                    .size(12)
-                    .style(crate::theme::secondary_text),
-            );
-        }
+        content = content.push(connect_through(fields, context, jump_filter));
     }
 
     if TerminalForm::applies_to(general.protocol) {
@@ -553,6 +603,83 @@ pub fn view<'a>(
     }
 
     content.into()
+}
+
+/// The "connect through" choice and, below it, the fields of the chosen kind. A locked choice
+/// shows a one-line summary and no fields.
+fn connect_through<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+    jump_filter: &str,
+) -> Element<'a, Message> {
+    let form = fields.form;
+    let general = form.general();
+    let kind = general.jump.kind();
+    let kinds: Vec<Choice<JumpKind>> = JumpKind::ALL
+        .into_iter()
+        .map(|value| Choice {
+            value,
+            label: strings::jump_kind_label(value).to_owned(),
+        })
+        .collect();
+    let jumps = jump_options(general, form.id(), context, jump_filter);
+    let detail = match (&general.jump, general.jump.proxy()) {
+        (_, Some((draft, _))) => format!("{}:{}", draft.host, draft.port),
+        (JumpDraft::Session(selected), None) => jumps
+            .options
+            .iter()
+            .find(|choice| choice.value == JumpDraft::Session(*selected))
+            .map(|choice| choice.label.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let mut block = column![fields.row(
+        FieldId::Jump,
+        strings::EDITOR_LABEL_JUMP,
+        strings::editor_jump_summary(kind, &detail),
+        move || choice_list(kinds, Some(&kind), |v| Message::Edit(Edit::JumpKind(v))),
+    )]
+    .spacing(10);
+    if form.field_state(FieldId::Jump) != RowState::Editable {
+        return block.into();
+    }
+
+    match &general.jump {
+        JumpDraft::None => {}
+        JumpDraft::Unchosen | JumpDraft::Session(_) => {
+            let hidden = jumps.hidden;
+            let current = general.jump.clone();
+            let filter = jump_filter.to_owned();
+            block = block.push(fields.row(
+                FieldId::JumpSession,
+                strings::EDITOR_LABEL_JUMP_SESSION,
+                detail,
+                move || {
+                    column![
+                        text_input(strings::EDITOR_JUMP_FILTER_PLACEHOLDER, &filter)
+                            .on_input(Message::JumpFilter),
+                        choice_list(jumps.options, Some(&current), |v| {
+                            Message::Edit(Edit::Jump(v))
+                        }),
+                    ]
+                    .spacing(4)
+                    .into()
+                },
+            ));
+            if hidden > 0 {
+                block = block.push(
+                    text(strings::editor_jump_more(hidden))
+                        .size(12)
+                        .style(crate::theme::secondary_text),
+                );
+            }
+        }
+        JumpDraft::Http(draft) => block = block.push(proxy_hop::view(fields, context, draft, None)),
+        JumpDraft::Socks(draft, version) => {
+            block = block.push(proxy_hop::view(fields, context, draft, Some(*version)));
+        }
+    }
+    block.into()
 }
 
 #[cfg(test)]
@@ -710,7 +837,7 @@ mod tests {
 
         assert_eq!(
             found,
-            vec![FormError::new(FieldId::Jump, ErrorKind::JumpSelf)]
+            vec![FormError::new(FieldId::JumpSession, ErrorKind::JumpSelf)]
         );
     }
 
@@ -727,7 +854,7 @@ mod tests {
 
         assert_eq!(
             found,
-            vec![FormError::new(FieldId::Jump, ErrorKind::JumpLoop)]
+            vec![FormError::new(FieldId::JumpSession, ErrorKind::JumpLoop)]
         );
     }
 
@@ -738,7 +865,7 @@ mod tests {
 
         assert_eq!(
             errors(&form, &refs),
-            vec![FormError::new(FieldId::Jump, ErrorKind::JumpMissing)]
+            vec![FormError::new(FieldId::JumpSession, ErrorKind::JumpMissing)]
         );
     }
 
@@ -775,23 +902,231 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_http_proxy_survives_a_round_trip_unless_replaced() {
-        let proxy = ProxyRef::http("proxy.example", 3128, None);
+    fn a_stored_http_proxy_loads_into_its_fields_and_saves_unchanged() {
+        let credential = CredentialRef::random();
+        let proxy = ProxyRef::Http {
+            host: "proxy.example".to_owned(),
+            port: 3128,
+            credential: Some(credential),
+            username: Some("svc-net".to_owned()),
+        };
         let stored = stored_ssh(Some(proxy.clone()), None);
         let mut form = GeneralForm::from_session(&stored);
-        assert_eq!(form.jump, JumpDraft::Kept);
+        let JumpDraft::Http(draft) = &form.jump else {
+            panic!("an http draft, got {:?}", form.jump);
+        };
+        assert_eq!(draft.host, "proxy.example");
+        assert_eq!(draft.port, "3128");
+        assert_eq!(draft.username, "svc-net");
+        assert_eq!(draft.credential, Some(credential));
 
         let mut saved = stored.clone();
         form.apply(&mut saved, &FieldPolicy::default());
-        assert_eq!(saved.protocol.proxy(), Some(&proxy));
+        assert_eq!(saved, stored);
 
         form.jump = JumpDraft::None;
         form.apply(&mut saved, &FieldPolicy::default());
         assert_eq!(saved.protocol.proxy(), None);
+    }
 
-        form.jump = JumpDraft::Kept;
+    #[test]
+    fn a_stored_socks_proxy_keeps_its_version_and_user_name() {
+        for version in [SocksVersion::V5, SocksVersion::V4, SocksVersion::V4a] {
+            let proxy = ProxyRef::Socks {
+                host: "socks.example".to_owned(),
+                port: 1080,
+                credential: None,
+                username: Some("ident".to_owned()),
+                version,
+            };
+            let stored = stored_ssh(Some(proxy), None);
+            let form = GeneralForm::from_session(&stored);
+            let JumpDraft::Socks(draft, loaded) = &form.jump else {
+                panic!("a socks draft, got {:?}", form.jump);
+            };
+            assert_eq!((draft.username.as_str(), *loaded), ("ident", version));
+
+            let mut saved = stored.clone();
+            form.apply(&mut saved, &FieldPolicy::default());
+            assert_eq!(saved, stored, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_without_a_user_name_stores_none_and_the_edited_fields_are_written() {
+        let (mut form, refs) = valid(FolderId::random());
+        form.set_jump_kind(JumpKind::Socks);
+        for edit in [
+            ProxyEdit::Host(" socks.example ".to_owned()),
+            ProxyEdit::Port("9050".to_owned()),
+            ProxyEdit::Version(SocksVersion::V4a),
+        ] {
+            form.jump.edit_proxy(edit);
+        }
+        assert!(errors(&form, &refs).is_empty());
+
+        let mut saved = stored_ssh(None, None);
         form.apply(&mut saved, &FieldPolicy::default());
-        assert_eq!(saved.protocol.proxy(), Some(&proxy));
+
+        let mut expected = ProxyRef::socks("socks.example", 9050, None);
+        if let ProxyRef::Socks { version, .. } = &mut expected {
+            *version = SocksVersion::V4a;
+        }
+        assert_eq!(saved.protocol.proxy(), Some(&expected));
+    }
+
+    #[test]
+    fn every_network_protocol_can_connect_through_a_proxy() {
+        for protocol in [ProtocolKind::Telnet, ProtocolKind::Rdp, ProtocolKind::Vnc] {
+            let (mut form, refs) = valid(FolderId::random());
+            form.set_protocol(protocol);
+            form.set_jump_kind(JumpKind::Http);
+            form.jump
+                .edit_proxy(ProxyEdit::Host("proxy.example".to_owned()));
+            assert!(errors(&form, &refs).is_empty(), "{protocol:?}");
+
+            let mut session = stored_ssh(None, None);
+            session.protocol = super::super::protocol_tabs::blank_config(protocol);
+            form.apply(&mut session, &FieldPolicy::default());
+
+            assert_eq!(
+                session.protocol.proxy(),
+                Some(&ProxyRef::http("proxy.example", 8080, None)),
+                "{protocol:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_proxy_field_reports_its_own_error() {
+        let (mut form, refs) = valid(FolderId::random());
+        form.set_jump_kind(JumpKind::Http);
+        let found = |form: &GeneralForm| errors(form, &refs);
+
+        assert_eq!(
+            found(&form),
+            vec![FormError::new(
+                FieldId::ProxyHost,
+                ErrorKind::ProxyHostEmpty
+            )]
+        );
+
+        form.jump.edit_proxy(ProxyEdit::Host("a b".to_owned()));
+        assert_eq!(
+            found(&form),
+            vec![FormError::new(
+                FieldId::ProxyHost,
+                ErrorKind::ProxyHostInvalid
+            )]
+        );
+
+        form.jump
+            .edit_proxy(ProxyEdit::Host("proxy.example".to_owned()));
+        for bad in ["0", "65536", "x", ""] {
+            form.jump.edit_proxy(ProxyEdit::Port(bad.to_owned()));
+            assert_eq!(
+                found(&form),
+                vec![FormError::new(
+                    FieldId::ProxyPort,
+                    ErrorKind::ProxyPortInvalid
+                )],
+                "port `{bad}`"
+            );
+        }
+
+        form.jump.edit_proxy(ProxyEdit::Port("3128".to_owned()));
+        for bad in ["a".repeat(256), "bad\nname".to_owned()] {
+            form.jump.edit_proxy(ProxyEdit::User(bad));
+            assert_eq!(
+                found(&form),
+                vec![FormError::new(
+                    FieldId::ProxyUser,
+                    ErrorKind::ProxyUserInvalid
+                )]
+            );
+        }
+        form.jump.edit_proxy(ProxyEdit::User("a".repeat(255)));
+        assert!(found(&form).is_empty(), "255 bytes are allowed");
+    }
+
+    #[test]
+    fn a_credential_with_socks_4_or_4a_is_refused_but_not_with_socks_5_or_http() {
+        let (mut form, refs) = valid(FolderId::random());
+        form.set_jump_kind(JumpKind::Socks);
+        form.jump
+            .edit_proxy(ProxyEdit::Host("socks.example".to_owned()));
+        form.jump
+            .edit_proxy(ProxyEdit::Credential(Some(CredentialRef::random())));
+
+        assert!(
+            errors(&form, &refs).is_empty(),
+            "SOCKS 5 carries a password"
+        );
+        for version in [SocksVersion::V4, SocksVersion::V4a] {
+            form.jump.edit_proxy(ProxyEdit::Version(version));
+            assert_eq!(
+                errors(&form, &refs),
+                vec![FormError::new(
+                    FieldId::ProxyCredential,
+                    ErrorKind::ProxyCredentialWithSocks4
+                )],
+                "{version:?}"
+            );
+        }
+
+        form.set_jump_kind(JumpKind::Http);
+        assert!(errors(&form, &refs).is_empty(), "HTTP carries a password");
+    }
+
+    #[test]
+    fn switching_to_direct_clears_the_proxy_and_switching_between_proxies_carries_the_draft() {
+        let stored = stored_ssh(Some(ProxyRef::http("proxy.example", 8080, None)), None);
+        let mut form = GeneralForm::from_session(&stored);
+        form.jump.edit_proxy(ProxyEdit::User("svc".to_owned()));
+
+        form.set_jump_kind(JumpKind::Socks);
+        let JumpDraft::Socks(draft, version) = &form.jump else {
+            panic!("socks");
+        };
+        assert_eq!(
+            (
+                draft.host.as_str(),
+                draft.port.as_str(),
+                draft.username.as_str()
+            ),
+            ("proxy.example", "1080", "svc"),
+            "host and user carry over, the default port follows"
+        );
+        assert_eq!(*version, SocksVersion::V5);
+
+        form.set_jump_kind(JumpKind::Direct);
+        let mut saved = stored.clone();
+        form.apply(&mut saved, &FieldPolicy::default());
+        assert_eq!(saved.protocol.proxy(), None);
+
+        form.set_jump_kind(JumpKind::Http);
+        let JumpDraft::Http(blank) = &form.jump else {
+            panic!("http");
+        };
+        assert_eq!(*blank, ProxyDraft::blank(JumpKind::Http), "a fresh hop");
+    }
+
+    #[test]
+    fn choosing_another_session_needs_a_session_before_saving() {
+        let (mut form, refs) = valid(FolderId::random());
+        form.set_jump_kind(JumpKind::Session);
+
+        assert_eq!(
+            errors(&form, &refs),
+            vec![FormError::new(FieldId::JumpSession, ErrorKind::JumpMissing)]
+        );
+        let mut saved = stored_ssh(Some(ProxyRef::http("p", 1, None)), None);
+        form.apply(&mut saved, &FieldPolicy::default());
+        assert_eq!(
+            saved.protocol.proxy(),
+            Some(&ProxyRef::http("p", 1, None)),
+            "an unfinished choice writes nothing"
+        );
     }
 
     #[test]
@@ -813,6 +1148,38 @@ mod tests {
             config.proxy, None,
             "the locked jump host keeps its stored value"
         );
+    }
+
+    #[test]
+    fn a_locked_proxy_is_neither_written_validated_nor_edited() {
+        let stored_proxy = ProxyRef::http("admin.example", 3128, None);
+        let stored = stored_ssh(Some(stored_proxy.clone()), None);
+        let mut form = GeneralForm::from_session(&stored);
+        form.set_jump_kind(JumpKind::Socks);
+        let policy = FieldPolicy::locking([FieldId::Jump]);
+        let (_, refs) = valid(FolderId::random());
+        form.jump.edit_proxy(ProxyEdit::Host(String::new()));
+
+        assert!(
+            form.validate(SessionId::random(), &policy, &refs)
+                .iter()
+                .all(|error| error.field != FieldId::ProxyHost),
+            "a locked proxy is not validated"
+        );
+        let mut saved = stored.clone();
+        form.apply(&mut saved, &policy);
+        assert_eq!(saved.protocol.proxy(), Some(&stored_proxy));
+
+        for field in [
+            FieldId::JumpSession,
+            FieldId::ProxyHost,
+            FieldId::ProxyPort,
+            FieldId::ProxyUser,
+            FieldId::ProxyCredential,
+            FieldId::ProxyVersion,
+        ] {
+            assert!(!policy.allows(field), "{field:?} follows the lock");
+        }
     }
 
     #[test]
@@ -858,8 +1225,8 @@ mod tests {
 
         let options = jump_options(&form, me, &ctx, "");
 
-        let values: Vec<JumpDraft> = options.options.iter().map(|o| o.value).collect();
-        assert_eq!(values, vec![JumpDraft::None, JumpDraft::Session(other)]);
+        let values: Vec<JumpDraft> = options.options.iter().map(|o| o.value.clone()).collect();
+        assert_eq!(values, vec![JumpDraft::Session(other)]);
         assert_eq!(options.hidden, 0);
     }
 
@@ -880,7 +1247,11 @@ mod tests {
     }
 
     fn jump_values(choices: &JumpChoices) -> Vec<JumpDraft> {
-        choices.options.iter().map(|choice| choice.value).collect()
+        choices
+            .options
+            .iter()
+            .map(|choice| choice.value.clone())
+            .collect()
     }
 
     #[test]
@@ -907,18 +1278,18 @@ mod tests {
         let by_host = jump_options(&form, me, &ctx, "  CORE437.LAB ");
         assert_eq!(
             jump_values(&by_host),
-            vec![JumpDraft::None, JumpDraft::Session(ctx.sessions[437].id)]
+            vec![JumpDraft::Session(ctx.sessions[437].id)]
         );
         assert_eq!(by_host.hidden, 0);
 
         let by_name = jump_options(&form, me, &ctx, "sw-0012");
         assert_eq!(
             jump_values(&by_name),
-            vec![JumpDraft::None, JumpDraft::Session(ctx.sessions[12].id)]
+            vec![JumpDraft::Session(ctx.sessions[12].id)]
         );
 
         let none = jump_options(&form, me, &ctx, "no such session");
-        assert_eq!(jump_values(&none), vec![JumpDraft::None]);
+        assert!(jump_values(&none).is_empty());
 
         let many = jump_options(&form, me, &ctx, "core4");
         assert_eq!(many.hidden, 111 - 20, "core4, core40..49, core400..499");
@@ -932,12 +1303,12 @@ mod tests {
         form.jump = JumpDraft::Session(chosen);
 
         let unfiltered = jump_options(&form, SessionId::random(), &ctx, "");
-        assert_eq!(jump_values(&unfiltered)[1], JumpDraft::Session(chosen));
-        assert_eq!(unfiltered.options.len(), 1 + 20);
+        assert_eq!(jump_values(&unfiltered)[0], JumpDraft::Session(chosen));
+        assert_eq!(unfiltered.options.len(), 20);
         assert_eq!(unfiltered.hidden, 500 - 20);
 
         let narrowed = jump_options(&form, SessionId::random(), &ctx, "sw-0001");
-        assert_eq!(jump_values(&narrowed)[1], JumpDraft::Session(chosen));
+        assert_eq!(jump_values(&narrowed)[0], JumpDraft::Session(chosen));
         assert_eq!(
             jump_values(&narrowed)
                 .iter()
@@ -956,8 +1327,8 @@ mod tests {
 
         let choices = jump_options(&form, SessionId::random(), &ctx, "");
 
-        assert_eq!(jump_values(&choices)[1], JumpDraft::Session(gone));
-        assert_eq!(choices.options[1].label, strings::EDITOR_JUMP_MISSING);
+        assert_eq!(jump_values(&choices)[0], JumpDraft::Session(gone));
+        assert_eq!(choices.options[0].label, strings::EDITOR_JUMP_MISSING);
     }
 
     #[test]

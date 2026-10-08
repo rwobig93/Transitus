@@ -16,7 +16,8 @@ use std::fmt::Display;
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, DataBits, FlowControl, Parity, ProtocolConfig, SshAuthMethod, StopBits,
+    CredentialRef, DataBits, FlowControl, Parity, ProtocolConfig, SocksVersion, SshAuthMethod,
+    StopBits,
 };
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
@@ -35,7 +36,7 @@ use crate::dialogs::profile_editors::keepalive::{
 use crate::dialogs::profile_editors::kind::DeleteError;
 use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
 use crate::dialogs::session_editor::{
-    EditorError, ErrorKind, ForwardKind, ForwardProblem, ProtocolKind,
+    EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
 };
 use crate::layout::Region;
 use crate::panels::session_tree::{
@@ -849,7 +850,7 @@ pub const EDITOR_LABEL_PROTOCOL: &str = "Protocol";
 pub const EDITOR_LABEL_HOST: &str = "Host";
 pub const EDITOR_LABEL_PORT: &str = "Port";
 pub const EDITOR_LABEL_CREDENTIAL: &str = "Credential";
-pub const EDITOR_LABEL_JUMP: &str = "Jump host";
+pub const EDITOR_LABEL_JUMP: &str = "Connect through";
 pub const EDITOR_LABEL_SSH_AUTH: &str = "Authentication";
 pub const EDITOR_LABEL_SSH_PROFILE: &str = "Algorithm profile";
 pub const EDITOR_LABEL_TELNET_TERMINAL: &str = "Terminal type";
@@ -868,8 +869,6 @@ pub const EDITOR_PLACEHOLDER_BAUD: &str = "115200";
 pub const EDITOR_USE_DEFAULT: &str = "Use default";
 pub const EDITOR_PROFILE_MISSING: &str = "Profile not found (kept)";
 pub const EDITOR_NO_CREDENTIAL: &str = "None";
-pub const EDITOR_NO_JUMP: &str = "None (connect directly)";
-pub const EDITOR_JUMP_KEPT_PROXY: &str = "Configured proxy (kept as is)";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
 pub const EDITOR_NO_FOLDERS: &str =
     "There are no folders yet. Create a folder in the session tree first.";
@@ -960,6 +959,15 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::JumpSelf => "A session cannot jump through itself",
         ErrorKind::JumpMissing => "The jump host no longer exists",
         ErrorKind::JumpLoop => "That jump host leads back to this session",
+        ErrorKind::ProxyHostEmpty => "Enter the proxy host",
+        ErrorKind::ProxyHostInvalid => "That is not a valid proxy host name or address",
+        ErrorKind::ProxyPortInvalid => "The proxy port must be a number from 1 to 65535",
+        ErrorKind::ProxyUserInvalid => {
+            "The proxy user name is at most 255 bytes and has no control characters"
+        }
+        ErrorKind::ProxyCredentialWithSocks4 => {
+            "SOCKS 4 and 4a send a user name but no password; choose no credential or SOCKS 5"
+        }
         ErrorKind::TerminalTypeInvalid => "Use 1 to 40 letters, digits or symbols, without spaces",
         ErrorKind::DeviceInvalid => "Enter the serial device",
         ErrorKind::BaudRateInvalid => "The baud rate must be a positive number",
@@ -991,6 +999,41 @@ pub const EDITOR_JUMP_FILTER_PLACEHOLDER: &str = "Filter by name or host";
 
 pub fn editor_jump_more(hidden: usize) -> String {
     format!("{hidden} more, refine the filter")
+}
+
+// Session editor: proxy hop
+pub const EDITOR_LABEL_JUMP_SESSION: &str = "Session";
+pub const EDITOR_LABEL_PROXY_HOST: &str = "Proxy host";
+pub const EDITOR_LABEL_PROXY_PORT: &str = "Proxy port";
+pub const EDITOR_LABEL_PROXY_USER: &str = "Proxy user name";
+pub const EDITOR_LABEL_PROXY_CREDENTIAL: &str = "Proxy credential";
+pub const EDITOR_LABEL_SOCKS_VERSION: &str = "SOCKS version";
+pub const EDITOR_PLACEHOLDER_PROXY_USER: &str = "Optional";
+
+pub const fn jump_kind_label(kind: JumpKind) -> &'static str {
+    match kind {
+        JumpKind::Direct => "Nothing (connect directly)",
+        JumpKind::Session => "Another session",
+        JumpKind::Http => "HTTP proxy",
+        JumpKind::Socks => "SOCKS proxy",
+    }
+}
+
+pub const fn socks_version_label(version: SocksVersion) -> &'static str {
+    match version {
+        SocksVersion::V5 => "SOCKS 5",
+        SocksVersion::V4a => "SOCKS 4a",
+        SocksVersion::V4 => "SOCKS 4",
+    }
+}
+
+/// The one-line form of a locked "connect through" choice.
+pub fn editor_jump_summary(kind: JumpKind, detail: &str) -> String {
+    if detail.is_empty() {
+        jump_kind_label(kind).to_owned()
+    } else {
+        format!("{}: {detail}", jump_kind_label(kind))
+    }
 }
 
 // Session editor: forwarding (17-71)

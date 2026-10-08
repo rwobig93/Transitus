@@ -34,9 +34,8 @@ pub enum LockError {
 /// lock (`flock` on unix, `LockFileEx` on Windows), and then admits the next
 /// queued thread of this process.
 pub struct FileLock {
-    // Declared first so the OS lock is released before the next thread is admitted.
-    _file: File,
-    _turn: Turn,
+    file: Option<File>,
+    turn: Option<Turn>,
 }
 
 impl FileLock {
@@ -62,8 +61,8 @@ impl FileLock {
             match file.try_lock() {
                 Ok(()) => {
                     return Ok(Self {
-                        _file: file,
-                        _turn: turn,
+                        file: Some(file),
+                        turn: Some(turn),
                     });
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {
@@ -87,6 +86,14 @@ impl FileLock {
     }
 }
 
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // The OS lock must be free before the next queued thread is admitted.
+        drop(self.file.take());
+        drop(self.turn.take());
+    }
+}
+
 /// A first-come, first-served queue of this process's threads for one lock
 /// file, keyed by its path as given (two spellings of one directory still
 /// exclude each other through the OS lock, they just do not queue fairly).
@@ -103,13 +110,13 @@ struct Queue {
     waiting: VecDeque<u64>,
 }
 
+static ALL: LazyLock<Mutex<HashMap<PathBuf, Weak<Turnstile>>>> = LazyLock::new(Mutex::default);
+
 /// A thread's admission through a [`Turnstile`], given back on drop.
 struct Turn(Arc<Turnstile>);
 
 impl Turnstile {
     fn for_path(path: &Path) -> Arc<Self> {
-        static ALL: LazyLock<Mutex<HashMap<PathBuf, Weak<Turnstile>>>> =
-            LazyLock::new(Mutex::default);
         let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(turnstile) = all.get(path).and_then(Weak::upgrade) {
             return turnstile;
@@ -152,6 +159,23 @@ impl Turnstile {
     fn queue(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    #[cfg(test)]
+    fn waiting(&self) -> usize {
+        self.queue().waiting.len()
+    }
+
+    #[cfg(test)]
+    fn tickets_issued(&self) -> u64 {
+        self.queue().next_ticket
+    }
+
+    #[cfg(test)]
+    fn is_registered(path: &Path) -> bool {
+        ALL.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(path)
+    }
 }
 
 impl Drop for Turn {
@@ -166,6 +190,26 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    /// Only a hang guard: the awaited state is reached as soon as the
+    /// threads under test have run.
+    const HANG_GUARD: Duration = Duration::from_secs(30);
+
+    fn wait_for_tickets(turnstile: &Turnstile, issued: u64) {
+        let deadline = Instant::now() + HANG_GUARD;
+        while turnstile.tickets_issued() < issued {
+            assert!(Instant::now() < deadline, "threads never queued");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn spawn_waiter(
+        dir: &Path,
+        timeout: Duration,
+    ) -> std::thread::JoinHandle<Result<(), LockError>> {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || FileLock::acquire_timeout(&dir, timeout).map(drop))
+    }
 
     #[test]
     fn second_try_acquire_fails_while_first_lock_is_held() {
@@ -246,6 +290,92 @@ mod tests {
 
         for wait in waits {
             assert!(wait.is_ok(), "waiter starved: {wait:?}");
+        }
+    }
+
+    #[test]
+    fn a_waiter_timing_out_in_the_queue_does_not_block_those_behind_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let turnstile = Turnstile::for_path(&dir.path().join(LOCK_FILE_NAME));
+        let holder = FileLock::try_acquire(dir.path()).expect("holder acquires");
+
+        let first = spawn_waiter(dir.path(), HANG_GUARD);
+        wait_for_tickets(&turnstile, 2);
+        let middle = spawn_waiter(dir.path(), Duration::from_millis(100));
+        wait_for_tickets(&turnstile, 3);
+        let last = spawn_waiter(dir.path(), HANG_GUARD);
+        wait_for_tickets(&turnstile, 4);
+
+        let middle = middle.join().expect("middle waiter");
+        assert!(matches!(middle, Err(LockError::TimedOut(..))), "{middle:?}");
+        assert_eq!(turnstile.waiting(), 2, "timed-out ticket left in the queue");
+
+        drop(holder);
+        first.join().expect("first waiter").expect("first admitted");
+        last.join().expect("last waiter").expect("last admitted");
+    }
+
+    #[test]
+    fn a_panic_while_holding_the_lock_releases_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panicking = {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                let _lock = FileLock::try_acquire(&dir).expect("lock acquires");
+                panic!("panic while holding the lock");
+            })
+        };
+        assert!(panicking.join().is_err());
+
+        FileLock::try_acquire(dir.path()).expect("OS lock and turn are free after the panic");
+    }
+
+    #[test]
+    fn try_acquire_returns_at_once_while_threads_are_queued() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let turnstile = Turnstile::for_path(&dir.path().join(LOCK_FILE_NAME));
+        let holder = FileLock::try_acquire(dir.path()).expect("holder acquires");
+        let queued = spawn_waiter(dir.path(), HANG_GUARD);
+        wait_for_tickets(&turnstile, 2);
+
+        let started = Instant::now();
+        let attempt = FileLock::try_acquire(dir.path());
+        let elapsed = started.elapsed();
+
+        assert!(matches!(attempt, Err(LockError::TimedOut(..))));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "try_acquire took {elapsed:?}"
+        );
+        assert_eq!(turnstile.waiting(), 1, "try_acquire left a ticket behind");
+
+        drop(holder);
+        queued
+            .join()
+            .expect("queued waiter")
+            .expect("queued admitted");
+    }
+
+    #[test]
+    fn registry_entries_of_released_locks_are_pruned() {
+        let dirs: Vec<_> = (0..5)
+            .map(|_| tempfile::tempdir().expect("tempdir"))
+            .collect();
+        let paths: Vec<_> = dirs.iter().map(|d| d.path().join(LOCK_FILE_NAME)).collect();
+        for dir in &dirs {
+            drop(FileLock::try_acquire(dir.path()).expect("lock acquires"));
+        }
+
+        let live = tempfile::tempdir().expect("tempdir");
+        let _held = FileLock::try_acquire(live.path()).expect("lock acquires");
+
+        assert!(Turnstile::is_registered(&live.path().join(LOCK_FILE_NAME)));
+        for path in paths {
+            assert!(
+                !Turnstile::is_registered(&path),
+                "`{}` kept",
+                path.display()
+            );
         }
     }
 }

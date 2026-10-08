@@ -73,6 +73,7 @@ pub enum RowId {
     UpdateInterval,
     UpdateLastCheck,
     UpdateCheckNow,
+    VaultIdleLock,
 }
 
 impl RowId {
@@ -273,6 +274,31 @@ impl UpdateModeKind {
     }
 }
 
+/// An idle time offered by the vault lock select; `None` is never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleLockChoice(Option<u32>);
+
+impl IdleLockChoice {
+    const OFFERED: [Option<u32>; 5] = [None, Some(5), Some(15), Some(30), Some(60)];
+
+    /// The offered times, plus `current` when it is not one of them (a value written by hand
+    /// into the settings file stays selectable).
+    fn options_with(current: Self) -> Vec<Self> {
+        let mut options: Vec<Self> = Self::OFFERED.into_iter().map(Self).collect();
+        if !options.contains(&current) {
+            options.push(current);
+            options.sort_by_key(|choice| choice.0.unwrap_or(0));
+        }
+        options
+    }
+}
+
+impl std::fmt::Display for IdleLockChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&strings::vault_idle_lock_label(self.0))
+    }
+}
+
 /// A time of day offered by the install window selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockChoice {
@@ -347,6 +373,7 @@ enum Edit {
     UpdateChecks(bool),
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
+    VaultIdleLock(Option<u32>),
 }
 
 impl Edit {
@@ -362,6 +389,7 @@ impl Edit {
             Edit::AlternateScroll(_) => RowId::AlternateScroll,
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
+            Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
         }
     }
 
@@ -377,6 +405,7 @@ impl Edit {
             Edit::AlternateScroll(on) => user.terminal_input.alternate_scroll = *on,
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
+            Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
         }
     }
 }
@@ -404,6 +433,7 @@ pub enum Message {
     /// The Check now button. Not sent to the service here: the app takes the request with
     /// [`SettingsModel::take_check_request`].
     CheckForUpdates,
+    VaultIdleLockSelected(IdleLockChoice),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -547,7 +577,10 @@ impl SettingsModel {
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
             // No administrator policy governs these.
-            RowId::CopyOnSelect | RowId::ConfirmMultilinePaste | RowId::AlternateScroll => false,
+            RowId::CopyOnSelect
+            | RowId::ConfirmMultilinePaste
+            | RowId::AlternateScroll
+            | RowId::VaultIdleLock => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
@@ -709,6 +742,12 @@ impl SettingsModel {
             )
         }))
         .chain(self.update_rows())
+        .chain(std::iter::once(row(
+            RowId::VaultIdleLock,
+            strings::LABEL_VAULT_IDLE_LOCK,
+            strings::vault_idle_lock_label(self.effective.vault_idle_lock_minutes),
+            None,
+        )))
         .collect()
     }
 
@@ -878,6 +917,7 @@ impl SettingsModel {
                 }
                 return;
             }
+            Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
         };
         self.apply(edit);
     }
@@ -957,7 +997,8 @@ impl SettingsModel {
                 strings::SECTION_TERMINAL_INPUT,
                 &RowId::TERMINAL_INPUT,
             ))
-            .push(section(strings::SECTION_UPDATES, &RowId::UPDATES));
+            .push(section(strings::SECTION_UPDATES, &RowId::UPDATES))
+            .push(section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]));
 
         content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
         if themes.errors.is_empty() {
@@ -1087,6 +1128,15 @@ impl SettingsModel {
             (RowId::UpdateCheckNow, _) => key_button(text(strings::BUTTON_UPDATE_CHECK_NOW))
                 .on_press_maybe(editable.then_some(Message::CheckForUpdates))
                 .into(),
+            (RowId::VaultIdleLock, true) => {
+                let current = IdleLockChoice(self.effective.vault_idle_lock_minutes);
+                key_select(
+                    IdleLockChoice::options_with(current),
+                    Some(current),
+                    Message::VaultIdleLockSelected,
+                )
+                .into()
+            }
             _ => text(row.value.clone()).into(),
         };
 
@@ -1727,6 +1777,59 @@ mod tests {
     }
 
     #[test]
+    fn the_vault_idle_lock_row_saves_never_and_shows_a_hand_written_value_clamped() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::VaultIdleLock);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "15 minutes");
+
+        model.update(Message::VaultIdleLockSelected(IdleLockChoice(None)));
+        assert_eq!(model.effective().vault_idle_lock_minutes, None);
+        let reloaded = SettingsModel::load(dir.path());
+        assert_eq!(reloaded.effective().vault_idle_lock_minutes, None);
+        assert_eq!(find(&reloaded, RowId::VaultIdleLock).value, "Never");
+
+        model.update(Message::VaultIdleLockSelected(IdleLockChoice(Some(60))));
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .vault_idle_lock_minutes,
+            Some(60)
+        );
+
+        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
+        let text = std::fs::read_to_string(&path).expect("read");
+        std::fs::write(
+            &path,
+            text.replace(
+                "vault_idle_lock_minutes = 60",
+                "vault_idle_lock_minutes = 999",
+            ),
+        )
+        .expect("write");
+        let clamped = SettingsModel::load(dir.path());
+        assert_eq!(clamped.effective().vault_idle_lock_minutes, Some(240));
+        assert_eq!(find(&clamped, RowId::VaultIdleLock).value, "240 minutes");
+        assert!(
+            IdleLockChoice::options_with(IdleLockChoice(Some(240)))
+                .contains(&IdleLockChoice(Some(240))),
+            "an unoffered value stays selectable"
+        );
+    }
+
+    #[test]
+    fn the_vault_idle_lock_cannot_be_edited_when_the_settings_failed_to_load() {
+        let (mut model, dir) = saving_model();
+        model.load_error = Some("unreadable".into());
+
+        model.update(Message::VaultIdleLockSelected(IdleLockChoice(None)));
+
+        assert_eq!(find(&model, RowId::VaultIdleLock).state, RowState::Fixed);
+        assert_eq!(model.effective().vault_idle_lock_minutes, Some(15));
+        assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
+    }
+
+    #[test]
     fn with_checks_off_the_mode_rows_are_disabled_with_a_reason_and_check_now_still_works() {
         let (mut model, dir) = saving_model();
         model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
@@ -2179,9 +2282,11 @@ mod tests {
         /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the local
         /// API switch and the three terminal input switches.
         const BASE_CONTROLS: usize = 9;
+        /// The vault's idle lock list, the last control.
+        const VAULT_CONTROLS: usize = 1;
         /// Then the Updates section in Notify mode: the checks switch, the mode list and the
         /// Check now button.
-        const CONTROLS: usize = BASE_CONTROLS + 3;
+        const CONTROLS: usize = BASE_CONTROLS + 3 + VAULT_CONTROLS;
         /// In Automatic mode the install window's two lists join them.
         const AUTO_CONTROLS: usize = CONTROLS + 2;
 
@@ -2266,6 +2371,14 @@ mod tests {
                 messages[11].is_empty(),
                 "Down does nothing on Check now: {:?}",
                 messages[11]
+            );
+            assert!(
+                matches!(
+                    messages[12][..],
+                    [Message::VaultIdleLockSelected(IdleLockChoice(Some(30)))]
+                ),
+                "{:?}",
+                messages[12]
             );
         }
 
@@ -2375,7 +2488,7 @@ mod tests {
             model.effective.updates_enabled = false;
             model.effective.background_checks = false;
 
-            assert_eq!(focusable(&model), BASE_CONTROLS);
+            assert_eq!(focusable(&model), BASE_CONTROLS + VAULT_CONTROLS);
         }
     }
 }

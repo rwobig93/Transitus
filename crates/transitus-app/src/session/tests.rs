@@ -71,6 +71,7 @@ fn system_with(
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
+                unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
             },

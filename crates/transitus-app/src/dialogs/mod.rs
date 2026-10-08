@@ -37,6 +37,7 @@ pub mod focus;
 pub mod keys;
 pub mod profile_editors;
 pub mod session_editor;
+pub mod vault_unlock;
 
 use iced::advanced::widget::{Id, operation};
 use iced::widget::{center, container, opaque, stack};

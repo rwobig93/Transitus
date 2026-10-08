@@ -2,7 +2,7 @@
 
 Audience: end users who change Transitus settings or need to find, back up or move its files
 
-Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API and how Transitus updates itself. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
+Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
 
 ## Settings screen
 
@@ -20,6 +20,7 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 | Copy selection when it is made | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
 | Ask before pasting several lines | On, Off | On | Under **Terminal input**. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
 | Mouse wheel sends arrow keys on full-screen programs | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
+| Lock after inactivity | Never, 5, 15, 30 or 60 minutes | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 240 minutes and shown as it is |
 
 The three **Terminal input** settings apply at once to every open and new session terminal; no administrator policy governs them
 
@@ -96,6 +97,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 | Data: `scripts/` | The script library |
 | Data: `session-logs/` | Session transcripts, when logging is on |
 | Data: `updates/` | Downloaded update packages, the update state (`state.toml`) and Windows Installer logs |
+| Data: `vault/` | The [credential vault](vault.md#files), when one exists |
 
 The folders are created for your user only: mode `0700` on Linux, and on Windows they inherit the protection of your profile folder. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
 

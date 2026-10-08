@@ -16,7 +16,7 @@
 //!   [`transitus_core::logging::Secret`] and are zeroized on drop and on [`Vault::lock`].
 //!
 //! Cargo feature `test-util`: exposes `KeyringStore` and the `with_store` constructors so
-//! tests can use an in-memory keyring. Enable it only under `[dev-dependencies]`; `cargo
+//! tests can use an in-memory keyring, and `MasterPasswordKek::for_tests` (cheap KDF costs). Enable it only under `[dev-dependencies]`; `cargo
 //! xtask lint` fails any workspace member that enables it elsewhere (root `Cargo.toml`'s
 //! `[workspace.metadata.transitus].dev-only-features`).
 

@@ -51,7 +51,7 @@ use std::sync::{Mutex, PoisonError};
 
 use iced::theme::Mode;
 use iced::widget::{column, row, space};
-use iced::{Alignment, Element, Length, Subscription, Task, system, time, window};
+use iced::{Alignment, Element, Length, Subscription, Task, system, window};
 use transitus_core::model::CredentialRef;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
@@ -63,6 +63,7 @@ use crate::automation::{self, Automation};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
+use crate::dialogs::vault_unlock;
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
 use crate::layout::{self, Screen};
 use crate::os_contrast::SystemContrast;
@@ -75,7 +76,7 @@ use crate::rdp_session::{self, RdpSessions};
 use crate::session::sftp::SessionSftp;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
-use crate::session_lock::{self, SessionLock};
+use crate::session_lock::{self, SessionLock, VaultAtStart};
 use crate::settings_screen::{self, SettingsModel};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
@@ -92,8 +93,11 @@ pub enum Message {
     Layout(layout::Message),
     /// The settings screen.
     Settings(settings_screen::Message),
-    /// Locking the vault on suspend.
+    /// The vault's lock: the periodic check, user activity, the toolbar button and unlock
+    /// requests from connections.
     SessionLock(session_lock::Message),
+    /// The vault unlock dialog.
+    VaultUnlock(vault_unlock::Message),
     /// The dockable panels: tabs, pin, collapse, resize, shortcuts.
     Panels(panels::Message),
     /// The session tree panel (routed to it by id, see `route_session_tree`).
@@ -174,11 +178,17 @@ pub struct App {
 }
 
 impl App {
-    /// Loads the settings and themes, and opens the main window.
-    pub fn boot(paths: &AppPaths, vault: Option<Vault>) -> (Self, Task<Message>) {
+    /// Loads the settings and themes, and opens the main window (with the vault unlock dialog
+    /// over it when the vault waits for its master password).
+    pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
         let settings = SettingsModel::load(paths.config_dir());
         let themes = ThemeCatalog::load(paths.config_dir());
-        let (mut app, open) = Self::with_parts(settings, themes, vault);
+        let (mut app, open) = Self::with_parts(settings, themes, vault.vault);
+        if let Some(problem) = vault.problem {
+            app.sessions.notify(strings::vault_open_failed(&problem));
+        }
+        let open = open.chain(app.session_lock.open_at_start().map(Message::VaultUnlock));
+        let vault_requests = app.session_lock.request_task().map(Message::SessionLock);
         // Panels are registered by now, so the saved layout applies to all of them.
         app.panels.load_persisted(paths.config_dir());
         app.windows.load_persisted(paths.config_dir());
@@ -206,6 +216,7 @@ impl App {
             paths.data_dir(),
             app.settings.effective(),
             app.session_lock.vault(),
+            app.session_lock.unlock_hub(),
         );
         let prompts = app.sessions.prompt_task().map(Message::Session);
         app.rdp.open_system(
@@ -250,6 +261,7 @@ impl App {
                 rdp_prompts,
                 automation,
                 updates,
+                vault_requests,
             ]),
         )
     }
@@ -280,6 +292,8 @@ impl App {
         sessions.set_tracker(windows.live_tracker().clone());
         let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
         sessions.set_input_config(input_config.clone());
+        let mut session_lock = SessionLock::new(vault);
+        session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
         // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
@@ -294,7 +308,7 @@ impl App {
             themes,
             system_mode: Mode::None,
             system_contrast: SystemContrast::default(),
-            session_lock: SessionLock::new(vault),
+            session_lock,
             panels,
             session_editor: SessionEditor::default(),
             profile_editors: ProfileEditors::default(),
@@ -364,6 +378,8 @@ impl App {
                     self.sync_local_api();
                 }
                 self.escape_policy.set(self.settings.escape_policy());
+                self.session_lock
+                    .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
                 self.input_config
                     .set(self.settings.effective().terminal_input.into());
                 self.refresh_system_contrast();
@@ -389,7 +405,18 @@ impl App {
                     };
                 }
             }
-            Message::SessionLock(message) => self.session_lock.update(message),
+            Message::SessionLock(message) => {
+                return self.session_lock.update(message).map(Message::VaultUnlock);
+            }
+            Message::VaultUnlock(message) => {
+                let (task, resumed) = self.session_lock.dialog_update(message);
+                // Connects that waited for the dialog go on, with the vault or without it.
+                let mut tasks = vec![task.map(Message::VaultUnlock)];
+                for id in resumed {
+                    tasks.push(self.session_tree_action(session_tree::Action::Connect(id)));
+                }
+                return Task::batch(tasks);
+            }
             Message::Panels(message) => {
                 let task = self.panels.update(message);
                 let sessions = self.after_windows_changed();
@@ -805,7 +832,8 @@ impl App {
                 let main = self.main_view(theme);
                 let main = self.updates.overlay(main, Message::Updates);
                 let main = self.rdp.overlay(main, Message::Rdp);
-                self.sessions.overlay(main, Message::Session)
+                let main = self.sessions.overlay(main, Message::Session);
+                self.session_lock.overlay(main, Message::VaultUnlock)
             }
             Some(WindowRole::Workspace) => {
                 let content = column![
@@ -816,7 +844,8 @@ impl App {
                 ]
                 .height(Length::Fill);
                 let content = self.rdp.overlay(content.into(), Message::Rdp);
-                self.sessions.overlay(content, Message::Session)
+                let content = self.sessions.overlay(content, Message::Session);
+                self.session_lock.overlay(content, Message::VaultUnlock)
             }
             // 7-3: one monitor of a remote desktop, nothing else.
             Some(WindowRole::RemoteMonitor) => self
@@ -875,12 +904,15 @@ impl App {
             status.push_str("  |  ");
             status.push_str(notice);
         }
-        let toolbar = row![
+        let mut toolbar = row![
             layout::toolbar(self.screen).map(Message::Layout),
             profile_editors::toolbar().map(Message::ProfileEditors),
         ]
         .width(Length::Fill)
         .align_y(Alignment::Center);
+        if let Some(vault) = self.session_lock.toolbar() {
+            toolbar = toolbar.push(vault.map(Message::SessionLock));
+        }
         let mut slots = layout::Slots {
             toolbar: Some(toolbar.into()),
             workspace,
@@ -937,8 +969,7 @@ impl App {
             self.windows
                 .subscription(main_workspace_shown)
                 .map(Message::Windows),
-            time::every(session_lock::TICK_INTERVAL)
-                .map(|_| Message::SessionLock(session_lock::Message::Tick)),
+            self.session_lock.subscription().map(Message::SessionLock),
         ])
     }
 
@@ -970,10 +1001,11 @@ impl App {
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open: the session editor, the profile editors, or a session
-    /// or RDP prompt.
+    /// Whether a modal dialog is open: the session editor, the profile editors, a session or
+    /// RDP prompt, or the vault unlock dialog.
     fn modal_open(&self) -> bool {
-        self.session_editor.is_open()
+        self.session_lock.is_dialog_open()
+            || self.session_editor.is_open()
             || self.profile_editors.is_open()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
@@ -1049,9 +1081,22 @@ impl App {
             outcome
                 .actions
                 .into_iter()
-                .map(|action| self.session_tree_action(action)),
+                .map(|action| self.unlock_or_session_tree_action(action)),
         );
         Task::batch(tasks)
+    }
+
+    /// [`App::session_tree_action`], except that an RDP or VNC connect needing the locked
+    /// vault first asks to unlock it and runs once the dialog closes (see `session_lock`).
+    fn unlock_or_session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
+        if let session_tree::Action::Connect(id) = &action
+            && let Some(task) = self
+                .session_lock
+                .defer_connect(self.sessions.data_dir(), *id)
+        {
+            return task.map(Message::VaultUnlock);
+        }
+        self.session_tree_action(action)
     }
 
     /// The single place where the session tree's requests leave the panel. Each arm belongs to
@@ -1190,15 +1235,19 @@ impl App {
 }
 
 /// Starts the GUI and blocks until it exits.
-pub fn run(paths: AppPaths, vault: Option<Vault>) -> iced::Result {
+pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
     // The system font scan takes about a second; overlap it with window and GPU start-up.
     Fonts::prewarm();
     // iced may call the boot function more than once in principle, but `Vault` cannot be
     // cloned, so the first call takes it.
-    let vault = Mutex::new(vault);
+    let vault = Mutex::new(Some(vault));
     let daemon = iced::daemon(
         move || {
-            let vault = vault.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let vault = vault
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .unwrap_or_default();
             App::boot(&paths, vault)
         },
         App::update,

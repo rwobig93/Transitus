@@ -253,6 +253,12 @@ pub struct UserSettings {
     /// setting existed loads as on.
     #[serde(default = "default_update_checks")]
     pub update_checks: bool,
+    /// Minutes without keyboard or mouse input after which the app locks the credential vault;
+    /// `None` never locks on idle. Stored as a number with `0` for never; a file written before
+    /// this setting existed loads with 15. Resolution clamps it to 1-240
+    /// ([`crate::settings::EffectiveSettings::vault_idle_lock_minutes`]).
+    #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
+    pub vault_idle_lock_minutes: Option<u32>,
     /// Default value of the per-session "log this session's transcript"
     /// toggle (consumed by 3-6); `false` per the security research default
     /// of session logging being opt-in.
@@ -281,6 +287,30 @@ fn default_update_checks() -> bool {
     true
 }
 
+/// The serde default of [`UserSettings::vault_idle_lock_minutes`].
+fn default_vault_idle_lock_minutes() -> Option<u32> {
+    Some(15)
+}
+
+/// [`UserSettings::vault_idle_lock_minutes`] as a plain number with `0` for never: TOML has no
+/// null, and a missing key has to mean the default.
+mod idle_minutes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        minutes: &Option<u32>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        minutes.unwrap_or(0).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u32>, D::Error> {
+        Ok(Some(u32::deserialize(deserializer)?).filter(|minutes| *minutes != 0))
+    }
+}
+
 impl UserSettings {
     /// Current schema version for [`UserSettings`], consumed by storage
     /// migrations (2-2).
@@ -294,6 +324,7 @@ impl Default for UserSettings {
             window_mode: WindowMode::default(),
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
+            vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
             session_logging_default: false,
             osc52_policy: Osc52Policy::default(),
             local_api_enabled: true,
@@ -501,6 +532,51 @@ mod tests {
         assert!(!store.load().expect("load").into_value().update_checks);
     }
 
+    /// The vault idle lock defaults to 15 minutes, also for a file written before it existed,
+    /// and "never" survives a save and load as `0` instead of falling back to the default.
+    #[test]
+    fn the_vault_idle_lock_loads_with_15_minutes_and_keeps_never_and_other_values() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        assert_eq!(UserSettings::default().vault_idle_lock_minutes, Some(15));
+        let path = dir.path().join("settings.toml");
+        for minutes in [None, Some(30)] {
+            store
+                .save(&UserSettings {
+                    vault_idle_lock_minutes: minutes,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            let loaded = store.load().expect("load").into_value();
+            assert_eq!(loaded.vault_idle_lock_minutes, minutes);
+        }
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("vault_idle_lock_minutes = 30"), "{text}");
+        let never = text.replace(
+            "vault_idle_lock_minutes = 30",
+            "vault_idle_lock_minutes = 0",
+        );
+        std::fs::write(&path, never).expect("write");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .vault_idle_lock_minutes,
+            None
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.starts_with("vault_idle_lock_minutes"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.vault_idle_lock_minutes, Some(15));
+    }
+
     /// A settings file written before the host key settings existed loads with none set and keeps
     /// its other values; a set value survives a save and load.
     #[test]
@@ -609,6 +685,7 @@ mod tests {
                 },
             },
             update_checks: false,
+            vault_idle_lock_minutes: None,
             session_logging_default: true,
             osc52_policy: Osc52Policy::Prompt,
             local_api_enabled: true,
@@ -661,6 +738,7 @@ mod tests {
                 },
             },
             update_checks: false,
+            vault_idle_lock_minutes: Some(60),
             session_logging_default: true,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,

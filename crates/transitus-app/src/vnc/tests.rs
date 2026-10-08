@@ -219,6 +219,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
+                unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
             },

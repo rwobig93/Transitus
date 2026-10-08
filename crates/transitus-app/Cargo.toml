@@ -136,3 +136,7 @@ iced_runtime = "0.14.0"
 russh-sftp = "3.0.1"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+# Log capture for the vault unlock tests (no password in any log line).
+tracing-subscriber = "0.3.23"
+# In-memory keyring and cheap KDF costs for vault tests (dev-only feature, see the root Cargo.toml).
+transitus-vault = { version = "0.1.0", path = "../transitus-vault", features = ["test-util"] }

@@ -135,6 +135,12 @@ impl AppPaths {
         &self.log_dir
     }
 
+    /// The credential vault's folder, `{data_dir}/vault`. Not created by
+    /// [`AppPaths::ensure_all`]: it exists once a vault was created there.
+    pub fn vault_dir(&self) -> PathBuf {
+        self.data_dir.join("vault")
+    }
+
     /// Creates every directory this `AppPaths` resolves to, with the
     /// current-user-only permission convention from
     /// [`crate::storage::ensure_private_dir`].
@@ -182,6 +188,7 @@ mod tests {
         assert!(portable.config_dir().starts_with(exe_dir.path()));
         assert!(portable.backup_dir().starts_with(exe_dir.path()));
         assert!(portable.log_dir().starts_with(exe_dir.path()));
+        assert_eq!(portable.vault_dir(), portable.data_dir().join("vault"));
 
         let non_portable_exe_dir = tempfile::tempdir().expect("tempdir");
         let non_portable = AppPaths::resolve_from(non_portable_exe_dir.path()).expect("resolve");

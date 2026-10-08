@@ -160,6 +160,6 @@ Transcript logging is off by default and has no switch in the window yet. To tur
 | --- | --- | --- |
 | Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
-| Password asked although a credential is chosen | No vault is unlocked, and the app has no unlock flow yet | Type the password. See [Vault](vault.md) |
+| Password asked although a credential is chosen | No vault exists, or its unlock was skipped | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |
 | Warning "does not support strict key exchange" | The server is vulnerable to Terrapin | Update the server's SSH software |

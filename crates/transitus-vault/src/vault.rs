@@ -449,6 +449,15 @@ impl Vault {
             .collect())
     }
 
+    /// Whether `slot` opens with a master password (`true`) or a keyring entry (`false`), read
+    /// from its header without unwrapping anything; works while locked.
+    /// [`VaultError::SlotMissing`] when the vault has no such slot.
+    pub fn slot_has_password(&self, slot: Slot) -> Result<bool> {
+        let file = self.reload()?;
+        let record = file.slot(slot).ok_or(VaultError::SlotMissing(slot))?;
+        Ok(record.dek.header()?.kdf.is_some())
+    }
+
     /// Switches a key slot's KEK source (e.g. master password to keyring): a DEK re-wrap
     /// only, via [`dek::rewrap`]. `old` must still open the slot (re-authentication), the
     /// re-wrapped DEK must equal the unlocked one, and entries are never touched.

@@ -65,7 +65,7 @@ These parts exist in the code but are not available from the app yet, or are onl
 
 | Area | State |
 | --- | --- |
-| Credential vault | The vault library is complete. The app has no create or unlock flow, so it runs without a vault and asks for passwords when connecting ([Vault](user/vault.md)) |
+| Credential vault | The app opens, unlocks and locks an existing vault, but cannot create one or add, edit or delete entries, so without a vault it asks for passwords when connecting ([Vault](user/vault.md)) |
 | Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
 | Forwarding | Sessions start their port, untrusted X11 and agent forwarding when they connect. Trusted X11 and SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
 | SCP | The **File transfer** row of the session dialog selects it, and the file browser always needs SFTP ([SFTP](user/sftp.md)) |

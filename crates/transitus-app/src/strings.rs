@@ -2778,6 +2778,48 @@ pub fn local_api_failed(reason: &str) -> String {
     format!("The local automation API could not start: {reason}")
 }
 
+// Vault unlock
+pub const VAULT_LOCKED_BUTTON: &str = "Vault: locked";
+pub const VAULT_LOCK_BUTTON: &str = "Lock vault";
+pub const VAULT_UNLOCK_TITLE: &str = "Unlock the credential vault";
+pub const VAULT_UNLOCK_PASSWORD_INTRO: &str = "Type the vault's master password. With Skip the vault stays locked and connections ask for their passwords";
+pub const VAULT_UNLOCK_KEYRING_INTRO: &str = "This vault opens with a key kept in your system keyring. With Skip the vault stays locked and connections ask for their passwords";
+pub const VAULT_UNLOCK_UNAVAILABLE: &str =
+    "This vault has no key slot this window can open, so connections ask for their passwords";
+pub const VAULT_UNLOCK_PLACEHOLDER: &str = "Master password";
+pub const VAULT_UNLOCK_BUTTON: &str = "Unlock";
+pub const VAULT_UNLOCK_SKIP: &str = "Skip";
+pub const VAULT_UNLOCK_CLOSE: &str = "Close";
+pub const VAULT_UNLOCK_BUSY: &str = "Unlocking...";
+pub const VAULT_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
+pub const VAULT_UNLOCK_NO_VAULT: &str = "there is no vault";
+pub const SECTION_VAULT: &str = "Credential vault";
+pub const LABEL_VAULT_IDLE_LOCK: &str = "Lock after inactivity";
+
+pub fn vault_wrong_password(failures: u32) -> String {
+    if failures == 1 {
+        "Wrong password (1 failed attempt)".to_owned()
+    } else {
+        format!("Wrong password ({failures} failed attempts)")
+    }
+}
+
+pub fn vault_unlock_failed(reason: &str) -> String {
+    format!("The vault could not be unlocked: {reason}")
+}
+
+pub fn vault_open_failed(reason: &str) -> String {
+    format!("The credential vault could not be opened, so Transitus runs without it: {reason}")
+}
+
+pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {
+    match minutes {
+        None => "Never".to_owned(),
+        Some(1) => "1 minute".to_owned(),
+        Some(minutes) => format!("{minutes} minutes"),
+    }
+}
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";

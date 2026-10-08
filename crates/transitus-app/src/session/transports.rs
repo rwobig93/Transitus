@@ -22,6 +22,7 @@
 use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use tokio::sync::{broadcast, watch};
@@ -40,7 +41,7 @@ use transitus_ssh::BoxFuture;
 use transitus_ssh::agent::{AgentSigner, SystemAgent};
 use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, PasswordSource};
 use transitus_ssh::client::{SshClient, SshConnectConfig};
-use transitus_ssh::credentials::{CredentialProvider, VaultCredentials};
+use transitus_ssh::credentials::{CredentialError, CredentialProvider, VaultCredentials};
 use transitus_ssh::events::SshEvent;
 use transitus_ssh::fido::{CounterStore, FidoKeySource, FidoKeySpec, FidoSigner};
 use transitus_ssh::gssapi::{KerberosBackend, KerberosConfig};
@@ -60,13 +61,14 @@ use transitus_ssh::transport::SshTransport;
 use transitus_ssh::verifier::HostKeyVerifier;
 use transitus_ssh::x11::{X11Environment, X11ForwardConfig, X11Forwarder};
 use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
-use transitus_vault::Vault;
+use transitus_vault::{EntryKind, Vault};
 
 use super::forwards::SessionForwards;
 use super::pump::PumpSources;
 use super::spec::{ConnectSpec, SshTarget, Target};
 use super::status_bar::Warning;
 use crate::dialogs::profile_editors::defaults::{DefaultProfiles, FileDefaults};
+use crate::session_lock::UnlockHub;
 
 // ---------------------------------------------------------------------------------------------
 // Error capture
@@ -348,12 +350,54 @@ impl DelegationLog {
 #[derive(Clone)]
 pub struct AuthFactory {
     pub sources: AuthSources,
-    /// The unlocked vault, when there is one (none until the unlock flow exists).
+    /// The vault, when there is one (locked or not).
     pub vault: Option<Arc<Mutex<Vault>>>,
+    /// Where a stored credential read while the vault is locked asks the user to unlock it.
+    pub unlock: Option<UnlockHub>,
     /// Shared by every session so FIDO counter checks span connections (5-13).
     pub counters: Arc<dyn CounterStore>,
     /// The effective `pkcs11_module_path` setting.
     pub pkcs11_module: Option<PathBuf>,
+}
+
+/// Reads stored credentials from the vault; when it is locked, asks the user to unlock it (at
+/// most once for the registry it belongs to) and reads again. Skipping leaves the read failing
+/// as locked, so authentication goes on to the password prompt.
+pub struct UnlockingCredentials {
+    inner: VaultCredentials,
+    unlock: UnlockHub,
+    asked: AtomicBool,
+}
+
+impl UnlockingCredentials {
+    pub fn new(vault: Arc<Mutex<Vault>>, unlock: UnlockHub) -> Self {
+        Self {
+            inner: VaultCredentials::new(vault),
+            unlock,
+            asked: AtomicBool::new(false),
+        }
+    }
+}
+
+impl CredentialProvider for UnlockingCredentials {
+    fn resolve(
+        &self,
+        credential: CredentialRef,
+    ) -> BoxFuture<'_, Result<EntryKind, CredentialError>> {
+        Box::pin(async move {
+            let first = self.inner.resolve(credential).await;
+            if !matches!(first, Err(CredentialError::Locked))
+                || self.asked.swap(true, Ordering::SeqCst)
+            {
+                return first;
+            }
+            if self.unlock.ask().await {
+                self.inner.resolve(credential).await
+            } else {
+                first
+            }
+        })
+    }
 }
 
 impl AuthFactory {
@@ -373,8 +417,10 @@ impl AuthFactory {
     }
 
     fn credentials(&self) -> Option<Arc<dyn CredentialProvider>> {
-        self.vault.as_ref().map(|vault| {
-            Arc::new(VaultCredentials::new(vault.clone())) as Arc<dyn CredentialProvider>
+        let vault = self.vault.clone()?;
+        Some(match &self.unlock {
+            Some(unlock) => Arc::new(UnlockingCredentials::new(vault, unlock.clone())),
+            None => Arc::new(VaultCredentials::new(vault)),
         })
     }
 
@@ -395,8 +441,8 @@ impl AuthFactory {
     /// The registry: agent keys first (5-1), then the credential's key and the default key
     /// files, security keys (5-13), smart cards (5-14), Kerberos (5-10, delegating the ticket
     /// when `delegate_credentials`), the stored password and finally a password prompt.
-    /// Without an unlocked vault a stored credential cannot be read, so the password is asked
-    /// for instead.
+    /// While the vault is locked a stored credential first asks for the vault to be unlocked;
+    /// without a vault, or when that is skipped, the password is asked for instead.
     pub fn registry(
         &self,
         method: &SshAuthMethod,
@@ -1248,6 +1294,7 @@ mod tests {
         AuthFactory {
             sources,
             vault: None,
+            unlock: None,
             counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
             pkcs11_module: None,
         }

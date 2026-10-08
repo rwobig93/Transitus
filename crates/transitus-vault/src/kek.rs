@@ -92,6 +92,21 @@ impl MasterPasswordKek {
         Self::with_params(password, KdfParams::RECOMMENDED)
     }
 
+    /// [`MasterPasswordKek::new`] with cheap cost parameters, so other crates' tests can create
+    /// password vaults quickly (unlocking reads the parameters from the vault). Only with the
+    /// `test-util` feature.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn for_tests(password: Secret<String>) -> Result<Self> {
+        Self::with_params(
+            password,
+            KdfParams {
+                m_cost_kib: 8,
+                t_cost: 1,
+                p_cost: 1,
+            },
+        )
+    }
+
     pub(crate) fn with_params(password: Secret<String>, params: KdfParams) -> Result<Self> {
         if password.expose_secret().is_empty() {
             return Err(VaultError::EmptyPassword);

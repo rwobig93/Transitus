@@ -94,6 +94,7 @@ use self::transports::{
 };
 use crate::dialogs;
 use crate::panels::session_tree::QuickConnect;
+use crate::session_lock::UnlockHub;
 use crate::strings;
 use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
@@ -315,12 +316,14 @@ impl Sessions {
     }
 
     /// Connects for real: the known_hosts store in `data_dir` with one verifier for every
-    /// connection and hop (5-2), one FIDO counter store (5-13), the vault when unlocked.
+    /// connection and hop (5-2), one FIDO counter store (5-13), the vault and where a locked
+    /// vault asks to be unlocked.
     pub fn open_system(
         &mut self,
         data_dir: &Path,
         effective: &EffectiveSettings,
         vault: Option<Arc<Mutex<Vault>>>,
+        unlock: Option<UnlockHub>,
     ) {
         let (hub, rx) = PromptHub::new();
         let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
@@ -344,6 +347,7 @@ impl Sessions {
             auth: AuthFactory {
                 sources: AuthSources::system(),
                 vault,
+                unlock,
                 counters: Arc::new(FileCounterStore::new(data_dir)),
                 pkcs11_module: effective.pkcs11_module_path.clone(),
             },

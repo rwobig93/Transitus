@@ -15,6 +15,9 @@ use super::user_settings::{
 /// Update check interval used when no admin policy sets one (10-1).
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
 
+/// The range the vault idle lock is clamped to, in minutes.
+const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 240);
+
 /// Resolves one field's effective value and lock state against
 /// `policy > user > default` precedence: `policy`'s value wins and marks
 /// the field locked when present; otherwise `user`'s value applies when
@@ -78,6 +81,9 @@ pub struct EffectiveSettings {
     /// Hours between background update checks (10-1): the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
+    /// Minutes without user input before the vault locks, the user's value clamped to 1-240;
+    /// `None` never locks on idle. No admin policy sets it.
+    pub vault_idle_lock_minutes: Option<u32>,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
     /// validated defaults.
     pub escape_strict_mode: bool,
@@ -249,6 +255,11 @@ pub fn resolve_settings(
     let update_check_interval_hours = policy
         .update_check_interval_hours
         .unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS);
+    let (min_idle, max_idle) = VAULT_IDLE_LOCK_MINUTES;
+    let vault_idle_lock_minutes = user
+        .unwrap_or(default)
+        .vault_idle_lock_minutes
+        .map(|minutes| minutes.clamp(min_idle, max_idle));
 
     (
         EffectiveSettings {
@@ -270,6 +281,7 @@ pub fn resolve_settings(
             updates_enabled,
             background_checks,
             update_check_interval_hours,
+            vault_idle_lock_minutes,
             escape_strict_mode: policy.escape_strict_mode == Some(true),
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
             ssh_host_key_admin: policy.ssh_host_key,
@@ -318,6 +330,7 @@ mod tests {
             window_mode: WindowMode::SessionList,
             update_mode: UpdateMode::Notify,
             update_checks: false,
+            vault_idle_lock_minutes: Some(30),
             session_logging_default: true,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
@@ -337,6 +350,33 @@ mod tests {
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
+    }
+
+    #[test]
+    fn the_vault_idle_lock_follows_the_user_clamped_to_1_to_240_minutes() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let resolve = |minutes| {
+            let user = UserSettings {
+                vault_idle_lock_minutes: minutes,
+                ..UserSettings::default()
+            };
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .vault_idle_lock_minutes
+        };
+
+        assert_eq!(resolve(Some(30)), Some(30));
+        assert_eq!(resolve(None), None, "never stays never");
+        assert_eq!(resolve(Some(999)), Some(240));
+        assert_eq!(resolve(Some(1)), Some(1));
+        assert_eq!(resolve(Some(240)), Some(240));
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .vault_idle_lock_minutes,
+            Some(15)
+        );
     }
 
     /// Acceptance criterion: `resolve_settings` returns the policy value

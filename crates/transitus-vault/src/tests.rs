@@ -486,6 +486,37 @@ fn unattended_slot_is_enrolled_and_revoked_independently() {
 }
 
 #[test]
+fn slot_has_password_tells_password_slots_from_keyring_slots_while_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    vault_with_entries(dir.path(), 0);
+    let mut vault = Vault::open(dir.path()).expect("open");
+    assert!(vault.slot_has_password(Slot::Interactive).expect("slot"));
+    assert!(matches!(
+        vault.slot_has_password(Slot::Unattended),
+        Err(VaultError::SlotMissing(Slot::Unattended))
+    ));
+
+    let unattended =
+        UnattendedKeyringKek::with_store(Box::new(MemoryKeyring::default()), vault.id());
+    unattended.provision().expect("provision");
+    vault.unlock(&password_kek("master")).expect("unlock");
+    vault.enroll(&unattended).expect("enroll");
+    vault.lock();
+    assert!(!vault.slot_has_password(Slot::Unattended).expect("slot"));
+
+    let keyring_dir = tempfile::tempdir().expect("tempdir");
+    let keyring = memory_keyring_kek(Uuid::new_v4());
+    keyring.provision().expect("provision");
+    let mut keyring_vault = Vault::create(keyring_dir.path(), &keyring).expect("create");
+    keyring_vault.lock();
+    assert!(
+        !keyring_vault
+            .slot_has_password(Slot::Interactive)
+            .expect("slot")
+    );
+}
+
+#[test]
 fn create_refuses_to_overwrite_an_existing_vault() {
     let dir = tempfile::tempdir().expect("tempdir");
     vault_with_entries(dir.path(), 0);

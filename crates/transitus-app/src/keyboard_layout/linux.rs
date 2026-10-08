@@ -12,8 +12,11 @@ const KEYBOARD_FILE: &str = "/etc/default/keyboard";
 /// The most the property is read for (4-byte units); real values are far shorter.
 const PROPERTY_LIMIT: u32 = 256;
 
+/// Reads one source's layout; `None` hands over to the next source.
+type LayoutReader = fn() -> Option<XkbLayout>;
+
 pub fn detect() -> Option<KeyboardLayoutChoice> {
-    let sources: [(Source, fn() -> Option<XkbLayout>); 3] = [
+    let sources: [(Source, LayoutReader); 3] = [
         (Source::X11, x11_layout),
         (Source::Environment, environment_layout),
         (Source::KeyboardFile, file_layout),

@@ -18,8 +18,10 @@
 //!
 //! A modal also keeps focus operations away from what is under it: [`inert`] hides the base
 //! layer's focusable widgets from `focus_next`/`focus_previous`, so Tab cannot walk out of a
-//! dialog into a terminal or a text field it covers.
+//! dialog into a terminal or a text field it covers. [`covered`] also withholds key presses and
+//! IME text, so a field under the dialog that kept focus gets nothing typed into it.
 
+use iced::advanced::input_method;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Id, Operation, Tree, Widget, operation};
@@ -145,11 +147,40 @@ where
     Message: 'a,
     Renderer: iced::advanced::Renderer + 'a,
 {
-    Element::new(Inert { content })
+    Element::new(Inert {
+        content,
+        withhold_typing: false,
+    })
+}
+
+/// Like [`inert`], and `content` also never sees key presses or IME text. Layer it under a
+/// dialog: whatever the dialog did not take is not for the layer under it. Key releases and
+/// modifier changes still pass so no held key or modifier is left stuck.
+pub fn covered<'a, Message, Renderer>(
+    content: Element<'a, Message, Theme, Renderer>,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Renderer: iced::advanced::Renderer + 'a,
+{
+    Element::new(Inert {
+        content,
+        withhold_typing: true,
+    })
 }
 
 struct Inert<'a, Message, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
+    withhold_typing: bool,
+}
+
+/// Whether `event` is the user typing: a key press or text from an input method.
+fn is_typing(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Keyboard(keyboard::Event::KeyPressed { .. })
+            | Event::InputMethod(input_method::Event::Preedit(..) | input_method::Event::Commit(_))
+    )
 }
 
 /// An operation that forwards everything but `focusable`.
@@ -259,6 +290,9 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if self.withhold_typing && is_typing(event) {
+            return;
+        }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -422,6 +456,7 @@ mod tests {
     enum Msg {
         Press,
         Input,
+        BaseInput,
     }
 
     type Ui<'a> = UserInterface<'a, Msg, Theme, Recorder>;
@@ -565,5 +600,137 @@ mod tests {
             "the button under the inert wrapper still receives clicks"
         );
         assert_eq!(focused(&mut ui), None, "and no focus operation reaches it");
+    }
+
+    // ---- covered ----
+
+    fn base_field() -> Element<'static, Msg, Theme, Recorder> {
+        text_input::<Msg, Theme, Recorder>("", "")
+            .id("base-field")
+            .on_input(|_| Msg::BaseInput)
+            .into()
+    }
+
+    fn buttons_only() -> Element<'static, Msg, Theme, Recorder> {
+        key_button(
+            Space::new()
+                .width(Length::Fixed(50.0))
+                .height(Length::Fixed(20.0)),
+        )
+        .id("decline")
+        .on_press(Msg::Press)
+        .into()
+    }
+
+    fn send(ui: &mut Ui<'_>, events: &[Event]) -> Vec<Msg> {
+        let mut messages = Vec::new();
+        ui.update(
+            events,
+            mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
+            &mut Recorder::default(),
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
+    fn key_press(key: keyboard::Key, text: Option<&str>) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    fn typed(text: &str) -> Event {
+        key_press(keyboard::Key::Character(text.into()), Some(text))
+    }
+
+    fn committed(text: &str) -> Event {
+        Event::InputMethod(input_method::Event::Commit(text.to_owned()))
+    }
+
+    /// The base field focused by a click while nothing covers it, then `dialog` opened over it
+    /// on the same widget state, as when a dialog appears over a field that kept focus.
+    fn dialog_over_a_focused_base_field(
+        dialog: Element<'static, Msg, Theme, Recorder>,
+    ) -> Ui<'static> {
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let mut before = build(stack![inert(base_field()), Space::new()].into());
+        send(&mut before, &click);
+        let control = send(&mut before, &[typed("x"), committed("y")]);
+        assert_eq!(
+            control
+                .iter()
+                .filter(|m| matches!(m, Msg::BaseInput))
+                .count(),
+            2,
+            "the control: an uncovered focused field takes typing and IME text, got {control:?}"
+        );
+        UserInterface::build(
+            modal(base_field(), dialog),
+            Size::new(300.0, 300.0),
+            before.into_cache(),
+            &mut Recorder::default(),
+        )
+    }
+
+    #[test]
+    fn a_modal_keeps_typing_away_from_a_field_that_kept_focus_under_it() {
+        let mut ui = dialog_over_a_focused_base_field(buttons_only());
+
+        let sent = send(
+            &mut ui,
+            &[
+                typed("x"),
+                Event::InputMethod(input_method::Event::Preedit("ni".to_owned(), None)),
+                committed("y"),
+                key_press(keyboard::Key::Named(Named::Backspace), None),
+            ],
+        );
+
+        assert!(
+            sent.is_empty(),
+            "nothing reached the field under the dialog: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_modal_still_gives_the_dialog_its_own_typing() {
+        let mut ui = dialog_over_a_focused_base_field(dialog());
+        walk(&mut ui, 1);
+        assert_eq!(focused(&mut ui), Some(named("first")));
+
+        let sent = send(&mut ui, &[typed("x")]);
+
+        assert!(
+            matches!(sent.as_slice(), [Msg::Input]),
+            "the dialog's field, not the base: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn covered_withholds_only_typing() {
+        assert!(is_typing(&typed("x")));
+        assert!(is_typing(&committed("y")));
+        let released = keyboard::Event::KeyReleased {
+            key: keyboard::Key::Character("x".into()),
+            modified_key: keyboard::Key::Character("x".into()),
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+        };
+        assert!(!is_typing(&Event::Keyboard(released)));
+        assert!(!is_typing(&Event::Keyboard(
+            keyboard::Event::ModifiersChanged(Modifiers::SHIFT)
+        )));
+        assert!(!is_typing(&Event::InputMethod(input_method::Event::Closed)));
     }
 }

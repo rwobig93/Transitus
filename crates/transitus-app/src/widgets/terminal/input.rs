@@ -3048,17 +3048,17 @@ mod modal_tests {
     }
 
     #[test]
-    fn a_modal_backdrop_alone_does_not_stop_keys() {
-        // Why the host must unfocus terminals: iced's backdrop stops mouse presses only, so a
-        // terminal that kept its focus under a dialog would still type, take Tab and the IME.
+    fn a_modal_withholds_keys_from_a_focused_terminal_but_not_its_ime_request() {
+        // Why the host still unfocuses terminals: a modal keeps typed keys, Tab and IME text
+        // away from a terminal that kept its focus, but that terminal still asks for the IME.
         let terminal = terminal(true);
         let outcome = run(
             &terminal,
             true,
             &[typed_x(), ime_commit("x"), tab(), redraw()],
         );
-        assert_eq!(outcome.typed, 3);
-        assert_eq!(outcome.statuses[2], event::Status::Captured);
+        assert_eq!(outcome.typed, 0);
+        assert_eq!(outcome.statuses[2], event::Status::Ignored);
         assert!(asks_for_terminal_ime(&outcome.ime));
     }
 

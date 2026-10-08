@@ -49,7 +49,7 @@ pub use keys::ModalKeys;
 const BACKDROP_ALPHA: f32 = 0.55;
 
 /// Draws `dialog` centred over `base`, dimming `base` and keeping every click that lands
-/// outside the dialog, and every focus move (Tab), away from it.
+/// outside the dialog, every focus move (Tab) and everything typed, away from it.
 pub fn modal<'a, M: 'a, R: iced::advanced::Renderer + 'a>(
     base: Element<'a, M, Theme, R>,
     dialog: Element<'a, M, Theme, R>,
@@ -61,7 +61,7 @@ pub fn modal<'a, M: 'a, R: iced::advanced::Renderer + 'a>(
             background: Some(Color::from_rgba(0.0, 0.0, 0.0, BACKDROP_ALPHA).into()),
             ..container::Style::default()
         });
-    stack![focus::inert(base), opaque(backdrop)].into()
+    stack![focus::covered(base), opaque(backdrop)].into()
 }
 
 /// Which widget had keyboard focus when a modal opened, so closing the modal gives it back.

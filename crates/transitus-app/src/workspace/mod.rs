@@ -535,6 +535,18 @@ impl Workspace {
         self.tiling.tab_mut(id)?.content_mut().display_mut()
     }
 
+    /// Swaps the placeholder of restored tab `id` for `content`, keeping its tile, position and
+    /// session key; false (and `content` is dropped) when there is no such tab or it is not a
+    /// placeholder.
+    pub fn replace_placeholder(&mut self, id: TabId, content: Content) -> bool {
+        let replaced = self
+            .tiling
+            .tab_mut(id)
+            .is_some_and(|tab| tab.replace_placeholder(content));
+        self.changed();
+        replaced
+    }
+
     /// Puts a protocol's [`Chrome`] on remote display tab `id`; false (and the chrome is
     /// dropped) when there is no such tab or it shows no remote display (7-14).
     pub fn attach_chrome(&mut self, id: TabId, chrome: Box<dyn Chrome>) -> bool {

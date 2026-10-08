@@ -26,6 +26,7 @@ use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::{EntryKind, Vault, VaultError};
 use zeroize::Zeroizing;
 
+use super::VncKey;
 use super::multimonitor::{MonitorSplit, SplitSink};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::spec::{endpoint, local_username, quick_chain, session_chain};
@@ -36,6 +37,8 @@ const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 /// A VNC connection target resolved from a saved session or a quick connect.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VncTarget {
+    /// The key the tab carries in a saved layout, to reconnect it on restore.
+    pub key: VncKey,
     pub title: String,
     pub host: String,
     pub port: u16,
@@ -63,6 +66,7 @@ impl VncTarget {
             Err(err) => return Some(Err(err.to_string())),
         };
         Some(Ok(Self {
+            key: VncKey::Saved(session.id),
             title: session.name.clone(),
             host: config.host.clone(),
             port: config.port,
@@ -83,6 +87,10 @@ impl VncTarget {
             Err(err) => return Some(Err(err.to_string())),
         };
         Some(Ok(Self {
+            key: VncKey::Quick {
+                host: request.host.clone(),
+                port: request.port,
+            },
             title: endpoint(&request.host, request.port),
             host: request.host.clone(),
             port: request.port,

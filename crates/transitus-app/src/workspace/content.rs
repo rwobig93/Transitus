@@ -292,6 +292,16 @@ impl Tab {
         &mut self.content
     }
 
+    /// Swaps a placeholder's content for `content`; false (and `content` is dropped) when the
+    /// tab shows anything else, so a live terminal or display is never replaced.
+    pub fn replace_placeholder(&mut self, content: Content) -> bool {
+        let placeholder = matches!(self.content, Content::Placeholder { .. });
+        if placeholder {
+            self.content = content;
+        }
+        placeholder
+    }
+
     /// The name stored in the saved layout: the chrome's, else the content's.
     pub fn kind(&self) -> &str {
         self.chrome
@@ -443,5 +453,23 @@ mod tests {
     #[test]
     fn a_placeholder_keeps_its_kind() {
         assert_eq!(placeholder("rdp").kind(), "rdp");
+    }
+
+    #[test]
+    fn only_a_placeholder_can_be_replaced_and_it_keeps_its_id_title_and_session() {
+        let tracker = LiveTracker::default();
+        let mut tab = Tab::new(&tracker, "desk", Some("key".into()), placeholder("vnc"));
+        let id = tab.id();
+
+        assert!(tab.replace_placeholder(Content::RemoteDisplay(Box::new(RemoteDisplay::blank()))));
+        assert!(tab.content().display().is_some());
+        assert_eq!(
+            (tab.id(), tab.title(), tab.session()),
+            (id, "desk", Some("key"))
+        );
+
+        assert!(!tab.replace_placeholder(placeholder("other")));
+        assert!(tab.content().display().is_some(), "a live display stays");
+        assert_eq!(tracker.live(), 1);
     }
 }

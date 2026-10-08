@@ -51,6 +51,8 @@ RDP and VNC tabs sit in tiles like terminal tabs. [Multi-session send](broadcast
 
 The layout of the main window is saved after every change to `workspace-layout.toml` in the config folder. The next time Transitus starts with a layout that holds something, it asks **Restore the previous layout (N tabs in M tiles)?** Choose **Restore** to reopen the tabs and reconnect them, or **Start fresh**. Saving pauses while the question is open. A damaged layout file falls back to an earlier copy, or to a fresh start. Layouts of extra windows are not saved
 
+Restoring reconnects VNC tabs too, each in its own tile and position. The layout stores only which session or `host:port` a tab belongs to, never a password. Each restored tab connects like a new one, so it asks for an unknown or changed server identity or for a missing password in its own tab. A tab whose saved session was deleted, is no longer a VNC session, or cannot be resolved stays a placeholder and a notice names it
+
 ## Known limits
 
 - The workspace, toolbar and panel shortcuts (including Ctrl+Tab and Ctrl+Shift+T, which tmux and vim bind) are reserved: a focused terminal does not send them to the remote side, so those keys cannot be typed into the session. Ctrl+Shift+C and Ctrl+Shift+V still copy and paste
@@ -61,4 +63,4 @@ The layout of the main window is saved after every change to `workspace-layout.t
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "Content of type ... is not available in this version" | The saved layout holds a tab kind this version cannot show, for example a VNC tab | Close the tab and reconnect from the session tree |
+| "Content of type ... is not available in this version" | The saved layout holds a tab kind this version cannot show, for example a tab saved by a newer version, or a VNC tab whose saved session no longer exists | Close the tab and reconnect from the session tree |

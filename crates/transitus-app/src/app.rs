@@ -55,6 +55,7 @@ use iced::{Alignment, Element, Length, Subscription, Task, system, window};
 use transitus_core::model::CredentialRef;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
+use transitus_ssh::jump::ChainConnector;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_vault::Vault;
 
@@ -750,6 +751,9 @@ impl App {
                     .on_workspace_event(window, &event, &mut self.windows)
                     .map(Message::Vnc),
             );
+            if matches!(event, workspace::Event::LayoutRestored) {
+                tasks.push(self.vnc_restore(window));
+            }
             // 7-2: remote display requests, closed and restored RDP tabs.
             let rdp = self.rdp.on_workspace_event(
                 window,
@@ -1197,17 +1201,7 @@ impl App {
     fn vnc_action(&mut self, action: &session_tree::Action) -> Option<Task<Message>> {
         let sessions = &self.sessions;
         let chains = |username: &str| sessions.chain_connector(username);
-        let env = crate::vnc::ConnectEnv {
-            data_dir: sessions.data_dir(),
-            vault: self.session_lock.vault(),
-            proxy: &self.settings.effective().proxy,
-            locked_proxy: self.settings.locked().proxy,
-            forbid_changed_identity_update: self
-                .settings
-                .effective()
-                .forbid_changed_identity_update,
-            chains: &chains,
-        };
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
         let opened = match action {
             session_tree::Action::Connect(id) => {
                 self.vnc.connect_saved(*id, &env, &mut self.windows)?
@@ -1231,6 +1225,35 @@ impl App {
             opened.windows.map(Message::Windows),
         ]);
         Some(Task::batch([tabs, focus, self.after_windows_changed()]))
+    }
+
+    /// What connecting a VNC tab reads from the rest of the app.
+    fn vnc_env<'a>(
+        sessions: &'a Sessions,
+        session_lock: &SessionLock,
+        settings: &'a SettingsModel,
+        chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
+    ) -> crate::vnc::ConnectEnv<'a> {
+        crate::vnc::ConnectEnv {
+            data_dir: sessions.data_dir(),
+            vault: session_lock.vault(),
+            proxy: &settings.effective().proxy,
+            locked_proxy: settings.locked().proxy,
+            forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,
+            chains,
+        }
+    }
+
+    /// Reconnects the VNC tabs of a layout just restored into `window` (7-9).
+    fn vnc_restore(&mut self, window: window::Id) -> Task<Message> {
+        let sessions = &self.sessions;
+        let chains = |username: &str| sessions.chain_connector(username);
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
+        let restored = self.vnc.restore(window, &env, &mut self.windows);
+        for notice in restored.notices {
+            self.sessions.notify(notice);
+        }
+        restored.task.map(Message::Vnc)
     }
 }
 

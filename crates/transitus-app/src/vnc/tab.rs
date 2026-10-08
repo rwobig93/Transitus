@@ -49,8 +49,8 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
 
-/// The name of a VNC tab in the saved layout; a restored one is a placeholder (no reconnect on
-/// restore).
+/// The name of a VNC tab in the saved layout; a restored one is a placeholder until
+/// `VncSessions::restore` reconnects it in place.
 pub const KIND: &str = "vnc";
 
 /// Longest desktop name shown.
@@ -724,7 +724,7 @@ impl VncTab {
             .into()
         } else if self.shows_display() {
             display.view().map(workspace::Message::RemoteDisplay)
-        } else if matches!(self.state, TabState::Closed { .. }) && self.recipe_needs_password() {
+        } else if self.asks_for_password() {
             self.password_view().map(wrap)
         } else {
             container(text(self.summary()).style(crate::theme::secondary_text))
@@ -771,9 +771,10 @@ impl VncTab {
         }
     }
 
-    /// Whether a password field is offered after a failure: no stored password to use.
-    fn recipe_needs_password(&self) -> bool {
-        !self.recipe.has_stored_password()
+    /// Whether the body is the password question: the connection ended and there is no stored
+    /// password to retry with.
+    pub fn asks_for_password(&self) -> bool {
+        matches!(self.state, TabState::Closed { .. }) && !self.recipe.has_stored_password()
     }
 
     fn summary(&self) -> String {
@@ -1104,6 +1105,7 @@ mod tests {
     use transitus_rfb::version::ProtocolVersion;
 
     use super::*;
+    use crate::vnc::VncKey;
     use crate::vnc::connect::VncTarget;
 
     fn tab() -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
@@ -1116,6 +1118,10 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let recipe = Recipe {
             target: VncTarget {
+                key: VncKey::Quick {
+                    host: "kvm.lan".into(),
+                    port: 5900,
+                },
                 title: "kvm".into(),
                 host: "kvm.lan".into(),
                 port: 5900,

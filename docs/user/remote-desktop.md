@@ -101,7 +101,7 @@ For a server with several screens, **Split screens** shows one screen per window
 
 ### Limits
 
-- A restored tab layout shows a VNC tab as a placeholder: it is not reconnected
+- A restored tab layout reconnects VNC tabs in place, but not the monitor windows of a split tab: use **Split screens** again. A tab whose saved session no longer exists stays a placeholder
 - The remote desktop is not resized when you resize the tab, except through **Fit remote to monitors**
 
 ## Troubleshooting

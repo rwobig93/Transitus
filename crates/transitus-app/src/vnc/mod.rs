@@ -24,6 +24,11 @@
 //! back as [`Message`]s -> the tab closes (any path) and is dropped, which aborts the
 //! connection task and closes the socket or tunnel.
 //!
+//! The tab carries a [`VncKey`] (a session id or `host:port`, never a credential) as its session
+//! key, so a saved layout can bring it back: the restored tab is a placeholder until
+//! [`VncSessions::restore`] rebuilds the target, swaps the placeholder for the display in place
+//! and connects it with the usual identity and password questions.
+//!
 //! # Security
 //!
 //! Credentials come from the vault by reference (or are typed into the tab and kept only in
@@ -36,9 +41,9 @@
 //!
 //! # Gaps (see the module docs of `tab` and `connect`)
 //!
-//! Restored layouts show a VNC tab as a placeholder (no reconnect on restore); VNC tabs are
-//! not in the terminal status bar, command panel or button bars; SetDesktopSize is sent only by
-//! "Fit remote to monitors" ([`multimonitor`], 7-6), never for a window resize.
+//! VNC tabs are not in the terminal status bar, command panel or button bars; a restored layout
+//! reconnects its VNC tabs but not their monitor windows; SetDesktopSize is sent only by "Fit
+//! remote to monitors" ([`multimonitor`], 7-6), never for a window resize.
 
 pub mod connect;
 pub mod input;
@@ -51,6 +56,7 @@ mod tests;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use iced::{Task, window};
@@ -69,7 +75,7 @@ use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit
 use self::pins::FilePinStore;
 use self::tab::VncTab;
 use crate::monitor_windows::MonitorGroup;
-use crate::panels::session_tree::QuickConnect;
+use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
@@ -77,6 +83,45 @@ use crate::workspace::{self, Content, TabId};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
+
+/// The key a VNC tab carries as its session key (kept apart from terminal and RDP keys, so those
+/// integrations skip these tabs on a layout restore). It names what to connect, never a
+/// credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VncKey {
+    Saved(SessionId),
+    Quick { host: String, port: u16 },
+}
+
+impl fmt::Display for VncKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Saved(id) => write!(f, "vnc:saved:{}", id.0),
+            Self::Quick { host, port } => write!(f, "vnc:quick:{host}:{port}"),
+        }
+    }
+}
+
+impl FromStr for VncKey {
+    type Err = ();
+
+    fn from_str(key: &str) -> Result<Self, ()> {
+        let rest = key.strip_prefix("vnc:").ok_or(())?;
+        if let Some(id) = rest.strip_prefix("saved:") {
+            let id = uuid::Uuid::parse_str(id).map_err(|_| ())?;
+            return Ok(Self::Saved(SessionId(id)));
+        }
+        let quick = rest.strip_prefix("quick:").ok_or(())?;
+        let (host, port) = quick.rsplit_once(':').ok_or(())?;
+        let port: u16 = port.parse().map_err(|_| ())?;
+        (!host.is_empty() && port != 0)
+            .then(|| Self::Quick {
+                host: host.to_owned(),
+                port,
+            })
+            .ok_or(())
+    }
+}
 
 /// A one-shot answer that can travel inside a (cloneable) message.
 pub struct Reply<T>(Arc<Mutex<Option<oneshot::Sender<T>>>>);
@@ -201,6 +246,14 @@ pub struct Opened {
     pub error: Option<String>,
 }
 
+/// What restoring a saved layout's VNC tabs asks the app to run.
+#[must_use]
+pub struct Restored {
+    pub task: Task<Message>,
+    /// One line per tab that stayed a placeholder.
+    pub notices: Vec<String>,
+}
+
 impl VncSessions {
     /// The hub's receiver, for tests that deliver connection events without iced.
     #[cfg(test)]
@@ -216,6 +269,12 @@ impl VncSessions {
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
     ) -> Option<Opened> {
+        let target = Self::saved_target(id, env)?;
+        Some(self.open(target, env, windows))
+    }
+
+    /// The target of saved session `id`; `None` when it is missing, unreadable or not VNC.
+    fn saved_target(id: SessionId, env: &ConnectEnv<'_>) -> Option<Result<VncTarget, String>> {
         let dir = env.data_dir?;
         let store = TypedStore::<Session>::open(dir, STORE_BACKUPS).ok()?;
         let session = match store.load(id) {
@@ -226,8 +285,7 @@ impl VncSessions {
                 return None;
             }
         };
-        let target = VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)?;
-        Some(self.open(target, env, windows))
+        VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)
     }
 
     /// Opens a quick-connect request in a new tab when it is VNC; `None` otherwise.
@@ -270,6 +328,25 @@ impl VncSessions {
                 };
             }
         };
+        let (title, key) = (target.title.clone(), target.key.to_string());
+        let (vnc, display) = self.new_tab(target, env);
+        let content = Content::RemoteDisplay(Box::new(display));
+        let (placement, window_task) = windows.open_session(title, Some(key), content);
+        Self::start_tab(placement.tab, vnc, windows);
+        Opened {
+            task: self.listen(),
+            windows: window_task,
+            error: None,
+        }
+    }
+
+    /// The tab and display connecting `target`; a remote display tab like RDP's, the tab is its
+    /// chrome (7-14).
+    fn new_tab(
+        &mut self,
+        target: VncTarget,
+        env: &ConnectEnv<'_>,
+    ) -> (VncTab, remote_display::RemoteDisplay) {
         let chains = target
             .chain
             .as_ref()
@@ -282,20 +359,83 @@ impl VncSessions {
             policy: self.policy,
             target,
         };
-        let title = recipe.target.title.clone();
-        // A remote display tab like RDP's; the tab is its chrome (7-14).
-        let (vnc, display) = VncTab::new(Arc::new(recipe), self.hub.clone());
-        let content = Content::RemoteDisplay(Box::new(display));
-        let (placement, window_task) = windows.open_session(title, None, content);
-        if windows.attach_chrome(placement.tab, Box::new(vnc))
-            && let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(placement.tab)
+        VncTab::new(Arc::new(recipe), self.hub.clone())
+    }
+
+    /// Puts `vnc` on workspace tab `tab` (which already shows its display) and connects it.
+    fn start_tab(tab: TabId, vnc: VncTab, windows: &mut WindowModes) {
+        if windows.attach_chrome(tab, Box::new(vnc))
+            && let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab)
         {
-            vnc.start(placement.tab);
+            vnc.start(tab);
         }
-        Opened {
-            task: self.listen(),
-            windows: window_task,
-            error: None,
+    }
+
+    /// Reconnects the restored VNC tabs of `window` in place: each placeholder becomes the
+    /// display of its session, which connects with the usual identity and password questions in
+    /// its own tab. A tab whose session is gone, is no longer VNC or cannot be resolved stays a
+    /// placeholder and adds a notice.
+    pub fn restore(
+        &mut self,
+        window: window::Id,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Restored {
+        let keys: Vec<(TabId, String, VncKey)> = windows
+            .workspace(window)
+            .map(|workspace| {
+                workspace
+                    .tabs()
+                    .filter(|tab| tab.kind() == tab::KIND)
+                    .filter_map(|tab| {
+                        Some((
+                            tab.id(),
+                            tab.title().to_owned(),
+                            tab.session()?.parse().ok()?,
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut notices = Vec::new();
+        let mut restored = false;
+        for (tab, title, key) in keys {
+            let target = match key {
+                VncKey::Saved(id) => Self::saved_target(id, env),
+                VncKey::Quick { host, port } => VncTarget::quick(
+                    &QuickConnect {
+                        protocol: QuickProtocol::Vnc,
+                        host,
+                        port,
+                    },
+                    env.proxy,
+                ),
+            };
+            let target = match target {
+                Some(Ok(target)) => target,
+                Some(Err(error)) => {
+                    notices.push(strings::vnc_restore_failed(&title, &error));
+                    continue;
+                }
+                None => {
+                    notices.push(strings::vnc_restore_missing(&title));
+                    continue;
+                }
+            };
+            let (vnc, display) = self.new_tab(target, env);
+            let content = Content::RemoteDisplay(Box::new(display));
+            if windows.replace_placeholder(tab, content) {
+                Self::start_tab(tab, vnc, windows);
+                restored = true;
+            }
+        }
+        Restored {
+            task: if restored {
+                self.listen()
+            } else {
+                Task::none()
+            },
+            notices,
         }
     }
 

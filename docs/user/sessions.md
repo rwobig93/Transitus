@@ -49,7 +49,7 @@ An administrator policy can lock the connect-through choice (when it manages the
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 
-When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal and RDP tabs, **Start fresh** discards it. VNC tabs come back as placeholders and are not reconnected
+When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal, RDP and VNC tabs, **Start fresh** discards it
 
 ## SSH
 

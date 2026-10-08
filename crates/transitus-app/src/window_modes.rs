@@ -282,6 +282,15 @@ impl WindowModes {
             .is_some_and(|workspace| workspace.attach_chrome(tab, chrome))
     }
 
+    /// Swaps the placeholder of restored tab `tab`, in whichever window it is, for `content`.
+    pub fn replace_placeholder(&mut self, tab: TabId, content: Content) -> bool {
+        let Some(window) = self.find_tab(tab) else {
+            return false;
+        };
+        self.workspace_mut(window)
+            .is_some_and(|workspace| workspace.replace_placeholder(tab, content))
+    }
+
     /// Counts the live tabs of every window.
     pub fn live_tracker(&self) -> &LiveTracker {
         &self.tracker

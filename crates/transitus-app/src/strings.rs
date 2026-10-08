@@ -2348,6 +2348,19 @@ pub const VNC_PASSWORD_LABEL: &str = "Password";
 pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";
 pub const VNC_CONNECT: &str = "Connect";
 pub const VNC_NO_RUNTIME: &str = "VNC sessions need the async runtime, which is not running";
+
+/// Notice for a restored VNC tab whose saved session is gone or is no longer a VNC session.
+pub fn vnc_restore_missing(title: &str) -> String {
+    format!(
+        "The VNC tab \"{title}\" was not reconnected: its saved session no longer exists or is not a VNC session"
+    )
+}
+
+/// Notice for a restored VNC tab whose connection could not be set up.
+pub fn vnc_restore_failed(title: &str, reason: &str) -> String {
+    format!("The VNC tab \"{title}\" was not reconnected: {reason}")
+}
+
 pub const EDITOR_LABEL_VNC_SECURITY: &str = "Security type";
 pub const EDITOR_LABEL_VNC_USERNAME: &str = "Username";
 pub const EDITOR_PLACEHOLDER_VNC_USERNAME: &str = "For VeNCrypt Plain, ARD, RA2 and jump hosts";

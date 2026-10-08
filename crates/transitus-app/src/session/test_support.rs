@@ -28,7 +28,7 @@ use transitus_ssh::russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
 
 use super::Sessions;
-use super::prompt::HubEvent;
+use super::prompt::{HubEvent, Showing};
 use super::transports::Connector;
 use crate::window_modes::WindowModes;
 
@@ -844,31 +844,29 @@ impl Harness {
         for event in events {
             if let HubEvent::TrustedX11 { request, .. } = &event {
                 self.x11_asked.push((**request).clone());
-                self.hub(event);
-                if let Some(allow) = self.x11_answer {
-                    self.prompt(Prompt::TrustedX11(allow));
-                }
-                continue;
             }
-            let answer = match &event {
-                HubEvent::Auth { .. } => Some(self.password.clone()),
-                HubEvent::HostKey { .. } => None,
-                _ => {
-                    self.hub(event);
-                    continue;
-                }
-            };
             self.hub(event);
-            match answer {
-                Some(Some(password)) => {
-                    self.prompt(Prompt::Input(0, password));
-                    self.prompt(Prompt::Submit);
-                    self.prompts_answered += 1;
-                }
-                Some(None) => self.prompt(Prompt::Cancel),
-                None => self.prompt(Prompt::HostKey(
+        }
+        // Like a user, answers only the dialog on screen: one queued behind a dialog left
+        // open waits its turn.
+        loop {
+            match self.sessions.prompts.showing() {
+                Some(Showing::Auth) => match self.password.clone() {
+                    Some(password) => {
+                        self.prompt(Prompt::Input(0, password));
+                        self.prompt(Prompt::Submit);
+                        self.prompts_answered += 1;
+                    }
+                    None => self.prompt(Prompt::Cancel),
+                },
+                Some(Showing::HostKey) => self.prompt(Prompt::HostKey(
                     transitus_ssh::hostkey::HostKeyPromptResponse::AcceptOnce,
                 )),
+                Some(Showing::TrustedX11) => match self.x11_answer {
+                    Some(allow) => self.prompt(Prompt::TrustedX11(allow)),
+                    None => break,
+                },
+                Some(Showing::Other) | None => break,
             }
         }
     }

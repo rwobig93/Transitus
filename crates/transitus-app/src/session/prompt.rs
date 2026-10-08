@@ -383,6 +383,16 @@ pub struct PromptQueue {
     forbid_changed_update: bool,
 }
 
+/// The kind of the dialog on screen; see [`PromptQueue::showing`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    Auth,
+    HostKey,
+    TrustedX11,
+    Other,
+}
+
 impl fmt::Debug for PromptQueue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PromptQueue")
@@ -405,6 +415,18 @@ impl PromptQueue {
 
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    /// What the dialog on screen asks (the first one somebody still waits for).
+    #[cfg(test)]
+    pub fn showing(&self) -> Option<Showing> {
+        let (_, item) = self.items.iter().find(|(_, item)| !item.is_stale())?;
+        Some(match item {
+            Pending::Auth { .. } => Showing::Auth,
+            Pending::HostKey { .. } => Showing::HostKey,
+            Pending::TrustedX11 { .. } => Showing::TrustedX11,
+            _ => Showing::Other,
+        })
     }
 
     /// Takes in an event from the hub. Returns [`Outcome::Focus`] when it put a new dialog on

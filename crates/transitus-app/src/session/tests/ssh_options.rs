@@ -493,28 +493,33 @@ async fn trusted_x11_questions_of_two_tabs_are_separate() {
     let options = x11(X11Mode::Trusted, format!("tcp:127.0.0.1:{}", x.port));
 
     let first = connect(&mut h, spec_with(&server, options.clone()));
+    h.pump_until(|h| h.x11_asked.len() == 1).await;
+
+    // The second tab's login queues behind the question on screen and waits its turn.
     let second = connect(&mut h, spec_with(&server, options));
-    h.pump_until(|h| h.x11_asked.len() == 2).await;
-    assert_eq!(h.sessions.prompts.len(), 2, "one dialog per connection");
+    h.pump_until(|h| h.sessions.prompts.len() == 2).await;
+    assert_eq!(h.x11_asked.len(), 1);
+    assert_eq!(
+        logged(&server, "auth:").len(),
+        1,
+        "second tab still waiting"
+    );
     assert_eq!(trusted_x11_requests(&server), 0);
 
-    // The first dialog on screen is answered; the other connection keeps waiting.
+    // Allowing the first tab answers its question only; the second tab then asks its own.
     h.prompt(PromptMessage::TrustedX11(true));
-    assert_eq!(h.sessions.prompts.len(), 1);
-    wait_until(|| trusted_x11_requests(&server) == 1).await;
+    h.pump_until(|h| h.x11_asked.len() == 2).await;
+    assert_eq!(h.sessions.prompts.len(), 1, "one dialog per connection");
+    h.pump_until(|_| trusted_x11_requests(&server) == 1).await;
 
     h.prompt(PromptMessage::TrustedX11(false));
     assert!(h.sessions.prompts.is_empty());
     h.pump_until(|h| {
-        let tabs_with = |warning: &Warning| {
-            [first, second]
-                .iter()
-                .filter(|tab| warnings(h, **tab).contains(warning))
-                .count()
-        };
-        tabs_with(&X11_TRUSTED) == 1 && tabs_with(&X11_NOT_ALLOWED) == 1
+        warnings(h, first).contains(&X11_TRUSTED) && warnings(h, second).contains(&X11_NOT_ALLOWED)
     })
     .await;
+    assert!(!warnings(&h, first).contains(&X11_NOT_ALLOWED));
+    assert!(!warnings(&h, second).contains(&X11_TRUSTED));
     assert_eq!(trusted_x11_requests(&server), 1, "only the allowed tab");
 }
 

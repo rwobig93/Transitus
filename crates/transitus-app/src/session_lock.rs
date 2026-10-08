@@ -15,7 +15,11 @@
 //! first: SSH asks through [`UnlockHub`] when it reads the credential (at connect, reconnect or
 //! on a jump host), and an RDP or VNC session's connect from the session tree waits for the
 //! dialog ([`SessionLock::defer_connect`]). One dialog answers every waiting connection; Skip
-//! lets them go on without the vault, so they ask for the password.
+//! lets them go on without the vault, so they ask for the password, and for a minute after a
+//! Skip no connection asks again. A connection started by a script or the local API never asks
+//! (`ConnectSpec::unattended`): it goes on as if the user had skipped. Only the dialog's
+//! Unlock press unlocks the vault. The dialog does not start on Unlock when a connection opened
+//! it, so a stray Enter cannot unlock a keyring vault.
 //!
 //! # Idle lock
 //!
@@ -59,7 +63,7 @@ use transitus_core::storage::TypedStore;
 use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
 use uuid::Uuid;
 
-use crate::dialogs::vault_unlock::{self, Failure, Request, UnlockMethod, VaultUnlock};
+use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
 use crate::strings;
 use crate::widgets::key_button::key_button;
 
@@ -69,6 +73,9 @@ pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
 /// A tick arriving more than this after the previous one counts as a resume. Well above
 /// [`TICK_INTERVAL`] so a busy UI thread does not trip it, well below any real suspend.
 const RESUME_GAP: Duration = Duration::from_secs(15);
+
+/// How long [`UnlockHub`] refuses to ask again after the user skipped a request.
+const SKIP_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// User input counts towards the idle time at most this often.
 const INPUT_INTERVAL: Duration = Duration::from_secs(1);
@@ -174,10 +181,16 @@ impl VaultAtStart {
 
 /// How connection tasks ask the UI to unlock the vault: one dialog answers every task waiting
 /// at the time. Cheap to clone.
+///
+/// After the user skips a request, asks are refused for [`SKIP_COOLDOWN`] so a script or an
+/// automatic reconnect loop cannot bring the dialog back right after each Skip. Only the
+/// dialog's Unlock unlocks the vault; a refused ask just reports `false`.
 #[derive(Clone)]
 pub struct UnlockHub {
     notify: mpsc::UnboundedSender<()>,
     waiting: Arc<Mutex<Vec<oneshot::Sender<bool>>>>,
+    /// When a request was last skipped, on the monotonic clock.
+    skipped: Arc<Mutex<Option<Instant>>>,
 }
 
 impl std::fmt::Debug for UnlockHub {
@@ -193,6 +206,7 @@ impl UnlockHub {
             Self {
                 notify,
                 waiting: Arc::default(),
+                skipped: Arc::default(),
             },
             rx,
         )
@@ -202,9 +216,23 @@ impl UnlockHub {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn skipped(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.skipped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Asks the user to unlock the vault and waits: `true` once it is unlocked, `false` when
-    /// the user skipped or nobody can answer.
+    /// the user skipped, skipped a moment ago or nobody can answer.
     pub async fn ask(&self) -> bool {
+        self.ask_at(Instant::now()).await
+    }
+
+    async fn ask_at(&self, now: Instant) -> bool {
+        let cooling_down = self
+            .skipped()
+            .is_some_and(|at| now.saturating_duration_since(at) < SKIP_COOLDOWN);
+        if cooling_down {
+            return false;
+        }
         let (answer, answered) = oneshot::channel();
         self.waiting().push(answer);
         if self.notify.send(()).is_err() {
@@ -221,7 +249,19 @@ impl UnlockHub {
     }
 
     fn answer(&self, unlocked: bool) {
-        for answer in std::mem::take(&mut *self.waiting()) {
+        self.answer_at(unlocked, Instant::now());
+    }
+
+    /// Answers every waiting task. A refusal that left someone waiting starts the cool-down;
+    /// an unlock ends it.
+    fn answer_at(&self, unlocked: bool, now: Instant) {
+        let waiting = std::mem::take(&mut *self.waiting());
+        if unlocked {
+            *self.skipped() = None;
+        } else if !waiting.is_empty() {
+            *self.skipped() = Some(now);
+        }
+        for answer in waiting {
             let _ = answer.send(unlocked);
         }
     }
@@ -239,6 +279,12 @@ impl UnlockAttempt {
     /// Unlocks, taking at least `min_time` whatever the outcome. The password is wiped when the
     /// key derivation is done.
     pub fn run(self) -> Result<(), Failure> {
+        self.run_with(std::thread::sleep)
+    }
+
+    /// [`Self::run`] with the wait for the minimum time done by `pause`. The vault is free again
+    /// by then, so the toolbar, the idle check and other readers are not held up by the wait.
+    fn run_with(self, pause: impl FnOnce(Duration)) -> Result<(), Failure> {
         let started = Instant::now();
         let Self {
             vault,
@@ -262,7 +308,7 @@ impl UnlockAttempt {
             tracing::info!(error = %err, "the vault was not unlocked");
             Failure::of(&err, typed)
         });
-        std::thread::sleep(min_time.saturating_sub(started.elapsed()));
+        pause(min_time.saturating_sub(started.elapsed()));
         result
     }
 }
@@ -399,7 +445,7 @@ impl SessionLock {
     /// Opens the unlock dialog at start when the vault waits for its master password.
     pub fn open_at_start(&mut self) -> Task<vault_unlock::Message> {
         if self.state == VaultState::Locked && self.method == UnlockMethod::Password {
-            self.dialog.open(self.method)
+            self.dialog.open(self.method, Opened::ByUser)
         } else {
             Task::none()
         }
@@ -414,7 +460,7 @@ impl SessionLock {
             Message::Lock => self.lock(),
             Message::OpenUnlock => {
                 if self.state == VaultState::Locked {
-                    return self.dialog.open(self.method);
+                    return self.dialog.open(self.method, Opened::ByUser);
                 }
             }
             Message::Requested => {
@@ -426,7 +472,9 @@ impl SessionLock {
                     (VaultState::Missing, _) | (_, UnlockMethod::Unavailable) => {
                         self.hub.answer(false);
                     }
-                    (VaultState::Locked, _) => return self.dialog.open(self.method),
+                    (VaultState::Locked, _) => {
+                        return self.dialog.open(self.method, Opened::OnDemand);
+                    }
                 }
             }
         }
@@ -509,7 +557,7 @@ impl SessionLock {
         if !self.deferred.contains(&id) {
             self.deferred.push(id);
         }
-        Some(self.dialog.open(self.method))
+        Some(self.dialog.open(self.method, Opened::OnDemand))
     }
 
     /// One periodic check at the given times: locks on a resume or after the idle time.

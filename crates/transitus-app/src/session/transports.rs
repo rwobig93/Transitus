@@ -402,6 +402,15 @@ impl CredentialProvider for UnlockingCredentials {
 }
 
 impl AuthFactory {
+    /// The same factory for a connection nobody is watching: a locked vault reads as locked
+    /// and never asks for an unlock.
+    fn unattended(&self) -> Self {
+        Self {
+            unlock: None,
+            ..self.clone()
+        }
+    }
+
     /// The attempt order: `none` first (it discovers the server's methods), then the
     /// session's method, then the rest in the default order.
     pub fn order(method: &SshAuthMethod) -> AuthOrder {
@@ -1028,6 +1037,17 @@ impl SystemConnector {
         }
     }
 
+    /// This connector without the unlock prompt, when `spec` was started by automation and
+    /// there is a prompt to remove.
+    fn without_unlock_prompts(&self, spec: &ConnectSpec) -> Option<Self> {
+        (spec.unattended && self.env.auth.unlock.is_some()).then(|| Self {
+            env: ConnectEnv {
+                auth: self.env.auth.unattended(),
+                ..self.env.clone()
+            },
+        })
+    }
+
     fn chain_connector(&self, shared: SshShared) -> ChainConnector {
         ChainConnector::new(Arc::new(AppChainEnv(shared))).with_probe(self.env.chain_probe.clone())
     }
@@ -1245,6 +1265,9 @@ impl Connector for SystemConnector {
     }
 
     fn launch(&self, spec: &ConnectSpec, cols: u16, rows: u16) -> Result<Launch, String> {
+        if let Some(quiet) = self.without_unlock_prompts(spec) {
+            return quiet.launch(spec, cols, rows);
+        }
         let keepalive = spec.terminal.keepalive_profile;
         match &spec.target {
             Target::Ssh(ssh) => self.launch_ssh(ssh, keepalive, cols, rows),
@@ -1707,5 +1730,61 @@ mod tests {
             [false],
             "no saved session, no delegation"
         );
+    }
+
+    /// A connector over a locked vault whose locked reads ask to be unlocked; the session lock
+    /// owns the unlock hub and must stay alive.
+    fn locked_vault_connector(
+        dir: &std::path::Path,
+    ) -> (SystemConnector, crate::session_lock::SessionLock) {
+        let kek = transitus_vault::MasterPasswordKek::for_tests(
+            transitus_core::logging::Secret::new("pw".to_owned()),
+        )
+        .expect("kek");
+        let vault = Vault::create(dir, &kek).expect("create vault");
+        let mut lock = crate::session_lock::SessionLock::new(Some(vault));
+        lock.lock();
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.auth.vault = lock.vault();
+        connector.env.auth.unlock = lock.unlock_hub();
+        (connector, lock)
+    }
+
+    fn quick_spec() -> ConnectSpec {
+        ConnectSpec::quick(
+            &crate::panels::session_tree::QuickConnect {
+                protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                host: "127.0.0.1".into(),
+                port: 22,
+            },
+            &transitus_core::settings::ProxyMode::System,
+        )
+        .expect("spec")
+    }
+
+    #[tokio::test]
+    async fn a_connect_started_by_automation_reads_a_locked_vault_without_asking_to_unlock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (connector, _lock) = locked_vault_connector(dir.path());
+
+        assert!(
+            connector.without_unlock_prompts(&quick_spec()).is_none(),
+            "a user's connect keeps the prompt"
+        );
+        let quiet = connector
+            .without_unlock_prompts(&quick_spec().unattended())
+            .expect("automation drops the prompt");
+        assert!(quiet.env.auth.unlock.is_none());
+        assert!(quiet.env.auth.vault.is_some(), "the vault is still read");
+
+        // With the prompt in place this read would wait for a dialog nobody answers.
+        let credentials = quiet.env.auth.credentials().expect("vault credentials");
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            credentials.resolve(CredentialRef::random()),
+        )
+        .await
+        .expect("the read did not wait for an unlock");
+        assert!(matches!(read, Err(CredentialError::Locked)));
     }
 }

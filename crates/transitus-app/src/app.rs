@@ -140,6 +140,14 @@ pub enum Message {
     Chrome(Option<window::Id>, Chord),
 }
 
+/// Who asked for a connect.
+#[derive(Clone, Copy)]
+enum Initiator {
+    User,
+    /// A script or the local API: never opens the vault unlock dialog.
+    Automation,
+}
+
 /// The application state.
 pub struct App {
     screen: Screen,
@@ -543,8 +551,10 @@ impl App {
                     return task;
                 };
                 // A script's `sessions.connect` opens the tab the way the session tree does.
-                let opened =
-                    self.session_tree_action(session_tree::Action::Connect(connect.session()));
+                let opened = self.session_tree_action_from(
+                    session_tree::Action::Connect(connect.session()),
+                    Initiator::Automation,
+                );
                 self.automation.connected(
                     connect,
                     &mut self.sessions,
@@ -1136,6 +1146,14 @@ impl App {
     /// The single place where the session tree's requests leave the panel. Each arm belongs to
     /// the item named in it and is filled in there; until then the request has no effect.
     fn session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
+        self.session_tree_action_from(action, Initiator::User)
+    }
+
+    fn session_tree_action_from(
+        &mut self,
+        action: session_tree::Action,
+        initiator: Initiator,
+    ) -> Task<Message> {
         // 7-9: VNC sessions open their own tab kind; everything else is 5-11's.
         if let Some(task) = self.vnc_action(&action) {
             return task;
@@ -1152,7 +1170,12 @@ impl App {
                     return self.rdp_effects(effects, true);
                 }
                 let before = self.sessions.tabs().count();
-                let effects = self.sessions.connect_saved(
+                let connect = match initiator {
+                    Initiator::User => Sessions::connect_saved,
+                    Initiator::Automation => Sessions::connect_unattended,
+                };
+                let effects = connect(
+                    &mut self.sessions,
                     id,
                     self.settings.effective(),
                     self.settings.locked(),

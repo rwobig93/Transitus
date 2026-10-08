@@ -71,6 +71,9 @@ pub struct ConnectSpec {
     pub target: Target,
     /// The session's terminal profile and logging choices; the defaults for a quick connect.
     pub terminal: TerminalSettings,
+    /// Started by a script or the local API: it never opens the vault unlock dialog, so a
+    /// stored credential behind a locked vault falls back to the password prompt.
+    pub unattended: bool,
 }
 
 /// Why a session cannot be connected.
@@ -130,6 +133,7 @@ impl ConnectSpec {
             title: session.name.clone(),
             target,
             terminal: session.terminal.clone(),
+            unattended: false,
         })
     }
 
@@ -171,6 +175,7 @@ impl ConnectSpec {
             title: endpoint(&request.host, request.port),
             target,
             terminal: TerminalSettings::default(),
+            unattended: false,
         })
     }
 
@@ -216,6 +221,12 @@ impl ConnectSpec {
         if let Target::Ssh(ssh) = &mut self.target {
             ssh.denied = gate.restrict(&mut ssh.options);
         }
+        self
+    }
+
+    /// Marks the connect as started by automation (see [`Self::unattended`]).
+    pub fn unattended(mut self) -> Self {
+        self.unattended = true;
         self
     }
 

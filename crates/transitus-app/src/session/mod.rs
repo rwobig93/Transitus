@@ -485,6 +485,21 @@ impl Sessions {
         }
     }
 
+    /// Connects saved session `id` for a script or the local API: like [`Self::connect_saved`],
+    /// except that the connection never opens the vault unlock dialog.
+    pub fn connect_unattended(
+        &mut self,
+        id: SessionId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        match self.saved_spec(id, effective, locked) {
+            Ok(spec) => self.connect_spec(spec.unattended(), None, effective, locked, windows),
+            Err(error) => self.refuse(&error),
+        }
+    }
+
     /// Connects a quick-connect request in a new tab.
     pub fn connect_quick(
         &mut self,

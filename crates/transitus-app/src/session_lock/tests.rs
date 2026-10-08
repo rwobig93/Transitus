@@ -214,6 +214,7 @@ fn a_password_vault_opens_locked_at_start_and_asks_for_the_password() {
     assert!(lock.toolbar().is_some());
     let _ = lock.open_at_start();
     assert!(lock.is_dialog_open());
+    assert_eq!(lock.dialog.opened_by(), Some(Opened::ByUser));
 }
 
 #[test]
@@ -301,6 +302,7 @@ fn skip_leaves_the_vault_locked() {
     assert_eq!(lock.state(), VaultState::Locked);
     let _ = lock.update(Message::OpenUnlock);
     assert!(lock.is_dialog_open(), "the toolbar button opens it again");
+    assert_eq!(lock.dialog.opened_by(), Some(Opened::ByUser));
 }
 
 #[test]
@@ -330,20 +332,23 @@ fn a_wrong_password_never_reaches_the_log() {
     const TYPED: &str = "Tr0ub4dor&3-typed";
     let dir = tempfile::tempdir().expect("tempdir");
     password_vault(dir.path());
+    // A process-wide subscriber: a scoped one misses an event whose callsite another test thread
+    // registers at the same moment. No other test in this binary sets one.
     let capture = Capture::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(capture.clone())
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .finish(),
+    )
+    .expect("no other test sets a global subscriber");
 
-    tracing::subscriber::with_default(subscriber, || {
-        let mut lock = locked_at_start(dir.path());
-        let _ = lock.open_at_start();
-        let message = vault_unlock::Message::Input(TYPED.to_owned());
-        tracing::debug!(?message, dialog = ?lock.dialog, "dialog message");
-        let (result, _) = unlock_with(&mut lock, TYPED);
-        assert_eq!(result, Err(Failure::WrongPassword));
-    });
+    let mut lock = locked_at_start(dir.path());
+    let _ = lock.open_at_start();
+    let message = vault_unlock::Message::Input(TYPED.to_owned());
+    tracing::debug!(?message, dialog = ?lock.dialog, "dialog message");
+    let (result, _) = unlock_with(&mut lock, TYPED);
+    assert_eq!(result, Err(Failure::WrongPassword));
 
     let logged = String::from_utf8(capture.0.lock().expect("lock").clone()).expect("utf8");
     assert!(
@@ -503,6 +508,7 @@ fn an_rdp_connect_with_a_stored_password_waits_for_the_dialog_and_then_goes_on()
     );
     assert!(lock.defer_connect(Some(dir.path()), rdp.id).is_some());
     assert!(lock.is_dialog_open());
+    assert_eq!(lock.dialog.opened_by(), Some(Opened::OnDemand));
     assert!(lock.defer_connect(Some(dir.path()), rdp.id).is_some());
 
     let (_, resumed) = unlock_with(&mut lock, PASSWORD);
@@ -554,6 +560,7 @@ async fn an_ssh_credential_read_while_locked_asks_to_unlock_and_reads_after_it()
     requests.recv().await.expect("an unlock request");
     let _ = lock.update(Message::Requested);
     assert!(lock.is_dialog_open());
+    assert_eq!(lock.dialog.opened_by(), Some(Opened::OnDemand));
     assert!(!reading.is_finished(), "the read waits for the dialog");
     let (result, _) = unlock_with(&mut lock, PASSWORD);
     assert_eq!(result, Ok(()));
@@ -618,4 +625,177 @@ async fn a_request_that_finds_the_vault_unlocked_or_nobody_waiting_opens_no_dial
     let _ = lock.update(Message::Requested);
     assert!(!lock.is_dialog_open());
     assert!(asking.await.expect("task"));
+}
+
+/// A read through a provider of a new registry; fails the test instead of hanging when the
+/// read waits for an unlock dialog.
+async fn read_without_waiting(
+    lock: &SessionLock,
+    credential: CredentialRef,
+) -> Result<EntryKind, CredentialError> {
+    let provider = UnlockingCredentials::new(
+        lock.vault().expect("vault"),
+        lock.unlock_hub().expect("hub"),
+    );
+    tokio::time::timeout(Duration::from_secs(5), provider.resolve(credential))
+        .await
+        .expect("the read waited for an unlock")
+}
+
+#[tokio::test]
+async fn after_a_skip_a_new_connect_does_not_bring_the_dialog_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut lock, credential, mut requests) = hub_setup(dir.path());
+    let first = tokio::spawn({
+        let provider = UnlockingCredentials::new(
+            lock.vault().expect("vault"),
+            lock.unlock_hub().expect("hub"),
+        );
+        async move { provider.resolve(credential).await }
+    });
+    requests.recv().await.expect("an unlock request");
+    let _ = lock.update(Message::Requested);
+    let _ = lock.dialog_update(vault_unlock::Message::Skip);
+    assert!(matches!(
+        first.await.expect("task"),
+        Err(CredentialError::Locked)
+    ));
+
+    // Every connect builds a new registry and so a new provider, as a retry loop does.
+    for _ in 0..3 {
+        assert!(matches!(
+            read_without_waiting(&lock, credential).await,
+            Err(CredentialError::Locked)
+        ));
+    }
+
+    assert!(requests.try_recv().is_err(), "no new request");
+    assert!(!lock.is_dialog_open());
+    assert!(!lock.vault_is_unlocked(), "nothing unlocked without Unlock");
+}
+
+#[tokio::test]
+async fn a_skip_refuses_asks_for_a_minute_and_an_unlock_ends_that_at_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (lock, _credential, mut requests) = hub_setup(dir.path());
+    let hub = lock.unlock_hub().expect("hub");
+    let start = Instant::now();
+
+    // A skip nobody waited for starts nothing.
+    hub.answer_at(false, start);
+    let asking = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.ask_at(start).await }
+    });
+    requests.recv().await.expect("asked");
+    hub.answer_at(false, start);
+    assert!(!asking.await.expect("task"));
+
+    let refused = tokio::time::timeout(
+        Duration::from_secs(5),
+        hub.ask_at(start + SKIP_COOLDOWN - Duration::from_secs(1)),
+    )
+    .await
+    .expect("refused at once, not left waiting");
+    assert!(!refused);
+    assert!(requests.try_recv().is_err(), "refused without a request");
+
+    hub.answer_at(true, start + Duration::from_secs(10));
+    let asking = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.ask_at(start + Duration::from_secs(11)).await }
+    });
+    requests.recv().await.expect("asked after an unlock");
+    hub.answer_at(true, start + Duration::from_secs(11));
+    assert!(asking.await.expect("task"));
+}
+
+#[tokio::test]
+async fn asks_are_allowed_again_when_the_cool_down_is_over() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (lock, _credential, mut requests) = hub_setup(dir.path());
+    let hub = lock.unlock_hub().expect("hub");
+    let start = Instant::now();
+    let asking = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.ask_at(start).await }
+    });
+    requests.recv().await.expect("asked");
+    hub.answer_at(false, start);
+    assert!(!asking.await.expect("task"));
+
+    let asking = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.ask_at(start + SKIP_COOLDOWN).await }
+    });
+    requests
+        .recv()
+        .await
+        .expect("asked once the minute is over");
+    hub.answer_at(false, start + SKIP_COOLDOWN);
+    assert!(!asking.await.expect("task"));
+}
+
+#[test]
+fn the_input_listener_runs_only_while_an_unlocked_vault_can_lock_on_idle() {
+    let (mut lock, _start, _dir) = idle_lock();
+    assert_eq!(lock.state(), VaultState::Unlocked);
+    assert_eq!(lock.subscription().units(), 2, "tick and input");
+
+    lock.set_idle_minutes(None);
+    assert_eq!(lock.subscription().units(), 1, "never locks: tick only");
+
+    lock.set_idle_minutes(Some(15));
+    lock.lock();
+    assert_eq!(lock.subscription().units(), 1, "locked: tick only");
+}
+
+#[test]
+fn the_idle_check_and_input_wait_for_nothing_while_an_unlock_attempt_holds_the_vault() {
+    let (mut lock, start, _dir) = idle_lock();
+    let vault = lock.vault().expect("vault");
+    let (done, finished) = std::sync::mpsc::channel();
+
+    let held = guard(&vault);
+    let checking = std::thread::spawn(move || {
+        let locked = lock.check_idle_at(start + 60 * MINUTE);
+        lock.touch_at(start + 61 * MINUTE);
+        let _ = done.send(locked);
+        lock
+    });
+    let outcome = finished.recv_timeout(Duration::from_secs(5));
+    drop(held);
+
+    assert_eq!(outcome, Ok(false), "skipped, not blocked or locked");
+    let mut lock = checking.join().expect("thread");
+    assert!(
+        lock.check_idle_at(start + 60 * MINUTE),
+        "checked again once the vault is free"
+    );
+    assert_eq!(lock.state(), VaultState::Locked);
+}
+
+#[test]
+fn the_vault_is_free_while_an_attempt_waits_out_its_minimum_time() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    password_vault(dir.path());
+    let lock = locked_at_start(dir.path());
+    let vault = lock.vault().expect("vault");
+    let attempt = UnlockAttempt {
+        vault: vault.clone(),
+        password: Some(Secret::new("wrong horse".to_owned())),
+        min_time: Duration::from_secs(30),
+    };
+
+    let mut waited = None;
+    let result = attempt.run_with(|wait| {
+        assert!(
+            vault.try_lock().is_ok(),
+            "the vault was held during the wait"
+        );
+        waited = Some(wait);
+    });
+
+    assert_eq!(result, Err(Failure::WrongPassword));
+    assert!(waited.expect("it paused") > Duration::from_secs(20));
 }

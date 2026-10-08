@@ -8,6 +8,11 @@
 //! vault, on Close when the app cannot open the vault), Tab goes field, Skip, Unlock, Escape
 //! skips and Enter unlocks. Nothing reacts while an attempt runs.
 //!
+//! A dialog that opens because a connection asked ([`Opened::OnDemand`]) can appear while the
+//! user is typing elsewhere, so an Enter meant for a terminal must not unlock a keyring vault:
+//! focus starts on Skip and Enter has no default action there. A password vault still needs the
+//! typed password.
+//!
 //! # Security
 //!
 //! The typed password lives in a `Zeroizing` draft, wiped as each keystroke replaces it and when
@@ -83,6 +88,15 @@ impl Failure {
     }
 }
 
+/// Who opened the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// The user: at start or from the toolbar.
+    ByUser,
+    /// A connection needed a stored credential.
+    OnDemand,
+}
+
 /// Messages of the dialog.
 #[derive(Clone)]
 pub enum Message {
@@ -125,6 +139,7 @@ pub enum Request {
 /// The open dialog.
 struct Open {
     method: UnlockMethod,
+    opened: Opened,
     draft: Zeroizing<String>,
     busy: bool,
     error: Option<Failure>,
@@ -153,6 +168,12 @@ impl VaultUnlock {
         self.open.is_some()
     }
 
+    /// Who opened the dialog, while it is open.
+    #[cfg(test)]
+    pub fn opened_by(&self) -> Option<Opened> {
+        self.open.as_ref().map(|open| open.opened)
+    }
+
     /// Whether an attempt runs now.
     #[cfg(test)]
     pub fn is_busy(&self) -> bool {
@@ -161,19 +182,20 @@ impl VaultUnlock {
 
     /// Opens the dialog; the task remembers what had focus and focuses the first control. Does
     /// nothing while it is open.
-    pub fn open(&mut self, method: UnlockMethod) -> Task<Message> {
+    pub fn open(&mut self, method: UnlockMethod, opened: Opened) -> Task<Message> {
         if self.open.is_some() {
             return Task::none();
         }
         self.open = Some(Open {
             method,
+            opened,
             draft: Zeroizing::new(String::new()),
             busy: false,
             error: None,
         });
         FocusRestore::capture()
             .map(Message::Remembered)
-            .chain(Self::focus(method))
+            .chain(Self::focus(method, opened))
     }
 
     /// How long the next attempt takes at least.
@@ -185,12 +207,17 @@ impl VaultUnlock {
         }
     }
 
-    fn focus(method: UnlockMethod) -> Task<Message> {
-        iced::widget::operation::focus(match method {
-            UnlockMethod::Password => PASSWORD_ID,
-            UnlockMethod::Keyring => UNLOCK_ID,
-            UnlockMethod::Unavailable => SKIP_ID,
-        })
+    fn focus(method: UnlockMethod, opened: Opened) -> Task<Message> {
+        iced::widget::operation::focus(Self::first_control(method, opened))
+    }
+
+    /// The control focus starts on.
+    fn first_control(method: UnlockMethod, opened: Opened) -> &'static str {
+        match (method, opened) {
+            (UnlockMethod::Password, _) => PASSWORD_ID,
+            (UnlockMethod::Keyring, Opened::ByUser) => UNLOCK_ID,
+            (UnlockMethod::Keyring, Opened::OnDemand) | (UnlockMethod::Unavailable, _) => SKIP_ID,
+        }
     }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Request>) {
@@ -240,11 +267,17 @@ impl VaultUnlock {
                 if let Some(open) = self.open.as_mut() {
                     open.busy = false;
                     open.error = Some(failure);
-                    return (Self::focus(open.method), None);
+                    return (Self::focus(open.method, open.opened), None);
                 }
             }
         }
         (Task::none(), None)
+    }
+
+    /// Whether Enter anywhere in the dialog unlocks it.
+    fn enter_unlocks(open: &Open) -> bool {
+        Self::can_unlock(open)
+            && !(open.method == UnlockMethod::Keyring && open.opened == Opened::OnDemand)
     }
 
     fn can_unlock(open: &Open) -> bool {
@@ -329,7 +362,7 @@ impl VaultUnlock {
             .into();
         let keys = ModalKeys::new("vault-unlock")
             .cancel(Message::Skip)
-            .default_action_maybe(can_unlock.then_some(Message::Unlock));
+            .default_action_maybe(Self::enter_unlocks(open).then_some(Message::Unlock));
         Some(keys.wrap(dialog))
     }
 }
@@ -347,7 +380,7 @@ mod tests {
 
     fn opened(method: UnlockMethod) -> VaultUnlock {
         let mut dialog = VaultUnlock::default();
-        let _ = dialog.open(method);
+        let _ = dialog.open(method, Opened::ByUser);
         dialog
     }
 
@@ -369,6 +402,26 @@ mod tests {
 
     fn draft(dialog: &VaultUnlock) -> &str {
         dialog.open.as_ref().map_or("", |open| open.draft.as_str())
+    }
+
+    #[test]
+    fn the_typed_text_is_held_in_a_zeroizing_string() {
+        // Fails to compile when the draft is a plain String, which would keep every
+        // intermediate password in memory after it was replaced or dropped.
+        fn wiped_when_replaced_or_dropped(_: &Zeroizing<String>) {}
+        let dialog = opened(UnlockMethod::Password);
+        wiped_when_replaced_or_dropped(&dialog.open.as_ref().expect("open").draft);
+    }
+
+    #[test]
+    fn a_dialog_a_connection_opened_never_starts_on_unlock() {
+        use Opened::{ByUser, OnDemand};
+        use UnlockMethod::{Keyring, Password, Unavailable};
+
+        assert_eq!(VaultUnlock::first_control(Keyring, ByUser), UNLOCK_ID);
+        assert_eq!(VaultUnlock::first_control(Keyring, OnDemand), SKIP_ID);
+        assert_eq!(VaultUnlock::first_control(Password, OnDemand), PASSWORD_ID);
+        assert_eq!(VaultUnlock::first_control(Unavailable, OnDemand), SKIP_ID);
     }
 
     #[test]
@@ -423,7 +476,7 @@ mod tests {
 
         // Closing and reopening does not reset the count.
         let _ = dialog.update(Message::Skip);
-        let _ = dialog.open(UnlockMethod::Password);
+        let _ = dialog.open(UnlockMethod::Password, Opened::ByUser);
         let _ = dialog.update(Message::Input("right".into()));
         assert_eq!(attempt(&mut dialog).1, SLOW_ATTEMPT);
         let (_, request) = dialog.update(Message::Finished(Ok(())));
@@ -448,7 +501,7 @@ mod tests {
 
         assert!(matches!(request, Some(Request::Closed)));
         assert!(!dialog.is_open());
-        let _ = dialog.open(UnlockMethod::Password);
+        let _ = dialog.open(UnlockMethod::Password, Opened::ByUser);
         assert_eq!(draft(&dialog), "", "a reopened dialog starts empty");
     }
 
@@ -581,6 +634,32 @@ mod tests {
             assert_eq!(ui.focusables().len(), 2, "Skip and Unlock");
             ui.focus(UNLOCK_ID);
             assert_eq!(names(&ui.tap(Named::Enter)), ["Unlock"]);
+        }
+
+        #[test]
+        fn enter_does_not_unlock_a_keyring_vault_when_a_connection_opened_the_dialog() {
+            let mut by_user = VaultUnlock::default();
+            let _ = by_user.open(UnlockMethod::Keyring, Opened::ByUser);
+            let mut ui = Ui::new(by_user.view().expect("dialog"));
+            assert_eq!(
+                names(&ui.tap(Named::Enter)),
+                ["Unlock"],
+                "Enter unlocks from any focus when the user opened it"
+            );
+            drop(ui);
+
+            let mut on_demand = VaultUnlock::default();
+            let _ = on_demand.open(UnlockMethod::Keyring, Opened::OnDemand);
+            let mut ui = Ui::new(on_demand.view().expect("dialog"));
+            assert!(ui.tap(Named::Enter).is_empty(), "no default action");
+            ui.focus(SKIP_ID);
+            assert_eq!(names(&ui.tap(Named::Enter)), ["Skip"]);
+            ui.focus(UNLOCK_ID);
+            assert_eq!(
+                names(&ui.tap(Named::Enter)),
+                ["Unlock"],
+                "the button still works once the user moved to it"
+            );
         }
     }
 }

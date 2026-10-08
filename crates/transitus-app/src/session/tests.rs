@@ -655,6 +655,72 @@ async fn a_saved_session_is_connected_without_its_proxy_while_the_policy_locks_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_ssh_connect_with_a_stored_credential_never_asks_to_unlock_the_vault() {
+    let server = SshServer::start().await;
+    let (hub, rx) = PromptHub::new();
+    let verifier: Arc<dyn HostKeyVerifier> =
+        Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+    let mut connector = system_with(verifier, hub, FakeBackend::new(), AlgorithmRules::default());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kek = transitus_vault::MasterPasswordKek::for_tests(transitus_core::logging::Secret::new(
+        "pw".to_owned(),
+    ))
+    .expect("kek");
+    let vault = transitus_vault::Vault::create(dir.path(), &kek).expect("create vault");
+    let mut lock = crate::session_lock::SessionLock::new(Some(vault));
+    lock.lock();
+    connector.env.auth.vault = lock.vault();
+    connector.env.auth.unlock = lock.unlock_hub();
+    let mut h = Harness::new(connector).answering(rx, Some(SSH_PASSWORD));
+    let mut spec = ssh_spec(&server).unattended();
+    if let Target::Ssh(ssh) = &mut spec.target {
+        ssh.credential = Some(transitus_core::model::CredentialRef::random());
+    }
+
+    // Nobody answers an unlock request: asking would leave the connect waiting forever.
+    let tab = connect(&mut h, spec);
+    states_until(&mut h, tab, is_connected).await;
+
+    assert_eq!(h.prompts_answered, 1, "it went on to the password prompt");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_connect_for_automation_is_unattended() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let target = saved(
+        "switch",
+        ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "switch.lan".into(),
+            port: 23,
+            terminal_type: "vt100".into(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store = TypedStore::<Session>::open(h.dir.path(), 5).expect("store");
+    store.save(&target).expect("save");
+    h.sessions.set_data_dir(h.dir.path());
+
+    let _ = h
+        .sessions
+        .connect_saved(target.id, &h.effective, &h.locked, &mut h.windows);
+    let by_user: Vec<TabId> = h.sessions.tabs().collect();
+    let _ = h
+        .sessions
+        .connect_unattended(target.id, &h.effective, &h.locked, &mut h.windows);
+    let by_automation: Vec<TabId> = h
+        .sessions
+        .tabs()
+        .filter(|tab| !by_user.contains(tab))
+        .collect();
+
+    assert_eq!(by_user.len(), 1);
+    assert_eq!(by_automation.len(), 1);
+    assert!(!h.sessions.spec(by_user[0]).expect("spec").unattended);
+    assert!(h.sessions.spec(by_automation[0]).expect("spec").unattended);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_resize_reaches_the_transport_without_losing_output() {
     let transport = RecordingTransport::new();
     let peer = transport.peer();

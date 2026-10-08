@@ -10,8 +10,8 @@
 //! - Reconnect: off for SSH and Telnet (a silent reconnect could hide a host key change),
 //!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting").
 //! - Keepalive: the session's keepalive profile, else the app's default (profile editors).
-//! - Algorithms: the session's SSH profile, else the default, else "Modern"; no admin
-//!   algorithm policy exists yet, so the default (unrestricted) policy applies.
+//! - Algorithms: the session's SSH profile, else the default, else "Modern", checked against the
+//!   admin algorithm policy (see [`AlgorithmRules`]).
 //! - Auth: every available method, the session's auth method first (see [`AuthFactory`]).
 //! - No agent forwarding, X11 forwarding or port forwards: the model has no settings for them.
 //! - SSH jump hosts use the destination's username (hops have no username in the model).
@@ -40,6 +40,7 @@ use transitus_ssh::credentials::{CredentialProvider, VaultCredentials};
 use transitus_ssh::events::SshEvent;
 use transitus_ssh::fido::{CounterStore, FidoKeySource, FidoKeySpec, FidoSigner};
 use transitus_ssh::gssapi::{KerberosBackend, KerberosConfig};
+use transitus_ssh::hostkey::HostKeyPolicy;
 use transitus_ssh::jump::{
     ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, SshHop, SshHopSetup,
 };
@@ -423,12 +424,21 @@ fn existing_files<'a>(
 // Profiles
 // ---------------------------------------------------------------------------------------------
 
+/// What limits the algorithms an SSH connection may use: which profiles the admin allows, and
+/// whether the host key policy lets legacy host key algorithms into the offer.
+#[derive(Clone, Debug, Default)]
+pub struct AlgorithmRules {
+    pub profiles: AlgorithmPolicy,
+    pub host_keys: HostKeyPolicy,
+}
+
 /// The profiles a connection uses, read from the data directory at connect time.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileSet {
     pub keepalive: Option<KeepaliveProfile>,
     pub ssh_default: Option<SshConfigProfileId>,
     pub ssh_library: ProfileLibrary,
+    pub rules: AlgorithmRules,
 }
 
 impl ProfileSet {
@@ -470,6 +480,7 @@ impl ProfileSet {
             keepalive,
             ssh_default,
             ssh_library,
+            rules: AlgorithmRules::default(),
         }
     }
 
@@ -482,17 +493,13 @@ impl ProfileSet {
             .map(transitus_core::storage::Loaded::into_value)
     }
 
-    /// The profile a session uses (5-3); no fallback on failure.
+    /// The profile a session uses (5-3), under the admin policy; no fallback on failure.
     pub fn ssh_profile(
         &self,
         session_override: Option<SshConfigProfileId>,
     ) -> Result<&AlgorithmProfile, String> {
         self.ssh_library
-            .select(
-                self.ssh_default,
-                session_override,
-                &AlgorithmPolicy::default(),
-            )
+            .select(self.ssh_default, session_override, &self.rules.profiles)
             .map_err(|err| err.to_string())
     }
 }
@@ -525,7 +532,7 @@ impl SshShared {
         let mut config = SshConnectConfig::new(host, port, self.username.clone());
         self.profiles
             .ssh_profile(profile)?
-            .apply_to(&mut config)
+            .apply_to(&mut config, &self.profiles.rules.host_keys)
             .map_err(|err| err.to_string())?;
         config.keepalive = self.keepalive.clone();
         config.events = self.events.clone();
@@ -808,6 +815,8 @@ pub struct ConnectEnv {
     pub serial_ports: SerialPorts,
     /// Probe for chains, so a leak test sees every hop.
     pub chain_probe: ResourceProbe,
+    /// The admin policy on SSH algorithm profiles and the host key policy of the verifier.
+    pub rules: AlgorithmRules,
 }
 
 /// Builds the real transports. See the module docs.
@@ -818,11 +827,14 @@ pub struct SystemConnector {
 impl SystemConnector {
     /// The profiles a connection uses; `keepalive` is the session's own keepalive profile.
     fn profiles(&self, keepalive: Option<KeepaliveProfileId>) -> ProfileSet {
-        self.env
+        let mut profiles = self
+            .env
             .data_dir
             .as_deref()
             .map(|dir| ProfileSet::load(dir, keepalive))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        profiles.rules = self.env.rules.clone();
+        profiles
     }
 
     fn shared(&self, username: &str, profiles: ProfileSet) -> SshShared {

@@ -137,6 +137,22 @@ If you disable this setting, legacy host key algorithms are refused and users ca
 
 If you do not configure this setting, users choose and the default is to refuse them.</string>
 
+      <string id="SshForbidLegacyAlgorithms">SSH legacy algorithm profiles</string>
+      <string id="SshForbidLegacyAlgorithms_Help">Controls whether SSH algorithm profiles that enable legacy algorithms (the built-in "Legacy network gear" profile and saved profiles with the legacy option on) may be used.
+
+If you enable this setting, a session whose profile enables legacy algorithms does not connect and says that the administrator forbids it. Users cannot allow them.
+
+If you disable this setting, legacy profiles may be used and users cannot change that.
+
+If you do not configure this setting, legacy profiles may be used.</string>
+
+      <string id="SshAllowedProfiles">SSH allowed algorithm profiles</string>
+      <string id="SshAllowedProfiles_Help">Restricts SSH sessions to a list of algorithm profiles.
+
+If you enable this setting, enter the ids of the allowed profiles separated by commas. A session whose profile is not in the list does not connect, so list every profile you want in use. The built-in profile ids are 7f2da8c1-5b3e-4c6a-9d10-000000000001 (Modern, used when a session and the default pick nothing) and 7f2da8c1-5b3e-4c6a-9d10-000000000002 (Legacy network gear). The id of a saved profile is its file name under profiles/ssh-config in the Transitus data folder. An id that is not valid rejects the whole value: it is ignored and reported in the Settings screen.
+
+If you disable or do not configure this setting, every profile may be used.</string>
+
       <string id="RdpClipboard">RDP clipboard sharing</string>
       <string id="RdpClipboard_Help">Controls clipboard sharing in Remote Desktop sessions.
 
@@ -212,6 +228,11 @@ If you disable or do not configure this setting, the default (Notify) applies.</
       <presentation id="Pkcs11ModulePath">
         <textBox refId="Pkcs11ModulePath_Value">
           <label>Module path (empty locks automatic discovery):</label>
+        </textBox>
+      </presentation>
+      <presentation id="SshAllowedProfiles">
+        <textBox refId="SshAllowedProfiles_Value">
+          <label>Allowed profile ids, separated by commas:</label>
         </textBox>
       </presentation>
       <presentation id="UpdateCheckIntervalHours">

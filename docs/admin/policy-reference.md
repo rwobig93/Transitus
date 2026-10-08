@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-20 settings, 27 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+22 settings, 29 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -49,6 +49,8 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | SSH unknown host keys | `SshHostKeyTofu` (DWORD) | `ssh_host_key_tofu` | `0` or `1`, `false` or `true` | users choose, prompt |
 | SSH strict key exchange required | `SshStrictKexRequired` (DWORD) | `ssh_strict_kex_required` | `0` or `1`, `false` or `true` | users choose, warn only |
 | SSH legacy host key algorithms | `SshAllowLegacyHostKeyAlgorithms` (DWORD) | `ssh_allow_legacy_host_key_algorithms` | `0` or `1`, `false` or `true` | users choose, refused |
+| SSH legacy algorithm profiles | `SshForbidLegacyAlgorithms` (DWORD) | `ssh_forbid_legacy_algorithms` | `0` or `1`, `false` or `true` | legacy profiles allowed |
+| SSH allowed algorithm profiles | `SshAllowedProfiles` (string) | `ssh_allowed_profiles` | profile ids, comma-separated string on Windows, array of strings in TOML | every profile allowed |
 
 Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
 
@@ -73,6 +75,24 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applied at start-up (restart to change) |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applied at start-up (restart to change) |
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applied at start-up (restart to change) |
+| SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applied at start-up (restart to change) |
+| SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applied at start-up (restart to change) |
+
+### Allowed SSH profiles
+
+`SshAllowedProfiles` (Windows) and `ssh_allowed_profiles` (Linux) list the algorithm profiles sessions may use. A session whose profile is not listed fails to connect with a message naming the profile, and nothing falls back to another one. The list is checked against the profile a session ends up with: its own choice, else the default profile, else **Modern**, so a list that omits **Modern** also refuses every session that picks no profile
+
+| Profile | Id |
+| --- | --- |
+| Modern (built in) | `7f2da8c1-5b3e-4c6a-9d10-000000000001` |
+| Legacy network gear (built in) | `7f2da8c1-5b3e-4c6a-9d10-000000000002` |
+| A saved profile | the file name (without `.toml`) under `profiles/ssh-config` in the data folder |
+
+- Windows: one `REG_SZ` with the ids separated by commas, for example `7f2da8c1-5b3e-4c6a-9d10-000000000001,7f2da8c1-5b3e-4c6a-9d10-000000000002`
+- Linux: `ssh_allowed_profiles = ["7f2da8c1-5b3e-4c6a-9d10-000000000001"]`
+- One invalid id rejects the whole list: it is reported under **Administrator policy problems** and the setting stays unmanaged, so the list is never applied in part. Repeated ids count once
+- An empty list (a blank string, or `[]`) is valid and allows no profile, so every SSH connection is refused, jump hosts included. Use it only on purpose
+- It combines with `SshForbidLegacyAlgorithms`: a profile must be listed and not legacy when both are set
 
 ### Proxy values
 

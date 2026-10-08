@@ -87,7 +87,7 @@ The host key dialog works from the keyboard. **Reject** has focus when it opens,
 
 ### Algorithms and legacy equipment
 
-New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar
+New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar. If an administrator forbids legacy profiles or lists the allowed ones, a session with any other profile (jump hosts included) fails to start and the tab says which policy refused it
 
 To give one session its own algorithms without creating a profile, tick **Custom algorithms** on the SSH tab. The four lists (key exchange, host key, ciphers, MACs) start as a copy of the profile that applies to the session, one name per line in order of preference, with a switch for compression and the **Allow legacy algorithms** opt-in. The custom set wins over the profile; unticking it applies the profile again. Each problem is shown under its list in the same words as the profile editor, and the session cannot be saved until they are fixed. Administrator policy on algorithms is checked when the session connects, not in this dialog. The custom set and the Kerberos delegation choice are stored with the session, but a connection does not apply them yet
 

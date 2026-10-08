@@ -45,6 +45,8 @@ New sessions use the built-in **Modern** set. Old network gear sometimes offers 
 - Sessions using the profile show a warning in their status bar while open, and again when a legacy algorithm is actually negotiated
 - Transitus never falls back from a strict profile to a weaker one. A connection that fails stays failed
 - Key exchange extension markers (`ext-info`, strict key exchange) are always added by Transitus and cannot be listed
+- The legacy host key algorithm `ssh-rsa` (SHA-1) is only offered to a server while the SSH host key setting allows legacy host key algorithms (refused by default). Otherwise it is left out of the offer, and a profile that lists nothing else fails with a message naming the profile
+- An administrator can forbid every profile that allows legacy algorithms, or limit sessions to a list of profiles ([policy](../admin/policy-reference.md#allowed-ssh-profiles)). A session whose profile is not allowed does not connect and says so; it never switches to another profile
 
 Pick a profile per session on the SSH tab (**Algorithm profile**), or leave **Use default**. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
 

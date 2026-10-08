@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::model::RdpChannelGate;
+use crate::model::{RdpChannelGate, SshConfigProfileId};
 
 use super::policy::AdminPolicy;
 use super::user_settings::{
@@ -30,6 +30,15 @@ fn resolve_field<T: Clone>(policy: Option<&T>, user: Option<&T>, default: &T) ->
     }
 }
 
+/// The admin restrictions on SSH algorithm profiles; the default restricts nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshAlgorithmPolicy {
+    /// Every profile that enables legacy algorithms is refused.
+    pub forbid_legacy: bool,
+    /// When `Some`, only these profiles may be used; an empty list allows none.
+    pub allowed_profiles: Option<Vec<SshConfigProfileId>>,
+}
+
 /// The resolved value of every settings field after applying
 /// `policy > user > default` precedence - what the UI (phase 4) and every
 /// consumer of a single setting (e.g. 2-7 reading `pkcs11_module_path`)
@@ -53,6 +62,9 @@ pub struct EffectiveSettings {
     /// The admin policy forbids accepting a changed server identity (7-16); `false` when
     /// unmanaged, so users may update as before.
     pub forbid_changed_identity_update: bool,
+
+    /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
+    pub ssh_algorithm_policy: SshAlgorithmPolicy,
 
     /// Update checks are allowed (10-1); `false` only when the admin policy turned them off.
     pub updates_enabled: bool,
@@ -98,6 +110,9 @@ pub struct LockedFields {
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
+
+    /// The admin policy manages `ssh_forbid_legacy_algorithms` or `ssh_allowed_profiles`.
+    pub ssh_algorithms: bool,
 
     /// The admin policy manages `updates_enabled` (10-1).
     pub updates_enabled: bool,
@@ -187,6 +202,14 @@ pub fn resolve_settings(
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
 
+    // Not a user setting: only a forbid switch set to `true` or an allow list restricts anything.
+    let ssh_algorithm_policy = SshAlgorithmPolicy {
+        forbid_legacy: policy.ssh_forbid_legacy_algorithms == Some(true),
+        allowed_profiles: policy.ssh_allowed_profiles.clone(),
+    };
+    let ssh_algorithms_locked =
+        policy.ssh_forbid_legacy_algorithms.is_some() || policy.ssh_allowed_profiles.is_some();
+
     // 15-8: a policy `updates_enabled` value decides background checks too, true or false; with
     // none the user's switch does.
     let (background_checks, background_checks_locked) = resolve_field(
@@ -215,6 +238,7 @@ pub fn resolve_settings(
             rdp_channels,
 
             forbid_changed_identity_update,
+            ssh_algorithm_policy,
             updates_enabled,
             background_checks,
             update_check_interval_hours,
@@ -238,6 +262,7 @@ pub fn resolve_settings(
             rdp_smartcard_nla_fallback: rdp_smartcard_nla_fallback_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
+            ssh_algorithms: ssh_algorithms_locked,
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
             update_check_interval_hours: policy.update_check_interval_hours.is_some(),
@@ -434,6 +459,40 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_changed_identity_update, forbidden);
             assert_eq!(locked.forbid_changed_identity_update, managed);
+        }
+    }
+
+    #[test]
+    fn the_ssh_algorithm_policy_restricts_only_what_the_policy_sets() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(
+            effective.ssh_algorithm_policy,
+            SshAlgorithmPolicy::default()
+        );
+        assert!(!locked.ssh_algorithms);
+
+        let id = SshConfigProfileId::random();
+        for (forbid, allowed) in [
+            (Some(true), None),
+            (Some(false), None),
+            (None, Some(vec![id])),
+            (None, Some(Vec::new())),
+        ] {
+            let policy = AdminPolicy {
+                ssh_forbid_legacy_algorithms: forbid,
+                ssh_allowed_profiles: allowed.clone(),
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(
+                effective.ssh_algorithm_policy,
+                SshAlgorithmPolicy {
+                    forbid_legacy: forbid == Some(true),
+                    allowed_profiles: allowed,
+                }
+            );
+            assert!(locked.ssh_algorithms);
         }
     }
 

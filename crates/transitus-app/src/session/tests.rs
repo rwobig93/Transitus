@@ -8,14 +8,15 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transitus_core::model::{
     DataBits, FlowControl, FolderId, Parity, ProtocolConfig, ProxyRef, SerialSessionConfig,
-    Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig,
-    TerminalSettings, TransferMode,
+    Session, SessionId, SshAuthMethod, SshConfigProfileId, SshSessionConfig, StopBits,
+    TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::TypedStore;
 use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
 use transitus_proto::transport::ConnectTarget;
 use transitus_serial::fake::FakeBackend;
+use transitus_ssh::profile::{AlgorithmPolicy, LEGACY_NETWORK_GEAR_PROFILE_ID};
 use transitus_ssh::resources::{Resource, ResourceProbe};
 use transitus_ssh::transfer::{
     EnqueueError, TransferJob, TransferProtocol, TransferRequest, TransferState,
@@ -32,7 +33,8 @@ use super::test_support::{
     wait_until,
 };
 use super::transports::{
-    AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts, SystemConnector,
+    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts,
+    SystemConnector,
 };
 use super::{Message, Sessions};
 use crate::app;
@@ -50,6 +52,15 @@ fn system(
     hub: PromptHub,
     ports: FakeBackend,
 ) -> SystemConnector {
+    system_with(verifier, hub, ports, AlgorithmRules::default())
+}
+
+fn system_with(
+    verifier: Arc<dyn HostKeyVerifier>,
+    hub: PromptHub,
+    ports: FakeBackend,
+    rules: AlgorithmRules,
+) -> SystemConnector {
     SystemConnector {
         env: ConnectEnv {
             data_dir: None,
@@ -63,6 +74,7 @@ fn system(
             },
             serial_ports: SerialPorts::Fake(ports),
             chain_probe: ResourceProbe::new(),
+            rules,
         },
     }
 }
@@ -70,11 +82,19 @@ fn system(
 /// A harness connecting for real: SSH to `server` (password prompts answered), Telnet and the
 /// fake serial port.
 fn system_harness(server_key: Option<&SshServer>, ports: FakeBackend) -> Harness {
+    system_harness_with(server_key, ports, AlgorithmRules::default())
+}
+
+fn system_harness_with(
+    server_key: Option<&SshServer>,
+    ports: FakeBackend,
+    rules: AlgorithmRules,
+) -> Harness {
     let (hub, rx) = PromptHub::new();
     let verifier: Arc<dyn HostKeyVerifier> = Arc::new(PinnedHostKeys::new(
         server_key.map(|server| server.host_key.clone()),
     ));
-    Harness::new(system(verifier, hub, ports)).answering(rx, Some(SSH_PASSWORD))
+    Harness::new(system_with(verifier, hub, ports, rules)).answering(rx, Some(SSH_PASSWORD))
 }
 
 fn quick(protocol: QuickProtocol, port: u16) -> ConnectSpec {
@@ -412,6 +432,131 @@ async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
     close_tab(&mut h, tab);
     wait_until(|| probe.is_idle()).await;
     wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
+// ---- Admin policy on algorithm profiles ----
+
+/// A saved SSH session on `port` that picks `profile` (`None` is the default).
+fn spec_with_profile(port: u16, profile: Option<SshConfigProfileId>) -> ConnectSpec {
+    let config = ProtocolConfig::Ssh(SshSessionConfig {
+        host: "127.0.0.1".into(),
+        port,
+        auth_method: SshAuthMethod::Password,
+        algorithm_profile: profile,
+        ..Default::default()
+    });
+    ConnectSpec::from_session(
+        &saved("router", config),
+        &HashMap::<SessionId, Session>::new(),
+        &ProxyMode::System,
+        false,
+    )
+    .expect("spec")
+    .with_username("alice")
+}
+
+fn rules(policy: AlgorithmPolicy) -> AlgorithmRules {
+    AlgorithmRules {
+        profiles: policy,
+        ..AlgorithmRules::default()
+    }
+}
+
+/// The text of why `spec` did not start, or `None` when it connected.
+async fn refusal(server: &SshServer, rules: AlgorithmRules, spec: ConnectSpec) -> Option<String> {
+    let mut h = system_harness_with(Some(server), FakeBackend::new(), rules);
+    let tab = connect(&mut h, spec);
+    match state(&h, tab) {
+        ConnectionState::Disconnected(reason) => Some(reason.text()),
+        _ => {
+            states_until(&mut h, tab, is_connected).await;
+            close_tab(&mut h, tab);
+            None
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_forbidding_legacy_algorithms_refuses_a_legacy_profile_but_not_modern() {
+    let server = SshServer::start().await;
+    let port = server.addr.port();
+    let policy = || {
+        rules(AlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: None,
+        })
+    };
+
+    let refused = refusal(
+        &server,
+        policy(),
+        spec_with_profile(port, Some(LEGACY_NETWORK_GEAR_PROFILE_ID)),
+    )
+    .await
+    .expect("the legacy profile is refused");
+    assert!(
+        refused.contains("forbids legacy SSH algorithms")
+            && refused.contains("Legacy network gear"),
+        "{refused}"
+    );
+
+    assert_eq!(
+        refusal(&server, policy(), spec_with_profile(port, None)).await,
+        None,
+        "Modern still connects"
+    );
+    assert_eq!(
+        refusal(
+            &server,
+            AlgorithmRules::default(),
+            spec_with_profile(port, Some(LEGACY_NETWORK_GEAR_PROFILE_ID))
+        )
+        .await,
+        None,
+        "without the policy the legacy profile connects"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_outside_the_allowed_list_is_refused_and_a_listed_one_connects() {
+    let server = SshServer::start().await;
+    let port = server.addr.port();
+    let only_legacy = || {
+        rules(AlgorithmPolicy {
+            forbid_legacy: false,
+            allowed_profiles: Some(vec![LEGACY_NETWORK_GEAR_PROFILE_ID]),
+        })
+    };
+
+    let refused = refusal(&server, only_legacy(), spec_with_profile(port, None))
+        .await
+        .expect("Modern is not listed");
+    assert!(
+        refused.contains("does not allow SSH algorithm profile") && refused.contains("Modern"),
+        "{refused}"
+    );
+
+    assert_eq!(
+        refusal(
+            &server,
+            only_legacy(),
+            spec_with_profile(port, Some(LEGACY_NETWORK_GEAR_PROFILE_ID))
+        )
+        .await,
+        None,
+        "a listed profile connects"
+    );
+
+    let none_allowed = rules(AlgorithmPolicy {
+        forbid_legacy: false,
+        allowed_profiles: Some(Vec::new()),
+    });
+    assert!(
+        refusal(&server, none_allowed, spec_with_profile(port, None))
+            .await
+            .is_some(),
+        "an empty list refuses every profile"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

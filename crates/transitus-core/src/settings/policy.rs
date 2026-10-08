@@ -15,6 +15,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+#[cfg(any(windows, test))]
+use uuid::Uuid;
 
 #[cfg(any(windows, test))]
 use super::user_settings::ProxyKind;
@@ -22,6 +24,7 @@ use super::user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
     UpdateMode, WindowMode,
 };
+use crate::model::SshConfigProfileId;
 
 /// One admin policy value that was present but invalid: rejected (the
 /// corresponding [`AdminPolicy`] field stays `None`/unmanaged), logged via
@@ -141,6 +144,13 @@ pub struct AdminPolicy {
     /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
     pub forbid_changed_identity_update: Option<bool>,
 
+    /// SSH algorithm profiles: `Some(true)` refuses every profile that enables legacy
+    /// algorithms, in every session; `Some(false)` or absent leaves that to the user.
+    pub ssh_forbid_legacy_algorithms: Option<bool>,
+    /// SSH algorithm profiles: when set, only these profiles may be used. An empty list allows
+    /// none, so every SSH connection is refused; absent leaves every profile available.
+    pub ssh_allowed_profiles: Option<Vec<SshConfigProfileId>>,
+
     /// Update checks (10-1): `Some(false)` stops Transitus from contacting the update server at
     /// all and locks that state; `Some(true)` or absent leaves checks on (the default).
     pub updates_enabled: Option<bool>,
@@ -240,6 +250,11 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.forbid_changed_identity_update,
             overlay.forbid_changed_identity_update,
         ),
+        ssh_forbid_legacy_algorithms: merge_field(
+            base.ssh_forbid_legacy_algorithms,
+            overlay.ssh_forbid_legacy_algorithms,
+        ),
+        ssh_allowed_profiles: merge_field(base.ssh_allowed_profiles, overlay.ssh_allowed_profiles),
         updates_enabled: merge_field(base.updates_enabled, overlay.updates_enabled),
         update_check_interval_hours: merge_field(
             base.update_check_interval_hours,
@@ -279,6 +294,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_smartcard_redirection",
     "rdp_smartcard_nla_fallback",
     "forbid_changed_identity_update",
+    "ssh_forbid_legacy_algorithms",
+    "ssh_allowed_profiles",
     "updates_enabled",
     "update_check_interval_hours",
     "escape_strict_mode",
@@ -437,6 +454,19 @@ fn build_admin_policy_from_toml(
         source,
         "forbid_changed_identity_update",
     );
+    let ssh_forbid_legacy_algorithms = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "ssh_forbid_legacy_algorithms",
+    );
+    let ssh_allowed_profiles = toml_field::<Vec<SshConfigProfileId>>(
+        &mut table,
+        &mut issues,
+        source,
+        "ssh_allowed_profiles",
+    )
+    .map(dedup_profile_ids);
 
     let updates_enabled = toml_field::<bool>(&mut table, &mut issues, source, "updates_enabled");
     let update_check_interval_hours = toml_field::<u32>(
@@ -495,6 +525,8 @@ fn build_admin_policy_from_toml(
             rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
+            ssh_forbid_legacy_algorithms,
+            ssh_allowed_profiles,
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
@@ -502,6 +534,17 @@ fn build_admin_policy_from_toml(
         },
         issues,
     )
+}
+
+/// Drops repeated ids, keeping the first occurrence of each.
+fn dedup_profile_ids(ids: Vec<SshConfigProfileId>) -> Vec<SshConfigProfileId> {
+    let mut seen = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    seen
 }
 
 /// Parses one policy TOML file's contents into an [`AdminPolicy`] plus any
@@ -793,6 +836,38 @@ fn registry_flag(
     }
 }
 
+/// Reads `name` as a comma-separated list of profile ids. A blank value is an empty list (no
+/// profile allowed); one invalid id rejects the whole value and leaves the field unmanaged,
+/// so the list is never applied in part.
+#[cfg(any(windows, test))]
+fn registry_profile_list(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+) -> Option<Vec<SshConfigProfileId>> {
+    let raw = registry_string(source, issues, name)?;
+    if raw.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let parsed: Result<Vec<_>, _> = raw
+        .split(',')
+        .map(|part| Uuid::parse_str(part.trim()).map(SshConfigProfileId))
+        .collect();
+    match parsed {
+        Ok(ids) => Some(dedup_profile_ids(ids)),
+        Err(err) => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                name,
+                raw,
+                format!("expected comma-separated profile ids: {err}"),
+            );
+            None
+        }
+    }
+}
+
 #[cfg(any(windows, test))]
 fn registry_update_mode(
     source: &dyn PolicySource,
@@ -955,7 +1030,10 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `RdpSmartCardRedirection` (DWORD, likewise),
 /// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12; likewise),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
-/// allows it; other values are rejected), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
+/// allows it; other values are rejected), `SshForbidLegacyAlgorithms` (DWORD, 1 refuses every SSH
+/// algorithm profile that enables legacy algorithms, 0 allows them; other values are rejected),
+/// `SshAllowedProfiles` (string of comma-separated profile ids; only those profiles may be used,
+/// a blank value allows none, one invalid id rejects the whole value), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
 /// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
 /// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
 /// off; other values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
@@ -1029,6 +1107,11 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let forbid_changed_identity_update =
         registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
 
+    // Security switch: only DWORD 0 or 1 is understood.
+    let ssh_forbid_legacy_algorithms =
+        registry_flag(source, &mut issues, "SshForbidLegacyAlgorithms");
+    let ssh_allowed_profiles = registry_profile_list(source, &mut issues, "SshAllowedProfiles");
+
     // 10-1: 0 stops update checks entirely, so only 0 or 1 is understood.
     let updates_enabled = registry_flag(source, &mut issues, "UpdatesEnabled");
     let update_check_interval_hours =
@@ -1079,6 +1162,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_smartcard_nla_fallback,
 
             forbid_changed_identity_update,
+            ssh_forbid_legacy_algorithms,
+            ssh_allowed_profiles,
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
@@ -1493,6 +1578,124 @@ mod tests {
         assert_eq!(policy.forbid_changed_identity_update, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
+    }
+
+    #[test]
+    fn ssh_forbid_legacy_algorithms_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("SshForbidLegacyAlgorithms", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(registry(Some(1)).0.ssh_forbid_legacy_algorithms, Some(true));
+        assert_eq!(
+            registry(Some(0)).0.ssh_forbid_legacy_algorithms,
+            Some(false)
+        );
+        assert_eq!(registry(None).0.ssh_forbid_legacy_algorithms, None);
+        let (policy, issues) = registry(Some(2));
+        assert_eq!(policy.ssh_forbid_legacy_algorithms, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "SshForbidLegacyAlgorithms");
+
+        let (policy, issues) =
+            parse_policy_toml("ssh_forbid_legacy_algorithms = true\n", "test.toml").expect("toml");
+        assert_eq!(policy.ssh_forbid_legacy_algorithms, Some(true));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("ssh_forbid_legacy_algorithms = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.ssh_forbid_legacy_algorithms, None);
+        assert_eq!(issues[0].key, "ssh_forbid_legacy_algorithms");
+    }
+
+    const PROFILE_A: &str = "7f2da8c1-5b3e-4c6a-9d10-000000000001";
+    const PROFILE_B: &str = "7f2da8c1-5b3e-4c6a-9d10-000000000002";
+
+    fn profile_id(raw: &str) -> SshConfigProfileId {
+        SshConfigProfileId(Uuid::parse_str(raw).expect("uuid"))
+    }
+
+    fn allowed_from_registry(value: &str) -> (Option<Vec<SshConfigProfileId>>, Vec<PolicyIssue>) {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("SshAllowedProfiles", value.to_string())]),
+            dwords: HashMap::new(),
+        });
+        (policy.ssh_allowed_profiles, issues)
+    }
+
+    fn allowed_from_toml(body: &str) -> (Option<Vec<SshConfigProfileId>>, Vec<PolicyIssue>) {
+        let (policy, issues) = parse_policy_toml(body, "test.toml").expect("toml");
+        (policy.ssh_allowed_profiles, issues)
+    }
+
+    #[test]
+    fn ssh_allowed_profiles_parse_from_a_registry_string_and_a_toml_array() {
+        let (ids, issues) = allowed_from_registry(&format!("{PROFILE_A}, {PROFILE_B}"));
+        assert_eq!(
+            ids,
+            Some(vec![profile_id(PROFILE_A), profile_id(PROFILE_B)])
+        );
+        assert!(issues.is_empty());
+
+        let (ids, issues) =
+            allowed_from_toml(&format!("ssh_allowed_profiles = [\"{PROFILE_B}\"]\n"));
+        assert_eq!(ids, Some(vec![profile_id(PROFILE_B)]));
+        assert!(issues.is_empty());
+
+        let (absent, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(absent.ssh_allowed_profiles, None);
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn one_invalid_profile_id_leaves_the_allowed_list_unmanaged() {
+        let (ids, issues) = allowed_from_registry(&format!("{PROFILE_A},not-an-id"));
+        assert_eq!(ids, None, "no partial list");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "SshAllowedProfiles");
+
+        let (ids, issues) = allowed_from_registry(&format!("{PROFILE_A},,{PROFILE_B}"));
+        assert_eq!(ids, None, "an empty entry is invalid");
+        assert_eq!(issues.len(), 1);
+
+        let (ids, issues) = allowed_from_toml(&format!(
+            "ssh_allowed_profiles = [\"{PROFILE_A}\", \"not-an-id\"]\n"
+        ));
+        assert_eq!(ids, None, "no partial list");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ssh_allowed_profiles");
+
+        let (_, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("SshAllowedProfiles", 1)]),
+        });
+        assert_eq!(issues.len(), 1, "a DWORD is the wrong registry type");
+    }
+
+    #[test]
+    fn an_empty_allowed_list_is_managed_and_allows_no_profile() {
+        assert_eq!(allowed_from_registry("").0, Some(Vec::new()));
+        assert_eq!(allowed_from_registry("  ").0, Some(Vec::new()));
+        assert_eq!(
+            allowed_from_toml("ssh_allowed_profiles = []\n").0,
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn duplicate_allowed_profile_ids_collapse_keeping_the_first() {
+        let doubled = format!("{PROFILE_B},{PROFILE_A},{PROFILE_B}");
+        let expected = Some(vec![profile_id(PROFILE_B), profile_id(PROFILE_A)]);
+        assert_eq!(allowed_from_registry(&doubled).0, expected);
+        let array =
+            format!("ssh_allowed_profiles = [\"{PROFILE_B}\", \"{PROFILE_A}\", \"{PROFILE_B}\"]\n");
+        assert_eq!(allowed_from_toml(&array).0, expected);
     }
 
     #[test]

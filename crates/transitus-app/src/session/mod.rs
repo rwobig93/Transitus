@@ -66,6 +66,7 @@ use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier,
 };
 use transitus_ssh::known_hosts::{KnownHostsStore, ReadOnlyKnownHosts};
+use transitus_ssh::profile::AlgorithmPolicy;
 use transitus_ssh::resources::ResourceProbe;
 use transitus_term::parser::TermEvent;
 use transitus_term::security_gate::SharedEscapePolicy;
@@ -81,8 +82,8 @@ use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
 use self::spec::{ConnectSpec, SessionKey, SpecError};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
-    AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot, SerialPorts,
-    SystemConnector,
+    AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
+    SerialPorts, SystemConnector,
 };
 use crate::dialogs;
 use crate::panels::session_tree::QuickConnect;
@@ -298,8 +299,9 @@ impl Sessions {
         )));
         // 7-16: the admin policy that forbids accepting a changed host key.
         let forbid_changed = effective.forbid_changed_identity_update;
+        let host_key_policy = Self::host_key_policy(effective);
         let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
-            .with_policy(Self::host_key_policy(effective))
+            .with_policy(host_key_policy)
             .with_forbid_changed_key_override(forbid_changed);
         self.prompts.set_forbid_changed_update(forbid_changed);
         if let Some(openssh) = ReadOnlyKnownHosts::openssh_user() {
@@ -318,6 +320,10 @@ impl Sessions {
             },
             serial_ports: SerialPorts::System,
             chain_probe: ResourceProbe::new(),
+            rules: AlgorithmRules {
+                profiles: AlgorithmPolicy::from(&effective.ssh_algorithm_policy),
+                host_keys: host_key_policy,
+            },
         };
         self.connector = Some(Box::new(SystemConnector { env }));
         self.verifier = Some(verifier);

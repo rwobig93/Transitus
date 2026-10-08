@@ -246,6 +246,23 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="SshForbidLegacyAlgorithms" class="Machine" displayName="$(string.SshForbidLegacyAlgorithms)" explainText="$(string.SshForbidLegacyAlgorithms_Help)" key="Software\Policies\Transitus" valueName="SshForbidLegacyAlgorithms">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshAllowedProfiles" class="Machine" displayName="$(string.SshAllowedProfiles)" explainText="$(string.SshAllowedProfiles_Help)" presentation="$(presentation.SshAllowedProfiles)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <text id="SshAllowedProfiles_Value" valueName="SshAllowedProfiles" required="true" maxLength="1024" />
+      </elements>
+    </policy>
     <policy name="RdpClipboard" class="Machine" displayName="$(string.RdpClipboard)" explainText="$(string.RdpClipboard_Help)" key="Software\Policies\Transitus" valueName="RdpClipboard">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />

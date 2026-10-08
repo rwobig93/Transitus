@@ -15,7 +15,7 @@
 //! ```text
 //! let library = ProfileLibrary::new();               // + save() for stored profiles
 //! let profile = library.select(default_id, session.algorithm_profile, &policy)?;
-//! profile.apply_to(&mut connect_config)?;             // fills SshConnectConfig::algorithms
+//! profile.apply_to(&mut connect_config, &host_key_policy)?; // fills SshConnectConfig::algorithms
 //! let indicator = profile.legacy_report();            // 4-9 / 5-11 standing warning
 //! ```
 
@@ -25,14 +25,16 @@ use russh::Preferred;
 use transitus_core::model::{
     InlineAlgorithms, SshConfigProfile as StoredProfile, SshConfigProfileId,
 };
+use transitus_core::settings::SshAlgorithmPolicy;
 use uuid::Uuid;
 
 use crate::algorithms::{
-    AlgorithmCatalog, AlgorithmKind, CipherAlgo, CompressionAlgo, HostKeyAlgo, KEX_EXTENSIONS,
-    KexAlgo, MacAlgo, ProfileError, ProfileIssue, SshAlgorithm, resolve_names,
+    AlgorithmCatalog, AlgorithmKind, CipherAlgo, CompressionAlgo, HostKeyAlgo, IssueKind,
+    KEX_EXTENSIONS, KexAlgo, MacAlgo, ProfileError, ProfileIssue, SshAlgorithm, resolve_names,
 };
 use crate::client::SshConnectConfig;
 use crate::events::NegotiatedAlgorithms;
+use crate::hostkey::HostKeyPolicy;
 
 /// Stable id of the built-in "Modern" profile, so sessions can reference it like a saved one.
 pub const MODERN_PROFILE_ID: SshConfigProfileId =
@@ -208,9 +210,52 @@ impl AlgorithmProfile {
         })
     }
 
-    /// Sets `config.algorithms` from this profile (validated).
-    pub fn apply_to(&self, config: &mut SshConnectConfig) -> Result<(), ProfileError> {
-        config.algorithms = self.to_preferred()?;
+    /// [`to_preferred`](Self::to_preferred) for a connection under `policy`: unless the policy
+    /// allows legacy host key algorithms they are left out of the offer, so the server picks a
+    /// modern host key instead of the connection being refused after negotiation. A profile
+    /// whose host key list holds nothing else fails here, naming itself.
+    pub fn to_preferred_for(&self, policy: &HostKeyPolicy) -> Result<Preferred, ProfileError> {
+        self.validate()?;
+        if policy.allow_legacy_hostkey_algos {
+            return self.to_preferred();
+        }
+        let host_key: Vec<HostKeyAlgo> = self
+            .host_key
+            .iter()
+            .copied()
+            .filter(|a| !a.is_legacy())
+            .collect();
+        if host_key.is_empty() {
+            return Err(ProfileError {
+                profile: self.name.clone(),
+                issues: self
+                    .host_key
+                    .iter()
+                    .map(|a| ProfileIssue {
+                        kind: AlgorithmKind::HostKey,
+                        name: a.name().to_owned(),
+                        problem: IssueKind::Unsupported {
+                            reason: "the host key policy does not allow legacy host key algorithms",
+                        },
+                    })
+                    .collect(),
+            });
+        }
+        Self {
+            host_key,
+            ..self.clone()
+        }
+        .to_preferred()
+    }
+
+    /// Sets `config.algorithms` from this profile (validated) for a connection under `policy`,
+    /// see [`to_preferred_for`](Self::to_preferred_for).
+    pub fn apply_to(
+        &self,
+        config: &mut SshConnectConfig,
+        policy: &HostKeyPolicy,
+    ) -> Result<(), ProfileError> {
+        config.algorithms = self.to_preferred_for(policy)?;
         Ok(())
     }
 
@@ -364,14 +409,22 @@ pub fn legacy_in_use(negotiated: &NegotiatedAlgorithms) -> Vec<LegacyUse> {
 /// Admin policy for algorithm profiles. It always wins over user selection and never falls
 /// back to another profile: a denied session fails with the reason.
 ///
-/// `transitus_core`'s `AdminPolicy` has no SSH fields yet, so the app constructs this from
-/// whatever 2-3 settles on.
+/// Built from the effective settings with `AlgorithmPolicy::from(&settings.ssh_algorithm_policy)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlgorithmPolicy {
     /// Forbid every profile with `allow_legacy` set.
     pub forbid_legacy: bool,
     /// When `Some`, only these profiles may be used.
     pub allowed_profiles: Option<Vec<SshConfigProfileId>>,
+}
+
+impl From<&SshAlgorithmPolicy> for AlgorithmPolicy {
+    fn from(policy: &SshAlgorithmPolicy) -> Self {
+        Self {
+            forbid_legacy: policy.forbid_legacy,
+            allowed_profiles: policy.allowed_profiles.clone(),
+        }
+    }
 }
 
 /// Why a profile could not be selected for a session.
@@ -767,13 +820,113 @@ mod tests {
     #[test]
     fn apply_to_fills_the_connect_config() {
         let mut config = SshConnectConfig::new("h", 22, "u");
+        let policy = HostKeyPolicy::default();
         AlgorithmProfile::legacy_network_gear()
-            .apply_to(&mut config)
+            .apply_to(&mut config, &policy)
             .expect("valid");
         assert!(config.algorithms.kex.contains(&kex::DH_G1_SHA1));
         let mut bad = AlgorithmProfile::modern();
         bad.kex.clear();
-        assert!(bad.apply_to(&mut config).is_err());
+        assert!(bad.apply_to(&mut config, &policy).is_err());
+    }
+
+    fn host_key_names(preferred: &Preferred) -> Vec<String> {
+        preferred
+            .key
+            .iter()
+            .map(ToString::to_string)
+            .chain(
+                preferred
+                    .host_key_certificates
+                    .iter()
+                    .map(|a| format!("cert:{a}")),
+            )
+            .collect()
+    }
+
+    fn legacy_host_keys(allow: bool) -> HostKeyPolicy {
+        HostKeyPolicy {
+            allow_legacy_hostkey_algos: allow,
+            ..HostKeyPolicy::default()
+        }
+    }
+
+    #[test]
+    fn legacy_host_key_algorithms_are_left_out_of_the_offer_unless_the_policy_allows_them() {
+        let mut profile = AlgorithmProfile::legacy_network_gear();
+        profile.host_key.push(HostKeyAlgo::SshRsaCert);
+
+        let allowed = profile
+            .to_preferred_for(&legacy_host_keys(true))
+            .expect("valid");
+        assert_eq!(
+            host_key_names(&allowed),
+            [
+                "ssh-ed25519",
+                "ecdsa-sha2-nistp256",
+                "ecdsa-sha2-nistp384",
+                "ecdsa-sha2-nistp521",
+                "rsa-sha2-512",
+                "rsa-sha2-256",
+                "ssh-rsa",
+                "cert:ssh-rsa",
+            ],
+            "unchanged when the policy allows legacy host keys"
+        );
+
+        let forbidden = profile
+            .to_preferred_for(&legacy_host_keys(false))
+            .expect("valid");
+        assert_eq!(
+            host_key_names(&forbidden),
+            [
+                "ssh-ed25519",
+                "ecdsa-sha2-nistp256",
+                "ecdsa-sha2-nistp384",
+                "ecdsa-sha2-nistp521",
+                "rsa-sha2-512",
+                "rsa-sha2-256",
+            ]
+        );
+        assert_eq!(forbidden.kex, allowed.kex, "only host keys are filtered");
+        assert_eq!(forbidden.cipher, allowed.cipher);
+    }
+
+    #[test]
+    fn a_profile_with_only_legacy_host_keys_fails_early_naming_itself() {
+        let mut profile = AlgorithmProfile::legacy_network_gear();
+        profile.name = "Old switch".into();
+        profile.host_key = vec![HostKeyAlgo::SshRsa];
+
+        assert!(profile.to_preferred_for(&legacy_host_keys(true)).is_ok());
+        let err = profile
+            .to_preferred_for(&legacy_host_keys(false))
+            .expect_err("nothing left to offer");
+        let text = err.to_string();
+        assert!(
+            text.contains("`Old switch`") && text.contains("`ssh-rsa`"),
+            "{text}"
+        );
+        assert!(text.contains("host key policy"), "{text}");
+    }
+
+    #[test]
+    fn the_settings_policy_maps_field_for_field_onto_the_selection_policy() {
+        assert_eq!(
+            AlgorithmPolicy::from(&SshAlgorithmPolicy::default()),
+            AlgorithmPolicy::default()
+        );
+        let settings = SshAlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: Some(vec![MODERN_PROFILE_ID]),
+        };
+        assert_eq!(
+            AlgorithmPolicy::from(&settings),
+            AlgorithmPolicy {
+                forbid_legacy: true,
+                allowed_profiles: Some(vec![MODERN_PROFILE_ID]),
+            }
+        );
     }
 
     #[test]

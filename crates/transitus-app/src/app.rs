@@ -369,10 +369,18 @@ impl App {
     }
 
     /// Takes the keyboard from every workspace while a modal is open and gives it back when the
-    /// last one closes; hands on what that released (a remote display's held keys).
+    /// last one closes; hands on what that released (a remote display's held keys). Opening one
+    /// also pauses pastes and monitor window input (`WindowModes::set_modal`) and ends an SFTP
+    /// row drag in flight.
     fn sync_modal_keyboard(&mut self) -> Task<Message> {
-        if self.windows.set_modal(self.modal_open()) {
-            self.after_windows_changed()
+        let modal = self.modal_open();
+        if self.windows.set_modal(modal) {
+            let drags = if modal {
+                self.sftp.cancel_drags(&mut self.panels)
+            } else {
+                Task::none()
+            };
+            Task::batch([self.after_windows_changed(), drags])
         } else {
             Task::none()
         }
@@ -475,6 +483,10 @@ impl App {
                     return Task::batch([task, reload]);
                 }
                 return task;
+            }
+            // The OS drop is lost: files dropped on the window never reach what a dialog covers.
+            Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
+                return Task::none();
             }
             Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
@@ -2158,6 +2170,66 @@ mod tests {
         assert_eq!(app.panels.dock().slot_of(&id), None);
         drop(app.view(main));
         assert!(app.close_sftp_for_session(&key).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_modal_dialog_loses_file_drops_and_ends_a_drag_in_flight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        let key = sftp_panel::SftpKey::new("tab-1");
+        let id = key.panel_id();
+        let _ = app
+            .sftp
+            .open_typed_for_session(
+                &mut app.panels,
+                sftp_panel::TypedSpec {
+                    key,
+                    session_name: "router".to_owned(),
+                    queue: transitus_ssh::transfer::TransferQueue::current(),
+                    local_start: Some(dir.path().to_owned()),
+                },
+            )
+            .expect("registers");
+        let notice = |app: &App| {
+            app.panels
+                .host::<sftp_panel::SftpPanel>(&id)
+                .and_then(|panel| panel.notice().map(ToOwned::to_owned))
+        };
+        let drop_file = |app: &mut App| {
+            let _ = app.update(Message::Sftp(sftp_panel::Event::FileDropped(
+                dir.path().join("a.txt"),
+            )));
+        };
+        // No typed folder yet: a drop that reaches the panel says so in its notice.
+        let before = notice(&app);
+        drop_file(&mut app);
+        assert_ne!(notice(&app), before, "a drop is acted on without a dialog");
+
+        let pressed = sftp_panel::Message::Pressed(sftp_panel::Side::Local, "a.txt".to_owned());
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(id.clone(), pressed)));
+        let dragging = |app: &App| {
+            app.panels
+                .host::<sftp_panel::SftpPanel>(&id)
+                .is_some_and(sftp_panel::SftpPanel::drag_active)
+        };
+        assert!(dragging(&app));
+        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+        assert!(app.modal_open());
+        assert!(!dragging(&app), "a drag started before the dialog ends");
+
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(
+            id.clone(),
+            sftp_panel::Message::DismissNotice,
+        )));
+        let quiet = notice(&app);
+        drop_file(&mut app);
+        assert_eq!(notice(&app), quiet, "a drop under the dialog is lost");
+
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert!(!app.modal_open());
+        drop_file(&mut app);
+        assert_ne!(notice(&app), quiet, "closing the dialog restores drops");
     }
 
     #[tokio::test]

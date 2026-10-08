@@ -29,7 +29,8 @@
 //!
 //! A paste is sent in chunks ([`PasteJob`]) paced by the widget's redraw timer and the sink's
 //! free room, so a large paste can be cancelled part-way; [`PasteJob::cancel`] returns what must
-//! still be sent to leave the host consistent (the end marker in bracketed mode).
+//! still be sent to leave the host consistent (the end marker in bracketed mode). While a modal
+//! dialog is open (`Terminal::set_modal`) no chunk goes out; the paste resumes when it closes.
 //!
 //! # Answering a prompt from the keyboard (12-50)
 //!
@@ -620,11 +621,17 @@ fn keys_hint(accept: Option<&str>, decline: &str) -> String {
     strings::terminal_prompt_keys_hint(ACCEPT_CHORD, accept, DECLINE_KEY, decline)
 }
 
-/// Progress of a paste in flight, with its cancel button, in the bottom-right corner.
-pub fn paste_banner<'a>(job: &PasteJob, cancel: Message) -> Element<'a, Message> {
+/// Progress of a paste in flight (or that it is `paused` behind a dialog), with its cancel
+/// button, in the bottom-right corner.
+pub fn paste_banner<'a>(job: &PasteJob, paused: bool, cancel: Message) -> Element<'a, Message> {
     let (sent, total) = job.progress();
+    let status = if paused {
+        strings::TERMINAL_PASTE_PAUSED.to_owned()
+    } else {
+        strings::terminal_paste_progress(sent, total)
+    };
     let bar = row![
-        text(strings::terminal_paste_progress(sent, total)).size(12),
+        text(status).size(12),
         button(text(strings::TERMINAL_PASTE_CANCEL).size(12))
             .style(button::secondary)
             .on_press(cancel),

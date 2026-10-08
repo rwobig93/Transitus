@@ -23,6 +23,8 @@ A remote desktop only receives keys while it holds the keyboard. The status bar 
 - AltGr on Windows types the character you see on the key: `@`, `{`, `\` and `€` on a German keyboard reach a VNC server as that character, not as Ctrl+Alt. The server also sees AltGr itself (ISO_Level3_Shift), so layouts that expect it keep working. A Ctrl pressed alone reaches the server with the next key or mouse event
 - The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen
 
+While a dialog is open in the main window (a password prompt, a host key question, the session editor), the full-screen monitor windows send nothing to the remote desktop and show "A dialog is open in the main window". Keys they held are released when the dialog opens, and clicking a window after the dialog closes resumes its input
+
 After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the keyboard again
 
 ## RDP

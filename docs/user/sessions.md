@@ -136,7 +136,7 @@ Pick the device, baud rate and line settings. If the device is unplugged the tab
 | Open a link | Ctrl+click, then confirm |
 | Cancel a running paste | Escape |
 
-Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-screen). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-screen). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 

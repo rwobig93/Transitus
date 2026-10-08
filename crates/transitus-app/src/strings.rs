@@ -749,6 +749,7 @@ pub const TERMINAL_LINK_TITLE: &str = "Open this link?";
 pub const TERMINAL_LINK_OPEN: &str = "Open link";
 pub const TERMINAL_PROMPT_DISMISS: &str = "OK";
 pub const TERMINAL_PASTE_CANCEL: &str = "Cancel paste";
+pub const TERMINAL_PASTE_PAUSED: &str = "Paused while a dialog is open";
 
 /// The keyboard answers of a prompt, under its buttons: "Ctrl+Shift+Enter: Allow   Esc: Deny".
 pub fn terminal_prompt_keys_hint(
@@ -2757,6 +2758,9 @@ pub fn rdp_on_monitors(count: usize, span: bool) -> String {
         (false, _) => format!("full screen on {count} monitors"),
     }
 }
+
+/// Over a monitor window's display while a dialog is open in the main window.
+pub const MONITOR_WINDOW_MODAL_BANNER: &str = "A dialog is open in the main window";
 
 /// The title of a monitor window: its session tab's title and the monitor's number.
 pub fn remote_monitor_window_title(session: Option<&str>, index: usize) -> String {

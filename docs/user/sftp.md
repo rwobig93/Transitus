@@ -21,7 +21,7 @@ Choose **Close SFTP** in the status bar when you are done. This cancels unfinish
 | --- | --- |
 | Go up, refresh, type a path | **Up**, **Refresh** and the **Folder** box above each pane |
 | Read a listing | Columns **Name**, **Size**, **Permissions** and **Modified (UTC)**. `[+]` marks a folder and `[>]` a link |
-| Upload | Select one file or folder in the local pane (one item per pane can be selected), then **Upload >**. Or drag it onto the server pane. Or drop files from your file manager onto the window: they upload into the server folder shown |
+| Upload | Select one file or folder in the local pane (one item per pane can be selected), then **Upload >**. Or drag it onto the server pane. Or drop files from your file manager onto the window: they upload into the server folder shown. While a dialog is open, dropped files are ignored and a drag in progress ends without a transfer |
 | Download | Select an item in the server pane, then **< Download**, or drag it onto the local pane |
 | Folders | Transfer a folder to copy everything below it, up to 50,000 entries and 32 levels deep. A bigger folder is refused: transfer it in parts |
 | Change server permissions | Select an item, type the mode in **Permissions (octal)** (3 or 4 digits, for example `644`) and choose **Apply** |

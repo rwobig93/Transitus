@@ -478,7 +478,8 @@ impl WindowModes {
     /// none. Prompts are drawn over every workspace window and the editors over the main one;
     /// either way no terminal or remote display of the app takes keys, IME input or shortcuts
     /// until the last modal closes, and windows opened meanwhile follow. Monitor windows (7-3)
-    /// are not workspaces and keep their display's keyboard (no dialog is drawn there).
+    /// are not workspaces and draw no dialog, but they too send nothing to the remote desktop
+    /// meanwhile and say why in a banner.
     ///
     /// Returns whether this changed anything; then [`Self::take_events`] may hold a remote
     /// display's keyboard release for its session.
@@ -502,6 +503,14 @@ impl WindowModes {
             self.events
                 .extend(workspace.take_events().into_iter().map(|event| (id, event)));
         }
+        self.events.extend(
+            self.monitors
+                .set_modal(modal)
+                .into_iter()
+                .map(|(window, tab, event)| {
+                    (window, workspace::Event::RemoteDisplay { tab, event })
+                }),
+        );
         true
     }
 
@@ -1396,6 +1405,60 @@ mod tests {
         );
         h.modes.set_panel_focus(false);
         assert_eq!(keyboards(&h.modes), [true, true, true]);
+    }
+
+    #[test]
+    fn a_modal_releases_the_keys_a_monitor_window_holds_for_its_session() {
+        let mut h = Harness::new(WindowMode::Central);
+        let tab = TabId::test(7);
+        let layout = transitus_display::MonitorLayout::new([transitus_display::Monitor {
+            name: String::new(),
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+            scale: 1.0,
+            primary: true,
+        }])
+        .expect("layout");
+        let surfaces = transitus_display::DesktopSurfaces::per_monitor(&layout).expect("surfaces");
+        let (group, _task) =
+            h.modes
+                .open_monitor_windows(tab, &layout, surfaces.framebuffers().cloned(), 1.0);
+        let window = h
+            .modes
+            .registry
+            .ids_with_role(WindowRole::RemoteMonitor)
+            .next()
+            .expect("window");
+        let display = h.modes.monitor_displays_mut(group).remove(0);
+        let messages = [
+            display.click_message(),
+            display.input_message(transitus_display::LocalInput::KeyPressed {
+                scancode: Some(transitus_display::Scancode::SHIFT_LEFT),
+                text: None,
+                repeat: false,
+            }),
+        ];
+        for message in messages {
+            h.send(Message::Monitor(monitor_windows::Message::for_test(
+                window, message,
+            )));
+        }
+        h.modes.take_events();
+
+        assert!(h.modes.set_modal(true));
+
+        let events = h.modes.take_events();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [(id, workspace::Event::RemoteDisplay { tab: owner, .. })]
+                    if *id == window && *owner == tab
+            ),
+            "{events:?}"
+        );
+        assert_eq!(h.modes.monitor_displays_mut(group).len(), 1);
     }
 
     #[test]

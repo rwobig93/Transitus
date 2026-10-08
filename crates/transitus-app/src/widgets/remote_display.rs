@@ -86,6 +86,8 @@ pub struct RemoteDisplay {
     window_active: bool,
     /// Whether the app's reserved chords stay out of the remote input (see the module docs).
     reserve_app_chords: bool,
+    /// Input is withheld from the remote side ([`RemoteDisplay::set_suspended`]).
+    suspended: bool,
 }
 
 /// A widget message for the display with [`id`](Message::id).
@@ -149,6 +151,7 @@ impl RemoteDisplay {
             focused: false,
             window_active: true,
             reserve_app_chords: true,
+            suspended: false,
         }
     }
 
@@ -240,6 +243,15 @@ impl RemoteDisplay {
         }))
     }
 
+    /// Withholds all input from the remote side (`true`) or lets it flow again (`false`): while
+    /// suspended, pointer, key and wheel input is dropped and a click does not take the
+    /// keyboard. Suspending releases the keys and buttons the remote side holds, returning that
+    /// release once. Resuming does not claim the keyboard back; the user clicks the display.
+    pub fn set_suspended(&mut self, suspended: bool) -> Option<Event> {
+        self.suspended = suspended;
+        suspended.then(|| self.release_keyboard()).flatten()
+    }
+
     #[allow(dead_code, reason = "a per-session setting for 7-2/7-9")]
     pub fn set_scale_mode(&mut self, mode: ScaleMode) {
         self.mode = mode;
@@ -272,6 +284,7 @@ impl RemoteDisplay {
             return None;
         }
         let events = match message.kind {
+            Kind::Input(_) if self.suspended => return None,
             Kind::Input(input) => self.input.map(input),
             Kind::Focus {
                 focused,
@@ -279,6 +292,11 @@ impl RemoteDisplay {
                 modifiers,
                 then,
             } => {
+                let (focused, then) = if self.suspended {
+                    (false, None)
+                } else {
+                    (focused, then)
+                };
                 let before = self.has_keyboard();
                 self.focused = focused;
                 self.window_active = window_active;
@@ -661,6 +679,45 @@ mod tests {
         );
         assert!(!display.has_keyboard());
         assert_eq!(display.release_keyboard(), None, "only once");
+    }
+
+    #[test]
+    fn a_suspended_display_sends_nothing_and_resuming_leaves_the_keyboard_to_a_click() {
+        let mut display = display(8, 8);
+        let none = Modifiers::default();
+        display.update(focus(&display, true, true, none));
+        display.update(key(&display, Scancode::CONTROL_LEFT, true));
+
+        let released_all = display.set_suspended(true);
+        assert_eq!(
+            released_all,
+            Some(Event::Input(vec![released(Scancode::CONTROL_LEFT)])),
+            "what the remote side holds is let go once"
+        );
+        assert_eq!(display.set_suspended(true), None, "only once");
+        assert!(!display.has_keyboard());
+
+        assert_eq!(
+            display.update(key(&display, Scancode::SHIFT_LEFT, true)),
+            None
+        );
+        let moved = display.input_message(LocalInput::PointerMoved { x: 1, y: 1 });
+        assert_eq!(display.update(moved), None);
+        let click = display.update(focus(&display, true, true, none));
+        assert_eq!(click, None);
+        assert!(
+            !display.has_keyboard(),
+            "a click does not take the keyboard"
+        );
+
+        assert_eq!(display.set_suspended(false), None);
+        assert!(!display.has_keyboard(), "the keyboard is not given back");
+        display.update(focus(&display, true, true, none));
+        assert!(display.has_keyboard(), "a click after the dialog does");
+        assert!(matches!(
+            display.update(key(&display, Scancode::SHIFT_LEFT, true)),
+            Some(Event::Input(_))
+        ));
     }
 
     /// A key press as the widget sees it while the display holds the keyboard.

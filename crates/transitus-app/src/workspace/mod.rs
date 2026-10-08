@@ -780,7 +780,10 @@ impl Workspace {
                 let focused = keyboard && pane == focus && index == active;
                 let id = tab.id();
                 match tab.content_mut() {
-                    Content::Terminal(terminal) => terminal.set_focused(focused),
+                    Content::Terminal(terminal) => {
+                        terminal.set_focused(focused);
+                        terminal.set_modal(self.modal);
+                    }
                     // A display only takes the keyboard by a click or its claim chord; it
                     // loses it with its tile (so a terminal never types along with it).
                     Content::RemoteDisplay(display) if !focused => {
@@ -2679,6 +2682,32 @@ mod tests {
         );
         type_into(&mut workspace, false, &[typed_x(), ime_commit("y")]);
         assert_eq!(sent.bytes(), b"xy");
+    }
+
+    #[test]
+    fn a_paste_in_any_tab_pauses_under_a_modal_and_resumes_after_it() {
+        let mut workspace = with_terminals(1, 2);
+        let tabs: Vec<TabId> = workspace.tabs().map(Tab::id).collect();
+        let sent: Vec<Sent> = tabs.iter().map(|_| Sent::default()).collect();
+        for (tab, sent) in tabs.iter().zip(&sent) {
+            let terminal = workspace.terminal_mut(*tab).expect("terminal");
+            terminal.set_input_sink(Box::new(sent.clone()));
+        }
+        workspace.set_modal(true);
+
+        for tab in &tabs {
+            workspace
+                .terminal_mut(*tab)
+                .expect("terminal")
+                .paste("pasted");
+        }
+        assert!(
+            sent.iter().all(|sent| sent.bytes().is_empty()),
+            "neither the shown nor the background tab typed behind the dialog"
+        );
+
+        workspace.set_modal(false);
+        assert!(sent.iter().all(|sent| sent.bytes() == b"pasted"));
     }
 
     #[test]

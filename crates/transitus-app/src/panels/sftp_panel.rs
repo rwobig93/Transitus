@@ -351,6 +351,8 @@ pub enum Message {
     DragExited(Side),
     /// The left button was released somewhere.
     DragReleased,
+    /// A modal dialog opened mid-drag: the drag ends without a transfer.
+    DragCancelled,
     /// A file or folder was dropped on the window from the file manager.
     Dropped(PathBuf),
     Planned(Result<Planned, String>),
@@ -958,6 +960,10 @@ impl SftpPanel {
                 }) if over != from => self.transfer_selected(from),
                 _ => Vec::new(),
             },
+            Message::DragCancelled => {
+                self.drag = None;
+                Vec::new()
+            }
             Message::Dropped(path) if self.is_typed() => self.upload_typed(vec![path]),
             Message::Dropped(path) => {
                 if self.server.path().is_empty() {
@@ -2193,6 +2199,11 @@ impl SftpHost {
                 None => Task::none(),
             },
         }
+    }
+
+    /// Ends the row drag any panel has going, without a transfer.
+    pub fn cancel_drags(&self, panels: &mut Panels<app::Message>) -> Task<app::Message> {
+        self.broadcast(panels, &Message::DragCancelled)
     }
 
     /// The panel that receives files dropped on the window: the focused one, otherwise the

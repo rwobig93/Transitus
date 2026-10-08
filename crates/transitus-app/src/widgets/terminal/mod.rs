@@ -418,6 +418,8 @@ pub struct Terminal {
     /// The grid selection the terminal made a block, with its columns.
     block: Option<(Selection, (usize, usize))>,
     paste: Option<PasteJob>,
+    /// A modal dialog is open ([`Terminal::set_modal`]): the paste in flight sends nothing.
+    modal: bool,
     /// Input typed while a paste is being sent.
     queued_input: Vec<u8>,
     prompts: Prompts,
@@ -489,6 +491,7 @@ impl Terminal {
             gesture: None,
             block: None,
             paste: None,
+            modal: false,
             queued_input: Vec::new(),
             prompts: Prompts::default(),
             clipboard_out: RefCell::new(Vec::new()),
@@ -805,7 +808,7 @@ impl Terminal {
         let message = |kind| Message { id: self.id, kind };
         // Always four layers, so the shader keeps its widget state as the others toggle.
         let progress: Element<'_, Message> = match &self.paste {
-            Some(job) => clipboard::paste_banner(job, message(Kind::CancelPaste)),
+            Some(job) => clipboard::paste_banner(job, self.modal, message(Kind::CancelPaste)),
             None => space::horizontal().into(),
         };
         let prompt: Element<'_, Message> = match self.prompts.current() {
@@ -1157,6 +1160,17 @@ impl Terminal {
         }
     }
 
+    /// A modal dialog opened (`true`) or the last one closed. The paste in flight stops
+    /// sending bytes behind the dialog and carries on from where it paused when it closes; a
+    /// paste started meanwhile waits too. The terminal's own confirmations are not modals.
+    pub fn set_modal(&mut self, modal: bool) {
+        if self.modal != modal {
+            self.modal = modal;
+            self.changed();
+            self.pump_paste();
+        }
+    }
+
     /// (bytes sent, total) of the paste in flight.
     pub fn paste_progress(&self) -> Option<(usize, usize)> {
         self.paste.as_ref().map(PasteJob::progress)
@@ -1314,8 +1328,12 @@ impl Terminal {
         self.pump_paste();
     }
 
-    /// Sends the next chunk of the paste in flight, as much as the sink has room for.
+    /// Sends the next chunk of the paste in flight, as much as the sink has room for. Nothing
+    /// goes out while a modal dialog is open.
     fn pump_paste(&mut self) {
+        if self.modal {
+            return;
+        }
         let Some(job) = self.paste.as_mut() else {
             return;
         };
@@ -2856,6 +2874,58 @@ mod tests {
             all.extend(sink.take());
         }
         assert_eq!(all, [PASTE_START, text.as_bytes(), PASTE_END].concat());
+    }
+
+    #[test]
+    fn a_paste_pauses_behind_a_modal_dialog_and_resumes_with_identical_bytes() {
+        let (mut terminal, mut sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        sink.room = Some(PASTE_CHUNK_BYTES);
+        terminal.set_input_sink(Box::new(sink.clone()));
+        terminal.feed(b"\x1b[?2004h");
+        let text = "x".repeat(5 * PASTE_CHUNK_BYTES);
+        send(&mut terminal, Kind::Paste(text.clone()));
+        let mut all = sink.take();
+        assert_eq!(all.len(), PASTE_CHUNK_BYTES);
+
+        terminal.set_modal(true);
+        for _ in 0..3 {
+            send(&mut terminal, Kind::PasteTick);
+        }
+        assert!(sink.take().is_empty(), "nothing is typed behind the dialog");
+        assert_eq!(
+            terminal.paste_progress().map(|(sent, _)| sent),
+            Some(PASTE_CHUNK_BYTES)
+        );
+        drop(terminal.view(TerminalTheme::default()));
+        // Typed meanwhile (by a sender, not the keyboard) still waits behind the paste.
+        send(&mut terminal, Kind::Input(b"q".to_vec()));
+        assert!(sink.take().is_empty());
+
+        terminal.set_modal(false);
+        all.extend(sink.take());
+        while terminal.paste_progress().is_some() {
+            send(&mut terminal, Kind::PasteTick);
+            all.extend(sink.take());
+        }
+        assert_eq!(
+            all,
+            [PASTE_START, text.as_bytes(), PASTE_END, b"q"].concat(),
+            "every byte once, in order, the held key last"
+        );
+    }
+
+    #[test]
+    fn a_paste_started_under_a_modal_dialog_waits_for_it() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.set_input_sink(Box::new(sink.clone()));
+        terminal.set_modal(true);
+        terminal.paste("one line");
+        assert!(sink.take().is_empty());
+        assert!(terminal.paste_progress().is_some());
+
+        terminal.set_modal(false);
+        assert_eq!(sink.take(), b"one line".to_vec());
+        assert_eq!(terminal.paste_progress(), None);
     }
 
     #[test]

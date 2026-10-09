@@ -2,13 +2,19 @@ use std::sync::Mutex;
 
 use iced::keyboard::key::Named;
 use tempfile::TempDir;
+use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::model::{
-    FolderId, ProtocolConfig, SessionId, SshSessionConfig, TerminalSettings,
+    Button, ButtonBar, ButtonBarId, FolderId, ProtocolConfig, ProxyRef, Session, SessionId,
+    SshSessionConfig, TerminalSettings,
 };
+use transitus_core::settings::{self, ProxyConfig, ProxyKind, ProxyMode, UserSettings};
+use transitus_core::storage::TypedStore;
+use transitus_script::host::ScriptLibrary;
 use transitus_vault::{MasterPasswordKek, Vault, VaultError};
 
 use super::*;
 use crate::dialogs::keys::harness::{Ui, press};
+use crate::session_lock::STORE_BACKUPS;
 
 /// Text in a key format the SSH client reads (only its header is checked here), with the line
 /// breaks a paste must keep.
@@ -358,6 +364,7 @@ fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
     let mut manager = opened(&vault);
     add_password(&mut manager, &vault, "bastion", "pw");
     let id = only_id(&manager);
+    let sources = Sources::new(data.path(), data.path());
     let store = TypedStore::<Session>::open(data.path(), STORE_BACKUPS).expect("store");
     for each in [
         session(Some(id), None),
@@ -368,18 +375,18 @@ fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
     }
 
     send(&mut manager, &vault, Message::Select(id));
-    let _ = manager.update(Message::Delete, &vault, Some(data.path()));
+    let _ = manager.update(Message::Delete, &vault, Some(&sources));
     let View::Delete(question) = &open(&manager).view else {
         panic!("no question");
     };
-    assert_eq!(question.references, Some(2), "its own and a proxy's");
-    let asked = strings::vault_delete_question(&question.name, question.references);
+    assert_eq!(question.uses.sessions, Some(2), "its own and a proxy's");
+    let asked = strings::vault_delete_question(&question.name, &question.uses);
     assert!(asked.contains("\"bastion\"") && asked.contains("2 saved sessions"));
 
     send(&mut manager, &vault, Message::Back);
     assert_eq!(names(&manager), ["bastion"], "Keep keeps it");
 
-    let _ = manager.update(Message::Delete, &vault, Some(data.path()));
+    let _ = manager.update(Message::Delete, &vault, Some(&sources));
     send(&mut manager, &vault, Message::ConfirmDelete);
 
     assert!(names(&manager).is_empty());
@@ -397,6 +404,250 @@ fn delete_names_the_entry_counts_the_sessions_using_it_and_wipes_it() {
         })
         .count();
     assert_eq!(leftovers, 0);
+}
+
+/// One place that names `id`, written under `dir`.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Session,
+    DefaultProxy,
+    ButtonBar,
+    Script,
+}
+
+impl Place {
+    const ALL: [Self; 4] = [
+        Self::Session,
+        Self::DefaultProxy,
+        Self::ButtonBar,
+        Self::Script,
+    ];
+
+    fn write(self, dir: &Path, id: CredentialRef) {
+        match self {
+            Self::Session => TypedStore::<Session>::open(dir, STORE_BACKUPS)
+                .expect("store")
+                .save(&session(Some(id), None))
+                .expect("save"),
+            Self::DefaultProxy => {
+                let settings = UserSettings {
+                    proxy: ProxyMode::Custom(ProxyConfig {
+                        kind: ProxyKind::Http,
+                        host: "proxy".to_owned(),
+                        port: 8080,
+                        credential: Some(id),
+                    }),
+                    ..UserSettings::default()
+                };
+                settings::open_store(dir)
+                    .expect("settings")
+                    .save(&settings)
+                    .expect("save");
+            }
+            Self::ButtonBar => {
+                let bar = ButtonBar {
+                    id: ButtonBarId::random(),
+                    name: "bar".to_owned(),
+                    buttons: vec![Button {
+                        label: "login".to_owned(),
+                        action: ButtonAction::SendString(
+                            EscapedString::parse(&format!("{{vault:{}}}\\r", id.0)).expect("text"),
+                        ),
+                    }],
+                    schema_version: ButtonBar::SCHEMA_VERSION,
+                };
+                TypedStore::<ButtonBar>::open(dir, STORE_BACKUPS)
+                    .expect("store")
+                    .save(&bar)
+                    .expect("save");
+            }
+            Self::Script => {
+                let scripts = ScriptLibrary::in_data_dir(dir);
+                scripts.ensure().expect("folder");
+                std::fs::write(
+                    scripts.root().join("login.lua"),
+                    format!(
+                        "-- transitus:capabilities\n-- vault = [\"{}\"]\nprint(1)\n",
+                        id.0
+                    ),
+                )
+                .expect("script");
+            }
+        }
+    }
+
+    /// Whether `uses` counts this place and no other.
+    fn only_counted_in(self, uses: &Uses) -> bool {
+        let expected = Uses {
+            sessions: Some(usize::from(matches!(self, Self::Session))),
+            default_proxy: Some(matches!(self, Self::DefaultProxy)),
+            button_bars: Some(usize::from(matches!(self, Self::ButtonBar))),
+            scripts: Some(usize::from(matches!(self, Self::Script))),
+        };
+        *uses == expected
+    }
+}
+
+#[test]
+fn every_place_that_names_an_entry_is_listed_in_the_delete_question() {
+    for place in Place::ALL {
+        let dir = tempfile::tempdir().expect("dir");
+        let id = CredentialRef::random();
+        let other = CredentialRef::random();
+        place.write(dir.path(), other);
+        let sources = Sources::new(dir.path(), dir.path());
+        assert!(
+            Uses {
+                sessions: Some(0),
+                default_proxy: Some(false),
+                button_bars: Some(0),
+                scripts: Some(0),
+            } == sources.uses(id),
+            "{place:?}: another entry's use is not this one's"
+        );
+
+        place.write(dir.path(), id);
+        let uses = sources.uses(id);
+        assert!(place.only_counted_in(&uses), "{place:?}: {uses:?}");
+        let asked = strings::vault_delete_question("x", &uses);
+        assert!(asked.contains("Still used by"), "{place:?}: {asked}");
+        assert!(!asked.contains("Nothing uses it"), "{place:?}: {asked}");
+        assert!(!asked.contains("Not checked"), "{place:?}: {asked}");
+    }
+}
+
+#[test]
+fn an_entry_nothing_uses_says_so() {
+    let dir = tempfile::tempdir().expect("dir");
+    let uses = Sources::new(dir.path(), dir.path()).uses(CredentialRef::random());
+    let asked = strings::vault_delete_question("x", &uses);
+    assert!(asked.contains("Nothing uses it"), "{asked}");
+}
+
+#[test]
+fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
+    let id = CredentialRef::random();
+    let broken = [
+        (Place::Session, "saved sessions"),
+        (Place::DefaultProxy, "the default proxy"),
+        (Place::ButtonBar, "button bars"),
+        (Place::Script, "scripts"),
+    ];
+    // Overwrites the stored files (a first save has no backup to fall back to).
+    fn corrupt(dir: &Path) {
+        for file in std::fs::read_dir(dir).expect("dir").flatten() {
+            let path = file.path();
+            if path.is_dir() {
+                corrupt(&path);
+            } else if path.extension().is_some_and(|ext| ext == "toml") {
+                std::fs::write(&path, "= = broken").expect("corrupt");
+            }
+        }
+    }
+    for (place, named) in broken {
+        let dir = tempfile::tempdir().expect("dir");
+        let sources = Sources::new(dir.path(), dir.path());
+        match place {
+            Place::Session | Place::ButtonBar | Place::DefaultProxy => {
+                place.write(dir.path(), id);
+                corrupt(dir.path());
+            }
+            Place::Script => {
+                let scripts = ScriptLibrary::in_data_dir(dir.path());
+                scripts.ensure().expect("folder");
+                std::fs::write(
+                    scripts.root().join("bad.lua"),
+                    "-- transitus:capabilities\n-- vault = 5\n",
+                )
+                .expect("script");
+            }
+        }
+        let uses = sources.uses(id);
+        let asked = strings::vault_delete_question("x", &uses);
+        assert!(asked.contains("Not checked"), "{place:?}: {asked}");
+        assert!(asked.contains(named), "{place:?}: {asked}");
+        assert!(!asked.contains("Nothing uses it"), "{place:?}: {asked}");
+    }
+
+    let asked = strings::vault_delete_question("x", &Uses::UNKNOWN);
+    assert!(!asked.contains("Nothing uses it"), "{asked}");
+    for (_, named) in broken {
+        assert!(asked.contains(named), "{asked}");
+    }
+}
+
+#[test]
+fn the_kind_of_an_entry_cannot_change_while_it_is_edited() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "prod", "pw");
+    select_and(&mut manager, &vault, Message::Edit);
+    assert_eq!(form(&manager).kind, EntryChoice::Password);
+
+    send(&mut manager, &vault, Message::Kind(EntryChoice::SshKey));
+
+    assert_eq!(form(&manager).kind, EntryChoice::Password);
+}
+
+#[test]
+fn a_key_file_over_the_cap_or_that_is_no_regular_file_is_refused() {
+    let (dir, vault) = vault();
+    let mut manager = opened(&vault);
+    let big = dir.path().join("big_key");
+    let mut content = KEY.as_bytes().to_vec();
+    content.resize(usize::try_from(KeyFile::MAX_BYTES).expect("cap") + 1, b' ');
+    std::fs::write(&big, &content).expect("big file");
+    let at_cap = dir.path().join("cap_key");
+    content.truncate(usize::try_from(KeyFile::MAX_BYTES).expect("cap"));
+    std::fs::write(&at_cap, &content).expect("cap file");
+    let try_path = |manager: &mut VaultManager, path: &Path| {
+        send_all(
+            manager,
+            &vault,
+            vec![
+                Message::New,
+                Message::Kind(EntryChoice::SshKey),
+                Message::Name("k".to_owned()),
+                Message::KeyPath(path.display().to_string()),
+                Message::Save,
+            ],
+        );
+        let error = open(manager).error.clone();
+        send(manager, &vault, Message::Back);
+        send(manager, &vault, Message::Discard);
+        error
+    };
+
+    let error = try_path(&mut manager, &big).expect("refused");
+    assert_eq!(error, strings::VAULT_ENTRY_KEY_TOO_LARGE);
+    let error = try_path(&mut manager, dir.path()).expect("refused");
+    assert_eq!(error, strings::VAULT_ENTRY_KEY_NOT_A_FILE);
+    assert!(names(&manager).is_empty(), "nothing was stored");
+    assert!(
+        try_path(&mut manager, &at_cap).is_none(),
+        "a file at the cap is read"
+    );
+    assert_eq!(names(&manager), ["k"]);
+}
+
+#[test]
+fn a_late_message_after_a_close_wipes_what_it_carries() {
+    let (_dir, vault) = vault();
+    let mut manager = VaultManager::default();
+    let before = wiped_bytes();
+
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::Password("12345".to_owned()),
+            Message::Passphrase("678".to_owned()),
+            Message::KeyPasted(Some("90".to_owned())),
+            Message::Name("not secret".to_owned()),
+        ],
+    );
+
+    assert_eq!(wiped_bytes() - before, 10);
 }
 
 #[test]

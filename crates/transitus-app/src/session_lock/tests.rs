@@ -820,7 +820,7 @@ fn the_vault_is_free_while_an_attempt_waits_out_its_minimum_time() {
 /// an in-memory keyring.
 fn without_a_vault(dir: &Path) -> SessionLock {
     let mut lock = SessionLock::new(None);
-    lock.set_dirs(dir, dir.join("vault"));
+    lock.set_dirs(dir, dir, dir.join("vault"));
     let keyring = MemoryKeyring::default();
     lock.keks = Keks::for_tests(move |id| KeyringKek::with_store(Box::new(keyring.clone()), id));
     lock
@@ -880,7 +880,7 @@ fn create_is_offered_only_without_a_vault_and_an_existing_one_is_never_replaced(
     let before = std::fs::read(vault_dir.join(VAULT_FILE)).expect("vault file");
 
     let mut opened = locked_at_start(&vault_dir);
-    opened.set_dirs(dir.path(), vault_dir.clone());
+    opened.set_dirs(dir.path(), dir.path(), vault_dir.clone());
     let _ = opened.open_setup();
     assert!(!opened.setup.is_open(), "there is a vault");
 
@@ -930,6 +930,57 @@ fn the_manager_waits_for_the_unlock_and_closes_wiping_its_form_when_the_vault_lo
     assert!(matches!(lock.open_manager(), ManagerOpening::Unlock(_)));
     let _ = lock.dialog_update(vault_unlock::Message::Skip);
     assert!(!lock.manager_after_unlock());
+}
+
+/// An unlocked keyring vault with the idle lock at 15 minutes and the manager open on a form
+/// with typed text, and the time of the last input.
+fn manager_with_typed_text() -> (SessionLock, Instant, tempfile::TempDir) {
+    let (mut lock, start, dir) = idle_lock();
+    assert!(matches!(lock.open_manager(), ManagerOpening::Manager(_)));
+    let _ = lock.manager_update(vault_manager::Message::New);
+    let _ = lock.manager_update(vault_manager::Message::Password("typed".to_owned()));
+    assert!(lock.is_manager_open());
+    (lock, start, dir)
+}
+
+#[test]
+fn the_idle_lock_closes_the_manager() {
+    let (mut lock, start, _dir) = manager_with_typed_text();
+
+    assert!(!lock.check_idle_at(start + 14 * MINUTE));
+    assert!(lock.is_manager_open(), "not idle long enough");
+    assert!(lock.check_idle_at(start + 15 * MINUTE));
+
+    assert_eq!(lock.state(), VaultState::Locked);
+    assert!(!lock.is_manager_open());
+}
+
+#[test]
+fn a_resume_closes_the_manager() {
+    let (mut lock, _start, _dir) = manager_with_typed_text();
+    let (mono, wall) = (Instant::now(), SystemTime::now());
+
+    assert!(!lock.tick_at(mono + TICK_INTERVAL, wall + TICK_INTERVAL));
+    assert!(lock.is_manager_open());
+    assert!(lock.tick_at(mono + TICK_INTERVAL, wall + Duration::from_secs(3600)));
+
+    assert_eq!(lock.state(), VaultState::Locked);
+    assert!(!lock.is_manager_open());
+}
+
+#[test]
+fn a_message_arriving_after_a_lock_is_wiped_not_kept() {
+    let (mut lock, _start, _dir) = manager_with_typed_text();
+    let _ = lock.update(Message::Lock);
+    assert!(!lock.is_manager_open());
+    let before = vault_manager::wiped_bytes();
+
+    let _ = lock.manager_update(vault_manager::Message::Password("late".to_owned()));
+    let _ = lock.manager_update(vault_manager::Message::KeyPasted(Some("paste".to_owned())));
+    let _ = lock.manager_update(vault_manager::Message::Name("name".to_owned()));
+
+    assert_eq!(vault_manager::wiped_bytes() - before, 9);
+    assert!(!lock.is_manager_open());
 }
 
 #[test]

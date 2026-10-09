@@ -369,11 +369,13 @@ impl Vault {
         self.unlocked()?;
         // A rotation in another process must not write the entry back after this.
         let _lock = self.vault_lock()?;
-        self.entries.purge(id)?;
         let file_name = format!("{}.toml", id.0);
+        // The entry file goes last: while it stays, the entry is listed and can be deleted again.
         Self::remove_files_in(self.entries.dir(), |path| {
             AtomicWriter::temp_target(path) == Some(file_name.as_str())
-        })
+        })?;
+        self.entries.purge(id)?;
+        Ok(())
     }
 
     /// Ids of stored entries, read from file names; nothing is decrypted.

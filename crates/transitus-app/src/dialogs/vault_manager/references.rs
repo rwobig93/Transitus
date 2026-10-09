@@ -1,0 +1,155 @@
+//! Finds what still uses a vault entry before it is deleted: saved sessions (their credential or
+//! their proxy's), the app-wide default proxy, button bars (`{vault:<id>}` in a send) and library
+//! scripts (a `vault = [...]` permission in the manifest). A place that cannot be read is
+//! reported as not checked, never as unused.
+
+use std::path::{Path, PathBuf};
+
+use transitus_core::button_bar::{ButtonAction, Segment};
+use transitus_core::model::{ButtonBar, CredentialRef, ProxyRef, Session};
+use transitus_core::settings::{self, ProxyMode};
+use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::variables::Variable;
+use transitus_script::api::EngineId;
+use transitus_script::host::{EngineRegistry, Manifest, Script, ScriptLibrary};
+
+use crate::session_lock::STORE_BACKUPS;
+use crate::strings;
+
+/// Where the places that can name a credential are stored.
+#[derive(Clone, Debug)]
+pub struct Sources {
+    config_dir: PathBuf,
+    data_dir: PathBuf,
+}
+
+/// What uses a credential, per place; `None` for a place that could not be checked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Uses {
+    pub sessions: Option<usize>,
+    pub default_proxy: Option<bool>,
+    pub button_bars: Option<usize>,
+    pub scripts: Option<usize>,
+}
+
+impl Uses {
+    /// Nothing was checked (the folders are not known).
+    pub const UNKNOWN: Self = Self {
+        sessions: None,
+        default_proxy: None,
+        button_bars: None,
+        scripts: None,
+    };
+
+    /// The places that use the credential, and the names of the places not checked.
+    pub fn report(&self) -> (Vec<String>, Vec<&'static str>) {
+        let mut used = Vec::new();
+        let mut unchecked = Vec::new();
+        match self.sessions {
+            Some(0) => {}
+            Some(count) => used.push(strings::vault_use_sessions(count)),
+            None => unchecked.push(strings::VAULT_USE_SESSIONS_UNCHECKED),
+        }
+        match self.default_proxy {
+            Some(false) => {}
+            Some(true) => used.push(strings::VAULT_USE_DEFAULT_PROXY.to_owned()),
+            None => unchecked.push(strings::VAULT_USE_DEFAULT_PROXY_UNCHECKED),
+        }
+        match self.button_bars {
+            Some(0) => {}
+            Some(count) => used.push(strings::vault_use_button_bars(count)),
+            None => unchecked.push(strings::VAULT_USE_BUTTON_BARS_UNCHECKED),
+        }
+        match self.scripts {
+            Some(0) => {}
+            Some(count) => used.push(strings::vault_use_scripts(count)),
+            None => unchecked.push(strings::VAULT_USE_SCRIPTS_UNCHECKED),
+        }
+        (used, unchecked)
+    }
+}
+
+impl Sources {
+    pub fn new(config_dir: &Path, data_dir: &Path) -> Self {
+        Self {
+            config_dir: config_dir.to_owned(),
+            data_dir: data_dir.to_owned(),
+        }
+    }
+
+    pub fn uses(&self, id: CredentialRef) -> Uses {
+        Uses {
+            sessions: self.sessions(id),
+            default_proxy: self.default_proxy(id),
+            button_bars: self.button_bars(id),
+            scripts: self.scripts(id),
+        }
+    }
+
+    fn sessions(&self, id: CredentialRef) -> Option<usize> {
+        let store = TypedStore::<Session>::open(&self.data_dir, STORE_BACKUPS).ok()?;
+        let mut count = 0;
+        for session in store.list().ok()? {
+            let session = store.load(session).ok()?.into_value();
+            let proxy = match session.protocol.proxy() {
+                Some(ProxyRef::Http { credential, .. } | ProxyRef::Socks { credential, .. }) => {
+                    *credential
+                }
+                Some(ProxyRef::Session(_)) | None => None,
+            };
+            if session.protocol.credential() == Some(id) || proxy == Some(id) {
+                count += 1;
+            }
+        }
+        Some(count)
+    }
+
+    fn default_proxy(&self, id: CredentialRef) -> Option<bool> {
+        let store = settings::open_store(&self.config_dir).ok()?;
+        match store.load() {
+            Ok(loaded) => Some(matches!(
+                &loaded.value().proxy,
+                ProxyMode::Custom(proxy) if proxy.credential == Some(id)
+            )),
+            Err(LoadError::NotFound(_)) => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    fn button_bars(&self, id: CredentialRef) -> Option<usize> {
+        let store = TypedStore::<ButtonBar>::open(&self.data_dir, STORE_BACKUPS).ok()?;
+        let mut count = 0;
+        for bar in store.list().ok()? {
+            let bar = store.load(bar).ok()?.into_value();
+            let named = bar.buttons.iter().any(|button| {
+                match &button.action {
+                ButtonAction::SendString(text) => text.segments().iter().any(|segment| {
+                    matches!(segment, Segment::Variable(Variable::Vault(used)) if *used == id)
+                }),
+                ButtonAction::RunScriptHook(_) => false,
+            }
+            });
+            count += usize::from(named);
+        }
+        Some(count)
+    }
+
+    /// Library scripts whose manifest grants `id`. A script whose manifest cannot be read
+    /// makes the count unknown: it may name the entry once fixed. Python manifests have no
+    /// vault key, and the built-in registry lists only Lua and JavaScript.
+    fn scripts(&self, id: CredentialRef) -> Option<usize> {
+        let library = ScriptLibrary::in_data_dir(&self.data_dir);
+        let mut count = 0;
+        for script in library.list(&EngineRegistry::builtin()).ok()? {
+            let comment = match script.engine {
+                EngineId::Lua => "--",
+                EngineId::JavaScript => "//",
+                EngineId::Python => continue,
+            };
+            let loaded = Script::load(&script.path).ok()?;
+            let manifest = Manifest::parse(loaded.source(), comment).ok()?;
+            count += usize::from(manifest.vault.contains(&id));
+        }
+        Some(count)
+    }
+}

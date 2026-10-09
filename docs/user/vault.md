@@ -29,13 +29,13 @@ Choose **Credentials** in the toolbar while the vault is unlocked, or **Manage c
 | **New** | Adds an entry. Give it a name and choose its kind: **Password**, **SSH key** or **Key file reference** |
 | **Edit** | Changes the selected entry's name or its secret. The stored secret is never shown: leave a secret field empty to keep it, or type a new one to replace it |
 | **Rename** | Changes only the name |
-| **Delete** | Asks first, naming the entry and how many saved sessions use it (as their credential or their proxy's). Those sessions keep pointing at it and ask for the password when they connect. Deleting removes the entry's file, its backups and any temporary file left by an interrupted save |
+| **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential or their proxy's), the default proxy, button bars (`{vault:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
 | **Lock vault** | Closes the manager and locks the vault |
 
 | Kind | What you give |
 | --- | --- |
 | Password | The password, typed into a masked field |
-| SSH key | The private key, with **Paste from clipboard** after copying the whole key text, or the full path of the key file in **Or read from file** (read when you save). OpenSSH, PuTTY and PEM keys are accepted. Add the key's passphrase if it has one. To change the passphrase of a stored key, give the key again |
+| SSH key | The private key, with **Paste from clipboard** after copying the whole key text, or the full path of the key file in **Or read from file** (read when you save; a regular file of at most 256 KiB). OpenSSH, PuTTY and PEM keys are accepted. Add the key's passphrase if it has one. To change the passphrase of a stored key, give the key again |
 | Key file reference | The full path of a key file. The path is not secret and is shown when you edit the entry |
 
 **Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager and discards what was typed

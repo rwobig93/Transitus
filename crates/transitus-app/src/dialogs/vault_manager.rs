@@ -22,9 +22,10 @@
 //!
 //! Every write is one atomic vault write (`put_entry`, or `set_label` for a name alone); one
 //! that fails leaves the entry as it was and the form as typed. Delete asks first, naming the
-//! entry and how many saved sessions use it (as their credential or their proxy's); those
-//! sessions keep the reference and ask for a password when they connect. Deleting removes the
-//! entry's file, its backups and any temp file a crashed write left.
+//! entry and what still uses it: saved sessions (their credential or their proxy's), the default
+//! proxy, button bars and library scripts (`references.rs`); a place that cannot be read is named
+//! as not checked, never counted as unused. Those keep the reference. Deleting removes the
+//! entry's temp files and backups, then its file, so a failure leaves it listed to delete again.
 //!
 //! # Keyboard
 //!
@@ -41,6 +42,9 @@
 //! `Message` and the dialog's `Debug` print no secret, label or path, and error texts come from
 //! the vault and key errors, which carry none. "Show" is a toggle that hides again by itself.
 
+mod key_file;
+mod references;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -49,15 +53,16 @@ use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Element, Length, Task};
 use transitus_core::logging::Secret;
-use transitus_core::model::{CredentialRef, ProxyRef, Session};
-use transitus_core::storage::TypedStore;
-use transitus_ssh::keys::{KeyFormat, detect_format, key_text, read_key_file};
+use transitus_core::model::CredentialRef;
+use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{EntryKind, EntryLabel, Vault, VaultEntry};
 use zeroize::Zeroizing;
 
+use self::key_file::{KeyFile, KeyFileError};
+pub use self::references::{Sources, Uses};
 use super::secret_field::{Reveal, SecretField};
 use super::{FocusRestore, ModalKeys};
-use crate::session_lock::{CredentialName, STORE_BACKUPS};
+use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
@@ -88,8 +93,6 @@ pub const CONFIRM_DELETE_ID: &str = "vault-manager-confirm-delete";
 
 const DIALOG_WIDTH: f32 = 560.0;
 const LIST_HEIGHT: f32 = 260.0;
-/// The largest key file read; private keys are a few kilobytes.
-const MAX_KEY_FILE_BYTES: u64 = 256 * 1024;
 
 /// The id of the entry row at `index`.
 fn row_id(index: usize) -> Id {
@@ -124,31 +127,6 @@ impl EntryChoice {
 impl fmt::Display for EntryChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(strings::vault_entry_kind(*self))
-    }
-}
-
-/// How many saved sessions use a credential.
-pub struct References;
-
-impl References {
-    /// Saved sessions in `data_dir` whose credential, or whose proxy's, is `id`. `None` when a
-    /// session file cannot be read, so the count is unknown.
-    pub fn count(data_dir: &Path, id: CredentialRef) -> Option<usize> {
-        let store = TypedStore::<Session>::open(data_dir, STORE_BACKUPS).ok()?;
-        let mut count = 0;
-        for session in store.list().ok()? {
-            let session = store.load(session).ok()?.into_value();
-            let proxy = match session.protocol.proxy() {
-                Some(ProxyRef::Http { credential, .. } | ProxyRef::Socks { credential, .. }) => {
-                    *credential
-                }
-                Some(ProxyRef::Session(_)) | None => None,
-            };
-            if session.protocol.credential() == Some(id) || proxy == Some(id) {
-                count += 1;
-            }
-        }
-        Some(count)
     }
 }
 
@@ -218,13 +196,24 @@ impl fmt::Debug for Message {
 
 impl Message {
     /// Drops a message nobody takes, wiping the secret it carries.
-    fn wipe(self) {
-        match self {
-            Self::Password(typed) | Self::Passphrase(typed) => drop(Zeroizing::new(typed)),
-            Self::KeyPasted(Some(pasted)) => drop(Zeroizing::new(pasted)),
-            _ => {}
+    pub(crate) fn wipe(self) {
+        if let Self::Password(secret) | Self::Passphrase(secret) | Self::KeyPasted(Some(secret)) =
+            self
+        {
+            #[cfg(test)]
+            WIPED_BYTES.with(|wiped| wiped.set(wiped.get() + secret.len()));
+            drop(Zeroizing::new(secret));
         }
     }
+}
+
+// Bytes of secrets `Message::wipe` dropped on this thread, for tests.
+#[cfg(test)]
+thread_local!(static WIPED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+pub(crate) fn wiped_bytes() -> usize {
+    WIPED_BYTES.with(std::cell::Cell::get)
 }
 
 /// What the dialog asks its owner to do.
@@ -407,15 +396,11 @@ impl EntryForm {
             if path.as_os_str().is_empty() {
                 return Ok(None);
             }
-            let too_large = std::fs::metadata(path)
-                .map_err(|err| strings::vault_key_file_unreadable(&err.to_string()))?
-                .len()
-                > MAX_KEY_FILE_BYTES;
-            if too_large {
-                return Err(strings::VAULT_ENTRY_KEY_TOO_LARGE.to_owned());
-            }
-            read_key_file(path)
-                .map_err(|err| strings::vault_key_file_unreadable(&err.to_string()))?
+            KeyFile::read(path).map_err(|err| match err {
+                KeyFileError::TooLarge => strings::VAULT_ENTRY_KEY_TOO_LARGE.to_owned(),
+                KeyFileError::NotAFile => strings::VAULT_ENTRY_KEY_NOT_A_FILE.to_owned(),
+                KeyFileError::Io(reason) => strings::vault_key_file_unreadable(&reason),
+            })?
         };
         let known = key_text(&key).is_ok_and(|text| detect_format(text) != KeyFormat::Unknown);
         if known {
@@ -430,8 +415,7 @@ impl EntryForm {
 struct DeleteQuestion {
     id: CredentialRef,
     name: String,
-    /// `None`: a saved session could not be read.
-    references: Option<usize>,
+    uses: Uses,
 }
 
 /// What the dialog shows.
@@ -519,7 +503,7 @@ impl Open {
         &mut self,
         message: Message,
         vault: &Mutex<Vault>,
-        sessions: Option<&Path>,
+        sources: Option<&Sources>,
     ) -> Task<Message> {
         if self.asking_discard {
             return match message {
@@ -559,7 +543,7 @@ impl Open {
                     return self.show(View::Delete(DeleteQuestion {
                         id: name.id,
                         name: name.display(),
-                        references: sessions.and_then(|dir| References::count(dir, name.id)),
+                        uses: sources.map_or(Uses::UNKNOWN, |sources| sources.uses(name.id)),
                     }));
                 }
             }
@@ -698,12 +682,12 @@ impl VaultManager {
     }
 
     /// Hands a message to the dialog. `vault` is the vault it manages (unlocked), and
-    /// `sessions` the data folder whose saved sessions the delete question counts.
+    /// `sources` where the delete question looks for what still uses an entry.
     pub fn update(
         &mut self,
         message: Message,
         vault: &Mutex<Vault>,
-        sessions: Option<&Path>,
+        sources: Option<&Sources>,
     ) -> (Task<Message>, Option<Request>) {
         let in_list = self
             .open
@@ -724,7 +708,7 @@ impl VaultManager {
                 return (self.restore.restore(), Some(Request::Lock));
             }
             message => match self.open.as_mut() {
-                Some(open) => return (open.update(message, vault, sessions), None),
+                Some(open) => return (open.update(message, vault, sources), None),
                 None => message.wipe(),
             },
         }
@@ -1013,7 +997,7 @@ impl VaultManager {
             text(strings::VAULT_MANAGER_DELETE_TITLE).size(18),
             text(strings::vault_delete_question(
                 &question.name,
-                question.references
+                &question.uses
             )),
             row![
                 space::horizontal(),

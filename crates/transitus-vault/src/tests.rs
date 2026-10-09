@@ -630,6 +630,40 @@ fn delete_entry_leaves_no_ciphertext_or_backup_behind() {
     assert_eq!(mentions(kept.id), 2, "another entry's files are left alone");
 }
 
+#[test]
+fn a_delete_that_cannot_remove_a_backup_leaves_the_entry_listed_and_deletable_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut vault = Vault::create(dir.path(), &password_kek("master")).expect("create");
+    let entry = password_entry("to-delete");
+    for _ in 0..2 {
+        vault.put_entry(&entry).expect("put");
+    }
+    // A directory under a backup's name cannot be unlinked as a file.
+    let stuck = dir
+        .path()
+        .join("entries")
+        .join(".backups")
+        .join(format!("{}.{:020}-stuck.toml", entry.id.0, 1));
+    fs::create_dir(&stuck).expect("stuck backup");
+    fs::write(stuck.join("keep"), "x").expect("fill");
+
+    assert!(vault.delete_entry(entry.id).is_err());
+    assert_eq!(
+        vault.list_entries().expect("list"),
+        [entry.id],
+        "still listed"
+    );
+    assert!(vault.get_entry(entry.id).is_ok());
+
+    fs::remove_dir_all(&stuck).expect("unstick");
+    vault.delete_entry(entry.id).expect("retry");
+    let remaining = files_under(&dir.path().join("entries"))
+        .into_iter()
+        .filter(|file| file.to_string_lossy().contains(&entry.id.0.to_string()))
+        .count();
+    assert_eq!(remaining, 0);
+}
+
 /// Two vaults using the same OS keyring never share an entry, so moving one vault off the
 /// keyring (which retires its entry) cannot lock the other out.
 #[test]

@@ -343,11 +343,13 @@ impl<T: StoredEntity> TypedStore<T> {
     /// encrypted entries). Removing an id with no file is not an error, so
     /// a purge that failed partway can simply be retried. Files are
     /// unlinked, not overwritten: on SSDs and copy-on-write filesystems an
-    /// overwrite gives no erasure guarantee anyway.
+    /// overwrite gives no erasure guarantee anyway. The backups go first, so
+    /// a failure leaves the entity listed and the purge can be retried
+    /// instead of leaving backups no listing reaches.
     pub fn purge(&self, id: T::Id) -> Result<(), StoreError> {
         let _lock = FileLock::acquire_timeout(&self.dir, DEFAULT_LOCK_TIMEOUT)?;
-        remove_if_exists(&self.entity_path(id))?;
         self.rotator.purge(&Self::file_stem(id))?;
+        remove_if_exists(&self.entity_path(id))?;
         Ok(())
     }
 }
@@ -670,6 +672,31 @@ mod tests {
             "other entities' backups are untouched"
         );
         store.purge(folder.id).expect("second purge is a no-op");
+    }
+
+    #[test]
+    fn a_purge_that_cannot_remove_a_backup_keeps_the_entity_listed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+        store.save(&folder).expect("save");
+        store.save(&folder).expect("re-save");
+        let stem = folder.id.0.to_string();
+        // A directory under a backup's name cannot be unlinked as a file.
+        let stuck = store
+            .rotator
+            .backup_dir()
+            .join(format!("{stem}.{:020}-stuck.toml", 1));
+        std::fs::create_dir(&stuck).expect("stuck backup");
+        std::fs::write(stuck.join("keep"), "x").expect("fill");
+
+        assert!(store.purge(folder.id).is_err());
+        assert_eq!(store.list().expect("list"), [folder.id], "still listed");
+
+        std::fs::remove_dir_all(&stuck).expect("unstick");
+        store.purge(folder.id).expect("retry");
+        assert!(store.list().expect("list").is_empty());
+        assert!(store.rotator.list_backups(&stem).unwrap().is_empty());
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]

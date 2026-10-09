@@ -201,7 +201,7 @@ impl App {
             app.sessions.notify(strings::vault_open_failed(&problem));
         }
         app.session_lock
-            .set_dirs(paths.data_dir(), paths.vault_dir());
+            .set_dirs(paths.config_dir(), paths.data_dir(), paths.vault_dir());
         let open = open.chain(app.session_lock.open_at_start().map(Message::VaultUnlock));
         let vault_requests = app.session_lock.request_task().map(Message::SessionLock);
         // Panels are registered by now, so the saved layout applies to all of them.

@@ -74,7 +74,7 @@ use transitus_core::storage::TypedStore;
 use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
 use uuid::Uuid;
 
-use crate::dialogs::vault_manager::{self, VaultManager};
+use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
 use crate::strings;
@@ -242,10 +242,10 @@ pub enum ManagerOpening {
     Setup(Task<vault_setup::Message>),
 }
 
-/// Where the vault lives and where the saved sessions are.
+/// Where the vault lives and where the places that can use its entries are stored.
 struct Dirs {
     vault: PathBuf,
-    data: PathBuf,
+    sources: Sources,
 }
 
 /// The vault the app starts with. See the module docs.
@@ -528,12 +528,13 @@ impl SessionLock {
         lock
     }
 
-    /// Where a new vault is created (`vault_dir`) and where the saved sessions the credential
-    /// manager counts references in are (`data_dir`).
-    pub fn set_dirs(&mut self, data_dir: &Path, vault_dir: PathBuf) {
+    /// Where a new vault is created (`vault_dir`) and where the settings (`config_dir`) and the
+    /// sessions, button bars and scripts (`data_dir`) the credential manager checks for uses of
+    /// an entry are.
+    pub fn set_dirs(&mut self, config_dir: &Path, data_dir: &Path, vault_dir: PathBuf) {
         self.dirs = Some(Dirs {
             vault: vault_dir,
-            data: data_dir.to_owned(),
+            sources: Sources::new(config_dir, data_dir),
         });
     }
 
@@ -641,14 +642,17 @@ impl SessionLock {
         message: vault_manager::Message,
     ) -> Task<vault_manager::Message> {
         let Some(vault) = self.vault.clone() else {
+            message.wipe();
             return Task::none();
         };
         if self.state != VaultState::Unlocked {
+            // A message in flight when the vault locked still carries typed text or a paste.
             self.manager.discard();
+            message.wipe();
             return Task::none();
         }
-        let sessions = self.dirs.as_ref().map(|dirs| dirs.data.as_path());
-        let (task, request) = self.manager.update(message, &vault, sessions);
+        let sources = self.dirs.as_ref().map(|dirs| &dirs.sources);
+        let (task, request) = self.manager.update(message, &vault, sources);
         if let Some(vault_manager::Request::Lock) = request {
             self.lock();
         }

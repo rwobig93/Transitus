@@ -40,6 +40,7 @@ use crate::dialogs::session_editor::{
     EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
 };
 use crate::dialogs::vault_manager::EntryChoice;
+use crate::dialogs::vault_manager::Uses;
 use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
 use crate::layout::Region;
 use crate::panels::session_tree::{
@@ -3128,6 +3129,7 @@ pub const VAULT_ENTRY_KEY_REQUIRED: &str = "Paste the private key or give its fi
 pub const VAULT_ENTRY_KEY_FOR_PASSPHRASE: &str = "Give the key again to change its passphrase";
 pub const VAULT_ENTRY_PATH_REQUIRED: &str = "Give the path of the key file";
 pub const VAULT_ENTRY_KEY_TOO_LARGE: &str = "That file is too large to be a private key";
+pub const VAULT_ENTRY_KEY_NOT_A_FILE: &str = "That path is not a regular file";
 pub const VAULT_ENTRY_NOT_A_KEY: &str =
     "That is not a private key Transitus can read (OpenSSH, PuTTY or PEM)";
 
@@ -3160,21 +3162,54 @@ pub fn vault_change_failed(err: &transitus_vault::VaultError) -> String {
     format!("Nothing was changed: {err}")
 }
 
-/// The delete question: the entry and how many saved sessions use it (`None`: unknown).
-pub fn vault_delete_question(name: &str, references: Option<usize>) -> String {
-    let users = match references {
-        Some(0) => "No saved session uses it.".to_owned(),
-        Some(1) => {
-            "1 saved session uses it and will ask for a password when it connects.".to_owned()
-        }
-        Some(count) => {
-            format!("{count} saved sessions use it and will ask for a password when they connect.")
-        }
-        None => {
-            "Some saved sessions could not be read, so whether they use it is unknown.".to_owned()
-        }
-    };
-    format!("Delete \"{name}\"? {users} This cannot be undone")
+pub fn vault_use_sessions(count: usize) -> String {
+    match count {
+        1 => "1 saved session".to_owned(),
+        count => format!("{count} saved sessions"),
+    }
+}
+
+pub fn vault_use_button_bars(count: usize) -> String {
+    match count {
+        1 => "1 button bar".to_owned(),
+        count => format!("{count} button bars"),
+    }
+}
+
+pub fn vault_use_scripts(count: usize) -> String {
+    match count {
+        1 => "1 script".to_owned(),
+        count => format!("{count} scripts"),
+    }
+}
+
+pub const VAULT_USE_DEFAULT_PROXY: &str = "the default proxy";
+pub const VAULT_USE_SESSIONS_UNCHECKED: &str = "saved sessions";
+pub const VAULT_USE_DEFAULT_PROXY_UNCHECKED: &str = "the default proxy";
+pub const VAULT_USE_BUTTON_BARS_UNCHECKED: &str = "button bars";
+pub const VAULT_USE_SCRIPTS_UNCHECKED: &str = "scripts";
+
+/// The delete question: the entry, what still uses it and what could not be checked.
+pub fn vault_delete_question(name: &str, uses: &Uses) -> String {
+    let (used, unchecked) = uses.report();
+    let mut question = format!("Delete \"{name}\"?");
+    if !used.is_empty() {
+        question.push_str(&format!(
+            " Still used by {}, which will not find it any more.",
+            used.join(", ")
+        ));
+    }
+    if !unchecked.is_empty() {
+        question.push_str(&format!(
+            " Not checked, because they could not be read: {}.",
+            unchecked.join(", ")
+        ));
+    }
+    if used.is_empty() && unchecked.is_empty() {
+        question.push_str(" Nothing uses it.");
+    }
+    question.push_str(" This cannot be undone");
+    question
 }
 
 pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {

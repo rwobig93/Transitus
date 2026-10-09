@@ -13,7 +13,7 @@
 //! - Algorithms: the session's custom algorithm set, else its SSH profile, else the default,
 //!   else "Modern", each checked against the admin algorithm policy (see [`AlgorithmRules`]).
 //! - Auth: every available method, the session's auth method first (see [`AuthFactory`]);
-//!   Kerberos delegation only when the session (or the jump host's session) asks for it.
+//!   Kerberos delegation only when the session asks for it, never to a jump host.
 //! - Agent forwarding, X11 forwarding and port forwards as the session asks, for the
 //!   destination only; trusted X11 asks the user before every connection (and reconnect) and
 //!   runs without X11 when not allowed. Port forwards start on every connect through
@@ -739,12 +739,11 @@ impl ChainEnvironment for AppChainEnv {
                 )
                 .map_err(HopSetupError)?;
             let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| ssh.auth_method.clone());
-            let delegate = ssh.is_some_and(|ssh| ssh.options.delegate_credentials);
             let smartcard_key = ssh.and_then(|ssh| ssh.options.smartcard_key.as_ref());
             let registry = self
                 .0
                 .auth
-                .registry(&method, hop.credential, delegate, smartcard_key);
+                .registry(&method, hop.credential, false, smartcard_key);
             Ok(SshHopSetup::new(
                 config,
                 self.0.verifier.clone(),
@@ -1705,10 +1704,9 @@ mod tests {
         }
     }
 
-    // A hop follows its own saved session, not the destination; owner decision B49 may change
-    // that, flip this test with it.
+    // Delegation is destination-only: a hop never gets the ticket, whatever its own session says.
     #[tokio::test]
-    async fn a_jump_hops_delegation_flag_follows_its_own_saved_session() {
+    async fn a_jump_hop_never_delegates_even_when_its_saved_session_opts_in() {
         let connector = connector(true, AlgorithmPolicy::default());
         DelegationLog::take();
         for delegate in [true, false] {
@@ -1719,7 +1717,7 @@ mod tests {
             hop_setup(&connector, &hop)
                 .await
                 .unwrap_or_else(|err| panic!("{err}"));
-            assert_eq!(DelegationLog::take(), [delegate]);
+            assert_eq!(DelegationLog::take(), [false]);
         }
         let ad_hoc = SshHop::ad_hoc("bastion.lan", 22);
         hop_setup(&connector, &ad_hoc)

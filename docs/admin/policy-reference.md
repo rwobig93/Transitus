@@ -207,7 +207,7 @@ These are enforced inside the code but have no registry value or TOML key, so an
 | Legacy SSH algorithms | The SSH layer can forbid every legacy-flagged profile (`AlgorithmPolicy`), but the app always passes the default (nothing forbidden), and nothing reads policy for it. Legacy algorithms are opt-in per algorithm profile and show a warning |
 | Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value. Session transcript logging has its own switch, `SessionLoggingDefault` |
 | OSC 52 read, window title report, terminal replies | Always denied or validated, not configurable |
-| Kerberos credential delegation | Off by default and chosen per session |
+| Kerberos credential delegation | Off by default and chosen per session; delegated to the destination server only, never to jump hosts |
 | Install scope of the MSI | Chosen with `msiexec` properties at install time, see [deployment.md](deployment.md) |
 
 The Windows registry is the only place a managed setting can come from on Windows and the policy directory on Linux. A setting not listed under [Settings](#settings) is not read from either

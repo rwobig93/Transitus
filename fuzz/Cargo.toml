@@ -157,6 +157,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "import_ssh_config"
+path = "fuzz_targets/import_ssh_config.rs"
+test = false
+doc = false
+bench = false
+
 # --- 12-3: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz.yml;
 # input formats in src/<target>.rs, how each parser is reached in fuzz/README.md)
 

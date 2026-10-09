@@ -21,6 +21,7 @@ pub mod import_putty;
 pub mod import_remmina;
 pub mod import_securecrt;
 pub mod import_securecrt_xml;
+pub mod import_ssh_config;
 pub mod rdp_smartcard_decode;
 pub mod ssh_known_hosts;
 pub mod ssh_proxy;

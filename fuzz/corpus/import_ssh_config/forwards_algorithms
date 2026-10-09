@@ -1,0 +1,9 @@
+1Host f
+  LocalForward *:1 h:2
+  LocalForward [::1]:8080 [fe80::1]:22
+  RemoteForward 0 h:1
+  DynamicForward localhost:1080
+  Ciphers -*
+  MACs +hmac-sha1,^hmac-sha2-256
+  KexAlgorithms ^mlkem768x25519-sha256
+  HostKeyAlgorithms -ssh-*

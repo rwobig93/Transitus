@@ -1,0 +1,8 @@
+1Host "a b" c # note
+  HostName 'h.example'
+  Port=2201
+  IdentityFile "~/.ssh/with space"
+Host !a *
+  User x
+Match host a exec "true"
+  Port 1

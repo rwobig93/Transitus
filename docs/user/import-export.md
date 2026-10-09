@@ -1,6 +1,6 @@
 # Import and export
 
-Audience: end users who move sessions between Transitus installs or bring them over from SecureCRT, PuTTY or Remmina
+Audience: end users who move sessions between Transitus installs or bring them over from SecureCRT, PuTTY, Remmina or an OpenSSH config
 
 ## Status
 
@@ -43,6 +43,33 @@ Reads saved sessions from the Windows registry, a `.reg` export, or `~/.putty/se
 ### Remmina
 
 Reads `*.remmina` profiles (normally in `~/.local/share/remmina/`). RDP, VNC and SSH profiles become sessions, and a profile's group becomes nested folders under one root folder. Profiles that go through an SSH tunnel, an RD gateway or a VNC repeater are left out and reported, since importing them would connect around that hop. Passwords are imported only when you supply the Remmina secret, which decrypts them in memory straight into the vault. Without it they are reported as not imported. Values are read the way Remmina writes them, so an escaped space (`\s`) or line break (`\n`) in a name or key path comes through as the character. SSH profiles map Remmina's authentication types password, identity file, agent, automatic public key and keyboard-interactive; Kerberos (GSSAPI) has no equivalent, so it is imported as password authentication and reported. Importing the same directory again finds its earlier items as identical instead of duplicating them
+
+### OpenSSH config
+
+Reads an OpenSSH client configuration, normally `~/.ssh/config`. Every host name a `Host` line spells out becomes an SSH session named after it, in an `SSH config` folder. Patterns (`Host *`, `*.example.com`, `!name`) never become sessions; they apply to the hosts they match the way `ssh` applies them: every matching block counts, in file order, and the first value found for a setting wins, so a `Host *` block at the end only fills in what a host leaves unset. Host names ignore case. Importing the same file again finds its earlier items as identical instead of duplicating them
+
+| In the file | In Transitus |
+| --- | --- |
+| `HostName`, `Port` | Host and port. `HostName` may use `%h` (the alias) and `%%`; the host name defaults to the alias |
+| `IdentityFile` | A key file reference holding the path only; the key is never opened. `~/`, `%d` (home folder) and `%h` are expanded, and the path must be absolute afterwards. Only the first file is used; extra ones are reported. Without one, the session uses password authentication |
+| `ProxyJump` | The session's jump host. Each host in the list must itself be an imported host. A list such as `a,b` needs `b` to be configured to jump through `a` alone, because a session has one proxy and each jump host keeps its own |
+| `LocalForward`, `RemoteForward`, `DynamicForward` | Port forwards that listen on loopback only. A bind address that is missing or `localhost` means loopback. A forward that listens on other interfaces, uses a Unix socket or cannot be read is reported and not imported; turning that on is a choice you make in the session editor |
+| `ForwardAgent yes` | Agent forwarding |
+| `ForwardX11 yes`, `ForwardX11Trusted yes` | X11 forwarding, untrusted unless trusted is also set |
+| `Ciphers`, `MACs`, `KexAlgorithms`, `HostKeyAlgorithms`, `Compression yes` | The session's own algorithm lists. `+`, `-` and `^` edit the Modern profile's lists. Names Transitus does not offer, and legacy ones (`ssh-rsa`, CBC ciphers, SHA-1), are left out and the keyword is reported, so an import never turns legacy algorithms on. Lists the file does not set come from the Modern profile |
+| `GSSAPIDelegateCredentials yes` | Kerberos credential delegation |
+
+Everything else is reported by keyword, never with its value: `User` (sessions store no user name, so enter it when you connect), `CertificateFile`, `IdentitiesOnly`, `ServerAliveInterval`, `GSSAPIAuthentication` and the rest. `LocalCommand` is never run or imported
+
+A host is left out, and reported, when importing it would connect around something the file asks for:
+
+- `ProxyCommand` other than `none`. It is a program to run on your computer, and an import never runs or reads one
+- a `ProxyJump` through a host that is not itself in the file, through a loop, or in a chain a session cannot express
+- a `HostName` that uses a token other than `%h` and `%%`, or a `Port` that is not 1 to 65535
+
+`Match` blocks are not evaluated: the block and the settings under it are skipped and reported once. `Include` is followed only when you import a file (not when text is pasted), at most 8 levels deep and 64 files in all, and only to files inside the folder that holds the main file; relative paths start in that folder, as `ssh` starts in `~/.ssh`. A file already being read is not read again, and environment variables and tokens in an `Include` are not expanded. An `Include` that cannot be followed is reported
+
+The file is refused when it is not text, has a line that does not start with a keyword or a quote that never closes, is larger than 1 MiB, has a line over 16 KiB, more than 50,000 settings or 5,000 hosts, or needs an unreasonable amount of pattern matching
 
 ## Troubleshooting
 

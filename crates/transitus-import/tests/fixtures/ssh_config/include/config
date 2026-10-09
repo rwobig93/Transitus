@@ -1,0 +1,6 @@
+# The user's config pulls in one file per group of hosts.
+Include conf.d/*.conf
+Include missing.conf
+
+Host *
+    ServerAliveInterval 15

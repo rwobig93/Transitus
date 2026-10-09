@@ -20,8 +20,8 @@ use crate::rdp_smartcard_decode::wrap;
 use crate::ssh_known_hosts::SEED_KEY_LINE;
 use crate::{
     import_native, import_putty, import_remmina, import_securecrt, import_securecrt_xml,
-    rdp_smartcard, rdp_smartcard_decode, ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11,
-    telnet_session, transfer_names,
+    import_ssh_config, rdp_smartcard, rdp_smartcard_decode, ssh_known_hosts, ssh_proxy, ssh_socks,
+    ssh_x11, telnet_session, transfer_names,
 };
 
 /// Same key as in `transitus-ssh/src/hostkey.rs` tests (RSA 1024, a legal but weak size).
@@ -934,6 +934,7 @@ fn protocol_corpora_replay_cleanly() {
         ),
         ("import_putty", import_putty::run as fn(&[u8])),
         ("import_remmina", import_remmina::run as fn(&[u8])),
+        ("import_ssh_config", import_ssh_config::run as fn(&[u8])),
     ] {
         let seeds = replay(&root.join("corpus").join(target), run);
         assert!(seeds > 0, "no seeds found for {target}");

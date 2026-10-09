@@ -15,9 +15,11 @@
 //! Remote text (banner, reasons) is shown as plain text with control characters removed; it
 //! never goes through the terminal emulator.
 
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{button, column, container, row, space, text, tooltip};
 use iced::{Alignment, Element, Length};
+use transitus_core::model::ForwardingFeature;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
+use transitus_ssh::forward::ForwardKind;
 use transitus_ssh::profile::{LegacyReport, legacy_in_use};
 
 use super::connect::ConnectionState;
@@ -48,6 +50,10 @@ pub enum Warning {
     Ssh(SshWarning),
     /// The session log stopped (3-6).
     SessionLog { error: String },
+    /// A port forward of the session did not start (bound port, policy, server refusal, ...).
+    Forward { forward: String, error: String },
+    /// The admin policy turned a forwarding feature of the session off; it connects without it.
+    ForwardingDenied(ForwardingFeature),
 }
 
 impl Warning {
@@ -79,6 +85,8 @@ pub struct SessionStatus {
     remote_echo: Option<bool>,
     exit_status: Option<u32>,
     warnings: Vec<Warning>,
+    /// The port forwards running on the current connection.
+    forwards: Vec<ForwardKind>,
 }
 
 impl SessionStatus {
@@ -93,6 +101,7 @@ impl SessionStatus {
             remote_echo: None,
             exit_status: None,
             warnings: Vec::new(),
+            forwards: Vec::new(),
         };
         if protocol == Protocol::Telnet {
             let warning = transitus_telnet::UNENCRYPTED_WARNING;
@@ -138,6 +147,15 @@ impl SessionStatus {
     /// Every standing warning, oldest first.
     pub fn warnings(&self) -> &[Warning] {
         &self.warnings
+    }
+
+    /// The port forwards running now, oldest first.
+    pub fn forwards(&self) -> &[ForwardKind] {
+        &self.forwards
+    }
+
+    pub fn set_forwards(&mut self, forwards: Vec<ForwardKind>) {
+        self.forwards = forwards;
     }
 
     /// Adds a warning unless the same one is already shown (a derived warning replaces its
@@ -304,6 +322,9 @@ pub fn view<'a, M: Clone + 'a>(
         summary = summary.push(action_button(action, sftp, on_action(action)));
     }
     let mut lines = column![summary].spacing(2);
+    if !status.forwards().is_empty() {
+        lines = lines.push(forwards_line(status.forwards()));
+    }
     for warning in status.warnings() {
         lines = lines.push(text(warning.text()).size(13).style(text::danger));
     }
@@ -315,6 +336,20 @@ pub fn view<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .style(container::rounded_box)
         .into()
+}
+
+/// The running forwards in one line, each in full in a list shown on hover.
+fn forwards_line<'a, M: 'a>(forwards: &[ForwardKind]) -> Element<'a, M> {
+    let mut list = column![].spacing(2);
+    for forward in forwards {
+        list = list.push(text(strings::session_forward_detail(forward)).size(12));
+    }
+    tooltip(
+        text(strings::session_forwards(forwards)).size(12),
+        container(list).padding(4).style(container::bordered_box),
+        tooltip::Position::Top,
+    )
+    .into()
 }
 
 /// Remote-supplied text made safe to show as plain text: control characters become spaces,
@@ -517,6 +552,74 @@ mod tests {
                 assert_eq!(pressed, expected, "{state:?} {sftp:?} {key:?}");
             }
         }
+    }
+
+    #[test]
+    fn running_forwards_show_in_one_line_with_each_in_full_on_hover() {
+        let mut status = SessionStatus::new(Protocol::Ssh, "alice@h:22");
+        status.set_forwards(vec![
+            ForwardKind::local(8080, "db", 5432),
+            ForwardKind::remote(9000, "::1", 80),
+            ForwardKind::dynamic(1080),
+        ]);
+
+        assert_eq!(
+            strings::session_forwards(status.forwards()),
+            "Forwards: L 8080 -> db:5432, R 9000 -> [::1]:80, D 1080"
+        );
+        let details: Vec<String> = status
+            .forwards()
+            .iter()
+            .map(strings::session_forward_detail)
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "L 127.0.0.1:8080 -> db:5432",
+                "R localhost:9000 on the server -> [::1]:80",
+                "D 127.0.0.1:1080",
+            ]
+        );
+        drop(view(
+            &status,
+            &ConnectionState::Connected,
+            SftpButton::Open,
+            |action| action,
+        ));
+
+        status.set_forwards(Vec::new());
+        assert!(status.forwards().is_empty());
+    }
+
+    #[test]
+    fn a_stored_forward_is_named_in_its_warning() {
+        let spec = transitus_core::model::PortForwardSpec::Local {
+            bind_addr: "::1".into(),
+            bind_port: 0,
+            remote_host: "db".into(),
+            remote_port: 5432,
+            allow_non_loopback_bind: false,
+        };
+        let forward = strings::session_forward_spec(&spec);
+        assert_eq!(forward, "L [::1]:auto -> db:5432");
+        let warning = Warning::Forward {
+            forward,
+            error: "could not bind".into(),
+        };
+        assert!(warning.text().contains("L [::1]:auto -> db:5432"));
+    }
+
+    #[test]
+    fn a_declined_trusted_x11_question_stays_in_the_bar_once_per_connection() {
+        let mut status = SessionStatus::new(Protocol::Ssh, "router:22");
+        let declined = SshEvent::Warning(SshWarning::X11TrustedNotAllowed);
+        status.on_ssh_event(&declined);
+        status.on_ssh_event(&declined);
+        let [warning] = status.warnings() else {
+            panic!("{:?}", status.warnings());
+        };
+        assert_eq!(*warning, Warning::Ssh(SshWarning::X11TrustedNotAllowed));
+        assert!(warning.text().contains("X11 forwarding was not enabled"));
     }
 
     #[test]

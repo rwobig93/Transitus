@@ -7,7 +7,7 @@
 //! one that now chains back to this session, is refused instead of saved.
 //!
 //! Nothing here reads a credential: a session holds only a `CredentialRef`, and the vault is
-//! asked for its ids by the caller.
+//! asked for its entries' ids and labels by the caller.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -15,18 +15,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId, HighlightProfile,
-    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session, SessionId,
+    ColorProfile, ColorProfileId, Folder, FolderId, HighlightProfile, HighlightProfileId,
+    InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session, SessionId,
     SshConfigProfile, SshConfigProfileId,
 };
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
+use transitus_ssh::profile::AlgorithmProfile;
 
 use super::form::{FormError, SessionForm};
 use super::profiles::{DefaultIds, ProfileInfo};
 use super::protocol_tabs::ProtocolKind;
+use super::ssh_algorithms::AlgorithmsForm;
+use super::ssh_smartcard::KeyListing;
 use crate::dialogs::profile_editors::defaults::FileDefaults;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
+use crate::session_lock::CredentialName;
 
 /// Rotating backups kept per entity, the same as the other 2-2 stores.
 const MAX_BACKUPS: usize = 5;
@@ -47,6 +51,22 @@ pub struct SessionInfo {
     pub host: String,
     /// The session this one jumps through, if it uses a session as its proxy.
     pub jump: Option<SessionId>,
+}
+
+impl SessionInfo {
+    pub fn of(session: &Session) -> Self {
+        Self {
+            id: session.id,
+            name: session.name.clone(),
+            host: host_of(session).to_owned(),
+            jump: jump_target(session),
+        }
+    }
+
+    /// Whether the name or host contains `needle`, which the caller has lower-cased.
+    pub fn matches(&self, needle: &str) -> bool {
+        self.name.to_lowercase().contains(needle) || self.host.to_lowercase().contains(needle)
+    }
 }
 
 /// Where a session's jump host, if it has one, points.
@@ -89,15 +109,22 @@ pub struct EditorContext {
     pub folders: Vec<FolderInfo>,
     pub sessions: Vec<SessionInfo>,
     pub ssh_profiles: Vec<ProfileInfo<SshConfigProfileId>>,
+    /// The algorithm set of each readable SSH profile, which a session's custom set starts from.
+    pub ssh_algorithms: Vec<(SshConfigProfileId, InlineAlgorithms)>,
     pub color_profiles: Vec<ProfileInfo<ColorProfileId>>,
     pub highlight_profiles: Vec<ProfileInfo<HighlightProfileId>>,
     pub keepalive_profiles: Vec<ProfileInfo<KeepaliveProfileId>>,
     /// The default profile of each type, which the "Use default" entries name.
     pub defaults: DefaultIds,
-    /// The vault's credential ids, set by the caller; the vault is not read from here.
-    pub credentials: Vec<CredentialRef>,
+    /// The vault's credentials (with their labels while the vault is unlocked), set by the
+    /// caller; the vault is not read from here.
+    pub credentials: Vec<CredentialName>,
     /// The local smart card readers an RDP session may redirect (7-11), listed at open.
     pub smartcard_readers: Vec<String>,
+    /// The smart card keys an SSH session may sign in with, read when the user asks.
+    pub smartcard_keys: KeyListing,
+    /// The local monitors an RDP session may use, listed when the dialog opens.
+    pub monitors: Vec<transitus_display::Monitor>,
 }
 
 /// Counts only: a debug print must not list every session's name and host.
@@ -109,6 +136,18 @@ impl fmt::Debug for EditorContext {
             .field("ssh_profiles", &self.ssh_profiles.len())
             .field("credentials", &self.credentials.len())
             .finish()
+    }
+}
+
+impl EditorContext {
+    /// The set a session's custom algorithms start from: the selected SSH profile's, else the
+    /// default profile's, else the built-in Modern set.
+    pub fn start_algorithms(&self, selected: Option<SshConfigProfileId>) -> InlineAlgorithms {
+        selected
+            .or(self.defaults.ssh_config)
+            .and_then(|id| self.ssh_algorithms.iter().find(|(known, _)| *known == id))
+            .map(|(_, algorithms)| algorithms.clone())
+            .unwrap_or_else(|| AlgorithmsForm::preset(&AlgorithmProfile::modern().to_core()))
     }
 }
 
@@ -199,7 +238,13 @@ impl EditorStore {
 
     /// Reads what the pickers offer and, when `edit` names a session, that session. A file that
     /// cannot be read is left out of the pickers; the session being edited must be readable.
-    pub fn load_data(&self, edit: Option<SessionId>) -> Result<EditorData, EditorError> {
+    /// `index` is the saved sessions the caller already holds: with it no session file is read
+    /// for the jump host picker, without it every session file is.
+    pub fn load_data(
+        &self,
+        edit: Option<SessionId>,
+        index: Option<Vec<SessionInfo>>,
+    ) -> Result<EditorData, EditorError> {
         let session = match edit {
             Some(id) => Some(self.sessions.load(id)?.into_value()),
             None => None,
@@ -213,29 +258,23 @@ impl EditorStore {
                 Err(err) => tracing::warn!(error = %err, "a folder file could not be read"),
             }
         }
-        let mut sessions = Vec::new();
-        for id in self.sessions.list()? {
-            match self.sessions.load(id) {
-                Ok(loaded) => {
-                    let stored = loaded.into_value();
-                    sessions.push(SessionInfo {
-                        id,
-                        name: stored.name.clone(),
-                        host: host_of(&stored).to_owned(),
-                        jump: jump_target(&stored),
-                    });
-                }
-                Err(err) => tracing::warn!(error = %err, "a session file could not be read"),
-            }
-        }
+        let mut sessions = match index {
+            Some(index) => index,
+            None => self.read_session_infos()?,
+        };
         sessions.sort_by_cached_key(|info| info.name.to_lowercase());
         let mut ssh_profiles = Vec::new();
+        let mut ssh_algorithms = Vec::new();
         for id in self.ssh_profiles.list()? {
             match self.ssh_profiles.load(id) {
-                Ok(loaded) => ssh_profiles.push(ProfileInfo {
-                    id,
-                    name: loaded.into_value().name,
-                }),
+                Ok(loaded) => {
+                    let profile = loaded.into_value();
+                    ssh_algorithms.push((id, AlgorithmsForm::preset(&profile)));
+                    ssh_profiles.push(ProfileInfo {
+                        id,
+                        name: profile.name,
+                    });
+                }
                 Err(err) => tracing::warn!(error = %err, "an SSH profile file could not be read"),
             }
         }
@@ -253,15 +292,31 @@ impl EditorStore {
                 folders: folder_infos(&folders),
                 sessions,
                 ssh_profiles,
+                ssh_algorithms,
                 color_profiles: self.profile_infos::<ColorProfile>()?,
                 highlight_profiles: self.profile_infos::<HighlightProfile>()?,
                 keepalive_profiles: self.profile_infos::<KeepaliveProfile>()?,
                 defaults,
                 credentials: Vec::new(),
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
+                smartcard_keys: KeyListing::default(),
+                monitors: Vec::new(),
             },
             session,
         })
+    }
+
+    /// Every readable session as the jump host picker needs it; a file that cannot be read is
+    /// left out.
+    fn read_session_infos(&self) -> Result<Vec<SessionInfo>, EditorError> {
+        let mut infos = Vec::new();
+        for id in self.sessions.list()? {
+            match self.sessions.load(id) {
+                Ok(loaded) => infos.push(SessionInfo::of(loaded.value())),
+                Err(err) => tracing::warn!(error = %err, "a session file could not be read"),
+            }
+        }
+        Ok(infos)
     }
 
     /// The readable profiles of type `P` by name; a file that cannot be read is left out.
@@ -426,7 +481,7 @@ mod tests {
         let cloud = folder("Cloud", None);
         let (_dir, store) = store_with(&[lab.clone(), core.clone(), cloud.clone()], &[]);
 
-        let data = store.load_data(None).expect("load");
+        let data = store.load_data(None, None).expect("load");
 
         let paths: Vec<&str> = data
             .context
@@ -444,7 +499,7 @@ mod tests {
         a.parent = Some(b.id);
         let (_dir, store) = store_with(&[a, b], &[]);
 
-        let data = store.load_data(None).expect("load");
+        let data = store.load_data(None, None).expect("load");
 
         assert_eq!(data.context.folders.len(), 2);
     }
@@ -455,10 +510,10 @@ mod tests {
         let sw = ssh_session("sw", lab.id, "10.0.0.1");
         let (_dir, store) = store_with(&[lab], std::slice::from_ref(&sw));
 
-        let data = store.load_data(Some(sw.id)).expect("load");
+        let data = store.load_data(Some(sw.id), None).expect("load");
         assert_eq!(data.session, Some(sw));
 
-        let gone = store.load_data(Some(SessionId::random()));
+        let gone = store.load_data(Some(SessionId::random()), None);
         assert!(matches!(gone, Err(EditorError::Gone)));
     }
 
@@ -484,7 +539,7 @@ mod tests {
         };
         save_ssh_profile(&store, &profile);
 
-        let context = store.load_data(None).expect("load").context;
+        let context = store.load_data(None, None).expect("load").context;
 
         let names: Vec<&str> = context.sessions.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["bastion", "inner"]);
@@ -492,6 +547,161 @@ mod tests {
         assert_eq!(context.sessions[1].host, "10.0.0.5");
         assert_eq!(context.ssh_profiles.len(), 1);
         assert_eq!(context.ssh_profiles[0].name, "Modern");
+    }
+
+    fn info(name: &str, host: &str, jump: Option<SessionId>) -> SessionInfo {
+        SessionInfo {
+            id: SessionId::random(),
+            name: name.to_owned(),
+            host: host.to_owned(),
+            jump,
+        }
+    }
+
+    #[test]
+    fn an_index_replaces_reading_the_session_files() {
+        let lab = folder("Lab", None);
+        let on_disk = ssh_session("only-on-disk", lab.id, "disk.example");
+        let (_dir, store) = store_with(&[lab], std::slice::from_ref(&on_disk));
+        let (zulu, alpha) = (
+            info("Zulu", "z.example", None),
+            info("alpha", "a.example", None),
+        );
+
+        let context = store
+            .load_data(None, Some(vec![zulu.clone(), alpha.clone()]))
+            .expect("load")
+            .context;
+
+        assert_eq!(context.sessions, [alpha, zulu], "the index, sorted by name");
+        assert!(!context.has_session(on_disk.id), "no session file was read");
+    }
+
+    #[test]
+    fn an_index_still_reads_the_edited_session_and_the_other_pickers_from_the_store() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+
+        let data = store
+            .load_data(Some(sw.id), Some(Vec::new()))
+            .expect("load");
+
+        assert_eq!(data.session, Some(sw));
+        assert!(data.context.sessions.is_empty());
+        assert_eq!(data.context.folders.len(), 1);
+    }
+
+    #[test]
+    fn without_an_index_every_session_file_is_read() {
+        let lab = folder("Lab", None);
+        let sessions: Vec<Session> = (0..5)
+            .map(|n| ssh_session(&format!("sw{n}"), lab.id, "h"))
+            .collect();
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+
+        let context = store.load_data(None, None).expect("load").context;
+
+        assert_eq!(context.sessions.len(), 5);
+        assert!(sessions.iter().all(|s| context.has_session(s.id)));
+    }
+
+    #[test]
+    fn jump_loops_are_found_through_the_index() {
+        let (a, b, c) = (
+            info("a", "a", None),
+            info("b", "b", None),
+            info("c", "c", None),
+        );
+        // c jumps through b, b through a: choosing c as a's jump host closes the circle.
+        let (b, c) = (
+            SessionInfo {
+                jump: Some(a.id),
+                ..b
+            },
+            SessionInfo {
+                jump: Some(b.id),
+                ..c
+            },
+        );
+        let (_dir, store) = store_with(&[], &[]);
+        let context = store
+            .load_data(None, Some(vec![a.clone(), b.clone(), c.clone()]))
+            .expect("load")
+            .context;
+
+        assert!(jump_loops(a.id, c.id, &context), "through c and b");
+        assert!(jump_loops(a.id, b.id, &context), "through b");
+        assert!(!jump_loops(c.id, a.id, &context), "a ends the chain");
+        assert_eq!(context.jump_of(c.id), Some(b.id));
+    }
+
+    #[test]
+    fn a_save_checks_the_jump_host_against_the_store_not_the_index() {
+        use super::super::form::{Edit, FieldPolicy};
+        use super::super::general::JumpDraft;
+
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let stale = info("removed since", "gone.example", None);
+        let mut form = SessionForm::from_session(&sw, FieldPolicy::default());
+        form.edit(Edit::Jump(JumpDraft::Session(stale.id)))
+            .expect("jump");
+        let context = store
+            .load_data(None, Some(vec![stale]))
+            .expect("load")
+            .context;
+        assert!(
+            form.validate(&context).is_empty(),
+            "the index still lists it"
+        );
+
+        assert!(matches!(
+            store.save(&form),
+            Err(EditorError::Invalid(FormError {
+                kind: crate::dialogs::session_editor::ErrorKind::JumpMissing,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn a_custom_set_starts_from_the_selected_then_the_default_profile_then_modern() {
+        use crate::dialogs::profile_editors::defaults::DefaultProfiles;
+
+        let (dir, store) = store_with(&[], &[]);
+        let profile = |name: &str, cipher: &str, compression: bool| SshConfigProfile {
+            ciphers: vec![cipher.to_owned()],
+            compression: SshConfigProfile::compression_for(compression),
+            ..SshConfigProfile::blank(name.to_owned())
+        };
+        let (chosen, default) = (
+            profile("Chosen", "aes256-gcm@openssh.com", true),
+            profile("Default", "aes128-ctr", false),
+        );
+        save_ssh_profile(&store, &chosen);
+        save_ssh_profile(&store, &default);
+        let none = store.load_data(None, None).expect("load").context;
+        let modern = AlgorithmsForm::preset(&AlgorithmProfile::modern().to_core());
+        assert_eq!(none.start_algorithms(None), modern);
+        assert_eq!(
+            none.start_algorithms(Some(SshConfigProfileId::random())),
+            modern
+        );
+
+        FileDefaults::open(dir.path())
+            .expect("defaults")
+            .set_default::<SshConfigProfile>(Some(default.id))
+            .expect("set");
+        let context = store.load_data(None, None).expect("load").context;
+
+        let started = context.start_algorithms(Some(chosen.id));
+        assert_eq!(started.ciphers, ["aes256-gcm@openssh.com"]);
+        assert!(started.compression);
+        let started = context.start_algorithms(None);
+        assert_eq!(started.ciphers, ["aes128-ctr"]);
+        assert!(!started.compression);
     }
 
     #[test]
@@ -514,7 +724,7 @@ mod tests {
             .set_default::<ColorProfile>(Some(color.id))
             .expect("set");
 
-        let context = store.load_data(None).expect("load").context;
+        let context = store.load_data(None, None).expect("load").context;
 
         assert_eq!(context.color_profiles.len(), 1);
         assert_eq!(context.color_profiles[0].name, "Solarized");
@@ -619,7 +829,7 @@ mod tests {
         let lab = folder("Lab", None);
         let sw = ssh_session("sw", lab.id, "10.0.0.1");
         let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
-        let data = store.load_data(Some(sw.id)).expect("load");
+        let data = store.load_data(Some(sw.id), None).expect("load");
         let session = data.session.clone().expect("session");
         let form = SessionForm::from_session(&session, FieldPolicy::default());
         delete_session(&store, sw.id);

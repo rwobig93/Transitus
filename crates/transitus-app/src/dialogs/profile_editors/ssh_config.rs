@@ -1,5 +1,5 @@
 //! The SSH algorithm profile editor: ordered lists of key exchange, host key, cipher and MAC
-//! algorithms, the compression flag, and the legacy opt-in of `SshConfigProfile`.
+//! algorithms, the ordered compression list, and the legacy opt-in of `SshConfigProfile`.
 //!
 //! The names on offer come from 5-3's [`AlgorithmCatalog`], so nothing outside what the client
 //! can negotiate is ever listed, and the catalog is also the one source of which algorithms are
@@ -20,6 +20,7 @@
 use iced::widget::{Column, button, column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::SshConfigProfile;
+use transitus_core::profiles::ProfileValidator;
 use transitus_ssh::algorithms::{
     AlgorithmCatalog, AlgorithmInfo, AlgorithmKind, IssueKind, ProfileIssue,
 };
@@ -31,13 +32,32 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 
-/// The lists the editor offers, in display order. Compression is the profile's flag, not a list.
-pub const LISTS: [AlgorithmKind; 4] = [
+/// The lists the editor offers, in display order.
+pub const LISTS: [AlgorithmKind; 5] = [
     AlgorithmKind::Kex,
     AlgorithmKind::HostKey,
     AlgorithmKind::Cipher,
     AlgorithmKind::Mac,
+    AlgorithmKind::Compression,
 ];
+
+/// The save-time gate of 5-3 as the core store's validator: a profile reaches the store only when
+/// [`AlgorithmProfile::from_core`] accepts it.
+pub struct AlgorithmValidator;
+
+impl ProfileValidator<SshConfigProfile> for AlgorithmValidator {
+    fn validate(&self, profile: &SshConfigProfile) -> Result<(), Vec<String>> {
+        AlgorithmProfile::from_core(profile)
+            .map(drop)
+            .map_err(|error| {
+                error
+                    .issues
+                    .iter()
+                    .map(|issue| strings::ssh_problem(issue.kind, &issue.name, &issue.problem))
+                    .collect()
+            })
+    }
+}
 
 /// One change made in the editor. Indexes are positions in the list of `kind`; an edit that
 /// does not fit (out of range, not a listed kind, a name that is not on offer) is ignored.
@@ -48,7 +68,6 @@ pub enum Edit {
     Remove(AlgorithmKind, usize),
     MoveUp(AlgorithmKind, usize),
     MoveDown(AlgorithmKind, usize),
-    Compression(bool),
     AllowLegacy(bool),
 }
 
@@ -110,7 +129,7 @@ fn list_of(profile: &SshConfigProfile, kind: AlgorithmKind) -> &[String] {
         AlgorithmKind::HostKey => &profile.host_key_algorithms,
         AlgorithmKind::Cipher => &profile.ciphers,
         AlgorithmKind::Mac => &profile.macs,
-        AlgorithmKind::Compression => &[],
+        AlgorithmKind::Compression => &profile.compression,
     }
 }
 
@@ -143,17 +162,17 @@ impl Draft {
             AlgorithmKind::HostKey => &self.host_key,
             AlgorithmKind::Cipher => &self.cipher,
             AlgorithmKind::Mac => &self.mac,
-            AlgorithmKind::Compression => &[],
+            AlgorithmKind::Compression => &self.compression,
         }
     }
 
-    fn list_mut(&mut self, kind: AlgorithmKind) -> Option<&mut Vec<String>> {
+    fn list_mut(&mut self, kind: AlgorithmKind) -> &mut Vec<String> {
         match kind {
-            AlgorithmKind::Kex => Some(&mut self.kex),
-            AlgorithmKind::HostKey => Some(&mut self.host_key),
-            AlgorithmKind::Cipher => Some(&mut self.cipher),
-            AlgorithmKind::Mac => Some(&mut self.mac),
-            AlgorithmKind::Compression => None,
+            AlgorithmKind::Kex => &mut self.kex,
+            AlgorithmKind::HostKey => &mut self.host_key,
+            AlgorithmKind::Cipher => &mut self.cipher,
+            AlgorithmKind::Mac => &mut self.mac,
+            AlgorithmKind::Compression => &mut self.compression,
         }
     }
 
@@ -278,35 +297,28 @@ impl ProfileEditor for SshConfigEditor {
         match edit {
             Edit::Add(kind, name) => {
                 // Only what the catalog offers for that list, and only once.
-                if self.available(kind).iter().any(|info| info.name == name)
-                    && let Some(list) = self.draft.list_mut(kind)
-                {
-                    list.push(name.to_owned());
+                if self.available(kind).iter().any(|info| info.name == name) {
+                    self.draft.list_mut(kind).push(name.to_owned());
                 }
             }
             Edit::Remove(kind, index) => {
-                if let Some(list) = self.draft.list_mut(kind)
-                    && index < list.len()
-                {
+                let list = self.draft.list_mut(kind);
+                if index < list.len() {
                     list.remove(index);
                 }
             }
             Edit::MoveUp(kind, index) => {
-                if let Some(list) = self.draft.list_mut(kind)
-                    && index > 0
-                    && index < list.len()
-                {
+                let list = self.draft.list_mut(kind);
+                if index > 0 && index < list.len() {
                     list.swap(index, index - 1);
                 }
             }
             Edit::MoveDown(kind, index) => {
-                if let Some(list) = self.draft.list_mut(kind)
-                    && index + 1 < list.len()
-                {
+                let list = self.draft.list_mut(kind);
+                if index + 1 < list.len() {
                     list.swap(index, index + 1);
                 }
             }
-            Edit::Compression(on) => self.draft.compression = SshConfigProfile::compression_for(on),
             Edit::AllowLegacy(on) => self.draft.allow_legacy = on,
         }
     }
@@ -320,14 +332,7 @@ impl ProfileEditor for SshConfigEditor {
                 .map(|entry| strings::ssh_legacy_blocked(entry.kind, &entry.name, entry.reason))
                 .collect());
         }
-        // The save-time gate of 5-3: the store only ever sees a profile this accepts.
-        AlgorithmProfile::from_core(&profile).map_err(|error| {
-            error
-                .issues
-                .iter()
-                .map(|issue| strings::ssh_problem(issue.kind, &issue.name, &issue.problem))
-                .collect::<Vec<_>>()
-        })?;
+        AlgorithmValidator.validate(&profile)?;
         Ok(profile)
     }
 
@@ -370,15 +375,9 @@ impl ProfileEditor for SshConfigEditor {
         }
         content
             .push(
-                column![
-                    key_check(self.profile().compression_enabled())
-                        .label(strings::SSH_COMPRESSION)
-                        .on_toggle(Edit::Compression),
-                    text(strings::SSH_COMPRESSION_NOTE)
-                        .size(12)
-                        .style(crate::theme::secondary_text),
-                ]
-                .spacing(2),
+                text(strings::SSH_COMPRESSION_LIST_NOTE)
+                    .size(12)
+                    .style(crate::theme::secondary_text),
             )
             .push(
                 column![
@@ -480,6 +479,54 @@ mod tests {
     }
 
     #[test]
+    fn a_new_profile_has_the_lists_of_the_modern_algorithm_profile() {
+        let modern = AlgorithmProfile::modern().to_core();
+        let blank = blank();
+
+        assert_eq!(blank.kex, modern.kex);
+        assert_eq!(blank.host_key_algorithms, modern.host_key_algorithms);
+        assert_eq!(blank.ciphers, modern.ciphers);
+        assert_eq!(blank.macs, modern.macs);
+        assert_eq!(blank.compression, modern.compression);
+        assert_eq!(blank.allow_legacy, modern.allow_legacy);
+    }
+
+    #[test]
+    fn the_validator_words_what_the_save_gate_refuses() {
+        let mut profile = blank();
+        profile.kex.push("not-an-algorithm".to_owned());
+
+        let problems = AlgorithmValidator.validate(&profile).expect_err("refused");
+
+        assert!(
+            problems
+                .iter()
+                .any(|text| text.contains("not-an-algorithm"))
+        );
+        assert_eq!(AlgorithmValidator.validate(&blank()), Ok(()));
+    }
+
+    #[test]
+    fn a_store_saves_through_the_validator_only_what_it_accepts() {
+        use transitus_core::profiles::{ProfileStore, SaveError};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProfileStore::<SshConfigProfile>::open(dir.path()).expect("open");
+        let mut bad = blank();
+        bad.ciphers.clear();
+
+        assert!(matches!(
+            store.save_validated(&bad, &AlgorithmValidator),
+            Err(SaveError::Invalid(_))
+        ));
+        assert!(store.list().expect("list").is_empty(), "nothing is written");
+        store
+            .save_validated(&blank(), &AlgorithmValidator)
+            .expect("valid");
+        assert_eq!(store.list().expect("list").len(), 1);
+    }
+
+    #[test]
     fn a_new_profile_starts_clean_valid_and_without_legacy_algorithms() {
         let base = blank();
         let editor = SshConfigEditor::open(&base);
@@ -516,7 +563,7 @@ mod tests {
         add(&mut editor, AlgorithmKind::Cipher, first);
         add(&mut editor, AlgorithmKind::Cipher, "rot13");
         add(&mut editor, AlgorithmKind::Cipher, "hmac-sha1");
-        add(&mut editor, AlgorithmKind::Compression, "zlib");
+        add(&mut editor, AlgorithmKind::Compression, "rot13");
         assert_eq!(editor.names(AlgorithmKind::Cipher).len(), before + 1);
     }
 
@@ -527,6 +574,7 @@ mod tests {
         empty.host_key_algorithms.clear();
         empty.ciphers.clear();
         empty.macs.clear();
+        empty.compression.clear();
         let editor = SshConfigEditor::open(&empty);
 
         for kind in LISTS {
@@ -547,8 +595,6 @@ mod tests {
                 name.as_ref()
             );
         }
-        // Compression is the profile's flag, not a list.
-        assert!(editor.available(AlgorithmKind::Compression).is_empty());
     }
 
     #[test]
@@ -750,19 +796,76 @@ mod tests {
     }
 
     #[test]
-    fn compression_toggle_picks_the_canonical_list_and_marks_the_draft_dirty() {
+    fn the_compression_list_is_ordered_validated_against_the_catalog_and_saved_as_listed() {
         let base = blank();
+        assert_eq!(base.compression, ["none"]);
         let mut editor = SshConfigEditor::open(&base);
 
-        editor.edit(Edit::Compression(true));
+        // Only catalog names are offered; the listed one is not offered again.
+        let offered: Vec<&str> = editor
+            .available(AlgorithmKind::Compression)
+            .iter()
+            .map(|info| info.name)
+            .collect();
+        assert_eq!(offered, ["zlib@openssh.com", "zlib"]);
+        add(&mut editor, AlgorithmKind::Compression, "zlib@openssh.com");
+        add(&mut editor, AlgorithmKind::Compression, "zlib");
+        add(&mut editor, AlgorithmKind::Compression, "lz4");
+        editor.edit(Edit::MoveUp(AlgorithmKind::Compression, 2));
+        editor.edit(Edit::MoveUp(AlgorithmKind::Compression, 1));
         assert!(editor.is_dirty());
+
         let built = editor.build(&base).expect("valid");
+        assert_eq!(built.compression, ["zlib", "none", "zlib@openssh.com"]);
         assert!(built.compression_enabled());
         assert!(AlgorithmProfile::from_core(&built).is_ok());
 
-        editor.edit(Edit::Compression(false));
-        assert!(!editor.is_dirty());
-        assert!(!editor.build(&base).expect("valid").compression_enabled());
+        editor.edit(Edit::Remove(AlgorithmKind::Compression, 2));
+        editor.edit(Edit::Remove(AlgorithmKind::Compression, 0));
+        assert!(!editor.is_dirty(), "back to what was opened");
+    }
+
+    #[test]
+    fn an_empty_or_unknown_compression_list_cannot_be_saved() {
+        let base = blank();
+        let mut editor = SshConfigEditor::open(&base);
+        editor.edit(Edit::Remove(AlgorithmKind::Compression, 0));
+        assert_eq!(
+            editor.build(&base).expect_err("no compression entry"),
+            [strings::ssh_problem(
+                AlgorithmKind::Compression,
+                "",
+                &IssueKind::Empty
+            )]
+        );
+
+        let mut stored = blank();
+        stored.compression = vec!["lz4".to_owned()];
+        let editor = SshConfigEditor::open(&stored);
+        let issues = editor.issues();
+        assert_eq!(
+            editor.entry_notes(AlgorithmKind::Compression, "lz4", &issues)[0].text,
+            strings::ssh_issue_note(&IssueKind::Unknown)
+        );
+        assert!(editor.build(&stored).is_err());
+    }
+
+    #[test]
+    fn a_profile_with_a_canonical_compression_list_opens_unchanged() {
+        for compression in [
+            SshConfigProfile::compression_for(true),
+            SshConfigProfile::compression_for(false),
+        ] {
+            let stored = SshConfigProfile {
+                compression: compression.clone(),
+                ..blank()
+            };
+            let editor = SshConfigEditor::open(&stored);
+
+            assert!(!editor.is_dirty() && editor.issues().is_empty());
+            assert_eq!(editor.names(AlgorithmKind::Compression), compression);
+            assert_eq!(editor.build(&stored).expect("valid"), stored);
+        }
     }
 
     #[test]
@@ -898,7 +1001,10 @@ mod tests {
             f.send(ShellMessage::New);
             f.send(ShellMessage::Name("Lab".to_owned()));
             f.send(ShellMessage::Edit(Edit::Remove(AlgorithmKind::Cipher, 0)));
-            f.send(ShellMessage::Edit(Edit::Compression(true)));
+            f.send(ShellMessage::Edit(Edit::Add(
+                AlgorithmKind::Compression,
+                "zlib",
+            )));
             f.send(ShellMessage::Save);
             assert!(f.shell.problems().is_empty());
             let id = f.stored()[0].id;

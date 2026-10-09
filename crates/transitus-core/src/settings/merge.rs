@@ -4,16 +4,19 @@
 
 use std::path::PathBuf;
 
-use crate::model::RdpChannelGate;
+use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
 
 use super::policy::AdminPolicy;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, ThemeChoice, UpdateMode, UserSettings,
-    WindowMode,
+    LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, TerminalInputSettings, ThemeChoice,
+    UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
+
+/// The range the vault idle lock is clamped to, in minutes.
+const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 240);
 
 /// Resolves one field's effective value and lock state against
 /// `policy > user > default` precedence: `policy`'s value wins and marks
@@ -28,6 +31,15 @@ fn resolve_field<T: Clone>(policy: Option<&T>, user: Option<&T>, default: &T) ->
         Some(value) => (value.clone(), true),
         None => (user.unwrap_or(default).clone(), false),
     }
+}
+
+/// The admin restrictions on SSH algorithm profiles; the default restricts nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshAlgorithmPolicy {
+    /// Every profile that enables legacy algorithms is refused.
+    pub forbid_legacy: bool,
+    /// When `Some`, only these profiles may be used; an empty list allows none.
+    pub allowed_profiles: Option<Vec<SshConfigProfileId>>,
 }
 
 /// The resolved value of every settings field after applying
@@ -45,12 +57,20 @@ pub struct EffectiveSettings {
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
     pub pkcs11_module_path: Option<PathBuf>,
+    /// Terminal input options; only the user sets them.
+    pub terminal_input: TerminalInputSettings,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
+    /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
+    /// an admin policy restricts it.
+    pub ssh_forwarding_gate: SshForwardingGate,
 
     /// The admin policy forbids accepting a changed server identity (7-16); `false` when
     /// unmanaged, so users may update as before.
     pub forbid_changed_identity_update: bool,
+
+    /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
+    pub ssh_algorithm_policy: SshAlgorithmPolicy,
 
     /// Update checks are allowed (10-1); `false` only when the admin policy turned them off.
     pub updates_enabled: bool,
@@ -61,6 +81,9 @@ pub struct EffectiveSettings {
     /// Hours between background update checks (10-1): the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
+    /// Minutes without user input before the vault locks, the user's value clamped to 1-240;
+    /// `None` never locks on idle. No admin policy sets it.
+    pub vault_idle_lock_minutes: Option<u32>,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
     /// validated defaults.
     pub escape_strict_mode: bool,
@@ -93,9 +116,22 @@ pub struct LockedFields {
     pub rdp_smartcard_redirection: bool,
     /// The admin policy forbids smart card sign-in without NLA (7-12), likewise.
     pub rdp_smartcard_nla_fallback: bool,
+    /// The admin policy forbids RDP sessions without NLA, likewise.
+    pub rdp_allow_tls_only: bool,
+    /// The admin policy forbids SSH port forwarding, likewise.
+    pub ssh_port_forwarding: bool,
+    /// The admin policy forbids SSH forwards beyond loopback, likewise.
+    pub ssh_non_loopback_binds: bool,
+    /// The admin policy forbids SSH agent forwarding, likewise.
+    pub ssh_agent_forwarding: bool,
+    /// The admin policy forbids SSH X11 forwarding, likewise.
+    pub ssh_x11_forwarding: bool,
 
     /// The admin policy manages `forbid_changed_identity_update` (7-16).
     pub forbid_changed_identity_update: bool,
+
+    /// The admin policy manages `ssh_forbid_legacy_algorithms` or `ssh_allowed_profiles`.
+    pub ssh_algorithms: bool,
 
     /// The admin policy manages `updates_enabled` (10-1).
     pub updates_enabled: bool,
@@ -168,21 +204,44 @@ pub fn resolve_settings(
         user.map(|u| &u.pkcs11_module_path),
         &default.pkcs11_module_path,
     );
+    let terminal_input = user.unwrap_or(default).terminal_input;
     // 7-4: an allow switch, not a user setting - only a policy that turns a channel off
     // changes anything, and that locks the channel's per-session choice.
     let rdp_clipboard_off = policy.rdp_clipboard == Some(false);
     let rdp_drive_off = policy.rdp_drive_redirection == Some(false);
     let rdp_smartcard_off = policy.rdp_smartcard_redirection == Some(false);
     let rdp_smartcard_nla_fallback_off = policy.rdp_smartcard_nla_fallback == Some(false);
+    let rdp_tls_only_off = policy.rdp_allow_tls_only == Some(false);
     let rdp_channels = RdpChannelGate {
         clipboard: !rdp_clipboard_off,
         drive_redirection: !rdp_drive_off,
         smartcard_redirection: !rdp_smartcard_off,
         smartcard_nla_fallback: !rdp_smartcard_nla_fallback_off,
+        tls_only: !rdp_tls_only_off,
+    };
+
+    // Allow switches likewise: only a policy that turns a forwarding feature off changes anything.
+    let ssh_port_forwarding_off = policy.ssh_port_forwarding == Some(false);
+    let ssh_non_loopback_binds_off = policy.ssh_non_loopback_binds == Some(false);
+    let ssh_agent_forwarding_off = policy.ssh_agent_forwarding == Some(false);
+    let ssh_x11_forwarding_off = policy.ssh_x11_forwarding == Some(false);
+    let ssh_forwarding_gate = SshForwardingGate {
+        port_forwarding: !ssh_port_forwarding_off,
+        non_loopback_binds: !ssh_non_loopback_binds_off,
+        agent: !ssh_agent_forwarding_off,
+        x11: !ssh_x11_forwarding_off,
     };
 
     // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
+
+    // Not a user setting: only a forbid switch set to `true` or an allow list restricts anything.
+    let ssh_algorithm_policy = SshAlgorithmPolicy {
+        forbid_legacy: policy.ssh_forbid_legacy_algorithms == Some(true),
+        allowed_profiles: policy.ssh_allowed_profiles.clone(),
+    };
+    let ssh_algorithms_locked =
+        policy.ssh_forbid_legacy_algorithms.is_some() || policy.ssh_allowed_profiles.is_some();
 
     // 15-8: a policy `updates_enabled` value decides background checks too, true or false; with
     // none the user's switch does.
@@ -196,6 +255,11 @@ pub fn resolve_settings(
     let update_check_interval_hours = policy
         .update_check_interval_hours
         .unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS);
+    let (min_idle, max_idle) = VAULT_IDLE_LOCK_MINUTES;
+    let vault_idle_lock_minutes = user
+        .unwrap_or(default)
+        .vault_idle_lock_minutes
+        .map(|minutes| minutes.clamp(min_idle, max_idle));
 
     (
         EffectiveSettings {
@@ -208,12 +272,16 @@ pub fn resolve_settings(
             proxy,
             log_level,
             pkcs11_module_path,
+            terminal_input,
             rdp_channels,
+            ssh_forwarding_gate,
 
             forbid_changed_identity_update,
+            ssh_algorithm_policy,
             updates_enabled,
             background_checks,
             update_check_interval_hours,
+            vault_idle_lock_minutes,
             escape_strict_mode: policy.escape_strict_mode == Some(true),
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
             ssh_host_key_admin: policy.ssh_host_key,
@@ -232,8 +300,14 @@ pub fn resolve_settings(
             rdp_drive_redirection: rdp_drive_off,
             rdp_smartcard_redirection: rdp_smartcard_off,
             rdp_smartcard_nla_fallback: rdp_smartcard_nla_fallback_off,
+            rdp_allow_tls_only: rdp_tls_only_off,
+            ssh_port_forwarding: ssh_port_forwarding_off,
+            ssh_non_loopback_binds: ssh_non_loopback_binds_off,
+            ssh_agent_forwarding: ssh_agent_forwarding_off,
+            ssh_x11_forwarding: ssh_x11_forwarding_off,
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
+            ssh_algorithms: ssh_algorithms_locked,
             updates_enabled: policy.updates_enabled.is_some(),
             background_checks: background_checks_locked,
             update_check_interval_hours: policy.update_check_interval_hours.is_some(),
@@ -256,6 +330,7 @@ mod tests {
             window_mode: WindowMode::SessionList,
             update_mode: UpdateMode::Notify,
             update_checks: false,
+            vault_idle_lock_minutes: Some(30),
             session_logging_default: true,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
@@ -267,9 +342,41 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
+            terminal_input: TerminalInputSettings {
+                copy_on_select: true,
+                confirm_multiline_paste: false,
+                alternate_scroll: false,
+            },
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
+    }
+
+    #[test]
+    fn the_vault_idle_lock_follows_the_user_clamped_to_1_to_240_minutes() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let resolve = |minutes| {
+            let user = UserSettings {
+                vault_idle_lock_minutes: minutes,
+                ..UserSettings::default()
+            };
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .vault_idle_lock_minutes
+        };
+
+        assert_eq!(resolve(Some(30)), Some(30));
+        assert_eq!(resolve(None), None, "never stays never");
+        assert_eq!(resolve(Some(999)), Some(240));
+        assert_eq!(resolve(Some(1)), Some(1));
+        assert_eq!(resolve(Some(240)), Some(240));
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .vault_idle_lock_minutes,
+            Some(15)
+        );
     }
 
     /// Acceptance criterion: `resolve_settings` returns the policy value
@@ -313,6 +420,7 @@ mod tests {
         assert!(!locked.local_api_enabled);
         assert_eq!(effective.pkcs11_module_path, user.pkcs11_module_path);
         assert!(!locked.pkcs11_module_path);
+        assert_eq!(effective.terminal_input, user.terminal_input);
     }
 
     /// Acceptance criterion: no policy source present at all resolves to
@@ -343,6 +451,7 @@ mod tests {
         assert_eq!(effective.theme, default.theme);
         assert_eq!(effective.proxy, default.proxy);
         assert_eq!(effective.pkcs11_module_path, default.pkcs11_module_path);
+        assert_eq!(effective.terminal_input, TerminalInputSettings::default());
         assert_eq!(locked, LockedFields::default());
     }
 
@@ -389,6 +498,80 @@ mod tests {
         assert!(!effective.rdp_channels.smartcard_nla_fallback);
         assert!(locked.rdp_smartcard_nla_fallback);
         assert!(effective.rdp_channels.smartcard_redirection && !locked.rdp_smartcard_redirection);
+        assert!(effective.rdp_channels.tls_only && !locked.rdp_allow_tls_only);
+
+        // The TLS-only switch likewise: `true` allows and locks nothing, `false` forbids.
+        let policy = AdminPolicy {
+            rdp_allow_tls_only: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.rdp_channels.tls_only && !locked.rdp_allow_tls_only);
+        let policy = AdminPolicy {
+            rdp_allow_tls_only: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.tls_only);
+        assert!(locked.rdp_allow_tls_only);
+        assert!(
+            effective.rdp_channels.smartcard_nla_fallback && !locked.rdp_smartcard_nla_fallback
+        );
+    }
+
+    /// Each SSH forwarding switch gates and locks only itself; `true` allows and locks nothing.
+    #[test]
+    fn a_policy_turning_an_ssh_forwarding_feature_off_gates_and_locks_only_that_feature() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(effective.ssh_forwarding_gate, SshForwardingGate::default());
+
+        let allowed = AdminPolicy {
+            ssh_port_forwarding: Some(true),
+            ssh_non_loopback_binds: Some(true),
+            ssh_agent_forwarding: Some(true),
+            ssh_x11_forwarding: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, allowed_locks) = resolve_settings(&allowed, None, &default);
+        assert_eq!(effective.ssh_forwarding_gate, SshForwardingGate::default());
+        assert_eq!(allowed_locks, locked, "allowing locks nothing");
+
+        type Forbid = fn(&mut AdminPolicy);
+        type Gate = fn(&SshForwardingGate) -> bool;
+        type Lock = fn(&LockedFields) -> bool;
+        let switches: [(Forbid, Gate, Lock); 4] = [
+            (
+                |policy| policy.ssh_port_forwarding = Some(false),
+                |gate| gate.port_forwarding,
+                |locked| locked.ssh_port_forwarding,
+            ),
+            (
+                |policy| policy.ssh_non_loopback_binds = Some(false),
+                |gate| gate.non_loopback_binds,
+                |locked| locked.ssh_non_loopback_binds,
+            ),
+            (
+                |policy| policy.ssh_agent_forwarding = Some(false),
+                |gate| gate.agent,
+                |locked| locked.ssh_agent_forwarding,
+            ),
+            (
+                |policy| policy.ssh_x11_forwarding = Some(false),
+                |gate| gate.x11,
+                |locked| locked.ssh_x11_forwarding,
+            ),
+        ];
+        for (index, (forbid, _, _)) in switches.iter().enumerate() {
+            let mut policy = AdminPolicy::default();
+            forbid(&mut policy);
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            for (other, (_, gate, lock)) in switches.iter().enumerate() {
+                let off = other == index;
+                assert_eq!(gate(&effective.ssh_forwarding_gate), !off, "gate {other}");
+                assert_eq!(lock(&locked), off, "lock {other}");
+            }
+        }
     }
 
     /// 8-3: a policy turning the local API off wins over a user who turned it on, and locks it.
@@ -423,6 +606,40 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_changed_identity_update, forbidden);
             assert_eq!(locked.forbid_changed_identity_update, managed);
+        }
+    }
+
+    #[test]
+    fn the_ssh_algorithm_policy_restricts_only_what_the_policy_sets() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(
+            effective.ssh_algorithm_policy,
+            SshAlgorithmPolicy::default()
+        );
+        assert!(!locked.ssh_algorithms);
+
+        let id = SshConfigProfileId::random();
+        for (forbid, allowed) in [
+            (Some(true), None),
+            (Some(false), None),
+            (None, Some(vec![id])),
+            (None, Some(Vec::new())),
+        ] {
+            let policy = AdminPolicy {
+                ssh_forbid_legacy_algorithms: forbid,
+                ssh_allowed_profiles: allowed.clone(),
+                ..AdminPolicy::default()
+            };
+            let (effective, locked) = resolve_settings(&policy, None, &default);
+            assert_eq!(
+                effective.ssh_algorithm_policy,
+                SshAlgorithmPolicy {
+                    forbid_legacy: forbid == Some(true),
+                    allowed_profiles: allowed,
+                }
+            );
+            assert!(locked.ssh_algorithms);
         }
     }
 

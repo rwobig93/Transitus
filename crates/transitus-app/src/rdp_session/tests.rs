@@ -1,5 +1,6 @@
 use transitus_core::model::{
-    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, TerminalSettings,
+    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
+    TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
 use transitus_display::Monitor;
@@ -9,6 +10,8 @@ use super::*;
 use crate::session::connect::DisconnectReason;
 use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
+
+mod tunnel;
 
 fn windows() -> WindowModes {
     let (mut windows, _) = WindowModes::new(WindowMode::Central, policy());
@@ -39,6 +42,7 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
         port: 3390,
         display: RdpDisplaySettings {
             scale_percent: Some(150),
+            ..Default::default()
         },
         credential: None,
         proxy,
@@ -48,8 +52,18 @@ fn rdp(security: RdpSecurity, proxy: Option<ProxyRef>) -> ProtocolConfig {
     })
 }
 
+/// `RdpTarget::from_session` with `session` the only saved session.
+fn resolve(
+    session: &Session,
+    proxy: &ProxyMode,
+    locked_proxy: bool,
+) -> Option<Result<RdpTarget, String>> {
+    let only: HashMap<SessionId, Session> = [(session.id, session.clone())].into();
+    RdpTarget::from_session(session, &only, proxy, locked_proxy)
+}
+
 fn target(security: RdpSecurity) -> RdpTarget {
-    RdpTarget::from_session(&saved(rdp(security, None)), &ProxyMode::System)
+    resolve(&saved(rdp(security, None)), &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -103,7 +117,7 @@ fn keys_round_trip_and_are_never_terminal_session_keys() {
 #[test]
 fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
     let session = saved(rdp(RdpSecurity::TlsOnly, None));
-    let target = RdpTarget::from_session(&session, &ProxyMode::System)
+    let target = resolve(&session, &ProxyMode::System, false)
         .expect("RDP")
         .expect("connectable");
     assert_eq!(target.key, RdpKey::Saved(session.id));
@@ -126,33 +140,147 @@ fn a_saved_rdp_session_becomes_a_target_and_other_protocols_are_left_alone() {
             proxy: None,
         },
     ));
-    assert!(RdpTarget::from_session(&telnet, &ProxyMode::System).is_none());
+    assert!(resolve(&telnet, &ProxyMode::System, false).is_none());
+}
+
+fn jump_host(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
+    let mut session = saved(ProtocolConfig::Ssh(SshSessionConfig {
+        host: "127.0.0.1".into(),
+        port,
+        auth_method: SshAuthMethod::Password,
+        proxy,
+        ..Default::default()
+    }));
+    session.name = name.into();
+    session
 }
 
 #[test]
-fn sessions_behind_a_proxy_are_refused_instead_of_connected_directly() {
-    let proxy = ProxyRef::http("proxy", 3128, None);
-    let session = saved(rdp(RdpSecurity::Nla, Some(proxy)));
-    assert!(matches!(
-        RdpTarget::from_session(&session, &ProxyMode::System),
-        Some(Err(_))
+fn a_session_behind_a_jump_host_or_proxy_resolves_its_chain() {
+    let jump = jump_host("bastion", 22, None);
+    let session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (session.id, session.clone())].into();
+    let jumped = RdpTarget::from_session(&session, &store, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("resolves");
+    assert_eq!(jumped.route().as_deref(), Some("bastion -> win-desk"));
+    assert_eq!(
+        (jumped.host.as_str(), jumped.port),
+        ("win.example", 3390),
+        "the server stays the destination"
+    );
+
+    let own_proxy = saved(rdp(
+        RdpSecurity::Nla,
+        Some(ProxyRef::http("proxy", 3128, None)),
     ));
+    let proxied = resolve(&own_proxy, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(proxied.chain.is_some());
+
+    let direct = resolve(
+        &saved(rdp(RdpSecurity::Nla, None)),
+        &ProxyMode::System,
+        false,
+    )
+    .expect("RDP")
+    .expect("resolves");
+    assert!(direct.chain.is_none() && direct.route().is_none());
+}
+
+#[test]
+fn the_app_wide_proxy_applies_to_saved_and_quick_sessions() {
     let app_proxy = ProxyMode::Custom(ProxyConfig {
         kind: ProxyKind::Socks,
         host: "proxy".into(),
         port: 1080,
         credential: None,
     });
+    let saved = resolve(&saved(rdp(RdpSecurity::Nla, None)), &app_proxy, false)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(saved.chain.is_some());
+
     let quick = QuickConnect {
         protocol: QuickProtocol::Rdp,
         host: "h".into(),
         port: 3389,
     };
-    assert!(matches!(RdpTarget::quick(&quick, &app_proxy), Some(Err(_))));
+    let proxied = RdpTarget::quick(&quick, &app_proxy)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(proxied.chain.is_some());
+    let direct = RdpTarget::quick(&quick, &ProxyMode::System)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(direct.chain.is_none());
+}
+
+#[test]
+fn a_jump_host_loop_is_an_error_not_a_connection() {
+    let mut jump = jump_host("bastion", 22, None);
+    let session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
+    if let ProtocolConfig::Ssh(ssh) = &mut jump.protocol {
+        ssh.proxy = Some(ProxyRef::Session(session.id));
+    }
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (session.id, session.clone())].into();
     assert!(matches!(
-        RdpTarget::quick(&quick, &ProxyMode::System),
-        Some(Ok(_))
+        RdpTarget::from_session(&session, &store, &ProxyMode::System, false),
+        Some(Err(_))
     ));
+}
+
+#[test]
+fn a_locked_proxy_ignores_the_jump_host_of_the_session_but_not_the_app_wide_proxy() {
+    let session = saved(rdp(
+        RdpSecurity::Nla,
+        Some(ProxyRef::http("own-proxy", 3128, None)),
+    ));
+    let app_proxy = ProxyMode::Custom(ProxyConfig {
+        kind: ProxyKind::Socks,
+        host: "app-proxy".into(),
+        port: 1080,
+        credential: None,
+    });
+
+    let direct = resolve(&session, &ProxyMode::System, true)
+        .expect("RDP")
+        .expect("resolves");
+    assert!(direct.chain.is_none(), "the session's own proxy is ignored");
+    let policy = resolve(&session, &app_proxy, true)
+        .expect("RDP")
+        .expect("resolves");
+    let route = policy.route().expect("through the app-wide proxy");
+    assert!(
+        route.contains("app-proxy") && !route.contains("own-proxy"),
+        "{route}"
+    );
+}
+
+#[test]
+fn a_chained_session_shows_its_route_and_never_dials_without_a_chain_source() {
+    let jump = jump_host("bastion", 22, None);
+    let session = saved(rdp(RdpSecurity::Nla, Some(ProxyRef::Session(jump.id))));
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (session.id, session.clone())].into();
+    let chained = RdpTarget::from_session(&session, &store, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("resolves");
+
+    assert!(
+        chained.dialer(None).is_err(),
+        "no direct fallback when the chain cannot be opened"
+    );
+    assert!(target(RdpSecurity::Nla).dialer(None).is_ok());
+
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, chained);
+    let (summary, _) = rdp.status(tab).expect("status");
+    assert!(summary.contains("via bastion -> win-desk"), "{summary}");
 }
 
 #[test]
@@ -275,12 +403,13 @@ fn a_user_disconnect_is_final_and_closing_the_tab_forgets_the_session() {
 
     let window = windows.main_window();
     let dir = tempfile::tempdir().expect("tempdir");
-    let (effective, _, _) =
+    let (effective, locked, _) =
         transitus_core::settings::load_effective(dir.path()).expect("default settings");
     let _ = rdp.on_workspace_event(
         window,
         workspace::Event::TabClosed { tab, session: None },
         &effective,
+        &locked,
         &mut windows,
     );
     assert!(!rdp.contains(tab));
@@ -406,6 +535,106 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     assert!(monitor_windows(&windows).is_empty());
 }
 
+/// Acceptance: the account dialog starts from the monitors the session saved; a change made
+/// there is for the run only and never written to the session.
+#[test]
+fn the_account_dialog_starts_from_the_saved_monitors_and_a_change_is_for_the_run_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    let left_out = two_monitors()[1].name.clone();
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "127.0.0.1".into();
+        config.port = 1;
+        config.display.monitors = RdpMonitorChoice {
+            on_monitors: true,
+            left_out: [left_out.clone()].into(),
+            span: false,
+        };
+    }
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let target = resolve(&session, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable");
+
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    rdp.monitor_source = two_monitors;
+    let mut windows = windows();
+    let account = |rdp: &mut RdpSessions, windows: &mut WindowModes, more: Vec<prompt::Message>| {
+        for message in [
+            prompt::Message::Username("alice".into()),
+            prompt::Message::Password("pw".into()),
+        ]
+        .into_iter()
+        .chain(more)
+        .chain([prompt::Message::Submit])
+        {
+            let _ = rdp.update(Message::Prompt(message), windows);
+        }
+    };
+
+    // Untouched: only the monitor that was not left out, and nothing kept for the run.
+    let _ = rdp.ask_account(Ok(target.clone()), None);
+    account(&mut rdp, &mut windows, Vec::new());
+    assert_eq!(monitor_windows(&windows).len(), 1);
+    assert!(rdp.monitor_choices.is_empty());
+
+    // Changed in the dialog: both monitors this time, and again on the next connect.
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.id())
+        .expect("a tab opened");
+    let group = rdp
+        .entries
+        .get(&tab)
+        .and_then(|entry| entry.group)
+        .expect("group");
+    let _ = windows.close_monitor_windows(group);
+    rdp.monitor_groups_closed(&[group]);
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    let more = vec![prompt::Message::Monitors(monitor_picker::Message::Select(
+        left_out.clone(),
+        true,
+    ))];
+    account(&mut rdp, &mut windows, more);
+    assert_eq!(monitor_windows(&windows).len(), 2);
+    assert_eq!(rdp.monitor_choices.len(), 1);
+
+    let stored = TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .load(session.id)
+        .expect("session")
+        .into_value();
+    assert_eq!(stored, session, "the session keeps its saved monitors");
+}
+
+#[test]
+fn a_saved_monitor_choice_beyond_the_limits_starts_the_dialog_on_a_tab() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.display.monitors = RdpMonitorChoice {
+            on_monitors: true,
+            left_out: (0..33).map(|n| format!("DP-{n}")).collect(),
+            span: false,
+        };
+    }
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), None, false);
+    assert_eq!(
+        rdp.saved_monitors(&RdpKey::Saved(session.id)),
+        RdpMonitorChoice::default()
+    );
+}
+
 #[test]
 fn a_manual_reconnect_asks_for_the_account_again_with_the_user_name_remembered() {
     let mut rdp = RdpSessions::default();
@@ -447,7 +676,7 @@ fn smartcard_session(dir: &Path, sign_in: bool) -> RdpTarget {
         .expect("store")
         .save(&session)
         .expect("save");
-    RdpTarget::from_session(&session, &ProxyMode::System)
+    resolve(&session, &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -587,6 +816,83 @@ fn a_tls_only_session_keeps_its_reader_when_the_policy_forbids_the_fallback() {
     );
 }
 
+fn tls_only_forbidden() -> RdpChannelGate {
+    RdpChannelGate {
+        tls_only: false,
+        ..RdpChannelGate::default()
+    }
+}
+
+fn not_started(detail: &str) -> ConnectionState {
+    ConnectionState::Disconnected(DisconnectReason::NotStarted {
+        detail: detail.to_owned(),
+    })
+}
+
+/// A session that would run without NLA is refused with a notice before it asks for an
+/// account, so no tab opens and nothing is sent.
+#[test]
+fn a_policy_forbidding_tls_only_refuses_such_a_session_before_the_account_dialog() {
+    let mut rdp = RdpSessions {
+        gate: tls_only_forbidden(),
+        ..RdpSessions::default()
+    };
+    let mut windows = windows();
+
+    let _ = rdp.ask_account(Ok(target(RdpSecurity::TlsOnly)), None);
+    for message in [
+        prompt::Message::Username("alice".into()),
+        prompt::Message::Password("pw".into()),
+        prompt::Message::Submit,
+    ] {
+        let _ = rdp.update(Message::Prompt(message), &mut windows);
+    }
+    assert!(rdp.has_prompt(), "a notice, not an account dialog");
+    let tabs = |windows: &WindowModes| {
+        windows
+            .main_workspace()
+            .map_or(0, |workspace| workspace.tabs().count())
+    };
+    assert_eq!(tabs(&windows), 0, "nothing was opened");
+
+    let _ = rdp.update(Message::Prompt(prompt::Message::Dismiss), &mut windows);
+    assert!(!rdp.has_prompt());
+
+    // NLA is not affected.
+    let _ = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    assert_eq!(tabs(&windows), 1);
+}
+
+/// Fail closed at the start itself: a TLS-only session whose dialog was answered before the
+/// policy applied is not connected, with TLS only or with NLA instead.
+#[test]
+fn a_tls_only_session_is_not_started_while_the_policy_forbids_it() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tls = connect(&mut rdp, &mut windows, target(RdpSecurity::TlsOnly));
+    let nla = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    rdp.gate = tls_only_forbidden();
+
+    for tab in [tls, nla] {
+        let _ = rdp.update(Message::StartDue { tab, generation: 1 }, &mut windows);
+    }
+
+    assert_eq!(
+        rdp.state(tls),
+        Some(&not_started(strings::RDP_TLS_ONLY_FORBIDDEN))
+    );
+    assert!(rdp.entries[&tls].session.is_none());
+    assert!(
+        rdp.entries[&tls].waiting.is_none(),
+        "the credentials are dropped"
+    );
+    assert_eq!(
+        rdp.state(nla),
+        Some(&not_started(strings::SESSION_NOT_AVAILABLE)),
+        "NLA passes the gate (this registry has no certificate trust to go on)"
+    );
+}
+
 /// 12-49: the status bar says whether the display holds the keyboard once the session is up
 /// and the display is the tab body, and says nothing before that.
 #[test]
@@ -684,7 +990,7 @@ fn clipboard_session(dir: &Path, sharing: transitus_core::model::ClipboardSharin
         .expect("store")
         .save(&session)
         .expect("save");
-    RdpTarget::from_session(&session, &ProxyMode::System)
+    resolve(&session, &ProxyMode::System, false)
         .expect("an RDP session")
         .expect("connectable")
 }
@@ -694,7 +1000,7 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
     use transitus_core::model::ClipboardSharing;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let (effective, _, _) =
+    let (effective, locked, _) =
         transitus_core::settings::load_effective(dir.path()).expect("default settings");
     let mut rdp = RdpSessions::default();
     rdp.open_system(dir.path(), None, false);
@@ -705,6 +1011,7 @@ fn the_display_regaining_the_keyboard_offers_the_clipboard_once_when_sending_is_
             window,
             workspace::Event::KeyboardGained { tab },
             &effective,
+            &locked,
             windows,
         )
         .task

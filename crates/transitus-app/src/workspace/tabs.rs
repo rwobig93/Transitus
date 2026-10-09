@@ -9,18 +9,23 @@
 //! cancel.
 
 use iced::widget::pane_grid::{Axis, Pane};
-use iced::widget::{Row, button, container, mouse_area, row, text, text_input};
+use iced::widget::text::IntoFragment;
+use iced::widget::{Row, button, container, mouse_area, text, text_input, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, Point, Size, Theme, window};
 
 use super::Message;
 use super::content::{Tab, TabId};
 use super::tab_scroll::{CONTROLS_WIDTH, TabScroll, inset};
 use crate::strings;
-use crate::widgets::named_button::named_icon_button;
+use crate::widgets::annotated::annotate;
+use crate::widgets::named_button::{ControlName, named_icon_button};
 use crate::widgets::selection_cue::{marked, underlined};
 
 /// Text size of tab titles and of the markers beside them.
 const TAB_TEXT_SIZE: f32 = 13.0;
+
+/// Widest a tab's title text is drawn, in logical pixels; longer text is clipped.
+const TAB_TITLE_WIDTH: f32 = 160.0;
 
 /// Pixels the pointer must travel from where the drag started before it counts as a drag, so a
 /// plain click never shows the drop layers.
@@ -113,12 +118,14 @@ impl Tile {
     /// Makes the tab at `index` active (clamped to the last tab).
     pub fn set_active_index(&mut self, index: usize) {
         self.active = index.min(self.tabs.len().saturating_sub(1));
+        self.show_active();
     }
 
     /// Adds `tab` at the end and makes it active.
     pub fn push(&mut self, tab: Tab) {
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
+        self.show_active();
     }
 
     /// Adds `tab` so it sits at `index` (clamped to the end) and makes it active.
@@ -126,6 +133,7 @@ impl Tile {
         let index = index.min(self.tabs.len());
         self.tabs.insert(index, tab);
         self.active = index;
+        self.show_active();
     }
 
     /// Removes a tab. The tab that followed it (or the last one) becomes active, unless the
@@ -137,6 +145,7 @@ impl Tile {
             self.active -= 1;
         }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        self.show_active();
         Some(tab)
     }
 
@@ -158,6 +167,7 @@ impl Tile {
         match self.position(id) {
             Some(index) => {
                 self.active = index;
+                self.show_active();
                 true
             }
             None => false,
@@ -174,12 +184,30 @@ impl Tile {
         true
     }
 
+    /// Marks that tab `id` rang the bell, unless it is the tile's active tab, which is in view.
+    /// A bell storm sets one flag. False when the tab is not here or is the active one.
+    pub fn ring_bell(&mut self, id: TabId) -> bool {
+        let Some(index) = self.position(id).filter(|index| *index != self.active) else {
+            return false;
+        };
+        self.tabs[index].set_bell(true);
+        true
+    }
+
+    /// The active tab is in view, so its bell is answered.
+    fn show_active(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.set_bell(false);
+        }
+    }
+
     /// Activates the next (`delta` 1) or previous (-1) tab, wrapping around.
     pub fn cycle(&mut self, delta: isize) {
         let len = self.tabs.len();
         if len > 1 {
             let step = delta.rem_euclid(len as isize) as usize;
             self.active = (self.active + step) % len;
+            self.show_active();
         }
     }
 }
@@ -403,11 +431,18 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         .size(12.0)
         .padding([0.0, 4.0])
         .style(button::text);
-        let title = container(text(tab.title()).size(13).wrapping(text::Wrapping::None))
-            .max_width(160)
-            .clip(true);
-        let title = marked(title, active, TAB_TEXT_SIZE);
-        let body = container(row![title, close].spacing(6).align_y(Alignment::Center))
+        let mut face = Row::new().spacing(6).align_y(Alignment::Center);
+        if tab.bell() {
+            face = face.push(indicator(strings::TAB_BELL_GLYPH, strings::TAB_BELL_HINT));
+        }
+        face = face.push(marked(title_label(tab), active, TAB_TEXT_SIZE));
+        if tab.broadcast_member() {
+            face = face.push(indicator(
+                strings::TAB_BROADCAST_GLYPH,
+                strings::TAB_BROADCAST_HINT,
+            ));
+        }
+        let body = container(face.push(close))
             .id(TabScroll::tab_id(tab.id()))
             .padding([3, 8])
             .style(move |theme: &Theme| tab_style(theme, active, hovered));
@@ -434,6 +469,51 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .padding([0, 2]),
         CONTROLS_WIDTH,
     )
+}
+
+/// A glyph that marks a tab by shape: named to widget operations and, on hover, by a tip.
+fn indicator<'a>(glyph: &'a str, hint: &'a str) -> Element<'a, Message> {
+    let named = annotate(
+        text(glyph).size(TAB_TEXT_SIZE),
+        ControlName {
+            glyph: glyph.to_owned(),
+            name: hint.to_owned(),
+            labelled: false,
+        },
+    );
+    tooltip(named, tip(hint), tooltip::Position::Bottom).into()
+}
+
+fn tip<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
+    container(text(content).size(12))
+        .padding(4)
+        .style(container::bordered_box)
+        .into()
+}
+
+/// The tab's name, followed in the secondary style by the title its host set. Clipped to the
+/// tab width, with the whole text in a tip when the host set a title.
+fn title_label(tab: &Tab) -> Element<'_, Message> {
+    let line = |content: String| {
+        text(content)
+            .size(TAB_TEXT_SIZE)
+            .wrapping(text::Wrapping::None)
+    };
+    let mut label = Row::new().push(line(tab.title().to_owned()));
+    let Some(host) = tab.host_title() else {
+        return container(label)
+            .max_width(TAB_TITLE_WIDTH)
+            .clip(true)
+            .into();
+    };
+    label = label.push(line(strings::tab_host_title_suffix(host)).style(text::secondary));
+    let clipped = container(label).max_width(TAB_TITLE_WIDTH).clip(true);
+    tooltip(
+        clipped,
+        tip(strings::tab_host_title_tip(tab.title(), host)),
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
@@ -600,6 +680,138 @@ mod tests {
 
         assert_eq!(bar_cues(true, 0)[0], (Marker, true));
         assert_eq!(bar_cues(false, 0)[0], (Marker, false));
+    }
+
+    fn bell_flags(tile: &Tile) -> Vec<bool> {
+        tile.tabs().iter().map(Tab::bell).collect()
+    }
+
+    #[test]
+    fn only_a_background_tab_keeps_a_bell() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        let (a, c) = (id_of(&tile, 0), id_of(&tile, 2));
+
+        assert!(!tile.ring_bell(c), "the active tab is in view");
+        assert!(tile.ring_bell(a));
+        assert!(tile.ring_bell(a), "a second bell is the same flag");
+        assert!(!tile.ring_bell(TabId::test(u64::MAX)), "no such tab");
+
+        assert_eq!(bell_flags(&tile), [true, false, false]);
+    }
+
+    #[test]
+    fn showing_a_tab_answers_its_bell_however_it_became_active() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c", "d"]);
+        let ids: Vec<TabId> = (0..4).map(|index| id_of(&tile, index)).collect();
+        let ring_all = |tile: &mut Tile| {
+            for id in &ids {
+                tile.ring_bell(*id);
+            }
+        };
+
+        ring_all(&mut tile);
+        tile.activate(ids[0]);
+        assert_eq!(bell_flags(&tile), [false, true, true, false]);
+
+        tile.cycle(1);
+        assert_eq!(bell_flags(&tile), [false, false, true, false]);
+
+        tile.set_active_index(2);
+        assert_eq!(bell_flags(&tile), [false, false, false, false]);
+
+        ring_all(&mut tile);
+        assert_eq!(bell_flags(&tile), [true, true, false, true]);
+
+        // The moved tab ends up active, so its bell goes; the tab the removal leaves active too.
+        tile.move_to(ids[0], 3);
+        assert_eq!(bell_flags(&tile), [true, false, true, false]);
+        tile.remove(ids[0]);
+        assert_eq!(bell_flags(&tile), [true, false, false]);
+    }
+
+    fn indicator_names(tile: &Tile) -> Vec<(String, String)> {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+        collect::<ControlName, Message>(tab_bar(pane, tile, &ctx))
+            .into_iter()
+            .filter(|name| name.glyph != strings::TAB_CLOSE_GLYPH)
+            .map(|name| (name.glyph, name.name))
+            .collect()
+    }
+
+    #[test]
+    fn a_bell_and_a_broadcast_membership_show_as_named_glyphs_on_their_tabs() {
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        assert!(indicator_names(&tile).is_empty(), "nothing to show yet");
+
+        tile.tabs_mut()[0].set_broadcast_member(true);
+        tile.ring_bell(id_of(&tile, 1));
+        tile.tabs_mut()[1].set_broadcast_member(true);
+
+        let bell = (
+            strings::TAB_BELL_GLYPH.to_owned(),
+            strings::TAB_BELL_HINT.to_owned(),
+        );
+        let member = (
+            strings::TAB_BROADCAST_GLYPH.to_owned(),
+            strings::TAB_BROADCAST_HINT.to_owned(),
+        );
+        assert_eq!(
+            indicator_names(&tile),
+            [member.clone(), bell, member],
+            "tab a: member; tab b: bell then member"
+        );
+
+        tile.activate(id_of(&tile, 1));
+        let names = indicator_names(&tile);
+        assert_eq!(names.len(), 2, "the bell went when tab b was shown");
+        assert!(
+            names
+                .iter()
+                .all(|name| name.0 == strings::TAB_BROADCAST_GLYPH)
+        );
+    }
+
+    #[test]
+    fn the_indicators_are_text_glyphs_not_color() {
+        for glyph in [strings::TAB_BELL_GLYPH, strings::TAB_BROADCAST_GLYPH] {
+            assert!(!glyph.trim().is_empty());
+        }
+        assert_ne!(strings::TAB_BELL_GLYPH, strings::TAB_BROADCAST_GLYPH);
+    }
+
+    #[test]
+    fn indicators_leave_the_selection_cues_alone() {
+        use crate::widgets::selection_cue::probe::cues;
+
+        let tracker = LiveTracker::default();
+        let mut tile = tile_of(&tracker, &["a", "b", "c"]);
+        tile.set_active_index(1);
+        let (pane, _) = tile_ids();
+        let ctx = BarContext {
+            focused: false,
+            dragging: false,
+            hover_slot: None,
+            renaming: None,
+        };
+        let plain = cues(tab_bar(pane, &tile, &ctx));
+
+        tile.ring_bell(id_of(&tile, 0));
+        tile.tabs_mut()[2].set_broadcast_member(true);
+        tile.tabs_mut()[2].set_host_title(Some("shell"));
+
+        assert_eq!(cues(tab_bar(pane, &tile, &ctx)), plain);
     }
 
     fn tab(tracker: &LiveTracker, title: &str) -> Tab {

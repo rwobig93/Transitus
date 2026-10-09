@@ -30,6 +30,30 @@ What users see
 
 Any other value (a DWORD other than 0 or 1 for the switch, an interval outside 1 to 720 hours, a wrong TOML type) is ignored: the setting stays unmanaged and the problem is reported as a policy issue
 
+### Install only on chosen days
+
+In `Auto` mode the install window can be limited to days of the week, in the machine's local time. On Windows `UpdateInstallWindowDays` is the sum of Monday 1, Tuesday 2, Wednesday 4, Thursday 8, Friday 16, Saturday 32 and Sunday 64 (no value means every day). On Linux `days` lists the names `mon` to `sun`. A window that crosses midnight belongs to the day it starts on. This installs on weekends from 01:00 to 05:00
+
+```powershell
+$key = "HKLM:\Software\Policies\Transitus"
+New-ItemProperty -Path $key -Name UpdateMode -PropertyType String -Value "Auto" -Force | Out-Null
+New-ItemProperty -Path $key -Name UpdateInstallWindowStartHour -PropertyType DWord -Value 1 -Force | Out-Null
+New-ItemProperty -Path $key -Name UpdateInstallWindowEndHour -PropertyType DWord -Value 5 -Force | Out-Null
+New-ItemProperty -Path $key -Name UpdateInstallWindowDays -PropertyType DWord -Value 96 -Force | Out-Null
+```
+
+```toml
+[update_mode]
+mode = "Auto"
+
+[update_mode.install_window]
+start_hour = 1
+start_minute = 0
+end_hour = 5
+end_minute = 0
+days = ["sat", "sun"]
+```
+
 ## Keep updates off on centrally managed machines
 
 When you deploy the MSI or the deb yourself, turn the in-app updater off and roll out new versions through your tooling

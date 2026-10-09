@@ -588,3 +588,46 @@ fn color_specs_parse_and_format() {
         assert_eq!(ColorSpec::parse(&ColorSpec::format(color)), Ok(color));
     }
 }
+
+#[test]
+fn a_hundred_rules_over_a_long_stream_finish_under_the_frame_budget_loop() {
+    let rules = (0..100)
+        .map(|i| rule(&format!("r{i}"), &format!(r"\bhost{i}\b|code-{i}-\d+"), 0))
+        .collect();
+    let p = compile(rules);
+    let mut term = Term::new(5, 80, 1000);
+    let lines: Vec<String> = (0..200)
+        .map(|i| {
+            format!(
+                "line {i} from host{} with code-{}-7 and noise",
+                i % 100,
+                i % 100
+            )
+        })
+        .collect();
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    term.feed_lines(&refs);
+    let mut engine = HighlightEngine::new(ProfileSelection::new(Some(p.clone())));
+
+    let mut frames = 0;
+    loop {
+        let budget = FrameBudget::new(Duration::from_millis(2));
+        let outcome = engine.apply_committed(&term.sb, &budget);
+        frames += 1;
+        assert!(
+            outcome.scanned > 0 || outcome.is_complete(),
+            "every frame progresses"
+        );
+        assert!(frames <= term.sb.len(), "at worst one row per frame");
+        if outcome.is_complete() {
+            break;
+        }
+    }
+
+    assert_eq!(engine.stats().lines_scanned, term.sb.len() as u64);
+    assert_eq!(
+        engine_spans(&engine, &p, 7).len(),
+        2,
+        "host7 and code-7-7 are both found"
+    );
+}

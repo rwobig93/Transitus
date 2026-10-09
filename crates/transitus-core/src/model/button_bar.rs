@@ -8,13 +8,27 @@ id_type!(ButtonBarId, "Unique id of a [`ButtonBar`].");
 /// A single button: a label and what clicking it does (6-2). Strings are parsed when the bar
 /// is saved or loaded, see [`crate::button_bar`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct Button {
     pub label: String,
+    /// One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`,
+    /// `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name.
+    #[cfg_attr(feature = "jsonschema", schemars(schema_with = "action_schema"))]
     pub action: ButtonAction,
+}
+
+/// `ButtonAction` as the JSON schema subset the API typings support: a one-entry object.
+#[cfg(feature = "jsonschema")]
+fn action_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+    })
 }
 
 /// A named, ordered set of buttons.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct ButtonBar {
     pub id: ButtonBarId,
     pub name: String,

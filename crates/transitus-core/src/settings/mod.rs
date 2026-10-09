@@ -13,21 +13,27 @@
 //! explicit PKCS#11 module override, whether that came from the user or
 //! from a locking policy).
 
+mod locks;
 mod merge;
 mod policy;
+mod system_proxy;
 mod user_settings;
 
+pub use locks::{LockedSessionField, changed_locked_fields, locked_fields};
 pub use merge::{
-    DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields, resolve_settings,
+    DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields, SshAlgorithmPolicy,
+    resolve_settings,
 };
 pub use policy::{
     AdminPolicy, DEFAULT_LINUX_POLICY_DIR, DEFAULT_WINDOWS_POLICY_KEY,
     MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS, PolicyIssue,
     merge_policy_files,
 };
+pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use user_settings::{
-    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings, ThemeChoice,
-    TimeWindow, TimeWindowError, UpdateMode, UserSettings, WindowMode,
+    LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
+    TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError, UpdateMode, UserSettings,
+    Weekday, Weekdays, WindowMode,
 };
 
 use std::io;

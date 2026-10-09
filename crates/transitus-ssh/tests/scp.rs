@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use common::scp_server::ScpServer;
+use common::scp_server::{FakeShell, Finish, ScpServer};
 use common::sftp_server::SftpFiles;
 use common::{Behavior, TestServer, bounded, connect_with_password, password_behavior, wait_idle};
 use sha2::{Digest, Sha256};
 use transitus_core::model::TransferMode;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
+use transitus_ssh::scp::wire::RemoteShell;
 use transitus_ssh::scp::{
     ScpBackend, ScpOptions, SinkLimits, TransferSetupError, prepare_transfers,
 };
@@ -182,6 +183,13 @@ impl Fixture {
             .map(|entry| entry.trim_start_matches("exec:").to_owned())
             .collect()
     }
+
+    /// How often the client asked which shell the server runs.
+    fn shell_checks(&self) -> usize {
+        self.server
+            .log_with(&format!("exec:{}", RemoteShell::PROBE))
+            .len()
+    }
 }
 
 fn failed_reason(job: &TransferJob) -> &str {
@@ -288,6 +296,139 @@ async fn the_exec_command_targets_the_parent_and_quotes_hostile_remote_paths() {
         "{:?}",
         f.commands()
     );
+    assert_eq!(
+        f.shell_checks(),
+        1,
+        "the shell is checked once, before the first quoted path"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_with_glob_characters_is_checked_and_downloaded_as_exactly_that_name() {
+    let f = Fixture::start().await;
+    let remote = "/srv/photo[1].jpg";
+    std::fs::write(f.remote_file(remote), b"original").unwrap();
+    std::fs::write(f.remote_file("/srv/photo1.jpg"), b"decoy").unwrap();
+    std::fs::write(f.local("new.jpg"), b"replacement").unwrap();
+
+    let refused = f
+        .upload(&f.local("new.jpg"), remote, TransferOptions::default())
+        .await;
+    assert!(
+        failed_reason(&refused).contains("already exists"),
+        "{refused:?}"
+    );
+    let skipped = f
+        .upload(&f.local("new.jpg"), remote, policy(ConflictPolicy::Skip))
+        .await;
+    assert_eq!(skipped.state, TransferState::Skipped, "{skipped:?}");
+    assert_eq!(std::fs::read(f.remote_file(remote)).unwrap(), b"original");
+
+    let down = f
+        .download(remote, &f.local("dl/photo.jpg"), TransferOptions::default())
+        .await;
+    assert_eq!(down.state, TransferState::Completed, "{down:?}");
+    assert_eq!(std::fs::read(f.local("dl/photo.jpg")).unwrap(), b"original");
+    assert!(
+        f.commands()
+            .iter()
+            .any(|c| c == "scp -r -f '/srv/photo[1].jpg'"),
+        "the name is sent unescaped: {:?}",
+        f.commands()
+    );
+}
+
+/// What `cmd.exe` or PowerShell would run or change, as remote paths (all legal Windows names,
+/// so the fixture can hold them).
+const HOSTILE_FOR_WINDOWS_SHELLS: [&str; 8] = [
+    "/srv/a&calc.txt",
+    "/srv/x'; calc; '",
+    "/srv/%COMSPEC%",
+    "/srv/$(calc)",
+    "/srv/a^b",
+    "/srv/a b",
+    "/srv/a,b",
+    "1kb",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_that_needs_quoting_never_reaches_a_shell_that_is_not_posix() {
+    for shell in [FakeShell::Cmd, FakeShell::PowerShell, FakeShell::NoShell] {
+        let f = Fixture::start_with(|server| server.with_shell(shell), ScpOptions::default()).await;
+        std::fs::write(f.local("ok.txt"), b"fine").unwrap();
+        for remote in HOSTILE_FOR_WINDOWS_SHELLS {
+            std::fs::write(f.remote_file(remote), b"on the server").unwrap();
+            for job in [
+                f.upload(&f.local("ok.txt"), remote, TransferOptions::default())
+                    .await,
+                f.download(remote, &f.local("dl/x"), overwrite()).await,
+            ] {
+                assert!(
+                    failed_reason(&job).contains("not a POSIX shell"),
+                    "{shell:?} {remote}: {job:?}"
+                );
+            }
+            assert_eq!(
+                std::fs::read(f.remote_file(remote)).unwrap(),
+                b"on the server"
+            );
+        }
+        assert!(
+            f.commands().is_empty(),
+            "{shell:?}: no scp ran: {:?}",
+            f.commands()
+        );
+        assert_eq!(f.shell_checks(), 1, "{shell:?}: asked once");
+
+        // Overwrite needs no existence check, and the name travels in the protocol, not on the
+        // command line: the upload into a plain folder works and the name stays inert.
+        let job = f
+            .upload(&f.local("ok.txt"), "/srv/a&calc.txt", overwrite())
+            .await;
+        assert_eq!(job.state, TransferState::Completed, "{shell:?}: {job:?}");
+        assert_eq!(
+            std::fs::read(f.remote_file("/srv/a&calc.txt")).unwrap(),
+            b"fine"
+        );
+        assert_eq!(f.commands(), ["scp -d -p -t /srv"], "{shell:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_paths_work_on_a_device_without_a_shell_and_without_a_shell_check() {
+    let f = Fixture::start_with(
+        |server| server.with_shell(FakeShell::NoShell),
+        ScpOptions::default(),
+    )
+    .await;
+    std::fs::write(f.local("image.bin"), b"firmware").unwrap();
+
+    let up = f
+        .upload(
+            &f.local("image.bin"),
+            "/srv/image.bin",
+            TransferOptions::default(),
+        )
+        .await;
+    assert_eq!(up.state, TransferState::Completed, "{up:?}");
+    let down = f
+        .download(
+            "/srv/image.bin",
+            &f.local("dl/image.bin"),
+            TransferOptions::default(),
+        )
+        .await;
+    assert_eq!(down.state, TransferState::Completed, "{down:?}");
+    assert_eq!(std::fs::read(f.local("dl/image.bin")).unwrap(), b"firmware");
+    assert_eq!(
+        f.commands(),
+        [
+            "scp -r -f /srv/image.bin",
+            "scp -d -p -t /srv",
+            "scp -r -p -f /srv/image.bin"
+        ]
+    );
+    assert_eq!(f.shell_checks(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -644,6 +785,125 @@ async fn a_host_without_scp_fails_with_the_shells_own_words() {
     assert!(failed_reason(&down).contains("scp: not found"), "{down:?}");
 }
 
+/// Uploads to a host without `scp` that ends the channel the way `finish` says.
+async fn upload_to_host_without_scp(finish: Finish) -> String {
+    let f = Fixture::start_with(
+        |server| server.without_scp().finishing(finish),
+        ScpOptions::default(),
+    )
+    .await;
+    std::fs::write(f.local("a.txt"), b"x").unwrap();
+    let up = f.upload(&f.local("a.txt"), "/srv/a.txt", overwrite()).await;
+    failed_reason(&up).to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_status_that_trails_the_end_of_output_is_still_reported() {
+    let reason =
+        upload_to_host_without_scp(Finish::StatusAfterEof(Duration::from_millis(400))).await;
+    assert!(reason.contains("exit status 127"), "{reason}");
+    assert!(reason.contains("scp: not found"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_status_is_reported_when_the_server_never_closes_the_channel() {
+    let reason = upload_to_host_without_scp(Finish::NeverClose).await;
+    assert!(reason.contains("exit status 127"), "{reason}");
+    assert!(reason.contains("scp: not found"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_closed_before_any_exit_status_still_fails_with_the_stderr_text() {
+    let reason = upload_to_host_without_scp(Finish::CloseBeforeStatus).await;
+    assert!(reason.contains("without answering"), "{reason}");
+    assert!(reason.contains("scp: not found"), "{reason}");
+}
+
+/// A server whose `scp -f` answers the existence check with `message` as a warning.
+async fn upload_over_a_failed_probe(message: &str, conflict: ConflictPolicy) -> (Fixture, String) {
+    let bytes = format!("\u{1}{message}\n");
+    let f = Fixture::start_with(|server| server.hostile_source(bytes), ScpOptions::default()).await;
+    std::fs::write(f.remote_file("/srv/x.txt"), b"remote").unwrap();
+    std::fs::write(f.local("x.txt"), b"local!!").unwrap();
+    let job = f
+        .upload(&f.local("x.txt"), "/srv/x.txt", policy(conflict))
+        .await;
+    let reason = failed_reason(&job).to_owned();
+    (f, reason)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_existence_check_never_lets_fail_skip_or_resume_overwrite() {
+    for message in [
+        "scp: /srv/x.txt: Permission denied",
+        "scp: /srv/x.txt: Input/output error",
+        "scp: /srv/x.txt: Not a directory",
+    ] {
+        for conflict in [
+            ConflictPolicy::Fail,
+            ConflictPolicy::Skip,
+            ConflictPolicy::Resume,
+        ] {
+            let (f, reason) = upload_over_a_failed_probe(message, conflict).await;
+            assert!(
+                reason.contains("cannot check whether `/srv/x.txt` exists"),
+                "{conflict:?} {message}: {reason}"
+            );
+            assert!(
+                reason.contains(message.rsplit(": ").next().unwrap()),
+                "{reason}"
+            );
+            assert_eq!(
+                std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+                b"remote",
+                "{conflict:?} {message}"
+            );
+            assert!(
+                f.commands().iter().all(|command| !command.contains(" -t")),
+                "no upload was started: {:?}",
+                f.commands()
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overwrite_still_uploads_when_the_existence_check_fails() {
+    let f = Fixture::start_with(
+        |server| server.hostile_source("\u{1}scp: /srv/x.txt: Permission denied\n"),
+        ScpOptions::default(),
+    )
+    .await;
+    std::fs::write(f.remote_file("/srv/x.txt"), b"remote").unwrap();
+    std::fs::write(f.local("x.txt"), b"local!!").unwrap();
+    let job = f.upload(&f.local("x.txt"), "/srv/x.txt", overwrite()).await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+        b"local!!"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_remote_file_is_uploaded_under_every_policy() {
+    for conflict in [
+        ConflictPolicy::Fail,
+        ConflictPolicy::Skip,
+        ConflictPolicy::Resume,
+    ] {
+        let f = Fixture::start().await;
+        std::fs::write(f.local("new.txt"), b"fresh").unwrap();
+        let job = f
+            .upload(&f.local("new.txt"), "/srv/new.txt", policy(conflict))
+            .await;
+        assert_eq!(job.state, TransferState::Completed, "{conflict:?} {job:?}");
+        assert_eq!(
+            std::fs::read(f.remote_file("/srv/new.txt")).unwrap(),
+            b"fresh"
+        );
+    }
+}
+
 /// Downloads `/srv/top` from a server that answers `scp -f` with `stream`.
 async fn hostile_download(stream: &[u8]) -> (Fixture, TransferJob) {
     let bytes = stream.to_vec();
@@ -952,6 +1212,60 @@ async fn a_download_never_writes_through_a_local_link() {
 
     assert!(failed_reason(&job).contains("symbolic link"), "{job:?}");
     assert_eq!(std::fs::read(f.local("target.txt")).unwrap(), b"precious");
+}
+
+/// `link` pointing at the folder `target`: a symbolic link on Unix, a junction on Windows (no
+/// privilege needed, unlike symbolic links there).
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("mklink");
+        assert!(made.status.success(), "mklink /J failed: {made:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_never_writes_through_a_link_or_junction_already_at_the_target() {
+    let f = Fixture::start().await;
+    std::fs::create_dir_all(f.remote_file("/srv/tree/sub")).unwrap();
+    std::fs::write(f.remote_file("/srv/tree/sub/f.txt"), b"remote").unwrap();
+    std::fs::write(f.remote_file("/srv/file.txt"), b"remote").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+
+    // The folder a tree is downloaded to.
+    link_dir(outside.path(), &f.local("dl").join("tree"));
+    let job = f
+        .download("/srv/tree", &f.local("dl/tree"), overwrite())
+        .await;
+    assert!(failed_reason(&job).contains("symbolic link"), "{job:?}");
+
+    // The name a single file is downloaded to.
+    link_dir(outside.path(), &f.local("dl").join("file.txt"));
+    let job = f
+        .download("/srv/file.txt", &f.local("dl/file.txt"), overwrite())
+        .await;
+    assert!(failed_reason(&job).contains("symbolic link"), "{job:?}");
+
+    // A folder inside the tree.
+    std::fs::create_dir(f.local("dl/real")).unwrap();
+    link_dir(outside.path(), &f.local("dl").join("real").join("sub"));
+    let job = f
+        .download("/srv/tree", &f.local("dl/real"), overwrite())
+        .await;
+    assert!(failed_reason(&job).contains("not a folder"), "{job:?}");
+
+    assert_eq!(
+        std::fs::read_dir(outside.path()).unwrap().count(),
+        0,
+        "nothing was written through a link"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

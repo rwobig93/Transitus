@@ -1006,11 +1006,15 @@ mod tests {
 
     /// Everything observable about a parser after a feed call.
     fn snapshot(p: &TermParser) -> String {
+        format!("work={}\n{}", p.feed_work(), state(p))
+    }
+
+    /// [`snapshot`] without the work the last call spent.
+    fn state(p: &TermParser) -> String {
         let mut out = format!(
-            "{:?} last={:?} work={} alt={}\n",
+            "{:?} last={:?} alt={}\n",
             p.grid().cursor(),
             p.term.last_char,
-            p.feed_work(),
             p.grid().is_alt()
         );
         for row in p.grid().visible_rows() {
@@ -1099,6 +1103,94 @@ mod tests {
                 (a, b) = (&a[done_a..], &b[done_b..]);
             }
         }
+    }
+
+    /// REP in insert mode shifts the row once for all copies; the result must be what
+    /// typing the copies one by one gives, on rows holding wide characters, clusters,
+    /// links and attributes, and with the repeated character cut by the right margin.
+    #[test]
+    fn rep_in_insert_mode_matches_typing_the_copies() {
+        let fragments: &[&[u8]] = &[
+            b"\x1b[4h",
+            b"\x1b[4h",
+            b"\x1b[4l",
+            b"\x1b[1;31m",
+            b"\x1b[44m",
+            b"\x1b[0m",
+            b"\x1b[?7l",
+            b"\x1b[?7h",
+            b"\x1b[1G",
+            b"\x1b[5G",
+            b"\x1b[12G",
+            b"\x1b[3;7H",
+            b"\x1b[K",
+            b"\x1b[3@",
+            b"\x1b[2P",
+            b"\x1b#8",
+            b"\x1b(0q\x1b(B",
+            b"\x1b]8;;http://a.example/\x07linked\x1b]8;;\x07",
+            b"\x1b]8;;http://a.example/\x07",
+            b"\x1b]8;;\x07",
+            b"\r\n",
+            b"\r",
+            b"hello world ",
+            b"x",
+            b"  ",
+            "\u{4e2d}\u{6587}\u{4e2d}".as_bytes(),
+            "e\u{301}".as_bytes(),
+            "\u{1f469}\u{200d}\u{1f467}".as_bytes(),
+        ];
+        let mut bulk = 0;
+        for seed in 1..=60 {
+            let mut rng = crate::grid::test_rng::Rng::new(seed);
+            let (mut repeat, mut typed) = (parser(4, 13), parser(4, 13));
+            for step in 0..120 {
+                let fragment = fragments[rng.below(fragments.len())];
+                feed_all(&mut repeat, fragment);
+                feed_all(&mut typed, fragment);
+                if step % 3 != 2 {
+                    continue;
+                }
+                let count = 1 + rng.below(20);
+                feed_all(&mut repeat, format!("\x1b[{count}b").as_bytes());
+                // REP stops at the right margin and repeats the last printed character.
+                let room = typed.grid().cols() - typed.grid().cursor().col;
+                if let Some(c) = typed.term.last_char {
+                    feed_all(&mut typed, c.to_string().repeat(count.min(room)).as_bytes());
+                }
+                assert_eq!(state(&repeat), state(&typed), "seed {seed} step {step}");
+                let plain = typed.term.last_char.is_some_and(|c| c.is_ascii_graphic());
+                bulk += usize::from(plain && typed.term.modes.insert && count > 1);
+            }
+        }
+        assert!(bulk > 100, "only {bulk} REPs took the insert-mode path");
+    }
+
+    /// One REP of a full row in insert mode costs a row-shift and the copies, not a
+    /// shift per copy: the wide-window flood below used to take 22 s in a release build
+    /// (170 s under the fuzzer's sanitizer).
+    #[test]
+    fn rep_in_insert_mode_costs_one_shift() {
+        let mut p = parser(1, 4096);
+        feed_all(&mut p, b"\x1b[4h\ra");
+        let before = p.feed_work();
+        assert!(before < 100, "setup spent {before}");
+        assert_eq!(p.feed(b"\x1b[65535b"), 8);
+        // 4095 copies at one unit each plus one shift; shifting per copy was over 260 000.
+        assert!(p.feed_work() < 6_000, "REP spent {}", p.feed_work());
+        assert_eq!(row_text(&p, 0).len(), 4096);
+    }
+
+    /// 2 000 REPs of a full 4096 column row in insert mode: about 12 s in a debug build
+    /// when every copy shifts the row, well under a second with one shift per REP.
+    #[test]
+    fn rep_insert_flood_finishes_in_bounded_time() {
+        let mut p = parser(1, 4096);
+        let flood = flood(b"\x1b[4h", b"\ra\x1b[65535b", 20_000);
+        let started = std::time::Instant::now();
+        feed_all(&mut p, &flood);
+        let took = started.elapsed();
+        assert!(took.as_secs() < 4, "2 000 REPs took {took:?}");
     }
 
     /// Queued text is charged when it is written, but a call must stop exactly where

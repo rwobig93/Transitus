@@ -6,7 +6,7 @@ A button bar is a named row of buttons in the **Button bars** panel at the botto
 
 ## Status
 
-There is no bar editor yet. Bars come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script cannot answer a prompt, so invoking a button whose string has a `{prompt:...}` fails with an invalid request error. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`
+Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar are edited in the same dialog (see [Editing the buttons of a bar](#editing-the-buttons-of-a-bar)) or come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script cannot answer a prompt, so invoking a button whose string has a `{prompt:...}` fails with an invalid request error. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`
 
 ## Quickstart: import a bar and click it
 
@@ -32,11 +32,15 @@ There is no bar editor yet. Bars come into Transitus by **Import**, from text on
 4. Connect to a session and click **Show version**. The string is typed into the active session
 5. Click **Ping a host**. The panel asks for **Address** with `10.0.0.1` filled in. Answer it, then choose **Send**
 
-Buttons that send a string are enabled only when the target is a connected terminal session. To type a free line into several sessions use [Send to several sessions](broadcast.md)
+Buttons that send a string are enabled only when the target is a connected terminal session or VNC tab. To type a free line into several sessions use [Send to several sessions](broadcast.md)
 
 ## Which session a button sends to
 
-The panel follows the window you are working in. The target is the active tab of the window that has focus, when that tab is a terminal session. In Session list mode the main window holds no tabs, so while it has focus (for example when you click the panel) the target stays the session window you used last. If the active tab of that window is not a terminal session, the panel uses another terminal tab of the same window
+The panel follows the window you are working in. The target is the active tab of the window that has focus, when that tab is a terminal session or a VNC tab. In Session list mode the main window holds no tabs, so while it has focus (for example when you click the panel) the target stays the session window you used last. If the active tab of that window is neither, the panel uses another terminal or VNC tab of the same window
+
+### Buttons on a VNC tab
+
+A VNC tab receives the string as typed keys, not as terminal bytes. Text is typed one character at a time with the keys of your keyboard layout, `{key:...}` tokens press that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go), and `\r` and `\n` press Enter, `\t` Tab, and `\e` Esc. Variables, `{prompt:...}`, `{delay:...}` and `{vault:...}` work as for terminals; a vault password is typed like any other text and never logged. A character that has no key, such as an emoji, is left out and the notice says how many. A VNC tab that is still connecting or is set to view only receives nothing, and the notice says why
 
 ### Send to a group
 
@@ -45,7 +49,7 @@ When you have saved [groups](broadcast.md) in the send panel, a **Send to** list
 - Each session gets the string with its own `{host}`, `{port}`, `{user}` and `{session}`, and a `{delay}` pauses each session on its own
 - A `{prompt:...}` is asked once and the answer goes to every session
 - Sessions of the group that are open but not connected are skipped, and the notice names them, for example `Sent to 2 sessions; not connected: sw3`
-- A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (5 by default)
+- A send to more sessions than the confirmation threshold of the send panel asks first: `Send Show version to 8 sessions?`. The threshold is the one in the send panel's settings (5 by default). When a VNC tab is among them the question adds `VNC tabs receive typed keys`
 - If no session of the group is open, nothing is sent and the notice says so
 
 Script buttons run once, whatever **Send to** says
@@ -60,6 +64,37 @@ Script buttons run once, whatever **Send to** says
 
 A quick connect session has no override, so it always shows the default bar. Assignments are kept in `button-bar-assignments.toml` in the data folder, so assigning a bar never rewrites a session file. **Export** copies the shown bar to the clipboard as TOML
 
+## Managing bars
+
+**Edit bars...** in the panel opens the **Button bar** tab of the profile editors dialog (also reachable from the **Profiles** toolbar button). The list on the left holds your bars
+
+| Action | Effect |
+| --- | --- |
+| **New profile** | Starts an empty bar. Give it a name and choose **Save** |
+| Rename | Select a bar, change the **Name**, choose **Save**. Names are not case sensitive and must be unique |
+| **Duplicate** | Opens an unsaved copy named `<name> copy` (`<name> copy 2` when that is taken) with the same buttons. Choose **Save** to keep it |
+| **Set as default** / **Remove default** | Makes the selected bar the default, the bar shown to every session without its own choice, or clears it |
+| **Delete** | Removes the bar after a confirmation |
+
+Deleting a bar that sessions use as their own choice names those sessions and asks what they show instead: **Use default** or another bar. Deleting the default bar leaves no default; the panel then shows the first bar by name. The panel updates when you close the dialog
+
+## Editing the buttons of a bar
+
+Select a bar in the **Button bar** tab and use the **Buttons** list below its name. A bar holds at most 64 buttons. Each row has
+
+- a **Label** of 1 to 40 characters without control characters. Two buttons may share a label
+- a kind, **Send text** or **Run script**
+- for **Send text**, the text to send, written in the syntax of [What a button string can contain](#what-a-button-string-can-contain). It holds at most 4096 bytes. For **Run script**, a script chosen from your script library
+- **Up**, **Down** and **Remove**, which move the button one place or delete it
+
+**Add button** appends a row. Nothing is stored until you choose **Save**, and Escape asks before dropping changes
+
+The text is checked while you type. A mistake is shown under the row in words, for example ``The text is not valid: unknown escape `\q` ``, and the bar cannot be saved until it is fixed. A `{vault:...}` token is checked for its form only, because the vault may be locked. Under a valid text a line `Sends: ...` shows the result with variables and keys by their names, for example `Sends: ping <ask Address>\r`. It never resolves a variable or reads the vault
+
+A script must be in the scripts folder when you open the dialog, the same rule an import applies. A script that is not there (for example one you deleted after assigning it) is reported as `The script ... is not in the script library`, and the bar cannot be saved until you pick another script or switch the button to **Send text**. Add scripts in the Scripts panel, then reopen the dialog
+
+The keyboard reaches every control with Tab, in reading order. After **Up** or **Down** the focus stays on the button you moved, and after **Remove** it stays at the same place in the list. Enter saves the bar, as in the other tabs
+
 ## What a button string can contain
 
 | Syntax | Meaning |
@@ -73,7 +108,7 @@ A quick connect session has no override, so it always shows the default bar. Ass
 | `{prompt:Label}` `{prompt:Label\|default}` | Asks once per click. Answers are inserted as plain text |
 | `{vault:<credential id>}` | The password of a [vault](vault.md) credential, never logged |
 
-Anything else in braces, an unknown escape or a stray brace is rejected when the bar is imported, so a typo cannot send literal text to a device. A string with a delay is sent in pieces, each resolved when it is written. If a variable is not available for the session, nothing is sent and the panel says so, for example `host is not available for this session`
+Anything else in braces, an unknown escape or a stray brace is rejected when the bar is imported or saved, so a typo cannot send literal text to a device. A string with a delay is sent in pieces, each resolved when it is written. If a variable is not available for the session, nothing is sent and the panel says so, for example `host is not available for this session`
 
 A script button names a library script by its path below the scripts folder, for example `action = { RunScriptHook = 'network/backup.lua' }`. Clicking it starts the script in the [Scripts panel](scripting.md). A bar whose script hook names no library script is refused as a whole on import
 
@@ -85,10 +120,12 @@ A script button names a library script by its path below the scripts folder, for
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "No button bars yet. Copy an exported bar and use Import." | Nothing imported | Copy bar text to the clipboard and choose **Import** |
+| "No button bars yet. Use Edit bars to create one, or copy an exported bar and use Import." | No bar exists | Choose **Edit bars...** to create one, or copy bar text to the clipboard and choose **Import** |
 | "The clipboard has no text to import" | Empty clipboard | Copy the bar text first |
 | "Not a button bar file: ..." | The text is not valid bar TOML, or a string does not parse | Fix the line the message names |
 | "Button bar file format N is not supported" | Wrong `format` | Use `format = 1` |
-| Buttons are greyed out | The target is not a connected terminal session | Select a connected tab, or choose a group in **Send to** |
+| Buttons are greyed out | The target is not a connected terminal session or VNC tab | Select a connected tab, or choose a group in **Send to** |
 | "No session of the group is open" | None of the group's saved sessions has an open tab | Connect to a session of the group |
+| "Button N (label): The text is not valid: ..." when saving | The text of that button has a mistake | Fix the text the message names |
+| "Button N (label): The script ... is not in the script library" when saving | The script was removed or renamed | Pick another script, or put it back in the scripts folder and reopen the dialog |
 | "Not imported: button ... runs the script hook ..., which is not available" | The script is not in the library | Put it in the scripts folder, press **Refresh** in the Scripts panel, then import again |

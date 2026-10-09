@@ -482,6 +482,42 @@ mod tests {
     }
 
     #[test]
+    fn indicators_widen_their_tab_and_revealing_it_still_shows_the_whole_tab() {
+        let tracker = LiveTracker::default();
+        let mut tile = crowded(&tracker, 40);
+        let pane = pane();
+        let far = tile.tabs()[29].id();
+        let shown = |tile: &Tile| {
+            let ctx = BarContext {
+                focused: false,
+                dragging: false,
+                hover_slot: None,
+                renaming: None,
+            };
+            let mut probe = Probe::new(tab_bar(pane, tile, &ctx));
+            let before = placement(&mut probe, pane, far);
+            probe.apply(TabScroll::reveal(pane, far));
+            (before, placement(&mut probe, pane, far))
+        };
+        let (plain, _) = shown(&tile);
+
+        assert!(tile.ring_bell(far));
+        tile.tabs_mut()[29].set_broadcast_member(true);
+        tile.tabs_mut()[29].set_host_title(Some("build"));
+        let (marked, after) = shown(&tile);
+
+        let width = |placement: &Placement| placement.slot.end - placement.slot.start;
+        assert!(
+            width(&marked) > width(&plain) + 20.0,
+            "the glyphs and the title widen the tab: {plain:?} then {marked:?}"
+        );
+        assert!(
+            after.slot.start >= after.offset && after.slot.end <= after.offset + after.viewport,
+            "the whole tab is in view: {after:?}"
+        );
+    }
+
+    #[test]
     fn revealing_a_tab_already_in_view_runs_no_scroll() {
         let tracker = LiveTracker::default();
         let tile = crowded(&tracker, 40);

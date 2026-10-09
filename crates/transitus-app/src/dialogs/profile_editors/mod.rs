@@ -3,14 +3,13 @@
 //!
 //! # Layout of the code
 //!
-//! - [`kind`] is what the shell needs to know about a profile type ([`kind::ProfileKind`]) and
-//!   the store it reads and writes, including the delete guard;
-//! - [`defaults`] is which profile of each type is the default (a small trait, and a file behind
-//!   it until `UserSettings` has the fields; see that module's docs);
+//! - [`kind`] and [`defaults`] re-export `transitus_core::profiles`, where the profile types
+//!   ([`kind::ProfileKind`]), their store with the delete guard and the default of each type
+//!   live, so the automation API works on the same code;
 //! - [`shell`] is the state and view shared by every type: the list, name, save, delete,
 //!   set-as-default and the unsaved-changes prompt, generic over [`shell::ProfileEditor`];
-//! - [`color`], [`highlight`], [`keepalive`] and [`ssh_config`] are the per-type editors;
-//!   [`color_import`] reads scheme files for [`color`];
+//! - [`color`], [`highlight`], [`keepalive`], [`ssh_config`] and [`button_bar`] are the per-type
+//!   editors; [`color_import`] reads scheme files for [`color`];
 //! - this file is the thin iced shell: [`ProfileEditors`] owns the open dialog and draws it as a
 //!   modal over the app.
 //!
@@ -19,6 +18,8 @@
 //! `App::view` draws [`toolbar`] next to the navigation buttons and wraps the whole window with
 //! [`ProfileEditors::overlay`]; the dialog's messages come back through
 //! `Message::ProfileEditors`. Saving needs no message elsewhere: the stores are the hand-off.
+//! Just before it sends `Message::Open`, the app gives the dialog the names of the script
+//! library ([`ProfileEditors::set_scripts`]), which the button bar editor checks hooks against.
 //!
 //! # Keyboard
 //!
@@ -30,8 +31,8 @@
 //!
 //! # Adding a profile type (as the SSH algorithm profile, 5-15, did)
 //!
-//! 1. Implement [`kind::ProfileKind`] for the type (`SshConfigProfile` has it, including the
-//!    session reference the delete guard follows).
+//! 1. Implement [`kind::ProfileKind`] for the type in `transitus_core::profiles` (`SshConfigProfile`
+//!    has it, including the session reference the delete guard follows).
 //! 2. Write an editor implementing [`shell::ProfileEditor`] in its own file, declare it here.
 //! 3. Add one line to the `profile_types!` list below, and the strings the compiler asks for
 //!    (`strings::profile_type_label` matches on [`ProfileType`] without a wildcard).
@@ -41,6 +42,7 @@
 //! The rendering of colors and highlights in sessions (4-2, 3-4, 5-11), which read the defaults
 //! chosen here; per-session profile selectors (4-8), which only offer what is stored here.
 
+pub mod button_bar;
 pub mod color;
 pub mod color_import;
 pub mod defaults;
@@ -52,6 +54,7 @@ pub mod ssh_config;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, row, space, text};
@@ -120,9 +123,18 @@ macro_rules! profile_types {
         }
 
         impl Open {
-            fn new(ty: ProfileType, data_dir: &Path) -> io::Result<Self> {
+            fn new(ty: ProfileType, data_dir: &Path, scripts: &Arc<[String]>) -> io::Result<Self> {
                 match ty {
-                    $(ProfileType::$variant => Ok(Self::$variant(Box::new(Pane::open(data_dir)?))),)+
+                    $(ProfileType::$variant => {
+                        Ok(Self::$variant(Box::new(Pane::open(data_dir, Arc::clone(scripts))?)))
+                    })+
+                }
+            }
+
+            /// The control the open editor wants focused after the last edit, once.
+            fn take_focus(&mut self) -> Option<Id> {
+                match self {
+                    $(Self::$variant(pane) => pane.take_focus(),)+
                 }
             }
 
@@ -184,6 +196,7 @@ profile_types! {
     Highlight => highlight::HighlightEditor,
     Keepalive => keepalive::KeepaliveEditor,
     SshConfig => ssh_config::SshConfigEditor,
+    ButtonBar => button_bar::ButtonBarEditor,
 }
 
 enum State {
@@ -202,6 +215,8 @@ struct Dialog {
 #[derive(Default)]
 pub struct ProfileEditors {
     data_dir: Option<PathBuf>,
+    /// The names of the library scripts a button can run, as of the last [`Self::set_scripts`].
+    scripts: Arc<[String]>,
     dialog: Option<Dialog>,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
@@ -213,11 +228,17 @@ impl ProfileEditors {
         self.data_dir = Some(data_dir.to_owned());
     }
 
+    /// Sets the names of the library scripts a button bar may run, for the types opened from now
+    /// on; the app calls it just before it opens the dialog.
+    pub fn set_scripts(&mut self, names: Vec<String>) {
+        self.scripts = names.into();
+    }
+
     fn open_type(&self, ty: ProfileType) -> State {
         let Some(dir) = self.data_dir.as_deref() else {
             return State::Failed(strings::PROFILES_STORE_UNAVAILABLE.to_owned());
         };
-        match Open::new(ty, dir) {
+        match Open::new(ty, dir, &self.scripts) {
             Ok(open) => State::Ready(open),
             Err(reason) => State::Failed(strings::profile_store_unavailable(&reason.to_string())),
         }
@@ -260,7 +281,10 @@ impl ProfileEditors {
                 self.leave(Some(ty));
             }
             Message::Close => self.leave(None),
-            message => self.forward(message),
+            message => {
+                self.forward(message);
+                focus = self.edit_focus();
+            }
         }
         if was_open && self.dialog.is_none() {
             return self.restore.restore();
@@ -273,6 +297,20 @@ impl ProfileEditors {
             focus = iced::widget::operation::focus(shell::SAVE_ID);
         }
         focus
+    }
+
+    /// Focuses the control the open editor asked for after its last edit (a button bar row that
+    /// moved).
+    fn edit_focus(&mut self) -> Task<Message> {
+        match self.dialog.as_mut() {
+            Some(Dialog {
+                state: State::Ready(open),
+                ..
+            }) => open
+                .take_focus()
+                .map_or_else(Task::none, iced::widget::operation::focus),
+            _ => Task::none(),
+        }
     }
 
     /// Whether the open type shows a discard or delete question.
@@ -444,7 +482,7 @@ pub fn toolbar<'a>() -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::{ColorProfile, HighlightProfile, KeepaliveProfile};
+    use transitus_core::model::{ButtonBar, ColorProfile, HighlightProfile, KeepaliveProfile};
 
     use super::color::{self as color_editor, Slot};
     use super::defaults::{DefaultProfiles, FileDefaults};
@@ -659,6 +697,62 @@ mod tests {
         assert!(!color_shell(&editors).is_new());
     }
 
+    /// A new bar named "Ops" with one button that runs `backup.lua`, saved.
+    fn save_script_bar(editors: &mut ProfileEditors) {
+        use button_bar::{Edit, Kind};
+
+        for message in [
+            ShellMessage::New,
+            ShellMessage::Name("Ops".to_owned()),
+            ShellMessage::Edit(Edit::AddButton),
+            ShellMessage::Edit(Edit::Label(0, "Backup".to_owned())),
+            ShellMessage::Edit(Edit::Kind(0, Kind::Script)),
+            ShellMessage::Edit(Edit::Hook(0, "backup.lua".to_owned())),
+            ShellMessage::Save,
+        ] {
+            let _ = editors.update(Message::ButtonBar(message));
+        }
+    }
+
+    fn stored_bars(dir: &tempfile::TempDir) -> usize {
+        ProfileStore::<ButtonBar>::open(dir.path())
+            .expect("open")
+            .list()
+            .expect("list")
+            .len()
+    }
+
+    #[test]
+    fn the_scripts_given_before_opening_decide_which_hooks_a_bar_may_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        save_script_bar(&mut editors);
+        assert_eq!(stored_bars(&dir), 0, "the library had no such script");
+
+        editors.set_scripts(vec!["backup.lua".to_owned()]);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        save_script_bar(&mut editors);
+        assert_eq!(stored_bars(&dir), 1);
+    }
+
+    #[test]
+    fn an_edit_that_moves_a_button_row_asks_for_focus_and_typing_does_not() {
+        use button_bar::Edit;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+        let mut edit = |edit| editors.update(Message::ButtonBar(ShellMessage::Edit(edit)));
+
+        assert_eq!(edit(Edit::AddButton).units(), 1, "the new label");
+        assert_eq!(edit(Edit::AddButton).units(), 1);
+        assert_eq!(edit(Edit::Label(1, "x".to_owned())).units(), 0);
+        assert_eq!(edit(Edit::MoveUp(1)).units(), 1, "the moved row");
+        assert_eq!(edit(Edit::RemoveButton(0)).units(), 1);
+    }
+
     // ---- keyboard (12-42) ----
 
     use iced::keyboard::key::Named;
@@ -833,6 +927,61 @@ mod tests {
             editors.update(Message::Close).units(),
             0,
             "nothing remembered, nothing to focus"
+        );
+    }
+
+    #[test]
+    fn the_button_bar_tab_creates_a_bar_and_enter_saves_it_from_the_keyboard() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        assert!(matches!(editors.open(), Some(Open::ButtonBar(_))));
+        assert!(
+            view(&editors).tap(Named::Enter).is_empty(),
+            "no bar open: nothing to save"
+        );
+
+        let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+        let sent = view(&editors).tap(Named::Enter);
+        assert_eq!(names(&sent), ["ButtonBar(Save)"]);
+        apply(&mut editors, sent);
+
+        let store = ProfileStore::<ButtonBar>::open(dir.path()).expect("open");
+        assert_eq!(
+            store.list().expect("list").len(),
+            1,
+            "saved from the keyboard"
+        );
+    }
+
+    #[test]
+    fn on_the_button_bar_tab_tab_reaches_duplicate_between_set_as_default_and_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::ButtonBar));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::New));
+        let _ = editors.update(Message::ButtonBar(ShellMessage::Save));
+        let id = ProfileStore::<ButtonBar>::open(dir.path())
+            .expect("open")
+            .list()
+            .expect("list")[0]
+            .id;
+        let _ = editors.update(Message::ButtonBar(ShellMessage::Select(id)));
+        let mut ui = view(&editors);
+
+        let count = ui.focusables().len();
+        // 5 tabs, "New", one list entry, the name field, Save, set-as-default, Duplicate,
+        // Delete, Close.
+        assert!(count >= 13, "found {count} focusable controls");
+        let mut seen = Vec::new();
+        for _ in 0..count {
+            ui.tab();
+            seen.push(ui.focused_position().expect("something has focus"));
+        }
+        assert_eq!(
+            seen,
+            (0..count).collect::<Vec<_>>(),
+            "in order, none skipped"
         );
     }
 

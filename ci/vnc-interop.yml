@@ -1,9 +1,11 @@
 # VNC interop tests (7-10): runs the `transitus-rfb` end-to-end tests against real VNC servers
-# started as job services, and builds the two test-server images of our own.
+# started as job services, and builds the three test-server images of our own.
 #
 # Servers (all CI-internal, test-only credentials, never exposed outside the job network):
 #   tigervnc  ghcr.io/dtinth/xtigervnc-docker (Xtigervnc 1.x, Debian 11): security type None only
-#   x11vnc    ci/vnc-x11vnc.Dockerfile: 5900 classic VNC auth, 5901 VeNCrypt (TLS)
+#   tigervnc-auth  ci/vnc-tigervnc.Dockerfile (Xvnc 1.12, Debian 12): 5900 classic VNC auth; it
+#             reports itself as `tigervnc` in TRANSITUS_VNC_SERVER
+#   x11vnc   ci/vnc-x11vnc.Dockerfile: 5900 classic VNC auth, 5901 VeNCrypt (TLS)
 #   wayvnc    ci/vnc-wayvnc.Dockerfile: 5900 None (head 1), 5901 VeNCrypt (TLS + Plain),
 #             5902 None (head 2, the second output of a two-head sway)
 #
@@ -27,24 +29,26 @@
 #
 # --- Images and digest pins ---------------------------------------------------------------------
 # Every service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never
-# by a floating tag. The two own images are built and pushed by `vnc-image:*` below; those jobs
+# by a floating tag. The three own images are built and pushed by `vnc-image:*` below; those jobs
 # only run when the matching Dockerfile changes (default branch, or manually on a merge request)
 # and print the pushed digest. Updating the pins is a deliberate, reviewed commit: copy the printed
-# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE.
+# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE / CI_VNC_TIGERVNC_AUTH_IMAGE.
 #
-# The current pins were built locally from these Dockerfiles and pushed on 2026-10-02.
+# The x11vnc and wayvnc pins were built locally from these Dockerfiles and pushed on 2026-10-02.
+# The tigervnc-auth pin was built and pushed by `vnc-image:tigervnc` on 2026-10-08.
 
 variables:
   CI_VNC_TIGERVNC_IMAGE: "ghcr.io/dtinth/xtigervnc-docker@sha256:fc44019c8ea34916590ca76e8fd76c15e066fac27b6f013aefe4ce40cd34d94e" # tag `main`, checked 2026-09-29
   CI_VNC_X11VNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-x11vnc@sha256:ea9b516de1eac0fe1caafb66105fb5fbab37332ea29e3613f2f93e88f7eb99df" # tag 2026-10-02
   CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:956f42e97147790ef1328ff0ff0d64cb10b0f29dad85f743c59f223b6ed9bb2c" # tag 2026-10-02
-  # Image used to build the two test-server images (Quay, not Docker Hub), digest of the
+  CI_VNC_TIGERVNC_AUTH_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-tigervnc@sha256:8a161fc6b86c001968d3a7abe8f113e1c2a5f690fba50732b4ebc384df5a00b5" # built 2026-10-08
+  # Image used to build the three test-server images (Quay, not Docker Hub), digest of the
   # `v1.43.4-immutable` tag checked 2026-09-29.
   CI_VNC_BUILDAH_IMAGE: "quay.io/buildah/stable@sha256:6f237dd57d662fe3e86e6d5cae018585173913783d3a4480d729fc8b92247487"
 
 # --- interop jobs ------------------------------------------------------------------------------
 
-# Shared by the three servers. A job sets VNC_SERVER, VNC_ALIAS (service host name) and
+# Shared by the servers. A job sets VNC_SERVER, VNC_ALIAS (service host name) and
 # VNC_CASES, and declares its own `services:` (a service name can be a variable, but the alias
 # has to sit beside it).
 .vnc_interop:
@@ -104,6 +108,16 @@ vnc-interop:tigervnc:
     # The image runs Xtigervnc with `-SecurityTypes None` at its default 1280x800.
     VNC_CASES: "none:5900:1280x800"
 
+vnc-interop:tigervnc-auth:
+  extends: .vnc_interop
+  services:
+    - name: $CI_VNC_TIGERVNC_AUTH_IMAGE
+      alias: tigervnc-auth
+  variables:
+    VNC_SERVER: tigervnc
+    VNC_ALIAS: tigervnc-auth
+    VNC_CASES: "vncauth:5900:1280x800"
+
 vnc-interop:x11vnc:
   extends: .vnc_interop
   services:
@@ -155,8 +169,22 @@ vnc-interop:wayvnc:
       - vnc-digests/
     expire_in: 30 days
 
-# The two build jobs run only when their own Dockerfile changes: automatically on the default
+# The build jobs run only when their own Dockerfile changes: automatically on the default
 # branch, manually on a merge request (to try a change without merging it).
+vnc-image:tigervnc:
+  extends: .vnc_image
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - ci/vnc-tigervnc.Dockerfile
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/vnc-tigervnc.Dockerfile
+      when: manual
+      allow_failure: true
+  variables:
+    VNC_IMAGE_NAME: tigervnc
+
 vnc-image:x11vnc:
   extends: .vnc_image
   rules:

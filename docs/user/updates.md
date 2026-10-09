@@ -60,9 +60,9 @@ If an install fails part way, Transitus undoes the change. If it cannot fully un
 
 ## Notify or automatic
 
-The default is notify: Transitus tells you about a new version and installs nothing until you say so. In **Settings**, **Update mode** can be set to **Automatic: install in a daily window** (default 02:00 to 04:00, local time, the same window every day), unless an administrator manages it. In automatic mode Transitus installs only
+The default is notify: Transitus tells you about a new version and installs nothing until you say so. In **Settings**, **Update mode** can be set to **Automatic: install in a daily window** (default 02:00 to 04:00, local time, every day), unless an administrator manages it. **Install window days** limits the window to the days you tick (at least one stays ticked). A window that runs past midnight belongs to the day it starts on: a Saturday 23:00 to 02:00 window also covers Sunday until 02:00 even when Sunday is not ticked. In automatic mode Transitus installs only
 
-- inside the daily window, and
+- inside the window on one of the ticked days, and
 - while no session is open. If an update comes due while you are connected, it waits until you close your last session, even if the window has ended by then, or until the next start
 
 Versions you skipped or postponed, and versions that failed to start before, are never installed unattended

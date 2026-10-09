@@ -30,7 +30,7 @@ pub const MANIFEST_MARKER: &str = "transitus:capabilities";
 ///
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
-/// `tabs:read`, `tabs:write`, `vault:list`); every method but `api.version` needs the scope
+/// `profiles:write`, `tabs:read`, `tabs:write`, `vault:list`); every method but `api.version` needs the scope
 /// [`Scope::required_for`] names. No `api` key grants no scope. The decision, and what the
 /// scopes do not contain:
 /// - Default none, like Python: an API call is reach (`sessions.create` plus `sessions.connect`
@@ -339,6 +339,11 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::MoveFolder(_)
         | R::DeleteFolder(_)
         | R::ListProfiles(_)
+        | R::GetProfile(_)
+        | R::CreateProfile(_)
+        | R::UpdateProfile(_)
+        | R::DeleteProfile(_)
+        | R::SetDefaultProfile(_)
         | R::ListTabs(_)
         | R::Disconnect(_)
         | R::SendText(_)

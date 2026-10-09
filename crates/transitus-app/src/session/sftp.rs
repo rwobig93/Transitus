@@ -15,8 +15,9 @@
 //!    [`TransferMode`] asks for registered on it (`transitus_ssh::scp::prepare_transfers`), and an
 //!    `SftpSession` on a new channel for the browse panes.
 //! 2. [`SessionSftp::on_message`] opens the panel through [`SftpHost`]. A server without the
-//!    `sftp` subsystem, or a connection that ended or was replaced while opening, opens no panel;
-//!    the former shows a notice, and the session is never touched either way.
+//!    `sftp` subsystem opens the panel with typed remote paths when the transfer mode allows SCP
+//!    (and a notice otherwise); a connection that ended or was replaced while opening opens no
+//!    panel, and the session is never touched either way.
 //! 3. The panel closes (its transfers are cancelled and its channel released) when the user
 //!    presses "Close SFTP", when its tab closes ([`SessionSftp::close`], called next to
 //!    `Sessions::close` on every `TabClosed`), and when the connection ends or is replaced by a
@@ -34,15 +35,16 @@ use iced::Task;
 use tokio::runtime::Handle;
 use transitus_core::model::TransferMode;
 use transitus_ssh::client::SshClient;
+use transitus_ssh::error::SshError;
 use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
-use transitus_ssh::sftp::SftpSession;
+use transitus_ssh::sftp::{SftpError, SftpSession};
 use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
 
 use super::Sessions;
 use super::status_bar::clean_remote_text;
 use crate::app;
 use crate::panels::Panels;
-use crate::panels::sftp_panel::{OpenSpec, SftpHost, SftpKey};
+use crate::panels::sftp_panel::{OpenSpec, SftpHost, SftpKey, TypedSpec};
 use crate::strings;
 use crate::workspace::TabId;
 
@@ -66,8 +68,8 @@ pub struct SessionSftp {
 /// What an [`OpenJob`] opened.
 #[derive(Clone)]
 pub struct Ready {
-    /// Browses the server (SCP cannot list folders, so every panel needs SFTP for this).
-    sftp: Arc<SftpSession>,
+    /// Browses the server; `None` when it has no SFTP and only SCP is left (typed paths).
+    sftp: Option<Arc<SftpSession>>,
     queue: TransferQueue,
     /// What the queue's backend speaks: the session's transfer mode, as prepared.
     protocol: TransferProtocol,
@@ -115,10 +117,11 @@ impl OpenJob {
 /// Registers the transfer backend `mode` asks for and opens the SFTP the panel browses with.
 ///
 /// The browse panes and the transfer planning (`plan_upload`, `plan_download`) list and stat the
-/// server over SFTP, and SCP has no listing, so a panel always needs an SFTP session: in
-/// [`TransferMode::Scp`] it is opened here for browsing only and the queue gets only the SCP
-/// backend, so the bytes still move over SCP. When SFTP is refused after `prepare_transfers`
-/// fell back to SCP there is nothing to browse with, and no panel opens.
+/// server over SFTP, and SCP has no listing: in [`TransferMode::Scp`] SFTP is opened here for
+/// browsing only and the queue gets only the SCP backend, so the bytes still move over SCP.
+/// When the server refuses the `sftp` subsystem and SCP is what the mode allows (a fall back,
+/// or [`TransferMode::Scp`]) there is nothing to browse with, and `sftp` is `None`: the panel
+/// then takes typed remote paths.
 async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
     let queue = TransferQueue::new(Handle::current());
     let setup = prepare_transfers(client, mode, &queue, ScpOptions::default())
@@ -131,13 +134,13 @@ async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
             )),
         })?;
     let sftp = match setup.sftp {
-        Some(sftp) => sftp,
-        None if setup.fell_back => return Err(strings::SESSION_SFTP_FELL_BACK.to_owned()),
-        None => Arc::new(
-            SftpSession::open(client)
-                .await
-                .map_err(|err| sftp_unavailable(&err))?,
-        ),
+        Some(sftp) => Some(sftp),
+        None if setup.fell_back => None,
+        None => match SftpSession::open(client).await {
+            Ok(sftp) => Some(Arc::new(sftp)),
+            Err(SftpError::Ssh(SshError::ChannelRequestRefused("sftp"))) => None,
+            Err(err) => return Err(sftp_unavailable(&err)),
+        },
     };
     Ok(Ready {
         sftp,
@@ -244,17 +247,32 @@ impl SessionSftp {
                 return Task::none();
             }
         };
-        let spec = OpenSpec {
-            key: key.clone(),
-            session_name: sessions
-                .spec(tab)
-                .map_or_else(String::new, |spec| spec.title.clone()),
-            remote: ready.sftp,
-            queue: ready.queue,
-            protocol: ready.protocol,
-            local_start: None,
+        let session_name = sessions
+            .spec(tab)
+            .map_or_else(String::new, |spec| spec.title.clone());
+        let opened = match ready.sftp {
+            Some(remote) => host.open_for_session(
+                panels,
+                OpenSpec {
+                    key: key.clone(),
+                    session_name,
+                    remote,
+                    queue: ready.queue,
+                    protocol: ready.protocol,
+                    local_start: None,
+                },
+            ),
+            None => host.open_typed_for_session(
+                panels,
+                TypedSpec {
+                    key: key.clone(),
+                    session_name,
+                    queue: ready.queue,
+                    local_start: None,
+                },
+            ),
         };
-        match host.open_for_session(panels, spec) {
+        match opened {
             Ok(task) => {
                 self.open.insert(tab, Panel { key, client });
                 task

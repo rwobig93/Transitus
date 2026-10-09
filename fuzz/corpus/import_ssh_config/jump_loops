@@ -1,0 +1,9 @@
+0Host a
+  ProxyJump b
+Host b
+  ProxyJump a
+Host c
+  ProxyJump c,a
+Host d
+  ProxyJump x@c:2222,[::1]:22
+  ProxyCommand none

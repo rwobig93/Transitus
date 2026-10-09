@@ -53,9 +53,10 @@
     },
     "missing-user-entrypoint": {
       "disposition": "accept",
-      "reason": "CI-only test-server images (xrdp, wayvnc, x11vnc) that need root to start their servers; never shipped",
+      "reason": "CI-only test-server images (xrdp, wayvnc, x11vnc, tigervnc) that need root to start their servers; never shipped",
       "files": {
         "ci/rdp-xrdp.Dockerfile": 1,
+        "ci/vnc-tigervnc.Dockerfile": 1,
         "ci/vnc-wayvnc.Dockerfile": 1,
         "ci/vnc-x11vnc.Dockerfile": 1
       }
@@ -69,9 +70,9 @@
     },
     "temp-dir": {
       "disposition": "accept",
-      "reason": "three unit tests, and the Python run directory (random name, 0700, create-new)",
+      "reason": "five unit tests, and the Python run directory (random name, 0700, create-new)",
       "files": {
-        "crates/transitus-app/src/dialogs/session_editor/protocol_tabs.rs": 1,
+        "crates/transitus-app/src/dialogs/session_editor/protocol_tabs.rs": 3,
         "crates/transitus-core/src/logging/init.rs": 1,
         "crates/transitus-script/src/python/run_dir.rs": 1,
         "crates/transitus-update/src/install/msi.rs": 1
@@ -82,9 +83,10 @@
       "informational": true,
       "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
+        "crates/transitus-app/src/keyboard_layout/windows.rs": 2,
         "crates/transitus-app/src/monitors/windows.rs": 5,
         "crates/transitus-app/src/os_contrast/windows.rs": 2,
-        "crates/transitus-rdp/src/channels/drive/windows.rs": 6,
+        "crates/transitus-rdp/src/channels/drive/windows.rs": 7,
         "crates/transitus-script/src/host/process_tree/windows.rs": 12,
         "crates/transitus-script/src/python/limits_unix.rs": 1,
         "crates/transitus-script/src/python/limits_windows.rs": 6,

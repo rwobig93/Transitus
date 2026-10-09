@@ -410,6 +410,27 @@ impl RemoteFs for MemoryFs {
         })
     }
 
+    fn remove_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move {
+            let path = normalize(path);
+            let mut tree = self.lock();
+            match tree.nodes.get(&path) {
+                Some(Node::Dir { .. }) => {}
+                Some(_) => return Err(SftpError::Protocol(format!("`{path}` is not a directory"))),
+                None => return Err(SftpError::NotFound(path)),
+            }
+            if tree
+                .nodes
+                .keys()
+                .any(|child| parent_of(child) == Some(path.as_str()))
+            {
+                return Err(SftpError::Protocol(format!("`{path}` is not empty")));
+            }
+            tree.nodes.remove(&path);
+            Ok(())
+        })
+    }
+
     fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
         Box::pin(async move {
             let (from, to) = (normalize(from), normalize(to));
@@ -527,6 +548,42 @@ mod tests {
 
         assert_eq!(fs.contents("/b").unwrap(), b"1");
         assert!(!fs.exists("/a"));
+    }
+
+    #[tokio::test]
+    async fn remove_dir_takes_only_empty_directories() {
+        let fs = MemoryFs::new();
+        fs.add_dir("/empty");
+        fs.add_file("/full/inner", b"x");
+        fs.add_file("/file", b"x");
+        fs.add_symlink("/link", "/empty");
+
+        fs.remove_dir("/empty").await.unwrap();
+
+        assert!(!fs.exists("/empty"));
+        for path in ["/full", "/file", "/link"] {
+            assert!(
+                matches!(fs.remove_dir(path).await, Err(SftpError::Protocol(_))),
+                "{path}"
+            );
+        }
+        assert!(matches!(
+            fs.remove_dir("/missing").await,
+            Err(SftpError::NotFound(_))
+        ));
+        assert_eq!(fs.paths(), ["/file", "/full", "/full/inner", "/link"]);
+    }
+
+    #[tokio::test]
+    async fn remove_file_takes_a_link_and_leaves_its_target() {
+        let fs = MemoryFs::new();
+        fs.add_file("/target/data", b"x");
+        fs.add_symlink("/link", "/target");
+
+        fs.remove_file("/link").await.unwrap();
+
+        assert!(!fs.exists("/link"));
+        assert_eq!(fs.contents("/target/data").unwrap(), b"x");
     }
 
     #[tokio::test]

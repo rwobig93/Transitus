@@ -208,6 +208,12 @@ pub struct Tab {
     content: Content,
     /// A remote display's protocol chrome (7-14); dropped with the tab.
     chrome: Option<Box<dyn Chrome>>,
+    /// The window title the host set; shown beside the title, never saved.
+    host_title: Option<String>,
+    /// The host rang the bell while the tab was in the background.
+    bell: bool,
+    /// The send panel's current targets include the tab.
+    broadcast_member: bool,
     _live: LiveGuard,
 }
 
@@ -225,6 +231,9 @@ impl Tab {
             session,
             content,
             chrome: None,
+            host_title: None,
+            bell: false,
+            broadcast_member: false,
             _live: tracker.guard(),
         }
     }
@@ -235,6 +244,39 @@ impl Tab {
 
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// The title the host set, when it differs from the tab's own title.
+    pub fn host_title(&self) -> Option<&str> {
+        self.host_title
+            .as_deref()
+            .filter(|host| *host != self.title)
+    }
+
+    /// Sets the title the host reported; control characters are removed and the text is cut to
+    /// [`MAX_HOST_TITLE_CHARS`]. Empty text clears it.
+    pub fn set_host_title(&mut self, title: Option<&str>) {
+        self.host_title = title
+            .map(|title| sanitize_text(title, MAX_HOST_TITLE_CHARS))
+            .filter(|title| !title.is_empty());
+    }
+
+    /// Whether the tab rang the bell in the background and has not been shown since.
+    pub fn bell(&self) -> bool {
+        self.bell
+    }
+
+    pub fn set_bell(&mut self, bell: bool) {
+        self.bell = bell;
+    }
+
+    /// Whether the send panel's current targets include the tab.
+    pub fn broadcast_member(&self) -> bool {
+        self.broadcast_member
+    }
+
+    pub fn set_broadcast_member(&mut self, member: bool) {
+        self.broadcast_member = member;
     }
 
     /// The session key this tab is bound to (opaque to the workspace), if any.
@@ -248,6 +290,16 @@ impl Tab {
 
     pub fn content_mut(&mut self) -> &mut Content {
         &mut self.content
+    }
+
+    /// Swaps a placeholder's content for `content`; false (and `content` is dropped) when the
+    /// tab shows anything else, so a live terminal or display is never replaced.
+    pub fn replace_placeholder(&mut self, content: Content) -> bool {
+        let placeholder = matches!(self.content, Content::Placeholder { .. });
+        if placeholder {
+            self.content = content;
+        }
+        placeholder
     }
 
     /// The name stored in the saved layout: the chrome's, else the content's.
@@ -287,6 +339,11 @@ impl Tab {
         let chrome = (chrome.as_mut() as &mut dyn Any).downcast_mut::<T>()?;
         Some((display, chrome))
     }
+
+    /// The chrome of a remote display tab when it is a `T`.
+    pub fn chrome_as<T: Chrome>(&self) -> Option<&T> {
+        (self.chrome.as_deref()? as &dyn Any).downcast_ref::<T>()
+    }
 }
 
 impl std::fmt::Debug for Tab {
@@ -301,6 +358,9 @@ impl std::fmt::Debug for Tab {
 
 /// Longest tab title or tile label, in characters.
 pub const MAX_TITLE_CHARS: usize = 100;
+
+/// Longest window title a host can show on a tab, in characters.
+pub const MAX_HOST_TITLE_CHARS: usize = 64;
 
 /// Removes control characters (a title or label may come from a file or a remote peer) and
 /// cuts the text to `max` characters.
@@ -362,8 +422,59 @@ mod tests {
         assert_eq!(tab.title().chars().count(), MAX_TITLE_CHARS);
     }
 
+    fn tab_titled(title: &str) -> Tab {
+        Tab::new(&LiveTracker::default(), title, None, placeholder("x"))
+    }
+
+    #[test]
+    fn a_host_title_is_cleaned_capped_and_cleared() {
+        let mut tab = tab_titled("router");
+        assert_eq!(tab.host_title(), None);
+
+        tab.set_host_title(Some("\x1b[31m user@host:\r\n~ \x07"));
+        assert_eq!(tab.host_title(), Some("[31m user@host:~"));
+
+        tab.set_host_title(Some(&"y".repeat(200)));
+        assert_eq!(
+            tab.host_title().map(|title| title.chars().count()),
+            Some(MAX_HOST_TITLE_CHARS)
+        );
+
+        tab.set_host_title(Some("\x07 "));
+        assert_eq!(tab.host_title(), None, "nothing printable is no title");
+
+        tab.set_host_title(Some("shell"));
+        tab.set_host_title(None);
+        assert_eq!(tab.host_title(), None);
+    }
+
+    #[test]
+    fn a_host_title_equal_to_the_tab_title_is_not_repeated() {
+        let mut tab = tab_titled("router");
+        tab.set_host_title(Some("router"));
+        assert_eq!(tab.host_title(), None);
+    }
+
     #[test]
     fn a_placeholder_keeps_its_kind() {
         assert_eq!(placeholder("rdp").kind(), "rdp");
+    }
+
+    #[test]
+    fn only_a_placeholder_can_be_replaced_and_it_keeps_its_id_title_and_session() {
+        let tracker = LiveTracker::default();
+        let mut tab = Tab::new(&tracker, "desk", Some("key".into()), placeholder("vnc"));
+        let id = tab.id();
+
+        assert!(tab.replace_placeholder(Content::RemoteDisplay(Box::new(RemoteDisplay::blank()))));
+        assert!(tab.content().display().is_some());
+        assert_eq!(
+            (tab.id(), tab.title(), tab.session()),
+            (id, "desk", Some("key"))
+        );
+
+        assert!(!tab.replace_placeholder(placeholder("other")));
+        assert!(tab.content().display().is_some(), "a live display stays");
+        assert_eq!(tracker.live(), 1);
     }
 }

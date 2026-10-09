@@ -9,9 +9,9 @@ A profile is a named, reusable set of options. Transitus has four kinds: color, 
 | Profile | Can be created and edited | Used when a session connects |
 | --- | --- | --- |
 | SSH algorithms | Yes | Yes. A session picks one, or uses the default, or the built-in **Modern** set |
-| Keepalive | Yes | Yes for the protocol and TCP probes, from the default profile only. There is no per-session choice. The custom keepalive is not sent yet |
-| Color | Yes | Not yet implemented. Terminals take their colors from the app theme (see [Settings](settings.md#theme)) |
-| Highlight | Yes | Not yet implemented. Saved rules are tested in the editor but not applied to live terminals. See [Highlighting](highlighting.md) |
+| Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or uses the default. Serial sessions have no keepalive |
+| Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or follows the app theme. See [Color profiles](#color-profiles) |
+| Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or uses the default, or highlights nothing. See [Highlighting](highlighting.md) |
 
 ## Quickstart: make a keepalive profile the default
 
@@ -36,7 +36,7 @@ Each profile is one TOML file in the data folder under `profiles/color`, `profil
 
 ## SSH algorithm profiles
 
-An SSH algorithm profile fixes which key exchange, host key, cipher and MAC algorithms Transitus offers, in order of preference: the server uses the first one it supports. Compression is a switch. The lists only offer algorithms Transitus can actually negotiate
+An SSH algorithm profile fixes which key exchange, host key, cipher and MAC algorithms Transitus offers, in order of preference: the server uses the first one it supports. Compression is a list too, with `none` as an entry. The lists only offer algorithms Transitus can actually negotiate
 
 New sessions use the built-in **Modern** set. Old network gear sometimes offers only weak algorithms. For those devices create a profile that adds them and turn on **Allow legacy algorithms**:
 
@@ -45,8 +45,10 @@ New sessions use the built-in **Modern** set. Old network gear sometimes offers 
 - Sessions using the profile show a warning in their status bar while open, and again when a legacy algorithm is actually negotiated
 - Transitus never falls back from a strict profile to a weaker one. A connection that fails stays failed
 - Key exchange extension markers (`ext-info`, strict key exchange) are always added by Transitus and cannot be listed
+- The legacy host key algorithm `ssh-rsa` (SHA-1) is only offered to a server while the SSH host key setting allows legacy host key algorithms (refused by default). Otherwise it is left out of the offer, and a profile that lists nothing else fails with a message naming the profile
+- An administrator can forbid every profile that allows legacy algorithms, or limit sessions to a list of profiles ([policy](../admin/policy-reference.md#allowed-ssh-profiles)). A session whose profile is not allowed does not connect and says so; it never switches to another profile
 
-Pick a profile per session on the General tab (**Algorithm profile**), or leave **Use default**. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
+Pick a profile per session on the SSH tab (**Algorithm profile**), or leave **Use default**. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
 
 ## Keepalive profiles
 
@@ -60,13 +62,15 @@ Keepalive stops idle connections from being dropped by firewalls and NAT. A prof
 
 SSH sessions use the protocol probe (`keepalive@openssh.com`) and the TCP probe, and give up when the server stops answering. Telnet sessions use the TCP probe and a Telnet NOP as the protocol probe. If the connection ends because the server stopped answering, the tab says so
 
-The custom keepalive can be edited and saved, but it is not yet implemented in connections: nothing sends the text or keys
+The custom keepalive is written to the session like typed input, only while you are not typing and the host is not sending. SSH sends it through the session channel. Telnet escapes it like typed input, so a carriage return is followed by a NUL unless the connection is in binary mode. A key name the app does not know sends nothing and leaves the connection open
 
 ## Color profiles
 
 A color profile holds the 16 ANSI colors plus background, foreground and cursor. Type each as `#rrggbb`, or choose **Import** and give the path of a scheme file: iTerm2 `.itermcolors`, Windows Terminal JSON or base16 YAML, up to 256 KiB. The preview below the colors is a small terminal showing the result, and an import fills the fields but is only kept when you **Save**
 
-Color profiles are not applied to terminals yet (see [Status](#status))
+A terminal session uses the profile chosen in its **Color profile** field, or the default color profile when it says **Use default**. With neither, or when the chosen profile has been deleted and there is no default, the terminal follows the [app theme](settings.md#theme). The profile colors only apply to that terminal, the rest of the window keeps the theme. The profile is read when the tab opens, so a profile you save later reaches tabs opened afterwards, not the ones already showing. Programs can still change colors with escape sequences while a session runs, and a terminal reset returns to the profile colors
+
+A profile is drawn exactly as you set it, even when its text is hard to read. If the foreground is under 4.5:1 contrast with the background, the selection and cursor colors are chosen for visibility instead of taken from the profile. A high-contrast theme, including the OS high-contrast mode, ignores color profiles so that text stays readable
 
 ## Troubleshooting
 

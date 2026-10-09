@@ -10,12 +10,15 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use transitus_core::storage::{FileLock, LockError, ensure_private_dir};
 use transitus_script::api::{
-    Api, ApiError, ErrorKind, Host, HostFuture, ScreenText, TabId, TabInfo, WaitMatch, WaitPattern,
+    Api, ApiError, ErrorKind, Host, HostFuture, ProfileValidators, ScreenText, TabId, TabInfo,
+    WaitMatch, WaitPattern,
 };
 use transitus_script::python::{PythonConfig, PythonRunner};
 use transitus_script::rpc::{
     Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
 };
+use transitus_ssh::profile::AlgorithmValidator;
+use transitus_term::stored_rules::HighlightValidator;
 
 use crate::exit::{Exit, Failure};
 
@@ -36,6 +39,12 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn profile_validators(&self) -> ProfileValidators {
+        ProfileValidators::default()
+            .with_highlight(HighlightValidator)
+            .with_ssh_config(AlgorithmValidator)
+    }
+
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
         Box::pin(async { Ok(Vec::new()) })
     }

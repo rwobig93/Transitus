@@ -26,7 +26,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Script examples and the Python client](scripting-examples.md) | Worked examples and the `transitus` Python package |
 | [Run scripts from the command line and on a schedule](cli-scheduling.md) | The full guide to the CLI |
 | [Import and export](user/import-export.md) | The engine, its formats and its status |
-| [Credential vault](user/vault.md) | How secrets are protected, and what works today |
+| [Credential vault](user/vault.md) | Creating a vault, managing its credentials, and how secrets are protected |
 | [Settings and data folders](user/settings.md) | The settings screen, themes, where files live, backups |
 | [Updates](user/updates.md) | The update notice, what each button does, install types, automatic mode, going back, `transitus --check-for-updates` |
 
@@ -65,15 +65,12 @@ These parts exist in the code but are not available from the app yet, or are onl
 
 | Area | State |
 | --- | --- |
-| Credential vault | The vault library is complete. The app has no create or unlock flow, so it runs without a vault and asks for passwords when connecting ([Vault](user/vault.md)) |
+| Credential vault | Connections, button bars and scripts use a vault created in the app only after a restart. Changing the master password and rotating the data key have no window yet ([Vault](user/vault.md)) |
 | Export and import | The engine and the SecureCRT, PuTTY and Remmina importers exist. No menu, command or script call reaches them ([Import and export](user/import-export.md)) |
-| Color and highlight profiles | Editable, with a preview and a test box, but not applied to terminals. Terminal colors follow the app theme ([Profiles](user/profiles.md)) |
-| Keepalive | Protocol and TCP probes use the default profile. The custom text or key keepalive is saved but not sent |
-| Forwarding | Port, X11 and agent forwarding are implemented in the SSH engine. No session setting, panel or script call enables them ([Forwarding](user/forwarding.md)) |
-| SCP | A stored `transfer_mode` selects it. The session dialog does not, and the file browser always needs SFTP ([SFTP](user/sftp.md)) |
-| Button bars | No editor. Bars are imported from, and exported to, the clipboard ([Button bars](user/button-bars.md)) |
-| Sessions | No stored SSH user name, no tag editor, no per-session keepalive or color. Session logging has no switch in the window |
-| RDP and VNC | RDP through a jump host or proxy is refused. VNC tabs are not restored with a saved layout, and VNC and RDP tabs are not reached by the send panel or button bars |
+| Forwarding | Sessions start their port, X11 (trusted after a confirmation on every connection) and agent forwarding when they connect. SOCKS forwards that require credentials do not start yet, and no panel or script call changes forwards of a connected session ([Forwarding](user/forwarding.md)) |
+| SCP | The **File transfer** row of the session dialog selects it. A server without SFTP gets a panel with typed remote paths and no listing, new folder, rename, delete or permissions, and no resume ([SFTP](user/sftp.md)) |
+| Sessions | No stored SSH user name, no tag editor, no per-session color. Session logging has no switch in the window |
+| RDP and VNC | VNC tabs are not restored with a saved layout, and RDP tabs are not reached by the send panel or button bars |
 | Settings | The theme choice offers only the built-in themes, and custom themes can only replace those by id |
 | Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. Transitus makes no claim of conformance to any accessibility standard |
 | Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

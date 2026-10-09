@@ -486,6 +486,37 @@ fn unattended_slot_is_enrolled_and_revoked_independently() {
 }
 
 #[test]
+fn slot_has_password_tells_password_slots_from_keyring_slots_while_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    vault_with_entries(dir.path(), 0);
+    let mut vault = Vault::open(dir.path()).expect("open");
+    assert!(vault.slot_has_password(Slot::Interactive).expect("slot"));
+    assert!(matches!(
+        vault.slot_has_password(Slot::Unattended),
+        Err(VaultError::SlotMissing(Slot::Unattended))
+    ));
+
+    let unattended =
+        UnattendedKeyringKek::with_store(Box::new(MemoryKeyring::default()), vault.id());
+    unattended.provision().expect("provision");
+    vault.unlock(&password_kek("master")).expect("unlock");
+    vault.enroll(&unattended).expect("enroll");
+    vault.lock();
+    assert!(!vault.slot_has_password(Slot::Unattended).expect("slot"));
+
+    let keyring_dir = tempfile::tempdir().expect("tempdir");
+    let keyring = memory_keyring_kek(Uuid::new_v4());
+    keyring.provision().expect("provision");
+    let mut keyring_vault = Vault::create(keyring_dir.path(), &keyring).expect("create");
+    keyring_vault.lock();
+    assert!(
+        !keyring_vault
+            .slot_has_password(Slot::Interactive)
+            .expect("slot")
+    );
+}
+
+#[test]
 fn create_refuses_to_overwrite_an_existing_vault() {
     let dir = tempfile::tempdir().expect("tempdir");
     vault_with_entries(dir.path(), 0);
@@ -583,10 +614,54 @@ fn delete_entry_leaves_no_ciphertext_or_backup_behind() {
     };
     assert!(mentions(entry.id) > 1, "re-saves created backups");
 
+    let entries = dir.path().join("entries");
+    let leftover = entries.join(format!(".{}.toml.tmp-Ab12Cd", entry.id.0));
+    fs::copy(entry_file(dir.path(), entry.id), &leftover).expect("leftover temp file");
+    let other = entries.join(format!(".{}.toml.tmp-Ab12Cd", kept.id.0));
+    fs::copy(entry_file(dir.path(), kept.id), &other).expect("leftover temp file");
+
     vault.delete_entry(entry.id).expect("delete");
 
-    assert_eq!(mentions(entry.id), 0);
-    assert_eq!(mentions(kept.id), 1);
+    assert_eq!(
+        mentions(entry.id),
+        0,
+        "file, backups and temp file are gone"
+    );
+    assert_eq!(mentions(kept.id), 2, "another entry's files are left alone");
+}
+
+#[test]
+fn a_delete_that_cannot_remove_a_backup_leaves_the_entry_listed_and_deletable_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut vault = Vault::create(dir.path(), &password_kek("master")).expect("create");
+    let entry = password_entry("to-delete");
+    for _ in 0..2 {
+        vault.put_entry(&entry).expect("put");
+    }
+    // A directory under a backup's name cannot be unlinked as a file.
+    let stuck = dir
+        .path()
+        .join("entries")
+        .join(".backups")
+        .join(format!("{}.{:020}-stuck.toml", entry.id.0, 1));
+    fs::create_dir(&stuck).expect("stuck backup");
+    fs::write(stuck.join("keep"), "x").expect("fill");
+
+    assert!(vault.delete_entry(entry.id).is_err());
+    assert_eq!(
+        vault.list_entries().expect("list"),
+        [entry.id],
+        "still listed"
+    );
+    assert!(vault.get_entry(entry.id).is_ok());
+
+    fs::remove_dir_all(&stuck).expect("unstick");
+    vault.delete_entry(entry.id).expect("retry");
+    let remaining = files_under(&dir.path().join("entries"))
+        .into_iter()
+        .filter(|file| file.to_string_lossy().contains(&entry.id.0.to_string()))
+        .count();
+    assert_eq!(remaining, 0);
 }
 
 /// Two vaults using the same OS keyring never share an entry, so moving one vault off the

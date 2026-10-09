@@ -51,10 +51,10 @@ use std::sync::{Mutex, PoisonError};
 
 use iced::theme::Mode;
 use iced::widget::{column, row, space};
-use iced::{Alignment, Element, Length, Subscription, Task, system, time, window};
-use transitus_core::model::CredentialRef;
+use iced::{Alignment, Element, Length, Subscription, Task, system, window};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
+use transitus_ssh::jump::ChainConnector;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_vault::Vault;
 
@@ -64,10 +64,12 @@ use crate::chrome_keys::{self, Chord};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditor};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
+use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::layout::{self, Screen};
 use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
+use crate::panels::send_sink::SendTabs;
 use crate::panels::session_tree::{self, SessionTree};
 use crate::panels::sftp_panel::{self, SftpHost};
 use crate::panels::{self, PanelHost, Panels, Slot};
@@ -75,12 +77,12 @@ use crate::rdp_session::{self, RdpSessions};
 use crate::session::sftp::SessionSftp;
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
-use crate::session_lock::{self, SessionLock};
-use crate::settings_screen::{self, SettingsModel};
+use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, VaultAtStart};
+use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::updates::{self, Updates};
-use crate::widgets::terminal::{Fonts, TerminalTheme};
+use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
 use crate::workspace;
@@ -92,8 +94,15 @@ pub enum Message {
     Layout(layout::Message),
     /// The settings screen.
     Settings(settings_screen::Message),
-    /// Locking the vault on suspend.
+    /// The vault's lock: the periodic check, user activity, the toolbar button and unlock
+    /// requests from connections.
     SessionLock(session_lock::Message),
+    /// The vault unlock dialog.
+    VaultUnlock(vault_unlock::Message),
+    /// The "Create vault" dialog.
+    VaultSetup(vault_setup::Message),
+    /// The credential manager.
+    VaultManager(vault_manager::Message),
     /// The dockable panels: tabs, pin, collapse, resize, shortcuts.
     Panels(panels::Message),
     /// The session tree panel (routed to it by id, see `route_session_tree`).
@@ -135,6 +144,14 @@ pub enum Message {
     Chrome(Option<window::Id>, Chord),
 }
 
+/// Who asked for a connect.
+#[derive(Clone, Copy)]
+enum Initiator {
+    User,
+    /// A script or the local API: never opens the vault unlock dialog.
+    Automation,
+}
+
 /// The application state.
 pub struct App {
     screen: Screen,
@@ -145,6 +162,8 @@ pub struct App {
     system_contrast: SystemContrast,
     /// One clone per terminal; updated whenever the settings change so open terminals follow.
     escape_policy: SharedEscapePolicy,
+    /// Shared with the session terminals, likewise.
+    input_config: SharedInputConfig,
     session_lock: SessionLock,
     /// Panel hosts register here in `with_parts`; see the `panels` module docs.
     panels: Panels<Message>,
@@ -172,11 +191,19 @@ pub struct App {
 }
 
 impl App {
-    /// Loads the settings and themes, and opens the main window.
-    pub fn boot(paths: &AppPaths, vault: Option<Vault>) -> (Self, Task<Message>) {
+    /// Loads the settings and themes, and opens the main window (with the vault unlock dialog
+    /// over it when the vault waits for its master password).
+    pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
         let settings = SettingsModel::load(paths.config_dir());
         let themes = ThemeCatalog::load(paths.config_dir());
-        let (mut app, open) = Self::with_parts(settings, themes, vault);
+        let (mut app, open) = Self::with_parts(settings, themes, vault.vault);
+        if let Some(problem) = vault.problem {
+            app.sessions.notify(strings::vault_open_failed(&problem));
+        }
+        app.session_lock
+            .set_dirs(paths.config_dir(), paths.data_dir(), paths.vault_dir());
+        let open = open.chain(app.session_lock.open_at_start().map(Message::VaultUnlock));
+        let vault_requests = app.session_lock.request_task().map(Message::SessionLock);
         // Panels are registered by now, so the saved layout applies to all of them.
         app.panels.load_persisted(paths.config_dir());
         app.windows.load_persisted(paths.config_dir());
@@ -204,6 +231,7 @@ impl App {
             paths.data_dir(),
             app.settings.effective(),
             app.session_lock.vault(),
+            app.session_lock.unlock_hub(),
         );
         let prompts = app.sessions.prompt_task().map(Message::Session);
         app.rdp.open_system(
@@ -211,6 +239,7 @@ impl App {
             app.session_lock.vault(),
             app.settings.effective().forbid_changed_identity_update,
         );
+        app.rdp.use_chains(app.sessions.chain_source());
         let rdp_prompts = app.rdp.prompt_task().map(Message::Rdp);
         let automation = app
             .automation
@@ -247,6 +276,7 @@ impl App {
                 rdp_prompts,
                 automation,
                 updates,
+                vault_requests,
             ]),
         )
     }
@@ -275,6 +305,10 @@ impl App {
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
+        let input_config = SharedInputConfig::new(settings.effective().terminal_input.into());
+        sessions.set_input_config(input_config.clone());
+        let mut session_lock = SessionLock::new(vault);
+        session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
         // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
@@ -284,11 +318,12 @@ impl App {
             screen: Screen::default(),
             windows,
             escape_policy,
+            input_config,
             settings,
             themes,
             system_mode: Mode::None,
             system_contrast: SystemContrast::default(),
-            session_lock: SessionLock::new(vault),
+            session_lock,
             panels,
             session_editor: SessionEditor::default(),
             profile_editors: ProfileEditors::default(),
@@ -309,6 +344,7 @@ impl App {
         self.refresh_update_activity();
         if self.screen == Screen::Settings {
             self.settings.sync_updates(&self.updates);
+            self.sync_settings_panels();
         }
         Task::batch([task, self.sync_modal_keyboard()])
     }
@@ -338,10 +374,18 @@ impl App {
     }
 
     /// Takes the keyboard from every workspace while a modal is open and gives it back when the
-    /// last one closes; hands on what that released (a remote display's held keys).
+    /// last one closes; hands on what that released (a remote display's held keys). Opening one
+    /// also pauses pastes and monitor window input (`WindowModes::set_modal`) and ends an SFTP
+    /// row drag in flight.
     fn sync_modal_keyboard(&mut self) -> Task<Message> {
-        if self.windows.set_modal(self.modal_open()) {
-            self.after_windows_changed()
+        let modal = self.modal_open();
+        if self.windows.set_modal(modal) {
+            let drags = if modal {
+                self.sftp.cancel_drags(&mut self.panels)
+            } else {
+                Task::none()
+            };
+            Task::batch([self.after_windows_changed(), drags])
         } else {
             Task::none()
         }
@@ -354,10 +398,15 @@ impl App {
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
                 self.settings.update(message);
+                self.apply_settings_requests();
                 if local_api {
                     self.sync_local_api();
                 }
                 self.escape_policy.set(self.settings.escape_policy());
+                self.session_lock
+                    .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
+                self.input_config
+                    .set(self.settings.effective().terminal_input.into());
                 self.refresh_system_contrast();
                 self.updates
                     .settings_changed(self.settings.effective(), self.settings.locked());
@@ -381,7 +430,47 @@ impl App {
                     };
                 }
             }
-            Message::SessionLock(message) => self.session_lock.update(message),
+            Message::SessionLock(session_lock::Message::Create) => {
+                return self.session_lock.open_setup().map(Message::VaultSetup);
+            }
+            Message::SessionLock(session_lock::Message::Manage) => {
+                return self.open_vault_manager();
+            }
+            Message::SessionLock(message) => {
+                return self.session_lock.update(message).map(Message::VaultUnlock);
+            }
+            Message::VaultUnlock(message) => {
+                let (task, resumed) = self.session_lock.dialog_update(message);
+                // Connects that waited for the dialog go on, with the vault or without it.
+                let mut tasks = vec![task.map(Message::VaultUnlock)];
+                for id in resumed {
+                    tasks.push(self.session_tree_action(session_tree::Action::Connect(id)));
+                }
+                if self.session_lock.manager_after_unlock() {
+                    tasks.push(self.open_vault_manager());
+                }
+                return Task::batch(tasks);
+            }
+            Message::VaultSetup(message) => {
+                let had_vault = self.session_lock.vault().is_some();
+                let task = self.session_lock.setup_update(message);
+                if !had_vault && self.session_lock.vault().is_some() {
+                    self.sessions
+                        .notify(strings::VAULT_CREATED_RESTART.to_owned());
+                    self.refresh_editor_credentials();
+                }
+                return task.map(Message::VaultSetup);
+            }
+            Message::VaultManager(message) => {
+                let task = self.session_lock.manager_update(message);
+                if !self.session_lock.is_manager_open() {
+                    self.refresh_editor_credentials();
+                }
+                return task.map(Message::VaultManager);
+            }
+            Message::SessionEditor(session_editor::Message::ManageCredentials) => {
+                return self.open_vault_manager();
+            }
             Message::Panels(message) => {
                 let task = self.panels.update(message);
                 let sessions = self.after_windows_changed();
@@ -413,10 +502,25 @@ impl App {
                     .map(Message::SessionEditor);
             }
             Message::ProfileEditors(message) => {
-                return self
+                let was_open = self.profile_editors.is_open();
+                if matches!(message, profile_editors::Message::Open(_)) {
+                    self.profile_editors
+                        .set_scripts(self.automation.script_names());
+                }
+                let task = self
                     .profile_editors
                     .update(message)
                     .map(Message::ProfileEditors);
+                if was_open && !self.profile_editors.is_open() {
+                    // The dialog may have changed bars or assignments.
+                    let reload = self.route(Message::ButtonBar(button_bar_panel::Message::Reload));
+                    return Task::batch([task, reload]);
+                }
+                return task;
+            }
+            // The OS drop is lost: files dropped on the window never reach what a dialog covers.
+            Message::Sftp(sftp_panel::Event::FileDropped(_)) if self.modal_open() => {
+                return Task::none();
             }
             Message::Sftp(event) => return self.sftp.update(&mut self.panels, event),
             Message::Session(session::Message::Bar(tab, BarAction::Sftp)) => {
@@ -446,6 +550,11 @@ impl App {
                 return self.session_effects(effects);
             }
             Message::CommandPanel(message) => self.route_command_panel(message),
+            Message::ButtonBar(button_bar_panel::Message::EditBars) => {
+                return self.route(Message::ProfileEditors(profile_editors::Message::Open(
+                    profile_editors::ProfileType::ButtonBar,
+                )));
+            }
             Message::ButtonBar(message) => {
                 let Some(bars) = self
                     .panels
@@ -453,7 +562,8 @@ impl App {
                 else {
                     return Task::none();
                 };
-                return bars.update(message, &self.sessions).map(Message::ButtonBar);
+                let tabs = SendTabs::new(&self.windows, &self.sessions);
+                return bars.update(message, &tabs).map(Message::ButtonBar);
             }
             Message::RemoteDisplay(message) => {
                 crate::widgets::remote_display::demo::route(&mut self.panels, message);
@@ -489,8 +599,10 @@ impl App {
                     return task;
                 };
                 // A script's `sessions.connect` opens the tab the way the session tree does.
-                let opened =
-                    self.session_tree_action(session_tree::Action::Connect(connect.session()));
+                let opened = self.session_tree_action_from(
+                    session_tree::Action::Connect(connect.session()),
+                    Initiator::Automation,
+                );
                 self.automation.connected(
                     connect,
                     &mut self.sessions,
@@ -580,6 +692,34 @@ impl App {
         }
     }
 
+    /// Carries out the panel changes the settings screen recorded.
+    fn apply_settings_requests(&mut self) {
+        for request in self.settings.take_requests() {
+            match request {
+                SettingsRequest::PanelTabTitles(on) => self.panels.set_edge_labels(on),
+                SettingsRequest::SendDefaults(defaults) => {
+                    if let Some(panel) = self
+                        .panels
+                        .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+                    {
+                        panel.set_defaults(defaults);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows the settings screen what the panels use now (the send panel's own line ending
+    /// choice also changes its default).
+    fn sync_settings_panels(&mut self) {
+        let send = self
+            .panels
+            .host::<CommandPanel>(&CommandPanel::panel_id())
+            .map(CommandPanel::defaults)
+            .unwrap_or_default();
+        self.settings.sync_panels(self.panels.edge_labels(), send);
+    }
+
     /// Hands a message to the send panel, then delivers the send it asks for (if any) to its
     /// target sessions. The snapshot of open tabs is refreshed first so the send resolves
     /// against what is open now.
@@ -596,8 +736,9 @@ impl App {
             return;
         };
         if let Some(dispatch) = panel.update(message) {
-            panel.delivered(dispatch.deliver(&self.sessions));
+            panel.delivered(dispatch.deliver(&SendTabs::new(&self.windows, &self.sessions)));
         }
+        self.mark_broadcast_members();
         if groups_change
             && let Some(bars) = self
                 .panels
@@ -615,6 +756,22 @@ impl App {
             .host_mut::<CommandPanel>(&CommandPanel::panel_id())
         {
             panel.set_open(open);
+        }
+        self.mark_broadcast_members();
+    }
+
+    /// Has every window's tab bar mark the tabs the send panel would reach now.
+    fn mark_broadcast_members(&mut self) {
+        let members = self
+            .panels
+            .host::<CommandPanel>(&CommandPanel::panel_id())
+            .map(CommandPanel::member_tabs)
+            .unwrap_or_default();
+        let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();
+        for id in windows {
+            if let Some(workspace) = self.windows.workspace_mut(id) {
+                workspace.set_broadcast_members(&members);
+            }
         }
     }
 
@@ -682,11 +839,15 @@ impl App {
                     .on_workspace_event(window, &event, &mut self.windows)
                     .map(Message::Vnc),
             );
+            if matches!(event, workspace::Event::LayoutRestored) {
+                tasks.push(self.vnc_restore(window));
+            }
             // 7-2: remote display requests, closed and restored RDP tabs.
             let rdp = self.rdp.on_workspace_event(
                 window,
                 event.clone(),
                 self.settings.effective(),
+                self.settings.locked(),
                 &mut self.windows,
             );
             tasks.push(Task::batch([
@@ -763,7 +924,13 @@ impl App {
                 let main = self.main_view(theme);
                 let main = self.updates.overlay(main, Message::Updates);
                 let main = self.rdp.overlay(main, Message::Rdp);
-                self.sessions.overlay(main, Message::Session)
+                let main = self.sessions.overlay(main, Message::Session);
+                let main = self.session_lock.overlay_main(
+                    main,
+                    Message::VaultSetup,
+                    Message::VaultManager,
+                );
+                self.session_lock.overlay(main, Message::VaultUnlock)
             }
             Some(WindowRole::Workspace) => {
                 let content = column![
@@ -774,7 +941,8 @@ impl App {
                 ]
                 .height(Length::Fill);
                 let content = self.rdp.overlay(content.into(), Message::Rdp);
-                self.sessions.overlay(content, Message::Session)
+                let content = self.sessions.overlay(content, Message::Session);
+                self.session_lock.overlay(content, Message::VaultUnlock)
             }
             // 7-3: one monitor of a remote desktop, nothing else.
             Some(WindowRole::RemoteMonitor) => self
@@ -833,12 +1001,15 @@ impl App {
             status.push_str("  |  ");
             status.push_str(notice);
         }
-        let toolbar = row![
+        let mut toolbar = row![
             layout::toolbar(self.screen).map(Message::Layout),
             profile_editors::toolbar().map(Message::ProfileEditors),
         ]
         .width(Length::Fill)
         .align_y(Alignment::Center);
+        if let Some(vault) = self.session_lock.toolbar() {
+            toolbar = toolbar.push(vault.map(Message::SessionLock));
+        }
         let mut slots = layout::Slots {
             toolbar: Some(toolbar.into()),
             workspace,
@@ -889,13 +1060,13 @@ impl App {
             self.chrome_subscription(),
             self.sftp_subscription(),
             self.session_tree_subscription(),
+            self.button_bar_subscription(),
             FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
                 .map(Message::Focus),
             self.windows
                 .subscription(main_workspace_shown)
                 .map(Message::Windows),
-            time::every(session_lock::TICK_INTERVAL)
-                .map(|_| Message::SessionLock(session_lock::Message::Tick)),
+            self.session_lock.subscription().map(Message::SessionLock),
         ])
     }
 
@@ -927,10 +1098,11 @@ impl App {
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open: the session editor, the profile editors, or a session
-    /// or RDP prompt.
+    /// Whether a modal dialog is open: the session editor, the profile editors, a session or
+    /// RDP prompt, or a vault dialog (unlock, create, credential manager).
     fn modal_open(&self) -> bool {
-        self.session_editor.is_open()
+        self.session_lock.is_dialog_open()
+            || self.session_editor.is_open()
             || self.profile_editors.is_open()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
@@ -983,6 +1155,15 @@ impl App {
             })
     }
 
+    /// The button bar panel's timer for bars edited by another process, only while it is shown.
+    fn button_bar_subscription(&self) -> Subscription<Message> {
+        self.panels
+            .host::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+            .map_or_else(Subscription::none, |bars| {
+                bars.subscription().map(Message::ButtonBar)
+            })
+    }
+
     /// Hands a message to the session tree and routes what the panel asks the app to do.
     fn route_session_tree(&mut self, message: session_tree::Message) -> Task<Message> {
         let Some(tree) = self
@@ -997,14 +1178,35 @@ impl App {
             outcome
                 .actions
                 .into_iter()
-                .map(|action| self.session_tree_action(action)),
+                .map(|action| self.unlock_or_session_tree_action(action)),
         );
         Task::batch(tasks)
+    }
+
+    /// [`App::session_tree_action`], except that an RDP or VNC connect needing the locked
+    /// vault first asks to unlock it and runs once the dialog closes (see `session_lock`).
+    fn unlock_or_session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
+        if let session_tree::Action::Connect(id) = &action
+            && let Some(task) = self
+                .session_lock
+                .defer_connect(self.sessions.data_dir(), *id)
+        {
+            return task.map(Message::VaultUnlock);
+        }
+        self.session_tree_action(action)
     }
 
     /// The single place where the session tree's requests leave the panel. Each arm belongs to
     /// the item named in it and is filled in there; until then the request has no effect.
     fn session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
+        self.session_tree_action_from(action, Initiator::User)
+    }
+
+    fn session_tree_action_from(
+        &mut self,
+        action: session_tree::Action,
+        initiator: Initiator,
+    ) -> Task<Message> {
         // 7-9: VNC sessions open their own tab kind; everything else is 5-11's.
         if let Some(task) = self.vnc_action(&action) {
             return task;
@@ -1014,11 +1216,19 @@ impl App {
             // quick connect has no saved session and connects to the host directly.
             // 7-2: an RDP session opens a remote display tab instead.
             session_tree::Action::Connect(id) => {
-                if let Some(effects) = self.rdp.connect_saved(id, self.settings.effective()) {
+                if let Some(effects) =
+                    self.rdp
+                        .connect_saved(id, self.settings.effective(), self.settings.locked())
+                {
                     return self.rdp_effects(effects, true);
                 }
                 let before = self.sessions.tabs().count();
-                let effects = self.sessions.connect_saved(
+                let connect = match initiator {
+                    Initiator::User => Sessions::connect_saved,
+                    Initiator::Automation => Sessions::connect_unattended,
+                };
+                let effects = connect(
+                    &mut self.sessions,
                     id,
                     self.settings.effective(),
                     self.settings.locked(),
@@ -1042,26 +1252,61 @@ impl App {
                 Task::batch([focus, self.session_effects(effects)])
             }
             session_tree::Action::Edit(id) => {
-                let (credentials, policy) = self.session_editor_inputs();
+                let (credentials, policy, index) = self.session_editor_inputs();
                 self.session_editor
-                    .open_edit(id, credentials, policy)
+                    .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+                self.session_editor
+                    .open_edit(id, credentials, policy, index)
                     .map(Message::SessionEditor)
             }
             session_tree::Action::NewSession { folder } => {
-                let (credentials, policy) = self.session_editor_inputs();
+                let (credentials, policy, index) = self.session_editor_inputs();
                 self.session_editor
-                    .open_new(folder, credentials, policy)
+                    .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+                self.session_editor
+                    .open_new(folder, credentials, policy, index)
                     .map(Message::SessionEditor)
+            }
+            session_tree::Action::StoreChanged(events) => {
+                self.automation.publish_store_change(events);
+                Task::none()
             }
         }
     }
 
-    /// What the session editor needs from the rest of the app: the vault's credential ids for
-    /// its picker, and the fields the administrator policy locks.
-    fn session_editor_inputs(&self) -> (Vec<CredentialRef>, FieldPolicy) {
+    /// Opens the credential manager, or first the unlock or "Create vault" dialog it needs.
+    fn open_vault_manager(&mut self) -> Task<Message> {
+        match self.session_lock.open_manager() {
+            ManagerOpening::Manager(task) => task.map(Message::VaultManager),
+            ManagerOpening::Unlock(task) => task.map(Message::VaultUnlock),
+            ManagerOpening::Setup(task) => task.map(Message::VaultSetup),
+        }
+    }
+
+    /// Gives an open session editor the vault's credentials again (they changed).
+    fn refresh_editor_credentials(&mut self) {
+        if self.session_editor.is_open() {
+            self.session_editor
+                .set_credentials(self.session_lock.credential_names());
+        }
+    }
+
+    /// What the session editor needs from the rest of the app: the vault's credentials for its
+    /// picker, the fields the administrator policy locks, and the session tree's index of the
+    /// saved sessions for the jump host picker (`None` while the tree has no current copy).
+    fn session_editor_inputs(
+        &self,
+    ) -> (
+        Vec<CredentialName>,
+        FieldPolicy,
+        Option<Vec<session_editor::SessionInfo>>,
+    ) {
         (
-            self.session_lock.credential_refs(),
+            self.session_lock.credential_names(),
             FieldPolicy::from_settings(self.settings.locked()),
+            self.panels
+                .host::<SessionTree>(&SessionTree::panel_id())
+                .and_then(SessionTree::session_index),
         )
     }
 
@@ -1083,16 +1328,7 @@ impl App {
     fn vnc_action(&mut self, action: &session_tree::Action) -> Option<Task<Message>> {
         let sessions = &self.sessions;
         let chains = |username: &str| sessions.chain_connector(username);
-        let env = crate::vnc::ConnectEnv {
-            data_dir: sessions.data_dir(),
-            vault: self.session_lock.vault(),
-            proxy: &self.settings.effective().proxy,
-            forbid_changed_identity_update: self
-                .settings
-                .effective()
-                .forbid_changed_identity_update,
-            chains: &chains,
-        };
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
         let opened = match action {
             session_tree::Action::Connect(id) => {
                 self.vnc.connect_saved(*id, &env, &mut self.windows)?
@@ -1117,18 +1353,51 @@ impl App {
         ]);
         Some(Task::batch([tabs, focus, self.after_windows_changed()]))
     }
+
+    /// What connecting a VNC tab reads from the rest of the app.
+    fn vnc_env<'a>(
+        sessions: &'a Sessions,
+        session_lock: &SessionLock,
+        settings: &'a SettingsModel,
+        chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
+    ) -> crate::vnc::ConnectEnv<'a> {
+        crate::vnc::ConnectEnv {
+            data_dir: sessions.data_dir(),
+            vault: session_lock.vault(),
+            proxy: &settings.effective().proxy,
+            locked_proxy: settings.locked().proxy,
+            forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,
+            chains,
+        }
+    }
+
+    /// Reconnects the VNC tabs of a layout just restored into `window` (7-9).
+    fn vnc_restore(&mut self, window: window::Id) -> Task<Message> {
+        let sessions = &self.sessions;
+        let chains = |username: &str| sessions.chain_connector(username);
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
+        let restored = self.vnc.restore(window, &env, &mut self.windows);
+        for notice in restored.notices {
+            self.sessions.notify(notice);
+        }
+        restored.task.map(Message::Vnc)
+    }
 }
 
 /// Starts the GUI and blocks until it exits.
-pub fn run(paths: AppPaths, vault: Option<Vault>) -> iced::Result {
+pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
     // The system font scan takes about a second; overlap it with window and GPU start-up.
     Fonts::prewarm();
     // iced may call the boot function more than once in principle, but `Vault` cannot be
     // cloned, so the first call takes it.
-    let vault = Mutex::new(vault);
+    let vault = Mutex::new(Some(vault));
     let daemon = iced::daemon(
         move || {
-            let vault = vault.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let vault = vault
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .unwrap_or_default();
             App::boot(&paths, vault)
         },
         App::update,
@@ -1313,6 +1582,28 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_change_reaches_the_shared_input_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let terminal_copy = app.input_config.clone();
+        assert_eq!(
+            terminal_copy.get(),
+            crate::widgets::terminal::InputConfig::default()
+        );
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::CopyOnSelectToggled(true),
+        ));
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::AlternateScrollToggled(false),
+        ));
+
+        let config = terminal_copy.get();
+        assert!(config.copy_on_select && !config.alternate_scroll);
+        assert!(config.confirm_multiline_paste);
+    }
+
+    #[test]
     fn the_session_tree_is_docked_left_and_its_messages_reach_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -1429,7 +1720,7 @@ mod tests {
             },
         );
 
-        let (credentials, policy) = app.session_editor_inputs();
+        let (credentials, policy, _) = app.session_editor_inputs();
 
         assert!(credentials.is_empty(), "no vault is attached");
         assert!(!policy.allows(session_editor::FieldId::Jump));
@@ -1549,6 +1840,40 @@ mod tests {
         assert!(!app.profile_editors.is_open());
         let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
         assert!(app.profile_editors.is_open(), "Ctrl+Shift+A opens them");
+    }
+
+    #[test]
+    fn edit_bars_opens_the_bar_tab_and_closing_the_dialog_reloads_the_panel() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.profile_editors.set_data_dir(dir.path());
+        let shown = |app: &mut App| {
+            app.panels
+                .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                .expect("panel")
+                .shown()
+                .map(|bar| bar.name.clone())
+        };
+        app.panels
+            .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+            .expect("panel")
+            .open(dir.path(), dir.path(), None);
+
+        let _ = app.update(Message::ButtonBar(button_bar_panel::Message::EditBars));
+        assert!(app.profile_editors.is_open());
+        for message in [ShellMessage::New, ShellMessage::Save] {
+            let _ = app.update(Message::ProfileEditors(
+                profile_editors::Message::ButtonBar(message),
+            ));
+        }
+        assert_eq!(shown(&mut app), None, "the watcher has not looked yet");
+
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Close));
+
+        assert!(!app.profile_editors.is_open());
+        assert_eq!(shown(&mut app).as_deref(), Some(strings::BAR_NEW_NAME));
     }
 
     #[test]
@@ -1904,6 +2229,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_modal_dialog_loses_file_drops_and_ends_a_drag_in_flight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.session_editor.set_data_dir(dir.path());
+        let key = sftp_panel::SftpKey::new("tab-1");
+        let id = key.panel_id();
+        let _ = app
+            .sftp
+            .open_typed_for_session(
+                &mut app.panels,
+                sftp_panel::TypedSpec {
+                    key,
+                    session_name: "router".to_owned(),
+                    queue: transitus_ssh::transfer::TransferQueue::current(),
+                    local_start: Some(dir.path().to_owned()),
+                },
+            )
+            .expect("registers");
+        let notice = |app: &App| {
+            app.panels
+                .host::<sftp_panel::SftpPanel>(&id)
+                .and_then(|panel| panel.notice().map(ToOwned::to_owned))
+        };
+        let drop_file = |app: &mut App| {
+            let _ = app.update(Message::Sftp(sftp_panel::Event::FileDropped(
+                dir.path().join("a.txt"),
+            )));
+        };
+        // No typed folder yet: a drop that reaches the panel says so in its notice.
+        let before = notice(&app);
+        drop_file(&mut app);
+        assert_ne!(notice(&app), before, "a drop is acted on without a dialog");
+
+        let pressed = sftp_panel::Message::Pressed(sftp_panel::Side::Local, "a.txt".to_owned());
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(id.clone(), pressed)));
+        let dragging = |app: &App| {
+            app.panels
+                .host::<sftp_panel::SftpPanel>(&id)
+                .is_some_and(sftp_panel::SftpPanel::drag_active)
+        };
+        assert!(dragging(&app));
+        let _ = app.update(Message::SessionTree(session_tree::Message::NewSession));
+        assert!(app.modal_open());
+        assert!(!dragging(&app), "a drag started before the dialog ends");
+
+        let _ = app.update(Message::Sftp(sftp_panel::Event::Panel(
+            id.clone(),
+            sftp_panel::Message::DismissNotice,
+        )));
+        let quiet = notice(&app);
+        drop_file(&mut app);
+        assert_eq!(notice(&app), quiet, "a drop under the dialog is lost");
+
+        let _ = app.update(Message::SessionEditor(session_editor::Message::Cancel));
+        assert!(!app.modal_open());
+        drop_file(&mut app);
+        assert_ne!(notice(&app), quiet, "closing the dialog restores drops");
+    }
+
+    #[tokio::test]
     async fn closing_a_session_tab_closes_its_sftp_panel() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -1979,6 +2364,90 @@ mod tests {
         let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
         assert_eq!(panel.notice(), Some(strings::command_sent(0, 1).as_str()));
         drop(app.view(app.windows.main_window()));
+    }
+
+    // ---- Settings rows owned by the panels ----
+
+    #[test]
+    fn the_panel_tab_titles_row_sets_the_edge_labels_and_saves_the_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let saved = || std::fs::read_to_string(dir.path().join("panel-layout.toml")).unwrap();
+        assert!(!app.panels.edge_labels());
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::PanelTabTitlesToggled(true),
+        ));
+
+        assert!(app.panels.edge_labels());
+        assert!(saved().contains("edge_labels = true"), "{}", saved());
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::PanelTabTitlesToggled(false),
+        ));
+        assert!(!app.panels.edge_labels());
+        assert!(saved().contains("edge_labels = false"), "{}", saved());
+    }
+
+    #[test]
+    fn the_send_defaults_rows_reach_the_send_panel_and_its_file() {
+        use transitus_core::broadcast::LineEnding;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let id = CommandPanel::panel_id();
+        app.panels
+            .host_mut::<CommandPanel>(&id)
+            .expect("registered")
+            .open(dir.path(), &dir.path().join("data"));
+
+        let mut settings = |message| {
+            let _ = app.update(Message::Settings(message));
+        };
+        settings(settings_screen::Message::SendLineEndingSelected(
+            LineEnding::CrLf,
+        ));
+        settings(settings_screen::Message::SendThresholdEdited(
+            "25".to_owned(),
+        ));
+        settings(settings_screen::Message::SendThresholdSubmitted);
+
+        let panel = app.panels.host::<CommandPanel>(&id).expect("registered");
+        assert_eq!(
+            panel.defaults(),
+            command_panel::SendDefaults {
+                ending: LineEnding::CrLf,
+                threshold: 25
+            }
+        );
+        let saved = std::fs::read_to_string(dir.path().join(command_panel::PREFS_FILE)).unwrap();
+        assert!(
+            saved.contains("CrLf") && saved.contains("confirm_threshold = 25"),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn the_settings_screen_follows_a_line_ending_chosen_in_the_send_panel() {
+        use transitus_core::broadcast::LineEnding;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::Layout(layout::Message::Show(Screen::Settings)));
+        let ending = |app: &App| {
+            settings_screen::SettingsModel::rows(&app.settings)
+                .into_iter()
+                .find(|row| row.id == settings_screen::RowId::SendLineEnding)
+                .expect("row")
+                .value
+        };
+        assert_eq!(ending(&app), "CR");
+
+        let _ = app.update(Message::CommandPanel(command_panel::Message::EndingChosen(
+            LineEnding::Lf,
+        )));
+
+        assert_eq!(ending(&app), "LF");
     }
 
     // ---- Local automation API (8-3) ----

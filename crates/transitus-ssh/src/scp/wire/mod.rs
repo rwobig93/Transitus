@@ -13,7 +13,7 @@
 //! - [`AckDecoder`] decodes the acknowledgements a `scp -t` server sends;
 //! - [`Record`] parses and encodes single control records;
 //! - [`sink_command`] and [`source_command`] build the exec command lines with the remote path
-//!   quoted for the remote shell;
+//!   quoted for the remote shell, and [`RemoteShell`] tells whether that shell is POSIX;
 //! - [`display_safe`] makes server text safe to show.
 //!
 //! # Self-contained on purpose
@@ -32,7 +32,7 @@ mod record;
 mod sink;
 
 pub use ack::{Ack, AckDecoder};
-pub use command::{CommandFlags, quote_path, sink_command, source_command};
+pub use command::{CommandFlags, RemoteShell, sink_command, source_command};
 pub use error::ProtocolError;
 pub use name::{
     MAX_NAME_BYTES, NameError, display_safe, display_safe_bytes, validate_name, validate_name_bytes,

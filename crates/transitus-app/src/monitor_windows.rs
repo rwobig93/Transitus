@@ -22,6 +22,10 @@
 //!    gone `WindowModes::take_closed_monitor_groups` reports the group (once). End or detach
 //!    the session then; a newer group of the same tab is unaffected.
 //!
+//! 5. While a modal dialog is open in the main window (`WindowModes::set_modal`) the displays
+//!    send nothing and show a banner; opening one releases what they hold (as events for the
+//!    owner), and the keyboard is not re-claimed on close: the user clicks the display.
+//!
 //! Remote screens that are not one-to-one with local monitors (VNC splits) open through
 //! [`MonitorWindows::open_screens`]: each [`ScreenWindow`] names its monitor, or none when the
 //! local layout has fewer monitors than the desktop has screens ([`assign_monitors`]); that
@@ -34,10 +38,12 @@
 
 use std::collections::BTreeMap;
 
-use iced::{Element, Size, Task, window};
+use iced::widget::{Stack, container, space, text};
+use iced::{Element, Length, Size, Task, window};
 use transitus_display::{Monitor, MonitorLayout, ScaleMode, SharedFramebuffer};
 
 use crate::monitors;
+use crate::strings;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::windows::{WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::TabId;
@@ -59,6 +65,12 @@ pub struct Message {
 impl Message {
     pub fn window(&self) -> window::Id {
         self.window
+    }
+
+    /// A message of `display` as window `window` hosts it (tests of the hosts' routing).
+    #[cfg(test)]
+    pub fn for_test(window: window::Id, display: remote_display::Message) -> Self {
+        Self { window, display }
     }
 }
 
@@ -94,6 +106,8 @@ pub struct MonitorWindows {
     windows: BTreeMap<window::Id, MonitorWindow>,
     next_group: u64,
     closed: Vec<MonitorGroup>,
+    /// A modal dialog is open in the main window ([`MonitorWindows::set_modal`]).
+    modal: bool,
 }
 
 impl std::fmt::Debug for MonitorWindows {
@@ -165,6 +179,7 @@ impl MonitorWindows {
             // No workspace or panels in these windows to act on the app's chords: they all
             // go to the remote desktop (Ctrl+Alt+Enter still leaves full screen).
             display.pass_app_chords();
+            display.set_suspended(self.modal);
             display
                 .input_mut()
                 .set_desktop_origin(screen.origin.0, screen.origin.1);
@@ -234,6 +249,21 @@ impl MonitorWindows {
         }
     }
 
+    /// A modal dialog opened (`true`) or the last one closed. Dialogs are drawn in the main
+    /// window only, so meanwhile the displays here send nothing to the remote side and show a
+    /// banner saying why. Opening returns the release of what each display held, to send to
+    /// its owner; closing does not give the keyboard back (the user clicks the display).
+    pub fn set_modal(&mut self, modal: bool) -> Vec<(window::Id, TabId, remote_display::Event)> {
+        self.modal = modal;
+        self.windows
+            .iter_mut()
+            .filter_map(|(id, window)| {
+                let event = window.display.set_suspended(modal)?;
+                Some((*id, window.owner, event))
+            })
+            .collect()
+    }
+
     /// Groups whose windows are all gone since the last call.
     pub fn take_closed(&mut self) -> Vec<MonitorGroup> {
         std::mem::take(&mut self.closed)
@@ -262,7 +292,26 @@ impl MonitorWindows {
 
     pub fn view(&self, id: window::Id) -> Option<Element<'_, Message>> {
         let window = self.windows.get(&id)?;
-        Some(window.display.view().map(move |display| Message {
+        // Always two layers, so the display widget keeps its state as the banner toggles.
+        let banner: Element<'_, remote_display::Message> = if self.modal {
+            container(
+                container(text(strings::MONITOR_WINDOW_MODAL_BANNER).size(14))
+                    .padding([4, 12])
+                    .style(container::bordered_box),
+            )
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .padding(8)
+            .into()
+        } else {
+            space::horizontal().into()
+        };
+        let layers = Stack::new()
+            .push(window.display.view())
+            .push(banner)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        Some(Element::from(layers).map(move |display| Message {
             window: id,
             display,
         }))
@@ -371,6 +420,90 @@ mod tests {
                 .all(|display| !display.reserves_app_chords())
         );
         assert!(RemoteDisplay::blank().reserves_app_chords());
+    }
+
+    /// The display of window `id` as a hosted window message (`input` of `None` is a click).
+    fn message_of(monitors: &MonitorWindows, id: window::Id, input: Option<LocalInput>) -> Message {
+        let display = &monitors.windows[&id].display;
+        Message {
+            window: id,
+            display: match input {
+                Some(input) => display.input_message(input),
+                None => display.click_message(),
+            },
+        }
+    }
+
+    fn key_press() -> LocalInput {
+        LocalInput::KeyPressed {
+            scancode: Some(transitus_display::Scancode::SHIFT_LEFT),
+            text: None,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn a_modal_dialog_holds_every_monitor_window_back_and_releases_held_keys_once() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        let tab = TabId::test(1);
+        let (_group, ids) = open(&mut registry, &mut monitors, tab);
+        let (first, second) = (ids[0], ids[1]);
+        let click = message_of(&monitors, first, None);
+        let (_, _task) = monitors.update::<()>(&mut registry, click);
+        let press = message_of(&monitors, first, Some(key_press()));
+        let (sent, _task) = monitors.update::<()>(&mut registry, press);
+        assert!(sent.is_some(), "a clicked display takes keys");
+
+        let released = monitors.set_modal(true);
+        assert_eq!(released.len(), 1, "only the display that held keys");
+        let (window, owner, event) = &released[0];
+        assert_eq!((*window, *owner), (first, tab));
+        assert!(matches!(
+            event,
+            remote_display::Event::Input(events)
+                if matches!(events.as_slice(), [RemoteInputEvent::Key(key)] if !key.pressed)
+        ));
+        assert!(monitors.set_modal(true).is_empty(), "not released twice");
+
+        for id in [first, second] {
+            for input in [
+                Some(key_press()),
+                Some(LocalInput::PointerMoved { x: 1, y: 1 }),
+                None,
+            ] {
+                let message = message_of(&monitors, id, input);
+                let (sent, _task) = monitors.update::<()>(&mut registry, message);
+                assert!(sent.is_none(), "nothing reaches the remote desktop");
+            }
+            assert!(!monitors.windows[&id].display.has_keyboard());
+        }
+        drop(monitors.view(first));
+
+        assert!(monitors.set_modal(false).is_empty());
+        let press = message_of(&monitors, first, Some(key_press()));
+        let (sent, _task) = monitors.update::<()>(&mut registry, press);
+        assert!(
+            sent.is_none(),
+            "closing the dialog does not claim the keyboard"
+        );
+        let click = message_of(&monitors, first, None);
+        let _ = monitors.update::<()>(&mut registry, click);
+        let press = message_of(&monitors, first, Some(key_press()));
+        let (sent, _task) = monitors.update::<()>(&mut registry, press);
+        assert!(sent.is_some(), "a click on the display resumes input");
+    }
+
+    #[test]
+    fn monitor_windows_opened_under_a_modal_dialog_start_held_back() {
+        let mut registry = WindowRegistry::default();
+        let mut monitors = MonitorWindows::default();
+        monitors.set_modal(true);
+        let (_group, ids) = open(&mut registry, &mut monitors, TabId::test(1));
+
+        let click = message_of(&monitors, ids[0], None);
+        let _ = monitors.update::<()>(&mut registry, click);
+        assert!(!monitors.windows[&ids[0]].display.has_keyboard());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use transitus_core::model::CredentialRef;
 use transitus_core::storage::{
-    FileLock, LoadError, Loaded, SingletonStore, StoreError, TypedStore, Versioned,
+    AtomicWriter, FileLock, LoadError, Loaded, SingletonStore, StoreError, TypedStore, Versioned,
 };
 use uuid::Uuid;
 
@@ -363,12 +363,17 @@ impl Vault {
         Ok(())
     }
 
-    /// Deletes the entry and every backup of it, so no ciphertext of a deleted credential
-    /// stays on disk.
+    /// Deletes the entry, every backup of it and any temp file a crashed write of it left
+    /// behind, so no ciphertext of a deleted credential stays on disk.
     pub fn delete_entry(&mut self, id: CredentialRef) -> Result<()> {
         self.unlocked()?;
         // A rotation in another process must not write the entry back after this.
         let _lock = self.vault_lock()?;
+        let file_name = format!("{}.toml", id.0);
+        // The entry file goes last: while it stays, the entry is listed and can be deleted again.
+        Self::remove_files_in(self.entries.dir(), |path| {
+            AtomicWriter::temp_target(path) == Some(file_name.as_str())
+        })?;
         self.entries.purge(id)?;
         Ok(())
     }
@@ -447,6 +452,15 @@ impl Vault {
             .iter()
             .map(|record| record.slot)
             .collect())
+    }
+
+    /// Whether `slot` opens with a master password (`true`) or a keyring entry (`false`), read
+    /// from its header without unwrapping anything; works while locked.
+    /// [`VaultError::SlotMissing`] when the vault has no such slot.
+    pub fn slot_has_password(&self, slot: Slot) -> Result<bool> {
+        let file = self.reload()?;
+        let record = file.slot(slot).ok_or(VaultError::SlotMissing(slot))?;
+        Ok(record.dek.header()?.kdf.is_some())
     }
 
     /// Switches a key slot's KEK source (e.g. master password to keyring): a DEK re-wrap

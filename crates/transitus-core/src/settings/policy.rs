@@ -15,13 +15,16 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-
 #[cfg(any(windows, test))]
-use super::user_settings::ProxyKind;
+use uuid::Uuid;
+
 use super::user_settings::{
     LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
     UpdateMode, WindowMode,
 };
+#[cfg(any(windows, test))]
+use super::user_settings::{ProxyKind, Weekdays};
+use crate::model::SshConfigProfileId;
 
 /// One admin policy value that was present but invalid: rejected (the
 /// corresponding [`AdminPolicy`] field stays `None`/unmanaged), logged via
@@ -135,11 +138,33 @@ pub struct AdminPolicy {
     /// reader too) and locks the per-session choice; `Some(true)` or absent leaves it to each
     /// session.
     pub rdp_smartcard_nla_fallback: Option<bool>,
+    /// RDP sessions without NLA (TLS only): `Some(false)` forbids them - the editor locks the
+    /// choice to NLA and a TLS-only session is refused at connect time; `Some(true)` or absent
+    /// leaves it to each session.
+    pub rdp_allow_tls_only: Option<bool>,
+    /// SSH port forwarding: `Some(false)` forbids it - the editor locks the forwards, the
+    /// automation API refuses new ones and a session connects without any; `Some(true)` or
+    /// absent leaves it to each session.
+    pub ssh_port_forwarding: Option<bool>,
+    /// SSH forwards that listen beyond loopback: `Some(false)` forbids them, even with the
+    /// forward's own opt-in; `Some(true)` or absent leaves it to each forward.
+    pub ssh_non_loopback_binds: Option<bool>,
+    /// SSH agent forwarding, with the same meaning as `ssh_port_forwarding`.
+    pub ssh_agent_forwarding: Option<bool>,
+    /// SSH X11 forwarding (untrusted and trusted), with the same meaning as `ssh_port_forwarding`.
+    pub ssh_x11_forwarding: Option<bool>,
 
     /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
     /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
     pub forbid_changed_identity_update: Option<bool>,
+
+    /// SSH algorithm profiles: `Some(true)` refuses every profile that enables legacy
+    /// algorithms, in every session; `Some(false)` or absent leaves that to the user.
+    pub ssh_forbid_legacy_algorithms: Option<bool>,
+    /// SSH algorithm profiles: when set, only these profiles may be used. An empty list allows
+    /// none, so every SSH connection is refused; absent leaves every profile available.
+    pub ssh_allowed_profiles: Option<Vec<SshConfigProfileId>>,
 
     /// Update checks (10-1): `Some(false)` stops Transitus from contacting the update server at
     /// all and locks that state; `Some(true)` or absent leaves checks on (the default).
@@ -235,11 +260,24 @@ fn merge_admin_policy(base: AdminPolicy, overlay: AdminPolicy) -> AdminPolicy {
             base.rdp_smartcard_nla_fallback,
             overlay.rdp_smartcard_nla_fallback,
         ),
+        rdp_allow_tls_only: merge_field(base.rdp_allow_tls_only, overlay.rdp_allow_tls_only),
+        ssh_port_forwarding: merge_field(base.ssh_port_forwarding, overlay.ssh_port_forwarding),
+        ssh_non_loopback_binds: merge_field(
+            base.ssh_non_loopback_binds,
+            overlay.ssh_non_loopback_binds,
+        ),
+        ssh_agent_forwarding: merge_field(base.ssh_agent_forwarding, overlay.ssh_agent_forwarding),
+        ssh_x11_forwarding: merge_field(base.ssh_x11_forwarding, overlay.ssh_x11_forwarding),
 
         forbid_changed_identity_update: merge_field(
             base.forbid_changed_identity_update,
             overlay.forbid_changed_identity_update,
         ),
+        ssh_forbid_legacy_algorithms: merge_field(
+            base.ssh_forbid_legacy_algorithms,
+            overlay.ssh_forbid_legacy_algorithms,
+        ),
+        ssh_allowed_profiles: merge_field(base.ssh_allowed_profiles, overlay.ssh_allowed_profiles),
         updates_enabled: merge_field(base.updates_enabled, overlay.updates_enabled),
         update_check_interval_hours: merge_field(
             base.update_check_interval_hours,
@@ -278,7 +316,14 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_drive_redirection",
     "rdp_smartcard_redirection",
     "rdp_smartcard_nla_fallback",
+    "rdp_allow_tls_only",
+    "ssh_port_forwarding",
+    "ssh_non_loopback_binds",
+    "ssh_agent_forwarding",
+    "ssh_x11_forwarding",
     "forbid_changed_identity_update",
+    "ssh_forbid_legacy_algorithms",
+    "ssh_allowed_profiles",
     "updates_enabled",
     "update_check_interval_hours",
     "escape_strict_mode",
@@ -333,7 +378,9 @@ fn toml_update_mode(
             install_window.end_hour as u32,
             install_window.end_minute as u32,
         ) {
-            Ok(install_window) => Some(UpdateMode::Auto { install_window }),
+            Ok(checked) => Some(UpdateMode::Auto {
+                install_window: checked.with_days(install_window.days),
+            }),
             Err(err) => {
                 PolicyIssue::record(
                     issues,
@@ -430,6 +477,16 @@ fn build_admin_policy_from_toml(
         source,
         "rdp_smartcard_nla_fallback",
     );
+    let rdp_allow_tls_only =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_allow_tls_only");
+    let ssh_port_forwarding =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_port_forwarding");
+    let ssh_non_loopback_binds =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_non_loopback_binds");
+    let ssh_agent_forwarding =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_agent_forwarding");
+    let ssh_x11_forwarding =
+        toml_field::<bool>(&mut table, &mut issues, source, "ssh_x11_forwarding");
 
     let forbid_changed_identity_update = toml_field::<bool>(
         &mut table,
@@ -437,6 +494,19 @@ fn build_admin_policy_from_toml(
         source,
         "forbid_changed_identity_update",
     );
+    let ssh_forbid_legacy_algorithms = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "ssh_forbid_legacy_algorithms",
+    );
+    let ssh_allowed_profiles = toml_field::<Vec<SshConfigProfileId>>(
+        &mut table,
+        &mut issues,
+        source,
+        "ssh_allowed_profiles",
+    )
+    .map(dedup_profile_ids);
 
     let updates_enabled = toml_field::<bool>(&mut table, &mut issues, source, "updates_enabled");
     let update_check_interval_hours = toml_field::<u32>(
@@ -493,8 +563,15 @@ fn build_admin_policy_from_toml(
             rdp_drive_redirection,
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
+            rdp_allow_tls_only,
+            ssh_port_forwarding,
+            ssh_non_loopback_binds,
+            ssh_agent_forwarding,
+            ssh_x11_forwarding,
 
             forbid_changed_identity_update,
+            ssh_forbid_legacy_algorithms,
+            ssh_allowed_profiles,
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
@@ -502,6 +579,17 @@ fn build_admin_policy_from_toml(
         },
         issues,
     )
+}
+
+/// Drops repeated ids, keeping the first occurrence of each.
+fn dedup_profile_ids(ids: Vec<SshConfigProfileId>) -> Vec<SshConfigProfileId> {
+    let mut seen = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    seen
 }
 
 /// Parses one policy TOML file's contents into an [`AdminPolicy`] plus any
@@ -793,6 +881,38 @@ fn registry_flag(
     }
 }
 
+/// Reads `name` as a comma-separated list of profile ids. A blank value is an empty list (no
+/// profile allowed); one invalid id rejects the whole value and leaves the field unmanaged,
+/// so the list is never applied in part.
+#[cfg(any(windows, test))]
+fn registry_profile_list(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    name: &str,
+) -> Option<Vec<SshConfigProfileId>> {
+    let raw = registry_string(source, issues, name)?;
+    if raw.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let parsed: Result<Vec<_>, _> = raw
+        .split(',')
+        .map(|part| Uuid::parse_str(part.trim()).map(SshConfigProfileId))
+        .collect();
+    match parsed {
+        Ok(ids) => Some(dedup_profile_ids(ids)),
+        Err(err) => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                name,
+                raw,
+                format!("expected comma-separated profile ids: {err}"),
+            );
+            None
+        }
+    }
+}
+
 #[cfg(any(windows, test))]
 fn registry_update_mode(
     source: &dyn PolicySource,
@@ -808,11 +928,26 @@ fn registry_update_mode(
             let start_minute = window("UpdateInstallWindowStartMinute");
             let end_hour = window("UpdateInstallWindowEndHour");
             let end_minute = window("UpdateInstallWindowEndMinute");
+            let days = match registry_dword(source, issues, "UpdateInstallWindowDays") {
+                Some(mask) => Weekdays::from_mask(mask).unwrap_or_else(|err| {
+                    PolicyIssue::record(
+                        issues,
+                        "registry",
+                        "UpdateInstallWindowDays",
+                        mask.to_string(),
+                        err.to_string(),
+                    );
+                    Weekdays::ALL
+                }),
+                None => Weekdays::ALL,
+            };
             if issues.len() != reported {
                 return None;
             }
             match TimeWindow::try_new(start_hour, start_minute, end_hour, end_minute) {
-                Ok(install_window) => Some(UpdateMode::Auto { install_window }),
+                Ok(install_window) => Some(UpdateMode::Auto {
+                    install_window: install_window.with_days(days),
+                }),
                 Err(err) => {
                     PolicyIssue::record(
                         issues,
@@ -945,8 +1080,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// (a string where a DWORD is expected, or the reverse) is rejected the same way.
 ///
 /// Value names: `Theme`, `WindowMode`, `UpdateMode` (+
-/// `UpdateInstallWindowStart{Hour,Minute}` / `...End{Hour,Minute}` DWORDs
-/// when `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
+/// `UpdateInstallWindowStart{Hour,Minute}` / `...End{Hour,Minute}` DWORDs and the
+/// `UpdateInstallWindowDays` weekday mask, 1-127 with bit 0 = Monday, absent = every day, when
+/// `Auto`), `SessionLoggingDefault` (DWORD), `Osc52Policy`,
 /// `LocalApiEnabled` (DWORD, 0 turns the local API off, 1 locks it on; other values are
 /// rejected), `ProxyMode` (+ `ProxyKind`/`ProxyHost`/
 /// `ProxyPort` when `Custom`), `LogLevel`, `Pkcs11ModulePath` (present but
@@ -954,8 +1090,14 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// (DWORDs, 0 turns the channel off, 1 leaves it allowed; other values are rejected),
 /// `RdpSmartCardRedirection` (DWORD, likewise),
 /// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12; likewise),
+/// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
+/// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
+/// (DWORDs, 0 forbids that SSH forwarding, 1 leaves it allowed; other values are rejected),
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
-/// allows it; other values are rejected), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
+/// allows it; other values are rejected), `SshForbidLegacyAlgorithms` (DWORD, 1 refuses every SSH
+/// algorithm profile that enables legacy algorithms, 0 allows them; other values are rejected),
+/// `SshAllowedProfiles` (string of comma-separated profile ids; only those profiles may be used,
+/// a blank value allows none, one invalid id rejects the whole value), `UpdatesEnabled` (DWORD, 0 stops update checks, 1
 /// locks them on; other values are rejected), `UpdateCheckIntervalHours` (DWORD, 1-720; other
 /// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
 /// off; other values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
@@ -1023,11 +1165,21 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_drive_redirection = registry_flag(source, &mut issues, "RdpDriveRedirection");
     let rdp_smartcard_redirection = registry_flag(source, &mut issues, "RdpSmartCardRedirection");
     let rdp_smartcard_nla_fallback = registry_flag(source, &mut issues, "RdpSmartCardNlaFallback");
+    let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
+    let ssh_port_forwarding = registry_flag(source, &mut issues, "SshPortForwarding");
+    let ssh_non_loopback_binds = registry_flag(source, &mut issues, "SshNonLoopbackBinds");
+    let ssh_agent_forwarding = registry_flag(source, &mut issues, "SshAgentForwarding");
+    let ssh_x11_forwarding = registry_flag(source, &mut issues, "SshX11Forwarding");
 
     // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
     // and the field stays unmanaged (a mistyped value must not silently pick a side).
     let forbid_changed_identity_update =
         registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
+
+    // Security switch: only DWORD 0 or 1 is understood.
+    let ssh_forbid_legacy_algorithms =
+        registry_flag(source, &mut issues, "SshForbidLegacyAlgorithms");
+    let ssh_allowed_profiles = registry_profile_list(source, &mut issues, "SshAllowedProfiles");
 
     // 10-1: 0 stops update checks entirely, so only 0 or 1 is understood.
     let updates_enabled = registry_flag(source, &mut issues, "UpdatesEnabled");
@@ -1077,8 +1229,15 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_drive_redirection,
             rdp_smartcard_redirection,
             rdp_smartcard_nla_fallback,
+            rdp_allow_tls_only,
+            ssh_port_forwarding,
+            ssh_non_loopback_binds,
+            ssh_agent_forwarding,
+            ssh_x11_forwarding,
 
             forbid_changed_identity_update,
+            ssh_forbid_legacy_algorithms,
+            ssh_allowed_profiles,
             updates_enabled,
             update_check_interval_hours,
             escape_strict_mode,
@@ -1130,6 +1289,7 @@ mod windows_io {
 
 #[cfg(test)]
 mod tests {
+    use super::super::user_settings::Weekday;
     use super::*;
     use std::collections::HashMap;
 
@@ -1210,6 +1370,7 @@ mod tests {
                     start_minute: 30,
                     end_hour: 3,
                     end_minute: 0,
+                    days: Weekdays::ALL,
                 }
             })
         );
@@ -1309,9 +1470,80 @@ mod tests {
     }
 
     #[test]
+    fn rdp_allow_tls_only_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpAllowTlsOnly", 0)]),
+        });
+        assert_eq!(policy.rdp_allow_tls_only, Some(false));
+        assert_eq!(policy.rdp_smartcard_nla_fallback, None);
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("rdp_allow_tls_only = false\n", "test.toml").expect("toml");
+        assert_eq!(policy.rdp_allow_tls_only, Some(false));
+        assert!(issues.is_empty(), "a known key");
+        let merged = merge_admin_policy(AdminPolicy::default(), policy);
+        assert_eq!(merged.rdp_allow_tls_only, Some(false));
+
+        let (policy, issues) =
+            parse_policy_toml("rdp_allow_tls_only = 0\n", "test.toml").expect("toml");
+        assert_eq!(
+            policy.rdp_allow_tls_only, None,
+            "an integer is not a boolean"
+        );
+        assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
+    fn each_ssh_forwarding_switch_is_its_own_field_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        type Field = fn(&AdminPolicy) -> Option<bool>;
+        let switches: [(&str, &str, Field); 4] = [
+            ("SshPortForwarding", "ssh_port_forwarding", |policy| {
+                policy.ssh_port_forwarding
+            }),
+            ("SshNonLoopbackBinds", "ssh_non_loopback_binds", |policy| {
+                policy.ssh_non_loopback_binds
+            }),
+            ("SshAgentForwarding", "ssh_agent_forwarding", |policy| {
+                policy.ssh_agent_forwarding
+            }),
+            ("SshX11Forwarding", "ssh_x11_forwarding", |policy| {
+                policy.ssh_x11_forwarding
+            }),
+        ];
+        for (name, key, field) in switches {
+            for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
+                let (policy, issues) = map_registry_policy(&MockSource {
+                    strings: HashMap::new(),
+                    dwords: HashMap::from([(name, value)]),
+                });
+                assert_eq!(field(&policy), expected, "{name} = {value}");
+                assert_eq!(issues.len(), usize::from(expected.is_none()), "{name}");
+                for (other, _, other_field) in switches {
+                    if other != name {
+                        assert_eq!(other_field(&policy), None, "{name} leaves {other} alone");
+                    }
+                }
+            }
+
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = false\n"), "test.toml").expect("toml");
+            assert_eq!(field(&policy), Some(false), "{key}");
+            assert!(issues.is_empty(), "{key} is a known key");
+            let merged = merge_admin_policy(AdminPolicy::default(), policy);
+            assert_eq!(field(&merged), Some(false), "{key} survives the merge");
+
+            let (policy, issues) =
+                parse_policy_toml(&format!("{key} = 0\n"), "test.toml").expect("toml");
+            assert_eq!(field(&policy), None, "{key}: an integer is not a boolean");
+            assert_eq!(issues.len(), 1);
+        }
+    }
+
+    #[test]
     fn rdp_switches_accept_only_0_or_1_from_the_registry() {
         type Field = fn(&AdminPolicy) -> Option<bool>;
-        let switches: [(&str, Field); 4] = [
+        let switches: [(&str, Field); 5] = [
             ("RdpClipboard", |policy| policy.rdp_clipboard),
             ("RdpDriveRedirection", |policy| policy.rdp_drive_redirection),
             ("RdpSmartCardRedirection", |policy| {
@@ -1320,6 +1552,7 @@ mod tests {
             ("RdpSmartCardNlaFallback", |policy| {
                 policy.rdp_smartcard_nla_fallback
             }),
+            ("RdpAllowTlsOnly", |policy| policy.rdp_allow_tls_only),
         ];
         for (name, field) in switches {
             for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
@@ -1373,6 +1606,11 @@ mod tests {
             "RdpDriveRedirection",
             "RdpSmartCardRedirection",
             "RdpSmartCardNlaFallback",
+            "RdpAllowTlsOnly",
+            "SshPortForwarding",
+            "SshNonLoopbackBinds",
+            "SshAgentForwarding",
+            "SshX11Forwarding",
             "ForbidChangedIdentityUpdate",
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",
@@ -1493,6 +1731,124 @@ mod tests {
         assert_eq!(policy.forbid_changed_identity_update, None);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "forbid_changed_identity_update");
+    }
+
+    #[test]
+    fn ssh_forbid_legacy_algorithms_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("SshForbidLegacyAlgorithms", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(registry(Some(1)).0.ssh_forbid_legacy_algorithms, Some(true));
+        assert_eq!(
+            registry(Some(0)).0.ssh_forbid_legacy_algorithms,
+            Some(false)
+        );
+        assert_eq!(registry(None).0.ssh_forbid_legacy_algorithms, None);
+        let (policy, issues) = registry(Some(2));
+        assert_eq!(policy.ssh_forbid_legacy_algorithms, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "SshForbidLegacyAlgorithms");
+
+        let (policy, issues) =
+            parse_policy_toml("ssh_forbid_legacy_algorithms = true\n", "test.toml").expect("toml");
+        assert_eq!(policy.ssh_forbid_legacy_algorithms, Some(true));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("ssh_forbid_legacy_algorithms = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.ssh_forbid_legacy_algorithms, None);
+        assert_eq!(issues[0].key, "ssh_forbid_legacy_algorithms");
+    }
+
+    const PROFILE_A: &str = "7f2da8c1-5b3e-4c6a-9d10-000000000001";
+    const PROFILE_B: &str = "7f2da8c1-5b3e-4c6a-9d10-000000000002";
+
+    fn profile_id(raw: &str) -> SshConfigProfileId {
+        SshConfigProfileId(Uuid::parse_str(raw).expect("uuid"))
+    }
+
+    fn allowed_from_registry(value: &str) -> (Option<Vec<SshConfigProfileId>>, Vec<PolicyIssue>) {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("SshAllowedProfiles", value.to_string())]),
+            dwords: HashMap::new(),
+        });
+        (policy.ssh_allowed_profiles, issues)
+    }
+
+    fn allowed_from_toml(body: &str) -> (Option<Vec<SshConfigProfileId>>, Vec<PolicyIssue>) {
+        let (policy, issues) = parse_policy_toml(body, "test.toml").expect("toml");
+        (policy.ssh_allowed_profiles, issues)
+    }
+
+    #[test]
+    fn ssh_allowed_profiles_parse_from_a_registry_string_and_a_toml_array() {
+        let (ids, issues) = allowed_from_registry(&format!("{PROFILE_A}, {PROFILE_B}"));
+        assert_eq!(
+            ids,
+            Some(vec![profile_id(PROFILE_A), profile_id(PROFILE_B)])
+        );
+        assert!(issues.is_empty());
+
+        let (ids, issues) =
+            allowed_from_toml(&format!("ssh_allowed_profiles = [\"{PROFILE_B}\"]\n"));
+        assert_eq!(ids, Some(vec![profile_id(PROFILE_B)]));
+        assert!(issues.is_empty());
+
+        let (absent, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(absent.ssh_allowed_profiles, None);
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn one_invalid_profile_id_leaves_the_allowed_list_unmanaged() {
+        let (ids, issues) = allowed_from_registry(&format!("{PROFILE_A},not-an-id"));
+        assert_eq!(ids, None, "no partial list");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "SshAllowedProfiles");
+
+        let (ids, issues) = allowed_from_registry(&format!("{PROFILE_A},,{PROFILE_B}"));
+        assert_eq!(ids, None, "an empty entry is invalid");
+        assert_eq!(issues.len(), 1);
+
+        let (ids, issues) = allowed_from_toml(&format!(
+            "ssh_allowed_profiles = [\"{PROFILE_A}\", \"not-an-id\"]\n"
+        ));
+        assert_eq!(ids, None, "no partial list");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ssh_allowed_profiles");
+
+        let (_, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("SshAllowedProfiles", 1)]),
+        });
+        assert_eq!(issues.len(), 1, "a DWORD is the wrong registry type");
+    }
+
+    #[test]
+    fn an_empty_allowed_list_is_managed_and_allows_no_profile() {
+        assert_eq!(allowed_from_registry("").0, Some(Vec::new()));
+        assert_eq!(allowed_from_registry("  ").0, Some(Vec::new()));
+        assert_eq!(
+            allowed_from_toml("ssh_allowed_profiles = []\n").0,
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn duplicate_allowed_profile_ids_collapse_keeping_the_first() {
+        let doubled = format!("{PROFILE_B},{PROFILE_A},{PROFILE_B}");
+        let expected = Some(vec![profile_id(PROFILE_B), profile_id(PROFILE_A)]);
+        assert_eq!(allowed_from_registry(&doubled).0, expected);
+        let array =
+            format!("ssh_allowed_profiles = [\"{PROFILE_B}\", \"{PROFILE_A}\", \"{PROFILE_B}\"]\n");
+        assert_eq!(allowed_from_toml(&array).0, expected);
     }
 
     #[test]
@@ -1832,6 +2188,57 @@ mod tests {
         assert_eq!(issues[0].reason, "hour 300 is out of range 0-23");
     }
 
+    /// `UpdateInstallWindowDays` is a mask (bit 0 = Monday ... bit 6 = Sunday): absent means every
+    /// day, `0` and bits above 6 are rejected and reported, and a wrong registry type is too.
+    #[test]
+    fn map_registry_policy_reads_the_install_window_weekday_mask() {
+        let days = |mask: Option<u32>| {
+            let mut dwords = HashMap::new();
+            dwords.extend(mask.map(|mask| ("UpdateInstallWindowDays", mask)));
+            map_registry_policy(&MockSource {
+                strings: HashMap::from([("UpdateMode", "Auto".to_string())]),
+                dwords,
+            })
+        };
+        let window_days = |policy: AdminPolicy| match policy.update_mode {
+            Some(UpdateMode::Auto { install_window }) => Some(install_window.days),
+            _ => None,
+        };
+
+        let (policy, issues) = days(None);
+        assert_eq!(window_days(policy), Some(Weekdays::ALL));
+        assert!(issues.is_empty());
+
+        let (policy, issues) = days(Some(0x7F));
+        assert_eq!(window_days(policy), Some(Weekdays::ALL));
+        assert!(issues.is_empty());
+
+        let (policy, issues) = days(Some(0b001_0001));
+        let weekdays = window_days(policy).expect("Auto");
+        assert!(weekdays.contains(Weekday::Monday) && weekdays.contains(Weekday::Friday));
+        assert_eq!(weekdays.iter().count(), 2);
+        assert!(issues.is_empty());
+
+        for bad in [0, 0x80, 0xFF] {
+            let (policy, issues) = days(Some(bad));
+            assert_eq!(policy.update_mode, None, "mask {bad}");
+            assert_eq!(issues.len(), 1, "mask {bad}");
+            assert_eq!(issues[0].key, "UpdateInstallWindowDays");
+            assert_eq!(issues[0].value, bad.to_string());
+        }
+
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([
+                ("UpdateMode", "Auto".to_string()),
+                ("UpdateInstallWindowDays", "mon".to_string()),
+            ]),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(policy.update_mode, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "UpdateInstallWindowDays");
+    }
+
     /// Acceptance criterion: an out-of-range `ProxyPort` DWORD (`70000`,
     /// above `u16::MAX`) is rejected outright, not truncated
     /// (`70000 as u16 == 4464`). Covers problem 2's port truncation.
@@ -2001,6 +2408,47 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "update_mode.install_window");
         assert_eq!(issues[0].reason, "hour 30 is out of range 0-23");
+    }
+
+    /// `days` in a TOML `install_window` lists weekday names; none means every day, and an empty
+    /// list or an unknown name is reported and leaves the update mode unmanaged.
+    #[test]
+    fn merge_policy_files_reads_the_install_window_weekday_names() {
+        let window = |days: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("10-policy.toml"),
+                format!(
+                    "[update_mode]\nmode = \"Auto\"\n[update_mode.install_window]\nstart_hour = 22\nstart_minute = 0\nend_hour = 2\nend_minute = 0\n{days}"
+                ),
+            )
+            .expect("write policy file");
+            merge_policy_files(dir.path())
+        };
+
+        let (policy, issues) = window("");
+        assert!(issues.is_empty(), "{issues:?}");
+        let Some(UpdateMode::Auto { install_window }) = policy.update_mode else {
+            panic!("Auto expected");
+        };
+        assert_eq!(install_window.days, Weekdays::ALL);
+
+        let (policy, issues) = window("days = [\"sat\", \"sun\"]\n");
+        assert!(issues.is_empty(), "{issues:?}");
+        let Some(UpdateMode::Auto { install_window }) = policy.update_mode else {
+            panic!("Auto expected");
+        };
+        assert_eq!(
+            install_window.days.iter().collect::<Vec<_>>(),
+            [Weekday::Saturday, Weekday::Sunday]
+        );
+
+        for bad in ["days = []\n", "days = [\"saturday\"]\n", "days = \"sat\"\n"] {
+            let (policy, issues) = window(bad);
+            assert_eq!(policy.update_mode, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "update_mode", "{bad}");
+        }
     }
 
     /// Acceptance criterion: a TOML `proxy.port` of `0` is rejected the same

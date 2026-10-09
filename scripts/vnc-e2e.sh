@@ -2,7 +2,7 @@
 # Local run of the VNC interop cases of ci/vnc-interop.yml (7-10) against the same servers, for
 # the ignored `vnc_e2e` test in crates/transitus-rfb/tests/live_server.rs.
 #
-# Builds ci/vnc-x11vnc.Dockerfile and ci/vnc-wayvnc.Dockerfile, pulls the pinned TigerVNC image
+# Builds ci/vnc-x11vnc.Dockerfile, ci/vnc-wayvnc.Dockerfile and ci/vnc-tigervnc.Dockerfile, pulls the pinned TigerVNC image
 # (digest read from ci/vnc-interop.yml), publishes every server port on 127.0.0.1 only, runs
 # each case the CI job runs (same environment contract) and prints a pass/fail line per case,
 # then the two split-screen cases of transitus-app (7-6) against TigerVNC and x11vnc.
@@ -15,7 +15,7 @@
 #
 # Environment:
 #   VNC_E2E_LOG_DIR     where per-case test output goes, default target/vnc-e2e
-#   VNC_E2E_BASE_PORT   first host port used, default 15900 (six ports from it)
+#   VNC_E2E_BASE_PORT   first host port used, default 15900 (seven ports from it)
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,7 +30,7 @@ mkdir -p "$log_dir"
 tigervnc_image="$(sed -n 's/^ *CI_VNC_TIGERVNC_IMAGE: *"\([^"]*\)".*/\1/p' ci/vnc-interop.yml)"
 [ -n "$tigervnc_image" ] || { echo "CI_VNC_TIGERVNC_IMAGE not found in ci/vnc-interop.yml" >&2; exit 1; }
 
-containers=(vnc-e2e-tigervnc vnc-e2e-x11vnc vnc-e2e-wayvnc)
+containers=(vnc-e2e-tigervnc vnc-e2e-tigervnc-auth vnc-e2e-x11vnc vnc-e2e-wayvnc)
 cleanup() { docker rm -f "${containers[@]}" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 cleanup
@@ -38,10 +38,13 @@ cleanup
 if [ -z "${VNC_E2E_SKIP_BUILD:-}" ]; then
     docker build -q -f ci/vnc-x11vnc.Dockerfile -t transitus-vnc-x11vnc:local ci >/dev/null
     docker build -q -f ci/vnc-wayvnc.Dockerfile -t transitus-vnc-wayvnc:local ci >/dev/null
+    docker build -q -f ci/vnc-tigervnc.Dockerfile -t transitus-vnc-tigervnc:local ci >/dev/null
     docker pull -q "$tigervnc_image" >/dev/null
 fi
 
 docker run -d --name vnc-e2e-tigervnc -p "127.0.0.1:$base:5900" "$tigervnc_image" >/dev/null
+docker run -d --name vnc-e2e-tigervnc-auth -p "127.0.0.1:$((base + 6)):5900" \
+    transitus-vnc-tigervnc:local >/dev/null
 docker run -d --name vnc-e2e-x11vnc -p "127.0.0.1:$((base + 1)):5900" \
     -p "127.0.0.1:$((base + 2)):5901" transitus-vnc-x11vnc:local >/dev/null
 docker run -d --name vnc-e2e-wayvnc -p "127.0.0.1:$((base + 3)):5900" \
@@ -51,6 +54,7 @@ docker run -d --name vnc-e2e-wayvnc -p "127.0.0.1:$((base + 3)):5900" \
 # server security container-port host-port size (the cases of ci/vnc-interop.yml)
 cases=(
     "tigervnc none 5900 $base 1280x800"
+    "tigervnc vncauth 5900 $((base + 6)) 1280x800"
     "x11vnc vncauth 5900 $((base + 1)) 1024x768"
     "x11vnc vencrypt 5901 $((base + 2)) 1024x768"
     "wayvnc none 5900 $((base + 3)) 1024x768"

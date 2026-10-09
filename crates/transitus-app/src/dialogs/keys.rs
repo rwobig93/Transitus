@@ -555,8 +555,8 @@ pub(crate) mod harness {
         }
 
         /// Focuses the widget with `id`, as the app's initial-focus task does.
-        pub fn focus(&mut self, id: &'static str) {
-            self.run(Box::new(focusable::focus::<()>(Id::new(id))));
+        pub fn focus(&mut self, id: impl Into<Id>) {
+            self.run(Box::new(focusable::focus::<()>(id.into())));
         }
 
         /// Tab: the same operation the app runs.

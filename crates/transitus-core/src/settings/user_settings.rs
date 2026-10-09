@@ -61,29 +61,149 @@ pub enum WindowMode {
     SessionList,
 }
 
-/// A daily wall-clock window (inclusive start, exclusive end), used to
+/// A day of the week, Monday first. Chrono-free so the settings model carries no time crate; the
+/// serialized names (`mon` to `sun`) are part of the settings file and admin policy formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Weekday {
+    #[serde(rename = "mon")]
+    Monday,
+    #[serde(rename = "tue")]
+    Tuesday,
+    #[serde(rename = "wed")]
+    Wednesday,
+    #[serde(rename = "thu")]
+    Thursday,
+    #[serde(rename = "fri")]
+    Friday,
+    #[serde(rename = "sat")]
+    Saturday,
+    #[serde(rename = "sun")]
+    Sunday,
+}
+
+impl Weekday {
+    /// Every day, Monday first (bit 0 of a [`Weekdays`] mask is Monday).
+    pub const ALL: [Self; 7] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+        Self::Saturday,
+        Self::Sunday,
+    ];
+
+    /// The day before this one (Sunday before Monday).
+    pub fn previous(self) -> Self {
+        Self::ALL[(self as usize + 6) % 7]
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// A non-empty set of weekdays. Absent from a settings file or admin policy it means every day;
+/// an explicit empty list is rejected, since a window without days would never open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Weekdays(u8);
+
+impl Weekdays {
+    pub const ALL: Self = Self(0x7F);
+
+    /// The days named by `days`, or [`TimeWindowError::NoDays`] when there are none.
+    pub fn try_from_days(days: impl IntoIterator<Item = Weekday>) -> Result<Self, TimeWindowError> {
+        match days.into_iter().fold(0, |mask, day| mask | day.bit()) {
+            0 => Err(TimeWindowError::NoDays),
+            mask => Ok(Self(mask)),
+        }
+    }
+
+    /// Reads a mask with bit 0 = Monday to bit 6 = Sunday; `0` and bits above 6 are rejected.
+    pub fn from_mask(mask: u32) -> Result<Self, TimeWindowError> {
+        match u8::try_from(mask) {
+            Ok(bits @ 1..=0x7F) => Ok(Self(bits)),
+            _ => Err(TimeWindowError::MaskOutOfRange(mask)),
+        }
+    }
+
+    pub fn contains(self, day: Weekday) -> bool {
+        self.0 & day.bit() != 0
+    }
+
+    pub fn is_all(&self) -> bool {
+        *self == Self::ALL
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Weekday> {
+        Weekday::ALL
+            .into_iter()
+            .filter(move |&day| self.contains(day))
+    }
+
+    /// This set with `day` added or removed; `None` when that would leave no day.
+    pub fn toggled(self, day: Weekday) -> Option<Self> {
+        let flipped = Weekday::ALL
+            .into_iter()
+            .filter(|&other| self.contains(other) != (other == day));
+        Self::try_from_days(flipped).ok()
+    }
+}
+
+impl Default for Weekdays {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl Serialize for Weekdays {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
+    }
+}
+
+impl<'de> Deserialize<'de> for Weekdays {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let days = Vec::<Weekday>::deserialize(deserializer)?;
+        Self::try_from_days(days).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A daily wall-clock window (inclusive start, exclusive end) on chosen weekdays, used to
 /// restrict automatic update installs to an off-hours period (consumed by
 /// 10-1/10-2). `24:00` is out of range; an `Auto` update mode with an
-/// all-day window uses `start == end == 00:00`.
+/// all-day window uses `start == end == 00:00`. A window that runs over midnight
+/// belongs to the weekday it starts on. A file without `days` means every day.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeWindow {
     pub start_hour: u8,
     pub start_minute: u8,
     pub end_hour: u8,
     pub end_minute: u8,
+    #[serde(default, skip_serializing_if = "Weekdays::is_all")]
+    pub days: Weekdays,
 }
 
-/// Why [`TimeWindow::try_new`] rejected a set of wall-clock components.
+/// Why a [`TimeWindow`] or its [`Weekdays`] were rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TimeWindowError {
     #[error("hour {0} is out of range 0-23")]
     HourOutOfRange(u32),
     #[error("minute {0} is out of range 0-59")]
     MinuteOutOfRange(u32),
+    #[error("weekday mask {0} is out of range 1-127 (bit 0 = Monday to bit 6 = Sunday)")]
+    MaskOutOfRange(u32),
+    #[error("at least one weekday is required")]
+    NoDays,
 }
 
 impl TimeWindow {
-    /// Validates and constructs a [`TimeWindow`] from wall-clock components,
+    /// This window limited to `days`.
+    pub fn with_days(self, days: Weekdays) -> Self {
+        Self { days, ..self }
+    }
+
+    /// Validates and constructs a [`TimeWindow`] on every day from wall-clock components,
     /// rejecting anything outside `0-23` (hour) or `0-59` (minute) instead
     /// of truncating or wrapping. The single shared validator the registry
     /// and TOML admin policy sources both go through (`policy::map_registry_policy`,
@@ -114,6 +234,7 @@ impl TimeWindow {
             start_minute: minute(start_minute)?,
             end_hour: hour(end_hour)?,
             end_minute: minute(end_minute)?,
+            days: Weekdays::ALL,
         })
     }
 }
@@ -213,6 +334,29 @@ pub struct SshHostKeySettings {
     pub allow_legacy_hostkey_algos: Option<bool>,
 }
 
+/// How terminals take input. Applies to every open and new terminal; no admin policy governs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalInputSettings {
+    /// Copy a selection to the clipboard as soon as it is made.
+    pub copy_on_select: bool,
+    /// Ask before pasting text that contains a line break.
+    pub confirm_multiline_paste: bool,
+    /// On a full-screen program without mouse reporting, the wheel sends cursor up/down keys
+    /// unless the program chose otherwise.
+    pub alternate_scroll: bool,
+}
+
+impl Default for TerminalInputSettings {
+    fn default() -> Self {
+        Self {
+            copy_on_select: false,
+            confirm_multiline_paste: true,
+            alternate_scroll: true,
+        }
+    }
+}
+
 /// User-editable application settings, persisted as a single file through
 /// [`crate::storage::SingletonStore`]. See [`crate::settings::resolve_settings`]
 /// for how these are overlaid with [`crate::settings::AdminPolicy`] into an
@@ -230,6 +374,12 @@ pub struct UserSettings {
     /// setting existed loads as on.
     #[serde(default = "default_update_checks")]
     pub update_checks: bool,
+    /// Minutes without keyboard or mouse input after which the app locks the credential vault;
+    /// `None` never locks on idle. Stored as a number with `0` for never; a file written before
+    /// this setting existed loads with 15. Resolution clamps it to 1-240
+    /// ([`crate::settings::EffectiveSettings::vault_idle_lock_minutes`]).
+    #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
+    pub vault_idle_lock_minutes: Option<u32>,
     /// Default value of the per-session "log this session's transcript"
     /// toggle (consumed by 3-6); `false` per the security research default
     /// of session logging being opt-in.
@@ -243,6 +393,9 @@ pub struct UserSettings {
     /// Override path to a PKCS#11 module for smart-card auth (2-7). `None`
     /// means auto-discovery of the platform's default module.
     pub pkcs11_module_path: Option<PathBuf>,
+    /// Terminal input options. A file written before these existed loads with the defaults.
+    #[serde(default)]
+    pub terminal_input: TerminalInputSettings,
     /// The user's SSH host key choices; an admin policy value for the same field wins. A file
     /// written before these existed loads with none set.
     #[serde(default)]
@@ -253,6 +406,30 @@ pub struct UserSettings {
 /// The serde default of [`UserSettings::update_checks`].
 fn default_update_checks() -> bool {
     true
+}
+
+/// The serde default of [`UserSettings::vault_idle_lock_minutes`].
+fn default_vault_idle_lock_minutes() -> Option<u32> {
+    Some(15)
+}
+
+/// [`UserSettings::vault_idle_lock_minutes`] as a plain number with `0` for never: TOML has no
+/// null, and a missing key has to mean the default.
+mod idle_minutes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        minutes: &Option<u32>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        minutes.unwrap_or(0).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u32>, D::Error> {
+        Ok(Some(u32::deserialize(deserializer)?).filter(|minutes| *minutes != 0))
+    }
 }
 
 impl UserSettings {
@@ -268,12 +445,14 @@ impl Default for UserSettings {
             window_mode: WindowMode::default(),
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
+            vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
             session_logging_default: false,
             osc52_policy: Osc52Policy::default(),
             local_api_enabled: true,
             proxy: ProxyMode::default(),
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
+            terminal_input: TerminalInputSettings::default(),
             ssh_host_key: SshHostKeySettings::default(),
             schema_version: Self::SCHEMA_VERSION,
         }
@@ -320,6 +499,7 @@ mod tests {
                 start_minute: 30,
                 end_hour: 23,
                 end_minute: 59,
+                days: Weekdays::ALL,
             }
         );
     }
@@ -338,6 +518,96 @@ mod tests {
             TimeWindow::try_new(1, 0, 3, 75),
             Err(TimeWindowError::MinuteOutOfRange(75))
         );
+    }
+
+    fn days(days: &[Weekday]) -> Weekdays {
+        Weekdays::try_from_days(days.iter().copied()).expect("at least one day")
+    }
+
+    #[test]
+    fn weekdays_default_to_every_day_and_hold_the_chosen_ones() {
+        assert_eq!(Weekdays::default(), Weekdays::ALL);
+        let weekend = days(&[Weekday::Saturday, Weekday::Sunday, Weekday::Saturday]);
+        assert!(weekend.contains(Weekday::Sunday));
+        assert!(!weekend.contains(Weekday::Friday));
+        assert!(Weekday::ALL.into_iter().all(|d| Weekdays::ALL.contains(d)));
+        assert_eq!(
+            weekend.iter().collect::<Vec<_>>(),
+            [Weekday::Saturday, Weekday::Sunday]
+        );
+    }
+
+    #[test]
+    fn weekdays_reject_an_empty_selection_and_bad_masks() {
+        assert_eq!(Weekdays::try_from_days([]), Err(TimeWindowError::NoDays));
+        assert_eq!(
+            Weekdays::from_mask(0),
+            Err(TimeWindowError::MaskOutOfRange(0))
+        );
+        assert_eq!(
+            Weekdays::from_mask(0x80),
+            Err(TimeWindowError::MaskOutOfRange(0x80))
+        );
+        assert_eq!(
+            Weekdays::from_mask(0x1_0001),
+            Err(TimeWindowError::MaskOutOfRange(0x1_0001))
+        );
+        assert_eq!(Weekdays::from_mask(0x7F), Ok(Weekdays::ALL));
+        assert_eq!(
+            Weekdays::from_mask(0b100_0001),
+            Ok(days(&[Weekday::Monday, Weekday::Sunday]))
+        );
+    }
+
+    #[test]
+    fn toggling_never_removes_the_last_day() {
+        let only_friday = days(&[Weekday::Friday]);
+        assert_eq!(only_friday.toggled(Weekday::Friday), None);
+        assert_eq!(
+            only_friday.toggled(Weekday::Monday),
+            Some(days(&[Weekday::Monday, Weekday::Friday]))
+        );
+        assert_eq!(
+            Weekdays::ALL.toggled(Weekday::Sunday),
+            Some(days(&Weekday::ALL[..6]))
+        );
+    }
+
+    #[test]
+    fn previous_day_wraps_from_monday_to_sunday() {
+        assert_eq!(Weekday::Monday.previous(), Weekday::Sunday);
+        assert_eq!(Weekday::Sunday.previous(), Weekday::Saturday);
+        assert_eq!(Weekday::Thursday.previous(), Weekday::Wednesday);
+    }
+
+    #[test]
+    fn a_window_serializes_days_as_names_and_omits_every_day() {
+        let window = TimeWindow::try_new(1, 0, 3, 0)
+            .expect("window")
+            .with_days(days(&[Weekday::Monday, Weekday::Sunday]));
+        let text = toml::to_string(&window).expect("toml");
+        assert!(text.contains(r#"days = ["mon", "sun"]"#), "{text}");
+        assert_eq!(toml::from_str::<TimeWindow>(&text), Ok(window));
+        assert_eq!(
+            serde_json::to_string(&window).expect("json"),
+            r#"{"start_hour":1,"start_minute":0,"end_hour":3,"end_minute":0,"days":["mon","sun"]}"#
+        );
+
+        let every_day = TimeWindow::try_new(1, 0, 3, 0).expect("window");
+        assert!(!toml::to_string(&every_day).expect("toml").contains("days"));
+    }
+
+    #[test]
+    fn a_window_without_days_means_every_day_and_an_empty_list_is_rejected() {
+        let old = "start_hour = 1\nstart_minute = 0\nend_hour = 3\nend_minute = 0\n";
+        assert_eq!(
+            toml::from_str::<TimeWindow>(old).expect("old format").days,
+            Weekdays::ALL
+        );
+        let empty = toml::from_str::<TimeWindow>(&format!("{old}days = []\n"));
+        assert!(empty.is_err(), "{empty:?}");
+        let unknown = toml::from_str::<TimeWindow>(&format!("{old}days = [\"monday\"]\n"));
+        assert!(unknown.is_err(), "{unknown:?}");
     }
 
     /// Fails to compile when a variant is added without being handled here, which is the cue to
@@ -474,6 +744,51 @@ mod tests {
         assert!(!store.load().expect("load").into_value().update_checks);
     }
 
+    /// The vault idle lock defaults to 15 minutes, also for a file written before it existed,
+    /// and "never" survives a save and load as `0` instead of falling back to the default.
+    #[test]
+    fn the_vault_idle_lock_loads_with_15_minutes_and_keeps_never_and_other_values() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        assert_eq!(UserSettings::default().vault_idle_lock_minutes, Some(15));
+        let path = dir.path().join("settings.toml");
+        for minutes in [None, Some(30)] {
+            store
+                .save(&UserSettings {
+                    vault_idle_lock_minutes: minutes,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            let loaded = store.load().expect("load").into_value();
+            assert_eq!(loaded.vault_idle_lock_minutes, minutes);
+        }
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("vault_idle_lock_minutes = 30"), "{text}");
+        let never = text.replace(
+            "vault_idle_lock_minutes = 30",
+            "vault_idle_lock_minutes = 0",
+        );
+        std::fs::write(&path, never).expect("write");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .vault_idle_lock_minutes,
+            None
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.starts_with("vault_idle_lock_minutes"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.vault_idle_lock_minutes, Some(15));
+    }
+
     /// A settings file written before the host key settings existed loads with none set and keeps
     /// its other values; a set value survives a save and load.
     #[test]
@@ -516,6 +831,58 @@ mod tests {
         assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
     }
 
+    /// A settings file written before the terminal input options existed loads with the defaults
+    /// and keeps its other values; a partial table fills the rest from the defaults.
+    #[test]
+    fn a_settings_file_without_terminal_input_loads_the_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let defaults = TerminalInputSettings::default();
+        assert!(!defaults.copy_on_select);
+        assert!(defaults.confirm_multiline_paste && defaults.alternate_scroll);
+        store
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                terminal_input: TerminalInputSettings {
+                    copy_on_select: true,
+                    ..defaults
+                },
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("copy_on_select = true"), "{text}");
+
+        let partial: String = text
+            .lines()
+            .filter(|line| !line.contains("confirm_multiline_paste") && !line.contains("alternate"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, partial).expect("write");
+        let loaded = store.load().expect("a partial table loads").into_value();
+        assert_eq!(
+            loaded.terminal_input,
+            TerminalInputSettings {
+                copy_on_select: true,
+                ..defaults
+            }
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("terminal_input") && !line.contains("_paste"))
+            .filter(|line| !line.contains("copy_on_select") && !line.contains("alternate"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("terminal_input"), "{old}");
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.terminal_input, defaults);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
     #[test]
     fn round_trips_through_json() {
         let original = UserSettings {
@@ -527,9 +894,12 @@ mod tests {
                     start_minute: 30,
                     end_hour: 3,
                     end_minute: 0,
+                    days: Weekdays::try_from_days([Weekday::Saturday, Weekday::Sunday])
+                        .expect("two days"),
                 },
             },
             update_checks: false,
+            vault_idle_lock_minutes: None,
             session_logging_default: true,
             osc52_policy: Osc52Policy::Prompt,
             local_api_enabled: true,
@@ -541,6 +911,11 @@ mod tests {
             }),
             log_level: LogLevel::Debug,
             pkcs11_module_path: Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")),
+            terminal_input: TerminalInputSettings {
+                copy_on_select: true,
+                confirm_multiline_paste: false,
+                alternate_scroll: false,
+            },
             ssh_host_key: SshHostKeySettings {
                 tofu: Some(false),
                 strict_kex_required: Some(true),
@@ -574,9 +949,11 @@ mod tests {
                     start_minute: 0,
                     end_hour: 4,
                     end_minute: 15,
+                    days: Weekdays::ALL,
                 },
             },
             update_checks: false,
+            vault_idle_lock_minutes: Some(60),
             session_logging_default: true,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
@@ -588,6 +965,11 @@ mod tests {
             }),
             log_level: LogLevel::Trace,
             pkcs11_module_path: Some(PathBuf::from(r"C:\pkcs11\module.dll")),
+            terminal_input: TerminalInputSettings {
+                copy_on_select: true,
+                confirm_multiline_paste: true,
+                alternate_scroll: false,
+            },
             ssh_host_key: SshHostKeySettings {
                 tofu: None,
                 strict_kex_required: Some(false),

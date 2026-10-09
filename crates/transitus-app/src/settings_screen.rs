@@ -20,9 +20,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Element, Length};
+use transitus_core::broadcast::LineEnding;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
-    ThemeChoice, TimeWindow, UpdateMode, UserSettings, WindowMode,
+    ThemeChoice, TimeWindow, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
@@ -30,6 +31,7 @@ use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
+use crate::panels::command_panel::SendDefaults;
 use crate::strings;
 use crate::theme::{ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
@@ -43,6 +45,7 @@ const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
     start_minute: 0,
     end_hour: 4,
     end_minute: 0,
+    days: Weekdays::ALL,
 };
 
 /// One row of the screen.
@@ -59,6 +62,9 @@ pub enum RowId {
     Hyperlinks,
     Pkcs11Module,
     LocalApi,
+    CopyOnSelect,
+    ConfirmMultilinePaste,
+    AlternateScroll,
     /// The only update row while the administrator turned updates off.
     UpdatesOff,
     UpdateVersion,
@@ -67,14 +73,43 @@ pub enum RowId {
     UpdateMode,
     UpdateWindowStart,
     UpdateWindowEnd,
+    UpdateWindowDays,
     UpdateInterval,
     UpdateLastCheck,
     UpdateCheckNow,
+    VaultIdleLock,
+    PanelTabTitles,
+    SendLineEnding,
+    SendConfirmThreshold,
+    HostKeyTofu,
+    HostKeyStrictKex,
+    HostKeyLegacy,
 }
 
 impl RowId {
+    /// The rows of the Panels and sending section, in display order.
+    const PANELS: [Self; 3] = [
+        Self::PanelTabTitles,
+        Self::SendLineEnding,
+        Self::SendConfirmThreshold,
+    ];
+
+    /// The rows of the SSH host keys section, in display order.
+    const HOST_KEYS: [Self; 3] = [
+        Self::HostKeyTofu,
+        Self::HostKeyStrictKex,
+        Self::HostKeyLegacy,
+    ];
+
+    /// The rows of the Terminal input section, in display order.
+    const TERMINAL_INPUT: [Self; 3] = [
+        Self::CopyOnSelect,
+        Self::ConfirmMultilinePaste,
+        Self::AlternateScroll,
+    ];
+
     /// The rows of the Updates section, in display order.
-    const UPDATES: [Self; 10] = [
+    const UPDATES: [Self; 11] = [
         Self::UpdatesOff,
         Self::UpdateVersion,
         Self::UpdateChecks,
@@ -82,6 +117,7 @@ impl RowId {
         Self::UpdateMode,
         Self::UpdateWindowStart,
         Self::UpdateWindowEnd,
+        Self::UpdateWindowDays,
         Self::UpdateInterval,
         Self::UpdateLastCheck,
         Self::UpdateCheckNow,
@@ -263,6 +299,31 @@ impl UpdateModeKind {
     }
 }
 
+/// An idle time offered by the vault lock select; `None` is never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleLockChoice(Option<u32>);
+
+impl IdleLockChoice {
+    const OFFERED: [Option<u32>; 5] = [None, Some(5), Some(15), Some(30), Some(60)];
+
+    /// The offered times, plus `current` when it is not one of them (a value written by hand
+    /// into the settings file stays selectable).
+    fn options_with(current: Self) -> Vec<Self> {
+        let mut options: Vec<Self> = Self::OFFERED.into_iter().map(Self).collect();
+        if !options.contains(&current) {
+            options.push(current);
+            options.sort_by_key(|choice| choice.0.unwrap_or(0));
+        }
+        options
+    }
+}
+
+impl std::fmt::Display for IdleLockChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&strings::vault_idle_lock_label(self.0))
+    }
+}
+
 /// A time of day offered by the install window selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockChoice {
@@ -312,6 +373,30 @@ impl std::fmt::Display for ClockChoice {
     }
 }
 
+/// A host key option: Default leaves the value to the layer below, Yes and No set it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostKeyChoice(Option<bool>);
+
+impl HostKeyChoice {
+    const ALL: [Self; 3] = [Self(None), Self(Some(true)), Self(Some(false))];
+}
+
+impl std::fmt::Display for HostKeyChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(strings::host_key_choice_label(self.0))
+    }
+}
+
+/// A change the app carries out for a preference another module owns. The screen only records
+/// it ([`SettingsModel::take_requests`]); it never reaches into the panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsRequest {
+    /// Show or hide the titles on the left and right panel edge tabs.
+    PanelTabTitles(bool),
+    /// New starting line ending and confirmation threshold of the send panel.
+    SendDefaults(SendDefaults),
+}
+
 /// What the screen shows for one setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -331,9 +416,16 @@ enum Edit {
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     LocalApi(bool),
+    CopyOnSelect(bool),
+    ConfirmMultilinePaste(bool),
+    AlternateScroll(bool),
     UpdateChecks(bool),
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
+    VaultIdleLock(Option<u32>),
+    HostKeyTofu(Option<bool>),
+    HostKeyStrictKex(Option<bool>),
+    HostKeyLegacy(Option<bool>),
 }
 
 impl Edit {
@@ -344,8 +436,15 @@ impl Edit {
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::LocalApi(_) => RowId::LocalApi,
+            Edit::CopyOnSelect(_) => RowId::CopyOnSelect,
+            Edit::ConfirmMultilinePaste(_) => RowId::ConfirmMultilinePaste,
+            Edit::AlternateScroll(_) => RowId::AlternateScroll,
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
+            Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
+            Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
+            Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
+            Edit::HostKeyLegacy(_) => RowId::HostKeyLegacy,
         }
     }
 
@@ -356,8 +455,15 @@ impl Edit {
             Edit::Osc52(policy) => user.osc52_policy = *policy,
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
+            Edit::CopyOnSelect(on) => user.terminal_input.copy_on_select = *on,
+            Edit::ConfirmMultilinePaste(on) => user.terminal_input.confirm_multiline_paste = *on,
+            Edit::AlternateScroll(on) => user.terminal_input.alternate_scroll = *on,
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
+            Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
+            Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
+            Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
+            Edit::HostKeyLegacy(choice) => user.ssh_host_key.allow_legacy_hostkey_algos = *choice,
         }
     }
 }
@@ -374,14 +480,28 @@ pub enum Message {
     Pkcs11Submitted,
     /// The local automation API switch; the app starts or stops the server to match.
     LocalApiToggled(bool),
+    CopyOnSelectToggled(bool),
+    ConfirmMultilinePasteToggled(bool),
+    AlternateScrollToggled(bool),
     /// The background update checks switch.
     UpdateChecksToggled(bool),
     UpdateModeSelected(UpdateModeKind),
     UpdateWindowStartSelected(ClockChoice),
     UpdateWindowEndSelected(ClockChoice),
+    /// A weekday box of the install window; the last selected day cannot be cleared.
+    UpdateWindowDayToggled(Weekday),
     /// The Check now button. Not sent to the service here: the app takes the request with
     /// [`SettingsModel::take_check_request`].
     CheckForUpdates,
+    VaultIdleLockSelected(IdleLockChoice),
+    /// The panel edge tab titles switch; the app applies it to the panels.
+    PanelTabTitlesToggled(bool),
+    SendLineEndingSelected(LineEnding),
+    SendThresholdEdited(String),
+    SendThresholdSubmitted,
+    HostKeyTofuSelected(HostKeyChoice),
+    HostKeyStrictKexSelected(HostKeyChoice),
+    HostKeyLegacySelected(HostKeyChoice),
 }
 
 /// A pick-list option: a value with the label shown for it.
@@ -414,6 +534,14 @@ pub struct SettingsModel {
     updates: UpdateInfo,
     /// Check now was pressed and the app has not sent the check yet.
     check_request: bool,
+    /// What the panels show now, read from their owners ([`SettingsModel::sync_panels`]).
+    panel_tab_titles: bool,
+    send: SendDefaults,
+    threshold_draft: String,
+    /// The last submitted threshold was not a number from 1 to 1000.
+    threshold_invalid: bool,
+    /// Changes the app has to carry out for the panels.
+    requests: Vec<SettingsRequest>,
 }
 
 impl SettingsModel {
@@ -456,7 +584,29 @@ impl SettingsModel {
             window_mode_request: None,
             updates: UpdateInfo::default(),
             check_request: false,
+            panel_tab_titles: false,
+            send: SendDefaults::default(),
+            threshold_draft: SendDefaults::default().threshold.to_string(),
+            threshold_invalid: false,
+            requests: Vec::new(),
         }
+    }
+
+    /// Takes the panel changes the user made since the last call, in order; the app carries
+    /// them out.
+    pub fn take_requests(&mut self) -> Vec<SettingsRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// Shows what the panels currently use. A threshold being typed stays as typed until the
+    /// panel's value changes.
+    pub fn sync_panels(&mut self, tab_titles: bool, send: SendDefaults) {
+        self.panel_tab_titles = tab_titles;
+        if send.threshold != self.send.threshold {
+            self.threshold_draft = send.threshold.to_string();
+            self.threshold_invalid = false;
+        }
+        self.send = send;
     }
 
     /// Takes the Check now request, if the button was pressed while it was usable; the app then
@@ -524,11 +674,26 @@ impl SettingsModel {
             }
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
+            // No administrator policy governs these.
+            RowId::CopyOnSelect
+            | RowId::ConfirmMultilinePaste
+            | RowId::AlternateScroll
+            | RowId::VaultIdleLock => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
             }
+            // Panel preferences live in their own files, not in the settings file.
+            RowId::PanelTabTitles | RowId::SendLineEnding | RowId::SendConfirmThreshold => {
+                return RowState::Editable;
+            }
+            RowId::HostKeyTofu => self.locked.ssh_host_key_tofu,
+            RowId::HostKeyStrictKex => self.locked.ssh_host_key_strict_kex,
+            RowId::HostKeyLegacy => self.locked.ssh_host_key_legacy,
             RowId::UpdateChecks => self.locked.background_checks,
-            RowId::UpdateMode | RowId::UpdateWindowStart | RowId::UpdateWindowEnd => {
+            RowId::UpdateMode
+            | RowId::UpdateWindowStart
+            | RowId::UpdateWindowEnd
+            | RowId::UpdateWindowDays => {
                 switched_off = !self.effective.background_checks;
                 self.locked.update_mode
             }
@@ -655,6 +820,25 @@ impl SettingsModel {
                 strings::on_off_label(self.effective.local_api_enabled).to_owned(),
                 note_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
             ),
+            row(
+                RowId::CopyOnSelect,
+                strings::LABEL_COPY_ON_SELECT,
+                strings::on_off_label(self.effective.terminal_input.copy_on_select).to_owned(),
+                None,
+            ),
+            row(
+                RowId::ConfirmMultilinePaste,
+                strings::LABEL_CONFIRM_MULTILINE_PASTE,
+                strings::on_off_label(self.effective.terminal_input.confirm_multiline_paste)
+                    .to_owned(),
+                None,
+            ),
+            row(
+                RowId::AlternateScroll,
+                strings::LABEL_ALTERNATE_SCROLL,
+                strings::on_off_label(self.effective.terminal_input.alternate_scroll).to_owned(),
+                None,
+            ),
         ]
         .into_iter()
         .chain(self.locked.escape_strict_mode.then(|| {
@@ -666,7 +850,94 @@ impl SettingsModel {
             )
         }))
         .chain(self.update_rows())
+        .chain(std::iter::once(row(
+            RowId::VaultIdleLock,
+            strings::LABEL_VAULT_IDLE_LOCK,
+            strings::vault_idle_lock_label(self.effective.vault_idle_lock_minutes),
+            None,
+        )))
+        .chain(self.panel_rows())
+        .chain(self.host_key_rows())
         .collect()
+    }
+
+    /// The Panels and sending section.
+    fn panel_rows(&self) -> Vec<Row> {
+        let row = |id, label, value: String, note: Option<&'static str>| Row {
+            id,
+            label,
+            value,
+            state: self.row_state(id),
+            note,
+        };
+        vec![
+            row(
+                RowId::PanelTabTitles,
+                strings::LABEL_PANEL_TAB_TITLES,
+                strings::on_off_label(self.panel_tab_titles).to_owned(),
+                None,
+            ),
+            row(
+                RowId::SendLineEnding,
+                strings::LABEL_SEND_LINE_ENDING,
+                strings::line_ending_label(self.send.ending).to_owned(),
+                Some(strings::NOTE_SEND_LINE_ENDING),
+            ),
+            row(
+                RowId::SendConfirmThreshold,
+                strings::LABEL_SEND_CONFIRM_THRESHOLD,
+                self.send.threshold.to_string(),
+                Some(if self.threshold_invalid {
+                    strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID
+                } else {
+                    strings::NOTE_SEND_CONFIRM_THRESHOLD
+                }),
+            ),
+        ]
+    }
+
+    /// The SSH host keys section: the policy's value while the administrator sets one, else the
+    /// user's choice.
+    fn host_key_rows(&self) -> Vec<Row> {
+        let user = self.effective.ssh_host_key_user;
+        let admin = self.effective.ssh_host_key_admin;
+        let row = |id, label, user: Option<bool>, admin: Option<bool>, hint| {
+            let state = self.row_state(id);
+            Row {
+                id,
+                label,
+                value: strings::host_key_choice_label(admin.or(user)).to_owned(),
+                state,
+                note: Some(if state == RowState::AdminLocked {
+                    strings::LOCKED_BY_POLICY
+                } else {
+                    hint
+                }),
+            }
+        };
+        vec![
+            row(
+                RowId::HostKeyTofu,
+                strings::LABEL_HOST_KEY_TOFU,
+                user.tofu,
+                admin.tofu,
+                strings::NOTE_HOST_KEY_TOFU,
+            ),
+            row(
+                RowId::HostKeyStrictKex,
+                strings::LABEL_HOST_KEY_STRICT_KEX,
+                user.strict_kex_required,
+                admin.strict_kex_required,
+                strings::NOTE_HOST_KEY_STRICT_KEX,
+            ),
+            row(
+                RowId::HostKeyLegacy,
+                strings::LABEL_HOST_KEY_LEGACY,
+                user.allow_legacy_hostkey_algos,
+                admin.allow_legacy_hostkey_algos,
+                strings::NOTE_HOST_KEY_LEGACY,
+            ),
+        ]
     }
 
     /// The Updates section. While the administrator turned updates off it is a single line.
@@ -736,6 +1007,14 @@ impl SettingsModel {
                 ClockChoice::end_of(install_window).to_string(),
                 mode_note(RowId::UpdateWindowEnd),
             ));
+            let last_day = install_window.days.iter().count() == 1;
+            rows.push(row(
+                RowId::UpdateWindowDays,
+                strings::LABEL_UPDATE_WINDOW_DAYS,
+                strings::weekdays_text(install_window.days),
+                mode_note(RowId::UpdateWindowDays)
+                    .or(last_day.then_some(strings::NOTE_UPDATE_WINDOW_LAST_DAY)),
+            ));
         }
         rows.push(row(
             RowId::UpdateInterval,
@@ -760,7 +1039,12 @@ impl SettingsModel {
 
     /// The edit that sets the install window to `window`, when the mode is Automatic and the
     /// window can be built.
-    fn window_edit(&self, start: Option<ClockChoice>, end: Option<ClockChoice>) -> Option<Edit> {
+    fn window_edit(
+        &self,
+        start: Option<ClockChoice>,
+        end: Option<ClockChoice>,
+        days: Option<Weekdays>,
+    ) -> Option<Edit> {
         let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
             return None;
         };
@@ -772,7 +1056,9 @@ impl SettingsModel {
             u32::from(end.hour),
             u32::from(end.minute),
         ) {
-            Ok(install_window) => Some(Edit::UpdateMode(UpdateMode::Auto { install_window })),
+            Ok(window) => Some(Edit::UpdateMode(UpdateMode::Auto {
+                install_window: window.with_days(days.unwrap_or(install_window.days)),
+            })),
             Err(err) => {
                 tracing::warn!(error = %err, "ignored an invalid install window");
                 None
@@ -801,6 +1087,9 @@ impl SettingsModel {
                 Edit::Pkcs11((!path.is_empty()).then(|| PathBuf::from(path)))
             }
             Message::LocalApiToggled(enabled) => Edit::LocalApi(enabled),
+            Message::CopyOnSelectToggled(on) => Edit::CopyOnSelect(on),
+            Message::ConfirmMultilinePasteToggled(on) => Edit::ConfirmMultilinePaste(on),
+            Message::AlternateScrollToggled(on) => Edit::AlternateScroll(on),
             Message::UpdateChecksToggled(on) => Edit::UpdateChecks(on),
             Message::UpdateModeSelected(kind) => {
                 if kind == UpdateModeKind::of(&self.effective.update_mode) {
@@ -814,13 +1103,25 @@ impl SettingsModel {
                 })
             }
             Message::UpdateWindowStartSelected(start) => {
-                let Some(edit) = self.window_edit(Some(start), None) else {
+                let Some(edit) = self.window_edit(Some(start), None, None) else {
                     return;
                 };
                 edit
             }
             Message::UpdateWindowEndSelected(end) => {
-                let Some(edit) = self.window_edit(None, Some(end)) else {
+                let Some(edit) = self.window_edit(None, Some(end), None) else {
+                    return;
+                };
+                edit
+            }
+            Message::UpdateWindowDayToggled(day) => {
+                let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
+                    return;
+                };
+                let Some(days) = install_window.days.toggled(day) else {
+                    return;
+                };
+                let Some(edit) = self.window_edit(None, None, Some(days)) else {
                     return;
                 };
                 edit
@@ -832,8 +1133,49 @@ impl SettingsModel {
                 }
                 return;
             }
+            Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
+            Message::PanelTabTitlesToggled(on) => {
+                self.panel_tab_titles = on;
+                self.requests.push(SettingsRequest::PanelTabTitles(on));
+                return;
+            }
+            Message::SendLineEndingSelected(ending) => {
+                self.request_send_defaults(SendDefaults {
+                    ending,
+                    ..self.send
+                });
+                return;
+            }
+            Message::SendThresholdEdited(draft) => {
+                self.threshold_draft = draft;
+                self.threshold_invalid = false;
+                return;
+            }
+            Message::SendThresholdSubmitted => {
+                match SendDefaults::parse_threshold(&self.threshold_draft) {
+                    Some(threshold) => {
+                        self.threshold_invalid = false;
+                        self.request_send_defaults(SendDefaults {
+                            threshold,
+                            ..self.send
+                        });
+                    }
+                    None => self.threshold_invalid = true,
+                }
+                return;
+            }
+            Message::HostKeyTofuSelected(HostKeyChoice(choice)) => Edit::HostKeyTofu(choice),
+            Message::HostKeyStrictKexSelected(HostKeyChoice(choice)) => {
+                Edit::HostKeyStrictKex(choice)
+            }
+            Message::HostKeyLegacySelected(HostKeyChoice(choice)) => Edit::HostKeyLegacy(choice),
         };
         self.apply(edit);
+    }
+
+    fn request_send_defaults(&mut self, defaults: SendDefaults) {
+        self.send = defaults;
+        self.requests.push(SettingsRequest::SendDefaults(defaults));
     }
 
     /// Saves `edit` unless its row cannot be edited, then reloads the resolved settings.
@@ -907,7 +1249,20 @@ impl SettingsModel {
             ))
             .push(section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]))
             .push(section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]))
-            .push(section(strings::SECTION_UPDATES, &RowId::UPDATES));
+            .push(section(
+                strings::SECTION_TERMINAL_INPUT,
+                &RowId::TERMINAL_INPUT,
+            ))
+            .push(section(strings::SECTION_UPDATES, &RowId::UPDATES))
+            .push(section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]))
+            .push(section(strings::SECTION_PANELS_SENDING, &RowId::PANELS))
+            .push(
+                section(strings::SECTION_SSH_HOST_KEYS, &RowId::HOST_KEYS).push(
+                    text(strings::NOTE_HOST_KEYS_RESTART)
+                        .size(12)
+                        .style(secondary_text),
+                ),
+            );
 
         content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
         if themes.errors.is_empty() {
@@ -977,6 +1332,22 @@ impl SettingsModel {
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
                 .into(),
+            (RowId::CopyOnSelect, true) => key_check(self.effective.terminal_input.copy_on_select)
+                .label(strings::COPY_ON_SELECT_ENABLE)
+                .on_toggle(Message::CopyOnSelectToggled)
+                .into(),
+            (RowId::ConfirmMultilinePaste, true) => {
+                key_check(self.effective.terminal_input.confirm_multiline_paste)
+                    .label(strings::CONFIRM_MULTILINE_PASTE_ENABLE)
+                    .on_toggle(Message::ConfirmMultilinePasteToggled)
+                    .into()
+            }
+            (RowId::AlternateScroll, true) => {
+                key_check(self.effective.terminal_input.alternate_scroll)
+                    .label(strings::ALTERNATE_SCROLL_ENABLE)
+                    .on_toggle(Message::AlternateScrollToggled)
+                    .into()
+            }
             (RowId::UpdateChecks, true) => key_check(self.effective.background_checks)
                 .label(strings::UPDATE_CHECKS_ENABLE)
                 .on_toggle(Message::UpdateChecksToggled)
@@ -1018,9 +1389,68 @@ impl SettingsModel {
                     .into()
                 }
             }
+            (RowId::UpdateWindowDays, true) => {
+                let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
+                    return text(row.value.clone()).into();
+                };
+                let boxes = Weekday::ALL.map(|day| {
+                    Element::from(
+                        key_check(install_window.days.contains(day))
+                            .label(strings::weekday_short(day))
+                            .on_toggle(move |_| Message::UpdateWindowDayToggled(day)),
+                    )
+                });
+                iced::widget::Row::with_children(boxes).spacing(12).into()
+            }
             (RowId::UpdateCheckNow, _) => key_button(text(strings::BUTTON_UPDATE_CHECK_NOW))
                 .on_press_maybe(editable.then_some(Message::CheckForUpdates))
                 .into(),
+            (RowId::VaultIdleLock, true) => {
+                let current = IdleLockChoice(self.effective.vault_idle_lock_minutes);
+                key_select(
+                    IdleLockChoice::options_with(current),
+                    Some(current),
+                    Message::VaultIdleLockSelected,
+                )
+                .into()
+            }
+            (RowId::PanelTabTitles, true) => key_check(self.panel_tab_titles)
+                .label(strings::PANEL_TAB_TITLES_ENABLE)
+                .on_toggle(Message::PanelTabTitlesToggled)
+                .into(),
+            (RowId::SendLineEnding, true) => {
+                let choice = |value| Choice {
+                    value,
+                    label: strings::line_ending_label(value),
+                };
+                key_select(
+                    LineEnding::ALL.map(choice),
+                    Some(choice(self.send.ending)),
+                    |c| Message::SendLineEndingSelected(c.value),
+                )
+                .into()
+            }
+            (RowId::SendConfirmThreshold, true) => row![
+                text_input(strings::SEND_THRESHOLD_PLACEHOLDER, &self.threshold_draft)
+                    .on_input(Message::SendThresholdEdited)
+                    .on_submit(Message::SendThresholdSubmitted)
+                    .width(Length::Fixed(100.0)),
+                key_button(text(strings::BUTTON_APPLY)).on_press(Message::SendThresholdSubmitted),
+            ]
+            .spacing(8)
+            .into(),
+            (RowId::HostKeyTofu, true) => host_key_select(
+                self.effective.ssh_host_key_user.tofu,
+                Message::HostKeyTofuSelected,
+            ),
+            (RowId::HostKeyStrictKex, true) => host_key_select(
+                self.effective.ssh_host_key_user.strict_kex_required,
+                Message::HostKeyStrictKexSelected,
+            ),
+            (RowId::HostKeyLegacy, true) => host_key_select(
+                self.effective.ssh_host_key_user.allow_legacy_hostkey_algos,
+                Message::HostKeyLegacySelected,
+            ),
             _ => text(row.value.clone()).into(),
         };
 
@@ -1036,6 +1466,14 @@ impl SettingsModel {
     }
 }
 
+/// The Default / Yes / No list of a host key row, showing the user's own choice.
+fn host_key_select<'a>(
+    current: Option<bool>,
+    on_select: fn(HostKeyChoice) -> Message,
+) -> Element<'a, Message> {
+    key_select(HostKeyChoice::ALL, Some(HostKeyChoice(current)), on_select).into()
+}
+
 fn path_text(path: Option<&Path>) -> String {
     path.map(|p| p.display().to_string()).unwrap_or_default()
 }
@@ -1049,6 +1487,7 @@ fn resolve_defaults() -> EffectiveSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transitus_core::settings::{SshHostKeySettings, TerminalInputSettings};
 
     fn model_with(locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1523,6 +1962,115 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_input_rows_start_on_their_defaults_and_are_editable() {
+        let (model, _dir) = model_with(LockedFields::default());
+
+        let expect = [
+            (RowId::CopyOnSelect, "Off"),
+            (RowId::ConfirmMultilinePaste, "On"),
+            (RowId::AlternateScroll, "On"),
+        ];
+        for (id, value) in expect {
+            let row = find(&model, id);
+            assert_eq!(row.value, value, "{id:?}");
+            assert_eq!(row.state, RowState::Editable, "{id:?}");
+            assert_eq!(row.note, None, "{id:?}");
+        }
+        assert_eq!(
+            model
+                .rows()
+                .iter()
+                .filter(|r| RowId::TERMINAL_INPUT.contains(&r.id))
+                .count(),
+            RowId::TERMINAL_INPUT.len()
+        );
+    }
+
+    #[test]
+    fn a_terminal_input_edit_persists_one_option_and_survives_a_reload() {
+        let (mut model, dir) = saving_model();
+
+        model.update(Message::CopyOnSelectToggled(true));
+        model.update(Message::ConfirmMultilinePasteToggled(false));
+        model.update(Message::AlternateScrollToggled(false));
+
+        assert!(model.save_error.is_none());
+        let expect = TerminalInputSettings {
+            copy_on_select: true,
+            confirm_multiline_paste: false,
+            alternate_scroll: false,
+        };
+        assert_eq!(model.effective().terminal_input, expect);
+        assert_eq!(find(&model, RowId::CopyOnSelect).value, "On");
+        assert_eq!(find(&model, RowId::ConfirmMultilinePaste).value, "Off");
+        assert_eq!(
+            SettingsModel::load(dir.path()).effective().terminal_input,
+            expect,
+            "reached the disk"
+        );
+
+        model.update(Message::ConfirmMultilinePasteToggled(true));
+
+        let back = SettingsModel::load(dir.path());
+        assert!(back.effective().terminal_input.confirm_multiline_paste);
+        assert!(
+            back.effective().terminal_input.copy_on_select,
+            "others kept"
+        );
+    }
+
+    #[test]
+    fn terminal_input_rows_cannot_be_edited_when_the_settings_failed_to_load() {
+        let (mut model, dir) = saving_model();
+        model.load_error = Some("unreadable".to_owned());
+
+        model.update(Message::CopyOnSelectToggled(true));
+
+        assert_eq!(find(&model, RowId::CopyOnSelect).state, RowState::Fixed);
+        assert!(!model.effective().terminal_input.copy_on_select);
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn a_settings_file_without_terminal_input_loads_the_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = settings::open_store(dir.path()).expect("open");
+        store
+            .save(&UserSettings {
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| {
+                ![
+                    "terminal_input",
+                    "copy_on_select",
+                    "_paste",
+                    "alternate_scroll",
+                ]
+                .iter()
+                .any(|key| line.contains(key))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("terminal_input"), "{old}");
+        std::fs::write(&path, old).expect("write");
+
+        let model = SettingsModel::load(dir.path());
+
+        assert!(model.load_error.is_none());
+        assert_eq!(model.effective().theme, ThemeChoice::Light);
+        assert_eq!(
+            model.effective().terminal_input,
+            TerminalInputSettings::default()
+        );
+    }
+
+    #[test]
     fn a_settings_file_without_update_checks_loads_with_the_switch_on() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = settings::open_store(dir.path()).expect("open");
@@ -1551,6 +2099,268 @@ mod tests {
     }
 
     #[test]
+    fn the_vault_idle_lock_row_saves_never_and_shows_a_hand_written_value_clamped() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::VaultIdleLock);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "15 minutes");
+
+        model.update(Message::VaultIdleLockSelected(IdleLockChoice(None)));
+        assert_eq!(model.effective().vault_idle_lock_minutes, None);
+        let reloaded = SettingsModel::load(dir.path());
+        assert_eq!(reloaded.effective().vault_idle_lock_minutes, None);
+        assert_eq!(find(&reloaded, RowId::VaultIdleLock).value, "Never");
+
+        model.update(Message::VaultIdleLockSelected(IdleLockChoice(Some(60))));
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .vault_idle_lock_minutes,
+            Some(60)
+        );
+
+        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
+        let text = std::fs::read_to_string(&path).expect("read");
+        std::fs::write(
+            &path,
+            text.replace(
+                "vault_idle_lock_minutes = 60",
+                "vault_idle_lock_minutes = 999",
+            ),
+        )
+        .expect("write");
+        let clamped = SettingsModel::load(dir.path());
+        assert_eq!(clamped.effective().vault_idle_lock_minutes, Some(240));
+        assert_eq!(find(&clamped, RowId::VaultIdleLock).value, "240 minutes");
+        assert!(
+            IdleLockChoice::options_with(IdleLockChoice(Some(240)))
+                .contains(&IdleLockChoice(Some(240))),
+            "an unoffered value stays selectable"
+        );
+    }
+
+    #[test]
+    fn the_vault_idle_lock_cannot_be_edited_when_the_settings_failed_to_load() {
+        let (mut model, dir) = saving_model();
+        model.load_error = Some("unreadable".into());
+
+        model.update(Message::VaultIdleLockSelected(IdleLockChoice(None)));
+
+        assert_eq!(find(&model, RowId::VaultIdleLock).state, RowState::Fixed);
+        assert_eq!(model.effective().vault_idle_lock_minutes, Some(15));
+        assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
+    }
+
+    fn sent_by(ending: LineEnding, threshold: usize) -> SendDefaults {
+        SendDefaults { ending, threshold }
+    }
+
+    #[test]
+    fn the_panel_rows_show_what_the_panels_use() {
+        let (mut model, _dir) = saving_model();
+        for (id, value) in [
+            (RowId::PanelTabTitles, "Off"),
+            (RowId::SendLineEnding, "CR"),
+            (RowId::SendConfirmThreshold, "5"),
+        ] {
+            let row = find(&model, id);
+            assert_eq!((row.value.as_str(), row.state), (value, RowState::Editable));
+        }
+
+        model.sync_panels(true, sent_by(LineEnding::CrLf, 12));
+
+        assert_eq!(find(&model, RowId::PanelTabTitles).value, "On");
+        assert_eq!(find(&model, RowId::SendLineEnding).value, "CR+LF");
+        assert_eq!(find(&model, RowId::SendConfirmThreshold).value, "12");
+    }
+
+    #[test]
+    fn each_panel_edit_makes_one_request_and_writes_no_settings_file() {
+        let (mut model, dir) = saving_model();
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+
+        model.update(Message::PanelTabTitlesToggled(true));
+        model.update(Message::SendLineEndingSelected(LineEnding::Lf));
+        model.update(Message::SendThresholdEdited(" 40 ".to_owned()));
+        model.update(Message::SendThresholdSubmitted);
+
+        assert_eq!(
+            model.take_requests(),
+            [
+                SettingsRequest::PanelTabTitles(true),
+                SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 5)),
+                SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 40)),
+            ]
+        );
+        assert!(model.take_requests().is_empty(), "a request is taken once");
+        assert_eq!(find(&model, RowId::PanelTabTitles).value, "On");
+        assert_eq!(find(&model, RowId::SendLineEnding).value, "LF");
+        assert_eq!(find(&model, RowId::SendConfirmThreshold).value, "40");
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn a_threshold_outside_1_to_1000_is_refused_with_a_message_until_it_is_fixed() {
+        let (mut model, _dir) = saving_model();
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+
+        for bad in ["0", "1001", "many", "", "2.5", "-1"] {
+            model.update(Message::SendThresholdEdited(bad.to_owned()));
+            model.update(Message::SendThresholdSubmitted);
+
+            let row = find(&model, RowId::SendConfirmThreshold);
+            assert_eq!(row.value, "5", "{bad:?} changes nothing");
+            assert_eq!(
+                row.note,
+                Some(strings::NOTE_SEND_CONFIRM_THRESHOLD_INVALID),
+                "{bad:?}"
+            );
+            assert!(model.take_requests().is_empty(), "{bad:?}");
+        }
+
+        model.update(Message::SendThresholdEdited("1000".to_owned()));
+        assert_eq!(
+            find(&model, RowId::SendConfirmThreshold).note,
+            Some(strings::NOTE_SEND_CONFIRM_THRESHOLD),
+            "typing again clears the message"
+        );
+        model.update(Message::SendThresholdSubmitted);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::SendDefaults(sent_by(LineEnding::Cr, 1000))]
+        );
+    }
+
+    #[test]
+    fn a_threshold_being_typed_survives_a_refresh_from_the_panel() {
+        let (mut model, _dir) = saving_model();
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.update(Message::SendThresholdEdited("7".to_owned()));
+
+        model.sync_panels(false, sent_by(LineEnding::Cr, 5));
+        model.update(Message::SendThresholdSubmitted);
+
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::SendDefaults(sent_by(LineEnding::Cr, 7))]
+        );
+
+        // A change made in the panel itself replaces the draft.
+        model.sync_panels(false, sent_by(LineEnding::Lf, 20));
+        model.update(Message::SendThresholdSubmitted);
+        assert_eq!(
+            model.take_requests(),
+            [SettingsRequest::SendDefaults(sent_by(LineEnding::Lf, 20))]
+        );
+    }
+
+    #[test]
+    fn the_host_key_rows_start_on_default_and_each_choice_is_saved_and_reloaded() {
+        let (mut model, dir) = saving_model();
+        for id in RowId::HOST_KEYS {
+            let row = find(&model, id);
+            assert_eq!(
+                (row.value.as_str(), row.state),
+                ("Default", RowState::Editable)
+            );
+        }
+
+        model.update(Message::HostKeyTofuSelected(HostKeyChoice(Some(false))));
+        model.update(Message::HostKeyStrictKexSelected(HostKeyChoice(Some(true))));
+        model.update(Message::HostKeyLegacySelected(HostKeyChoice(Some(true))));
+
+        let expected = SshHostKeySettings {
+            tofu: Some(false),
+            strict_kex_required: Some(true),
+            allow_legacy_hostkey_algos: Some(true),
+        };
+        assert_eq!(model.effective().ssh_host_key_user, expected);
+        let reloaded = SettingsModel::load(dir.path());
+        assert_eq!(reloaded.effective().ssh_host_key_user, expected);
+        assert_eq!(find(&reloaded, RowId::HostKeyTofu).value, "No");
+        assert_eq!(find(&reloaded, RowId::HostKeyStrictKex).value, "Yes");
+
+        model.update(Message::HostKeyTofuSelected(HostKeyChoice(None)));
+        assert_eq!(model.effective().ssh_host_key_user.tofu, None);
+        assert_eq!(find(&model, RowId::HostKeyTofu).value, "Default");
+        assert!(model.take_requests().is_empty(), "no panel is involved");
+    }
+
+    #[test]
+    fn a_policy_locked_host_key_row_shows_the_policy_value_and_ignores_edits() {
+        let user = SshHostKeySettings {
+            tofu: Some(false),
+            strict_kex_required: Some(false),
+            allow_legacy_hostkey_algos: Some(true),
+        };
+        let admin = SshHostKeySettings {
+            tofu: Some(true),
+            strict_kex_required: Some(true),
+            allow_legacy_hostkey_algos: Some(false),
+        };
+        let none = HostKeyChoice(None);
+        for (locked_row, edit, policy_value) in [
+            (
+                RowId::HostKeyTofu,
+                Message::HostKeyTofuSelected(none),
+                "Yes",
+            ),
+            (
+                RowId::HostKeyStrictKex,
+                Message::HostKeyStrictKexSelected(none),
+                "Yes",
+            ),
+            (
+                RowId::HostKeyLegacy,
+                Message::HostKeyLegacySelected(none),
+                "No",
+            ),
+        ] {
+            let (mut model, dir) = model_with(LockedFields {
+                ssh_host_key_tofu: locked_row == RowId::HostKeyTofu,
+                ssh_host_key_strict_kex: locked_row == RowId::HostKeyStrictKex,
+                ssh_host_key_legacy: locked_row == RowId::HostKeyLegacy,
+                ..LockedFields::default()
+            });
+            model.effective.ssh_host_key_user = user;
+            model.effective.ssh_host_key_admin = admin;
+
+            model.update(edit);
+
+            assert_eq!(model.effective().ssh_host_key_user, user, "{locked_row:?}");
+            assert!(!settings_file_exists(&dir), "{locked_row:?} wrote the file");
+            for id in RowId::HOST_KEYS {
+                let row = find(&model, id);
+                if id == locked_row {
+                    assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
+                    assert_eq!(row.note, Some(strings::LOCKED_BY_POLICY), "{id:?}");
+                    assert_eq!(row.value, policy_value, "{id:?} shows the policy value");
+                } else {
+                    assert_eq!(row.state, RowState::Editable, "{id:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_host_key_rows_cannot_be_edited_when_the_settings_failed_to_load() {
+        let (mut model, dir) = saving_model();
+        model.load_error = Some("unreadable".to_owned());
+
+        model.update(Message::HostKeyLegacySelected(HostKeyChoice(Some(true))));
+
+        assert_eq!(find(&model, RowId::HostKeyLegacy).state, RowState::Fixed);
+        assert_eq!(
+            model
+                .effective()
+                .ssh_host_key_user
+                .allow_legacy_hostkey_algos,
+            None
+        );
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
     fn with_checks_off_the_mode_rows_are_disabled_with_a_reason_and_check_now_still_works() {
         let (mut model, dir) = saving_model();
         model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
@@ -1560,6 +2370,7 @@ mod tests {
             RowId::UpdateMode,
             RowId::UpdateWindowStart,
             RowId::UpdateWindowEnd,
+            RowId::UpdateWindowDays,
         ] {
             let row = find(&model, id);
             assert_eq!(row.state, RowState::Disabled, "{id:?}");
@@ -1675,6 +2486,7 @@ mod tests {
             RowId::UpdateMode,
             RowId::UpdateWindowStart,
             RowId::UpdateWindowEnd,
+            RowId::UpdateWindowDays,
         ] {
             let row = find(&model, id);
             assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
@@ -1687,6 +2499,7 @@ mod tests {
             hour: 6,
             minute: 0,
         }));
+        model.update(Message::UpdateWindowDayToggled(Weekday::Sunday));
 
         assert_eq!(
             model.effective().update_mode,
@@ -1739,6 +2552,70 @@ mod tests {
                 .count(),
             0,
             "the window rows go with Automatic"
+        );
+    }
+
+    #[test]
+    fn the_install_window_days_default_to_every_day_and_are_saved_and_reloaded() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+        assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Every day");
+        assert_eq!(find(&model, RowId::UpdateWindowDays).note, None);
+
+        model.update(Message::UpdateWindowDayToggled(Weekday::Saturday));
+        model.update(Message::UpdateWindowDayToggled(Weekday::Sunday));
+
+        let weekdays = |model: &SettingsModel| match &model.effective().update_mode {
+            UpdateMode::Auto { install_window } => install_window.days,
+            other => panic!("{other:?}"),
+        };
+        assert!(!weekdays(&model).contains(Weekday::Saturday));
+        assert!(!weekdays(&model).contains(Weekday::Sunday));
+        assert_eq!(
+            find(&model, RowId::UpdateWindowDays).value,
+            "Mon, Tue, Wed, Thu, Fri"
+        );
+        assert_eq!(
+            weekdays(&SettingsModel::load(dir.path())),
+            weekdays(&model),
+            "reached the disk"
+        );
+
+        // Changing the times keeps the chosen days.
+        model.update(Message::UpdateWindowStartSelected(ClockChoice {
+            hour: 1,
+            minute: 0,
+        }));
+        assert_eq!(
+            find(&model, RowId::UpdateWindowDays).value,
+            "Mon, Tue, Wed, Thu, Fri"
+        );
+
+        model.update(Message::UpdateWindowDayToggled(Weekday::Sunday));
+        assert!(weekdays(&model).contains(Weekday::Sunday));
+    }
+
+    #[test]
+    fn the_last_install_window_day_cannot_be_cleared() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::UpdateModeSelected(UpdateModeKind::Automatic));
+        for day in &Weekday::ALL[1..] {
+            model.update(Message::UpdateWindowDayToggled(*day));
+        }
+        assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Mon");
+        assert_eq!(
+            find(&model, RowId::UpdateWindowDays).note,
+            Some(strings::NOTE_UPDATE_WINDOW_LAST_DAY)
+        );
+        let before =
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read");
+
+        model.update(Message::UpdateWindowDayToggled(Weekday::Monday));
+
+        assert_eq!(find(&model, RowId::UpdateWindowDays).value, "Mon");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read"),
+            before
         );
     }
 
@@ -2000,13 +2877,21 @@ mod tests {
         use super::*;
         use crate::panels::focus_probe::Probe;
 
-        /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the switch.
-        const BASE_CONTROLS: usize = 6;
+        /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the local
+        /// API switch and the three terminal input switches.
+        const BASE_CONTROLS: usize = 9;
+        /// The vault's idle lock list.
+        const VAULT_CONTROLS: usize = 1;
+        /// Then the panel tab titles switch, the send line ending list, the confirmation
+        /// threshold field with its Apply button, and the three host key lists.
+        const PANEL_CONTROLS: usize = 4;
+        const HOST_KEY_CONTROLS: usize = 3;
         /// Then the Updates section in Notify mode: the checks switch, the mode list and the
         /// Check now button.
-        const CONTROLS: usize = BASE_CONTROLS + 3;
-        /// In Automatic mode the install window's two lists join them.
-        const AUTO_CONTROLS: usize = CONTROLS + 2;
+        const CONTROLS: usize =
+            BASE_CONTROLS + 3 + VAULT_CONTROLS + PANEL_CONTROLS + HOST_KEY_CONTROLS;
+        /// In Automatic mode the install window's two lists and seven weekday boxes join them.
+        const AUTO_CONTROLS: usize = CONTROLS + 2 + 7;
 
         /// A model whose lists start on their first option, so Down always has a target, and
         /// whose update service is idle, so Check now is usable.
@@ -2069,9 +2954,8 @@ mod tests {
                 "{:?}",
                 messages[2]
             );
-            // The PKCS#11 field, its button, the local API switch and the updates switch do
-            // nothing on Down.
-            for at in [3, 4, 5, 6] {
+            // The PKCS#11 field, its button and every switch do nothing on Down.
+            for at in [3, 4, 5, 6, 7, 8, 9] {
                 assert!(
                     messages[at].is_empty(),
                     "Down does nothing on control {at}: {:?}",
@@ -2080,17 +2964,54 @@ mod tests {
             }
             assert!(
                 matches!(
-                    messages[7][..],
+                    messages[10][..],
                     [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
                 ),
                 "{:?}",
-                messages[7]
+                messages[10]
             );
             assert!(
-                messages[8].is_empty(),
+                messages[11].is_empty(),
                 "Down does nothing on Check now: {:?}",
-                messages[8]
+                messages[11]
             );
+            assert!(
+                matches!(
+                    messages[12][..],
+                    [Message::VaultIdleLockSelected(IdleLockChoice(Some(30)))]
+                ),
+                "{:?}",
+                messages[12]
+            );
+            // The panel switch, the threshold field and its button do nothing on Down.
+            for at in [13, 15, 16] {
+                assert!(
+                    messages[at].is_empty(),
+                    "Down does nothing on control {at}: {:?}",
+                    messages[at]
+                );
+            }
+            assert!(
+                matches!(
+                    messages[14][..],
+                    [Message::SendLineEndingSelected(LineEnding::Lf)]
+                ),
+                "{:?}",
+                messages[14]
+            );
+            for (at, expected) in [(17, "Tofu"), (18, "StrictKex"), (19, "Legacy")] {
+                let ok = match (&messages[at][..], at) {
+                    ([Message::HostKeyTofuSelected(c)], 17)
+                    | ([Message::HostKeyStrictKexSelected(c)], 18)
+                    | ([Message::HostKeyLegacySelected(c)], 19) => c.0 == Some(true),
+                    _ => false,
+                };
+                assert!(
+                    ok,
+                    "Down picks Yes on the {expected} list: {:?}",
+                    messages[at]
+                );
+            }
         }
 
         #[test]
@@ -2110,14 +3031,42 @@ mod tests {
                 messages[5]
             );
             assert!(
-                matches!(messages[6][..], [Message::UpdateChecksToggled(false)]),
+                matches!(messages[6][..], [Message::CopyOnSelectToggled(true)]),
                 "{:?}",
                 messages[6]
             );
             assert!(
-                matches!(messages[8][..], [Message::CheckForUpdates]),
+                matches!(
+                    messages[7][..],
+                    [Message::ConfirmMultilinePasteToggled(false)]
+                ),
+                "{:?}",
+                messages[7]
+            );
+            assert!(
+                matches!(messages[8][..], [Message::AlternateScrollToggled(false)]),
                 "{:?}",
                 messages[8]
+            );
+            assert!(
+                matches!(messages[9][..], [Message::UpdateChecksToggled(false)]),
+                "{:?}",
+                messages[9]
+            );
+            assert!(
+                matches!(messages[11][..], [Message::CheckForUpdates]),
+                "{:?}",
+                messages[11]
+            );
+            assert!(
+                matches!(messages[13][..], [Message::PanelTabTitlesToggled(true)]),
+                "{:?}",
+                messages[13]
+            );
+            assert!(
+                matches!(messages[16][..], [Message::SendThresholdSubmitted]),
+                "{:?}",
+                messages[16]
             );
         }
 
@@ -2128,8 +3077,8 @@ mod tests {
 
             let messages = tap_each(&model, Named::ArrowDown, AUTO_CONTROLS);
 
-            let start = &messages[8];
-            let end = &messages[9];
+            let start = &messages[11];
+            let end = &messages[12];
             assert!(
                 matches!(&start[..], [Message::UpdateWindowStartSelected(c)] if c.to_string() == "02:30"),
                 "{start:?}"
@@ -2138,7 +3087,50 @@ mod tests {
                 matches!(&end[..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
                 "{end:?}"
             );
-            assert!(messages[10].is_empty(), "Check now: {:?}", messages[10]);
+            for (at, sent) in messages.iter().enumerate().take(20).skip(13) {
+                assert!(
+                    sent.is_empty(),
+                    "Down does nothing on a weekday box {at}: {sent:?}"
+                );
+            }
+            assert!(messages[20].is_empty(), "Check now: {:?}", messages[20]);
+        }
+
+        #[test]
+        fn space_toggles_each_weekday_box_in_monday_to_sunday_order() {
+            let (model, _dir) = first_options();
+            let model = automatic(model);
+
+            let messages = tap_each(&model, Named::Space, AUTO_CONTROLS);
+
+            for (at, day) in Weekday::ALL.into_iter().enumerate() {
+                assert!(
+                    matches!(&messages[13 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
+                    "box {at}: {:?}",
+                    messages[13 + at]
+                );
+            }
+            assert!(
+                matches!(messages[20][..], [Message::CheckForUpdates]),
+                "{:?}",
+                messages[20]
+            );
+        }
+
+        #[test]
+        fn a_policy_locked_install_window_leaves_no_weekday_tab_stop() {
+            let (mut model, _dir) = model_with(LockedFields {
+                update_mode: true,
+                ..LockedFields::default()
+            });
+            model.set_updates(idle_info());
+            let model = automatic(model);
+
+            assert_eq!(
+                focusable(&model),
+                CONTROLS - 1,
+                "no mode list, window or days"
+            );
         }
 
         #[test]
@@ -2181,7 +3173,19 @@ mod tests {
             model.effective.updates_enabled = false;
             model.effective.background_checks = false;
 
-            assert_eq!(focusable(&model), BASE_CONTROLS);
+            assert_eq!(
+                focusable(&model),
+                BASE_CONTROLS + VAULT_CONTROLS + PANEL_CONTROLS + HOST_KEY_CONTROLS
+            );
+        }
+
+        #[test]
+        fn a_policy_locked_host_key_list_is_not_a_tab_stop() {
+            let (mut model, _dir) = first_options();
+            model.locked.ssh_host_key_strict_kex = true;
+            model.locked.ssh_host_key_legacy = true;
+
+            assert_eq!(focusable(&model), CONTROLS - 2);
         }
     }
 }

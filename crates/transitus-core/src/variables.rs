@@ -28,7 +28,7 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::button_bar::Segment;
+use crate::button_bar::{KeyToken, Piece, Segment};
 use crate::logging::Secret;
 use crate::model::CredentialRef;
 
@@ -293,6 +293,8 @@ pub enum ResolveError {
 pub struct ResolvedString {
     wire: Secret<Vec<u8>>,
     log: String,
+    /// Where each key token sits in `wire` (the rest of `wire` is typed text).
+    keys: Vec<(usize, KeyToken)>,
 }
 
 impl ResolvedString {
@@ -309,6 +311,28 @@ impl ResolvedString {
     /// this value drops.
     pub fn write_with<R>(&self, write: impl FnOnce(&[u8]) -> R) -> R {
         write(self.wire.expose_secret())
+    }
+
+    /// Like [`Self::write_with`], for a session that takes keys rather than bytes: the typed
+    /// text and the key tokens in order. The text borrows the protected bytes.
+    pub fn write_pieces_with<R>(&self, write: impl FnOnce(&[Piece<'_>]) -> R) -> R {
+        let wire = self.wire.expose_secret();
+        let text = |range: std::ops::Range<usize>| {
+            // Text runs end where a part ends, so they are whole characters.
+            std::str::from_utf8(&wire[range])
+                .ok()
+                .filter(|text| !text.is_empty())
+                .map(|text| Piece::Text(text.into()))
+        };
+        let mut pieces = Vec::new();
+        let mut at = 0;
+        for (offset, key) in &self.keys {
+            pieces.extend(text(at..*offset));
+            pieces.push(Piece::Key(*key));
+            at = offset + key.bytes().len();
+        }
+        pieces.extend(text(at..wire.len()));
+        write(&pieces)
     }
 }
 
@@ -327,6 +351,8 @@ enum Part {
     Plain {
         wire: Zeroizing<Vec<u8>>,
         log: String,
+        /// Set when the bytes are this key token's.
+        key: Option<KeyToken>,
     },
     Vault(CredentialRef),
 }
@@ -349,10 +375,12 @@ impl VariableResolver<'_> {
                 Segment::Text(text) => parts.push(Part::Plain {
                     wire: Zeroizing::new(text.as_bytes().to_vec()),
                     log: text.clone(),
+                    key: None,
                 }),
                 Segment::Key(key) => parts.push(Part::Plain {
                     wire: Zeroizing::new(key.bytes()),
                     log: format!("{{key:{key}}}"),
+                    key: Some(*key),
                 }),
                 Segment::Delay(_) => {}
                 Segment::Variable(Variable::Builtin(builtin)) => {
@@ -363,6 +391,7 @@ impl VariableResolver<'_> {
                     parts.push(Part::Plain {
                         wire: Zeroizing::new(value.clone().into_bytes()),
                         log: value,
+                        key: None,
                     });
                 }
                 Segment::Variable(Variable::Prompt(prompt)) => {
@@ -374,6 +403,7 @@ impl VariableResolver<'_> {
                         wire: Zeroizing::new(value.as_bytes().to_vec()),
                         // Typed by the user, and may well be a password: never logged either.
                         log: REDACTED.to_owned(),
+                        key: None,
                     });
                 }
                 Segment::Variable(Variable::Vault(credential)) => {
@@ -407,13 +437,16 @@ impl VariableResolver<'_> {
                 .sum::<usize>();
         let mut wire = Vec::with_capacity(size);
         let mut log = String::new();
+        let mut keys = Vec::new();
         let mut passwords = passwords.iter();
         for part in &parts {
             match part {
                 Part::Plain {
                     wire: bytes,
                     log: text,
+                    key,
                 } => {
+                    keys.extend(key.map(|key| (wire.len(), key)));
                     wire.extend_from_slice(bytes);
                     log.push_str(text);
                 }
@@ -428,6 +461,7 @@ impl VariableResolver<'_> {
         Ok(ResolvedString {
             wire: Secret::new(wire),
             log,
+            keys,
         })
     }
 }
@@ -632,6 +666,38 @@ mod tests {
         );
         assert_eq!(resolved.log_text(), "a***-10.0.0.1-***z");
         assert_eq!(vault.reads(), 2);
+    }
+
+    #[test]
+    fn a_resolved_string_reads_as_text_and_key_pieces_with_secrets_as_text() {
+        let credential = CredentialRef::random();
+        let vault = Vault::new(credential);
+        let text = format!(
+            "ls {{host}}{{key:ctrl-c}}{{key:f5}}{{vault:{}}}\\r{{key:enter}}",
+            credential.0
+        );
+
+        let resolved =
+            resolve_with(&text, &context(), &vault, &PromptAnswers::default()).expect("resolves");
+
+        resolved.write_pieces_with(|pieces| {
+            assert_eq!(
+                pieces,
+                [
+                    Piece::Text("ls 10.0.0.1".into()),
+                    Piece::Key(KeyToken::Ctrl('c')),
+                    Piece::Key(KeyToken::Function(5)),
+                    Piece::Text(format!("{PASSWORD}\r").into()),
+                    Piece::Key(KeyToken::Enter),
+                ]
+            );
+        });
+        assert_eq!(
+            resolved.log_text(),
+            "ls 10.0.0.1{key:ctrl-c}{key:f5}***\r{key:enter}"
+        );
+        let empty = resolve_with("", &context(), &vault, &PromptAnswers::default()).expect("ok");
+        empty.write_pieces_with(|pieces| assert!(pieces.is_empty()));
     }
 
     #[test]

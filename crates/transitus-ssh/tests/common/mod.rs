@@ -267,6 +267,43 @@ impl Drop for TestServer {
     }
 }
 
+impl scp_server::Finish {
+    /// Sends the end of a run on `channel`; stderr goes first, as it does for sshd.
+    async fn send(
+        self,
+        handle: &russh::server::Handle,
+        channel: ChannelId,
+        run: scp_server::ScpRun,
+    ) {
+        use scp_server::Finish;
+        if let Some(text) = run.stderr {
+            let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
+        }
+        match self {
+            Finish::InOrder => {
+                let _ = handle.exit_status_request(channel, run.status).await;
+                let _ = handle.eof(channel).await;
+            }
+            Finish::StatusAfterEof(delay) => {
+                let _ = handle.eof(channel).await;
+                tokio::time::sleep(delay).await;
+                let _ = handle.exit_status_request(channel, run.status).await;
+            }
+            Finish::NeverClose => {
+                let _ = handle.exit_status_request(channel, run.status).await;
+                let _ = handle.eof(channel).await;
+                return;
+            }
+            Finish::CloseBeforeStatus => {
+                let _ = handle.close(channel).await;
+                let _ = handle.exit_status_request(channel, run.status).await;
+                return;
+            }
+        }
+        let _ = handle.close(channel).await;
+    }
+}
+
 struct FixtureHandler {
     behavior: Arc<Behavior>,
     log: Log,
@@ -436,7 +473,7 @@ impl russh::server::Handler for FixtureHandler {
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.log(format!("exec:{command}"));
-        if command.starts_with("scp ")
+        if scp_server::ScpServer::handles(&command)
             && let Some(server) = self.behavior.scp.clone()
         {
             let Some(stream) = self.channels.remove(&channel) else {
@@ -446,13 +483,13 @@ impl russh::server::Handler for FixtureHandler {
             session.channel_success(channel)?;
             let handle = session.handle();
             tokio::spawn(async move {
-                let run = server.serve(stream.into_stream(), &command).await;
-                if let Some(text) = run.stderr {
-                    let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
+                // The stream closes the channel when dropped, so it outlives the exit report.
+                let mut stream = stream.into_stream();
+                let run = server.serve(&mut stream, &command).await;
+                server.finish.send(&handle, channel, run).await;
+                if server.finish == scp_server::Finish::NeverClose {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
                 }
-                let _ = handle.exit_status_request(channel, run.status).await;
-                let _ = handle.eof(channel).await;
-                let _ = handle.close(channel).await;
             });
             return Ok(());
         }

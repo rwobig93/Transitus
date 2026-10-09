@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,13 +12,16 @@ use common::*;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
+use transitus_ssh::BoxFuture;
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::events::{SshEvent, SshWarning};
 use transitus_ssh::forward::{ForwardKind, ForwardManager};
+use transitus_ssh::prompt::{AuthPrompter, PromptRequest, PromptResponse, TrustedX11Request};
 use transitus_ssh::pty::{PtyRequest, SessionRequest, SshSession};
 use transitus_ssh::x11::proto::{self, ByteOrder, MIT_MAGIC_COOKIE, SetupRequest};
 use transitus_ssh::x11::{
-    LocalX11Server, X11Endpoint, X11Environment, X11Error, X11ForwardConfig, X11Forwarder,
+    LocalX11Server, TrustedPrompt, X11Endpoint, X11Environment, X11Error, X11ForwardConfig,
+    X11Forwarder,
 };
 
 /// The local server's real cookie: must never reach the SSH server.
@@ -423,6 +427,41 @@ async fn forwarding_uses_the_configured_screen_and_local_display_override() {
 }
 
 #[tokio::test]
+async fn a_deferred_forwarder_contacts_the_local_server_only_when_x11_is_requested() {
+    let x = FakeXServer::start_tcp(true, None).await;
+    let X11Endpoint::Tcp { port, .. } = &x.endpoint else {
+        unreachable!()
+    };
+    let server = TestServer::start(password_behavior()).await;
+    let config = server.config("alice");
+    let forwarder = X11Forwarder::deferred(
+        X11ForwardConfig {
+            display_override: Some(format!("tcp:127.0.0.1:{port}")),
+            ..X11ForwardConfig::default()
+        },
+        X11Environment::default(),
+        &config,
+    );
+    assert!(matches!(forwarder.availability(), Err(X11Error::Closed)));
+    assert!(x.setups().is_empty(), "nothing is contacted up front");
+
+    let client = connect_forwarded(&server, config, &forwarder).await;
+    let _session = open(&client, &shell_with(&forwarder)).await;
+
+    assert!(forwarder.availability().is_ok());
+    assert_eq!(requested_cookies(&server).len(), 1);
+    assert_eq!(x.state.lock().unwrap().generates, [1], "untrusted");
+    let mut remote = open_x11(&server).await.expect("x11 accepted").into_stream();
+    remote
+        .write_all(&setup_with(&requested_cookie(&server)))
+        .await
+        .unwrap();
+    let mut answer = [0u8; 8];
+    bounded(remote.read_exact(&mut answer)).await.unwrap();
+    assert_eq!(answer[0], 1, "relayed to the local server");
+}
+
+#[tokio::test]
 async fn trusted_forwarding_relays_the_users_cookie_after_a_warning_and_still_spoofs() {
     let x = FakeXServer::start_tcp(false, Some(REAL)).await;
     let server = TestServer::start(password_behavior()).await;
@@ -598,6 +637,201 @@ async fn trusted_forwarding_without_confirmation_is_unavailable() {
     assert!(!seen.contains(&SshWarning::X11TrustedForwardingEnabled));
     assert!(server.log_with("x11-req:").is_empty());
     assert!(open_x11(&server).await.is_err());
+}
+
+/// Answers the trusted X11 question from a script and records what it was asked. `Some(answer)`
+/// replies, `None` never does; an exhausted script refuses.
+struct X11Prompter {
+    script: Mutex<VecDeque<Option<bool>>>,
+    seen: Mutex<Vec<TrustedX11Request>>,
+}
+
+impl X11Prompter {
+    fn new(script: Vec<Option<bool>>) -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::new(script.into()),
+            seen: Mutex::default(),
+        })
+    }
+
+    fn asked(&self) -> Vec<TrustedX11Request> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl AuthPrompter for X11Prompter {
+    fn prompt<'a>(&'a self, _request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
+        Box::pin(async { PromptResponse::Unavailable })
+    }
+
+    fn confirm_trusted_x11<'a>(&'a self, request: &'a TrustedX11Request) -> BoxFuture<'a, bool> {
+        self.seen.lock().unwrap().push(request.clone());
+        let next = self.script.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match next {
+                Some(Some(answer)) => answer,
+                Some(None) => std::future::pending().await,
+                None => false,
+            }
+        })
+    }
+}
+
+/// A trusted but unconfirmed forwarder that asks `prompter` before every `x11-req`.
+async fn asking_forwarder(
+    x: &FakeXServer,
+    config: &SshConnectConfig,
+    prompter: &Arc<X11Prompter>,
+) -> X11Forwarder {
+    let prompt = TrustedPrompt::new(prompter.clone(), "dest.example", 2222)
+        .with_timeout(Duration::from_millis(300));
+    X11Forwarder::with_server(
+        X11ForwardConfig {
+            trusted: true,
+            ..X11ForwardConfig::default()
+        },
+        x.local(Some(REAL)),
+        config,
+    )
+    .await
+    .with_trusted_prompt(prompt)
+}
+
+#[tokio::test]
+async fn trusted_forwarding_waits_for_the_users_allow_before_the_x11_req() {
+    let x = FakeXServer::start_tcp(false, Some(REAL)).await;
+    let server = TestServer::start(password_behavior()).await;
+    let config = server.config("alice");
+    let mut events = config.events.subscribe();
+    let prompter = X11Prompter::new(vec![Some(true)]);
+    let forwarder = asking_forwarder(&x, &config, &prompter).await;
+    assert!(
+        !forwarder.is_trusted(),
+        "nothing is trusted before the answer"
+    );
+    assert!(prompter.asked().is_empty());
+
+    let client = connect_forwarded(&server, config, &forwarder).await;
+    assert!(server.log_with("x11-req:").is_empty(), "nothing asked yet");
+    let _session = open(&client, &shell_with(&forwarder)).await;
+
+    let asked = prompter.asked();
+    assert_eq!(
+        asked,
+        [TrustedX11Request {
+            host: "dest.example".into(),
+            port: 2222,
+            warning: X11ForwardConfig::TRUSTED_WARNING,
+        }]
+    );
+    assert!(forwarder.is_trusted());
+    assert_eq!(server.log_with("x11-req:").len(), 1);
+    assert!(warnings(&mut events).contains(&SshWarning::X11TrustedForwardingEnabled));
+    assert!(
+        x.state.lock().unwrap().generates.is_empty(),
+        "no untrusted authorization"
+    );
+
+    let mut remote = open_x11(&server).await.expect("x11 accepted").into_stream();
+    remote
+        .write_all(&setup_with(&requested_cookie(&server)))
+        .await
+        .unwrap();
+    let mut answer = [0u8; 8];
+    bounded(remote.read_exact(&mut answer)).await.unwrap();
+    assert_eq!(
+        x.setups().last().unwrap(),
+        &(MIT_MAGIC_COOKIE.to_vec(), REAL.to_vec()),
+        "relayed with the user's own cookie"
+    );
+}
+
+#[tokio::test]
+async fn refusing_or_ignoring_the_trusted_question_runs_without_x11_not_untrusted() {
+    for answer in [Some(false), None] {
+        let x = FakeXServer::start_tcp(true, Some(REAL)).await;
+        let server = TestServer::start(password_behavior()).await;
+        let config = server.config("alice");
+        let mut events = config.events.subscribe();
+        let prompter = X11Prompter::new(vec![answer]);
+        let forwarder = asking_forwarder(&x, &config, &prompter).await;
+
+        let client = connect_forwarded(&server, config, &forwarder).await;
+        let mut session = open(&client, &shell_with(&forwarder)).await;
+        let (mut reader, _writer) = session.take_io().unwrap();
+        let mut greeting = [0u8; 7];
+        bounded(reader.read_exact(&mut greeting)).await.unwrap();
+        assert_eq!(&greeting, b"welcome", "the session itself is unaffected");
+
+        assert_eq!(prompter.asked().len(), 1, "{answer:?}");
+        let seen = warnings(&mut events);
+        assert!(
+            seen.contains(&SshWarning::X11TrustedNotAllowed),
+            "{answer:?}: {seen:?}"
+        );
+        assert!(!seen.contains(&SshWarning::X11TrustedForwardingEnabled));
+        assert!(server.log_with("x11-req:").is_empty(), "{answer:?}");
+        assert!(open_x11(&server).await.is_err(), "{answer:?}");
+        assert!(!forwarder.is_trusted());
+        assert!(x.setups().is_empty(), "the X server is never contacted");
+        assert!(
+            x.state.lock().unwrap().generates.is_empty(),
+            "no untrusted fallback"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_connection_asks_again_and_a_later_refusal_stops_forwarding() {
+    let x = FakeXServer::start_tcp(false, Some(REAL)).await;
+    let server = TestServer::start(password_behavior()).await;
+    let first_config = server.config("alice");
+    // A forwarder reports on the event stream of the config it was built with.
+    let mut events = first_config.events.subscribe();
+    let prompter = X11Prompter::new(vec![Some(true), Some(false)]);
+    let forwarder = asking_forwarder(&x, &first_config, &prompter).await;
+
+    let first = connect_forwarded(&server, first_config, &forwarder).await;
+    let session = open(&first, &shell_with(&forwarder)).await;
+    assert_eq!(server.log_with("x11-req:").len(), 1);
+    drop(session);
+    let _ = first.disconnect().await;
+
+    let second_config = server.config("alice");
+    let second = connect_forwarded(&server, second_config, &forwarder).await;
+    let _session = open(&second, &shell_with(&forwarder)).await;
+
+    assert_eq!(
+        prompter.asked().len(),
+        2,
+        "the first allow is not remembered"
+    );
+    assert_eq!(
+        server.log_with("x11-req:").len(),
+        1,
+        "no x11-req after the refusal"
+    );
+    assert!(warnings(&mut events).contains(&SshWarning::X11TrustedNotAllowed));
+}
+
+#[tokio::test]
+async fn untrusted_forwarding_never_asks_the_trusted_question() {
+    let x = FakeXServer::start_tcp(true, Some(REAL)).await;
+    let server = TestServer::start(password_behavior()).await;
+    let config = server.config("alice");
+    let prompter = X11Prompter::new(vec![Some(true)]);
+    let prompt = TrustedPrompt::new(prompter.clone(), "dest.example", 22);
+    let forwarder =
+        X11Forwarder::with_server(X11ForwardConfig::default(), x.local(Some(REAL)), &config)
+            .await
+            .with_trusted_prompt(prompt);
+    let client = connect_forwarded(&server, config, &forwarder).await;
+    let _session = open(&client, &shell_with(&forwarder)).await;
+
+    assert!(prompter.asked().is_empty());
+    assert!(!forwarder.is_trusted());
+    assert_eq!(x.state.lock().unwrap().generates, [1], "untrusted");
+    assert_eq!(server.log_with("x11-req:").len(), 1);
 }
 
 #[tokio::test]

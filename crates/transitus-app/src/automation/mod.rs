@@ -206,6 +206,18 @@ impl Automation {
         self.host.clone().map(|host| host as Arc<dyn Host>)
     }
 
+    /// Publishes the store changes the session tree applied (its own edits, editor saves and
+    /// other processes' writes) on the API's event stream. A change the API itself made is
+    /// recognised and not announced twice.
+    pub fn publish_store_change(&self, events: Vec<transitus_script::api::Event>) {
+        let (Some(api), Some(data_dir)) = (&self.api, &self.data_dir) else {
+            return;
+        };
+        for event in events {
+            api.events().publish_observed(data_dir, event);
+        }
+    }
+
     /// The app-wide authenticator of the local API, once the server started at least once;
     /// the Python runner (8-7) and the CLI (8-4) issue scoped tokens from it.
     #[allow(dead_code, reason = "8-4 and 8-7 issue scoped tokens from it")]
@@ -369,6 +381,21 @@ impl Automation {
             rdp,
             windows,
             data_dir: self.data_dir.as_deref(),
+        }
+    }
+
+    /// The names of the library scripts a button bar can run, as its script hooks name them;
+    /// none while the library cannot be read.
+    pub fn script_names(&self) -> Vec<String> {
+        let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
+            return Vec::new();
+        };
+        match library.list(scripts.registry()) {
+            Ok(list) => list.into_iter().map(|script| script.name).collect(),
+            Err(err) => {
+                tracing::warn!(error = %err, "the script library could not be listed");
+                Vec::new()
+            }
         }
     }
 

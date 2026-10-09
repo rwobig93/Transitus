@@ -1,0 +1,4 @@
+Include a.conf
+
+Host loop-main
+    HostName main.example.com

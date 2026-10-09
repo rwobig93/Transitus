@@ -18,6 +18,7 @@ fn localhost() -> String {
 /// choice. Every field defaults to off or empty, and a session that keeps all of them at the
 /// default does not write the table at all.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshSessionOptions {
     #[serde(default)]
     pub forwards: Vec<PortForwardSpec>,
@@ -50,6 +51,7 @@ impl SshSessionOptions {
 /// A bind beyond loopback needs `allow_non_loopback_bind`; the engine still checks the admin
 /// policy before anything is bound.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PortForwardSpec {
     /// `-L`: listen locally on `bind_addr:bind_port` (port 0 picks a free one) and tunnel each
@@ -148,6 +150,76 @@ impl PortForwardSpec {
     }
 }
 
+impl PortForwardSpec {
+    /// Whether the forward listens beyond loopback (for a remote forward, beyond the server's
+    /// loopback; an empty address is every interface). An address that does not parse counts as
+    /// beyond loopback.
+    pub fn is_exposed(&self) -> bool {
+        let (address, named) = match self {
+            Self::Local { bind_addr, .. } | Self::Dynamic { bind_addr, .. } => (bind_addr, false),
+            Self::Remote {
+                remote_bind_addr, ..
+            } => (remote_bind_addr, true),
+        };
+        match address.parse::<IpAddr>() {
+            Ok(ip) => !ip.is_loopback(),
+            Err(_) => !(named && address.eq_ignore_ascii_case("localhost")),
+        }
+    }
+}
+
+/// What the administrator lets SSH sessions forward: every switch is on unless an admin policy
+/// turns it off, whatever the session asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SshForwardingGate {
+    pub port_forwarding: bool,
+    /// Forwards that listen beyond loopback; the forward's own opt-in is still needed.
+    pub non_loopback_binds: bool,
+    pub agent: bool,
+    pub x11: bool,
+}
+
+impl Default for SshForwardingGate {
+    fn default() -> Self {
+        Self {
+            port_forwarding: true,
+            non_loopback_binds: true,
+            agent: true,
+            x11: true,
+        }
+    }
+}
+
+/// A forwarding feature a session asked for and the gate switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardingFeature {
+    PortForwarding,
+    AgentForwarding,
+    X11Forwarding,
+}
+
+impl SshForwardingGate {
+    /// Removes what the gate turns off from `options` and returns what that took away, in a
+    /// fixed order. Forwards beyond loopback are not removed here: the engine refuses each one
+    /// under its forward policy.
+    pub fn restrict(&self, options: &mut SshSessionOptions) -> Vec<ForwardingFeature> {
+        let mut denied = Vec::new();
+        if !self.port_forwarding && !options.forwards.is_empty() {
+            options.forwards.clear();
+            denied.push(ForwardingFeature::PortForwarding);
+        }
+        if !self.agent && options.agent_forwarding {
+            options.agent_forwarding = false;
+            denied.push(ForwardingFeature::AgentForwarding);
+        }
+        if !self.x11 && options.x11.mode != X11Mode::Off {
+            options.x11.mode = X11Mode::Off;
+            denied.push(ForwardingFeature::X11Forwarding);
+        }
+        denied
+    }
+}
+
 fn check_ip(what: &'static str, address: &str) -> Result<(), SpecError> {
     address
         .parse::<IpAddr>()
@@ -174,6 +246,7 @@ fn check_port(what: &'static str, port: u16) -> Result<(), SpecError> {
 
 /// How X11 is forwarded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum X11Mode {
     #[default]
@@ -187,6 +260,7 @@ pub enum X11Mode {
 
 /// X11 forwarding choice for a session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct X11Settings {
     #[serde(default)]
     pub mode: X11Mode,
@@ -201,6 +275,7 @@ pub struct X11Settings {
 /// Filters picking one smart card key. A filter left unset matches any value; all unset means
 /// any key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SmartCardKeyChoice {
     #[serde(default)]
     pub token_label: Option<String>,
@@ -215,6 +290,7 @@ pub struct SmartCardKeyChoice {
 /// [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the
 /// negotiation preference.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct InlineAlgorithms {
     #[serde(default)]
     pub kex: Vec<String>,
@@ -253,6 +329,86 @@ mod tests {
             local_port,
             allow_non_loopback_bind: false,
         }
+    }
+
+    #[test]
+    fn a_forward_is_exposed_unless_it_listens_on_loopback() {
+        assert!(!local("127.0.0.1", "db", 1).is_exposed());
+        assert!(!local("::1", "db", 1).is_exposed());
+        assert!(local("0.0.0.0", "db", 1).is_exposed());
+        assert!(local("192.168.1.5", "db", 1).is_exposed());
+        assert!(local("localhost", "db", 1).is_exposed(), "not an address");
+        assert!(!remote("localhost", "db", 1).is_exposed());
+        assert!(!remote("127.0.0.1", "db", 1).is_exposed());
+        assert!(remote("", "db", 1).is_exposed(), "every interface");
+        assert!(remote("10.0.0.1", "db", 1).is_exposed());
+        let dynamic = |bind_addr: &str| PortForwardSpec::Dynamic {
+            bind_addr: bind_addr.into(),
+            bind_port: 0,
+            allow_non_loopback_bind: true,
+            socks_auth_required: false,
+        };
+        assert!(!dynamic("127.0.0.1").is_exposed());
+        assert!(dynamic("0.0.0.0").is_exposed());
+    }
+
+    #[test]
+    fn the_gate_removes_only_what_it_turns_off_and_names_it() {
+        let asked = || SshSessionOptions {
+            forwards: vec![local("127.0.0.1", "db", 1)],
+            agent_forwarding: true,
+            x11: X11Settings {
+                mode: X11Mode::Trusted,
+                screen: 2,
+                display_override: None,
+            },
+            ..SshSessionOptions::default()
+        };
+
+        let mut options = asked();
+        assert!(
+            SshForwardingGate::default()
+                .restrict(&mut options)
+                .is_empty()
+        );
+        assert_eq!(options, asked());
+
+        let mut options = asked();
+        let gate = SshForwardingGate {
+            port_forwarding: false,
+            agent: false,
+            x11: false,
+            ..SshForwardingGate::default()
+        };
+        assert_eq!(
+            gate.restrict(&mut options),
+            [
+                ForwardingFeature::PortForwarding,
+                ForwardingFeature::AgentForwarding,
+                ForwardingFeature::X11Forwarding
+            ]
+        );
+        assert!(options.forwards.is_empty() && !options.agent_forwarding);
+        assert_eq!(options.x11.mode, X11Mode::Off);
+        assert_eq!(options.x11.screen, 2, "only the mode goes");
+
+        let mut plain = SshSessionOptions::default();
+        assert!(
+            gate.restrict(&mut plain).is_empty(),
+            "nothing asked, nothing denied"
+        );
+
+        let mut options = asked();
+        let only_agent = SshForwardingGate {
+            agent: false,
+            ..SshForwardingGate::default()
+        };
+        assert_eq!(
+            only_agent.restrict(&mut options),
+            [ForwardingFeature::AgentForwarding]
+        );
+        assert_eq!(options.forwards.len(), 1);
+        assert_eq!(options.x11.mode, X11Mode::Trusted);
     }
 
     #[test]

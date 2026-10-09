@@ -60,7 +60,7 @@ impl TabChannels {
         let allowed = gate.apply(settings);
         let (drive, notice) = match &allowed.drive {
             Some(share) => match DriveShare::new(&share.path) {
-                Ok(drive) => (Some(drive), None),
+                Ok(drive) => (Some(drive.read_only(share.read_only)), None),
                 Err(err) => (None, Some(strings::rdp_drive_unavailable(&err))),
             },
             None => (None, None),
@@ -197,7 +197,7 @@ mod tests {
     fn settings(folder: Option<PathBuf>) -> RdpChannelSettings {
         RdpChannelSettings {
             clipboard: ClipboardSharing::Both,
-            drive: folder.map(|path| RdpDriveShare { path }),
+            drive: folder.map(RdpDriveShare::new),
             smartcard: Some(RdpSmartCardShare {
                 reader: READER.into(),
                 sign_in_without_nla: false,
@@ -287,12 +287,34 @@ mod tests {
             drive_redirection: false,
             smartcard_redirection: false,
             smartcard_nla_fallback: false,
+            tls_only: false,
         };
         let (config, mut channels, notice) = TabChannels::plan(&wanted, off);
         assert_eq!(config, ChannelConfig::default());
         assert!(!channels.shares_drive() && notice.is_none());
         assert!(!channels.shares_smartcard());
         assert!(!channels.wants_local(&[click()]));
+    }
+
+    #[test]
+    fn a_read_only_folder_is_shared_read_only_and_the_admin_gate_still_applies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut wanted = settings(Some(dir.path().to_owned()));
+        let (config, _, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
+        assert!(!config.drive.expect("shared").is_read_only());
+
+        if let Some(drive) = wanted.drive.as_mut() {
+            drive.read_only = true;
+        }
+        let (config, channels, _) = TabChannels::plan(&wanted, RdpChannelGate::default());
+        assert!(config.drive.expect("shared").is_read_only() && channels.shares_drive());
+
+        let no_drive = RdpChannelGate {
+            drive_redirection: false,
+            ..RdpChannelGate::default()
+        };
+        let (config, channels, _) = TabChannels::plan(&wanted, no_drive);
+        assert!(config.drive.is_none() && !channels.shares_drive());
     }
 
     #[test]

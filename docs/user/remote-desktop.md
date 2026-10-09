@@ -2,13 +2,13 @@
 
 Audience: end users who open Windows or Linux desktops over RDP or VNC
 
-RDP and VNC sessions open as a tab that shows the remote desktop. They use the same session tree, tabs and tiles as terminal sessions, but they are not terminals: the [multi-session send panel](broadcast.md), [button bars](button-bars.md) and the SFTP panel do not reach them
+RDP and VNC sessions open as a tab that shows the remote desktop. They use the same session tree, tabs and tiles as terminal sessions, but they are not terminals: the SFTP panel does not reach them, and the [multi-session send panel](broadcast.md) and [button bars](button-bars.md) reach VNC tabs but not RDP tabs
 
 ## Quickstart: connect with RDP
 
 1. Create an RDP session (**New session**, protocol **RDP**, host, port 3389) or use quick connect with **RDP**
 2. Double-click the session. A dialog asks for the account in the form `user`, `DOMAIN\user` or `user@domain`, and the password
-3. Choose where the desktop goes: the tab (default), full screen on your monitors, or spanned across them. The choice is remembered for this run
+3. Choose where the desktop goes: the tab (default), full screen on your monitors, or spanned across them. The dialog starts from the choice saved in the session, and what you change there is remembered for this run only
 4. If the server's certificate is not trusted by your computer, compare its fingerprint with the one the server's administrator gives you, then choose **Trust and remember**
 5. The desktop appears in the tab. Click into it, or press Ctrl+Shift+K while its tile has focus, to give it the keyboard
 
@@ -20,7 +20,10 @@ A remote desktop only receives keys while it holds the keyboard. The status bar 
 - Give it back: press Ctrl+Shift+K again, press F6 to move to a panel, switch tile or tab (Alt+Shift+Arrow keys, Ctrl+Tab), or click outside the desktop. Keys the remote side holds are released
 - The workspace, toolbar and panel shortcuts (Ctrl+Shift+T, W, E, O, X, L, K, P, B, A, R, D, F, Ctrl+Tab, Alt+Shift+Arrows, Ctrl+Alt+arrows, F6) keep working while the desktop has the keyboard, and are not sent to the remote side. Ctrl+Alt+Enter toggles full screen and is not sent either. Every other key is sent, Ctrl+Shift+C and Ctrl+Shift+V included
 - The remote side still sees the Ctrl and Shift key presses of a shortcut, but not the letter
+- AltGr on Windows types the character you see on the key: `@`, `{`, `\` and `€` on a German keyboard reach a VNC server as that character, not as Ctrl+Alt. The server also sees AltGr itself (ISO_Level3_Shift), so layouts that expect it keep working. A Ctrl pressed alone reaches the server with the next key or mouse event
 - The full-screen monitor windows have no shortcuts of their own, so they send everything except Ctrl+Alt+Enter, which leaves full screen
+
+While a dialog is open in the main window (a password prompt, a host key question, the session editor), the full-screen monitor windows send nothing to the remote desktop and show "A dialog is open in the main window". Keys they held are released when the dialog opens, and clicking a window after the dialog closes resumes its input
 
 After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the keyboard again
 
@@ -34,8 +37,10 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
 | Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection. 0 turns auto-reconnect off |
 | Clipboard | Off | Off, to the server only, from the server only, or both. Text only |
+| Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
-| Smart card reader | None | One local reader, redirected to the server. See below |
+| Folder access | Read and write | **Read-only** lets the server read the folder but change nothing. Needs a shared folder |
+| Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 
 The desktop resolution follows the size of the tab or window. The user name you type is remembered for this run of Transitus only; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
 
@@ -50,18 +55,21 @@ If a pinned server presents a different certificate later, you get a changed-cer
 Nothing is shared unless the session says so, and an administrator can turn each of the three off for every session
 
 - **Clipboard** exchanges plain text only, in the directions you pick. Files are never copied through the clipboard. Text is limited to 16 MiB
-- **Shared folder** makes one folder visible to the server as a drive. The server, and anyone signed in on it, can read, change and delete every file in that folder and its subfolders while the session is connected, so share a folder made for this. A whole disk cannot be shared, links inside the folder are refused (on Windows and Linux no symbolic link, junction or mount point inside the folder is followed, even one that stays inside it; a folder on a network share follows the file server's own link rules, so share a local folder), and you must confirm the share in the dialog. A standing warning shows while a folder is shared
-- **Smart card reader** lets the server use the card in that reader. The server asks for the PIN itself, and a server that tries wrong PINs can block the card. Redirect a reader only to a server you trust. Smart card sign-in through NLA is not supported; the session can instead turn NLA off for itself to sign in at the server's own screen, which shows a warning. See [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md) for the administrator's view
+- **Shared folder** makes one folder visible to the server as a drive. The server, and anyone signed in on it, can read, change and delete every file in that folder and its subfolders while the session is connected, so share a folder made for this. A whole disk cannot be shared, links inside the folder are refused (on Windows and Linux no symbolic link, junction or mount point inside the folder is followed, even one that stays inside it; a folder on a network share follows the file server's own link rules, so share a local folder), and you must confirm the share in the dialog. A standing warning shows while a folder is shared. With **Read-only** the drive is shown to the server as a read-only volume and Transitus refuses every request that would create, write, overwrite, rename, delete or change the attributes of a file there, while reading and listing work as usual; changing a read-only share back to read and write asks you to confirm it again. The drive shows the server the real size and free space of the disk that holds the folder (the space available to you, so quotas count), refreshed every few seconds; where that cannot be read, it shows a fixed 1 TiB disk with 512 GiB free
+- **Smart card reader** lets the server use the card in that reader. A reader plugged in after you opened the session editor appears after **Refresh readers**; a saved reader that is not attached stays selectable and is marked as not attached. The server asks for the PIN itself, and a server that tries wrong PINs can block the card. Redirect a reader only to a server you trust. Smart card sign-in through NLA is not supported; the session can instead turn NLA off for itself to sign in at the server's own screen, which shows a warning. See [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md) for the administrator's view
 
 ### Several monitors
 
-In the connect dialog choose **Show the desktop full screen on monitors** and tick the local monitors to use, or **Span the selected monitors as one remote monitor**. The tab then stays as the session's handle with its status bar, disconnect and reconnect, and the desktop appears in one full-screen window per monitor. Closing any of those windows, or pressing Ctrl+Alt+Enter in one, closes the group and disconnects the session
+In the **Display** setting of the session editor, or for one run in the connect dialog, choose **Show the desktop full screen on monitors** and tick the local monitors to use, or **Span the selected monitors as one remote monitor**. The session remembers monitors by their system name, so one you plug in later starts ticked, and a monitor you left out that is not connected now stays listed as not connected in the editor. The connect dialog starts from the saved choice; what you change there applies to that run of Transitus only and is not saved. The tab then stays as the session's handle with its status bar, disconnect and reconnect, and the desktop appears in one full-screen window per monitor. Closing any of those windows, or pressing Ctrl+Alt+Enter in one, closes the group and disconnects the session
 
 The server is told about all your monitors while connecting, so each window shows its own monitor from the start. If the combined desktop is wider or taller than 8192 pixels, or the server does not accept this extra connection data, the session connects with the primary monitor alone and switches to the full layout once the server supports it, which makes the desktop resize once
 
+### Jump hosts and proxies
+
+An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), and every RDP session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the server, connects through that chain. The status bar shows the route as **via hop -> server**, and every reconnect opens the chain again. The SSH hops log in with your local user name and ask for what they need in the usual SSH dialogs. The server's certificate, NLA and Kerberos still refer to the RDP server, not to the last hop. A session whose chain cannot be opened does not connect directly
+
 ### Limits
 
-- A session with a jump host or proxy is not connected, and an app-wide custom proxy is refused too, because connecting directly would bypass them
 - Only the clipboard, one shared folder and one smart card reader can be configured for redirection
 
 ## VNC
@@ -95,14 +103,13 @@ For a server with several screens, **Split screens** shows one screen per window
 
 ### Limits
 
-- A restored tab layout shows a VNC tab as a placeholder: it is not reconnected
+- A restored tab layout reconnects VNC tabs in place, but not the monitor windows of a split tab: use **Split screens** again. A tab whose saved session no longer exists stays a placeholder
 - The remote desktop is not resized when you resize the tab, except through **Fit remote to monitors**
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "RDP through a proxy or jump host is not available yet" | The session has a jump host or proxy | Clear it for RDP sessions, or reach the host another way |
 | RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |

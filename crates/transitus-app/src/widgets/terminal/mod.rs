@@ -54,6 +54,7 @@ mod glyph_atlas;
 mod ime;
 mod input;
 mod overlay;
+pub use transitus_term::stored_rules as rules;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,7 +93,7 @@ use input::{
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, Span, SystemOpener,
     block_text, encode_key, encode_mouse, is_openable, select_mode, span,
 };
-pub use input::{InputConfig, InputSink, LinkOpener};
+pub use input::{InputConfig, InputSink, LinkOpener, SharedInputConfig};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
 
 /// Logical pixels between the widget edge and the grid.
@@ -160,9 +161,14 @@ pub struct TerminalTheme {
     pub selection: [u8; 4],
     /// The 16 ANSI colors a theme sets (high-contrast themes); `None` keeps xterm's.
     pub ansi: Option<[Rgb; 16]>,
+    /// Set by a high-contrast app theme, which wins over a terminal's color profile.
+    pub high_contrast: bool,
 }
 
 impl TerminalTheme {
+    /// Alpha of the selection color over the cells it covers.
+    pub const SELECTION_ALPHA: u8 = 96;
+
     /// Derives terminal colors from the app palette (xterm's ANSI colors).
     pub fn from_palette(palette: &iced::theme::Palette) -> Self {
         let rgb = |color: iced::Color| {
@@ -174,8 +180,9 @@ impl TerminalTheme {
             background: rgb(palette.background),
             foreground: rgb(palette.text),
             cursor: rgb(palette.text),
-            selection: [r, g, b, 96],
+            selection: [r, g, b, Self::SELECTION_ALPHA],
             ansi: None,
+            high_contrast: false,
         }
     }
 }
@@ -186,8 +193,9 @@ impl Default for TerminalTheme {
             background: Rgb::new(0, 0, 0),
             foreground: Rgb::new(229, 229, 229),
             cursor: Rgb::new(229, 229, 229),
-            selection: [79, 140, 255, 96],
+            selection: [79, 140, 255, Self::SELECTION_ALPHA],
             ansi: None,
+            high_contrast: false,
         }
     }
 }
@@ -383,6 +391,8 @@ pub struct Terminal {
     /// Scale factor the frame is built for (updated from what the renderer reports).
     scale: f32,
     theme: Option<TerminalTheme>,
+    /// The colors of this terminal's color profile; they win over the app theme.
+    theme_override: Option<TerminalTheme>,
     focused: bool,
     /// Absolute history row at the top of a scrolled-back viewport; `None` follows output.
     scroll_anchor: Option<u64>,
@@ -396,7 +406,7 @@ pub struct Terminal {
     token: Arc<()>,
     // Input, IME and clipboard (4-3).
     sink: Box<dyn InputSink>,
-    input_config: InputConfig,
+    input_config: SharedInputConfig,
     window_focused: bool,
     ime: ImeState,
     /// Lost keyboard focus mid-composition; the host hands the reset on (12-57).
@@ -408,6 +418,8 @@ pub struct Terminal {
     /// The grid selection the terminal made a block, with its columns.
     block: Option<(Selection, (usize, usize))>,
     paste: Option<PasteJob>,
+    /// A modal dialog is open ([`Terminal::set_modal`]): the paste in flight sends nothing.
+    modal: bool,
     /// Input typed while a paste is being sent.
     queued_input: Vec<u8>,
     prompts: Prompts,
@@ -461,6 +473,7 @@ impl Terminal {
             font_size: config.font_size,
             scale: 1.0,
             theme: None,
+            theme_override: None,
             focused: true,
             scroll_anchor: None,
             hovered: None,
@@ -470,7 +483,7 @@ impl Terminal {
             shared: Arc::new(Mutex::new(SharedFrame::default())),
             token: Arc::new(()),
             sink: Box::new(NullInput),
-            input_config: InputConfig::default(),
+            input_config: SharedInputConfig::default(),
             window_focused: true,
             ime: ImeState::default(),
             ime_abandoned: false,
@@ -478,6 +491,7 @@ impl Terminal {
             gesture: None,
             block: None,
             paste: None,
+            modal: false,
             queued_input: Vec::new(),
             prompts: Prompts::default(),
             clipboard_out: RefCell::new(Vec::new()),
@@ -745,11 +759,29 @@ impl Terminal {
         }
     }
 
+    /// Draws and sets the palette base from `theme` instead of the app theme (a color profile),
+    /// or back to the app theme with `None`. Host color changes (OSC 4/10/11/12) still layer on
+    /// top and a reset restores these colors. A high-contrast app theme wins over it.
+    pub fn set_theme_override(&mut self, theme: Option<TerminalTheme>) {
+        self.theme_override = theme;
+        if let Some(theme) = theme {
+            self.apply_theme(theme);
+        }
+    }
+
+    /// The colors drawn for the app theme `app`.
+    pub fn effective_theme(&self, app: TerminalTheme) -> TerminalTheme {
+        match self.theme_override {
+            Some(profile) if !app.high_contrast => profile,
+            _ => app,
+        }
+    }
+
     /// The widget, with the hovered link's real target shown in its bottom-left corner.
     pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         let widget = Shader::new(TerminalWidget {
             terminal: self,
-            theme,
+            theme: self.effective_theme(theme),
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -776,7 +808,7 @@ impl Terminal {
         let message = |kind| Message { id: self.id, kind };
         // Always four layers, so the shader keeps its widget state as the others toggle.
         let progress: Element<'_, Message> = match &self.paste {
-            Some(job) => clipboard::paste_banner(job, message(Kind::CancelPaste)),
+            Some(job) => clipboard::paste_banner(job, self.modal, message(Kind::CancelPaste)),
             None => space::horizontal().into(),
         };
         let prompt: Element<'_, Message> = match self.prompts.current() {
@@ -1088,10 +1120,16 @@ impl Terminal {
     }
 
     pub fn input_config(&self) -> InputConfig {
-        self.input_config
+        self.input_config.get()
     }
 
+    /// Gives this terminal its own fixed input behaviour (tests).
     pub fn set_input_config(&mut self, config: InputConfig) {
+        self.input_config = SharedInputConfig::new(config);
+    }
+
+    /// Follows `config`, which the host changes for every terminal that shares it.
+    pub fn share_input_config(&mut self, config: SharedInputConfig) {
         self.input_config = config;
     }
 
@@ -1115,10 +1153,21 @@ impl Terminal {
             Err(PasteRefusal::TooLarge { bytes }) => {
                 self.push_prompt(Prompt::PasteTooLarge { bytes });
             }
-            Ok(paste) if paste.is_multiline() && self.input_config.confirm_multiline_paste => {
+            Ok(paste) if paste.is_multiline() && self.input_config().confirm_multiline_paste => {
                 self.push_prompt(Prompt::Paste(paste));
             }
             Ok(paste) => self.start_paste(paste),
+        }
+    }
+
+    /// A modal dialog opened (`true`) or the last one closed. The paste in flight stops
+    /// sending bytes behind the dialog and carries on from where it paused when it closes; a
+    /// paste started meanwhile waits too. The terminal's own confirmations are not modals.
+    pub fn set_modal(&mut self, modal: bool) {
+        if self.modal != modal {
+            self.modal = modal;
+            self.changed();
+            self.pump_paste();
         }
     }
 
@@ -1279,8 +1328,12 @@ impl Terminal {
         self.pump_paste();
     }
 
-    /// Sends the next chunk of the paste in flight, as much as the sink has room for.
+    /// Sends the next chunk of the paste in flight, as much as the sink has room for. Nothing
+    /// goes out while a modal dialog is open.
     fn pump_paste(&mut self) {
+        if self.modal {
+            return;
+        }
         let Some(job) = self.paste.as_mut() else {
             return;
         };
@@ -1496,7 +1549,7 @@ impl Terminal {
         let Some(text) = self.selection_text() else {
             return;
         };
-        if self.input_config.copy_on_select {
+        if self.input_config().copy_on_select {
             self.queue_clipboard(ClipboardKind::Standard, text.clone());
         }
         self.queue_clipboard(ClipboardKind::Primary, text);
@@ -1543,7 +1596,7 @@ impl Terminal {
         }
         if self.parser.grid().is_alt() {
             if self
-                .input_config
+                .input_config()
                 .wheel_sends_keys(self.parser.modes().alternate_scroll)
             {
                 let key = KeyInput {
@@ -2060,6 +2113,45 @@ mod tests {
     }
 
     #[test]
+    fn stored_rules_color_the_matching_cells_of_the_built_frame() {
+        use super::rules::CompiledRules;
+        use transitus_core::model::{HighlightRule, Rgb, TextStyle};
+
+        let rule = |regex: &str, fg: Option<Rgb>| HighlightRule {
+            regex: regex.to_owned(),
+            enabled: true,
+            fg,
+            bg: None,
+            style: TextStyle::empty(),
+        };
+        let red = Some(Rgb { r: 255, g: 0, b: 0 });
+        let rules = [rule("(unclosed", red), rule("ERROR", red)];
+        let compiled = CompiledRules::new("t", &rules)
+            .compiled
+            .expect("valid rule kept");
+        let mut terminal = terminal(2, 16);
+        terminal
+            .highlight_mut()
+            .set_session_override(Some(Arc::new(compiled)));
+        terminal.feed(b"ok ERROR here");
+
+        terminal.primitive(false);
+        let shared = terminal.lock_shared();
+        let fg = |col| shared.frame.cell(0, col).expect("cell").fg;
+
+        assert_eq!(
+            fg(0),
+            [0xe5, 0xe5, 0xe5, 0xff],
+            "plain text keeps the theme color"
+        );
+        assert!(
+            (3..8).all(|col| fg(col) == [0xff, 0, 0, 0xff]),
+            "ERROR is red"
+        );
+        assert_eq!(fg(8), [0xe5, 0xe5, 0xe5, 0xff]);
+    }
+
+    #[test]
     fn highlight_and_selection_composite_over_unchanged_cells() {
         let mut terminal = terminal(2, 16);
         let profile = HighlightProfile::from_toml(
@@ -2353,6 +2445,60 @@ mod tests {
         );
         terminal.ensure_frame();
         assert_eq!(terminal.lock_shared().underlay, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn a_theme_override_survives_app_theme_syncs_except_a_high_contrast_one() {
+        let mut terminal = terminal(2, 10);
+        let profile = TerminalTheme {
+            background: Rgb::new(1, 2, 3),
+            ansi: Some([Rgb::new(9, 8, 7); 16]),
+            ..TerminalTheme::default()
+        };
+        let app = TerminalTheme {
+            background: Rgb::new(40, 40, 40),
+            ..TerminalTheme::default()
+        };
+        let high = TerminalTheme {
+            background: Rgb::new(0, 0, 0),
+            ansi: Some([Rgb::new(255, 255, 255); 16]),
+            high_contrast: true,
+            ..TerminalTheme::default()
+        };
+        terminal.set_theme_override(Some(profile));
+        let sync = |terminal: &mut Terminal, app: TerminalTheme| {
+            let theme = terminal.effective_theme(app);
+            let widget = TerminalWidget {
+                terminal: &*terminal,
+                theme,
+            };
+            let request = widget.sync_request(Rectangle::with_size(Size::ZERO), None);
+            let message = widget.message(Kind::Sync(request));
+            terminal.update(message);
+        };
+        let seen = |terminal: &Terminal| {
+            let palette = terminal.parser.palette();
+            (
+                palette.get(ColorSlot::Background),
+                palette.get(ColorSlot::Indexed(1)),
+            )
+        };
+
+        sync(&mut terminal, app);
+        assert_eq!(seen(&terminal), (Rgb::new(1, 2, 3), Rgb::new(9, 8, 7)));
+
+        sync(&mut terminal, high);
+        assert_eq!(
+            seen(&terminal),
+            (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255))
+        );
+
+        sync(&mut terminal, app);
+        assert_eq!(seen(&terminal), (Rgb::new(1, 2, 3), Rgb::new(9, 8, 7)));
+
+        terminal.set_theme_override(None);
+        sync(&mut terminal, app);
+        assert_eq!(seen(&terminal).0, Rgb::new(40, 40, 40));
     }
 
     #[test]
@@ -2731,6 +2877,58 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_pauses_behind_a_modal_dialog_and_resumes_with_identical_bytes() {
+        let (mut terminal, mut sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        sink.room = Some(PASTE_CHUNK_BYTES);
+        terminal.set_input_sink(Box::new(sink.clone()));
+        terminal.feed(b"\x1b[?2004h");
+        let text = "x".repeat(5 * PASTE_CHUNK_BYTES);
+        send(&mut terminal, Kind::Paste(text.clone()));
+        let mut all = sink.take();
+        assert_eq!(all.len(), PASTE_CHUNK_BYTES);
+
+        terminal.set_modal(true);
+        for _ in 0..3 {
+            send(&mut terminal, Kind::PasteTick);
+        }
+        assert!(sink.take().is_empty(), "nothing is typed behind the dialog");
+        assert_eq!(
+            terminal.paste_progress().map(|(sent, _)| sent),
+            Some(PASTE_CHUNK_BYTES)
+        );
+        drop(terminal.view(TerminalTheme::default()));
+        // Typed meanwhile (by a sender, not the keyboard) still waits behind the paste.
+        send(&mut terminal, Kind::Input(b"q".to_vec()));
+        assert!(sink.take().is_empty());
+
+        terminal.set_modal(false);
+        all.extend(sink.take());
+        while terminal.paste_progress().is_some() {
+            send(&mut terminal, Kind::PasteTick);
+            all.extend(sink.take());
+        }
+        assert_eq!(
+            all,
+            [PASTE_START, text.as_bytes(), PASTE_END, b"q"].concat(),
+            "every byte once, in order, the held key last"
+        );
+    }
+
+    #[test]
+    fn a_paste_started_under_a_modal_dialog_waits_for_it() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        terminal.set_input_sink(Box::new(sink.clone()));
+        terminal.set_modal(true);
+        terminal.paste("one line");
+        assert!(sink.take().is_empty());
+        assert!(terminal.paste_progress().is_some());
+
+        terminal.set_modal(false);
+        assert_eq!(sink.take(), b"one line".to_vec());
+        assert_eq!(terminal.paste_progress(), None);
+    }
+
+    #[test]
     fn osc52_writes_follow_the_gate_verdict_and_confirm_shows_the_data() {
         use transitus_core::settings::Osc52Policy;
 
@@ -2997,6 +3195,88 @@ mod tests {
             let expected = if sends { down.clone() } else { Vec::new() };
             assert_eq!(sink.take(), expected, "config {config}, host {host:?}");
         }
+    }
+
+    #[test]
+    fn a_shared_input_config_change_reaches_a_terminal_that_is_already_open() {
+        let (mut terminal, sink) = wired(4, 20, Box::new(EscapePolicy::default()));
+        let shared = SharedInputConfig::default();
+        terminal.share_input_config(shared.clone());
+        terminal.feed(b"\x1b[?1049h");
+        terminal.feed(b"hello");
+
+        wheel_at_origin(&mut terminal, -1);
+        assert_eq!(
+            sink.take(),
+            b"\x1b[B".to_vec(),
+            "alternate scroll is on by default"
+        );
+        shared.set(InputConfig {
+            alternate_scroll: false,
+            ..InputConfig::default()
+        });
+        wheel_at_origin(&mut terminal, -1);
+        assert!(sink.take().is_empty(), "alternate scroll switched off");
+
+        terminal.paste("a\nb");
+        assert!(terminal.prompt().is_some(), "several lines ask first");
+        terminal.answer_prompt(false);
+        assert!(sink.take().is_empty());
+        shared.set(InputConfig {
+            confirm_multiline_paste: false,
+            ..InputConfig::default()
+        });
+        terminal.paste("a\nb");
+        assert!(
+            terminal.prompt().is_none(),
+            "no question once it is switched off"
+        );
+        assert_eq!(sink.take(), b"a\rb".to_vec());
+
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            0,
+            2,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            0,
+            4,
+            1,
+        );
+        let kinds: Vec<_> = terminal
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|write| write.kind)
+            .collect();
+        assert_eq!(kinds, [ClipboardKind::Primary], "no copy on select yet");
+        shared.set(InputConfig {
+            copy_on_select: true,
+            ..InputConfig::default()
+        });
+        click(
+            &mut terminal,
+            MouseAction::Press(MouseButton::Left),
+            0,
+            0,
+            2,
+        );
+        click(
+            &mut terminal,
+            MouseAction::Release(MouseButton::Left),
+            0,
+            4,
+            1,
+        );
+        let kinds: Vec<_> = terminal
+            .take_clipboard_writes()
+            .into_iter()
+            .map(|write| write.kind)
+            .collect();
+        assert_eq!(kinds, [ClipboardKind::Standard, ClipboardKind::Primary]);
     }
 
     #[test]

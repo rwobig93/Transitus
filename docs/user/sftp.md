@@ -13,7 +13,7 @@ Each connected SSH session can open a two-pane file browser: your computer on th
 5. Select the file and choose **Upload >**, or drag it onto the **Server** pane
 6. The file appears under **Transfers** as `Transferring`, then `Done`. Choose **Refresh** to see it on the server
 
-Choose **Close SFTP** in the status bar when you are done. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up
+Choose **Close SFTP** in the status bar when you are done. This cancels unfinished transfers and releases the channel. The panel also closes when its tab closes or the connection ends. If the server has no SFTP, a notice says `SFTP is not available on this server` and the session stays up, unless the session may use SCP: then the panel opens with typed remote paths ([SCP](#scp))
 
 ## Browse and transfer
 
@@ -21,14 +21,25 @@ Choose **Close SFTP** in the status bar when you are done. This cancels unfinish
 | --- | --- |
 | Go up, refresh, type a path | **Up**, **Refresh** and the **Folder** box above each pane |
 | Read a listing | Columns **Name**, **Size**, **Permissions** and **Modified (UTC)**. `[+]` marks a folder and `[>]` a link |
-| Upload | Select one file or folder in the local pane (one item per pane can be selected), then **Upload >**. Or drag it onto the server pane. Or drop files from your file manager onto the window: they upload into the server folder shown |
+| Upload | Select one file or folder in the local pane (one item per pane can be selected), then **Upload >**. Or drag it onto the server pane. Or drop files from your file manager onto the window: they upload into the server folder shown. While a dialog is open, dropped files are ignored and a drag in progress ends without a transfer |
 | Download | Select an item in the server pane, then **< Download**, or drag it onto the local pane |
 | Folders | Transfer a folder to copy everything below it, up to 50,000 entries and 32 levels deep. A bigger folder is refused: transfer it in parts |
 | Change server permissions | Select an item, type the mode in **Permissions (octal)** (3 or 4 digits, for example `644`) and choose **Apply** |
 | Create a server folder | Choose **New folder** under the server list, type a name and choose **Create** (or press Enter). The listing refreshes and the new folder is selected. Escape or **Cancel** closes the name row |
 | Rename a server item | Select it, choose **Rename**, edit the name and choose **Rename** (or press Enter) |
+| Delete a server item | Select a file, link or folder, choose **Delete** and answer the question under the list, for example `Delete logs and its 12 items?`. Choose **Delete** to go ahead; **Cancel** (or Escape) removes nothing |
 
-A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders and renames work in the server pane only
+A name is one path component: not empty, no `/`, not `.` or `..`, no control characters and at most 255 bytes. A rename never replaces an existing item: if the name is taken, a notice says `<name> already exists` and nothing changes. Folders, renames and deletes work in the server pane only
+
+### Deleting on the server
+
+Deleting is permanent: the server has no trash. The question names what goes and counts the items below a folder, so it first reads the folder (`Checking <name>...`). The keyboard starts on **Cancel**, so a stray Enter cannot delete. Files and links are removed first, then the folders from the inside out
+
+- A symbolic link is removed as a link. What it points to is never followed or touched, and the question says when a folder holds links
+- The server's root folder, your start (home) folder and any folder that contains it are never deleted
+- A folder with more than 10,000 items, or nested more than 32 levels, is refused with a notice and nothing is removed: delete it in parts
+- If something fails part-way (no permission, an item changed meanwhile) the delete stops at once. The notice says how many items were removed (`Deleted 3 of 12 items of logs, then stopped: ...`) and what is left stays on the server. A file created inside the folder after the question was asked is kept, and so is its folder
+- **Cancel** while `Deleting ...` is shown stops after the item being removed
 
 A long folder listing shows part of it and says `N more not shown; open a subfolder or narrow it down`
 
@@ -44,6 +55,7 @@ Everything above works without a mouse. Press F6 to move into the panel, then Ta
 | Left, Right | Move to the **This computer** or the **Server** list |
 | F7 | Create a folder in the server folder shown (server list only). The cursor moves to the name row |
 | F2 | Rename the selected server item (server list only). The cursor moves to the name row; Enter applies and Escape cancels, and the cursor returns to the list |
+| Delete | Ask to delete the selected server item (server list only). The cursor moves to **Cancel** when the question appears; Tab reaches **Delete**, Enter presses the focused button and Escape cancels |
 | F5 or Ctrl+Enter | Upload the selection from the local list, or download it from the server list. It uses the same checks and the same **If a file exists** choice as the buttons and drag and drop, and holding the key starts only one transfer |
 
 ### If a file already exists
@@ -55,7 +67,7 @@ Choose **If a file exists** before you start:
 | Stop with an error | The transfer fails and nothing is overwritten. This is the default |
 | Skip the file | The transfer ends as `Skipped (already there)` |
 | Replace it | The new file replaces the old one only once it is complete |
-| Resume or replace | Continues an interrupted transfer, skips a destination that already has the source's size, and replaces any other. Only the length is compared, so use it only when the source did not change in between |
+| Resume or replace | Continues an interrupted transfer, skips a destination that already has the source's size, and replaces any other. Only the length is compared, so use it only when the source did not change in between. Not offered when the bytes move over SCP |
 
 ### The transfer queue
 
@@ -70,16 +82,43 @@ Up to two transfers run at a time. Each row shows the direction, the name, `done
 
 ## SCP
 
-A stored SSH session carries a `transfer_mode`: `Sftp` (the default), `Scp` for legacy SCP only, or `SftpWithScpFallback`, which uses SCP when the server refuses the `sftp` subsystem. The session dialog does not edit it yet, so changing it means editing the session's TOML file. The browser panes always need the SFTP subsystem, because SCP cannot list folders. A server without SFTP therefore gets a notice and no panel, whatever the mode: `This server has no SFTP, so the file browser cannot open (SCP cannot list folders)`. SCP is only usable from the window on a server that offers both, with `transfer_mode = "Scp"` set
+The **File transfer** row of the SSH tab in the session dialog chooses the protocol: **SFTP** (the default), **SCP** for legacy SCP only, or **SFTP, SCP when there is no SFTP**, which uses SCP when the server refuses the `sftp` subsystem
+
+SCP cannot list folders, so what the panel shows depends on the server:
+
+- A server that offers both, with **SCP** chosen: the usual two-pane browser, with the bytes moving over SCP
+- A server with no SFTP (network gear, embedded devices) and **SCP** or **SFTP, SCP when there is no SFTP** chosen: the panel opens with the notice `This server has no SFTP; files are transferred over SCP with typed paths`. With **SFTP** chosen it does not open, and a notice says `SFTP is not available on this server`
+
+### Servers without SFTP: typed paths
+
+The right-hand side is a box for a remote path instead of a listing. **This computer** works as before
+
+| Task | How |
+| --- | --- |
+| Download | Type the path of a file or folder, for example `/flash/config` or `flash:/startup.cfg`, then choose **Download to the local folder**. It is saved in the folder shown in **This computer** under the last part of the path. A folder is copied with everything below it |
+| Upload | Type the folder to upload into, select an item in **This computer**, then choose **Upload selection**. Or drag the item onto the server side, or drop files from your file manager onto the window |
+
+- `~`, `$VARIABLES`, `*`, `?` and `[...]` are not expanded: the path names exactly one file or folder. The server's shell receives it quoted, so spaces, quotes, `;` and `$(...)` in a name are plain characters
+- Quoting is only safe with a Unix (POSIX) shell. Before the first path that needs quoting, Transitus runs one harmless `printf` command to check the server's shell. If the shell is anything else, such as Windows `cmd` or PowerShell, or the device has no shell, a path that needs quoting is refused and nothing is sent: there a path may only use letters, digits and `_ - . / : + = @`, and must start with a letter, `/`, `_` or `.`. Names of files inside an uploaded folder are not affected: they travel inside SCP, not on the command line
+- A path cannot be empty, contain a line break or another control character, or be longer than 4096 bytes. Spaces around it are ignored. A bad path shows its reason and nothing is sent
+- A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
+- A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
+- **New folder**, **Rename**, **Delete** and **Permissions** are disabled: they need SFTP
+- **If a file exists** offers **Stop with an error**, **Skip the file** and **Replace it**. SCP cannot continue a partial file, so there is no resume. For a folder upload the choice applies to the folder itself, not to the files in it
+- The transfer queue, progress and **Cancel** work as in the browser. SCP uploads have no temporary file, so a cancelled or failed upload can leave a partial file on the server
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | "SFTP needs a connected SSH session" | The tab is disconnected, or not SSH | Connect the session first |
-| "SFTP is not available on this server" | The server does not offer the `sftp` subsystem | Use another transfer method on that device |
+| "SFTP is not available on this server" | The server does not offer the `sftp` subsystem and the session's **File transfer** is **SFTP** | Choose **SCP** or **SFTP, SCP when there is no SFTP** for that session |
+| "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |
+| Transfer `Failed: ... the server's shell is not a POSIX shell ...` | An SCP path needs quoting (a space, a quote, `&`, `%`, a letter outside A-Z, a leading digit) and the server runs Windows `cmd` or PowerShell, or has no shell | Use a path made only of the plain characters listed in [SCP](#servers-without-sftp-typed-paths). To upload a file with such a name, upload it into a plain folder with **Replace it**: then only the folder is on the command line |
 | Transfer `Failed: ... already exists` | The conflict choice is **Stop with an error** | Choose **Skip**, **Replace** or **Resume** and retry |
 | "Select a file or folder first" | **Apply** with nothing selected | Select an item first |
 | "Left out ...: ..." after a transfer starts | An item could not be planned, for example a special file | See the reason in the notice |
 | "Cannot change the permissions: ..." | The server refused | Check ownership on the server |
+| "Cannot delete: ..." | The folder is too big, or it holds your home folder | Delete it in parts, or pick a folder inside it |
+| "Deleted N of M items ..., then stopped" | The server refused one item | See the reason in the notice. What was removed stays removed and the rest is still there |

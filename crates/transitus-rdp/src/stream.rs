@@ -83,7 +83,8 @@ impl Dialer {
         })
     }
 
-    pub(crate) async fn dial(&self) -> io::Result<Connection> {
+    /// Opens one stream; the session calls this for the first connect and every reconnect.
+    pub async fn dial(&self) -> io::Result<Connection> {
         (self.0)().await
     }
 }

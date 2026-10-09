@@ -48,6 +48,10 @@ pcsc_scan
 
 run as the service account (or `sudo -u <account> pcsc_scan`) should list readers instead of failing with a permission/access error. `journalctl -u polkit` around the same timestamp will show the action ID and subject polkit evaluated if the rule still does not match
 
+## Choosing a key for SSH sessions
+
+A saved SSH session can name one key on one card (`smartcard_key` in the session's SSH options: `token_label`, `key_label` and `fingerprint`, all of which must match). The session editor fills it from the keys it reads off the cards. Reading uses public objects only and never logs in, so it works without a PIN and without unlocking the token. Both the editor and the connection read the PKCS#11 module from the `pkcs11_module_path` setting; without it the editor reports that no module is configured, and a connection does not use PKCS#11 at all. At most 64 keys are listed. A token that exposes its keys only after login does not show any keys in the list
+
 ## Sources
 
 - polkit rule file location and action IDs (`org.debian.pcsc-lite.access_pcsc`/`access_card`), checked 2026-09-28: [Red Hat Enterprise Linux 9 - Controlling access to smart cards using polkit](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/assembly_controlling-access-to-smart-cards-using-polkit_security-hardening)

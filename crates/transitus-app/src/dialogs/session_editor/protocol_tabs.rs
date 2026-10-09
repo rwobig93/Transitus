@@ -27,25 +27,33 @@
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{column, text, text_input};
+use iced::widget::{column, row, text, text_input};
 use transitus_core::model::{
-    ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
+    ClipboardSharing, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice, RdpSmartCardShare,
 };
 use transitus_core::model::{
     DataBits, FlowControl, Parity, ProtocolConfig, RdpDisplaySettings, RdpSecurity,
     RdpSessionConfig, SerialSessionConfig, SshAuthMethod, SshConfigProfileId, SshSessionConfig,
-    StopBits, TelnetSessionConfig, VncDisplaySettings, VncSessionConfig,
+    StopBits, TelnetSessionConfig, TransferMode, VncDisplaySettings, VncSessionConfig,
 };
-use transitus_core::model::{VncClipboard, VncScaleMode, VncSecurityPreference};
+use transitus_core::model::{
+    InlineAlgorithms, SmartCardKeyChoice, VncClipboard, VncScaleMode, VncSecurityPreference,
+};
+use transitus_display::Monitor;
 
 use super::Message;
-use super::fields::{Choice, FieldView, choice_list};
+use super::fields::{Choice, FieldView, choice_list, note};
+use super::form::SessionForm;
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::profiles::profile_options;
+use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
+use super::ssh_smartcard;
 use super::store::EditorContext;
+use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 
 /// The protocols a session can use, one tab each.
@@ -123,6 +131,13 @@ pub enum SshEdit {
     Auth(SshAuthMethod),
     /// `None` is "use default".
     Profile(Option<SshConfigProfileId>),
+    /// The custom algorithm set that wins over the profile.
+    Algorithms(AlgorithmsEdit),
+    /// Delegate the Kerberos ticket to the server.
+    Delegate(bool),
+    /// The smart card key to sign in with; `None` is any key.
+    SmartCardKey(Option<SmartCardKeyChoice>),
+    Transfer(TransferMode),
     Forwarding(ForwardingEdit),
 }
 
@@ -131,6 +146,10 @@ impl SshEdit {
         match self {
             Self::Auth(_) => FieldId::SshAuthMethod,
             Self::Profile(_) => FieldId::SshProfile,
+            Self::Algorithms(_) => FieldId::SshAlgorithms,
+            Self::Delegate(_) => FieldId::SshDelegation,
+            Self::SmartCardKey(_) => FieldId::SshSmartCardKey,
+            Self::Transfer(_) => FieldId::SshTransferMode,
             Self::Forwarding(edit) => edit.field(),
         }
     }
@@ -143,6 +162,12 @@ pub struct SshForm {
     pub auth_method: SshAuthMethod,
     /// The SSH algorithm profile; `None` (use default) stores no override.
     pub algorithm_profile: Option<SshConfigProfileId>,
+    /// The algorithm set stored on the session, which wins over the profile.
+    pub algorithms: AlgorithmsForm,
+    pub delegate_credentials: bool,
+    /// The smart card key to sign in with; `None` offers every key on the cards.
+    pub smartcard_key: Option<SmartCardKeyChoice>,
+    pub transfer_mode: TransferMode,
     /// Port forwards, agent forwarding and X11.
     pub forwarding: ForwardingForm,
 }
@@ -152,6 +177,10 @@ impl Default for SshForm {
         Self {
             auth_method: SshAuthMethod::PublicKey,
             algorithm_profile: None,
+            algorithms: AlgorithmsForm::default(),
+            delegate_credentials: false,
+            smartcard_key: None,
+            transfer_mode: TransferMode::default(),
             forwarding: ForwardingForm::default(),
         }
     }
@@ -162,6 +191,15 @@ impl SshForm {
         Self {
             auth_method: config.auth_method.clone(),
             algorithm_profile: config.algorithm_profile,
+            algorithms: AlgorithmsForm::from_options(&config.options),
+            delegate_credentials: config.options.delegate_credentials,
+            // A choice that restricts nothing is the same as none.
+            smartcard_key: config
+                .options
+                .smartcard_key
+                .clone()
+                .filter(|choice| *choice != SmartCardKeyChoice::default()),
+            transfer_mode: config.transfer_mode,
             forwarding: ForwardingForm::from_options(&config.options),
         }
     }
@@ -170,6 +208,10 @@ impl SshForm {
         match edit {
             SshEdit::Auth(method) => self.auth_method = method,
             SshEdit::Profile(profile) => self.algorithm_profile = profile,
+            SshEdit::Algorithms(edit) => self.algorithms.edit(edit),
+            SshEdit::Delegate(on) => self.delegate_credentials = on,
+            SshEdit::SmartCardKey(choice) => self.smartcard_key = choice,
+            SshEdit::Transfer(mode) => self.transfer_mode = mode,
             SshEdit::Forwarding(edit) => self.forwarding.edit(edit),
         }
     }
@@ -181,7 +223,22 @@ impl SshForm {
         if policy.allows(FieldId::SshProfile) {
             config.algorithm_profile = self.algorithm_profile;
         }
+        self.algorithms.apply(&mut config.options, policy);
+        if policy.allows(FieldId::SshDelegation) {
+            config.options.delegate_credentials = self.delegate_credentials;
+        }
+        if policy.allows(FieldId::SshSmartCardKey) {
+            config.options.smartcard_key = self.smartcard_key.clone();
+        }
+        if policy.allows(FieldId::SshTransferMode) {
+            config.transfer_mode = self.transfer_mode;
+        }
         self.forwarding.apply(&mut config.options, policy);
+    }
+
+    fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
+        self.algorithms.validate(policy, errors);
+        self.forwarding.validate(policy, errors);
     }
 }
 
@@ -377,11 +434,15 @@ pub enum RdpEdit {
     Nla(bool),
     Scale(String),
     Reconnects(String),
+    /// A change of the monitors the session uses.
+    Monitors(monitor_picker::Message),
     // 7-4 channels
     Clipboard(ClipboardSharing),
     DriveFolder(String),
     /// The user read the drive warning and accepts it.
     DriveAccepted(bool),
+    /// The server may only read the shared folder.
+    DriveReadOnly(bool),
     /// 7-11: the local reader to redirect, `None` for none.
     SmartCardReader(Option<String>),
     /// 7-12: sign in with the redirected card at the server's sign-in screen, NLA off.
@@ -394,8 +455,10 @@ impl RdpEdit {
             Self::Nla(_) => FieldId::RdpNla,
             Self::Scale(_) => FieldId::RdpScale,
             Self::Reconnects(_) => FieldId::RdpReconnects,
+            Self::Monitors(_) => FieldId::RdpMonitors,
             Self::Clipboard(_) => FieldId::RdpClipboard,
             Self::DriveFolder(_) | Self::DriveAccepted(_) => FieldId::RdpDrive,
+            Self::DriveReadOnly(_) => FieldId::RdpDriveReadOnly,
             Self::SmartCardReader(_) => FieldId::RdpSmartCard,
             Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
         }
@@ -433,6 +496,10 @@ pub struct DriveForm {
     /// The folder the stored session shares (already accepted).
     pub saved: String,
     pub accepted: bool,
+    /// The server may only read the folder.
+    pub read_only: bool,
+    /// Whether the stored session shares its folder read-only.
+    pub saved_read_only: bool,
 }
 
 impl DriveForm {
@@ -442,17 +509,21 @@ impl DriveForm {
             .as_ref()
             .map(|drive| drive.path.display().to_string())
             .unwrap_or_default();
+        let read_only = channels.drive.as_ref().is_some_and(|drive| drive.read_only);
         Self {
             saved: folder.clone(),
             folder,
             accepted: false,
+            read_only,
+            saved_read_only: read_only,
         }
     }
 
-    /// Whether the warning has to be shown and accepted: a folder other than the stored one.
+    /// Whether the warning has to be shown and accepted: a folder other than the stored one,
+    /// or the stored folder no longer read-only.
     pub fn needs_acceptance(&self) -> bool {
         let folder = self.folder.trim();
-        !folder.is_empty() && folder != self.saved
+        !folder.is_empty() && (folder != self.saved || (self.saved_read_only && !self.read_only))
     }
 
     /// The share to store: `Ok(None)` shares nothing.
@@ -469,7 +540,10 @@ impl DriveForm {
         } else if self.needs_acceptance() && !self.accepted {
             Err(DriveProblem::NotAccepted)
         } else {
-            Ok(Some(RdpDriveShare { path }))
+            Ok(Some(RdpDriveShare {
+                read_only: self.read_only,
+                ..RdpDriveShare::new(path)
+            }))
         }
     }
 }
@@ -485,6 +559,8 @@ pub struct RdpForm {
     /// Percent; empty follows the screen's scale.
     pub scale: String,
     pub reconnects: String,
+    /// The monitors the session uses; a tab by default.
+    pub monitors: RdpMonitorChoice,
     /// Clipboard directions (7-4), off by default.
     pub clipboard: ClipboardSharing,
     /// The shared folder (7-4), none by default.
@@ -502,6 +578,7 @@ impl Default for RdpForm {
             nla: true,
             scale: String::new(),
             reconnects: transitus_core::model::RDP_DEFAULT_RECONNECT_ATTEMPTS.to_string(),
+            monitors: RdpMonitorChoice::default(),
             clipboard: ClipboardSharing::default(),
             drive: DriveForm::default(),
             smartcard: None,
@@ -520,6 +597,7 @@ impl RdpForm {
                 .map(|scale| scale.to_string())
                 .unwrap_or_default(),
             reconnects: config.reconnect_attempts.to_string(),
+            monitors: config.display.monitors.clone(),
             clipboard: config.channels.clipboard,
             drive: DriveForm::from_config(&config.channels),
             smartcard: config
@@ -540,6 +618,7 @@ impl RdpForm {
             RdpEdit::Nla(on) => self.nla = on,
             RdpEdit::Scale(value) => self.scale = value,
             RdpEdit::Reconnects(value) => self.reconnects = value,
+            RdpEdit::Monitors(change) => change.apply(&mut self.monitors),
             RdpEdit::Clipboard(value) => self.clipboard = value,
             RdpEdit::DriveFolder(value) => {
                 // Every new folder needs the warning accepted again.
@@ -547,6 +626,11 @@ impl RdpForm {
                 self.drive.folder = value;
             }
             RdpEdit::DriveAccepted(accepted) => self.drive.accepted = accepted,
+            RdpEdit::DriveReadOnly(read_only) => {
+                // Letting the server change the files needs the warning accepted again.
+                self.drive.accepted &= read_only;
+                self.drive.read_only = read_only;
+            }
             RdpEdit::SmartCardReader(reader) => self.smartcard = reader,
             RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
         }
@@ -573,13 +657,13 @@ impl RdpForm {
     }
 
     fn apply(&self, config: &mut RdpSessionConfig, policy: &FieldPolicy) {
-        if policy.allows(FieldId::RdpNla) {
-            config.security = if self.nla {
-                RdpSecurity::Nla
-            } else {
-                RdpSecurity::TlsOnly
-            };
-        }
+        // Locked by a policy that forbids TLS only: the one choice left is NLA, so saving a
+        // session stored without it is how it is fixed.
+        config.security = if self.nla || !policy.allows(FieldId::RdpNla) {
+            RdpSecurity::Nla
+        } else {
+            RdpSecurity::TlsOnly
+        };
         if policy.allows(FieldId::RdpScale)
             && let Ok(scale) = self.scale()
         {
@@ -589,6 +673,9 @@ impl RdpForm {
             && let Some(attempts) = self.reconnects()
         {
             config.reconnect_attempts = attempts;
+        }
+        if policy.allows(FieldId::RdpMonitors) && self.monitors.validate().is_ok() {
+            config.display.monitors = self.monitors.clone();
         }
         if policy.allows(FieldId::RdpClipboard) {
             config.channels.clipboard = self.clipboard;
@@ -628,6 +715,14 @@ impl RdpForm {
             errors.push(FormError::new(
                 FieldId::RdpReconnects,
                 ErrorKind::RdpReconnectsInvalid,
+            ));
+        }
+        if policy.allows(FieldId::RdpMonitors)
+            && let Err(error) = self.monitors.validate()
+        {
+            errors.push(FormError::new(
+                FieldId::RdpMonitors,
+                ErrorKind::RdpMonitors(error),
             ));
         }
         if policy.allows(FieldId::RdpDrive)
@@ -787,7 +882,7 @@ impl ProtocolForms {
             ProtocolKind::Telnet => self.telnet.validate(policy, &mut errors),
             ProtocolKind::Serial => self.serial.validate(policy, &mut errors),
             ProtocolKind::Rdp => self.rdp.validate(policy, &mut errors),
-            ProtocolKind::Ssh => self.ssh.forwarding.validate(policy, &mut errors),
+            ProtocolKind::Ssh => self.ssh.validate(policy, &mut errors),
             ProtocolKind::Vnc => {}
         }
         errors
@@ -850,15 +945,20 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
 
 // ---- views ----
 
-/// The tab of the session's protocol.
-pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
-    let forms = fields.form.protocols();
-    match fields.form.kind() {
+/// The tab of the session's protocol. `form` is the form `fields` shows; the text areas of the
+/// SSH tab borrow from it.
+pub fn view<'a>(
+    fields: &FieldView<'_>,
+    form: &'a SessionForm,
+    context: &EditorContext,
+) -> Element<'a, Message> {
+    let forms = form.protocols();
+    match form.kind() {
         ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh),
         ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
-        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, &context.smartcard_readers),
+        ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, context),
     }
 }
 
@@ -971,8 +1071,9 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
 fn ssh_view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
-    form: &SshForm,
+    form: &'a SshForm,
 ) -> Element<'a, Message> {
+    let ssh = |edit: SshEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(edit)));
     let methods = [
         SshAuthMethod::Password,
         SshAuthMethod::PublicKey,
@@ -997,6 +1098,39 @@ fn ssh_view<'a>(
         .unwrap_or_default();
     let current_auth = form.auth_method.clone();
     let current_profile = form.algorithm_profile;
+    let start = if form.algorithms.needs_start() {
+        context.start_algorithms(form.algorithm_profile)
+    } else {
+        InlineAlgorithms::default()
+    };
+    let transfer_modes = [
+        TransferMode::Sftp,
+        TransferMode::Scp,
+        TransferMode::SftpWithScpFallback,
+    ]
+    .map(|value| Choice {
+        label: strings::transfer_mode_label(value).to_owned(),
+        value,
+    })
+    .to_vec();
+    let transfer = form.transfer_mode;
+    let delegate = form.delegate_credentials;
+
+    let mut transfer_rows = column![
+        fields.row(
+            FieldId::SshTransferMode,
+            strings::EDITOR_LABEL_SSH_TRANSFER,
+            strings::transfer_mode_label(transfer).to_owned(),
+            move || choice_list(transfer_modes, Some(&transfer), move |mode| ssh(
+                SshEdit::Transfer(mode)
+            )),
+        ),
+        note(strings::transfer_mode_note(transfer)),
+    ]
+    .spacing(4);
+    if transfer == TransferMode::Scp {
+        transfer_rows = transfer_rows.push(note(strings::EDITOR_SSH_TRANSFER_SCP_NOTE));
+    }
 
     column![
         fields.row(
@@ -1015,6 +1149,22 @@ fn ssh_view<'a>(
                 Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Profile(profile))))
             }),
         ),
+        ssh_algorithms::view(fields, &form.algorithms, start),
+        column![
+            fields.row(
+                FieldId::SshDelegation,
+                strings::EDITOR_LABEL_SSH_DELEGATION,
+                strings::on_off_label(delegate).to_owned(),
+                move || key_check(delegate)
+                    .label(strings::EDITOR_SSH_DELEGATION_CHECK)
+                    .on_toggle(move |on| ssh(SshEdit::Delegate(on)))
+                    .into(),
+            ),
+            note(strings::EDITOR_SSH_DELEGATION_NOTE),
+        ]
+        .spacing(4),
+        ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
+        transfer_rows,
         ssh_forwarding::view(fields, &form.forwarding),
     ]
     .spacing(10)
@@ -1024,7 +1174,7 @@ fn ssh_view<'a>(
 fn rdp_view<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
-    readers: &[String],
+    context: &EditorContext,
 ) -> Element<'a, Message> {
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
     let nla = form.nla;
@@ -1046,7 +1196,14 @@ fn rdp_view<'a>(
         )
     ]
     .spacing(10);
-    if !nla {
+    if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
+        let notice = if nla {
+            strings::EDITOR_RDP_NLA_REQUIRED
+        } else {
+            strings::EDITOR_RDP_NLA_STORED_OFF
+        };
+        content = content.push(text(notice).style(text::danger));
+    } else if !nla {
         content = content.push(text(strings::EDITOR_RDP_NLA_OFF).style(text::danger));
     }
     content
@@ -1070,10 +1227,40 @@ fn rdp_view<'a>(
                     .into()
             },
         ))
+        .push(rdp_monitor_rows(fields, form, &context.monitors))
         .push(rdp_channel_rows(fields, form))
-        .push(rdp_smartcard_rows(fields, form, readers))
+        .push(rdp_smartcard_rows(fields, form, &context.smartcard_readers))
         .push(rdp_smartcard_sign_in_rows(fields, form))
         .into()
+}
+
+/// The display row of the RDP tab: the tab or the local monitors, as the account dialog offers
+/// them. Hidden when the platform lists no monitors and the session saved none.
+fn rdp_monitor_rows<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+    monitors: &[Monitor],
+) -> Element<'a, Message> {
+    if monitors.is_empty() && form.monitors.is_default() {
+        return column![].into();
+    }
+    let choice = form.monitors.clone();
+    let shown = if choice.on_monitors {
+        strings::RDP_DISPLAY_ON_MONITORS
+    } else {
+        strings::RDP_DISPLAY_IN_TAB
+    };
+    let monitors = monitors.to_vec();
+    fields.row(
+        FieldId::RdpMonitors,
+        strings::EDITOR_RDP_DISPLAY,
+        shown.to_owned(),
+        move || {
+            monitor_picker::choice_view(&monitors, &choice, true, |change| {
+                Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::Monitors(change))))
+            })
+        },
+    )
 }
 
 /// The clipboard and drive rows of the RDP tab (7-4). A folder that is not shared yet shows
@@ -1120,14 +1307,30 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
     ]
     .spacing(10);
     let editable = fields.form.field_state(FieldId::RdpDrive) == RowState::Editable;
+    let read_only = form.drive.read_only;
+    let has_folder = !form.drive.folder.trim().is_empty();
+    rows = rows.push(fields.row(
+        FieldId::RdpDriveReadOnly,
+        strings::EDITOR_RDP_DRIVE_ACCESS,
+        strings::editor_rdp_drive_access(read_only).to_owned(),
+        move || {
+            key_check(read_only)
+                .label(strings::EDITOR_RDP_DRIVE_READ_ONLY)
+                .on_toggle_maybe(has_folder.then_some(move |on| rdp(RdpEdit::DriveReadOnly(on))))
+                .into()
+        },
+    ));
     if editable && form.drive.needs_acceptance() {
-        rows = rows
-            .push(text(strings::EDITOR_RDP_DRIVE_WARNING).style(text::danger))
-            .push(
-                key_check(form.drive.accepted)
-                    .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
-                    .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
-            );
+        let warning = if read_only {
+            strings::EDITOR_RDP_DRIVE_WARNING_READ_ONLY
+        } else {
+            strings::EDITOR_RDP_DRIVE_WARNING
+        };
+        rows = rows.push(text(warning).style(text::danger)).push(
+            key_check(form.drive.accepted)
+                .label(strings::EDITOR_RDP_DRIVE_ACCEPT)
+                .on_toggle(move |on| rdp(RdpEdit::DriveAccepted(on))),
+        );
     }
     rows.into()
 }
@@ -1168,9 +1371,17 @@ fn rdp_smartcard_rows<'a>(
         FieldId::RdpSmartCard,
         strings::EDITOR_RDP_SMARTCARD,
         shown,
-        move || choice_list(choices, Some(&current), move |v| rdp(
-            RdpEdit::SmartCardReader(v)
-        )),
+        move || {
+            row![
+                choice_list(choices, Some(&current), move |v| rdp(
+                    RdpEdit::SmartCardReader(v)
+                )),
+                key_button(text(strings::EDITOR_RDP_SMARTCARD_REFRESH))
+                    .on_press(Message::RefreshReaders)
+            ]
+            .spacing(8)
+            .into()
+        },
     )]
     .spacing(10);
     let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
@@ -1404,6 +1615,189 @@ mod tests {
         assert_eq!(saved.auth_method, SshAuthMethod::Agent);
     }
 
+    fn stored_ssh() -> SshSessionConfig {
+        let ProtocolConfig::Ssh(config) = blank_config(ProtocolKind::Ssh) else {
+            panic!("ssh config");
+        };
+        config
+    }
+
+    fn saved_ssh(
+        forms: &ProtocolForms,
+        stored: SshSessionConfig,
+        policy: &FieldPolicy,
+    ) -> SshSessionConfig {
+        let mut config = ProtocolConfig::Ssh(stored);
+        forms.apply(&mut config, policy);
+        let ProtocolConfig::Ssh(saved) = config else {
+            panic!("ssh config");
+        };
+        saved
+    }
+
+    #[test]
+    fn the_transfer_mode_and_delegation_are_saved_and_read_back() {
+        let stored = stored_ssh();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        assert_eq!(forms.ssh.transfer_mode, TransferMode::Sftp);
+        assert!(!forms.ssh.delegate_credentials);
+
+        for mode in [TransferMode::Scp, TransferMode::SftpWithScpFallback] {
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(mode)));
+            forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+            let saved = saved_ssh(&forms, stored.clone(), &none());
+            assert_eq!(saved.transfer_mode, mode);
+            assert!(saved.options.delegate_credentials);
+
+            let reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved));
+            assert_eq!(reopened.ssh.transfer_mode, mode);
+            assert!(reopened.ssh.delegate_credentials);
+        }
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(false)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
+        let mut had_both = stored.clone();
+        had_both.transfer_mode = TransferMode::Scp;
+        had_both.options.delegate_credentials = true;
+        let saved = saved_ssh(&forms, had_both, &none());
+        assert_eq!(saved.transfer_mode, TransferMode::Sftp);
+        assert!(!saved.options.delegate_credentials);
+    }
+
+    #[test]
+    fn the_new_ssh_fields_leave_the_other_options_alone() {
+        let mut stored = stored_ssh();
+        stored.options.agent_forwarding = true;
+        stored.options.smartcard_key = Some(transitus_core::model::SmartCardKeyChoice {
+            token_label: Some("token".to_owned()),
+            key_label: None,
+            fingerprint: None,
+        });
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Scp)));
+
+        let saved = saved_ssh(&forms, stored.clone(), &none());
+
+        assert!(saved.options.agent_forwarding);
+        assert_eq!(saved.options.smartcard_key, stored.options.smartcard_key);
+        assert_eq!(saved.options.forwards, stored.options.forwards);
+        assert_eq!(saved.auth_method, stored.auth_method);
+    }
+
+    fn card_key(label: &str) -> SmartCardKeyChoice {
+        SmartCardKeyChoice {
+            token_label: Some("work card".to_owned()),
+            key_label: Some(label.to_owned()),
+            fingerprint: Some(format!("SHA256:{label}")),
+        }
+    }
+
+    #[test]
+    fn the_smart_card_key_is_saved_read_back_and_cleared_by_any_key() {
+        let stored = stored_ssh();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        assert_eq!(forms.ssh.smartcard_key, None);
+
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(Some(card_key(
+            "PIV AUTH",
+        )))));
+        let saved = saved_ssh(&forms, stored, &none());
+        assert_eq!(saved.options.smartcard_key, Some(card_key("PIV AUTH")));
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Ssh(saved.clone()));
+        assert_eq!(reopened.ssh.smartcard_key, Some(card_key("PIV AUTH")));
+
+        reopened.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(None)));
+        let cleared = saved_ssh(&reopened, saved, &none());
+        assert_eq!(cleared.options.smartcard_key, None);
+    }
+
+    #[test]
+    fn a_stored_choice_that_restricts_nothing_reads_as_any_key() {
+        let mut stored = stored_ssh();
+        stored.options.smartcard_key = Some(SmartCardKeyChoice::default());
+        let forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored));
+        assert_eq!(forms.ssh.smartcard_key, None);
+    }
+
+    #[test]
+    fn a_locked_smart_card_key_stays_as_stored() {
+        let mut stored = stored_ssh();
+        stored.options.smartcard_key = Some(card_key("PIV AUTH"));
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::SmartCardKey(None)));
+        let policy = FieldPolicy::locking([FieldId::SshSmartCardKey]);
+
+        let saved = saved_ssh(&forms, stored, &policy);
+
+        assert_eq!(saved.options.smartcard_key, Some(card_key("PIV AUTH")));
+    }
+
+    #[test]
+    fn locked_transfer_and_delegation_fields_stay_as_stored() {
+        let mut stored = stored_ssh();
+        stored.transfer_mode = TransferMode::Scp;
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Ssh(stored.clone()));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Transfer(TransferMode::Sftp)));
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Delegate(true)));
+        let policy = FieldPolicy::locking([FieldId::SshTransferMode, FieldId::SshDelegation]);
+
+        let saved = saved_ssh(&forms, stored, &policy);
+
+        assert_eq!(saved.transfer_mode, TransferMode::Scp);
+        assert!(!saved.options.delegate_credentials);
+    }
+
+    #[test]
+    fn every_transfer_mode_has_its_own_label_and_explanation() {
+        let modes = [
+            TransferMode::Sftp,
+            TransferMode::Scp,
+            TransferMode::SftpWithScpFallback,
+        ];
+        let labels: std::collections::HashSet<_> = modes
+            .iter()
+            .map(|m| strings::transfer_mode_label(*m))
+            .collect();
+        let notes: std::collections::HashSet<_> = modes
+            .iter()
+            .map(|m| strings::transfer_mode_note(*m))
+            .collect();
+
+        assert_eq!((labels.len(), notes.len()), (3, 3));
+    }
+
+    /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
+    /// delegation check, the smart card key list and its button, the transfer mode and the
+    /// forwarding group (add, agent, X11 mode); a custom set adds its four lists and two checks.
+    #[test]
+    fn tab_reaches_the_new_ssh_controls() {
+        use crate::dialogs::keys::harness::Ui;
+
+        let stops = |forms: &ProtocolForms| {
+            let mut session = SessionForm::new_session(None, FieldPolicy::default());
+            session
+                .edit(Edit::Kind(ProtocolKind::Ssh))
+                .expect("ssh is the default");
+            let fields = FieldView {
+                form: &session,
+                errors: &[],
+            };
+            Ui::new(ssh_view(&fields, &EditorContext::default(), &forms.ssh))
+                .focusables()
+                .len()
+        };
+        let mut forms = ProtocolForms::default();
+        assert_eq!(stops(&forms), 5 + 2 + 3);
+
+        forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
+            AlgorithmsEdit::Custom {
+                on: true,
+                start: EditorContext::default().start_algorithms(None),
+            },
+        )));
+        assert_eq!(stops(&forms), 5 + 2 + 3 + 6);
+    }
+
     fn stored_rdp() -> RdpSessionConfig {
         let ProtocolConfig::Rdp(config) = blank_config(ProtocolKind::Rdp) else {
             panic!("rdp config");
@@ -1463,6 +1857,39 @@ mod tests {
             saved.display.scale_percent, None,
             "an invalid scale is not written"
         );
+    }
+
+    /// A policy forbidding TLS only locks the choice to NLA; a session stored without NLA opens
+    /// as stored (not rewritten on open) and is saved with NLA.
+    #[test]
+    fn forbidding_tls_only_locks_the_choice_and_saving_a_stored_tls_only_session_sets_nla() {
+        let locked = transitus_core::settings::LockedFields {
+            rdp_allow_tls_only: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        assert!(!policy.allows(FieldId::RdpNla));
+        assert!(policy.allows(FieldId::RdpScale), "only the NLA choice");
+
+        let mut stored = stored_rdp();
+        stored.security = RdpSecurity::TlsOnly;
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        assert!(!forms.rdp.nla, "opens as stored, not rewritten");
+
+        let mut config = ProtocolConfig::Rdp(stored);
+        forms.apply(&mut config, &policy);
+        let ProtocolConfig::Rdp(saved) = &config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::Nla);
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::Nla(false)));
+        let mut blank = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut blank, &policy);
+        let ProtocolConfig::Rdp(saved) = blank else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.security, RdpSecurity::Nla, "never TLS only");
     }
 
     fn saved_channels(forms: &ProtocolForms, policy: &FieldPolicy) -> RdpChannelSettings {
@@ -1526,12 +1953,7 @@ mod tests {
         assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
         let saved = saved_channels(&forms, &none());
         assert_eq!(saved.clipboard, ClipboardSharing::Both);
-        assert_eq!(
-            saved.drive,
-            Some(RdpDriveShare {
-                path: folder.clone()
-            })
-        );
+        assert_eq!(saved.drive, Some(RdpDriveShare::new(folder.clone())));
 
         // Reopened: the stored folder is accepted already; another one asks again.
         let mut stored = stored_rdp();
@@ -1568,6 +1990,199 @@ mod tests {
         assert_eq!(
             saved_channels(&forms, &policy),
             RdpChannelSettings::default()
+        );
+    }
+
+    fn share_edits(folder: &std::path::Path) -> [ProtocolEdit; 2] {
+        [
+            ProtocolEdit::Rdp(RdpEdit::DriveFolder(folder.display().to_string())),
+            ProtocolEdit::Rdp(RdpEdit::DriveAccepted(true)),
+        ]
+    }
+
+    /// A read-only share is saved with its flag and reopens read-only; making it writable
+    /// asks for the warning again, making it read-only does not.
+    #[test]
+    fn the_read_only_choice_of_a_shared_folder_round_trips() {
+        let folder = std::env::temp_dir().join("transitus-share");
+        let mut forms = ProtocolForms::default();
+        for edit in share_edits(&folder) {
+            forms.edit(edit);
+        }
+        assert!(!forms.rdp.drive.read_only, "writable unless asked");
+        assert_eq!(
+            saved_channels(&forms, &none()).drive,
+            Some(RdpDriveShare::new(folder.clone()))
+        );
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(true)));
+        assert!(forms.validate(ProtocolKind::Rdp, &none()).is_empty());
+        let saved = saved_channels(&forms, &none());
+        let read_only = RdpDriveShare {
+            read_only: true,
+            ..RdpDriveShare::new(folder.clone())
+        };
+        assert_eq!(saved.drive, Some(read_only.clone()));
+
+        let mut stored = stored_rdp();
+        stored.channels = saved;
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert!(reopened.rdp.drive.read_only);
+        assert!(!reopened.rdp.drive.needs_acceptance());
+        assert_eq!(
+            saved_channels(&reopened, &none()).drive,
+            Some(read_only.clone()),
+            "an untouched share keeps its flag"
+        );
+
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(false)));
+        assert!(reopened.rdp.drive.needs_acceptance());
+        assert_eq!(
+            reopened.validate(ProtocolKind::Rdp, &none()),
+            vec![FormError::new(
+                FieldId::RdpDrive,
+                ErrorKind::RdpDrive(DriveProblem::NotAccepted)
+            )]
+        );
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(true)));
+        assert_eq!(
+            saved_channels(&reopened, &none()).drive,
+            Some(RdpDriveShare::new(folder)),
+        );
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(true)));
+        assert!(!reopened.rdp.drive.needs_acceptance());
+    }
+
+    /// The drive lock covers the read-only choice: it is not validated or written, and the
+    /// stored flag stays.
+    #[test]
+    fn a_locked_drive_keeps_its_stored_read_only_choice() {
+        let policy = FieldPolicy::locking([FieldId::RdpDrive]);
+        assert!(!policy.allows(FieldId::RdpDriveReadOnly));
+        assert!(FieldPolicy::locking([FieldId::RdpClipboard]).allows(FieldId::RdpDriveReadOnly));
+
+        let folder = std::env::temp_dir().join("transitus-share");
+        let stored_share = RdpDriveShare {
+            read_only: true,
+            ..RdpDriveShare::new(folder)
+        };
+        let mut stored = stored_rdp();
+        stored.channels.drive = Some(stored_share.clone());
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveReadOnly(false)));
+        assert!(forms.validate(ProtocolKind::Rdp, &policy).is_empty());
+        let mut config = ProtocolConfig::Rdp(stored);
+        forms.apply(&mut config, &policy);
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        assert_eq!(saved.channels.drive, Some(stored_share));
+    }
+
+    fn monitor_choice(left_out: &[&str]) -> RdpMonitorChoice {
+        RdpMonitorChoice {
+            on_monitors: true,
+            left_out: left_out.iter().map(|name| (*name).to_owned()).collect(),
+            span: true,
+        }
+    }
+
+    fn saved_monitors(forms: &ProtocolForms) -> RdpMonitorChoice {
+        let mut config = ProtocolConfig::Rdp(stored_rdp());
+        forms.apply(&mut config, &none());
+        let ProtocolConfig::Rdp(saved) = config else {
+            panic!("rdp config");
+        };
+        saved.display.monitors
+    }
+
+    /// The monitor choice is saved by name with the monitors left out, and reopens as saved,
+    /// also with a monitor that is not connected now.
+    #[test]
+    fn the_monitor_choice_round_trips_and_keeps_monitors_that_are_not_connected() {
+        let mut forms = ProtocolForms::default();
+        assert_eq!(saved_monitors(&forms), RdpMonitorChoice::default());
+        for change in [
+            monitor_picker::Message::OnMonitors(true),
+            monitor_picker::Message::Select("DP-2".into(), false),
+            monitor_picker::Message::Select("gone".into(), false),
+            monitor_picker::Message::Span(true),
+        ] {
+            forms.edit(ProtocolEdit::Rdp(RdpEdit::Monitors(change)));
+        }
+        let wanted = monitor_choice(&["DP-2", "gone"]);
+        assert_eq!(saved_monitors(&forms), wanted);
+
+        let mut stored = stored_rdp();
+        stored.display.monitors = wanted.clone();
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        assert_eq!(reopened.rdp.monitors, wanted);
+        assert_eq!(saved_monitors(&reopened), wanted);
+        reopened.edit(ProtocolEdit::Rdp(RdpEdit::Monitors(
+            monitor_picker::Message::Select("gone".into(), true),
+        )));
+        assert_eq!(saved_monitors(&reopened), monitor_choice(&["DP-2"]));
+    }
+
+    /// The choice is checked against the limits of the model: nothing invalid is saved.
+    #[test]
+    fn a_monitor_choice_beyond_the_model_limits_is_refused() {
+        let mut forms = ProtocolForms::default();
+        for number in 0..33 {
+            forms.edit(ProtocolEdit::Rdp(RdpEdit::Monitors(
+                monitor_picker::Message::Select(format!("DP-{number}"), false),
+            )));
+        }
+        let error = |kind| FormError::new(FieldId::RdpMonitors, ErrorKind::RdpMonitors(kind));
+        assert_eq!(
+            forms.validate(ProtocolKind::Rdp, &none()),
+            vec![error(
+                transitus_core::model::RdpMonitorChoiceError::TooManyMonitors
+            )]
+        );
+        assert_eq!(saved_monitors(&forms), RdpMonitorChoice::default());
+
+        for (name, kind) in [
+            (
+                "x".repeat(129),
+                transitus_core::model::RdpMonitorChoiceError::NameTooLong,
+            ),
+            (
+                "DP\u{7}1".to_owned(),
+                transitus_core::model::RdpMonitorChoiceError::NameControl,
+            ),
+        ] {
+            let mut stored = stored_rdp();
+            stored.display.monitors.left_out.insert(name);
+            let forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+            assert_eq!(
+                forms.validate(ProtocolKind::Rdp, &none()),
+                vec![error(kind)]
+            );
+        }
+    }
+
+    /// The saved reader stays in the pick list when it is not attached, after a refresh too.
+    #[test]
+    fn the_saved_reader_stays_selectable_when_it_is_not_attached() {
+        let labels = |readers: &[&str], current: Option<&str>| -> Vec<String> {
+            let readers: Vec<String> = readers.iter().map(|r| (*r).to_owned()).collect();
+            smartcard_choices(&readers, current)
+                .into_iter()
+                .map(|choice| choice.label)
+                .collect()
+        };
+        assert_eq!(
+            labels(&["A", "B"], Some("A")),
+            [strings::EDITOR_RDP_SMARTCARD_NONE, "A", "B"]
+        );
+        assert_eq!(
+            labels(&["B"], Some("A")),
+            [
+                strings::EDITOR_RDP_SMARTCARD_NONE,
+                "B",
+                &strings::editor_rdp_smartcard_missing("A")
+            ]
         );
     }
 

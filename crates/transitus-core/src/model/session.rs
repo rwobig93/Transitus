@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
@@ -57,6 +59,7 @@ impl Session {
 /// [`CredentialRef`]; network protocols also carry an optional
 /// [`ProxyRef`] (not applicable to [`SerialSessionConfig`], a local port).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(tag = "protocol")]
 pub enum ProtocolConfig {
     Ssh(SshSessionConfig),
@@ -95,6 +98,7 @@ impl ProtocolConfig {
 /// PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only
 /// selects which one a session uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum SshAuthMethod {
     Password,
     PublicKey,
@@ -106,6 +110,7 @@ pub enum SshAuthMethod {
 /// choice: the client never negotiates between the two on its own, so a server that has no
 /// SFTP is never quietly switched to legacy SCP.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum TransferMode {
     /// SFTP only. A server without the `sftp` subsystem fails instead of falling back.
     #[default]
@@ -117,6 +122,7 @@ pub enum TransferMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshSessionConfig {
     pub host: String,
     pub port: u16,
@@ -152,6 +158,7 @@ impl Default for SshSessionConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct TelnetSessionConfig {
     pub host: String,
     pub port: u16,
@@ -161,6 +168,7 @@ pub struct TelnetSessionConfig {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum DataBits {
     Five,
     Six,
@@ -169,6 +177,7 @@ pub enum DataBits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum Parity {
     None,
     Odd,
@@ -176,12 +185,14 @@ pub enum Parity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum StopBits {
     One,
     Two,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum FlowControl {
     None,
     Software,
@@ -189,6 +200,7 @@ pub enum FlowControl {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SerialSessionConfig {
     pub port: String,
     pub baud_rate: u32,
@@ -204,15 +216,73 @@ pub struct SerialSessionConfig {
 /// RDP display negotiation (7-2). The resolution always follows the window; multi-monitor
 /// layout is 7-3's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpDisplaySettings {
     /// Desktop scale factor to ask the server for, in percent (100-500), overriding the OS
     /// scale of the window (known-issues.md, HiDPI blur). `None` follows the OS scale.
     #[serde(default)]
     pub scale_percent: Option<u32>,
+    /// Which local monitors the session uses; the default is a window (tab).
+    #[serde(default, skip_serializing_if = "RdpMonitorChoice::is_default")]
+    pub monitors: RdpMonitorChoice,
+}
+
+/// Most monitors a [`RdpMonitorChoice`] may leave out.
+pub const MAX_LEFT_OUT_MONITORS: usize = 32;
+/// Longest monitor name, in characters, a [`RdpMonitorChoice`] may carry.
+pub const MAX_MONITOR_NAME_LEN: usize = 128;
+
+/// The local monitors an RDP session uses. Monitors are remembered by OS name and the ones
+/// left out are stored, so a monitor plugged in later starts selected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct RdpMonitorChoice {
+    /// Full screen on the selected monitors instead of a tab.
+    pub on_monitors: bool,
+    /// Names of the monitors not used for full screen.
+    pub left_out: BTreeSet<String>,
+    /// One desktop spanning the selected monitors instead of one per monitor.
+    pub span: bool,
+}
+
+/// Why a [`RdpMonitorChoice`] cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RdpMonitorChoiceError {
+    #[error("more than {MAX_LEFT_OUT_MONITORS} monitors are left out")]
+    TooManyMonitors,
+    #[error("a monitor name is longer than {MAX_MONITOR_NAME_LEN} characters")]
+    NameTooLong,
+    #[error("a monitor name contains a control character")]
+    NameControl,
+}
+
+impl RdpMonitorChoice {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Checks the left-out list (at most 32 names, each at most 128 characters, no control
+    /// characters).
+    pub fn validate(&self) -> Result<(), RdpMonitorChoiceError> {
+        if self.left_out.len() > MAX_LEFT_OUT_MONITORS {
+            return Err(RdpMonitorChoiceError::TooManyMonitors);
+        }
+        for name in &self.left_out {
+            if name.chars().count() > MAX_MONITOR_NAME_LEN {
+                return Err(RdpMonitorChoiceError::NameTooLong);
+            }
+            if name.chars().any(char::is_control) {
+                return Err(RdpMonitorChoiceError::NameControl);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How an RDP session authenticates before the desktop is shown (security.md section 4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum RdpSecurity {
     /// Network Level Authentication (CredSSP over TLS, NTLM or Kerberos); the server must
     /// support it or the connection fails. The default.
@@ -231,6 +301,7 @@ fn rdp_default_reconnect_attempts() -> u32 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpSessionConfig {
     pub host: String,
     pub port: u16,
@@ -255,6 +326,7 @@ pub type ClipboardSharing = VncClipboard;
 /// What an RDP session shares with the server over virtual channels (7-4). Everything is off
 /// by default: the clipboard in both directions and every local folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct RdpChannelSettings {
     /// Clipboard text directions.
@@ -269,12 +341,28 @@ pub struct RdpChannelSettings {
 
 /// A local folder shared with an RDP server as a drive (7-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpDriveShare {
     pub path: std::path::PathBuf,
+    /// The server may read the folder but not change it. Off for shares saved before this
+    /// existed, which stay read and write.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+impl RdpDriveShare {
+    /// A read and write share of `path`.
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            read_only: false,
+        }
+    }
 }
 
 /// A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpSmartCardShare {
     pub reader: String,
     /// 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the
@@ -297,6 +385,9 @@ pub struct RdpChannelGate {
     /// only blocks that per-session sign-in; a session whose own security is TLS-only keeps its
     /// reader (redirection itself is `smartcard_redirection`).
     pub smartcard_nla_fallback: bool,
+    /// A session may run without NLA (TLS only). When `false` the editor and the automation API
+    /// refuse a TLS-only session and the connect path refuses one already stored.
+    pub tls_only: bool,
 }
 
 impl Default for RdpChannelGate {
@@ -306,6 +397,7 @@ impl Default for RdpChannelGate {
             drive_redirection: true,
             smartcard_redirection: true,
             smartcard_nla_fallback: true,
+            tls_only: true,
         }
     }
 }
@@ -337,11 +429,17 @@ impl RdpChannelGate {
             .smartcard
             .is_some_and(|share| share.sign_in_without_nla)
     }
+
+    /// Whether a session with `security` may connect: TLS only needs [`Self::tls_only`].
+    pub fn permits(&self, security: RdpSecurity) -> bool {
+        security == RdpSecurity::Nla || self.tls_only
+    }
 }
 
 /// VNC session settings (7-9). Every field defaults, so sessions saved before a field existed
 /// load unchanged. Multi-monitor layout is 7-6's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct VncDisplaySettings {
     /// Which RFB security type to negotiate.
@@ -361,6 +459,7 @@ pub struct VncDisplaySettings {
 /// How a VNC session picks its security type: the strongest both sides support, or one pinned
 /// type (the connection fails if the server does not offer it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum VncSecurityPreference {
     #[default]
     Auto,
@@ -376,6 +475,7 @@ pub enum VncSecurityPreference {
 
 /// How the remote desktop is scaled into the tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum VncScaleMode {
     /// Blur-free whole factors, falling back to fit.
     #[default]
@@ -387,6 +487,7 @@ pub enum VncScaleMode {
 
 /// Clipboard directions a VNC session allows (deny by default, like OSC 52).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub enum VncClipboard {
     #[default]
     Off,
@@ -406,6 +507,7 @@ impl VncClipboard {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct VncSessionConfig {
     pub host: String,
     pub port: u16,
@@ -730,15 +832,99 @@ mod tests {
         assert_eq!(config.channels.clipboard, ClipboardSharing::Off);
         assert_eq!(config.channels.drive, None);
         assert_eq!(config.channels.smartcard, None);
+        assert_eq!(config.display.monitors, RdpMonitorChoice::default());
+        assert!(!config.display.monitors.on_monitors && !config.display.monitors.span);
+
+        let resaved = toml::to_string(&config).expect("serialize");
+        assert!(!resaved.contains("monitors"), "{resaved}");
+    }
+
+    #[test]
+    fn a_drive_share_saved_before_the_read_only_flag_stays_read_and_write() {
+        let older: RdpChannelSettings =
+            toml::from_str("[drive]\npath = \"/home/me/share\"\n").expect("an older share loads");
+        let share = older.drive.clone().expect("share");
+        assert!(!share.read_only);
+        assert_eq!(share, RdpDriveShare::new("/home/me/share"));
+        let resaved = toml::to_string(&older).expect("serialize");
+        assert!(!resaved.contains("read_only"), "{resaved}");
+
+        let read_only = RdpDriveShare {
+            read_only: true,
+            ..share
+        };
+        let text = toml::to_string(&read_only).expect("serialize");
+        assert!(text.contains("read_only = true"), "{text}");
+        assert_eq!(toml::from_str::<RdpDriveShare>(&text).unwrap(), read_only);
+    }
+
+    #[test]
+    fn a_populated_rdp_monitor_choice_round_trips_through_toml_and_json() {
+        let config = RdpSessionConfig {
+            host: "win.example".into(),
+            port: 3389,
+            display: RdpDisplaySettings {
+                scale_percent: Some(150),
+                monitors: RdpMonitorChoice {
+                    on_monitors: true,
+                    left_out: ["DELL U2720Q".to_string(), "\\\\.\\DISPLAY2".to_string()].into(),
+                    span: true,
+                },
+            },
+            credential: None,
+            proxy: None,
+            security: RdpSecurity::default(),
+            reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            channels: RdpChannelSettings {
+                drive: Some(RdpDriveShare {
+                    read_only: true,
+                    ..RdpDriveShare::new("/home/me/share")
+                }),
+                ..RdpChannelSettings::default()
+            },
+        };
+        let text = toml::to_string(&config).expect("serialize");
+        assert_eq!(toml::from_str::<RdpSessionConfig>(&text).unwrap(), config);
+        let json = serde_json::to_string(&config).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<RdpSessionConfig>(&json).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn rdp_monitor_choice_validate_enforces_its_limits() {
+        let choice = |names: Vec<String>| RdpMonitorChoice {
+            left_out: names.into_iter().collect(),
+            ..RdpMonitorChoice::default()
+        };
+        assert_eq!(RdpMonitorChoice::default().validate(), Ok(()));
+        assert!(RdpMonitorChoice::default().is_default());
+        let many = |count: usize| choice((0..count).map(|n| format!("M{n}")).collect());
+        assert_eq!(many(MAX_LEFT_OUT_MONITORS).validate(), Ok(()));
+        assert_eq!(
+            many(MAX_LEFT_OUT_MONITORS + 1).validate(),
+            Err(RdpMonitorChoiceError::TooManyMonitors)
+        );
+        assert_eq!(
+            choice(vec!["m".repeat(MAX_MONITOR_NAME_LEN)]).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            choice(vec!["m".repeat(MAX_MONITOR_NAME_LEN + 1)]).validate(),
+            Err(RdpMonitorChoiceError::NameTooLong)
+        );
+        assert_eq!(
+            choice(vec!["mon\nitor".into()]).validate(),
+            Err(RdpMonitorChoiceError::NameControl)
+        );
     }
 
     #[test]
     fn rdp_channels_round_trip_and_the_gate_turns_off_what_policy_forbids() {
         let channels = RdpChannelSettings {
             clipboard: ClipboardSharing::Both,
-            drive: Some(RdpDriveShare {
-                path: std::path::PathBuf::from("/home/me/share"),
-            }),
+            drive: Some(RdpDriveShare::new("/home/me/share")),
             smartcard: Some(RdpSmartCardShare {
                 reader: "Yubico YubiKey OTP+FIDO+CCID 0".into(),
                 sign_in_without_nla: false,
@@ -822,6 +1008,17 @@ mod tests {
             older,
             "the policy does not take the reader from a session without sign-in"
         );
+    }
+
+    #[test]
+    fn the_gate_permits_tls_only_unless_the_policy_forbids_it() {
+        assert!(RdpChannelGate::default().permits(RdpSecurity::TlsOnly));
+        let forbidden = RdpChannelGate {
+            tls_only: false,
+            ..RdpChannelGate::default()
+        };
+        assert!(forbidden.permits(RdpSecurity::Nla));
+        assert!(!forbidden.permits(RdpSecurity::TlsOnly));
     }
 
     /// Constructs one of every [`ProtocolConfig`] variant and checks that

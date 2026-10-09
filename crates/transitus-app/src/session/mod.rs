@@ -39,7 +39,11 @@
 #![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
 
 mod backlog;
+mod colors;
 pub mod connect;
+pub mod forward_policy;
+pub mod forwards;
+mod highlight;
 pub mod prompt;
 pub mod pump;
 pub mod sftp;
@@ -66,7 +70,9 @@ use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier,
 };
 use transitus_ssh::known_hosts::{KnownHostsStore, ReadOnlyKnownHosts};
+use transitus_ssh::profile::AlgorithmPolicy;
 use transitus_ssh::resources::ResourceProbe;
+use transitus_term::parser::TermEvent;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::{
     SessionLogConfig, SessionLogPolicy, SessionLogger, SessionMetadata,
@@ -74,19 +80,23 @@ use transitus_term::session_log::{
 use transitus_vault::Vault;
 
 use self::backlog::OutputBacklog;
+use self::colors::ColorProfiles;
 use self::connect::{ConnectionState, SessionConnection};
+use self::forwards::{ForwardDriver, ForwardEvent};
+use self::highlight::HighlightProfiles;
 use self::prompt::{HubEvent, Outcome, PromptHub, PromptQueue};
 use self::pump::{Chunk, InputQueue, Pump, PumpEvent};
 use self::spec::{ConnectSpec, SessionKey, SpecError};
 use self::status_bar::{BarAction, SessionStatus, SftpButton, Warning};
 use self::transports::{
-    AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot, SerialPorts,
-    SystemConnector,
+    AlgorithmRules, AuthFactory, AuthSources, ClientTap, ConnectEnv, Connector, ErrorSlot,
+    SerialPorts, SystemConnector,
 };
 use crate::dialogs;
 use crate::panels::session_tree::QuickConnect;
+use crate::session_lock::UnlockHub;
 use crate::strings;
-use crate::widgets::terminal::{Terminal, TerminalConfig};
+use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
 
@@ -106,6 +116,12 @@ pub enum Message {
     },
     /// Parse the next piece of `tab`'s output backlog (one bounded parser call per message).
     Drain { tab: TabId },
+    /// What the port forwards of `tab`'s connection number `generation` did.
+    Forwards {
+        tab: TabId,
+        generation: u64,
+        event: ForwardEvent,
+    },
     /// A prompt from a connection task.
     Hub(HubEvent),
     /// The user answered the prompt dialog.
@@ -157,6 +173,8 @@ struct Live {
     errors: ErrorSlot,
     ssh_client: Option<ClientTap>,
     ssh_probe: Option<ResourceProbe>,
+    /// Runs the session's port forwards; dropping it stops them.
+    _forwards: Option<ForwardDriver>,
 }
 
 /// One session tab.
@@ -178,10 +196,12 @@ struct Entry {
 }
 
 impl Entry {
-    /// Ends the current connection (cancels the pump, which closes the transport).
+    /// Ends the current connection (cancels the pump, which closes the transport, and stops
+    /// the port forwards).
     fn stop(&mut self) {
         self.live = None;
         self.input.detach();
+        self.status.set_forwards(Vec::new());
     }
 }
 
@@ -193,10 +213,17 @@ struct LogSettings {
     directory: Option<PathBuf>,
 }
 
+/// Opens 5-4 chain connectors whose SSH hops log in as the given username.
+pub type ChainSource =
+    Arc<dyn Fn(&str) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
+
 /// The session registry. See the module docs.
 pub struct Sessions {
     escape_policy: SharedEscapePolicy,
+    input_config: SharedInputConfig,
     connector: Option<Box<dyn Connector>>,
+    /// Builds chain connectors for display protocols without borrowing the registry.
+    chains: Option<ChainSource>,
     /// The production verifier, for the changed-key override (5-2).
     verifier: Option<Arc<KnownHostsVerifier>>,
     hub_rx: Option<mpsc::UnboundedReceiver<HubEvent>>,
@@ -210,6 +237,9 @@ pub struct Sessions {
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
+    /// Tests: port forward receivers kept instead of iced tasks.
+    #[cfg(test)]
+    collected_forwards: Vec<(TabId, u64, mpsc::Receiver<ForwardEvent>)>,
 }
 
 impl std::fmt::Debug for Sessions {
@@ -227,7 +257,9 @@ impl Sessions {
     pub fn new(escape_policy: SharedEscapePolicy) -> Self {
         Self {
             escape_policy,
+            input_config: SharedInputConfig::default(),
             connector: None,
+            chains: None,
             verifier: None,
             hub_rx: None,
             prompts: PromptQueue::default(),
@@ -242,6 +274,8 @@ impl Sessions {
             },
             #[cfg(test)]
             collected: None,
+            #[cfg(test)]
+            collected_forwards: Vec::new(),
         }
     }
 
@@ -262,6 +296,11 @@ impl Sessions {
         self.tracker = Some(tracker);
     }
 
+    /// Makes every terminal this registry opens follow `config`.
+    pub fn set_input_config(&mut self, config: SharedInputConfig) {
+        self.input_config = config;
+    }
+
     /// The host key policy the verifier enforces: the defaults, then the user's choices, then the
     /// admin policy, which wins.
     fn host_key_policy(effective: &EffectiveSettings) -> HostKeyPolicy {
@@ -277,12 +316,14 @@ impl Sessions {
     }
 
     /// Connects for real: the known_hosts store in `data_dir` with one verifier for every
-    /// connection and hop (5-2), one FIDO counter store (5-13), the vault when unlocked.
+    /// connection and hop (5-2), one FIDO counter store (5-13), the vault and where a locked
+    /// vault asks to be unlocked.
     pub fn open_system(
         &mut self,
         data_dir: &Path,
         effective: &EffectiveSettings,
         vault: Option<Arc<Mutex<Vault>>>,
+        unlock: Option<UnlockHub>,
     ) {
         let (hub, rx) = PromptHub::new();
         let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
@@ -290,8 +331,9 @@ impl Sessions {
         )));
         // 7-16: the admin policy that forbids accepting a changed host key.
         let forbid_changed = effective.forbid_changed_identity_update;
+        let host_key_policy = Self::host_key_policy(effective);
         let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
-            .with_policy(Self::host_key_policy(effective))
+            .with_policy(host_key_policy)
             .with_forbid_changed_key_override(forbid_changed);
         self.prompts.set_forbid_changed_update(forbid_changed);
         if let Some(openssh) = ReadOnlyKnownHosts::openssh_user() {
@@ -305,12 +347,21 @@ impl Sessions {
             auth: AuthFactory {
                 sources: AuthSources::system(),
                 vault,
+                unlock,
                 counters: Arc::new(FileCounterStore::new(data_dir)),
                 pkcs11_module: effective.pkcs11_module_path.clone(),
             },
             serial_ports: SerialPorts::System,
             chain_probe: ResourceProbe::new(),
+            rules: AlgorithmRules {
+                profiles: AlgorithmPolicy::from(&effective.ssh_algorithm_policy),
+                host_keys: host_key_policy,
+            },
         };
+        self.chains = Some(Arc::new({
+            let env = env.clone();
+            move |username| SystemConnector { env: env.clone() }.chain_connector(username)
+        }));
         self.connector = Some(Box::new(SystemConnector { env }));
         self.verifier = Some(verifier);
         self.hub_rx = Some(rx);
@@ -400,6 +451,13 @@ impl Sessions {
         self.connector.as_ref()?.chain_connector(username)
     }
 
+    /// The same chain connectors as [`chain_connector`](Self::chain_connector), for an owner that
+    /// outlives a borrow of this registry (RDP tabs re-dial on every reconnect). `None` until
+    /// `open_system`.
+    pub fn chain_source(&self) -> Option<ChainSource> {
+        self.chains.clone()
+    }
+
     /// Shows `text` in a notice dialog (for things that go wrong beside a session, such as its
     /// SFTP panel; the session stays as it is).
     pub fn notify(&mut self, text: String) {
@@ -421,8 +479,23 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
-        match self.saved_spec(id, effective) {
+        match self.saved_spec(id, effective, locked) {
             Ok(spec) => self.connect_spec(spec, None, effective, locked, windows),
+            Err(error) => self.refuse(&error),
+        }
+    }
+
+    /// Connects saved session `id` for a script or the local API: like [`Self::connect_saved`],
+    /// except that the connection never opens the vault unlock dialog.
+    pub fn connect_unattended(
+        &mut self,
+        id: SessionId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        match self.saved_spec(id, effective, locked) {
+            Ok(spec) => self.connect_spec(spec.unattended(), None, effective, locked, windows),
             Err(error) => self.refuse(&error),
         }
     }
@@ -445,6 +518,7 @@ impl Sessions {
         &self,
         id: SessionId,
         effective: &EffectiveSettings,
+        locked: &LockedFields,
     ) -> Result<ConnectSpec, SpecError> {
         let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
         let store = TypedStore::<Session>::open(dir, STORE_BACKUPS)
@@ -454,7 +528,7 @@ impl Sessions {
             Err(LoadError::NotFound(_)) => return Err(SpecError::NotFound),
             Err(err) => return Err(SpecError::Chain(err.to_string())),
         };
-        ConnectSpec::from_session(&session, &store, &effective.proxy)
+        ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)
     }
 
     fn refuse(&mut self, error: &SpecError) -> Effects {
@@ -473,6 +547,9 @@ impl Sessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.log = self.log_settings(effective, locked);
+        let spec = spec
+            .with_forward_policy(forward_policy::forward_policy(effective))
+            .with_forwarding_gate(&effective.ssh_forwarding_gate);
         let key = spec.key.to_string();
         let spec = match self.usernames.get(&key) {
             Some(name) if spec.needs_username() => spec.with_username(name.clone()),
@@ -508,13 +585,22 @@ impl Sessions {
             input.reply(),
         );
         terminal.set_input_sink(input.sink());
+        terminal.share_input_config(self.input_config.clone());
+        terminal
+    }
+
+    /// A fresh terminal for `spec`, in the colors and with the highlight rules of its profiles.
+    fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
+        let mut terminal = self.terminal(input);
+        ColorProfiles::new(self.data_dir.as_deref()).apply(&mut terminal, &spec.terminal);
+        HighlightProfiles::new(self.data_dir.as_deref()).apply(&mut terminal, &spec.terminal);
         terminal
     }
 
     /// Opens a new tab for `spec` and connects it.
     fn open(&mut self, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
         let input = InputQueue::default();
-        let terminal = self.terminal(&input);
+        let terminal = self.terminal_for(&input, &spec);
         let (placement, window_task) = windows.open_session(
             spec.title.clone(),
             Some(spec.key.to_string()),
@@ -531,7 +617,7 @@ impl Sessions {
     /// holds a terminal with no session wiring).
     fn attach(&mut self, tab: TabId, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
         let input = InputQueue::default();
-        let terminal = self.terminal(&input);
+        let terminal = self.terminal_for(&input, &spec);
         match windows.terminal_mut(tab) {
             Some(slot) => *slot = terminal,
             None => return Effects::none(),
@@ -634,27 +720,43 @@ impl Sessions {
         if let Some(report) = &launch.legacy {
             entry.status.apply_legacy_report(report);
         }
+        for warning in launch.warnings {
+            entry.status.warn(warning);
+        }
         entry.serial = launch.serial.clone();
         let receiver = entry.input.attach();
         let (pump, events) = Pump::spawn(launch.sources, receiver, self.tracker.as_ref());
+        let (driver, forward_events) = launch
+            .forwards
+            .map(|forwards| forwards.spawn(self.tracker.as_ref().map(LiveTracker::guard)))
+            .unzip();
         entry.live = Some(Live {
             pump,
             errors: launch.errors,
             ssh_client: launch.ssh_client,
             ssh_probe: launch.ssh_probe,
+            _forwards: driver,
         });
         #[cfg(test)]
         if let Some(collected) = &mut self.collected {
             collected.push((tab, generation, events));
+            self.collected_forwards
+                .extend(forward_events.map(|rx| (tab, generation, rx)));
             return Effects::none();
         }
-        Effects::task(Task::run(receiver_stream(events), move |event| {
-            Message::Pump {
+        let pump = Task::run(receiver_stream(events), move |event| Message::Pump {
+            tab,
+            generation,
+            event,
+        });
+        let forwards = forward_events.map_or_else(Task::none, |events| {
+            Task::run(receiver_stream(events), move |event| Message::Forwards {
                 tab,
                 generation,
                 event,
-            }
-        }))
+            })
+        });
+        Effects::task(Task::batch([pump, forwards]))
     }
 
     /// Tests: keep pump receivers for [`take_ready_pump_events`](Self::take_ready_pump_events)
@@ -683,6 +785,19 @@ impl Sessions {
                 }
             });
         }
+        self.collected_forwards.retain_mut(|(tab, generation, rx)| {
+            loop {
+                match rx.try_recv() {
+                    Ok(event) => messages.push(Message::Forwards {
+                        tab: *tab,
+                        generation: *generation,
+                        event,
+                    }),
+                    Err(mpsc::error::TryRecvError::Empty) => break true,
+                    Err(mpsc::error::TryRecvError::Disconnected) => break false,
+                }
+            }
+        });
         // Stands in for the `Message::Drain` tasks, which the test harness does not run.
         messages.extend(
             self.entries
@@ -739,6 +854,14 @@ impl Sessions {
                 event,
             } => self.on_pump(tab, generation, event, windows),
             Message::Drain { tab } => self.drain_output(tab, windows),
+            Message::Forwards {
+                tab,
+                generation,
+                event,
+            } => {
+                self.on_forwards(tab, generation, event);
+                Effects::none()
+            }
             Message::Hub(event) => {
                 let outcome = self.prompts.on_hub(event);
                 self.focus(outcome)
@@ -898,6 +1021,22 @@ impl Sessions {
         Effects::none()
     }
 
+    /// Shows what the port forwards of the tab's current connection did.
+    fn on_forwards(&mut self, tab: TabId, generation: u64, event: ForwardEvent) {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return;
+        };
+        if entry.generation != generation || entry.live.is_none() {
+            return;
+        }
+        match event {
+            ForwardEvent::Active(forwards) => entry.status.set_forwards(forwards),
+            ForwardEvent::Failed { forward, error } => {
+                entry.status.warn(Warning::Forward { forward, error });
+            }
+        }
+    }
+
     /// Parses the next piece of `tab`'s backlog with one bounded parser call, returns the pump's
     /// credit for each chunk that finished, and asks for another [`Message::Drain`] while output
     /// is left. One call per message keeps each UI update within about a frame, so a host that
@@ -907,19 +1046,38 @@ impl Sessions {
             return Effects::none();
         };
         entry.drain_scheduled = false;
+        let mut bell = false;
+        let mut title = None;
         let finished = match windows.terminal_mut(tab) {
             Some(terminal) => {
                 let finished = entry.backlog.step(|bytes| terminal.feed_step(bytes));
-                // Bell and title reports are not used by the tab yet; drained so they cannot
-                // pile up.
-                let events = terminal.drain_events().count();
-                if events > 0 {
-                    tracing::trace!(events, "terminal host events drained");
+                let mut title_changed = false;
+                for event in terminal.drain_events() {
+                    match event {
+                        TermEvent::Bell => bell = true,
+                        TermEvent::TitleChanged => title_changed = true,
+                        _ => {}
+                    }
+                }
+                if title_changed {
+                    title = Some(terminal.parser().title().to_owned());
                 }
                 finished.into_iter().collect()
             }
             None => entry.backlog.clear(),
         };
+        if (bell || title.is_some())
+            && let Some(workspace) = windows
+                .find_tab(tab)
+                .and_then(|window| windows.workspace_mut(window))
+        {
+            if bell {
+                workspace.ring_bell(tab);
+            }
+            if title.is_some() {
+                workspace.set_tab_host_title(tab, title);
+            }
+        }
         for generation in finished {
             if generation == entry.generation
                 && let Some(live) = &entry.live
@@ -997,7 +1155,7 @@ impl Sessions {
         let mut effects = Effects::none();
         for (tab, key) in tabs {
             let spec = match key.parse::<SessionKey>() {
-                Ok(SessionKey::Saved(id)) => self.saved_spec(id, effective),
+                Ok(SessionKey::Saved(id)) => self.saved_spec(id, effective, locked),
                 Ok(SessionKey::Quick(quick)) => ConnectSpec::quick(&quick, &effective.proxy),
                 Err(()) => continue,
             };

@@ -15,6 +15,8 @@ use iced_runtime::Action;
 use iced_runtime::task::into_stream;
 use iced_runtime::user_interface::{Cache, UserInterface};
 
+use super::{Message, PanelHost, Panels, Slot};
+
 /// A built panel view and the renderer it was built with.
 pub struct Probe<'a, M> {
     ui: UserInterface<'a, M, Theme, iced::Renderer>,
@@ -182,4 +184,24 @@ fn key_event(pressed: bool, key: iced::keyboard::key::Named) -> iced::Event {
 /// How an id prints, to compare with [`Probe::focused`].
 pub fn named(id: impl Into<Id>) -> String {
     format!("{:?}", id.into())
+}
+
+/// Registers `panel` in `slot`, moves keyboard focus to it (F6) and then back to the workspace,
+/// running the tasks the framework returns against the panel's real view. Returns the widget
+/// that had focus after each step.
+pub fn focus_round_trip<M, H>(panel: H, slot: Slot) -> (Option<String>, Option<String>)
+where
+    M: Send + 'static,
+    H: PanelHost<M> + 'static,
+{
+    let id = panel.id();
+    let mut panels = Panels::<M>::default();
+    panels.register(panel, slot).expect("register");
+    let gained = panels.update(Message::FocusNext);
+    let lost = panels.focus_workspace();
+    let mut probe = Probe::new(panels.host::<H>(&id).expect("the panel").view());
+    probe.apply(gained);
+    let held = probe.focused();
+    probe.apply(lost);
+    (held, probe.focused())
 }

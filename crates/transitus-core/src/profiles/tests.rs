@@ -1,0 +1,592 @@
+use std::time::Duration;
+
+use tempfile::TempDir;
+
+use super::*;
+use crate::button_bar::BarAssignments;
+use crate::model::{
+    ButtonBar, ButtonBarId, ColorProfile, FolderId, HighlightProfile, HighlightProfileId,
+    KeepaliveProfile, ProtocolConfig, Session, SessionId, SshAuthMethod, SshConfigProfile,
+    SshConfigProfileId, SshSessionConfig, TelnetSessionConfig, TerminalSettings,
+};
+use crate::storage::{SingletonStore, TypedStore};
+
+fn session(name: &str, protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
+    Session {
+        id: SessionId::random(),
+        name: name.to_owned(),
+        folder: FolderId::random(),
+        tags: Vec::new(),
+        protocol,
+        schema_version: Session::SCHEMA_VERSION,
+        terminal,
+        order: None,
+    }
+}
+
+fn ssh_session(name: &str, profile: Option<SshConfigProfileId>) -> Session {
+    session(
+        name,
+        ProtocolConfig::Ssh(SshSessionConfig {
+            host: "h".to_owned(),
+            port: 22,
+            auth_method: SshAuthMethod::Agent,
+            algorithm_profile: profile,
+            ..Default::default()
+        }),
+        TerminalSettings::default(),
+    )
+}
+
+fn terminal_session(name: &str, terminal: TerminalSettings) -> Session {
+    Session {
+        terminal,
+        ..ssh_session(name, None)
+    }
+}
+
+/// A data directory with the sessions store next to the profile stores.
+struct Data {
+    dir: TempDir,
+    sessions: TypedStore<Session>,
+}
+
+impl Data {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Self {
+            sessions: TypedStore::open(dir.path(), 1).expect("open sessions"),
+            dir,
+        }
+    }
+
+    fn profiles<P: ProfileKind>(&self) -> Profiles<P> {
+        Profiles::open(self.dir.path()).expect("open")
+    }
+
+    fn save(&self, session: &Session) {
+        self.sessions.save(session).expect("save session");
+    }
+
+    fn session(&self, session: &Session) -> Session {
+        self.sessions.load(session.id).expect("load").into_value()
+    }
+
+    fn assignments(&self) -> SingletonStore<BarAssignments> {
+        SingletonStore::open(self.dir.path(), BarAssignments::FILE_NAME, 1).expect("open")
+    }
+}
+
+fn add<P: ProfileKind>(profiles: &Profiles<P>, name: &str) -> P {
+    let profile = P::blank(name.to_owned());
+    profiles.store.save(&profile).expect("save");
+    profile
+}
+
+fn names<P: ProfileKind>(store: &ProfileStore<P>) -> Vec<String> {
+    store
+        .list()
+        .expect("list")
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
+#[test]
+fn the_list_is_sorted_by_name_ignoring_case() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    for name in ["beta", "Alpha", "gamma"] {
+        add(&ssh, name);
+    }
+
+    assert_eq!(names(&ssh.store), ["Alpha", "beta", "gamma"]);
+}
+
+#[test]
+fn a_profile_no_session_uses_is_deleted_without_reassigning() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let doomed = add(&ssh, "doomed");
+    data.save(&ssh_session("unrelated", None));
+
+    let outcome = ssh.store.delete(doomed.id, None).expect("delete");
+
+    assert_eq!(outcome, DeleteOutcome::default());
+    assert!(names(&ssh.store).is_empty());
+}
+
+#[test]
+fn an_ssh_profile_a_session_uses_needs_a_replacement_and_stays_when_refused() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let used = add(&ssh, "used");
+    let user = ssh_session("core-sw", Some(used.id));
+    data.save(&user);
+
+    let refused = ssh.store.delete(used.id, None);
+
+    assert_eq!(
+        refused,
+        Err(DeleteError::Referenced(vec![Referrer {
+            id: user.id,
+            name: "core-sw".to_owned()
+        }]))
+    );
+    assert!(
+        ssh.store.load(used.id).is_ok(),
+        "the profile is still there"
+    );
+}
+
+#[test]
+fn deleting_with_a_replacement_repoints_the_sessions_and_counts_them() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let used = add(&ssh, "used");
+    let other = add(&ssh, "other");
+    let first = ssh_session("a", Some(used.id));
+    let second = ssh_session("b", Some(used.id));
+    let unrelated = ssh_session("c", Some(other.id));
+    for each in [&first, &second, &unrelated] {
+        data.save(each);
+    }
+
+    let outcome = ssh
+        .store
+        .delete(used.id, Some(Some(other.id)))
+        .expect("delete");
+
+    assert_eq!(outcome.reassigned, 2);
+    for each in [&first, &second] {
+        assert_eq!(
+            SshConfigProfile::referenced_by(&data.session(each)),
+            Some(other.id)
+        );
+    }
+    assert!(ssh.store.load(used.id).is_err());
+}
+
+#[test]
+fn use_default_is_a_valid_replacement() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let used = add(&ssh, "used");
+    let user = ssh_session("core-sw", Some(used.id));
+    data.save(&user);
+
+    ssh.store.delete(used.id, Some(None)).expect("delete");
+
+    assert_eq!(SshConfigProfile::referenced_by(&data.session(&user)), None);
+}
+
+#[test]
+fn a_replacement_that_is_missing_or_the_deleted_profile_is_refused() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let used = add(&ssh, "used");
+    let user = ssh_session("core-sw", Some(used.id));
+    data.save(&user);
+
+    for bad in [used.id, SshConfigProfileId::random()] {
+        assert_eq!(
+            ssh.store.delete(used.id, Some(Some(bad))),
+            Err(DeleteError::ReplacementInvalid)
+        );
+    }
+    assert!(ssh.store.load(used.id).is_ok());
+    assert_eq!(
+        SshConfigProfile::referenced_by(&data.session(&user)),
+        Some(used.id),
+        "a refused delete leaves the session alone"
+    );
+}
+
+#[test]
+fn an_unreadable_session_file_blocks_the_delete() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let doomed = add(&ssh, "doomed");
+    let path = data
+        .sessions
+        .dir()
+        .join(format!("{}.toml", SessionId::random().0));
+    std::fs::write(path, "not toml at all {{{").expect("write");
+
+    assert_eq!(
+        ssh.store.delete(doomed.id, None),
+        Err(DeleteError::SessionsUnreadable)
+    );
+    assert!(ssh.store.load(doomed.id).is_ok());
+}
+
+#[test]
+fn a_color_profile_is_guarded_over_the_terminal_settings_only() {
+    let data = Data::new();
+    let colors = data.profiles::<ColorProfile>();
+    let used = add(&colors, "used");
+    let other = add(&colors, "other");
+    data.save(&ssh_session("unrelated", None));
+    let user = terminal_session(
+        "core-sw",
+        TerminalSettings {
+            color_profile: Some(used.id),
+            highlight_profile: Some(HighlightProfileId::random()),
+            ..TerminalSettings::default()
+        },
+    );
+    data.save(&user);
+
+    assert!(matches!(
+        colors.store.delete(used.id, None),
+        Err(DeleteError::Referenced(_))
+    ));
+    let outcome = colors.store.delete(used.id, Some(None)).expect("delete");
+
+    assert_eq!(outcome.reassigned, 1);
+    let stored = data.session(&user);
+    assert_eq!(stored.terminal.color_profile, None);
+    assert_eq!(
+        stored.terminal.highlight_profile, user.terminal.highlight_profile,
+        "the other terminal choices stay"
+    );
+    assert!(colors.store.load(used.id).is_err());
+    assert!(colors.store.load(other.id).is_ok());
+}
+
+#[test]
+fn highlight_and_keepalive_profiles_are_guarded_over_the_terminal_settings() {
+    let data = Data::new();
+    let highlights = data.profiles::<HighlightProfile>();
+    let keepalives = data.profiles::<KeepaliveProfile>();
+    let highlight = add(&highlights, "errors");
+    let keepalive = add(&keepalives, "quiet");
+    let user = terminal_session(
+        "core-sw",
+        TerminalSettings {
+            highlight_profile: Some(highlight.id),
+            keepalive_profile: Some(keepalive.id),
+            ..TerminalSettings::default()
+        },
+    );
+    data.save(&user);
+
+    assert!(matches!(
+        highlights.store.delete(highlight.id, None),
+        Err(DeleteError::Referenced(_))
+    ));
+    assert!(matches!(
+        keepalives.store.delete(keepalive.id, None),
+        Err(DeleteError::Referenced(_))
+    ));
+    highlights
+        .store
+        .delete(highlight.id, Some(None))
+        .expect("delete");
+    keepalives
+        .store
+        .delete(keepalive.id, Some(None))
+        .expect("delete");
+
+    assert_eq!(data.session(&user).terminal, TerminalSettings::default());
+}
+
+#[test]
+fn a_bar_is_used_by_the_sessions_that_override_to_it_and_reassigned_there() {
+    let data = Data::new();
+    let bars = data.profiles::<ButtonBar>();
+    let used = add(&bars, "used");
+    let other = add(&bars, "other");
+    let (first, second) = (ssh_session("a", None), ssh_session("b", None));
+    data.save(&first);
+    data.save(&second);
+    let ghost = SessionId::random();
+    data.assignments()
+        .update(|_| {
+            let mut assignments = BarAssignments::new();
+            assignments.set_override(first.id, used.id);
+            assignments.set_override(second.id, other.id);
+            assignments.set_override(ghost, used.id);
+            Ok::<_, DeleteError>((assignments, ()))
+        })
+        .expect("assignments");
+
+    let users = bars.store.referrers(used.id).expect("users");
+    assert_eq!(
+        users,
+        [Referrer {
+            id: first.id,
+            name: "a".to_owned()
+        }],
+        "a session that no longer exists is not a user"
+    );
+    assert!(matches!(
+        bars.store.delete(used.id, None),
+        Err(DeleteError::Referenced(_))
+    ));
+    let outcome = bars
+        .store
+        .delete(used.id, Some(Some(other.id)))
+        .expect("delete");
+
+    assert_eq!(outcome.reassigned, 2, "the stale override is moved as well");
+    let stored = data.assignments().load().expect("load").into_value();
+    assert_eq!(stored.bar_for(Some(first.id)), Some(other.id));
+    assert_eq!(stored.bar_for(Some(ghost)), Some(other.id));
+}
+
+#[test]
+fn deleting_a_bar_with_use_default_drops_its_overrides() {
+    let data = Data::new();
+    let bars = data.profiles::<ButtonBar>();
+    let used = add(&bars, "used");
+    let user = ssh_session("a", None);
+    data.save(&user);
+    data.assignments()
+        .update(|_| {
+            let mut assignments = BarAssignments::new();
+            assignments.set_override(user.id, used.id);
+            Ok::<_, DeleteError>((assignments, ()))
+        })
+        .expect("assignments");
+
+    bars.store.delete(used.id, Some(None)).expect("delete");
+
+    let stored = data.assignments().load().expect("load").into_value();
+    assert!(!stored.has_override(user.id));
+}
+
+#[test]
+fn the_usage_dry_run_changes_nothing() {
+    let data = Data::new();
+    let ssh = data.profiles::<SshConfigProfile>();
+    let used = add(&ssh, "used");
+    let user = ssh_session("core-sw", Some(used.id));
+    data.save(&user);
+    let before = std::fs::read(data.sessions.dir().join(format!("{}.toml", user.id.0)))
+        .expect("session file");
+
+    let users = ssh.store.referrers(used.id).expect("usage");
+
+    assert_eq!(users.len(), 1);
+    let after = std::fs::read(data.sessions.dir().join(format!("{}.toml", user.id.0)))
+        .expect("session file");
+    assert_eq!(before, after);
+    assert!(ssh.store.load(used.id).is_ok());
+}
+
+#[test]
+fn deleting_the_default_profile_clears_the_default() {
+    let data = Data::new();
+    let mut colors = data.profiles::<ColorProfile>();
+    let default = add(&colors, "default");
+    let other = add(&colors, "other");
+    colors.set_default(Some(default.id)).expect("set");
+
+    let outcome = colors.delete(default.id, None).expect("delete");
+
+    assert_eq!(outcome.default, DefaultChange::Cleared);
+    assert_eq!(
+        data.profiles::<ColorProfile>().default_id(),
+        None,
+        "the file is cleared too"
+    );
+    assert!(colors.store.load(other.id).is_ok());
+}
+
+#[test]
+fn deleting_another_profile_keeps_the_default() {
+    let data = Data::new();
+    let mut colors = data.profiles::<ColorProfile>();
+    let default = add(&colors, "default");
+    let other = add(&colors, "other");
+    colors.set_default(Some(default.id)).expect("set");
+
+    let outcome = colors.delete(other.id, None).expect("delete");
+
+    assert_eq!(outcome.default, DefaultChange::Kept);
+    assert_eq!(colors.default_id(), Some(default.id));
+}
+
+#[test]
+fn deleting_the_default_bar_clears_it_and_keeps_the_overrides_of_others() {
+    let data = Data::new();
+    let mut bars = data.profiles::<ButtonBar>();
+    let default = add(&bars, "default");
+    let other = add(&bars, "other");
+    let user = ssh_session("a", None);
+    data.save(&user);
+    bars.set_default(Some(default.id)).expect("set");
+    data.assignments()
+        .update(|stored| {
+            let mut assignments = stored
+                .map(crate::storage::Loaded::into_value)
+                .unwrap_or_default();
+            assignments.set_override(user.id, other.id);
+            Ok::<_, DeleteError>((assignments, ()))
+        })
+        .expect("assignments");
+
+    let outcome = bars.delete(default.id, None).expect("delete");
+
+    assert_eq!(outcome.default, DefaultChange::Cleared);
+    let stored = data.assignments().load().expect("load").into_value();
+    assert_eq!(stored.default_bar, None);
+    assert_eq!(stored.bar_for(Some(user.id)), Some(other.id));
+}
+
+#[test]
+fn a_refused_delete_leaves_the_default_alone() {
+    let data = Data::new();
+    let mut ssh = data.profiles::<SshConfigProfile>();
+    let used = add(&ssh, "used");
+    data.save(&ssh_session("core-sw", Some(used.id)));
+    ssh.set_default(Some(used.id)).expect("set");
+
+    assert!(matches!(
+        ssh.delete(used.id, None),
+        Err(DeleteError::Referenced(_))
+    ));
+
+    assert_eq!(ssh.default_id(), Some(used.id));
+}
+
+#[test]
+fn reassigning_a_terminal_profile_reports_whether_it_changed() {
+    let mut session = ssh_session("s", None);
+    let id = crate::model::ColorProfileId::random();
+
+    assert!(ColorProfile::reassign(&mut session, Some(id)));
+    assert!(!ColorProfile::reassign(&mut session, Some(id)), "no-op");
+    assert_eq!(ColorProfile::referenced_by(&session), Some(id));
+    assert_eq!(HighlightProfile::referenced_by(&session), None);
+}
+
+#[test]
+fn reassigning_an_ssh_profile_leaves_other_protocols_alone() {
+    let mut session = ssh_session("s", None);
+    let id = SshConfigProfileId::random();
+    assert!(SshConfigProfile::reassign(&mut session, Some(id)));
+    assert!(!SshConfigProfile::reassign(&mut session, Some(id)), "no-op");
+    assert_eq!(SshConfigProfile::referenced_by(&session), Some(id));
+
+    let mut telnet = session_of_other_protocol();
+    assert!(!SshConfigProfile::reassign(&mut telnet, Some(id)));
+    assert_eq!(SshConfigProfile::referenced_by(&telnet), None);
+}
+
+fn session_of_other_protocol() -> Session {
+    session(
+        "t",
+        ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "h".to_owned(),
+            port: 23,
+            terminal_type: "xterm".to_owned(),
+            credential: None,
+            proxy: None,
+        }),
+        TerminalSettings::default(),
+    )
+}
+
+fn entries(
+    list: &[(&str, crate::model::ColorProfileId)],
+) -> Vec<ProfileEntry<crate::model::ColorProfileId>> {
+    list.iter()
+        .map(|(name, id)| ProfileEntry {
+            id: *id,
+            name: (*name).to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn names_must_be_filled_short_and_unique_ignoring_case() {
+    let (mine, theirs) = (
+        crate::model::ColorProfileId::random(),
+        crate::model::ColorProfileId::random(),
+    );
+    let listed = entries(&[("Mine", mine), ("Theirs", theirs)]);
+
+    assert_eq!(check_name("  ", mine, &listed), Err(NameProblem::Empty));
+    assert_eq!(
+        check_name(&"x".repeat(MAX_NAME_CHARS + 1), mine, &listed),
+        Err(NameProblem::TooLong)
+    );
+    assert_eq!(
+        check_name(&"x".repeat(MAX_NAME_CHARS), mine, &listed),
+        Ok(())
+    );
+    assert_eq!(
+        check_name(" tHEIRS ", mine, &listed),
+        Err(NameProblem::Taken)
+    );
+    assert_eq!(check_name("mine", mine, &listed), Ok(()), "its own name");
+}
+
+#[test]
+fn save_validated_refuses_a_taken_name_and_an_invalid_profile_and_writes_nothing() {
+    let data = Data::new();
+    let keepalives = data.profiles::<KeepaliveProfile>();
+    add(&keepalives, "Quiet");
+    let taken = KeepaliveProfile::blank("quiet".to_owned());
+    let invalid = KeepaliveProfile::blank("Loud".to_owned());
+    let veto = |_: &KeepaliveProfile| Err(vec!["no".to_owned()]);
+    struct Veto<F>(F);
+    impl<F: Fn(&KeepaliveProfile) -> Result<(), Vec<String>>> ProfileValidator<KeepaliveProfile>
+        for Veto<F>
+    {
+        fn validate(&self, profile: &KeepaliveProfile) -> Result<(), Vec<String>> {
+            (self.0)(profile)
+        }
+    }
+
+    assert_eq!(
+        keepalives.store.save_validated(&taken, &AcceptAll),
+        Err(SaveError::Name(NameProblem::Taken))
+    );
+    assert_eq!(
+        keepalives.store.save_validated(&invalid, &Veto(veto)),
+        Err(SaveError::Invalid(vec!["no".to_owned()]))
+    );
+    assert_eq!(names(&keepalives.store), ["Quiet"]);
+}
+
+#[test]
+fn save_validated_writes_a_valid_profile_and_an_edit_of_a_stored_one() {
+    let data = Data::new();
+    let keepalives = data.profiles::<KeepaliveProfile>();
+    let mut profile = KeepaliveProfile::blank("Quiet".to_owned());
+
+    keepalives
+        .store
+        .save_validated(&profile, &AcceptAll)
+        .expect("new");
+    profile.tcp_keepalive = Some(Duration::from_secs(30));
+    keepalives
+        .store
+        .save_validated(&profile, &AcceptAll)
+        .expect("edit under its own name");
+
+    assert_eq!(names(&keepalives.store), ["Quiet"]);
+    assert_eq!(
+        keepalives
+            .store
+            .load(profile.id)
+            .expect("load")
+            .tcp_keepalive,
+        Some(Duration::from_secs(30))
+    );
+}
+
+#[test]
+fn the_default_of_a_bar_round_trips_through_the_assignments() {
+    let data = Data::new();
+    let mut bars = data.profiles::<ButtonBar>();
+    let id = ButtonBarId::random();
+
+    assert_eq!(bars.default_id(), None);
+    bars.set_default(Some(id)).expect("set");
+
+    assert_eq!(data.profiles::<ButtonBar>().default_id(), Some(id));
+}

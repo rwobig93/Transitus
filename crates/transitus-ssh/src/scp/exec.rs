@@ -19,6 +19,7 @@ use russh::client::Handle;
 use russh::{ChannelMsg, ChannelReadHalf};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use super::{RemoteExit, ScpConnector, ScpPipe};
 use crate::BoxFuture;
@@ -31,6 +32,9 @@ use crate::transfer::TransferError;
 const STDERR_KEEP: usize = 2048;
 /// Chunks of stdout buffered between the channel and the protocol driver.
 const STDOUT_QUEUE: usize = 16;
+/// How long the exit report may trail the end of the remote's output; a server that sends EOF
+/// and then neither reports nor closes must not hold the report back until the caller gives up.
+const EXIT_GRACE: Duration = Duration::from_millis(1500);
 
 /// Opens exec channels for `scp` on one SSH connection.
 pub struct SshExecConnector {
@@ -125,13 +129,23 @@ async fn pump(
     let mut stdout = Some(stdout);
     let mut stderr = Tail::default();
     let mut exit = RemoteExit::default();
+    let mut deadline = None;
     loop {
         let message = match pending.pop_front() {
             Some(message) => message,
-            None => match read.wait().await {
-                Some(message) => message,
-                None => break,
-            },
+            None => {
+                let next = match deadline {
+                    Some(at) => tokio::time::timeout_at(at, read.wait())
+                        .await
+                        .ok()
+                        .flatten(),
+                    None => read.wait().await,
+                };
+                match next {
+                    Some(message) => message,
+                    None => break,
+                }
+            }
         };
         match message {
             ChannelMsg::Data { data } => {
@@ -148,7 +162,10 @@ async fn pump(
                 exit.signal = Some(format!("{signal_name:?}"));
             }
             // The remote ended its output; the exit report may still follow before the close.
-            ChannelMsg::Eof => stdout = None,
+            ChannelMsg::Eof => {
+                stdout = None;
+                deadline.get_or_insert_with(|| Instant::now() + EXIT_GRACE);
+            }
             ChannelMsg::Close => break,
             _ => {}
         }

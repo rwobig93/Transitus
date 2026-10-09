@@ -14,12 +14,56 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use transitus_ssh::scp::wire::RemoteShell;
 
 /// What an SCP server run ended with.
 pub struct ScpRun {
     pub status: u32,
     /// Text for the client's stderr stream.
     pub stderr: Option<String>,
+}
+
+/// How the server ends the channel after a run: the order of exit report, EOF and close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// Exit status, EOF, close: what sshd does.
+    InOrder,
+    /// EOF, then the exit status after this long, then close.
+    StatusAfterEof(Duration),
+    /// Exit status and EOF, and the channel stays open until the client gives up on it.
+    NeverClose,
+    /// Close before the exit status; a client cannot get the status after that.
+    CloseBeforeStatus,
+}
+
+/// The login shell the server pretends to run, for the client's shell check
+/// ([`RemoteShell::PROBE`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FakeShell {
+    /// Prints what bash and dash print.
+    Posix,
+    /// Windows OpenSSH's default, `cmd.exe`, which has no `printf`.
+    Cmd,
+    /// PowerShell, which cannot even parse the probe.
+    PowerShell,
+    /// A network device that takes the line literally and knows no such command.
+    NoShell,
+}
+
+impl FakeShell {
+    /// `(stdout, stderr, exit status)` for the probe.
+    fn probe_answer(self) -> (&'static [u8], &'static str, u32) {
+        match self {
+            Self::Posix => (b"a\\\\b'c$d!e^f\n", "", 0),
+            Self::Cmd => (
+                b"",
+                "'printf' is not recognized as an internal or external command,\r\n",
+                1,
+            ),
+            Self::PowerShell => (b"", "The string is missing the terminator: '.\r\n", 1),
+            Self::NoShell => (b"\r\n% Invalid input detected at '^' marker.\r\n", "", 1),
+        }
+    }
 }
 
 /// Serves `scp -t` and `scp -f` from `root`.
@@ -33,6 +77,10 @@ pub struct ScpServer {
     pub missing: bool,
     /// After acknowledging a file header, stop reading (a server that has stalled).
     pub stall_sink: bool,
+    /// How the channel ends after the run.
+    pub finish: Finish,
+    /// What answers the shell check.
+    pub shell: FakeShell,
 }
 
 impl ScpServer {
@@ -42,7 +90,19 @@ impl ScpServer {
             hostile: None,
             missing: false,
             stall_sink: false,
+            finish: Finish::InOrder,
+            shell: FakeShell::Posix,
         }
+    }
+
+    pub fn with_shell(mut self, shell: FakeShell) -> Self {
+        self.shell = shell;
+        self
+    }
+
+    /// Whether `command` is for this server: `scp` or the client's shell check.
+    pub fn handles(command: &str) -> bool {
+        command.starts_with("scp ") || command == RemoteShell::PROBE
     }
 
     pub fn stalling(mut self) -> Self {
@@ -52,6 +112,11 @@ impl ScpServer {
 
     pub fn hostile_source(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.hostile = Some(Arc::new(bytes.into()));
+        self
+    }
+
+    pub fn finishing(mut self, finish: Finish) -> Self {
+        self.finish = finish;
         self
     }
 
@@ -70,6 +135,15 @@ impl ScpServer {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        if command == RemoteShell::PROBE {
+            let (stdout, stderr, status) = self.shell.probe_answer();
+            let _ = stream.write_all(stdout).await;
+            let _ = stream.shutdown().await;
+            return ScpRun {
+                status,
+                stderr: Some(stderr.to_owned()).filter(|text| !text.is_empty()),
+            };
+        }
         if self.missing {
             return ScpRun {
                 status: 127,

@@ -7,10 +7,14 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use common::{bounded, ed25519_key};
+use russh::keys::PrivateKey;
+use russh::keys::ssh_key::Algorithm;
 use russh::server::Handler;
 use russh::{Preferred, cipher, kex, mac};
+use transitus_ssh::algorithms::HostKeyAlgo;
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::error::SshError;
+use transitus_ssh::hostkey::HostKeyPolicy;
 use transitus_ssh::profile::{AlgorithmProfile, legacy_in_use};
 use transitus_ssh::verifier::PinnedHostKeys;
 
@@ -40,10 +44,28 @@ async fn connect(
     profile: &AlgorithmProfile,
     server_preferred: Preferred,
 ) -> Result<SshClient, SshError> {
-    let host = ed25519_key();
-    let pinned = Arc::new(PinnedHostKeys::new([host.public_key().clone()]));
+    connect_under(
+        profile,
+        server_preferred,
+        vec![ed25519_key()],
+        &HostKeyPolicy::default(),
+    )
+    .await
+}
+
+/// Connects `profile` under `policy` to an in-memory server holding `hosts`; every host key is
+/// pinned, so the connection only fails on negotiation.
+async fn connect_under(
+    profile: &AlgorithmProfile,
+    server_preferred: Preferred,
+    hosts: Vec<PrivateKey>,
+    policy: &HostKeyPolicy,
+) -> Result<SshClient, SshError> {
+    let pinned = Arc::new(PinnedHostKeys::new(
+        hosts.iter().map(|host| host.public_key().clone()),
+    ));
     let server_config = Arc::new(russh::server::Config {
-        keys: vec![host],
+        keys: hosts,
         preferred: server_preferred,
         inactivity_timeout: None,
         ..Default::default()
@@ -55,7 +77,9 @@ async fn connect(
         }
     });
     let mut config = SshConnectConfig::new("127.0.0.1", 22, "alice");
-    profile.apply_to(&mut config).expect("profile is valid");
+    profile
+        .apply_to(&mut config, policy)
+        .expect("profile is valid");
     bounded(SshClient::connect_stream(client_end, config, pinned)).await
 }
 
@@ -115,4 +139,94 @@ async fn legacy_profile_still_prefers_modern_algorithms_when_the_server_has_them
     let negotiated = client.negotiated().expect("kex finished");
     assert_eq!(negotiated.kex, "mlkem768x25519-sha256");
     assert!(legacy_in_use(&negotiated).is_empty());
+}
+
+fn rsa_host_key() -> PrivateKey {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auth_rsa3072");
+    PrivateKey::from_openssh(std::fs::read_to_string(path).expect("fixture")).expect("rsa key")
+}
+
+fn server_host_keys(keys: Vec<Algorithm>) -> Preferred {
+    Preferred {
+        key: Cow::Owned(keys),
+        ..Preferred::default()
+    }
+}
+
+/// A profile that prefers `ssh-rsa` over Ed25519, so only the offer decides which one wins.
+fn sha1_rsa_first_profile() -> AlgorithmProfile {
+    let mut profile = AlgorithmProfile::modern();
+    profile.allow_legacy = true;
+    profile.host_key = vec![HostKeyAlgo::SshRsa, HostKeyAlgo::Ed25519];
+    profile
+}
+
+fn legacy_host_keys(allow: bool) -> HostKeyPolicy {
+    HostKeyPolicy {
+        allow_legacy_hostkey_algos: allow,
+        ..HostKeyPolicy::default()
+    }
+}
+
+const SHA1_RSA: Algorithm = Algorithm::Rsa { hash: None };
+
+#[tokio::test]
+async fn a_server_offering_ssh_rsa_and_ed25519_negotiates_ed25519_when_legacy_host_keys_are_forbidden()
+ {
+    let hosts = || vec![rsa_host_key(), ed25519_key()];
+    let server = || server_host_keys(vec![SHA1_RSA, Algorithm::Ed25519]);
+
+    let client = connect_under(
+        &sha1_rsa_first_profile(),
+        server(),
+        hosts(),
+        &legacy_host_keys(false),
+    )
+    .await
+    .expect("connects with the modern host key");
+    assert_eq!(client.negotiated().unwrap().host_key, "ssh-ed25519");
+
+    let client = connect_under(
+        &sha1_rsa_first_profile(),
+        server(),
+        hosts(),
+        &legacy_host_keys(true),
+    )
+    .await
+    .expect("connects as before");
+    assert_eq!(
+        client.negotiated().unwrap().host_key,
+        "ssh-rsa",
+        "with legacy host keys allowed the profile order still decides"
+    );
+}
+
+#[tokio::test]
+async fn a_server_offering_only_ssh_rsa_is_not_negotiated_unless_legacy_host_keys_are_allowed() {
+    let server = || server_host_keys(vec![SHA1_RSA]);
+
+    match connect_under(
+        &AlgorithmProfile::legacy_network_gear(),
+        server(),
+        vec![rsa_host_key()],
+        &legacy_host_keys(false),
+    )
+    .await
+    {
+        Err(SshError::Protocol(russh::Error::NoCommonAlgo { kind, .. })) => {
+            assert!(matches!(kind, russh::AlgorithmKind::Key), "{kind:?}");
+        }
+        Err(other) => panic!("expected no common host key algorithm, got {other:?}"),
+        Ok(_) => panic!("ssh-rsa must not be offered"),
+    }
+
+    let client = connect_under(
+        &AlgorithmProfile::legacy_network_gear(),
+        server(),
+        vec![rsa_host_key()],
+        &legacy_host_keys(true),
+    )
+    .await
+    .expect("connects as before");
+    assert_eq!(client.negotiated().unwrap().host_key, "ssh-rsa");
 }

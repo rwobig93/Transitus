@@ -27,10 +27,17 @@
 //! # Live refresh
 //!
 //! `open` starts a `RepoWatcher` (2-2's polling watcher; it polls file times, so it also sees
-//! writes from another process) and [`SessionTree::subscription`] ticks while the panel is
-//! visible. Each tick drains the watcher and reloads only the entities that changed. While the
-//! panel is hidden there is no tick, so nothing is read; the events queue in the watcher's
-//! channel and are applied on the first tick after the panel is shown again.
+//! writes from another process) and [`SessionTree::subscription`] ticks. Each tick drains the
+//! watcher and reloads only the entities that changed, also while the panel is hidden, so the
+//! automation API hears of every change.
+//!
+//! # Automation events
+//!
+//! Every change applied to the model (the panel's own edits and what the watcher reports, which
+//! includes editor saves and other processes) is compared with the model's copy first: a new
+//! entity is created, a known one updated only when its value differs, a removal deleted. The
+//! resulting events leave as [`Action::StoreChanged`]; the app publishes them, recognising the
+//! writes the API made itself so they are not announced twice.
 //!
 //! # Interaction notes
 //!
@@ -38,7 +45,8 @@
 //!   under the pointer is the target, and a release anywhere (also outside the panel) ends it.
 //!   Dropping on a folder moves into it, on a session moves next to it, and while a folder is
 //!   dragged a "top level" strip appears below the list. Only the pressed node moves, and a
-//!   drop changes the parent only: the stored model has no sibling order.
+//!   drop changes the parent only. The order among siblings is set with the Move up and Move
+//!   down buttons or Alt+Up and Alt+Down (see [`model::TreeModel::move_within_parent`]).
 //! - There is no popup widget in iced 0.14 that can be placed at the pointer, so the context
 //!   menu (right click) opens as a strip of actions above the list.
 //! - Long lists are drawn through a fixed-row-height window (see [`model::visible_window`]), so
@@ -76,13 +84,18 @@ use iced::{
     Alignment, Element, Font, Length, Subscription, Task, Theme, event, mouse, time, window,
 };
 use transitus_core::model::{FolderId, SessionId};
+use transitus_script::api::Event;
 
 use self::keys::{Reach, Span, TreeKey};
-use self::model::{Change, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel};
+use self::model::{
+    Change, Direction, DropTarget, MovePlan, NodeId, Row, Selection, Step, TreeModel,
+};
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
+use crate::dialogs::session_editor::SessionInfo;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::named_icon_button;
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
@@ -132,6 +145,9 @@ pub enum Action {
     NewSession { folder: Option<FolderId> },
     /// Connect to a host typed into the quick-connect bar, without a saved session.
     QuickConnect(QuickConnect),
+    /// Entities created, updated or deleted in the store, from the panel's own edits and from
+    /// changes by the editor or other processes. The app reports them to the automation API.
+    StoreChanged(Vec<Event>),
 }
 
 /// What [`SessionTree::update`] hands back to the app.
@@ -220,6 +236,8 @@ pub enum Message {
     ToggleFolder(FolderId),
     ExpandAll,
     CollapseAll,
+    /// Swap the current row with its neighbour (the toolbar buttons).
+    MoveSibling(Direction),
     ModifiersChanged(Modifiers),
     Scrolled {
         offset_y: f32,
@@ -290,6 +308,8 @@ pub struct SessionTree {
     data_dir: Option<PathBuf>,
     repo: Option<SessionRepo>,
     watcher: Option<RepoWatcher>,
+    /// Automation events for changes applied since the last [`SessionTree::update`] returned.
+    reported: Vec<Event>,
     load: LoadState,
     model: TreeModel,
     /// The visible lines, recomputed only when the model, filter or collapse state changes.
@@ -330,6 +350,7 @@ impl SessionTree {
             data_dir: None,
             repo: None,
             watcher: None,
+            reported: Vec::new(),
             load: LoadState::NotOpened,
             model: TreeModel::default(),
             rows: Vec::new(),
@@ -354,6 +375,14 @@ impl SessionTree {
             notice: None,
             visible: false,
         }
+    }
+
+    /// The saved sessions as the session editor's jump host picker lists them, or `None` when
+    /// the panel does not hold a current copy of the store: still loading, failed, or hidden
+    /// and so not applying the watcher's changes.
+    pub fn session_index(&self) -> Option<Vec<SessionInfo>> {
+        (matches!(self.load, LoadState::Ready { .. }) && self.visible)
+            .then(|| self.model.session_index())
     }
 
     /// Opens the session and folder stores under `data_dir`, starts watching them and returns
@@ -400,23 +429,22 @@ impl SessionTree {
         )
     }
 
-    /// Ticks while the panel is visible, and always listens for modifier keys and the end of a
-    /// drag. A hidden panel has no subscription, so it does no work at all. Each message names
-    /// the window whose event produced it (see [`FromWindow`]): the panel lives in the main
-    /// window, so the host drops the others.
+    /// Ticks while the store is watched, and while visible listens for modifier keys and the end
+    /// of a drag. A hidden panel only ticks, which drains an empty queue unless the store
+    /// changed. Each message names the window whose event produced it (see [`FromWindow`]): the
+    /// panel lives in the main window, so the host drops the others.
     pub fn subscription(&self) -> Subscription<FromWindow<Message>> {
-        if !self.visible {
-            return Subscription::none();
-        }
-        let mut parts = vec![
-            event::listen_with(modifiers_event),
-            // Always on, not only during a drag: a release that arrives in the same frame as
-            // its press would otherwise be missed and leave a drag hanging.
-            event::listen_with(release_event),
-        ];
+        let mut parts = Vec::new();
         if self.watcher.is_some() {
             parts.push(time::every(TICK).map(|_| (None, Message::Tick)));
         }
+        if !self.visible {
+            return Subscription::batch(parts);
+        }
+        parts.push(event::listen_with(modifiers_event));
+        // Always on, not only during a drag: a release that arrives in the same frame as its
+        // press would otherwise be missed and leave a drag hanging.
+        parts.push(event::listen_with(release_event));
         // Escape only while there is something for it to cancel, so it stays free for the
         // panel framework otherwise. A rename's text input consumes Escape itself, so there it
         // is heard whatever its status.
@@ -429,6 +457,15 @@ impl SessionTree {
     }
 
     pub fn update(&mut self, message: Message) -> Outcome {
+        let mut outcome = self.handle(message);
+        if !self.reported.is_empty() {
+            let events = std::mem::take(&mut self.reported);
+            outcome.actions.push(Action::StoreChanged(events));
+        }
+        outcome
+    }
+
+    fn handle(&mut self, message: Message) -> Outcome {
         match message {
             Message::Loaded(result) => self.loaded(result),
             Message::Tick => self.poll(),
@@ -465,6 +502,7 @@ impl SessionTree {
                 self.model.collapse_all();
                 Outcome::task(self.refresh_rows())
             }
+            Message::MoveSibling(direction) => Self::refocus_tree(self.move_sibling(direction)),
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
                 Outcome::none()
@@ -576,8 +614,10 @@ impl SessionTree {
 
     /// Applies what changed in the store since the last look. Only reloads the changed
     /// entities, so a script editing one session costs one file read however big the store is.
+    /// Runs while the panel is hidden too, so the automation API hears of every change; before
+    /// the first load finished the events stay queued, as the load already holds what they say.
     fn poll(&mut self) -> Outcome {
-        if !self.visible {
+        if !matches!(self.load, LoadState::Ready { .. }) {
             return Outcome::none();
         }
         let (Some(repo), Some(watcher)) = (&self.repo, &self.watcher) else {
@@ -591,8 +631,19 @@ impl SessionTree {
         if changes.is_empty() {
             return Outcome::none();
         }
-        self.model.apply(changes);
+        self.apply_changes(changes);
         Outcome::task(self.refresh_rows())
+    }
+
+    /// Applies changes to the model and notes the automation event each one amounts to.
+    fn apply_changes(&mut self, changes: impl IntoIterator<Item = Change>) {
+        let changes: Vec<Change> = changes.into_iter().collect();
+        self.reported.extend(
+            changes
+                .iter()
+                .filter_map(|change| self.model.event_for(change)),
+        );
+        self.model.apply(changes);
     }
 
     /// Recomputes the rows after any change to the model, filter or collapse state, and drops
@@ -713,7 +764,7 @@ impl SessionTree {
         let Some(change) = saved else {
             return Outcome::none();
         };
-        self.model.apply([change]);
+        self.apply_changes([change]);
         // Show the moved node: open the folder it went into.
         if let Some(folder) = plan.to
             && self.model.is_collapsed(folder)
@@ -722,6 +773,31 @@ impl SessionTree {
         }
         let task = self.refresh_rows();
         self.pick(plan.node);
+        Outcome::task(Task::batch([task, self.reveal_current()]))
+    }
+
+    /// Swaps the current row with its neighbour in `direction` and stores the new orders. The
+    /// selection follows the row. If the stored order is not what the tree last saw, nothing is
+    /// written and the tree is read again.
+    fn move_sibling(&mut self, direction: Direction) -> Outcome {
+        let Some(node) = self.current_node() else {
+            return Outcome::none();
+        };
+        let changes = self.model.move_within_parent(node, direction);
+        if changes.is_empty() {
+            return Outcome::none();
+        }
+        let Some(saved) = self.run(|repo| repo.reorder(&changes)) else {
+            // A failure may have left some files written; show what is really there.
+            return if self.repo.is_some() {
+                Outcome::task(self.load_task())
+            } else {
+                Outcome::none()
+            };
+        };
+        self.apply_changes(saved);
+        let task = self.refresh_rows();
+        self.pick(node);
         Outcome::task(Task::batch([task, self.reveal_current()]))
     }
 
@@ -796,6 +872,7 @@ impl SessionTree {
         };
         match key {
             TreeKey::Move(step, reach) => self.move_current(step, reach),
+            TreeKey::MoveSibling(direction) => self.move_sibling(direction),
             TreeKey::Collapse => self.collapse_current(),
             TreeKey::Expand => self.expand_current(),
             TreeKey::ToggleSelect => {
@@ -955,7 +1032,7 @@ impl SessionTree {
         }
         let node = NodeId::Folder(folder.id);
         let name = folder.name.clone();
-        self.model.apply([Change::Folder(folder)]);
+        self.apply_changes([Change::Folder(folder)]);
         if let Some(parent) = parent
             && self.model.is_collapsed(parent)
         {
@@ -1001,7 +1078,7 @@ impl SessionTree {
                 .map(Change::Folder),
         };
         if let Some(change) = saved {
-            self.model.apply([change]);
+            self.apply_changes([change]);
         }
         Outcome::task(self.refresh_rows())
     }
@@ -1019,7 +1096,7 @@ impl SessionTree {
             .into_iter()
             .map(Change::Folder)
             .chain(plan.sessions.into_iter().map(Change::Session));
-        self.model.apply(changes);
+        self.apply_changes(changes);
         let task = self.refresh_rows();
         self.pick(root);
         Outcome::task(Task::batch([task, self.reveal_current()]))
@@ -1045,7 +1122,7 @@ impl SessionTree {
             .iter()
             .map(|id| Change::SessionRemoved(*id))
             .chain(plan.folders.iter().map(|id| Change::FolderRemoved(*id)));
-        self.model.apply(changes);
+        self.apply_changes(changes);
         let task = self.refresh_rows();
         // Keep the keyboard where it was: on the row that took the deleted one's place.
         if let Some(index) = kept_index {
@@ -1188,9 +1265,32 @@ impl SessionTree {
 
     fn toolbar(&self) -> Element<'_, Message> {
         let connectable = self.selection.sessions(&self.rows).len();
+        let current = self.current_node();
+        let move_button = |glyph, name, direction| {
+            let enabled = current.is_some_and(|node| self.model.can_move(node, direction));
+            named_icon_button(
+                glyph,
+                name,
+                enabled.then_some(Message::MoveSibling(direction)),
+            )
+            .labelled(true)
+            .size(SMALL_TEXT_SIZE)
+            .padding([2.0, 6.0])
+            .style(button::secondary)
+        };
         row![
             small_button(strings::TREE_NEW_FOLDER, Some(Message::NewFolder)),
             small_button(strings::TREE_NEW_SESSION, Some(Message::NewSession)),
+            move_button(
+                strings::TREE_MOVE_UP_ICON,
+                strings::TREE_MOVE_UP,
+                Direction::Up
+            ),
+            move_button(
+                strings::TREE_MOVE_DOWN_ICON,
+                strings::TREE_MOVE_DOWN,
+                Direction::Down
+            ),
             small_button(strings::TREE_EXPAND_ALL, Some(Message::ExpandAll)),
             small_button(strings::TREE_COLLAPSE_ALL, Some(Message::CollapseAll)),
             small_button(
@@ -1674,8 +1774,7 @@ impl PanelHost<crate::app::Message> for SessionTree {
     }
 
     fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
-        // A hidden panel has no subscription (see `subscription`), so it stops reading the
-        // store; the watcher's queue is applied on the first tick after it is shown.
+        // A hidden panel keeps ticking (see `subscription`), so the store stays in step.
         self.visible = visible;
         Task::none()
     }
@@ -1694,6 +1793,14 @@ impl SessionTree {
     /// The search box's text, for tests outside this module.
     pub(crate) fn search_text(&self) -> &str {
         &self.search
+    }
+
+    /// Opens the stores under `data_dir`, watched every 20 ms, and loads them on the spot.
+    pub(crate) fn open_loaded(&mut self, data_dir: &Path) {
+        self.attach(data_dir, Duration::from_millis(20))
+            .expect("attach");
+        let snapshot = self.repo.as_ref().expect("repo").load_all().expect("load");
+        let _ = self.update(Message::Loaded(Arc::new(Ok(snapshot))));
     }
 }
 
@@ -1733,6 +1840,8 @@ mod tests {
     struct Harness {
         dir: tempfile::TempDir,
         tree: SessionTree,
+        /// The automation events the panel reported, in order.
+        events: Vec<Event>,
     }
 
     impl Harness {
@@ -1751,12 +1860,24 @@ mod tests {
             let snapshot = tree.repo.as_ref().expect("repo").load_all().expect("load");
             let _ = tree.update(Message::Loaded(Arc::new(Ok(snapshot))));
             let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut tree, true);
-            Self { dir, tree }
+            Self {
+                dir,
+                tree,
+                events: Vec::new(),
+            }
         }
 
-        /// Sends a message and returns the actions the app would route.
+        /// Sends a message and returns the actions the app would route, less the automation
+        /// events, which are collected in `events`.
         fn send(&mut self, message: Message) -> Vec<Action> {
-            self.tree.update(message).actions
+            let mut actions = Vec::new();
+            for action in self.tree.update(message).actions {
+                match action {
+                    Action::StoreChanged(events) => self.events.extend(events),
+                    other => actions.push(other),
+                }
+            }
+            actions
         }
 
         /// What another process would see: the stored entities.
@@ -2204,6 +2325,30 @@ mod tests {
     }
 
     #[test]
+    fn the_session_index_follows_the_store_and_is_withheld_when_the_copy_may_be_stale() {
+        let (lab, core, a, _) = lab_fixture();
+        assert!(
+            SessionTree::new().session_index().is_none(),
+            "no store is open"
+        );
+        let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
+        let index = h.tree.session_index().expect("loaded and shown");
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].name, "alpha");
+        assert_eq!(index[0].id, a.id);
+
+        let scripted = session("scripted", core.id, "10.9.9.9", &[]);
+        h.outside().save_session(&scripted).expect("outside save");
+        assert!(h.tick_until(|h| h.tree.session_index().is_some_and(|i| i.len() == 2)));
+
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, false);
+        assert!(
+            h.tree.session_index().is_none(),
+            "a hidden panel is not polling"
+        );
+    }
+
+    #[test]
     fn an_outside_rename_shows_up_and_folders_too() {
         let (lab, core, a, _) = lab_fixture();
         let mut h = Harness::new(&[lab.clone(), core], std::slice::from_ref(&a));
@@ -2216,27 +2361,200 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_panel_does_not_read_the_store_until_it_is_shown_again() {
+    fn a_hidden_panel_keeps_following_the_store_and_reporting_it() {
         let (lab, core, a, _) = lab_fixture();
         let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
         let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, false);
         assert_eq!(
             h.tree.subscription().units(),
-            0,
-            "a hidden panel listens to nothing"
+            1,
+            "a hidden panel only ticks"
         );
 
         let scripted = session("scripted", core.id, "10.9.9.9", &[]);
         h.outside().save_session(&scripted).expect("outside save");
-        std::thread::sleep(Duration::from_millis(150));
-        let _ = h.send(Message::Tick);
-        assert!(
-            !h.names().contains(&"    scripted".to_owned()),
-            "hidden: nothing applied"
+
+        assert!(h.tick_until(|h| h.names().contains(&"    scripted".to_owned())));
+        assert_eq!(
+            h.events,
+            [Event::SessionCreated {
+                session: scripted.id
+            }]
+        );
+    }
+
+    // ---- automation events ----
+
+    /// Ticks for a while after a change so a duplicate report would have time to arrive.
+    fn settle(h: &mut Harness) {
+        for _ in 0..15 {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = h.send(Message::Tick);
+        }
+    }
+
+    #[test]
+    fn renaming_in_the_panel_reports_one_update_even_though_the_watcher_sees_the_file() {
+        let (lab, core, a, b) = lab_fixture();
+        let mut h = Harness::new(&[lab, core], &[a.clone(), b]);
+
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        let _ = h.send(Message::Menu(MenuCommand::Rename));
+        let _ = h.send(Message::RenameChanged("alpha-2".into()));
+        let _ = h.send(Message::RenameSubmit);
+        settle(&mut h);
+
+        assert_eq!(h.events, [Event::SessionUpdated { session: a.id }]);
+    }
+
+    #[test]
+    fn creating_moving_and_duplicating_in_the_panel_are_reported_once_each() {
+        let (lab, core, a, _) = lab_fixture();
+        let elsewhere = folder("Elsewhere", None);
+        let mut h = Harness::new(
+            &[lab.clone(), core.clone(), elsewhere.clone()],
+            std::slice::from_ref(&a),
+        );
+        let known = [lab.id, core.id, elsewhere.id];
+
+        let _ = h.send(Message::NewFolder);
+        settle(&mut h);
+        let created = h
+            .stored()
+            .folders
+            .iter()
+            .map(|f| f.id)
+            .find(|id| !known.contains(id))
+            .expect("the new folder");
+        assert_eq!(h.events, [Event::FolderCreated { folder: created }]);
+
+        h.events.clear();
+        drag(
+            &mut h,
+            NodeId::Folder(core.id),
+            DropTarget::Node(NodeId::Folder(elsewhere.id)),
+        );
+        settle(&mut h);
+        assert_eq!(h.events, [Event::FolderUpdated { folder: core.id }]);
+
+        h.events.clear();
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        let _ = h.send(Message::Menu(MenuCommand::Duplicate));
+        settle(&mut h);
+        assert!(matches!(
+            h.events.as_slice(),
+            [Event::SessionCreated { .. }]
+        ));
+    }
+
+    #[test]
+    fn deleting_a_folder_reports_every_entity_removed_with_it() {
+        let (lab, core, a, b) = lab_fixture();
+        let mut h = Harness::new(&[lab.clone(), core.clone()], &[a.clone(), b.clone()]);
+
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::Menu(MenuCommand::Delete));
+        let _ = h.send(Message::DeleteConfirm);
+        settle(&mut h);
+
+        let mut reported = h.events.clone();
+        let mut expected = vec![
+            Event::SessionDeleted { session: a.id },
+            Event::SessionDeleted { session: b.id },
+            Event::FolderDeleted { folder: core.id },
+            Event::FolderDeleted { folder: lab.id },
+        ];
+        let key = |event: &Event| format!("{event:?}");
+        reported.sort_by_key(key);
+        expected.sort_by_key(key);
+        assert_eq!(reported, expected);
+    }
+
+    #[test]
+    fn outside_writes_are_reported_once_each_as_created_updated_and_deleted() {
+        let (lab, core, a, _) = lab_fixture();
+        let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
+
+        let scripted = session("scripted", core.id, "10.9.9.9", &[]);
+        h.outside().save_session(&scripted).expect("create");
+        assert!(h.tick_until(|h| !h.events.is_empty()));
+        settle(&mut h);
+        assert_eq!(
+            h.events,
+            [Event::SessionCreated {
+                session: scripted.id
+            }]
         );
 
-        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, true);
-        assert!(h.tick_until(|h| h.names().contains(&"    scripted".to_owned())));
+        h.events.clear();
+        h.outside()
+            .update_session(scripted.id, |s| s.name = "renamed".into())
+            .expect("update");
+        assert!(h.tick_until(|h| !h.events.is_empty()));
+        settle(&mut h);
+        assert_eq!(
+            h.events,
+            [Event::SessionUpdated {
+                session: scripted.id
+            }]
+        );
+
+        h.events.clear();
+        h.outside()
+            .delete(&model::DeletePlan {
+                sessions: vec![scripted.id],
+                folders: Vec::new(),
+            })
+            .expect("delete");
+        assert!(h.tick_until(|h| !h.events.is_empty()));
+        settle(&mut h);
+        assert_eq!(
+            h.events,
+            [Event::SessionDeleted {
+                session: scripted.id
+            }]
+        );
+    }
+
+    #[test]
+    fn rewriting_a_file_with_the_same_content_reports_nothing() {
+        let (lab, core, a, b) = lab_fixture();
+        let mut h = Harness::new(&[lab, core], &[a.clone(), b.clone()]);
+
+        h.outside()
+            .update_session(a.id, |_| {})
+            .expect("touch only");
+        h.outside()
+            .update_session(b.id, |s| s.tags = vec!["changed".into()])
+            .expect("real change");
+        assert!(h.tick_until(|h| !h.events.is_empty()));
+        settle(&mut h);
+
+        assert_eq!(h.events, [Event::SessionUpdated { session: b.id }]);
+    }
+
+    #[test]
+    fn a_thousand_outside_changes_are_all_reported() {
+        let (lab, core, a, _) = lab_fixture();
+        let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
+        let outside = h.outside();
+        let created: Vec<Session> = (0..1_000)
+            .map(|n| session(&format!("bulk-{n}"), core.id, "10.0.1.1", &[]))
+            .collect();
+        for session in &created {
+            outside.save_session(session).expect("save");
+        }
+
+        assert!(h.tick_until(|h| h.events.len() >= created.len()));
+        settle(&mut h);
+
+        let reported: HashSet<String> = h.events.iter().map(|e| format!("{e:?}")).collect();
+        let expected: HashSet<String> = created
+            .iter()
+            .map(|s| format!("{:?}", Event::SessionCreated { session: s.id }))
+            .collect();
+        assert_eq!(h.events.len(), 1_000);
+        assert_eq!(reported, expected);
     }
 
     #[test]
@@ -3219,6 +3537,150 @@ mod tests {
         assert!(h.tick_until(|h| h.tree.cut.is_none()));
     }
 
+    // ---- sibling order ----
+
+    /// Lab > alpha, bravo, charlie, none of them ordered yet.
+    fn order_fixture() -> (Harness, Session, Session, Session) {
+        let lab = folder("Lab", None);
+        let a = session("alpha", lab.id, "10.0.0.1", &[]);
+        let b = session("bravo", lab.id, "10.0.0.2", &[]);
+        let c = session("charlie", lab.id, "10.0.0.3", &[]);
+        let h = Harness::new(
+            std::slice::from_ref(&lab),
+            &[a.clone(), b.clone(), c.clone()],
+        );
+        (h, a, b, c)
+    }
+
+    fn stored_order(h: &Harness, session: &Session) -> Option<u32> {
+        h.stored()
+            .sessions
+            .iter()
+            .find(|s| s.id == session.id)
+            .expect("stored")
+            .order
+    }
+
+    #[test]
+    fn alt_down_moves_the_current_row_and_the_selection_follows() {
+        let (mut h, a, b, c) = order_fixture();
+        let _ = h.send(Message::Pressed(node_of(&b)));
+
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
+        settle(&mut h);
+
+        assert_eq!(h.names(), ["Lab", "  alpha", "  charlie", "  bravo"]);
+        assert_eq!(selected(&h), ["bravo"]);
+        assert_eq!(current(&h).as_deref(), Some("bravo"));
+        // The first move numbers every sibling.
+        assert_eq!(
+            [&a, &c, &b].map(|s| stored_order(&h, s)),
+            [Some(0), Some(1), Some(2)]
+        );
+        // Each is an update: nothing was created or deleted.
+        assert_eq!(h.events.len(), 3);
+        for s in [&a, &b, &c] {
+            assert!(h.events.contains(&Event::SessionUpdated { session: s.id }));
+        }
+    }
+
+    #[test]
+    fn a_later_move_writes_and_reports_only_the_two_that_swap() {
+        let (mut h, a, b, c) = order_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
+        settle(&mut h);
+        h.events.clear();
+
+        // The toolbar button does the same as the key.
+        let _ = h.send(Message::MoveSibling(Direction::Down));
+        settle(&mut h);
+
+        assert_eq!(h.names(), ["Lab", "  bravo", "  charlie", "  alpha"]);
+        assert_eq!(h.events.len(), 2, "{:?}", h.events);
+        assert!(h.events.contains(&Event::SessionUpdated { session: a.id }));
+        assert!(h.events.contains(&Event::SessionUpdated { session: c.id }));
+        assert_eq!(stored_order(&h, &b), Some(0), "bravo kept its number");
+    }
+
+    #[test]
+    fn alt_up_at_the_top_and_alt_down_at_the_bottom_do_nothing() {
+        let (mut h, a, b, c) = order_fixture();
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Up), SPAN));
+        let _ = h.send(Message::Pressed(node_of(&c)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
+        settle(&mut h);
+
+        assert_eq!(h.names(), ["Lab", "  alpha", "  bravo", "  charlie"]);
+        assert!(h.events.is_empty());
+        assert!(h.tree.notice.is_none());
+        for s in [&a, &b, &c] {
+            assert_eq!(stored_order(&h, s), None, "sessions keep their old look");
+        }
+    }
+
+    #[test]
+    fn a_session_does_not_move_above_the_folders_beside_it() {
+        let lab = folder("Lab", None);
+        let sub = folder("sub", Some(lab.id));
+        let a = session("alpha", lab.id, "h", &[]);
+        let mut h = Harness::new(&[lab, sub], std::slice::from_ref(&a));
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Up), SPAN));
+
+        assert_eq!(h.names(), ["Lab", "  sub", "  alpha"]);
+        assert!(h.events.is_empty());
+    }
+
+    #[test]
+    fn the_order_survives_a_reload_of_the_store() {
+        let (mut h, _, b, _) = order_fixture();
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Up), SPAN));
+
+        let stored = h.stored();
+        let mut fresh = TreeModel::default();
+        fresh.replace_all(stored.folders, stored.sessions);
+
+        let listed: Vec<String> = fresh
+            .rows()
+            .iter()
+            .filter_map(|row| fresh.name_of(row.node).map(str::to_owned))
+            .collect();
+        assert_eq!(listed, ["Lab", "bravo", "alpha", "charlie"]);
+    }
+
+    #[test]
+    fn a_move_refused_because_the_stored_order_changed_reloads_and_says_so() {
+        let (mut h, a, b, c) = order_fixture();
+        // A script orders charlie first, which the panel has not heard of yet.
+        let outside = h.outside();
+        outside
+            .update_session(c.id, |s| s.order = Some(0))
+            .expect("outside order");
+
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let outcome = key(&mut h, TreeKey::MoveSibling(Direction::Down));
+
+        assert!(
+            h.tree
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("changed elsewhere")),
+            "{:?}",
+            h.tree.notice
+        );
+        assert!(outcome.task.units() > 0, "the store is read again");
+        assert_eq!(stored_order(&h, &a), None, "nothing else was written");
+        assert_eq!(stored_order(&h, &b), None);
+        assert_eq!(stored_order(&h, &c), Some(0));
+        // The tree catches up with the outside edit.
+        assert!(h.tick_until(|h| h.names() == ["Lab", "  charlie", "  alpha", "  bravo"]));
+    }
+
     // ---- row cues beyond color (12-53) ----
 
     /// The row view of `node` drawn at 300 px wide, as pixels.
@@ -3462,6 +3924,18 @@ mod tests {
     }
 
     #[test]
+    fn moving_focus_to_the_workspace_unfocuses_the_search_box() {
+        use crate::panels::focus_probe::focus_round_trip;
+
+        let (h, ..) = move_fixture();
+        let (held, after) =
+            focus_round_trip::<crate::app::Message, _>(h.tree, crate::panels::Slot::Left);
+
+        assert_eq!(held, Some(named(SEARCH_ID)));
+        assert_eq!(after, None);
+    }
+
+    #[test]
     fn the_context_menu_strip_is_a_tab_stop_before_the_list() {
         let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
@@ -3605,29 +4079,29 @@ mod tests {
     #[test]
     fn the_toolbar_and_every_prompt_button_are_tab_stops() {
         // Nothing selected: New folder, New session, Expand all, Collapse all (Connect
-        // selected is disabled and skipped), the search box, the row list, the protocol list,
-        // the quick-connect input and Go.
+        // selected and both Move buttons are disabled and skipped), the search box, the row
+        // list, the protocol list, the quick-connect input and Go.
         let (mut h, _, _, _, a, _) = move_fixture();
         assert_eq!(tab_stops(h.tree.content()), 9);
 
-        // A selection enables Connect selected.
+        // A selection enables Connect selected, and alpha, first in its folder, can move down.
         let _ = h.send(Message::Pressed(node_of(&a)));
-        assert_eq!(tab_stops(h.tree.content()), 10);
+        assert_eq!(tab_stops(h.tree.content()), 11);
 
         // The menu strip adds its five commands and Close.
         let _ = key(&mut h, TreeKey::Menu);
-        assert_eq!(tab_stops(h.tree.content()), 16);
+        assert_eq!(tab_stops(h.tree.content()), 17);
         let _ = h.tree.update(Message::Cancel);
 
         // The delete prompt adds Delete and Cancel.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 12);
+        assert_eq!(tab_stops(h.tree.content()), 13);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.
         h.tree.notice = Some("notice".into());
-        assert_eq!(tab_stops(h.tree.content()), 11);
-        let _ = h.send(Message::SearchChanged("alpha".into()));
         assert_eq!(tab_stops(h.tree.content()), 12);
+        let _ = h.send(Message::SearchChanged("alpha".into()));
+        assert_eq!(tab_stops(h.tree.content()), 13);
     }
 }

@@ -2,7 +2,19 @@
 
 Audience: end users who run the same command on several terminal sessions at once
 
-The **Send to sessions** panel, docked at the bottom, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs. RDP and VNC tabs are not included
+The **Send to sessions** panel, docked at the bottom, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs, and VNC tabs, which receive keystrokes rather than lines. RDP tabs are not included
+
+## VNC tabs
+
+A VNC tab is listed with a `VNC` mark before its title. A send types into the remote desktop, as if on its keyboard:
+
+- Text is typed one character at a time with the keys of your keyboard layout, so it lands in whichever window has focus on the remote desktop. The line ending choice does not apply: a line is its text followed by one Enter press
+- In raw mode a `{key:NAME}` token presses that key (`{key:ctrl-c}` holds Ctrl, presses C and lets go)
+- A character that has no key, such as a control character other than Enter, Tab, Esc and Backspace or an emoji, is left out. The notice says how many, for example `1 character has no key and was not typed on VNC tabs`
+- Only a connected tab that is not view-only is a target. A VNC tab that is still connecting, asking about a server identity or password, or set to view only is listed with the reason, cannot be ticked and receives nothing
+- Because a send types into a desktop, the confirmation for a large send adds `VNC tabs receive typed keys` when a VNC tab is among the targets, and the threshold is the same as for terminals
+- A group can mix SSH and VNC sessions. Only VNC tabs of saved sessions can be saved in a group
+- A send of more than about 1000 characters is refused by a VNC tab as a whole and counted as not delivered
 
 ## Quickstart: run a command on three switches
 
@@ -24,6 +36,8 @@ The **Send to sessions** panel, docked at the bottom, has one input box that sen
 
 Each tab row has an **Exclude** box. An excluded tab never receives a send, whatever the target, until you untick it
 
+While at least one **Select** box is ticked or a group is chosen, every tab that would receive a send shows a `»` after its title in the tab bar. Hover over it to read `Receives lines from the send panel`. The other targets do not mark tabs
+
 A send reaches only connected tabs. If some tabs are disconnected or their input queue is full, the notice reads, for example, `Sent to 2 sessions; 1 not connected or busy`
 
 ## Send modes
@@ -31,20 +45,45 @@ A send reaches only connected tabs. If some tabs are disconnected or their input
 | Setting | Effect |
 | --- | --- |
 | Line (default) | The text followed by a line ending, as if typed and Enter pressed. The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
-| Raw keys | The text exactly as typed, with no ending, so it reaches the program as key input without completing a line |
+| Raw keys | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
 
-The line ending choice is remembered between runs
+The line ending choice is remembered between runs. **Line ending of sent lines** under **Panels and sending** in [Settings](settings.md#settings-screen) sets the same choice
+
+### Keys in raw mode
+
+In raw mode a row of buttons under the input adds the common keys: **Esc**, **Tab**, **Ctrl+C**, **Ctrl+D**, **Ctrl+Z**, **Up**, **Down** and **Enter**. A button adds its token to the end of what is typed, not at the cursor. You can also type a token yourself:
+
+| Text | Sends |
+| --- | --- |
+| `{key:ctrl-c}` | Ctrl+C (any letter, `ctrl-a` to `ctrl-z`) |
+| `{key:f5}` | F5 (`f1` to `f12`) |
+| `{key:up}` | Up arrow. Also `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete`, `backspace`, `enter`, `tab`, `esc`, `space` |
+| `{{` and `}}` | A literal `{` and `}` |
+
+For example `q{key:enter}` quits a pager and presses Enter. Any other `{` or `}` is an error: the panel shows what is wrong and at which position, and **Send** stays disabled until the text is fixed. Nothing is sent partly. Line mode and scripts do not read tokens, so braces there are sent as typed
 
 ## Groups
 
 1. Choose the targets you want, type a name in **Group name**, and choose **Save target as group**
-2. The group appears in the target list as `Group: name`. **Delete group** removes it
+2. The group appears in the target list as `Group: name`
 
 A group holds saved sessions, not tabs, so it finds its members again in later runs. Only tabs of saved sessions can be saved in a group: tabs from quick connect are left out, and saving fails if none of the targets is a saved session. Groups are stored one file per group in `broadcast-groups` in the data folder
 
+### Change a group
+
+With a group chosen, a **Manage group** row appears:
+
+| Control | Effect |
+| --- | --- |
+| New group name and **Rename** | Gives the group a new name. A name is not empty, at most 64 characters and different from every other group, ignoring upper and lower case |
+| **Use selected tabs as members** | Replaces the members with the saved sessions of the tabs whose **Select** box is ticked. Selected tabs from quick connect have no saved session and are left out; the notice says how many. Nothing changes if no selected tab has a saved session |
+| **Delete group** | Removes the group |
+
+A group whose sessions are all closed still appears in the list and can be changed
+
 ## Confirmation for large sends
 
-A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** and **Cancel**. The threshold is `confirm_threshold` in `command-panel.toml` in the config folder; there is no setting for it in the window
+A send to more than 5 sessions asks first: `Send to N sessions?` with **Send** and **Cancel**. Change the threshold with **Ask before sending to more than** under **Panels and sending** in [Settings](settings.md#settings-screen), a whole number from 1 to 1000. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
 
 ## History
 
@@ -74,6 +113,9 @@ Scripts can do the same through the `broadcast.send` call of the [automation API
 | --- | --- | --- |
 | "No session tabs are open" | No terminal session is open | Connect to sessions first |
 | "No session to send to" | The target resolves to no connected tab, or all are excluded | Check the target, the **Exclude** boxes, and that the tabs are connected |
-| "Give the group a name first" | **Save target as group** with an empty name | Type a name |
+| "Give the group a name first" | **Save target as group** or **Rename** with an empty name | Type a name |
+| "Another group already has that name" | The name matches another group | Pick a different name |
+| "Select tabs of saved sessions first; the group keeps its members" | **Use selected tabs as members** with no selected tab from a saved session | Tick **Select** on tabs of saved sessions |
+| An error message under the input in raw mode | A `{` or `}` is not part of a `{key:NAME}` token | Fix the text, or write `{{` or `}}` for a literal brace |
 | "Only tabs of saved sessions can be saved in a group; none of the targets is one" | Every target came from quick connect | Save those hosts as sessions first |
 | "The send panel's settings could not be read or saved" | `command-panel.toml` is unreadable or the folder is not writable | Check the config folder |

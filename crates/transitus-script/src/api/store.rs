@@ -13,6 +13,9 @@ use super::events::Events;
 use super::model::{ButtonBarSummary, Event, Folder, ProfileKind, ProfileSummary, Session};
 use super::policy::SessionPolicy;
 use super::request::CreateSessionRequest;
+use super::validators::ProfileValidators;
+
+mod profiles;
 
 /// Rotating backups kept per entity, the same as the GUI's stores.
 const MAX_BACKUPS: usize = 5;
@@ -26,18 +29,29 @@ pub struct ApiStore {
     sessions: TypedStore<domain::Session>,
     folders: TypedStore<domain::Folder>,
     policy: SessionPolicy,
+    validators: ProfileValidators,
     events: Events,
 }
 
 impl ApiStore {
+    /// The store with the profile checks of `transitus-core` only; see
+    /// [`with_profile_validators`](Self::with_profile_validators).
     pub fn open(data_root: &Path, policy: SessionPolicy, events: Events) -> Result<Self, ApiError> {
         Ok(Self {
             root: data_root.to_owned(),
             sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
             folders: TypedStore::open(data_root, MAX_BACKUPS)?,
             policy,
+            validators: ProfileValidators::default(),
             events,
         })
+    }
+
+    /// Makes profile writes pass `validators` before anything is stored.
+    #[must_use]
+    pub fn with_profile_validators(mut self, validators: ProfileValidators) -> Self {
+        self.validators = validators;
+        self
     }
 
     pub fn events(&self) -> &Events {
@@ -72,7 +86,7 @@ impl ApiStore {
         self.policy.check(None, &session)?;
         self.load_folder(session.folder)?;
         self.sessions.save(&session)?;
-        self.events.publish(Event::SessionCreated {
+        self.announce(Event::SessionCreated {
             session: session.id,
         });
         Ok(session.into())
@@ -81,14 +95,16 @@ impl ApiStore {
     pub fn update_session(&self, session: Session) -> Result<Session, ApiError> {
         let previous = self.load_session(session.id)?;
         let mut next = session.into_domain();
+        // The API does not carry these two, so an update keeps what the GUI stored.
+        next.terminal = previous.terminal.clone();
+        next.order = previous.order;
         next.name = valid_name(next.name)?;
         self.policy.check(Some(&previous), &next)?;
         if next.folder != previous.folder {
             self.load_folder(next.folder)?;
         }
         self.sessions.save(&next)?;
-        self.events
-            .publish(Event::SessionUpdated { session: next.id });
+        self.announce(Event::SessionUpdated { session: next.id });
         Ok(next.into())
     }
 
@@ -97,14 +113,14 @@ impl ApiStore {
         self.load_folder(folder)?;
         session.folder = folder;
         self.sessions.save(&session)?;
-        self.events.publish(Event::SessionUpdated { session: id });
+        self.announce(Event::SessionUpdated { session: id });
         Ok(session.into())
     }
 
     pub fn delete_session(&self, id: SessionId) -> Result<(), ApiError> {
         self.load_session(id)?;
         self.sessions.delete(id)?;
-        self.events.publish(Event::SessionDeleted { session: id });
+        self.announce(Event::SessionDeleted { session: id });
         Ok(())
     }
 
@@ -133,8 +149,7 @@ impl ApiStore {
             order: None,
         };
         self.folders.save(&folder)?;
-        self.events
-            .publish(Event::FolderCreated { folder: folder.id });
+        self.announce(Event::FolderCreated { folder: folder.id });
         Ok(folder.into())
     }
 
@@ -142,7 +157,7 @@ impl ApiStore {
         let mut folder = self.load_folder(id)?;
         folder.name = valid_name(name)?;
         self.folders.save(&folder)?;
-        self.events.publish(Event::FolderUpdated { folder: id });
+        self.announce(Event::FolderUpdated { folder: id });
         Ok(folder.into())
     }
 
@@ -171,7 +186,7 @@ impl ApiStore {
         }
         folder.parent = parent;
         self.folders.save(&folder)?;
-        self.events.publish(Event::FolderUpdated { folder: id });
+        self.announce(Event::FolderUpdated { folder: id });
         Ok(folder.into())
     }
 
@@ -186,7 +201,7 @@ impl ApiStore {
             return Err(ApiError::invalid("the folder is not empty"));
         }
         self.folders.delete(id)?;
-        self.events.publish(Event::FolderDeleted { folder: id });
+        self.announce(Event::FolderDeleted { folder: id });
         Ok(())
     }
 
@@ -196,6 +211,7 @@ impl ApiStore {
             ProfileKind::Highlight => self.summaries::<HighlightProfile>(|p| (p.id.0, &p.name))?,
             ProfileKind::Keepalive => self.summaries::<KeepaliveProfile>(|p| (p.id.0, &p.name))?,
             ProfileKind::SshConfig => self.summaries::<SshConfigProfile>(|p| (p.id.0, &p.name))?,
+            ProfileKind::ButtonBar => self.summaries::<ButtonBar>(|p| (p.id.0, &p.name))?,
         };
         profiles.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         Ok(profiles)
@@ -226,6 +242,11 @@ impl ApiStore {
                 }
             })
             .collect())
+    }
+
+    /// Publishes the event for a write that just landed on disk.
+    fn announce(&self, event: Event) {
+        self.events.publish_write(&self.root, event);
     }
 
     fn load_session(&self, id: SessionId) -> Result<domain::Session, ApiError> {

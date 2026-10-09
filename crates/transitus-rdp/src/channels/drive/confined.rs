@@ -21,6 +21,7 @@ use std::fs::Metadata;
 
 use ironrdp_rdpdr::pdu::efs::NtStatus;
 
+use super::volume::VolumeSpace;
 use super::{OBJECT_NAME_INVALID, OBJECT_PATH_NOT_FOUND, plain_name, status};
 
 #[cfg(target_os = "linux")]
@@ -62,7 +63,7 @@ mod fd {
     use rustix::fs::{AtFlags, Dir, Mode, OFlags, ResolveFlags};
     use rustix::io::Errno;
 
-    use super::{Entry, OBJECT_PATH_NOT_FOUND, plain_names, status};
+    use super::{Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, plain_names, status};
 
     /// How every folder is opened: never through a link (`ENOTDIR` for a link as the last
     /// name, `ELOOP` before it), never inherited by child processes.
@@ -105,6 +106,15 @@ mod fd {
 
         pub(crate) fn path(&self) -> &Path {
             &self.path
+        }
+
+        /// The space of the volume the held folder is on (`fstatvfs`, no path involved).
+        pub(crate) fn volume_space(&self) -> Option<VolumeSpace> {
+            let stat = rustix::fs::fstatvfs(&self.dir).ok()?;
+            VolumeSpace::probed(
+                stat.f_blocks.saturating_mul(stat.f_frsize),
+                stat.f_bavail.saturating_mul(stat.f_frsize),
+            )
         }
 
         /// Where the plain names `parts` lead. A link anywhere before the last name is
@@ -312,7 +322,7 @@ mod handle {
     };
 
     use super::super::windows::{self, open_at};
-    use super::{Entry, OBJECT_PATH_NOT_FOUND, plain_names, status};
+    use super::{Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, plain_names, status};
 
     /// A folder on the way: only passed through.
     const WALK: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
@@ -349,6 +359,12 @@ mod handle {
 
         pub(crate) fn path(&self) -> &Path {
             &self.path
+        }
+
+        /// The space of the volume the held folder is on (through its handle, no path).
+        pub(crate) fn volume_space(&self) -> Option<VolumeSpace> {
+            let (total, free) = windows::volume_bytes(&self.dir).ok()?;
+            VolumeSpace::probed(total, free)
         }
 
         /// Where the plain names `parts` lead. A link (symbolic link, junction, mount point)
@@ -533,7 +549,7 @@ mod path {
 
     use ironrdp_rdpdr::pdu::efs::NtStatus;
 
-    use super::{Entry, OBJECT_PATH_NOT_FOUND, plain_names, status};
+    use super::{Entry, OBJECT_PATH_NOT_FOUND, VolumeSpace, plain_names, status};
 
     /// The shared folder: every server path is resolved inside it.
     #[derive(Debug)]
@@ -559,6 +575,11 @@ mod path {
 
         pub(crate) fn path(&self) -> &Path {
             &self.path
+        }
+
+        /// No volume probe on this platform: the drive reports its fixed size.
+        pub(crate) fn volume_space(&self) -> Option<VolumeSpace> {
+            None
         }
 
         /// Where the plain names `parts` lead. Anything that resolves outside the folder, or

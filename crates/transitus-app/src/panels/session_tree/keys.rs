@@ -20,6 +20,7 @@
 //! | Up, Down, Home, End | move the current row and select only it |
 //! | Shift + the above | move the current row and extend the selection from the anchor |
 //! | Ctrl + the above | move the current row, leave the selection alone |
+//! | Alt + Up, Alt + Down | move the current row up or down among its siblings (stored; no repeat) |
 //! | Left | collapse an expanded folder, otherwise go to the parent folder |
 //! | Right | expand a collapsed folder, otherwise go to its first child |
 //! | Space | toggle the current row in the selection |
@@ -50,7 +51,7 @@ use iced::{
     mouse, window,
 };
 
-use super::model::Step;
+use super::model::{Direction, Step};
 use crate::widgets::key_button::{
     ActivationKey, FOCUS_RING_WIDTH, KeyOutcome, KeyState, is_pointer_press,
 };
@@ -73,6 +74,8 @@ pub enum Reach {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeKey {
     Move(Step, Reach),
+    /// Alt+Up, Alt+Down: swap the current row with its neighbour.
+    MoveSibling(Direction),
     /// Left.
     Collapse,
     /// Right.
@@ -93,6 +96,14 @@ impl TreeKey {
     /// shortcuts and are never ours; Ctrl is the "primary" modifier (`Modifiers::command`).
     pub fn from_press(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<Self> {
         use keyboard::Key::{Character, Named as N};
+        // Alt alone with Up or Down reorders; every other Alt chord belongs to the shortcuts.
+        if modifiers == keyboard::Modifiers::ALT {
+            return match key {
+                N(Named::ArrowUp) => Some(Self::MoveSibling(Direction::Up)),
+                N(Named::ArrowDown) => Some(Self::MoveSibling(Direction::Down)),
+                _ => None,
+            };
+        }
         if modifiers.alt() || (modifiers.logo() && !modifiers.command()) {
             return None;
         }
@@ -588,6 +599,14 @@ mod tests {
             step(Step::Up, Reach::Focus)
         );
         assert_eq!(
+            map(named_key(Named::ArrowUp), Modifiers::ALT),
+            Some(TreeKey::MoveSibling(Direction::Up))
+        );
+        assert_eq!(
+            map(named_key(Named::ArrowDown), Modifiers::ALT),
+            Some(TreeKey::MoveSibling(Direction::Down))
+        );
+        assert_eq!(
             map(named_key(Named::ArrowLeft), none),
             Some(TreeKey::Collapse)
         );
@@ -635,17 +654,31 @@ mod tests {
         assert_eq!(map(Key::Character("x".into()), none), None, "a plain x");
         assert_eq!(map(Key::Character("v".into()), none), None, "a plain v");
         assert_eq!(map(Key::Character("a".into()), Modifiers::COMMAND), None);
-        // Alt chords (Ctrl+Alt+arrows move panel focus) and unrelated modified keys.
-        for key in [Named::ArrowUp, Named::ArrowLeft, Named::Enter, Named::F2] {
+        // Alt chords (Ctrl+Alt+arrows move panel focus, Alt+Shift+arrows move tile focus) and
+        // unrelated modified keys. Only Alt+Up and Alt+Down are the tree's.
+        for key in [Named::ArrowLeft, Named::Enter, Named::F2] {
             assert_eq!(
                 map(named_key(key), Modifiers::ALT),
                 None,
                 "Alt+{key:?} is a shortcut"
             );
+        }
+        for key in [
+            Named::ArrowUp,
+            Named::ArrowDown,
+            Named::ArrowLeft,
+            Named::Enter,
+            Named::F2,
+        ] {
             assert_eq!(
                 map(named_key(key), Modifiers::COMMAND | Modifiers::ALT),
                 None,
                 "Ctrl+Alt+{key:?} is a shortcut"
+            );
+            assert_eq!(
+                map(named_key(key), Modifiers::SHIFT | Modifiers::ALT),
+                None,
+                "Alt+Shift+{key:?} is a shortcut"
             );
         }
         assert_eq!(map(named_key(Named::Delete), Modifiers::SHIFT), None);
@@ -667,6 +700,7 @@ mod tests {
         assert!(TreeKey::Collapse.repeats());
         assert!(TreeKey::Expand.repeats());
         for key in [
+            TreeKey::MoveSibling(Direction::Down),
             TreeKey::ToggleSelect,
             TreeKey::Open,
             TreeKey::Rename,

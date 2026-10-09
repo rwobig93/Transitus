@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use serde_json::json;
-use transitus_core::settings::TimeWindow;
+use transitus_core::settings::{TimeWindow, Weekday};
 
 use super::*;
 use crate::check::ReleaseSource;
@@ -362,7 +362,7 @@ impl TestClock {
     fn new() -> Self {
         Self {
             offset: Mutex::new(Duration::ZERO),
-            local: Mutex::new(WallClock::new(12, 0).expect("noon")),
+            local: Mutex::new(WallClock::at(Weekday::Wednesday, 12, 0).expect("noon")),
         }
     }
 

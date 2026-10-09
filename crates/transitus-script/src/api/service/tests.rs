@@ -10,6 +10,9 @@ use transitus_core::storage::TypedStore;
 use super::*;
 use crate::api::model::{Event, ScreenText, Session, TabId, TabInfo};
 use crate::api::request::WaitPattern;
+use crate::api::validators::ProfileValidators;
+
+mod profiles;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
 #[derive(Default)]
@@ -18,9 +21,14 @@ struct FakeHost {
     broadcasts: Mutex<Vec<(SendTarget<TabId>, Vec<u8>)>>,
     vault: Vec<CredentialRef>,
     secret_reads: AtomicUsize,
+    validators: ProfileValidators,
 }
 
 impl Host for FakeHost {
+    fn profile_validators(&self) -> ProfileValidators {
+        self.validators.clone()
+    }
+
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -140,6 +148,107 @@ async fn a_session_created_through_the_api_is_exactly_what_the_gui_store_reads_b
 }
 
 #[tokio::test]
+async fn plain_tables_with_every_protocol_setting_are_stored_and_read_back_unchanged() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+    let protocols = [
+        json!({
+            "protocol": "Ssh", "host": "10.0.0.1", "port": 22, "auth_method": "PublicKey",
+            "transfer_mode": "SftpWithScpFallback",
+            "proxy": { "kind": "Socks", "value": {
+                "host": "p", "port": 1080, "credential": null, "username": "ops", "version": "v4a"
+            } },
+            "options": {
+                "forwards": [{ "kind": "dynamic", "bind_port": 1080, "socks_auth_required": true }],
+                "agent_forwarding": true,
+                "x11": { "mode": "trusted", "screen": 1 },
+                "algorithm_override": { "kex": ["curve25519-sha256"], "allow_legacy": true },
+                "delegate_credentials": true
+            }
+        }),
+        json!({
+            "protocol": "Rdp", "host": "desk", "port": 3389, "security": "TlsOnly",
+            "display": { "monitors": { "on_monitors": true, "left_out": ["DISPLAY2"], "span": true } },
+            "channels": { "clipboard": "Both", "drive": { "path": "/share", "read_only": true } }
+        }),
+        json!({
+            "protocol": "Vnc", "host": "kvm", "port": 5900,
+            "display": { "security": "Ra2", "view_only": true, "scale": "Fit" }
+        }),
+    ];
+
+    for protocol in protocols {
+        let created = f
+            .call(
+                "sessions.create",
+                json!({ "name": "s", "folder": folder["id"], "protocol": protocol }),
+            )
+            .await
+            .expect("create");
+        let read = f
+            .call("sessions.get", json!({ "id": created["id"] }))
+            .await
+            .expect("get");
+
+        assert!(
+            holds_everything_sent(&read["protocol"], &protocol),
+            "{read} lost part of {protocol}"
+        );
+    }
+}
+
+/// Whether `actual` has every object key of `sent` (to any depth) with the same value.
+fn holds_everything_sent(actual: &Value, sent: &Value) -> bool {
+    match (actual, sent) {
+        (Value::Object(actual), Value::Object(sent)) => sent.iter().all(|(key, sent)| {
+            actual
+                .get(key)
+                .is_some_and(|actual| holds_everything_sent(actual, sent))
+        }),
+        (Value::Array(actual), Value::Array(sent)) => {
+            actual.len() == sent.len()
+                && actual
+                    .iter()
+                    .zip(sent)
+                    .all(|(actual, sent)| holds_everything_sent(actual, sent))
+        }
+        _ => actual == sent,
+    }
+}
+
+#[tokio::test]
+async fn an_update_keeps_the_terminal_settings_and_order_the_gui_stored() {
+    let f = fixture();
+    let folder = f.folder("Lab", None).await;
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "sw", "folder": folder["id"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("create");
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let gui_store = TypedStore::<domain::Session>::open(f.dir.path(), 1).expect("store");
+    let mut stored = gui_store.load(id).expect("load").into_value();
+    stored.terminal.logging = domain::SessionLogging::On;
+    stored.terminal.color_profile = Some(domain::ColorProfileId::random());
+    stored.order = Some(4);
+    gui_store.save(&stored).expect("save");
+
+    let mut renamed = created.clone();
+    renamed["name"] = json!("sw-renamed");
+    f.call("sessions.update", json!({ "session": renamed }))
+        .await
+        .expect("update");
+
+    let after = f.api.store().session(id).expect("session");
+    assert_eq!(after.name, "sw-renamed");
+    let after = gui_store.load(id).expect("load").into_value();
+    assert_eq!(after.terminal, stored.terminal);
+    assert_eq!(after.order, Some(4));
+}
+
+#[tokio::test]
 async fn writes_publish_events_carrying_ids_only() {
     let f = fixture();
     let mut events = f.api.events().subscribe();
@@ -218,6 +327,113 @@ async fn an_update_cannot_change_a_field_the_admin_policy_locks() {
     let session_id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
     let stored = f.api.store().session(session_id).expect("stored");
     assert_eq!(stored.protocol.proxy(), None);
+}
+
+#[tokio::test]
+async fn forbidding_ssh_forwarding_rejects_creating_and_updating_sessions_that_use_it() {
+    let locked = LockedFields {
+        ssh_agent_forwarding: true,
+        ssh_port_forwarding: true,
+        ..LockedFields::default()
+    };
+    let f = fixture_with(locked, FakeHost::default());
+    let folder = f.folder("Lab", None).await;
+    let with_options = |options: Value| {
+        let mut protocol = ssh_protocol();
+        protocol["options"] = options;
+        protocol
+    };
+
+    let refused = f
+        .call(
+            "sessions.create",
+            json!({
+                "name": "sw",
+                "folder": folder["id"],
+                "protocol": with_options(json!({ "agent_forwarding": true })),
+            }),
+        )
+        .await
+        .expect_err("locked");
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+    assert_eq!(
+        refused.message,
+        "SSH agent forwarding is locked by the administrator policy"
+    );
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "sw", "folder": folder["id"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("a session without forwarding is accepted");
+    let mut forwarded = created.clone();
+    forwarded["protocol"] = with_options(json!({ "forwards": [{
+        "kind": "local",
+        "bind_port": 8080,
+        "remote_host": "db",
+        "remote_port": 5432
+    }] }));
+    let err = f
+        .call("sessions.update", json!({ "session": forwarded }))
+        .await
+        .expect_err("locked");
+    assert_eq!(err.kind, ErrorKind::PermissionDenied);
+    assert_eq!(
+        err.message,
+        "SSH port forwarding is locked by the administrator policy"
+    );
+}
+
+#[tokio::test]
+async fn forbidding_rdp_without_nla_rejects_saving_a_tls_only_session() {
+    let locked = LockedFields {
+        rdp_allow_tls_only: true,
+        ..LockedFields::default()
+    };
+    let f = fixture_with(locked, FakeHost::default());
+    let folder = f.folder("Lab", None).await;
+    let rdp = |security: &str| {
+        json!({
+            "protocol": "Rdp",
+            "host": "desk.example",
+            "port": 3389,
+            "display": {},
+            "credential": null,
+            "proxy": null,
+            "security": security,
+            "reconnect_attempts": 5
+        })
+    };
+
+    let refused = f
+        .call(
+            "sessions.create",
+            json!({ "name": "desk", "folder": folder["id"], "protocol": rdp("TlsOnly") }),
+        )
+        .await
+        .expect_err("locked");
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+    assert_eq!(
+        refused.message,
+        "RDP without NLA is locked by the administrator policy"
+    );
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "desk", "folder": folder["id"], "protocol": rdp("Nla") }),
+        )
+        .await
+        .expect("NLA is always allowed");
+    let mut downgraded = created.clone();
+    downgraded["protocol"]["security"] = json!("TlsOnly");
+    let err = f
+        .call("sessions.update", json!({ "session": downgraded }))
+        .await
+        .expect_err("locked");
+    assert_eq!(err.kind, ErrorKind::PermissionDenied);
 }
 
 #[tokio::test]

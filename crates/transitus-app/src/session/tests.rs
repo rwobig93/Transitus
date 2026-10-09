@@ -8,13 +8,15 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transitus_core::model::{
     DataBits, FlowControl, FolderId, Parity, ProtocolConfig, ProxyRef, SerialSessionConfig,
-    Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits, TelnetSessionConfig,
-    TerminalSettings, TransferMode,
+    Session, SessionId, SshAuthMethod, SshConfigProfileId, SshSessionConfig, StopBits,
+    TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::ProxyMode;
+use transitus_core::storage::TypedStore;
 use transitus_proto::lifecycle::{ReconnectPolicy, TaskProbe};
 use transitus_proto::transport::ConnectTarget;
 use transitus_serial::fake::FakeBackend;
+use transitus_ssh::profile::{AlgorithmPolicy, LEGACY_NETWORK_GEAR_PROFILE_ID};
 use transitus_ssh::resources::{Resource, ResourceProbe};
 use transitus_ssh::transfer::{
     EnqueueError, TransferJob, TransferProtocol, TransferRequest, TransferState,
@@ -31,14 +33,22 @@ use super::test_support::{
     wait_until,
 };
 use super::transports::{
-    AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts, SystemConnector,
+    AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, Connector, Launch, SerialPorts,
+    SystemConnector,
 };
 use super::{Message, Sessions};
 use crate::app;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
-use crate::panels::sftp_panel::{SftpHost, SftpKey, SftpPanel};
+use crate::panels::sftp_panel::{
+    Message as PanelMessage, SftpHost, SftpKey, SftpPanel, Side, run_effect,
+};
 use crate::panels::{PanelId, Panels};
+use crate::strings;
 use crate::workspace::{self, Content, TabId};
+
+mod forward_policy;
+mod keepalive;
+mod ssh_options;
 
 const SERIAL_PORT: &str = "COM-TEST";
 
@@ -46,6 +56,15 @@ fn system(
     verifier: Arc<dyn HostKeyVerifier>,
     hub: PromptHub,
     ports: FakeBackend,
+) -> SystemConnector {
+    system_with(verifier, hub, ports, AlgorithmRules::default())
+}
+
+fn system_with(
+    verifier: Arc<dyn HostKeyVerifier>,
+    hub: PromptHub,
+    ports: FakeBackend,
+    rules: AlgorithmRules,
 ) -> SystemConnector {
     SystemConnector {
         env: ConnectEnv {
@@ -55,11 +74,13 @@ fn system(
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
+                unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
             },
             serial_ports: SerialPorts::Fake(ports),
             chain_probe: ResourceProbe::new(),
+            rules,
         },
     }
 }
@@ -67,11 +88,19 @@ fn system(
 /// A harness connecting for real: SSH to `server` (password prompts answered), Telnet and the
 /// fake serial port.
 fn system_harness(server_key: Option<&SshServer>, ports: FakeBackend) -> Harness {
+    system_harness_with(server_key, ports, AlgorithmRules::default())
+}
+
+fn system_harness_with(
+    server_key: Option<&SshServer>,
+    ports: FakeBackend,
+    rules: AlgorithmRules,
+) -> Harness {
     let (hub, rx) = PromptHub::new();
     let verifier: Arc<dyn HostKeyVerifier> = Arc::new(PinnedHostKeys::new(
         server_key.map(|server| server.host_key.clone()),
     ));
-    Harness::new(system(verifier, hub, ports)).answering(rx, Some(SSH_PASSWORD))
+    Harness::new(system_with(verifier, hub, ports, rules)).answering(rx, Some(SSH_PASSWORD))
 }
 
 fn quick(protocol: QuickProtocol, port: u16) -> ConnectSpec {
@@ -117,6 +146,7 @@ fn serial_spec() -> ConnectSpec {
         &session,
         &HashMap::<SessionId, Session>::new(),
         &ProxyMode::System,
+        false,
     )
     .expect("serial spec")
 }
@@ -380,7 +410,7 @@ async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
     let target = saved("inner", ssh_config(port, Some(ProxyRef::Session(jump.id))));
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System)
+    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System, false)
         .expect("chain")
         .with_username("alice");
     let mut h = system_harness(Some(&server), FakeBackend::new());
@@ -410,6 +440,131 @@ async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
     wait_until(|| h.windows.live_tracker().live() == 0).await;
 }
 
+// ---- Admin policy on algorithm profiles ----
+
+/// A saved SSH session on `port` that picks `profile` (`None` is the default).
+fn spec_with_profile(port: u16, profile: Option<SshConfigProfileId>) -> ConnectSpec {
+    let config = ProtocolConfig::Ssh(SshSessionConfig {
+        host: "127.0.0.1".into(),
+        port,
+        auth_method: SshAuthMethod::Password,
+        algorithm_profile: profile,
+        ..Default::default()
+    });
+    ConnectSpec::from_session(
+        &saved("router", config),
+        &HashMap::<SessionId, Session>::new(),
+        &ProxyMode::System,
+        false,
+    )
+    .expect("spec")
+    .with_username("alice")
+}
+
+fn rules(policy: AlgorithmPolicy) -> AlgorithmRules {
+    AlgorithmRules {
+        profiles: policy,
+        ..AlgorithmRules::default()
+    }
+}
+
+/// The text of why `spec` did not start, or `None` when it connected.
+async fn refusal(server: &SshServer, rules: AlgorithmRules, spec: ConnectSpec) -> Option<String> {
+    let mut h = system_harness_with(Some(server), FakeBackend::new(), rules);
+    let tab = connect(&mut h, spec);
+    match state(&h, tab) {
+        ConnectionState::Disconnected(reason) => Some(reason.text()),
+        _ => {
+            states_until(&mut h, tab, is_connected).await;
+            close_tab(&mut h, tab);
+            None
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_forbidding_legacy_algorithms_refuses_a_legacy_profile_but_not_modern() {
+    let server = SshServer::start().await;
+    let port = server.addr.port();
+    let policy = || {
+        rules(AlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: None,
+        })
+    };
+
+    let refused = refusal(
+        &server,
+        policy(),
+        spec_with_profile(port, Some(LEGACY_NETWORK_GEAR_PROFILE_ID)),
+    )
+    .await
+    .expect("the legacy profile is refused");
+    assert!(
+        refused.contains("forbids legacy SSH algorithms")
+            && refused.contains("Legacy network gear"),
+        "{refused}"
+    );
+
+    assert_eq!(
+        refusal(&server, policy(), spec_with_profile(port, None)).await,
+        None,
+        "Modern still connects"
+    );
+    assert_eq!(
+        refusal(
+            &server,
+            AlgorithmRules::default(),
+            spec_with_profile(port, Some(LEGACY_NETWORK_GEAR_PROFILE_ID))
+        )
+        .await,
+        None,
+        "without the policy the legacy profile connects"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_outside_the_allowed_list_is_refused_and_a_listed_one_connects() {
+    let server = SshServer::start().await;
+    let port = server.addr.port();
+    let only_legacy = || {
+        rules(AlgorithmPolicy {
+            forbid_legacy: false,
+            allowed_profiles: Some(vec![LEGACY_NETWORK_GEAR_PROFILE_ID]),
+        })
+    };
+
+    let refused = refusal(&server, only_legacy(), spec_with_profile(port, None))
+        .await
+        .expect("Modern is not listed");
+    assert!(
+        refused.contains("does not allow SSH algorithm profile") && refused.contains("Modern"),
+        "{refused}"
+    );
+
+    assert_eq!(
+        refusal(
+            &server,
+            only_legacy(),
+            spec_with_profile(port, Some(LEGACY_NETWORK_GEAR_PROFILE_ID))
+        )
+        .await,
+        None,
+        "a listed profile connects"
+    );
+
+    let none_allowed = rules(AlgorithmPolicy {
+        forbid_legacy: false,
+        allowed_profiles: Some(Vec::new()),
+    });
+    assert!(
+        refusal(&server, none_allowed, spec_with_profile(port, None))
+            .await
+            .is_some(),
+        "an empty list refuses every profile"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
     let ssh = SshServer::start().await;
@@ -427,7 +582,8 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
     );
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let spec = ConnectSpec::from_session(&target, &store, &ProxyMode::System).expect("chain");
+    let spec =
+        ConnectSpec::from_session(&target, &store, &ProxyMode::System, false).expect("chain");
     assert!(spec.needs_username(), "the jump host needs a login");
     let mut h = system_harness(Some(&ssh), FakeBackend::new());
 
@@ -458,6 +614,113 @@ impl Connector for Recording {
             None,
         ))
     }
+}
+
+/// Saves a Telnet session with a proxy of its own (as a hand-edited, imported or scripted file
+/// would carry it) and connects it through the registry with the policy proxy lock set or not.
+fn route_of_saved_proxy_session(locked_proxy: bool) -> Option<String> {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let target = saved(
+        "switch",
+        ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "switch.lan".into(),
+            port: 23,
+            terminal_type: "vt100".into(),
+            credential: None,
+            proxy: Some(ProxyRef::http("proxy.lan", 3128, None)),
+        }),
+    );
+    let store = TypedStore::<Session>::open(h.dir.path(), 5).expect("store");
+    store.save(&target).expect("save");
+    h.sessions.set_data_dir(h.dir.path());
+    h.locked.proxy = locked_proxy;
+
+    let before: Vec<TabId> = h.sessions.tabs().collect();
+    let _ = h
+        .sessions
+        .connect_saved(target.id, &h.effective, &h.locked, &mut h.windows);
+    let tab = h
+        .sessions
+        .tabs()
+        .find(|tab| !before.contains(tab))
+        .expect("a session tab opened");
+    h.sessions
+        .status(tab)
+        .and_then(|status| status.route())
+        .map(str::to_owned)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_session_is_connected_without_its_proxy_while_the_policy_locks_the_proxy() {
+    let open = route_of_saved_proxy_session(false).expect("through its own proxy");
+    assert!(open.contains("proxy.lan"), "{open}");
+    assert_eq!(route_of_saved_proxy_session(true), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_ssh_connect_with_a_stored_credential_never_asks_to_unlock_the_vault() {
+    let server = SshServer::start().await;
+    let (hub, rx) = PromptHub::new();
+    let verifier: Arc<dyn HostKeyVerifier> =
+        Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+    let mut connector = system_with(verifier, hub, FakeBackend::new(), AlgorithmRules::default());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kek = transitus_vault::MasterPasswordKek::for_tests(transitus_core::logging::Secret::new(
+        "pw".to_owned(),
+    ))
+    .expect("kek");
+    let vault = transitus_vault::Vault::create(dir.path(), &kek).expect("create vault");
+    let mut lock = crate::session_lock::SessionLock::new(Some(vault));
+    lock.lock();
+    connector.env.auth.vault = lock.vault();
+    connector.env.auth.unlock = lock.unlock_hub();
+    let mut h = Harness::new(connector).answering(rx, Some(SSH_PASSWORD));
+    let mut spec = ssh_spec(&server).unattended();
+    if let Target::Ssh(ssh) = &mut spec.target {
+        ssh.credential = Some(transitus_core::model::CredentialRef::random());
+    }
+
+    // Nobody answers an unlock request: asking would leave the connect waiting forever.
+    let tab = connect(&mut h, spec);
+    states_until(&mut h, tab, is_connected).await;
+
+    assert_eq!(h.prompts_answered, 1, "it went on to the password prompt");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_connect_for_automation_is_unattended() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let target = saved(
+        "switch",
+        ProtocolConfig::Telnet(TelnetSessionConfig {
+            host: "switch.lan".into(),
+            port: 23,
+            terminal_type: "vt100".into(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store = TypedStore::<Session>::open(h.dir.path(), 5).expect("store");
+    store.save(&target).expect("save");
+    h.sessions.set_data_dir(h.dir.path());
+
+    let _ = h
+        .sessions
+        .connect_saved(target.id, &h.effective, &h.locked, &mut h.windows);
+    let by_user: Vec<TabId> = h.sessions.tabs().collect();
+    let _ = h
+        .sessions
+        .connect_unattended(target.id, &h.effective, &h.locked, &mut h.windows);
+    let by_automation: Vec<TabId> = h
+        .sessions
+        .tabs()
+        .filter(|tab| !by_user.contains(tab))
+        .collect();
+
+    assert_eq!(by_user.len(), 1);
+    assert_eq!(by_automation.len(), 1);
+    assert!(!h.sessions.spec(by_user[0]).expect("spec").unattended);
+    assert!(h.sessions.spec(by_automation[0]).expect("spec").unattended);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -518,6 +781,64 @@ async fn costly_output_is_parsed_over_several_ui_messages() {
         assert!(drains < 1_000, "the backlog drains");
     }
     assert!(screen(&mut h, tab).contains("done"), "nothing is lost");
+}
+
+/// The host title and the bell flag of `tab`.
+fn host_marks(h: &Harness, tab: TabId) -> (Option<String>, bool) {
+    let window = h.windows.find_tab(tab).expect("tab window");
+    let tab = h
+        .windows
+        .workspace(window)
+        .expect("workspace")
+        .tabs()
+        .find(|candidate| candidate.id() == tab)
+        .expect("tab");
+    (tab.host_title().map(str::to_owned), tab.bell())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_title_and_a_background_bell_reach_the_tab() {
+    let transport = RecordingTransport::new();
+    let peer = transport.peer();
+    let mut h = Harness::new(Recording(transport));
+    let shown = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, shown, is_connected).await;
+    peer.send(b"\x07\x1b]0;vim /etc\x07").await;
+    wait_until_marked(&mut h, shown, |marks| marks.0.is_some()).await;
+    assert_eq!(
+        host_marks(&h, shown),
+        (Some("vim /etc".to_owned()), false),
+        "the tab in view hears no bell"
+    );
+
+    let main = h.windows.main_window();
+    let other = h
+        .windows
+        .workspace_mut(main)
+        .expect("workspace")
+        .open_content("other", None, interim());
+    assert_ne!(other, shown);
+    peer.send(b"\x07\x1b]0;\x07").await;
+    wait_until_marked(&mut h, shown, |marks| marks.1).await;
+    assert_eq!(
+        host_marks(&h, shown),
+        (None, true),
+        "an empty title clears it"
+    );
+}
+
+async fn wait_until_marked(
+    h: &mut Harness,
+    tab: TabId,
+    done: impl Fn(&(Option<String>, bool)) -> bool,
+) {
+    bounded(async {
+        while !done(&host_marks(h, tab)) {
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -738,6 +1059,104 @@ fn without_a_runtime_or_connector_a_session_tab_says_why_it_cannot_connect() {
         ))
     ));
     drop(sessions.bar(&windows, windows.main_window(), |_| false));
+}
+
+#[test]
+fn the_terminals_a_registry_opens_follow_the_shared_input_config() {
+    use crate::widgets::terminal::{InputConfig, SharedInputConfig};
+
+    let shared = SharedInputConfig::default();
+    let mut sessions = Sessions::new(policy());
+    sessions.set_input_config(shared.clone());
+    let terminal = sessions.terminal(&super::pump::InputQueue::default());
+    assert!(!terminal.input_config().copy_on_select);
+
+    shared.set(InputConfig {
+        copy_on_select: true,
+        ..InputConfig::default()
+    });
+
+    assert!(terminal.input_config().copy_on_select);
+}
+
+#[test]
+fn the_terminals_a_registry_opens_use_the_color_profile_of_their_spec() {
+    use transitus_core::model::{ColorProfile, ColorProfileId, Rgb};
+    use transitus_term::osc::{ColorSlot, Rgb as TermRgb};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut profile = ColorProfile {
+        id: ColorProfileId::random(),
+        name: "red".to_owned(),
+        palette: [Rgb::default(); 16],
+        background: Rgb { r: 1, g: 2, b: 3 },
+        foreground: Rgb::default(),
+        cursor: Rgb::default(),
+        schema_version: ColorProfile::SCHEMA_VERSION,
+    };
+    profile.palette[1] = Rgb { r: 99, g: 0, b: 0 };
+    TypedStore::<ColorProfile>::open(dir.path(), 1)
+        .expect("open")
+        .save(&profile)
+        .expect("save");
+    let mut sessions = Sessions::new(policy());
+    sessions.set_data_dir(dir.path());
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    spec.terminal.color_profile = Some(profile.id);
+
+    let colored = sessions.terminal_for(&super::pump::InputQueue::default(), &spec);
+    let plain = sessions.terminal_for(
+        &super::pump::InputQueue::default(),
+        &quick(QuickProtocol::Telnet, 23),
+    );
+
+    let palette = colored.parser().palette();
+    assert_eq!(palette.get(ColorSlot::Indexed(1)), TermRgb::new(99, 0, 0));
+    assert_eq!(palette.get(ColorSlot::Background), TermRgb::new(1, 2, 3));
+    assert_ne!(
+        plain.parser().palette().get(ColorSlot::Indexed(1)),
+        TermRgb::new(99, 0, 0)
+    );
+}
+
+#[test]
+fn the_terminals_a_registry_opens_use_the_highlight_profile_of_their_spec() {
+    use transitus_core::model::{HighlightProfile, HighlightRule, TextStyle};
+    use transitus_core::profiles::{ProfileKind, Profiles};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut profile = HighlightProfile::blank("errors".to_owned());
+    profile.rules.push(HighlightRule {
+        regex: "ERROR".to_owned(),
+        enabled: true,
+        fg: None,
+        bg: None,
+        style: TextStyle::BOLD,
+    });
+    Profiles::<HighlightProfile>::open(dir.path())
+        .expect("open")
+        .store
+        .save(&profile)
+        .expect("save");
+    let mut sessions = Sessions::new(policy());
+    sessions.set_data_dir(dir.path());
+    let mut spec = quick(QuickProtocol::Telnet, 23);
+    spec.terminal.highlight_profile = Some(profile.id);
+
+    let mut highlighted = sessions.terminal_for(&super::pump::InputQueue::default(), &spec);
+    let mut plain = sessions.terminal_for(
+        &super::pump::InputQueue::default(),
+        &quick(QuickProtocol::Telnet, 23),
+    );
+
+    assert_eq!(
+        highlighted
+            .highlight_mut()
+            .active_profile()
+            .map(|p| p.name().to_owned()),
+        Some("errors".to_owned())
+    );
+    assert!(plain.highlight_mut().active_profile().is_none());
 }
 
 // ---- Leak regression (Tabby #11718 class) ----
@@ -1086,7 +1505,7 @@ async fn the_sftp_panel_runs_transfers_over_the_protocol_of_the_transfer_mode() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_the_session() {
+async fn a_fallback_to_scp_opens_the_typed_panel_without_touching_the_session() {
     let server = SshServer::start().await;
     let mut h = system_harness(Some(&server), FakeBackend::new());
     let mut app = SftpApp::default();
@@ -1102,9 +1521,13 @@ async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_th
 
     app.open(&mut h, tab).await;
 
-    assert!(!app.sftp.is_open(tab));
-    assert!(!app.is_registered());
-    assert!(h.sessions.has_prompt(), "the notice is waiting");
+    assert!(app.sftp.is_open(tab));
+    assert!(app.is_registered());
+    assert!(!h.sessions.has_prompt(), "the panel carries the notice");
+    let id = app.id.clone().expect("tracked");
+    let panel = app.panels.host::<SftpPanel>(&id).expect("panel");
+    assert!(panel.is_typed());
+    assert_eq!(panel.notice(), Some(strings::SFTP_TYPED_NOTICE));
     let asked = server
         .log()
         .iter()
@@ -1113,8 +1536,265 @@ async fn a_fallback_to_scp_has_nothing_to_browse_and_says_so_without_touching_th
     assert_eq!(asked, 1, "SFTP was asked for once, not again for browsing");
     wait_until(|| probe.count(Resource::Channel) == shell).await;
     assert!(h.sessions.is_connected(tab));
-    close_tab(&mut h, tab);
+    app.close_tab(&mut h, tab);
     wait_until(|| probe.is_idle()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scp_mode_on_a_server_without_sftp_opens_the_typed_panel_and_sftp_mode_does_not() {
+    let server = SshServer::start().await;
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec_with_mode(&server, TransferMode::Scp));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    app.open(&mut h, tab).await;
+    let id = app.id.clone().expect("tracked");
+    assert!(app.panels.host::<SftpPanel>(&id).expect("panel").is_typed());
+    app.close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+
+    // SFTP-only mode has no SCP to fall back to: the notice, no panel.
+    let mut h = system_harness(Some(&server), FakeBackend::new());
+    let mut app = SftpApp::default();
+    let tab = connect(&mut h, ssh_spec_with_mode(&server, TransferMode::Sftp));
+    app.track(&h, tab);
+    states_until(&mut h, tab, is_connected).await;
+    app.open(&mut h, tab).await;
+    assert!(!app.is_registered());
+    assert!(h.sessions.has_prompt(), "the notice is waiting");
+    close_tab(&mut h, tab);
+}
+
+/// A session in SCP mode on a server without SFTP, with its typed-path panel open and the local
+/// pane on a scratch folder; drives the panel the way its buttons do.
+struct TypedSession {
+    h: Harness,
+    app: SftpApp,
+    tab: TabId,
+    local: tempfile::TempDir,
+}
+
+impl TypedSession {
+    async fn open(server: &SshServer) -> Self {
+        let mut h = system_harness(Some(server), FakeBackend::new());
+        let mut app = SftpApp::default();
+        let tab = connect(&mut h, ssh_spec_with_mode(server, TransferMode::Scp));
+        app.track(&h, tab);
+        states_until(&mut h, tab, is_connected).await;
+        app.open(&mut h, tab).await;
+        assert!(app.is_registered());
+        let local = tempfile::tempdir().expect("local folder");
+        let mut session = Self { h, app, tab, local };
+        let folder = session.local.path().to_string_lossy().into_owned();
+        session
+            .send(PanelMessage::PathEdited(Side::Local, folder))
+            .await;
+        session.send(PanelMessage::PathSubmitted(Side::Local)).await;
+        session
+    }
+
+    fn panel(&mut self) -> &mut SftpPanel {
+        let id = self.app.id.clone().expect("tracked");
+        self.app.panels.host_mut::<SftpPanel>(&id).expect("panel")
+    }
+
+    /// Delivers `message` and runs the work it asks for, like the panel's tasks do.
+    async fn send(&mut self, message: PanelMessage) {
+        let mut pending = self.panel().step(message);
+        while let Some(effect) = pending.pop() {
+            let answer = bounded(run_effect(effect, None)).await;
+            pending.extend(self.panel().step(answer));
+        }
+    }
+
+    async fn type_path(&mut self, text: &str) {
+        self.send(PanelMessage::PathEdited(Side::Remote, text.to_owned()))
+            .await;
+    }
+
+    async fn select_local(&mut self, name: &str) {
+        self.send(PanelMessage::Refresh(Side::Local)).await;
+        self.send(PanelMessage::Pressed(Side::Local, name.to_owned()))
+            .await;
+    }
+
+    /// Waits for every queued transfer to end and returns the newest.
+    async fn newest_job(&mut self) -> TransferJob {
+        let queue = self.panel().queue().clone();
+        wait_until(|| {
+            let jobs = queue.snapshot();
+            !jobs.is_empty() && jobs.iter().all(|job| job.state.is_finished())
+        })
+        .await;
+        queue.snapshot().pop().expect("a job")
+    }
+
+    async fn close(mut self) {
+        self.app.close_tab(&mut self.h, self.tab);
+        wait_until(|| self.h.windows.live_tracker().live() == 0).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_typed_panel_moves_files_and_folders_over_scp_both_ways() {
+    let server = SshServer::start().await;
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 241) as u8).collect();
+    std::fs::write(server.scp_root().join("down.bin"), &bytes).expect("remote file");
+    std::fs::create_dir_all(server.scp_root().join("tree/inner")).expect("remote tree");
+    std::fs::write(server.scp_root().join("tree/a.txt"), b"alpha").expect("remote file");
+    std::fs::write(server.scp_root().join("tree/inner/b.txt"), b"beta").expect("remote file");
+    let mut session = TypedSession::open(&server).await;
+
+    session.type_path("/down.bin").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(session.local.path().join("down.bin")).expect("downloaded"),
+        bytes
+    );
+
+    session.type_path("/tree").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    let tree = session.local.path().join("tree");
+    assert_eq!(std::fs::read(tree.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(std::fs::read(tree.join("inner/b.txt")).unwrap(), b"beta");
+
+    let up: Vec<u8> = (0..90_000u32).map(|n| (n % 239) as u8).collect();
+    std::fs::write(session.local.path().join("up.bin"), &up).expect("local file");
+    std::fs::create_dir_all(session.local.path().join("utree/deep")).expect("local tree");
+    std::fs::write(session.local.path().join("utree/x.txt"), b"xray").expect("local file");
+    std::fs::write(session.local.path().join("utree/deep/y.txt"), b"yank").expect("local file");
+    session.type_path("/").await;
+    session.select_local("up.bin").await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(server.scp_root().join("up.bin")).expect("uploaded"),
+        up
+    );
+
+    session
+        .send(PanelMessage::Pressed(Side::Local, "utree".to_owned()))
+        .await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    let uploaded = server.scp_root().join("utree");
+    assert_eq!(std::fs::read(uploaded.join("x.txt")).unwrap(), b"xray");
+    assert_eq!(std::fs::read(uploaded.join("deep/y.txt")).unwrap(), b"yank");
+    session.close().await;
+}
+
+/// The part of a command line a POSIX shell reads as syntax: what is outside single quotes,
+/// minus the characters a backslash escapes.
+fn outside_quotes(command: &str) -> String {
+    let mut outside = String::new();
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                chars.by_ref().find(|&q| q == '\'');
+            }
+            '\\' => {
+                chars.next();
+            }
+            _ => outside.push(c),
+        }
+    }
+    outside
+}
+
+/// The `scp` commands the server ran (not the client's shell check).
+fn scp_commands(server: &SshServer) -> Vec<String> {
+    server
+        .log()
+        .iter()
+        .filter_map(|entry| entry.strip_prefix("exec:"))
+        .filter(|command| command.starts_with("scp "))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hostile_remote_paths_reach_the_server_as_one_inert_word() {
+    let server = SshServer::start().await;
+    let hostile = "a b'c;$(echo pwn)`id`&xy.txt";
+    std::fs::write(server.scp_root().join(hostile), b"payload").expect("remote file");
+    std::fs::write(server.scp_root().join("-rf"), b"dash").expect("remote file");
+    std::fs::create_dir(server.scp_root().join("up dir; $(touch pwned)")).expect("remote dir");
+    let mut session = TypedSession::open(&server).await;
+
+    session.type_path(&format!("/{hostile}")).await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(session.local.path().join(hostile)).expect("downloaded"),
+        b"payload"
+    );
+    assert_eq!(
+        scp_commands(&server),
+        [r"scp -r -p -f '/a b'\''c;$(echo pwn)`id`&xy.txt'"],
+        "one command, the whole name in quotes"
+    );
+
+    session.type_path("-rf").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        scp_commands(&server).last().map(String::as_str),
+        Some("scp -r -p -f ./-rf"),
+        "a leading dash is never an option"
+    );
+    assert_eq!(
+        std::fs::read(session.local.path().join("-rf")).expect("downloaded"),
+        b"dash"
+    );
+
+    std::fs::write(session.local.path().join("ok.txt"), b"fine").expect("local file");
+    session.type_path("/up dir; $(touch pwned)").await;
+    session.select_local("ok.txt").await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    let job = session.newest_job().await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(server.scp_root().join("up dir; $(touch pwned)/ok.txt")).expect("uploaded"),
+        b"fine"
+    );
+    let commands = scp_commands(&server);
+    assert!(
+        commands.contains(&"scp -d -p -t '/up dir; $(touch pwned)'".to_owned()),
+        "{commands:?}"
+    );
+    for command in &commands {
+        let bare = outside_quotes(command);
+        assert!(
+            !bare.contains([';', '$', '`', '(', ')', '&', '|', '<', '>']),
+            "{command} leaves {bare:?} to the shell"
+        );
+    }
+    assert!(!server.scp_root().join("pwned").exists());
+
+    // A path with a line break never reaches the server.
+    let before = scp_commands(&server).len();
+    session.type_path("/x\ntouch pwned").await;
+    session.send(PanelMessage::Transfer(Side::Remote)).await;
+    session.send(PanelMessage::Transfer(Side::Local)).await;
+    assert_eq!(scp_commands(&server).len(), before);
+    assert_eq!(session.panel().queue().snapshot().len(), 3);
+    let shell_checks = server
+        .log()
+        .iter()
+        .filter(|entry| entry.starts_with("exec:") && !entry.starts_with("exec:scp "))
+        .count();
+    assert_eq!(shell_checks, 1, "the shell is checked once per connection");
+    session.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

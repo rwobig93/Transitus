@@ -51,6 +51,10 @@ pub enum Scope {
     /// Create, change, move and delete saved sessions and folders.
     #[serde(rename = "sessions:write")]
     SessionsWrite,
+    /// Create, change and delete profiles and set their defaults. Reading profiles needs
+    /// `sessions:read`.
+    #[serde(rename = "profiles:write")]
+    ProfilesWrite,
     /// List tabs and read or wait for their text.
     #[serde(rename = "tabs:read")]
     TabsRead,
@@ -63,9 +67,10 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 5] = [
+    pub const ALL: [Scope; 6] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
+        Scope::ProfilesWrite,
         Scope::TabsRead,
         Scope::TabsWrite,
         Scope::VaultList,
@@ -81,7 +86,12 @@ impl Scope {
             | R::GetSession(_)
             | R::ListFolders(_)
             | R::ListProfiles(_)
+            | R::GetProfile(_)
             | R::ListButtonBars(_) => Some(Scope::SessionsRead),
+            R::CreateProfile(_)
+            | R::UpdateProfile(_)
+            | R::DeleteProfile(_)
+            | R::SetDefaultProfile(_) => Some(Scope::ProfilesWrite),
             R::CreateSession(_)
             | R::UpdateSession(_)
             | R::MoveSession(_)
@@ -107,6 +117,7 @@ impl Scope {
         match self {
             Scope::SessionsRead => "sessions:read",
             Scope::SessionsWrite => "sessions:write",
+            Scope::ProfilesWrite => "profiles:write",
             Scope::TabsRead => "tabs:read",
             Scope::TabsWrite => "tabs:write",
             Scope::VaultList => "vault:list",
@@ -412,7 +423,9 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::api::{NoParams, SessionRequest};
+    use crate::api::{
+        NoParams, ProfileKind, ProfileRequest, SessionRequest, SetDefaultProfileRequest,
+    };
 
     #[derive(Default)]
     struct MemoryStore(RefCell<Option<String>>);
@@ -572,11 +585,22 @@ mod tests {
         assert_eq!(Scope::required_for(&get), Some(Scope::SessionsRead));
         assert_eq!(Scope::required_for(&delete), Some(Scope::SessionsWrite));
         assert_eq!(Scope::required_for(&Request::Version(NoParams {})), None);
+        let read = Request::GetProfile(ProfileRequest {
+            kind: ProfileKind::Color,
+            id: uuid::Uuid::nil(),
+        });
+        let write = Request::SetDefaultProfile(SetDefaultProfileRequest {
+            kind: ProfileKind::Color,
+            id: None,
+        });
+        assert_eq!(Scope::required_for(&read), Some(Scope::SessionsRead));
+        assert_eq!(Scope::required_for(&write), Some(Scope::ProfilesWrite));
         assert_eq!(
             serde_json::to_value(Scope::ALL).expect("json"),
             serde_json::json!([
                 "sessions:read",
                 "sessions:write",
+                "profiles:write",
                 "tabs:read",
                 "tabs:write",
                 "vault:list"

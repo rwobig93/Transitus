@@ -23,6 +23,9 @@
     <category name="Transitus_Updates" displayName="$(string.Cat_Updates)">
       <parentCategory ref="Transitus" />
     </category>
+    <category name="Transitus_SshForwarding" displayName="$(string.Cat_SshForwarding)">
+      <parentCategory ref="Transitus" />
+    </category>
   </categories>
   <policies>
     <policy name="Theme" class="Machine" displayName="$(string.Theme)" explainText="$(string.Theme_Help)" presentation="$(presentation.Theme)" key="Software\Policies\Transitus">
@@ -246,6 +249,23 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="SshForbidLegacyAlgorithms" class="Machine" displayName="$(string.SshForbidLegacyAlgorithms)" explainText="$(string.SshForbidLegacyAlgorithms_Help)" key="Software\Policies\Transitus" valueName="SshForbidLegacyAlgorithms">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshAllowedProfiles" class="Machine" displayName="$(string.SshAllowedProfiles)" explainText="$(string.SshAllowedProfiles_Help)" presentation="$(presentation.SshAllowedProfiles)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <text id="SshAllowedProfiles_Value" valueName="SshAllowedProfiles" required="true" maxLength="1024" />
+      </elements>
+    </policy>
     <policy name="RdpClipboard" class="Machine" displayName="$(string.RdpClipboard)" explainText="$(string.RdpClipboard_Help)" key="Software\Policies\Transitus" valueName="RdpClipboard">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />
@@ -278,6 +298,56 @@
     </policy>
     <policy name="RdpSmartCardNlaFallback" class="Machine" displayName="$(string.RdpSmartCardNlaFallback)" explainText="$(string.RdpSmartCardNlaFallback_Help)" key="Software\Policies\Transitus" valueName="RdpSmartCardNlaFallback">
       <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpAllowTlsOnly" class="Machine" displayName="$(string.RdpAllowTlsOnly)" explainText="$(string.RdpAllowTlsOnly_Help)" key="Software\Policies\Transitus" valueName="RdpAllowTlsOnly">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshPortForwarding" class="Machine" displayName="$(string.SshPortForwarding)" explainText="$(string.SshPortForwarding_Help)" key="Software\Policies\Transitus" valueName="SshPortForwarding">
+      <parentCategory ref="Transitus_SshForwarding" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshNonLoopbackBinds" class="Machine" displayName="$(string.SshNonLoopbackBinds)" explainText="$(string.SshNonLoopbackBinds_Help)" key="Software\Policies\Transitus" valueName="SshNonLoopbackBinds">
+      <parentCategory ref="Transitus_SshForwarding" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshAgentForwarding" class="Machine" displayName="$(string.SshAgentForwarding)" explainText="$(string.SshAgentForwarding_Help)" key="Software\Policies\Transitus" valueName="SshAgentForwarding">
+      <parentCategory ref="Transitus_SshForwarding" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SshX11Forwarding" class="Machine" displayName="$(string.SshX11Forwarding)" explainText="$(string.SshX11Forwarding_Help)" key="Software\Policies\Transitus" valueName="SshX11Forwarding">
+      <parentCategory ref="Transitus_SshForwarding" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <enabledValue>
         <decimal value="1" />
@@ -323,6 +393,7 @@
         <decimal id="UpdateInstallWindowStartMinute_Value" valueName="UpdateInstallWindowStartMinute" minValue="0" maxValue="59" />
         <decimal id="UpdateInstallWindowEndHour_Value" valueName="UpdateInstallWindowEndHour" minValue="0" maxValue="23" />
         <decimal id="UpdateInstallWindowEndMinute_Value" valueName="UpdateInstallWindowEndMinute" minValue="0" maxValue="59" />
+        <decimal id="UpdateInstallWindowDays_Value" valueName="UpdateInstallWindowDays" minValue="1" maxValue="127" />
       </elements>
     </policy>
   </policies>

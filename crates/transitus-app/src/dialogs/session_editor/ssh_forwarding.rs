@@ -17,6 +17,7 @@ use super::Message;
 use super::fields::{Choice, FieldView, choice_list};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
+use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
@@ -58,6 +59,8 @@ pub enum ForwardProblem {
     TargetPort,
     /// The listen address is reachable from other machines and that is not allowed.
     NeedsAllow,
+    /// The listen address is reachable from other machines and the administrator forbids that.
+    NonLoopbackForbidden,
     /// An earlier forward listens on the same address and port.
     Duplicate,
 }
@@ -372,12 +375,15 @@ impl ForwardingForm {
     }
 
     /// Everything wrong with the forwards, in row order. A row is reported once, with the
-    /// first thing wrong with it; a duplicate is reported on the later row.
-    pub fn row_errors(&self) -> Vec<RowError> {
+    /// first thing wrong with it; a duplicate is reported on the later row. The policy may
+    /// forbid forwards that listen beyond loopback.
+    pub fn row_errors(&self, policy: &FieldPolicy) -> Vec<RowError> {
+        let loopback_only = !policy.allows(FieldId::ForwardBinds);
         let mut errors = Vec::new();
         let mut accepted: Vec<PortForwardSpec> = Vec::new();
         for (row, draft) in self.rows.iter().enumerate() {
             let problem = match draft.spec() {
+                _ if loopback_only && draft.exposed() => Some(ForwardProblem::NonLoopbackForbidden),
                 Err(problem) => Some(problem),
                 Ok(spec) if accepted.iter().any(|earlier| collide(earlier, &spec)) => {
                     Some(ForwardProblem::Duplicate)
@@ -395,7 +401,7 @@ impl ForwardingForm {
     pub fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
         if policy.allows(FieldId::Forwarding) {
             errors.extend(
-                self.row_errors()
+                self.row_errors(policy)
                     .into_iter()
                     .map(|error| FormError::new(FieldId::Forwarding, ErrorKind::Forward(error))),
             );
@@ -407,7 +413,7 @@ impl ForwardingForm {
 
     /// Writes the editable, valid choices into `options`; the other options stay as they are.
     pub fn apply(&self, options: &mut SshSessionOptions, policy: &FieldPolicy) {
-        if policy.allows(FieldId::Forwarding) && self.row_errors().is_empty() {
+        if policy.allows(FieldId::Forwarding) && self.row_errors(policy).is_empty() {
             options.forwards = self.rows.iter().filter_map(|row| row.spec().ok()).collect();
         }
         if policy.allows(FieldId::AgentForwarding) {
@@ -471,6 +477,9 @@ fn note<'a>(content: &'static str) -> Element<'a, Message> {
 
 fn forwards_view<'a>(fields: &FieldView<'_>, form: &ForwardingForm) -> Element<'a, Message> {
     let mut list = column![].spacing(10);
+    if fields.form.field_state(FieldId::ForwardBinds) == RowState::AdminLocked {
+        list = list.push(note(strings::EDITOR_FORWARD_BINDS_LOCKED));
+    }
     for (index, draft) in form.rows.iter().enumerate() {
         let problems: Vec<ForwardProblem> = fields
             .errors
@@ -715,7 +724,7 @@ mod tests {
     }
 
     fn problems(form: &ForwardingForm) -> Vec<(usize, ForwardProblem)> {
-        form.row_errors()
+        form.row_errors(&FieldPolicy::default())
             .into_iter()
             .map(|error| (error.row, error.problem))
             .collect()
@@ -958,7 +967,7 @@ mod tests {
         let mut saved = SshSessionOptions::default();
         form.apply(&mut saved, &FieldPolicy::default());
 
-        assert!(form.row_errors().is_empty());
+        assert!(form.row_errors(&FieldPolicy::default()).is_empty());
         assert!(matches!(
             saved.forwards[0],
             PortForwardSpec::Local {
@@ -1031,6 +1040,86 @@ mod tests {
         assert_eq!(saved.options.forwards.len(), 1);
         assert!(saved.options.agent_forwarding);
         assert_eq!(saved.options.x11.mode, X11Mode::Untrusted);
+    }
+
+    /// The policy forbidding listeners beyond loopback: every exposed row is refused (even one
+    /// opted in), loopback rows stay valid, and an exposed forward is not written.
+    #[test]
+    fn forbidding_binds_beyond_loopback_refuses_each_exposed_row_and_saves_nothing_new() {
+        let policy = FieldPolicy::from_settings(&transitus_core::settings::LockedFields {
+            ssh_non_loopback_binds: true,
+            ..Default::default()
+        });
+        let loopback = filled(ForwardKind::Local);
+        let mut every_interface = filled(ForwardKind::Remote);
+        every_interface.bind_addr.clear();
+        every_interface.allow_non_loopback = true;
+        let mut lan = filled(ForwardKind::Dynamic);
+        lan.bind_addr = "192.168.1.5".into();
+        lan.allow_non_loopback = true;
+        let form = form_with(&[loopback.clone(), every_interface, lan]);
+
+        let mut errors = Vec::new();
+        form.validate(&policy, &mut errors);
+        assert_eq!(
+            errors,
+            [
+                FormError::new(
+                    FieldId::Forwarding,
+                    ErrorKind::Forward(RowError {
+                        row: 1,
+                        problem: ForwardProblem::NonLoopbackForbidden
+                    })
+                ),
+                FormError::new(
+                    FieldId::Forwarding,
+                    ErrorKind::Forward(RowError {
+                        row: 2,
+                        problem: ForwardProblem::NonLoopbackForbidden
+                    })
+                ),
+            ]
+        );
+        let mut stored = SshSessionOptions::default();
+        form.apply(&mut stored, &policy);
+        assert!(stored.forwards.is_empty(), "a refused set is not written");
+
+        let only_loopback = form_with(&[loopback]);
+        let mut errors = Vec::new();
+        only_loopback.validate(&policy, &mut errors);
+        assert!(errors.is_empty());
+        only_loopback.apply(&mut stored, &policy);
+        assert_eq!(stored.forwards.len(), 1);
+
+        let mut errors = Vec::new();
+        form.validate(&FieldPolicy::default(), &mut errors);
+        assert!(errors.is_empty(), "without the policy they are valid");
+    }
+
+    #[test]
+    fn locked_forwarding_policies_keep_the_stored_forwards_agent_and_x11() {
+        let locked = transitus_core::settings::LockedFields {
+            ssh_port_forwarding: true,
+            ssh_agent_forwarding: true,
+            ssh_x11_forwarding: true,
+            ..Default::default()
+        };
+        let policy = FieldPolicy::from_settings(&locked);
+        let stored = populated();
+        let mut form = ForwardingForm::from_options(&stored);
+        // The form itself is not the boundary: even a mutated draft writes nothing.
+        form.edit(ForwardingEdit::Agent(false));
+        form.edit(ForwardingEdit::X11Mode(X11Mode::Off));
+        form.edit(ForwardingEdit::Remove(0));
+
+        let mut saved = stored.clone();
+        form.apply(&mut saved, &policy);
+
+        assert_eq!(saved, stored);
+        for field in [FieldId::Forwarding, FieldId::AgentForwarding, FieldId::X11] {
+            assert!(!policy.allows(field), "{field:?} is locked");
+        }
+        assert!(policy.allows(FieldId::ForwardBinds));
     }
 
     /// How many controls the group should offer Tab: per forward the kind list, the listen

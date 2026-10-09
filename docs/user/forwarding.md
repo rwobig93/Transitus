@@ -2,20 +2,20 @@
 
 Audience: end users who tunnel TCP ports or graphical programs through SSH
 
-Transitus can forward local, remote and dynamic (SOCKS5) ports and X11 over an SSH connection. The forwarding engine is built and tested, and the **SSH** tab of the session dialog stores the choices, but connecting does not use them yet. Today SSH sessions still open with no port forwarding, no X11 forwarding and no agent forwarding
+Transitus forwards local, remote and dynamic (SOCKS5) ports, X11 and the SSH agent over an SSH connection. Each session stores its choices on the **SSH** tab of the session dialog, and they apply every time the session connects
 
 ## Status
 
-| Feature | Engine | Set in the session dialog | Used when connecting |
-| --- | --- | --- | --- |
-| Local forward (`-L`) | Yes | Yes | Not yet implemented |
-| Remote forward (`-R`) | Yes | Yes | Not yet implemented |
-| Dynamic forward, SOCKS5 (`-D`) | Yes | Yes | Not yet implemented |
-| X11 forwarding, see [X11 forwarding](x11-forwarding.md) | Yes | Yes | Not yet implemented |
-| Agent forwarding | Yes | Yes | Not yet implemented |
-| Jump hosts and proxies | Yes | Yes, the **Jump host** field of the [session dialog](sessions.md#jump-hosts-and-proxies) | Yes |
+| Feature | Set in the session dialog | Used when connecting |
+| --- | --- | --- |
+| Local forward (`-L`) | Yes | Yes |
+| Remote forward (`-R`) | Yes | Yes |
+| Dynamic forward, SOCKS5 (`-D`) | Yes | Yes, except one that requires SOCKS credentials, see [Limits](#limits) |
+| X11 forwarding, see [X11 forwarding](x11-forwarding.md) | Yes | Yes, trusted mode after a confirmation on every connection |
+| Agent forwarding | Yes | Yes |
+| Jump hosts and proxies | Yes, the **Jump host** field of the [session dialog](sessions.md#jump-hosts-and-proxies) | Yes |
 
-To reach a service behind an SSH host today, use a jump host session. For a SOCKS or HTTP proxy hop, the stored session data can carry one (see [Sessions](sessions.md#jump-hosts-and-proxies))
+Forwarding applies to the session's own server only. Jump hosts on the way never forward ports, X11 or the agent
 
 ## Setting forwards in the session dialog
 
@@ -24,19 +24,31 @@ Open the session, choose the **SSH** tab and scroll to **Forwarding**:
 - **Add forward** adds a row. Pick **Local (-L)**, **Remote (-R)** or **Dynamic SOCKS (-D)**, then enter the listen address and port and, for local and remote forwards, the host and port to connect to. An empty listen port lets the system pick a free one. A session can have at most 32 forwards
 - A listen address beyond loopback (for example `0.0.0.0`) needs **Allow connections from other machines**, and the row then shows **Exposed to the network**. Two forwards cannot listen on the same address and port
 - **Forward the SSH agent** lets the server use your agent's keys while connected; turn it on only for hosts you trust
-- **X11 forwarding** is **Off**, **Untrusted** or **Trusted**; see [X11 forwarding](x11-forwarding.md). The editor only stores the choice
+- **X11 forwarding** is **Off**, **Untrusted** or **Trusted**; see [X11 forwarding](x11-forwarding.md)
 
 Saving is blocked while a row has a problem, and the message appears under that row
 
-## How forwards behave in the engine
+## While the session is connected
 
-This is what to expect once a forward can be set from the window. The rules are enforced in the engine now:
+- The status bar lists the running forwards on one line, for example `Forwards: L 8080 -> db:5432, D 1080`, with the port the system picked for an empty listen port. Hover over the line to see each forward with its listen address
+- A forward that cannot start does not stop the session or the other forwards. The status bar shows a warning that names the forward and the reason, for example a listen port already in use or a remote forward the server refused
+- With agent forwarding on, the status bar warns that the server can use your agent's keys for as long as the session is open
+- Every warning stays in the status bar until the tab is closed
+- Disconnecting stops every forward and closes its listeners. **Reconnect** starts them again on the new connection
 
-- **Loopback by default.** Local and dynamic forwards listen on `127.0.0.1` only. Listening on other addresses needs an explicit per-forward opt-in and is refused when the administrator policy forbids it. When it is allowed, the session shows a warning that the forward is reachable from other machines
+## How forwards behave
+
+- **Loopback by default.** Local and dynamic forwards listen on `127.0.0.1` unless the row says otherwise. Listening on other addresses needs **Allow connections from other machines** on that row and is refused when the administrator policy forbids it. When it is allowed, the session shows a warning that the forward is reachable from other machines
+- **Remote forwards and the server.** A remote forward bound to `localhost` can still be exposed to other machines by a server configured with `GatewayPorts yes`; that is a server setting outside Transitus's control
 - **Remote forwards are matched.** Only connections that match a forward the client requested are accepted. Every other channel the server opens is rejected
-- **SOCKS5 is parsed defensively.** The dynamic forward's handshake is bounded and fails closed, and can require a user name and password
+- **SOCKS5 is parsed defensively.** The dynamic forward's handshake is bounded and fails closed
 - **Limits.** Each forward carries at most 256 simultaneous connections and bounds the SOCKS handshake and the connect to the local target of a remote forward to 10 seconds each
-- **Cleanup.** Removing a forward, or the SSH session ending for any reason, closes its listeners, tunnelled connections and channels
-- **Policy.** The engine takes a forwarding policy (everything allowed, loopback binds only, or forwarding off). The administrator policy has no such field yet, so no administrator setting can change it
+- **Cleanup.** The session ending for any reason (disconnect, reconnect, closed tab, lost connection) closes the forwards' listeners, tunnelled connections and channels
+- **Policy.** An administrator can turn off port forwarding, forwards beyond loopback, agent forwarding and X11 forwarding. The session editor then shows that field with a lock and the stored value, and the session connects without the forbidden feature and says so in the status bar. See [SSH forwarding policy](../admin/ssh-forwarding-policy.md)
 
-X11 forwarding is untrusted by default, with a substitute cookie, and trusted forwarding needs an explicit confirmation: see [X11 forwarding](x11-forwarding.md)
+X11 forwarding is untrusted by default, with a substitute cookie: see [X11 forwarding](x11-forwarding.md)
+
+## Limits
+
+- A dynamic forward with **Require a SOCKS user name and password** does not start: Transitus does not store SOCKS credentials and cannot ask for them yet, and it never starts such a forward open. The status bar names it in a warning
+- There is no panel to add or remove forwards while a session is connected

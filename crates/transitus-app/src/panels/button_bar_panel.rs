@@ -19,7 +19,9 @@
 //! open tabs at click time; more sessions than the send panel's confirmation threshold wait for
 //! a confirmation). A click resolves variables once per target session and writes through
 //! [`SendSink`] (`Sessions::send`, the same path as typing); targets that are not connected are
-//! skipped and named in the notice. A string with `{delay:...}` is sent chunk by chunk: each
+//! skipped and named in the notice. A VNC tab is typed into instead: text and key tokens become
+//! key events, and characters with no key are counted in the notice. A string with
+//! `{delay:...}` is sent chunk by chunk: each
 //! chunk is resolved when it is written, and a [`Message::Resume`] task carries the rest across
 //! the pause. Strings with prompts first ask for the values in the panel, once per click.
 //!
@@ -34,19 +36,30 @@
 //! a click starts it in the scripts panel, and importing a bar whose hook names no library
 //! script is refused.
 //!
+//! # Edits from other processes
+//!
+//! A second window, a sync tool or a script may write a bar or the assignments file while the
+//! panel is open. A [`StoreWatcher`] reports bar files that changed and the assignments file's
+//! modified time and length are compared on each [`Message::Tick`]; both reload only what
+//! changed. The tick runs only while the panel is visible. A file that cannot be read keeps
+//! the copy in memory and is reported once.
+//!
 //! # Creating bars
 //!
-//! There is no bar editor yet: bars arrive through Import (an exported bar copied to the
-//! clipboard) and leave through Export.
+//! "Edit bars..." opens the Button bar tab of the profile editors dialog, where bars are created,
+//! renamed, duplicated and deleted and the default bar is chosen (its buttons are not editable
+//! yet). The dialog writes the stores itself; [`Message::Reload`] reads them again when it
+//! closes, and the watcher would catch up within its poll anyway. Bars also arrive through
+//! Import (an exported bar copied to the clipboard) and leave through Export.
 
 use std::collections::HashSet;
 use std::iter;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use iced::widget::{self, button, column, container, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length, Task};
+use iced::{Alignment, Element, Length, Subscription, Task, time};
 use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
 use transitus_core::button_bar::{
     BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, NoScriptEngine, ScriptHooks,
@@ -56,7 +69,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{
     BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, CredentialRef, SessionId,
 };
-use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
+use transitus_core::storage::{LoadError, SingletonStore, StoreChange, StoreWatcher, TypedStore};
 use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, SecretError, SecretSource, SessionContext,
     VariableResolver,
@@ -65,14 +78,17 @@ use transitus_vault::{EntryKind, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use super::command_panel::{OpenTabs, PREFS_FILE};
+use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::vnc::input::Refusal;
+use crate::vnc::tab::VncTab;
 use crate::widgets::key_button::{KeyButton, key_button};
 use crate::widgets::key_select::key_select;
 use crate::window_modes::WindowModes;
-use crate::workspace::TabId;
+use crate::workspace::{Tab, TabId};
 
 const PANEL_ID: &str = "button-bars";
 /// The bar picker, the control that takes keyboard focus when the panel is focused (F6).
@@ -83,27 +99,12 @@ const IMPORT_ID: widget::Id = widget::Id::new("button-bars-import");
 const MAX_BACKUPS: usize = 5;
 /// Rotating backups of the broadcast stores opened for reading.
 const BROADCAST_BACKUPS: usize = 3;
+/// How often the bar directory is scanned for files written by another process.
+const WATCH_POLL: Duration = Duration::from_secs(2);
+/// How often the panel applies what the watcher saw, while it is visible.
+const TICK: Duration = Duration::from_secs(1);
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
-
-/// Where resolved text is written: `Sessions::send` in the app, a recorder in tests.
-pub trait SendSink {
-    /// False when the tab is gone, not connected, or its input queue is full.
-    fn send(&self, tab: TabId, bytes: &[u8]) -> bool;
-
-    /// The session behind `tab`, `None` when it is not a session tab.
-    fn session(&self, tab: TabId) -> Option<ActiveSession>;
-}
-
-impl SendSink for Sessions {
-    fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
-        Sessions::send(self, tab, bytes)
-    }
-
-    fn session(&self, tab: TabId) -> Option<ActiveSession> {
-        ActiveSession::from_sessions(tab, self)
-    }
-}
 
 /// Reads passwords from the app's vault, one credential at a time, at the moment of writing.
 pub struct VaultSecrets(Option<Arc<Mutex<Vault>>>);
@@ -128,19 +129,22 @@ impl SecretSource for VaultSecrets {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSession {
     pub tab: TabId,
+    pub kind: TabKind,
     /// The saved session, `None` for a quick connect.
     pub session: Option<SessionId>,
+    /// A VNC tab that is view-only counts as connected: the write says why it is refused.
     pub connected: bool,
     /// What built-in variables resolve against (its clock is set at click time).
     pub context: SessionContext,
 }
 
 impl ActiveSession {
-    /// The session the user is working in: the active session tab of the window that has
-    /// focus, else of the window used most recently, else any session tab of those windows.
+    /// The session the user is working in: the active session or VNC tab of the window that has
+    /// focus, else of the window used most recently, else any such tab of those windows.
     pub fn follow(windows: &WindowModes, sessions: &Sessions) -> Option<Self> {
-        let tab = Self::follow_tab(windows, |tab| sessions.spec(tab).is_some())?;
-        Self::from_sessions(tab, sessions)
+        let tabs = SendTabs::new(windows, sessions);
+        let tab = Self::follow_tab(windows, |tab| tabs.kind(tab).is_some())?;
+        tabs.session(tab)
     }
 
     fn follow_tab(windows: &WindowModes, is_session: impl Fn(TabId) -> bool) -> Option<TabId> {
@@ -173,6 +177,7 @@ impl ActiveSession {
         };
         Some(Self {
             tab,
+            kind: TabKind::Terminal,
             session: match spec.key {
                 SessionKey::Saved(id) => Some(id),
                 SessionKey::Quick(_) => None,
@@ -187,6 +192,24 @@ impl ActiveSession {
             },
         })
     }
+
+    /// The session of VNC tab `tab`, connected from the saved session `session` if any.
+    pub fn from_vnc(tab: &Tab, vnc: &VncTab, session: Option<SessionId>) -> Self {
+        let (host, port) = vnc.host_port();
+        Self {
+            tab: tab.id(),
+            kind: TabKind::Vnc,
+            session,
+            connected: vnc.refusal() != Some(Refusal::NotConnected),
+            context: SessionContext {
+                session: tab.title().to_owned(),
+                host: Some(host.to_owned()),
+                port: Some(port),
+                user: None,
+                now: DateTime::now(),
+            },
+        }
+    }
 }
 
 /// A string being sent: what is left to write after any pauses. Its `Debug` leaves out the
@@ -194,6 +217,7 @@ impl ActiveSession {
 #[derive(Clone)]
 pub struct SendPlan {
     tab: TabId,
+    kind: TabKind,
     context: SessionContext,
     answers: PromptAnswers,
     text: EscapedString,
@@ -208,6 +232,7 @@ impl SendPlan {
         context.now = DateTime::now();
         Self {
             tab: session.tab,
+            kind: session.kind,
             context,
             answers: PromptAnswers::defaults(&text.prompts()),
             text,
@@ -256,10 +281,25 @@ impl GroupSend {
         prefs.needs_confirmation(self.plans.len())
     }
 
+    /// How many of the sessions are VNC tabs.
+    fn vnc(&self) -> usize {
+        self.plans
+            .iter()
+            .filter(|plan| plan.kind == TabKind::Vnc)
+            .count()
+    }
+
     /// Whether the click is worth a notice: a single connected target needs none.
     fn is_reported(&self) -> bool {
         self.plans.len() != 1 || !self.not_connected.is_empty()
     }
+}
+
+/// What one send step did: the task that carries the rest after a delay, and how many characters
+/// had no key on a VNC tab.
+struct Written {
+    task: Task<Message>,
+    skipped: usize,
 }
 
 /// Why [`ButtonBarPanel::invoke`] did not run the button.
@@ -332,6 +372,12 @@ pub enum Message {
     Import,
     ClipboardRead(Option<String>),
     DismissNotice,
+    /// Time to look for bars and assignments changed by another process.
+    Tick,
+    /// Open the bar editor (a tab of the profile editors dialog); `App` handles it.
+    EditBars,
+    /// Read every bar and the assignments again, as the bar editor may have changed any of them.
+    Reload,
 }
 
 impl std::fmt::Debug for Message {
@@ -351,6 +397,9 @@ impl std::fmt::Debug for Message {
             Self::Import => f.write_str("Import"),
             Self::ClipboardRead(text) => f.debug_tuple("ClipboardRead").field(text).finish(),
             Self::DismissNotice => f.write_str("DismissNotice"),
+            Self::Tick => f.write_str("Tick"),
+            Self::EditBars => f.write_str("EditBars"),
+            Self::Reload => f.write_str("Reload"),
         }
     }
 }
@@ -359,6 +408,69 @@ impl std::fmt::Debug for Message {
 struct Repo {
     bars: TypedStore<ButtonBar>,
     assignments: SingletonStore<BarAssignments>,
+    edits: ExternalEdits,
+}
+
+/// A file's modified time and length, `None` when it does not exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp(Option<(SystemTime, u64)>);
+
+impl FileStamp {
+    fn of(path: &Path) -> Self {
+        Self(
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified().map(|modified| (modified, meta.len())))
+                .ok(),
+        )
+    }
+}
+
+/// Notices bar and assignment files written by another process.
+struct ExternalEdits {
+    bars: Option<StoreWatcher<ButtonBar>>,
+    assignments: FileStamp,
+}
+
+impl ExternalEdits {
+    /// Starts watching `bars_dir` and remembers how `assignments` looks now, before anything is
+    /// read, so an edit during the first read is not lost.
+    fn watch(bars_dir: &Path, assignments: &Path, poll: Duration) -> Self {
+        let bars = StoreWatcher::watch(bars_dir, poll)
+            .map_err(|err| tracing::warn!(error = %err, "the button bar files cannot be watched"))
+            .ok();
+        Self {
+            bars,
+            assignments: FileStamp::of(assignments),
+        }
+    }
+
+    /// The bar changes seen since the last call.
+    fn bar_changes(&self) -> Vec<StoreChange<ButtonBarId>> {
+        let Some(watcher) = &self.bars else {
+            return Vec::new();
+        };
+        iter::from_fn(|| watcher.try_recv()).collect()
+    }
+
+    /// Whether the assignments file differs from the last one seen or written.
+    fn assignments_changed(&mut self, path: &Path) -> bool {
+        let now = FileStamp::of(path);
+        std::mem::replace(&mut self.assignments, now) != now
+    }
+
+    /// Remembers the panel's own write so it is not read back.
+    fn assignments_written(&mut self, path: &Path) {
+        self.assignments = FileStamp::of(path);
+    }
+}
+
+impl Drop for ExternalEdits {
+    fn drop(&mut self) {
+        // Dropping a watcher waits for its poll to end, which must not stall the UI thread.
+        if let Some(watcher) = self.bars.take() {
+            std::thread::spawn(move || drop(watcher));
+        }
+    }
 }
 
 /// The send panel's stores, read to send to a group: its groups and its confirmation threshold.
@@ -381,6 +493,7 @@ pub struct ButtonBarPanel {
     hooks: Box<dyn ScriptHooks>,
     pending: Option<Pending>,
     notice: Option<String>,
+    visible: bool,
 }
 
 impl Default for ButtonBarPanel {
@@ -398,6 +511,7 @@ impl Default for ButtonBarPanel {
             hooks: Box::new(NoScriptEngine),
             pending: None,
             notice: None,
+            visible: false,
         }
     }
 }
@@ -411,6 +525,16 @@ impl ButtonBarPanel {
     /// references resolve. The send panel's groups (`data_dir`) and confirmation threshold
     /// (`config_dir`) are read for sends to a group.
     pub fn open(&mut self, config_dir: &Path, data_dir: &Path, vault: Option<Arc<Mutex<Vault>>>) {
+        self.open_polling(config_dir, data_dir, vault, WATCH_POLL);
+    }
+
+    fn open_polling(
+        &mut self,
+        config_dir: &Path,
+        data_dir: &Path,
+        vault: Option<Arc<Mutex<Vault>>>,
+        poll: Duration,
+    ) {
         self.secrets = Box::new(VaultSecrets(vault));
         self.broadcast = TypedStore::open(data_dir, BROADCAST_BACKUPS)
             .and_then(|groups| {
@@ -421,8 +545,16 @@ impl ButtonBarPanel {
             .ok();
         self.refresh_groups();
         let repo = TypedStore::open(data_dir, MAX_BACKUPS).and_then(|bars| {
-            SingletonStore::open(data_dir, BarAssignments::FILE_NAME, MAX_BACKUPS)
-                .map(|assignments| Repo { bars, assignments })
+            SingletonStore::open(data_dir, BarAssignments::FILE_NAME, MAX_BACKUPS).map(
+                |assignments| {
+                    let edits = ExternalEdits::watch(bars.dir(), assignments.path(), poll);
+                    Repo {
+                        bars,
+                        assignments,
+                        edits,
+                    }
+                },
+            )
         });
         let repo = match repo {
             Ok(repo) => repo,
@@ -528,8 +660,88 @@ impl ButtonBarPanel {
             .sort_by_cached_key(|bar| (bar.name.to_lowercase(), bar.id.0));
     }
 
+    /// Ticks while the panel is visible; a hidden panel has no subscription and does no work.
+    pub fn subscription(&self) -> Subscription<Message> {
+        if self.visible && self.repo.is_some() {
+            time::every(TICK).map(|_| Message::Tick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Applies the bars and assignments another process changed since the last tick.
+    fn reload_external(&mut self) {
+        let Some(repo) = &mut self.repo else {
+            return;
+        };
+        let changes = repo.edits.bar_changes();
+        let assignments = repo.edits.assignments_changed(repo.assignments.path());
+        self.apply_changes(changes, assignments);
+    }
+
+    /// Reads every bar and the assignments again. The changes the watcher has seen so far and
+    /// the assignments' file stamp are taken as read, so what the bar editor saved is not
+    /// applied a second time.
+    fn reload(&mut self) {
+        let Some(repo) = &mut self.repo else {
+            return;
+        };
+        let _seen = repo.edits.bar_changes();
+        repo.edits.assignments_written(repo.assignments.path());
+        let listed = repo.bars.list().unwrap_or_default();
+        self.bars.retain(|bar| listed.contains(&bar.id));
+        let changes = listed.into_iter().map(StoreChange::Changed).collect();
+        self.apply_changes(changes, true);
+    }
+
+    fn apply_changes(&mut self, changes: Vec<StoreChange<ButtonBarId>>, assignments: bool) {
+        let Some(repo) = &self.repo else {
+            return;
+        };
+        let mut unreadable = 0;
+        for change in changes {
+            match change {
+                StoreChange::Changed(id) => match repo.bars.load(id) {
+                    Ok(loaded) if !loaded.used_backup() => {
+                        let bar = loaded.into_value();
+                        match self.bars.iter_mut().find(|known| known.id == id) {
+                            Some(known) => *known = bar,
+                            None => self.bars.push(bar),
+                        }
+                    }
+                    Ok(_) | Err(LoadError::CorruptNoBackup { .. }) => {
+                        unreadable += 1;
+                        tracing::warn!("a changed button bar file could not be read");
+                    }
+                    Err(LoadError::NotFound(_)) => self.bars.retain(|known| known.id != id),
+                },
+                StoreChange::Removed(id) => self.bars.retain(|known| known.id != id),
+            }
+        }
+        if assignments {
+            match repo.assignments.load() {
+                Ok(loaded) if !loaded.used_backup() => self.assignments = loaded.into_value(),
+                Err(LoadError::NotFound(_)) => self.assignments = BarAssignments::new(),
+                Ok(_) | Err(LoadError::CorruptNoBackup { .. }) => {
+                    unreadable += 1;
+                    tracing::warn!("the changed button bar assignments could not be read");
+                }
+            }
+        }
+        self.sort_bars();
+        if unreadable > 0 {
+            self.notice = Some(strings::button_bars_store_error(&format_args!(
+                "{unreadable} changed file(s) could not be read"
+            )));
+        }
+    }
+
     pub fn update(&mut self, message: Message, sink: &dyn SendSink) -> Task<Message> {
         match message {
+            Message::Tick => self.reload_external(),
+            Message::Reload => self.reload(),
+            // `App` opens the dialog before the panel sees this.
+            Message::EditBars => {}
             Message::Pressed(index) => return self.press(index, sink),
             Message::BarPicked(choice) => {
                 match self.active.as_ref().and_then(|active| active.session) {
@@ -689,6 +901,7 @@ impl ButtonBarPanel {
                     return Err(InvokeError::NeedsInput);
                 }
                 self.advance(&SendPlan::new(&session, text), sink)
+                    .map(|written| written.task)
                     .map_err(InvokeError::Failed)
             }
         }
@@ -697,10 +910,13 @@ impl ButtonBarPanel {
     /// Starts every plan of `send` and reports how it went when more than one session is
     /// involved or one was skipped.
     fn deliver(&mut self, send: GroupSend, sink: &dyn SendSink) -> Task<Message> {
-        let (mut tasks, mut failure, mut failed) = (Vec::new(), None, 0);
+        let (mut tasks, mut failure, mut failed, mut skipped) = (Vec::new(), None, 0, 0);
         for plan in &send.plans {
             match self.advance(plan, sink) {
-                Ok(task) => tasks.push(task),
+                Ok(written) => {
+                    tasks.push(written.task);
+                    skipped = skipped.max(written.skipped);
+                }
                 Err(err) => {
                     failed += 1;
                     failure = Some(err);
@@ -716,14 +932,30 @@ impl ButtonBarPanel {
         } else {
             failure
         };
+        self.note_skipped(skipped);
         Task::batch(tasks)
+    }
+
+    /// Adds to the notice that characters had no key on a VNC tab.
+    fn note_skipped(&mut self, skipped: usize) {
+        if skipped == 0 {
+            return;
+        }
+        let note = strings::vnc_keys_skipped(skipped);
+        self.notice = Some(match self.notice.take() {
+            Some(notice) => format!("{notice}; {note}"),
+            None => note,
+        });
     }
 
     /// Writes the plan's chunks from `plan.next`; a delay ends the call with the task that
     /// resumes after it.
     fn run(&mut self, plan: SendPlan, sink: &dyn SendSink) -> Task<Message> {
         match self.advance(&plan, sink) {
-            Ok(task) => task,
+            Ok(written) => {
+                self.note_skipped(written.skipped);
+                written.task
+            }
             Err(notice) => {
                 self.notice = Some(notice);
                 Task::none()
@@ -731,28 +963,36 @@ impl ButtonBarPanel {
         }
     }
 
-    fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Task<Message>, String> {
+    fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Written, String> {
         let chunks = plan.text.chunks();
+        let mut skipped = 0;
         for (index, chunk) in chunks.iter().enumerate().skip(plan.next) {
             match chunk {
                 Chunk::Delay(delay) => {
                     let mut resume = plan.clone();
                     resume.next = index + 1;
-                    return Ok(sleep(*delay, resume));
+                    return Ok(Written {
+                        task: sleep(*delay, resume),
+                        skipped,
+                    });
                 }
-                Chunk::Write(segments) => self.write(plan, segments, sink)?,
+                Chunk::Write(segments) => skipped += self.write(plan, segments, sink)?,
             }
         }
-        Ok(Task::none())
+        Ok(Written {
+            task: Task::none(),
+            skipped,
+        })
     }
 
-    /// Resolves `segments` and hands them to the session; the only place a secret is read.
+    /// Resolves `segments` and hands them to the session; the only place a secret is read. A
+    /// VNC tab is typed into, and the number of characters it had no key for comes back.
     fn write(
         &self,
         plan: &SendPlan,
         segments: &[Segment],
         sink: &dyn SendSink,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let resolved = VariableResolver {
             context: &plan.context,
             secrets: &*self.secrets,
@@ -761,10 +1001,14 @@ impl ButtonBarPanel {
         .resolve(segments)
         .map_err(|err| strings::button_bars_resolve_error(&err))?;
         tracing::debug!(tab = ?plan.tab, sent = resolved.log_text(), "button bar text sent");
-        if resolved.write_with(|bytes| sink.send(plan.tab, bytes)) {
-            Ok(())
-        } else {
-            Err(strings::BUTTON_BARS_SEND_FAILED.to_owned())
+        match plan.kind {
+            TabKind::Terminal => resolved
+                .write_with(|bytes| sink.send(plan.tab, bytes))
+                .then_some(0)
+                .ok_or_else(|| strings::BUTTON_BARS_SEND_FAILED.to_owned()),
+            TabKind::Vnc => resolved
+                .write_pieces_with(|pieces| sink.type_pieces(plan.tab, pieces))
+                .map_err(strings::vnc_send_refused),
         }
     }
 
@@ -823,11 +1067,15 @@ impl ButtonBarPanel {
     }
 
     fn save_assignments(&mut self) {
-        let result = match &self.repo {
-            Some(repo) => repo
-                .assignments
-                .save(&self.assignments)
-                .map_err(|err| strings::button_bars_store_error(&err)),
+        let result = match &mut self.repo {
+            Some(repo) => {
+                let saved = repo
+                    .assignments
+                    .save(&self.assignments)
+                    .map_err(|err| strings::button_bars_store_error(&err));
+                repo.edits.assignments_written(repo.assignments.path());
+                saved
+            }
             None => Err(strings::button_bars_store_error(
                 &"the bar store is not open",
             )),
@@ -929,6 +1177,7 @@ impl ButtonBarPanel {
                 shown.then_some(Message::Export)
             ),
             key_small(strings::BUTTON_BARS_IMPORT, Some(Message::Import)).id(IMPORT_ID),
+            small_button(strings::BUTTON_BARS_EDIT, Some(Message::EditBars)),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center)
@@ -957,7 +1206,8 @@ impl ButtonBarPanel {
         column![
             text(strings::button_bars_confirm_title(
                 &pending.button,
-                pending.send.plans.len()
+                pending.send.plans.len(),
+                pending.send.vnc()
             ))
             .size(TEXT_SIZE),
             row![
@@ -1037,6 +1287,11 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
         self.content().map(crate::app::Message::ButtonBar)
     }
 
+    fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
+        self.visible = visible;
+        Task::none()
+    }
+
     fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
         if focused {
             widget::operation::focus(self.focus_target())
@@ -1050,8 +1305,9 @@ impl PanelHost<crate::app::Message> for ButtonBarPanel {
 mod tests {
     use std::cell::RefCell;
 
-    use transitus_core::button_bar::ScriptHookId;
+    use transitus_core::button_bar::{Piece, ScriptHookId};
     use transitus_core::model::Button;
+    use transitus_core::storage::AtomicWriter;
 
     use super::*;
 
@@ -1060,6 +1316,10 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         writes: RefCell<Vec<(TabId, Vec<u8>)>>,
+        /// What VNC tabs were typed.
+        typed: RefCell<Vec<(TabId, Vec<Piece<'static>>)>>,
+        /// Why VNC tabs refuse to be typed into, when they do.
+        refusal: Option<Refusal>,
         /// The sessions the sink knows besides whatever the test pushes.
         sessions: Vec<ActiveSession>,
     }
@@ -1091,9 +1351,22 @@ mod tests {
     }
 
     impl SendSink for Recorder {
+        fn kind(&self, tab: TabId) -> Option<TabKind> {
+            self.session(tab).map(|session| session.kind)
+        }
+
         fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
             self.writes.borrow_mut().push((tab, bytes.to_vec()));
             true
+        }
+
+        fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal> {
+            if let Some(refusal) = self.refusal {
+                return Err(refusal);
+            }
+            let owned = pieces.iter().cloned().map(Piece::into_owned).collect();
+            self.typed.borrow_mut().push((tab, owned));
+            Ok(0)
         }
 
         fn session(&self, tab: TabId) -> Option<ActiveSession> {
@@ -1135,6 +1408,7 @@ mod tests {
     fn active(session: Option<SessionId>) -> ActiveSession {
         ActiveSession {
             tab: TabId::test(1),
+            kind: TabKind::Terminal,
             session,
             connected: true,
             context: SessionContext {
@@ -1273,6 +1547,7 @@ mod tests {
         context.now = DateTime::from_unix(0);
         let plan = SendPlan {
             tab: active(None).tab,
+            kind: TabKind::Terminal,
             context,
             answers: PromptAnswers::default(),
             text: EscapedString::parse(&format!("a{{delay:1s}}{{vault:{}}}", credential.0))
@@ -1596,6 +1871,129 @@ mod tests {
             panel.notice.as_deref(),
             Some("Sent to 2 sessions; not connected: sw3")
         );
+    }
+
+    fn vnc_member(n: u64, name: &str, session: SessionId) -> ActiveSession {
+        let mut member = member(n, name, session, true);
+        member.kind = TabKind::Vnc;
+        member
+    }
+
+    fn typed_text(pieces: &[Piece<'static>]) -> String {
+        pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.to_string(),
+                Piece::Key(key) => format!("{{{key}}}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_click_on_a_vnc_tab_types_its_text_and_keys_and_writes_no_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let credential = CredentialRef::random();
+        let login = bar(
+            "Login",
+            &[(
+                "Login",
+                send(&format!(
+                    "ls {{host}}{{key:ctrl-c}}{{vault:{}}}\\r",
+                    credential.0
+                )),
+            )],
+        );
+        let mut panel = panel_with(&dir, vec![login]);
+        panel.secrets = Box::new(OneCredential(credential));
+        let mut tab = active(None);
+        tab.kind = TabKind::Vnc;
+        panel.set_active(Some(tab));
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.written().is_empty(), "a desktop gets keys, not bytes");
+        let typed = sink.typed.borrow();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(
+            typed_text(&typed[0].1),
+            format!("ls 10.0.0.1{{ctrl-c}}{PASSWORD}\r")
+        );
+        assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn a_click_on_a_tab_that_refuses_input_fails_with_the_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = panel_with(&dir, vec![bar("Diag", &[("Ping", send("ping"))])]);
+        let mut tab = active(None);
+        tab.kind = TabKind::Vnc;
+        panel.set_active(Some(tab));
+        let sink = Recorder {
+            refusal: Some(Refusal::ViewOnly),
+            ..Recorder::default()
+        };
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.typed.borrow().is_empty());
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::vnc_send_refused(Refusal::ViewOnly).as_str())
+        );
+    }
+
+    #[test]
+    fn a_group_of_a_terminal_and_a_vnc_tab_gets_bytes_and_keys_and_the_confirmation_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 1);
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [
+            member(1, "sw1", ids[0], true),
+            vnc_member(2, "desk", ids[1]),
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("ping\\r"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        let asked = panel.pending.as_ref().expect("asks first").send.vnc();
+        assert_eq!(asked, 1);
+        assert!(
+            strings::button_bars_confirm_title("Ping", 2, asked)
+                .contains(strings::VNC_TYPED_KEYS_HINT)
+        );
+        let _ = panel.update(Message::Confirmed, &sink);
+        assert_eq!(sink.written_to(TabId::test(1)), b"ping\r");
+        assert!(sink.written_to(TabId::test(2)).is_empty());
+        let typed = sink.typed.borrow();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0].0, TabId::test(2));
+        assert_eq!(typed_text(&typed[0].1), "ping\r");
+    }
+
+    #[test]
+    fn a_group_with_a_vnc_tab_under_the_threshold_is_not_asked_about() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ids = [SessionId::random(), SessionId::random()];
+        let members = [vnc_member(1, "a", ids[0]), vnc_member(2, "b", ids[1])];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("x"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(panel.pending.is_none());
+        assert_eq!(sink.typed.borrow().len(), 2);
     }
 
     #[test]
@@ -2001,5 +2399,304 @@ mod tests {
             focused_after_focus_gained(&mut panel),
             Some(named("button-bars-import"))
         );
+    }
+
+    const FAST_POLL: Duration = Duration::from_millis(20);
+
+    fn shown_panel(dir: &tempfile::TempDir, bars: &[ButtonBar]) -> ButtonBarPanel {
+        let outside = outside_bars(dir);
+        for bar in bars {
+            outside.save(bar).expect("save bar");
+        }
+        let mut panel = ButtonBarPanel::default();
+        panel.open_polling(dir.path(), dir.path(), None, FAST_POLL);
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, true);
+        panel
+    }
+
+    /// What another process opening the same directory would use.
+    fn outside_bars(dir: &tempfile::TempDir) -> TypedStore<ButtonBar> {
+        TypedStore::open(dir.path(), MAX_BACKUPS).expect("outside bars")
+    }
+
+    fn outside_assignments(dir: &tempfile::TempDir) -> SingletonStore<BarAssignments> {
+        SingletonStore::open(dir.path(), BarAssignments::FILE_NAME, MAX_BACKUPS)
+            .expect("outside assignments")
+    }
+
+    /// Ticks until `done` holds. The watcher is a polling thread, so the wait is bounded by a
+    /// deadline rather than a fixed sleep.
+    fn tick_until(panel: &mut ButtonBarPanel, done: impl Fn(&ButtonBarPanel) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ = panel.update(Message::Tick, &Recorder::default());
+            if done(panel) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn names(panel: &ButtonBarPanel) -> Vec<&str> {
+        panel.bars.iter().map(|bar| bar.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_bar_written_by_another_process_appears_without_moving_the_shown_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = shown_panel(&dir, &[bar("Lab", &[("Ping", send("ping"))])]);
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+        let lab = panel.shown().map(|bar| bar.id);
+
+        outside_bars(&dir)
+            .save(&bar("Alpha", &[("Up", send("up"))]))
+            .expect("outside save");
+
+        assert!(tick_until(&mut panel, |p| names(p) == ["Alpha", "Lab"]));
+        assert_eq!(panel.shown().map(|bar| bar.id), lab, "the shown bar stays");
+    }
+
+    #[test]
+    fn an_edited_bar_replaces_its_copy_and_leaves_an_open_prompt_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let net = bar("Net", &[("Vlan", send("{prompt:Id}"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&net));
+        panel.set_active(Some(active(None)));
+        let _ = panel.update(Message::Pressed(0), &Recorder::default());
+        assert!(panel.pending.is_some());
+
+        let mut edited = net.clone();
+        edited.buttons[0].label = "Interface".into();
+        outside_bars(&dir).save(&edited).expect("outside save");
+
+        assert!(tick_until(&mut panel, |p| {
+            p.bars
+                .first()
+                .is_some_and(|bar| bar.buttons[0].label == "Interface")
+        }));
+        assert_eq!(panel.bars.len(), 1, "replaced, not added");
+        assert!(panel.pending.is_some(), "the prompt is still open");
+    }
+
+    #[test]
+    fn a_bar_deleted_by_another_process_goes_and_the_shown_one_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let ops = bar("Ops", &[("Up", send("up"))]);
+        let mut panel = shown_panel(&dir, &[lab.clone(), ops.clone()]);
+        panel.assignments.default_bar = Some(lab.id);
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab.id));
+
+        outside_bars(&dir).delete(lab.id).expect("outside delete");
+
+        assert!(tick_until(&mut panel, |p| names(p) == ["Ops"]));
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(ops.id));
+    }
+
+    #[test]
+    fn assignments_written_by_another_process_are_read_on_a_tick() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let ops = bar("Ops", &[("Up", send("up"))]);
+        let mut first = BarAssignments::new();
+        first.default_bar = Some(lab.id);
+        outside_assignments(&dir).save(&first).expect("first");
+        let mut panel = shown_panel(&dir, &[lab.clone(), ops.clone()]);
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab.id));
+
+        let session = SessionId::random();
+        let mut second = BarAssignments::new();
+        second.default_bar = Some(ops.id);
+        second.set_override(session, lab.id);
+        outside_assignments(&dir).save(&second).expect("second");
+        let _ = panel.update(Message::Tick, &Recorder::default());
+
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(ops.id));
+        panel.set_active(Some(active(Some(session))));
+        assert_eq!(panel.shown().map(|bar| bar.id), Some(lab.id));
+    }
+
+    #[test]
+    fn the_panels_own_assignment_save_is_not_read_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+        assert_eq!(panel.assignments.default_bar, Some(lab.id));
+
+        // A reload would bring the saved default back over this in-memory change.
+        panel.assignments.default_bar = None;
+        let _ = panel.update(Message::Tick, &Recorder::default());
+
+        assert_eq!(panel.assignments.default_bar, None);
+    }
+
+    #[test]
+    fn an_unreadable_bar_file_keeps_the_copy_in_memory_and_is_reported_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let outside = outside_bars(&dir);
+        let mut renamed = lab.clone();
+        renamed.name = "Lab v2".into();
+        outside.save(&renamed).expect("outside save");
+        assert!(tick_until(&mut panel, |p| names(p) == ["Lab v2"]));
+        assert_eq!(panel.notice, None);
+
+        // The first version is now the newest backup, which a plain load would fall back to.
+        AtomicWriter::write(
+            &outside.dir().join(format!("{}.toml", lab.id.0)),
+            b"not = [valid",
+        )
+        .expect("corrupt");
+
+        assert!(tick_until(&mut panel, |p| p.notice.is_some()));
+        assert_eq!(names(&panel), ["Lab v2"]);
+        let _ = panel.update(Message::DismissNotice, &Recorder::default());
+        for _ in 0..10 {
+            std::thread::sleep(FAST_POLL);
+            let _ = panel.update(Message::Tick, &Recorder::default());
+        }
+        assert_eq!(panel.notice, None, "reported once");
+        assert_eq!(names(&panel), ["Lab v2"]);
+    }
+
+    #[test]
+    fn an_unreadable_assignments_file_keeps_the_assignments_in_memory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+
+        std::fs::write(
+            dir.path().join(BarAssignments::FILE_NAME),
+            "not = [valid, at all",
+        )
+        .expect("corrupt");
+        let _ = panel.update(Message::Tick, &Recorder::default());
+
+        assert!(panel.notice.is_some());
+        assert_eq!(panel.assignments.default_bar, Some(lab.id));
+    }
+
+    /// Creates a bar called `name` and makes it the default through the profile editors dialog,
+    /// as a user does after "Edit bars...", and closes the dialog.
+    fn create_default_bar_in_the_dialog(dir: &tempfile::TempDir, name: &str) {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::dialogs::profile_editors::{self as editors, ProfileEditors, ProfileType};
+
+        let mut dialog = ProfileEditors::default();
+        dialog.set_data_dir(dir.path());
+        let _ = dialog.update(editors::Message::Open(ProfileType::ButtonBar));
+        for message in [
+            ShellMessage::New,
+            ShellMessage::Name(name.to_owned()),
+            ShellMessage::Save,
+            ShellMessage::ToggleDefault,
+        ] {
+            let _ = dialog.update(editors::Message::ButtonBar(message));
+        }
+        let _ = dialog.update(editors::Message::Close);
+        assert!(!dialog.is_open(), "closed");
+    }
+
+    #[test]
+    fn a_bar_created_in_the_editor_shows_after_a_reload_and_is_not_read_back_as_external() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = shown_panel(&dir, &[]);
+        assert!(panel.shown().is_none());
+
+        create_default_bar_in_the_dialog(&dir, "Ops");
+        let _ = panel.update(Message::Reload, &Recorder::default());
+
+        assert_eq!(names(&panel), ["Ops"]);
+        assert_eq!(panel.shown().map(|bar| bar.name.as_str()), Some("Ops"));
+        assert_eq!(
+            panel.assignments.default_bar,
+            panel.shown().map(|bar| bar.id)
+        );
+        assert_eq!(panel.notice, None);
+
+        // The assignments the dialog wrote were taken as read: a tick does not read them again
+        // over this in-memory change, and the watcher finding the new bar file reports nothing.
+        panel.assignments.default_bar = None;
+        for _ in 0..10 {
+            std::thread::sleep(FAST_POLL);
+            let _ = panel.update(Message::Tick, &Recorder::default());
+        }
+        assert_eq!(panel.assignments.default_bar, None);
+        assert_eq!(names(&panel), ["Ops"]);
+        assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn the_buttons_edited_in_the_dialog_show_after_a_reload_without_an_external_edit_notice() {
+        use crate::dialogs::profile_editors::button_bar::Edit;
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::dialogs::profile_editors::{self as editors, ProfileEditors, ProfileType};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = shown_panel(&dir, &[]);
+        let mut dialog = ProfileEditors::default();
+        dialog.set_data_dir(dir.path());
+        let _ = dialog.update(editors::Message::Open(ProfileType::ButtonBar));
+        for message in [
+            ShellMessage::New,
+            ShellMessage::Name("Ops".to_owned()),
+            ShellMessage::Edit(Edit::AddButton),
+            ShellMessage::Edit(Edit::Label(0, "Version".to_owned())),
+            ShellMessage::Edit(Edit::Text(0, "show version\\r".to_owned())),
+            ShellMessage::Save,
+            ShellMessage::ToggleDefault,
+        ] {
+            let _ = dialog.update(editors::Message::ButtonBar(message));
+        }
+        let _ = dialog.update(editors::Message::Close);
+
+        let _ = panel.update(Message::Reload, &Recorder::default());
+        for _ in 0..10 {
+            std::thread::sleep(FAST_POLL);
+            let _ = panel.update(Message::Tick, &Recorder::default());
+        }
+
+        let shown = panel.shown().expect("the bar is shown");
+        assert_eq!(shown.buttons.len(), 1);
+        assert_eq!(shown.buttons[0].label, "Version");
+        assert_eq!(panel.notice, None, "its own save is not an external edit");
+    }
+
+    #[test]
+    fn a_reload_drops_the_bar_the_editor_deleted_and_the_default_it_cleared() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lab = bar("Lab", &[("Ping", send("ping"))]);
+        let mut panel = shown_panel(&dir, std::slice::from_ref(&lab));
+        let _ = panel.update(Message::MakeDefault, &Recorder::default());
+        outside_bars(&dir).delete(lab.id).expect("delete");
+        let mut cleared = BarAssignments::new();
+        cleared.default_bar = None;
+        outside_assignments(&dir).save(&cleared).expect("clear");
+
+        let _ = panel.update(Message::Reload, &Recorder::default());
+
+        assert!(panel.bars.is_empty());
+        assert_eq!(panel.assignments.default_bar, None);
+        assert!(panel.shown().is_none());
+    }
+
+    #[test]
+    fn only_a_shown_panel_with_open_stores_ticks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = ButtonBarPanel::default();
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, true);
+        assert_eq!(panel.subscription().units(), 0, "no stores");
+
+        panel.open(dir.path(), dir.path(), None);
+        assert_eq!(panel.subscription().units(), 1, "shown");
+
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut panel, false);
+        assert_eq!(panel.subscription().units(), 0, "hidden");
     }
 }

@@ -51,16 +51,34 @@ impl KeepaliveSequence {
 /// Sends `payload` on `interval` once the connection has been idle for
 /// `idle_threshold`, consumed by 2-6's transport keepalive handling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct CustomKeepalive {
+    /// One key naming the kind: `Text` with the text to send, or `Keys` with a list of key names.
+    #[cfg_attr(feature = "jsonschema", schemars(schema_with = "payload_schema"))]
     pub payload: KeepaliveSequence,
     pub interval: Duration,
     pub idle_threshold: Duration,
+}
+
+/// `KeepaliveSequence` as the JSON schema subset the API typings support: a one-entry object.
+#[cfg(feature = "jsonschema")]
+fn payload_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "additionalProperties": {
+            "anyOf": [
+                { "type": "string" },
+                { "type": "array", "items": { "type": "string" } }
+            ]
+        }
+    })
 }
 
 /// Keepalive behavior for a session's transport: protocol-level keepalive
 /// (for example SSH `SSH_MSG_IGNORE`), TCP-level keepalive, and/or a custom
 /// key/command sent on an idle interval.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct KeepaliveProfile {
     pub id: KeepaliveProfileId,
     pub name: String,

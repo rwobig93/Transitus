@@ -22,7 +22,9 @@
 //! that a downloaded name goes through [`crate::transfer::paths::sanitize_component`], every file
 //! is written to a `.transitus-part` sibling and renamed, links are never followed, and two names
 //! that map to the same local file are refused. The remote path is quoted for the remote shell
-//! ([`wire::quote_path`]).
+//! ([`wire::RemoteShell::quote`]): a path that needs quoting is only sent once the server's
+//! shell has answered a harmless probe like a POSIX shell, and refused otherwise (`cmd.exe`,
+//! PowerShell and devices without a shell read single quotes differently).
 //!
 //! # What SCP cannot do
 //!
@@ -36,10 +38,13 @@
 //!   upload the policy applies to the directory itself, not to the files inside it.
 //! - Downloads never copy remote permissions; uploads send fixed modes (`0644` files, `0755`
 //!   directories), which the server applies (most through its umask).
-//! - The remote `scp` expands nothing: `~` and `$VARS` are literal, glob characters are escaped.
+//! - The remote `scp` expands nothing: `~`, `$VARS` and glob characters are literal.
+//! - On a server whose shell is not POSIX, remote paths are limited to plain characters (see
+//!   [`wire::RemoteShell`]).
 //! - Symbolic links and special files inside an uploaded directory are skipped, not followed.
 
 mod exec;
+mod shell;
 mod sink;
 mod source;
 pub mod wire;
@@ -47,10 +52,11 @@ pub mod wire;
 use std::sync::Arc;
 use std::time::Duration;
 
+use shell::CommandLines;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use transitus_core::model::TransferMode;
 pub use wire::SinkLimits;
-use wire::{ProtocolError, display_safe};
+use wire::{CommandFlags, ProtocolError, display_safe};
 
 pub use exec::SshExecConnector;
 
@@ -150,11 +156,18 @@ pub trait ScpConnector: Send + Sync {
 pub struct ScpBackend {
     connector: Arc<dyn ScpConnector>,
     options: ScpOptions,
+    commands: CommandLines,
 }
 
 impl ScpBackend {
+    /// A backend whose commands all run through `connector`, which must start them on one
+    /// connection (the server's shell is checked once and remembered).
     pub fn new(connector: Arc<dyn ScpConnector>, options: ScpOptions) -> Self {
-        Self { connector, options }
+        Self {
+            connector,
+            options,
+            commands: CommandLines::default(),
+        }
     }
 
     /// A backend that runs `scp` on new exec channels of `client`, which must be authenticated.
@@ -181,25 +194,51 @@ impl TransferBackend for ScpBackend {
         ctx: TransferContext,
     ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>> {
         Box::pin(async move {
+            let server = Server {
+                connector: self.connector.as_ref(),
+                commands: &self.commands,
+            };
             match job.direction {
                 TransferDirection::Upload => {
-                    source::upload(self.connector.as_ref(), &self.options, &job, &ctx).await
+                    source::upload(server, &self.options, &job, &ctx).await
                 }
                 TransferDirection::Download => {
-                    sink::download(self.connector.as_ref(), &self.options, &job, &ctx).await
+                    sink::download(server, &self.options, &job, &ctx).await
                 }
             }
         })
     }
 }
 
+/// Where a job's commands go: the connector and the connection's command lines.
+#[derive(Clone, Copy)]
+struct Server<'a> {
+    connector: &'a dyn ScpConnector,
+    commands: &'a CommandLines,
+}
+
+impl Server<'_> {
+    /// Starts `scp -f` of `path`.
+    async fn source(&self, path: &str, flags: CommandFlags) -> Result<ScpPipe, TransferError> {
+        let command = self.commands.source(self.connector, path, flags).await?;
+        self.connector.open(&command).await
+    }
+
+    /// Starts `scp -t` into `directory`.
+    async fn sink(&self, directory: &str, flags: CommandFlags) -> Result<ScpPipe, TransferError> {
+        let command = self.commands.sink(self.connector, directory, flags).await?;
+        self.connector.open(&command).await
+    }
+}
+
 impl From<ProtocolError> for TransferError {
     fn from(err: ProtocolError) -> Self {
         match err {
-            // The server's own words, already sanitized.
-            ProtocolError::RemoteWarning(_) | ProtocolError::RemoteFatal(_) => {
-                Self::Remote(err.to_string())
-            }
+            // The server's own words, already sanitized, and the shell refusal, which is not
+            // a protocol violation.
+            ProtocolError::RemoteWarning(_)
+            | ProtocolError::RemoteFatal(_)
+            | ProtocolError::NeedsPosixShell => Self::Remote(err.to_string()),
             other => Self::Remote(format!("SCP protocol error: {other}")),
         }
     }

@@ -19,8 +19,10 @@
 //! without the user. NLA is on unless the session opts out, and then the status bar shows a
 //! standing warning for the life of the tab. Passwords come from the vault or the dialog, live
 //! in `Secret`s and are never logged; manual reconnects ask again. Sessions with a proxy or
-//! jump host are refused (not connected directly) until tunnelling is wired (follow-up), and so
-//! is an app-wide custom proxy. Clipboard and the shared folder (7-4, [`channels`]) are off
+//! jump host, and sessions behind an app-wide custom proxy, connect through the 5-4 chain
+//! (`RdpTarget::dialer`): the certificate pins, NLA and Kerberos still name the RDP host, not
+//! the tunnel, and a session whose chain cannot be opened never falls back to a direct
+//! connection. Clipboard and the shared folder (7-4, [`channels`]) are off
 //! unless the session turns them on and the admin policy allows them; a shared folder is a
 //! standing warning. Smart card sign-in (7-12, [`channels`]) turns NLA off for that session
 //! alone, asks for and sends no password, and adds its own standing warning.
@@ -41,6 +43,7 @@ pub mod prompt;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -52,25 +55,29 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialRef, ProtocolConfig, RDP_DEFAULT_RECONNECT_ATTEMPTS, RdpChannelGate,
-    RdpChannelSettings, RdpSecurity, Session, SessionId,
+    RdpChannelSettings, RdpMonitorChoice, RdpSecurity, Session, SessionId,
 };
-use transitus_core::settings::{EffectiveSettings, ProxyMode};
+use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, Credentials, DEFAULT_KEYBOARD_LAYOUT, DesktopLayout, Dialer,
-    FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv,
-    TrustDecision, TrustPrompter, UntrustedCertificate,
+    BoxFuture, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer, FilePinStore,
+    MultiMonitor, RdpConfig, RdpEvent, RdpSession, Reconnector, SessionEnv, TrustDecision,
+    TrustPrompter, UntrustedCertificate, sync_stream,
 };
+use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::{EntryKind, Vault};
 
 use self::channels::TabChannels;
-use self::monitor_picker::{MonitorChoice, MonitorPicker, MonitorSetup};
+use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, Outcome, PromptQueue, TrustAsk, TrustReply};
 use crate::dialogs;
+use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, SessionConnection};
+use crate::session::spec::{local_username, quick_chain, session_chain};
 use crate::session::status_bar::{
     BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
 };
@@ -133,18 +140,28 @@ pub struct RdpTarget {
     pub credential: Option<CredentialRef>,
     pub scale_percent: Option<u32>,
     pub reconnect_attempts: u32,
+    /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
+    pub chain: Option<Box<ProxyChain>>,
 }
 
 impl RdpTarget {
     /// The target of a saved session; `None` when it is not an RDP session, an error text when
-    /// it cannot be connected.
-    pub fn from_session(session: &Session, proxy: &ProxyMode) -> Option<Result<Self, String>> {
+    /// it cannot be connected. `lookup` resolves jump-host sessions. While the admin policy
+    /// locks the proxy (`locked_proxy`) the session's own proxy is ignored and only the
+    /// app-wide `proxy` applies.
+    pub fn from_session<L: SessionLookup + ?Sized>(
+        session: &Session,
+        lookup: &L,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<Self, String>> {
         let ProtocolConfig::Rdp(rdp) = &session.protocol else {
             return None;
         };
-        if rdp.proxy.is_some() || matches!(proxy, ProxyMode::Custom(_)) {
-            return Some(Err(strings::RDP_PROXY_UNSUPPORTED.to_owned()));
-        }
+        let chain = match session_chain(session, lookup, proxy, locked_proxy) {
+            Ok(chain) => chain,
+            Err(err) => return Some(Err(err.to_string())),
+        };
         Some(Ok(Self {
             key: RdpKey::Saved(session.id),
             title: session.name.clone(),
@@ -154,17 +171,19 @@ impl RdpTarget {
             credential: rdp.credential,
             scale_percent: rdp.display.scale_percent,
             reconnect_attempts: rdp.reconnect_attempts,
+            chain: chain.map(Box::new),
         }))
     }
 
-    /// A quick connect: NLA, no credential, the default reconnects.
+    /// A quick connect: NLA, no credential, the default reconnects; the app-wide proxy applies.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
         if request.protocol != QuickProtocol::Rdp {
             return None;
         }
-        if matches!(proxy, ProxyMode::Custom(_)) {
-            return Some(Err(strings::RDP_PROXY_UNSUPPORTED.to_owned()));
-        }
+        let chain = match quick_chain(&request.host, request.port, proxy) {
+            Ok(chain) => chain,
+            Err(err) => return Some(Err(err.to_string())),
+        };
         let key = RdpKey::Quick {
             host: request.host.clone(),
             port: request.port,
@@ -178,6 +197,7 @@ impl RdpTarget {
             credential: None,
             scale_percent: None,
             reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
+            chain: chain.map(Box::new),
         };
         Some(Ok(Self {
             title: target.endpoint(),
@@ -192,6 +212,37 @@ impl RdpTarget {
         } else {
             format!("{}:{}", self.host, self.port)
         }
+    }
+
+    /// Opens the byte stream of every connection attempt: direct TCP, or the chain through
+    /// `chains` (the hops log in as the local user). The server is still addressed by
+    /// `host`, so certificate pins and NLA are not tied to the tunnel.
+    pub fn dialer(&self, chains: Option<&ChainSource>) -> Result<Dialer, String> {
+        let Some(chain) = &self.chain else {
+            return Ok(Dialer::tcp(self.host.clone(), self.port));
+        };
+        let connector = chains
+            .and_then(|chains| chains(&local_username()))
+            .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+        Ok(Self::chain_dialer(connector, ProxyChain::clone(chain)))
+    }
+
+    /// A dialer that opens `chain` anew for each attempt, reconnects included. A tunnel has no
+    /// local socket address, so the server is told an unspecified one.
+    pub fn chain_dialer(connector: ChainConnector, chain: ProxyChain) -> Dialer {
+        Dialer::new(move || {
+            let connector = connector.clone();
+            let chain = chain.clone();
+            Box::pin(async move {
+                let tunnel = connector.open(&chain).await.map_err(io::Error::other)?;
+                Ok(Connection::tunnelled(sync_stream(tunnel)))
+            })
+        })
+    }
+
+    /// `hop -> hop -> server` when the connection goes through a chain.
+    pub fn route(&self) -> Option<String> {
+        self.chain.as_deref().map(ProxyChain::describe)
     }
 }
 
@@ -290,6 +341,8 @@ struct Entry {
     /// open.
     monitors: Option<MonitorSetup>,
     group: Option<MonitorGroup>,
+    /// The KLID announced to the server and given to the displays' input mappers.
+    keyboard_layout: u32,
     /// Clipboard and shared folder (7-4), set when the session starts.
     channels: TabChannels,
     _guard: Option<LiveGuard>,
@@ -306,13 +359,16 @@ pub struct RdpSessions {
     entries: BTreeMap<TabId, Entry>,
     /// User names entered this run, by tab key (the model has none).
     usernames: HashMap<String, String>,
-    /// 7-3: the monitor choice made this run, by tab key.
-    monitor_choices: HashMap<String, MonitorChoice>,
+    /// 7-3: the monitor choice made this run that differs from the session's saved one, by tab
+    /// key.
+    monitor_choices: HashMap<String, RdpMonitorChoice>,
     /// Lists the local monitors (the platform's; tests replace it).
     monitor_source: fn() -> Vec<Monitor>,
     tracker: Option<LiveTracker>,
     /// The channels the admin policy allows (7-4), as of the latest connect.
     gate: RdpChannelGate,
+    /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
+    chains: Option<ChainSource>,
 }
 
 impl fmt::Debug for RdpSessions {
@@ -340,6 +396,7 @@ impl Default for RdpSessions {
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
             gate: RdpChannelGate::default(),
+            chains: None,
         }
     }
 }
@@ -363,6 +420,12 @@ impl RdpSessions {
             .set_forbid_changed_update(forbid_changed_identity_update);
         self.data_dir = Some(data_dir.to_owned());
         self.vault = vault;
+    }
+
+    /// Connects sessions with a jump host or proxy through `chains`, which shares the terminal
+    /// sessions' host key checks and prompts.
+    pub fn use_chains(&mut self, chains: Option<ChainSource>) {
+        self.chains = chains;
     }
 
     /// Counts sessions with the windows' tracker (leak tests).
@@ -402,9 +465,9 @@ impl RdpSessions {
         &mut self,
         id: SessionId,
         effective: &EffectiveSettings,
+        locked: &LockedFields,
     ) -> Option<Effects> {
-        let session = self.load(id)?;
-        let target = RdpTarget::from_session(&session, &effective.proxy)?;
+        let target = self.saved_target(id, &effective.proxy, locked.proxy)?;
         self.gate = effective.rdp_channels;
         Some(self.ask_account(target, None))
     }
@@ -420,8 +483,28 @@ impl RdpSessions {
         Some(self.ask_account(target, None))
     }
 
+    /// The target of saved session `id` with its jump host sessions resolved from the store;
+    /// `None` when it is gone or not an RDP session.
+    fn saved_target(
+        &self,
+        id: SessionId,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<RdpTarget, String>> {
+        let store = self.store()?;
+        let session = Self::read(&store, id)?;
+        RdpTarget::from_session(&session, &store, proxy, locked_proxy)
+    }
+
+    fn store(&self) -> Option<TypedStore<Session>> {
+        TypedStore::<Session>::open(self.data_dir.as_deref()?, STORE_BACKUPS).ok()
+    }
+
     fn load(&self, id: SessionId) -> Option<Session> {
-        let store = TypedStore::<Session>::open(self.data_dir.as_deref()?, STORE_BACKUPS).ok()?;
+        Self::read(&self.store()?, id)
+    }
+
+    fn read(store: &TypedStore<Session>, id: SessionId) -> Option<Session> {
         match store.load(id) {
             Ok(loaded) => Some(loaded.into_value()),
             Err(LoadError::NotFound(_)) => None,
@@ -444,6 +527,38 @@ impl RdpSessions {
         }
     }
 
+    /// The monitors the session of `key` saved; the tab when none or when the saved choice is
+    /// not valid.
+    fn saved_monitors(&self, key: &RdpKey) -> RdpMonitorChoice {
+        let RdpKey::Saved(id) = key else {
+            return RdpMonitorChoice::default();
+        };
+        match self.load(*id).map(|session| session.protocol) {
+            Some(ProtocolConfig::Rdp(rdp)) if rdp.display.monitors.validate().is_ok() => {
+                rdp.display.monitors
+            }
+            _ => RdpMonitorChoice::default(),
+        }
+    }
+
+    /// Where the account dialog's monitor picker starts: what was picked for `key` this run,
+    /// else the saved choice.
+    fn monitor_choice(&self, key: &RdpKey) -> RdpMonitorChoice {
+        self.monitor_choices
+            .get(&key.to_string())
+            .cloned()
+            .unwrap_or_else(|| self.saved_monitors(key))
+    }
+
+    /// Keeps `chosen` for this run when it is not the saved choice.
+    fn remember_monitors(&mut self, key: &RdpKey, chosen: RdpMonitorChoice) {
+        if chosen == self.saved_monitors(key) {
+            self.monitor_choices.remove(&key.to_string());
+        } else {
+            self.monitor_choices.insert(key.to_string(), chosen);
+        }
+    }
+
     /// Opens the account dialog for `target` (into `tab`, a restored or disconnected tab).
     fn ask_account(&mut self, target: Result<RdpTarget, String>, tab: Option<TabId>) -> Effects {
         let target = match target {
@@ -453,6 +568,11 @@ impl RdpSessions {
                 return Effects::task(focus_input());
             }
         };
+        if !self.gate.permits(target.security) {
+            self.prompts
+                .notice(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
+            return Effects::task(focus_input());
+        }
         // 7-12: a session signing in with its smart card sends no password.
         let card_sign_in = self
             .gate
@@ -460,12 +580,8 @@ impl RdpSessions {
         let needs_password = !card_sign_in && self.vault_password(target.credential).is_none();
         let key = target.key.to_string();
         let username = self.usernames.get(&key).cloned().unwrap_or_default();
-        let monitors = MonitorPicker::new(
-            (self.monitor_source)(),
-            self.monitor_choices
-                .get(&key)
-                .unwrap_or(&MonitorChoice::default()),
-        );
+        let monitors =
+            MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
         self.prompts.ask_account(
             AccountRequest {
                 target,
@@ -534,10 +650,12 @@ impl RdpSessions {
                 placement.tab
             }
         };
+        // Read once per session; the server keeps the layout it is told until the next connect.
+        let keyboard_layout = KeyboardLayoutChoice::detect().klid;
         if let Some(display) = display(windows, tab) {
             display
                 .input_mut()
-                .set_keyboard_layout(Some(KeyboardLayout(DEFAULT_KEYBOARD_LAYOUT)));
+                .set_keyboard_layout(Some(KeyboardLayout(keyboard_layout)));
         }
         let previous = self.entries.remove(&tab);
         // 7-3: the previous session's monitor windows go with it.
@@ -556,6 +674,7 @@ impl RdpSessions {
             reason: None,
             monitors,
             group: None,
+            keyboard_layout,
             channels: TabChannels::default(),
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
@@ -584,6 +703,16 @@ impl RdpSessions {
         let Some(framebuffer) = display(windows, tab).map(|d| d.framebuffer().clone()) else {
             return Effects::none();
         };
+        let gate = self.gate;
+        if let Some(entry) = self.entries.get_mut(&tab)
+            && !gate.permits(entry.target.security)
+        {
+            entry.waiting = None;
+            entry
+                .connection
+                .not_started(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
+            return Effects::none();
+        }
         let Some(key) = self.entries.get(&tab).map(|entry| entry.target.key.clone()) else {
             return Effects::none();
         };
@@ -617,6 +746,8 @@ impl RdpSessions {
         let target = &entry.target;
         let mut config = RdpConfig::new(target.host.clone(), target.port, credentials);
         config.security = target.security;
+        let keyboard_layout = entry.keyboard_layout;
+        config.keyboard_layout = keyboard_layout;
         if let Some(request) = entry.request {
             config.desktop = DesktopLayout::from_request(request, target.scale_percent);
         }
@@ -626,8 +757,15 @@ impl RdpSessions {
             .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
         config.channels = channel_config;
         entry.channels = channels;
+        let dialer = match target.dialer(self.chains.as_ref()) {
+            Ok(dialer) => dialer,
+            Err(notice) => {
+                entry.connection.not_started(notice);
+                return Effects::none();
+            }
+        };
         let env = SessionEnv {
-            dialer: Dialer::tcp(target.host.clone(), target.port),
+            dialer,
             trust,
             prompter: self.prompter.clone(),
             reconnect: Reconnector::policy(target.reconnect_attempts),
@@ -652,7 +790,7 @@ impl RdpSessions {
                 for display in windows.monitor_displays_mut(group) {
                     display
                         .input_mut()
-                        .set_keyboard_layout(Some(KeyboardLayout(DEFAULT_KEYBOARD_LAYOUT)));
+                        .set_keyboard_layout(Some(KeyboardLayout(keyboard_layout)));
                 }
                 entry.group = Some(group);
                 task
@@ -770,8 +908,7 @@ impl RdpSessions {
                     password,
                     monitors,
                 } => {
-                    self.monitor_choices
-                        .insert(request.target.key.to_string(), monitors.choice());
+                    self.remember_monitors(&request.target.key, monitors.choice());
                     self.open(request, username, password, monitors.setup(), windows)
                 }
                 Outcome::Focus => Effects::task(focus_input()),
@@ -893,6 +1030,7 @@ impl RdpSessions {
         window: window::Id,
         event: workspace::Event,
         effective: &EffectiveSettings,
+        locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
         self.gate = effective.rdp_channels;
@@ -916,7 +1054,9 @@ impl RdpSessions {
                 });
                 Effects::task(read.unwrap_or_else(Task::none))
             }
-            workspace::Event::LayoutRestored => self.restore(window, &effective.proxy, windows),
+            workspace::Event::LayoutRestored => {
+                self.restore(window, &effective.proxy, locked.proxy, windows)
+            }
             workspace::Event::TerminalResized { .. } | workspace::Event::TabDraggedOut { .. } => {
                 Effects::none()
             }
@@ -972,6 +1112,7 @@ impl RdpSessions {
         &mut self,
         window: window::Id,
         proxy: &ProxyMode,
+        locked_proxy: bool,
         windows: &mut WindowModes,
     ) -> Effects {
         let keys: Vec<(TabId, RdpKey)> = windows
@@ -987,9 +1128,7 @@ impl RdpSessions {
         let mut effects = Effects::none();
         for (tab, key) in keys {
             let target = match key {
-                RdpKey::Saved(id) => self
-                    .load(id)
-                    .and_then(|session| RdpTarget::from_session(&session, proxy)),
+                RdpKey::Saved(id) => self.saved_target(id, proxy, locked_proxy),
                 RdpKey::Quick { host, port } => RdpTarget::quick(
                     &QuickConnect {
                         protocol: QuickProtocol::Rdp,
@@ -1077,7 +1216,7 @@ impl Entry {
         })
     }
 
-    /// The summary line: protocol, endpoint, state, security, desktop, reconnect attempt.
+    /// The summary line: protocol, endpoint, state, security, route, desktop, reconnect attempt.
     fn summary(&self) -> String {
         let state = self.connection.state();
         let mut parts = vec![
@@ -1086,6 +1225,9 @@ impl Entry {
             strings::connection_state_label(state),
             strings::rdp_security_label(self.security()).to_owned(),
         ];
+        if let Some(route) = self.target.route() {
+            parts.push(strings::session_route(&route));
+        }
         if let Some((width, height, scale)) = self.desktop {
             parts.push(strings::rdp_desktop(width, height, scale));
         }

@@ -39,7 +39,7 @@ use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHan
 use zeroize::Zeroizing;
 
 use super::connect::Recipe;
-use super::input::{Outbound, VncInput};
+use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::{Hub, Message, Reply};
 use crate::dialogs::ModalKeys;
@@ -49,8 +49,8 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::workspace::{self, Chrome, ChromeMessage, TabId};
 
-/// The name of a VNC tab in the saved layout; a restored one is a placeholder (no reconnect on
-/// restore).
+/// The name of a VNC tab in the saved layout; a restored one is a placeholder until
+/// `VncSessions::restore` reconnects it in place.
 pub const KIND: &str = "vnc";
 
 /// Longest desktop name shown.
@@ -414,6 +414,47 @@ impl VncTab {
         self.live.as_ref().map(|live| &live.handle)
     }
 
+    /// The server this tab connects to.
+    pub fn host_port(&self) -> (&str, u16) {
+        (&self.recipe.target.host, self.recipe.target.port)
+    }
+
+    /// Why typed text and keys cannot go to the desktop now: only a connected, interactive tab
+    /// takes them.
+    pub fn refusal(&self) -> Option<Refusal> {
+        if self.state != TabState::Connected || self.prompt.is_some() {
+            Some(Refusal::NotConnected)
+        } else if self.view_only {
+            Some(Refusal::ViewOnly)
+        } else {
+            None
+        }
+    }
+
+    /// Types `strokes` into the desktop as if on its keyboard. Nothing is sent unless all of it
+    /// can be.
+    pub fn type_keys(&self, strokes: &KeyStrokes) -> Result<(), Refusal> {
+        if let Some(refusal) = self.refusal() {
+            return Err(refusal);
+        }
+        let handle = self.handle().ok_or(Refusal::NotConnected)?;
+        if strokes.events().len() > MAX_EVENTS {
+            return Err(Refusal::QueueFull);
+        }
+        for event in strokes.events() {
+            if let Outbound::Key {
+                down,
+                keysym,
+                keycode,
+            } = *event
+                && !handle.key(down, keysym, keycode)
+            {
+                return Err(Refusal::QueueFull);
+            }
+        }
+        Ok(())
+    }
+
     // ---- connection events (from the hub) ----
 
     /// Applies an event of connection `generation`, which may set the pointer shape of the tab's
@@ -724,7 +765,7 @@ impl VncTab {
             .into()
         } else if self.shows_display() {
             display.view().map(workspace::Message::RemoteDisplay)
-        } else if matches!(self.state, TabState::Closed { .. }) && self.recipe_needs_password() {
+        } else if self.asks_for_password() {
             self.password_view().map(wrap)
         } else {
             container(text(self.summary()).style(crate::theme::secondary_text))
@@ -771,9 +812,10 @@ impl VncTab {
         }
     }
 
-    /// Whether a password field is offered after a failure: no stored password to use.
-    fn recipe_needs_password(&self) -> bool {
-        !self.recipe.has_stored_password()
+    /// Whether the body is the password question: the connection ended and there is no stored
+    /// password to retry with.
+    pub fn asks_for_password(&self) -> bool {
+        matches!(self.state, TabState::Closed { .. }) && !self.recipe.has_stored_password()
     }
 
     fn summary(&self) -> String {
@@ -1104,6 +1146,7 @@ mod tests {
     use transitus_rfb::version::ProtocolVersion;
 
     use super::*;
+    use crate::vnc::VncKey;
     use crate::vnc::connect::VncTarget;
 
     fn tab() -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
@@ -1116,6 +1159,10 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let recipe = Recipe {
             target: VncTarget {
+                key: VncKey::Quick {
+                    host: "kvm.lan".into(),
+                    port: 5900,
+                },
                 title: "kvm".into(),
                 host: "kvm.lan".into(),
                 port: 5900,
@@ -1390,6 +1437,47 @@ mod tests {
             y: 1,
         }]);
         assert_eq!(tab.state, TabState::Idle);
+    }
+
+    #[test]
+    fn typed_keys_go_only_to_a_connected_interactive_tab() {
+        let strokes =
+            KeyStrokes::from_pieces(&[transitus_core::button_bar::Piece::Text("x".into())]);
+        let (mut tab, _hub) = tab();
+
+        for state in [
+            TabState::Idle,
+            TabState::Connecting,
+            TabState::Reconnecting {
+                attempt: 1,
+                max_attempts: 3,
+                reason: String::new(),
+            },
+            TabState::Closed { error: None },
+        ] {
+            tab.state = state;
+            assert_eq!(tab.refusal(), Some(Refusal::NotConnected));
+            assert_eq!(tab.type_keys(&strokes), Err(Refusal::NotConnected));
+        }
+
+        tab.state = TabState::Connected;
+        assert_eq!(tab.refusal(), None);
+        tab.prompt = Some(question(None));
+        assert_eq!(
+            tab.refusal(),
+            Some(Refusal::NotConnected),
+            "a tab asking about a server identity takes no keys"
+        );
+        tab.prompt = None;
+        tab.view_only = true;
+        assert_eq!(tab.refusal(), Some(Refusal::ViewOnly));
+        assert_eq!(tab.type_keys(&strokes), Err(Refusal::ViewOnly));
+        tab.state = TabState::Connecting;
+        assert_eq!(
+            tab.refusal(),
+            Some(Refusal::NotConnected),
+            "a tab that is not connected is refused first"
+        );
     }
 
     // ---- keyboard (12-42) ----

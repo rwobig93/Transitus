@@ -3,13 +3,21 @@
 //! What a send reaches is decided by [`transitus_core::broadcast`] (target resolution, byte
 //! encoding, history, preferences); this file is the panel around it. The panel does not know the
 //! sessions: the app hands it a snapshot of the open session tabs ([`OpenTabs`], refreshed by
-//! `App::refresh_command_panel`) and takes back a [`Dispatch`] to deliver through
-//! [`Sessions::send`], the same bounded input path as typing. Sent text is neither logged nor
-//! shown in message debug output; it is recorded in the panel's history file unless recording is
-//! off or skipped for one line, and, on the hosts, in the per-session logs like any typed input.
+//! `App::refresh_command_panel`) and takes back a [`Dispatch`] to deliver through a
+//! [`SendSink`]: terminal tabs get bytes through [`Sessions::send`], the same bounded input path
+//! as typing, and VNC tabs are typed into as key events (a line is its text and an Enter press
+//! whatever the line ending; characters with no key are counted in the notice). A VNC tab that
+//! is still connecting or is view-only is listed with the reason and is no target. Sent text is
+//! neither logged nor shown in message debug output; it is recorded in the panel's history file
+//! unless recording is off or skipped for one line, and, on the hosts, in the per-session logs
+//! like any typed input.
 //!
 //! - Targets: the current tab, all tabs of the window, all tiles in view, a hand-picked set, or a
 //!   saved group (`BroadcastGroup`, stored one file per group under the data directory).
+//! - A saved group can be renamed and given the saved sessions of the selected tabs as its new
+//!   members; tabs of quick connects have no saved session and are skipped.
+//! - Raw mode reads `{key:NAME}` tokens; chips add the common ones to the end of the input (the
+//!   text input has no caret API), and text that cannot be read shows why and cannot be sent.
 //! - Each tab row shows whether the next send reaches it and has an exclude toggle that keeps it
 //!   out of any target until toggled back.
 //! - A send to more sessions than the confirmation threshold waits for an explicit confirm in
@@ -22,15 +30,18 @@ use std::path::Path;
 use iced::widget::{self, button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use transitus_core::broadcast::{
-    BroadcastPrefs, LineEnding, Recall, RecallStep, SendMode, SendTarget, TargetContext,
+    BroadcastPrefs, LineEnding, RawError, Recall, RecallStep, SendMode, SendTarget, TargetContext,
 };
+use transitus_core::button_bar::{KeyToken, Piece};
 use transitus_core::model::{BroadcastGroup, BroadcastGroupId, SessionId};
 use transitus_core::storage::{LoadError, SingletonStore, TypedStore};
 
+use super::send_sink::{SendSink, SendTabs, TabKind};
 use super::{PanelHost, PanelId, Slot};
 use crate::session::Sessions;
-use crate::session::spec::SessionKey;
 use crate::strings;
+use crate::vnc::input::Refusal;
+use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
@@ -46,6 +57,8 @@ const INPUT_ID: widget::Id = widget::Id::new("command-panel-input");
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
 const GAP: f32 = 4.0;
+/// Most characters in a group name.
+const MAX_GROUP_NAME: usize = 64;
 
 /// Typed text. Its `Debug` output is redacted so a message log never shows what was typed (it
 /// may be a password meant for one host).
@@ -107,6 +120,13 @@ pub enum Message {
     GroupNameChanged(String),
     SaveGroup,
     DeleteGroup,
+    /// Adds a `{key:...}` token for the key to the end of the input (raw mode).
+    InsertKey(KeyToken),
+    GroupRenameChanged(String),
+    /// Gives the chosen group the name in the rename box.
+    RenameGroup,
+    /// Replaces the chosen group's members with the saved sessions of the selected tabs.
+    UseSelectedAsMembers,
 }
 
 /// One session tab as the panel lists it.
@@ -114,6 +134,10 @@ pub enum Message {
 pub struct TabRow {
     pub id: TabId,
     pub title: String,
+    pub kind: TabKind,
+    /// Why a send cannot reach the tab now (a VNC tab that is connecting or view-only); such a
+    /// tab is listed but is no target.
+    pub blocked: Option<Refusal>,
 }
 
 /// The session tabs that are open, as the app sees them; see [`OpenTabs::collect`].
@@ -124,8 +148,8 @@ pub struct OpenTabs {
 }
 
 impl OpenTabs {
-    /// Reads the open session tabs. "The window" is the main window's workspace; in Session-list
-    /// mode, where the main window has none, it is every session window.
+    /// Reads the open session and VNC tabs. "The window" is the main window's workspace; in
+    /// Session-list mode, where the main window has none, it is every session window.
     pub fn collect(windows: &WindowModes, sessions: &Sessions) -> Self {
         let workspaces: Vec<_> = match windows.main_workspace() {
             Some(main) => vec![main],
@@ -134,23 +158,34 @@ impl OpenTabs {
                 .map(|(_, workspace)| workspace)
                 .collect(),
         };
-        let is_session = |tab: &&crate::workspace::Tab| sessions.spec(tab.id()).is_some();
+        let tabs = SendTabs::new(windows, sessions);
         let mut open = Self::default();
         for workspace in &workspaces {
-            for tab in workspace.tabs().filter(is_session) {
+            for tab in workspace.tabs() {
+                let Some(kind) = tabs.classify(tab) else {
+                    continue;
+                };
+                let blocked = tabs.refusal(tab);
                 open.rows.push(TabRow {
                     id: tab.id(),
                     title: tab.title().to_owned(),
+                    kind,
+                    blocked,
                 });
-                if let Some(SessionKey::Saved(session)) = sessions.spec(tab.id()).map(|s| &s.key) {
-                    open.context.saved_sessions.push((tab.id(), *session));
+                if blocked.is_none() {
+                    open.context.window_tabs.push(tab.id());
+                    if let Some(session) = tabs.saved_session(tab) {
+                        open.context.saved_sessions.push((tab.id(), session));
+                    }
                 }
             }
-            open.context
-                .view_tabs
-                .extend(workspace.visible_tabs().filter(is_session).map(|t| t.id()));
+            open.context.view_tabs.extend(
+                workspace
+                    .visible_tabs()
+                    .map(|tab| tab.id())
+                    .filter(|id| open.context.window_tabs.contains(id)),
+            );
         }
-        open.context.window_tabs = open.rows.iter().map(|row| row.id).collect();
         open.context.current = workspaces
             .first()
             .and_then(|workspace| workspace.active_tab())
@@ -164,7 +199,12 @@ impl OpenTabs {
 #[derive(Clone)]
 pub struct Dispatch {
     targets: Vec<TabId>,
+    /// What terminal tabs are written.
     bytes: Vec<u8>,
+    /// What VNC tabs are typed.
+    pieces: Vec<Piece<'static>>,
+    /// How many of the targets are VNC tabs.
+    vnc: usize,
     /// What was typed, for the history.
     text: String,
 }
@@ -181,22 +221,67 @@ impl fmt::Debug for Dispatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delivery {
     pub sent: usize,
-    /// Sessions that were not connected or whose input queue was full.
+    /// Sessions that were not connected, were view-only or whose input queue was full.
     pub failed: usize,
+    /// Characters that have no key on a VNC tab and were left out there.
+    pub skipped: usize,
 }
 
 impl Dispatch {
-    /// Writes the bytes to every target through the sessions' input path.
-    pub fn deliver(&self, sessions: &Sessions) -> Delivery {
-        let sent = self
-            .targets
-            .iter()
-            .filter(|tab| sessions.send(**tab, &self.bytes))
-            .count();
-        Delivery {
-            sent,
-            failed: self.targets.len() - sent,
+    /// Writes the bytes to every terminal target through the sessions' input path and types the
+    /// text into every VNC target.
+    pub fn deliver(&self, sink: &dyn SendSink) -> Delivery {
+        let mut delivery = Delivery {
+            sent: 0,
+            failed: 0,
+            skipped: 0,
+        };
+        for tab in &self.targets {
+            let skipped = match sink.kind(*tab) {
+                Some(TabKind::Terminal) => sink.send(*tab, &self.bytes).then_some(0),
+                Some(TabKind::Vnc) => sink.type_pieces(*tab, &self.pieces).ok(),
+                None => None,
+            };
+            match skipped {
+                Some(skipped) => {
+                    delivery.sent += 1;
+                    delivery.skipped = delivery.skipped.max(skipped);
+                }
+                None => delivery.failed += 1,
+            }
         }
+        delivery
+    }
+}
+
+/// The send panel's defaults the settings screen edits: the line ending a send starts from and
+/// the number of sessions above which a send waits for a confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendDefaults {
+    pub ending: LineEnding,
+    pub threshold: usize,
+}
+
+impl Default for SendDefaults {
+    fn default() -> Self {
+        let prefs = BroadcastPrefs::default();
+        Self {
+            ending: prefs.line_ending,
+            threshold: prefs.confirm_threshold,
+        }
+    }
+}
+
+impl SendDefaults {
+    /// The thresholds the settings screen accepts.
+    pub const THRESHOLDS: std::ops::RangeInclusive<usize> = 1..=1000;
+
+    /// A threshold typed by the user: a whole number inside [`Self::THRESHOLDS`].
+    pub fn parse_threshold(text: &str) -> Option<usize> {
+        text.trim()
+            .parse()
+            .ok()
+            .filter(|threshold| Self::THRESHOLDS.contains(threshold))
     }
 }
 
@@ -216,6 +301,8 @@ pub struct CommandPanel {
     open: OpenTabs,
     groups: Vec<BroadcastGroup>,
     group_name: String,
+    /// The rename box of the chosen group.
+    group_rename: String,
     prefs: BroadcastPrefs,
     recall: Recall,
     /// The next sent line stays out of the history; in memory only, cleared by that send.
@@ -237,6 +324,7 @@ impl CommandPanel {
             open: OpenTabs::default(),
             groups: Vec::new(),
             group_name: String::new(),
+            group_rename: String::new(),
             prefs: BroadcastPrefs::default(),
             recall: Recall::default(),
             skip_record: false,
@@ -305,7 +393,12 @@ impl CommandPanel {
 
     /// Records how a delivery went, for the notice line.
     pub fn delivered(&mut self, delivery: Delivery) {
-        self.notice = Some(strings::command_sent(delivery.sent, delivery.failed));
+        let mut notice = strings::command_sent(delivery.sent, delivery.failed);
+        if delivery.skipped > 0 {
+            notice.push_str("; ");
+            notice.push_str(&strings::vnc_keys_skipped(delivery.skipped));
+        }
+        self.notice = Some(notice);
     }
 
     fn target(&self) -> SendTarget<TabId> {
@@ -322,6 +415,22 @@ impl CommandPanel {
     fn targets(&self) -> Vec<TabId> {
         self.target()
             .resolve(&self.open.context, &self.groups, &self.excluded)
+    }
+
+    /// The tabs the tab bars mark as receiving lines: what a send would reach, but only when the
+    /// user picked a set (a non-empty selection or a group). The default target, the current
+    /// tab, marks nothing.
+    pub fn member_tabs(&self) -> HashSet<TabId> {
+        let picked = match self.choice {
+            TargetChoice::Selected => !self.selected.is_empty(),
+            TargetChoice::Group(..) => true,
+            TargetChoice::Current | TargetChoice::Window | TargetChoice::Tiles => false,
+        };
+        if picked {
+            self.targets().into_iter().collect()
+        } else {
+            HashSet::new()
+        }
     }
 
     fn mode(&self) -> SendMode {
@@ -351,7 +460,7 @@ impl CommandPanel {
             Message::Send => return self.request_send(),
             Message::Confirm => return confirmed.map(|dispatch| self.commit(dispatch)),
             Message::Cancel => {}
-            Message::TargetChosen(choice) => self.choice = choice,
+            Message::TargetChosen(choice) => self.choose(choice),
             Message::RawToggled(raw) => self.raw = raw,
             Message::EndingChosen(ending) => {
                 self.prefs.line_ending = ending;
@@ -393,8 +502,32 @@ impl CommandPanel {
             Message::GroupNameChanged(name) => self.group_name = name,
             Message::SaveGroup => self.save_group(),
             Message::DeleteGroup => self.delete_group(),
+            Message::InsertKey(key) => {
+                self.input.push_str(&format!("{{key:{key}}}"));
+                self.recall.reset();
+            }
+            Message::GroupRenameChanged(name) => self.group_rename = name,
+            Message::RenameGroup => self.rename_group(),
+            Message::UseSelectedAsMembers => self.use_selected_as_members(),
         }
         None
+    }
+
+    /// Why raw text cannot be sent, if it cannot.
+    fn raw_problem(&self) -> Option<RawError> {
+        if self.raw {
+            SendMode::encode_raw(&self.input).err()
+        } else {
+            None
+        }
+    }
+
+    /// Picks the target; a group's name goes into the rename box.
+    fn choose(&mut self, choice: TargetChoice) {
+        if let TargetChoice::Group(_, name) = &choice {
+            self.group_rename.clone_from(name);
+        }
+        self.choice = choice;
     }
 
     fn request_send(&mut self) -> Option<Dispatch> {
@@ -406,9 +539,21 @@ impl CommandPanel {
         if self.raw && self.input.is_empty() {
             return None;
         }
+        let mode = self.mode();
+        let (Ok(bytes), Ok(pieces)) = (mode.encode(&self.input), mode.pieces(&self.input)) else {
+            return None;
+        };
+        let vnc = self
+            .open
+            .rows
+            .iter()
+            .filter(|row| row.kind == TabKind::Vnc && targets.contains(&row.id))
+            .count();
         let dispatch = Dispatch {
             targets,
-            bytes: self.mode().encode(&self.input),
+            bytes,
+            pieces: pieces.into_iter().map(Piece::into_owned).collect(),
+            vnc,
             text: self.input.clone(),
         };
         if self.prefs.needs_confirmation(dispatch.targets.len()) {
@@ -443,11 +588,9 @@ impl CommandPanel {
 
     /// Saves the tabs the current target reaches as a group of their saved sessions.
     fn save_group(&mut self) {
-        let name = self.group_name.trim().to_owned();
-        if name.is_empty() {
-            self.notice = Some(strings::COMMAND_GROUP_NEEDS_NAME.to_owned());
+        let Some(name) = self.checked_group_name(self.group_name.clone(), None) else {
             return;
-        }
+        };
         let targets = self.targets();
         let mut session_ids: Vec<SessionId> = Vec::new();
         for (tab, session) in &self.open.context.saved_sessions {
@@ -465,16 +608,106 @@ impl CommandPanel {
             session_ids,
             schema_version: BroadcastGroup::SCHEMA_VERSION,
         };
+        let choice = TargetChoice::Group(group.id, group.name.clone());
+        if self.store_group(group) {
+            self.choose(choice);
+            self.group_name.clear();
+            self.notice = None;
+        }
+    }
+
+    /// The trimmed name when it is acceptable for a group (`renamed` is the group being renamed,
+    /// which may keep its own name); otherwise a notice says why and nothing is returned.
+    fn checked_group_name(
+        &mut self,
+        name: String,
+        renamed: Option<BroadcastGroupId>,
+    ) -> Option<String> {
+        let name = name.trim();
+        let taken = self.groups.iter().any(|group| {
+            Some(group.id) != renamed && group.name.to_lowercase() == name.to_lowercase()
+        });
+        let problem = if name.is_empty() {
+            strings::COMMAND_GROUP_NEEDS_NAME.to_owned()
+        } else if name.chars().count() > MAX_GROUP_NAME {
+            strings::command_group_name_too_long(MAX_GROUP_NAME)
+        } else if taken {
+            strings::COMMAND_GROUP_NAME_TAKEN.to_owned()
+        } else {
+            return Some(name.to_owned());
+        };
+        self.notice = Some(problem);
+        None
+    }
+
+    /// Writes the group to its file and into the list (kept in name order); a failed write
+    /// leaves the list as it was and shows a notice.
+    fn store_group(&mut self, group: BroadcastGroup) -> bool {
         if let Some(stores) = &self.stores
             && let Err(err) = stores.groups.save(&group)
         {
             self.notice = Some(strings::command_store_failed(&err.to_string()));
+            return false;
+        }
+        match self.groups.iter_mut().find(|known| known.id == group.id) {
+            Some(known) => *known = group,
+            None => self.groups.push(group),
+        }
+        self.groups.sort_by(|a, b| a.name.cmp(&b.name));
+        true
+    }
+
+    fn chosen_group(&self) -> Option<&BroadcastGroup> {
+        let TargetChoice::Group(id, _) = self.choice else {
+            return None;
+        };
+        self.groups.iter().find(|group| group.id == id)
+    }
+
+    fn rename_group(&mut self) {
+        let Some(mut group) = self.chosen_group().cloned() else {
+            return;
+        };
+        let Some(name) = self.checked_group_name(self.group_rename.clone(), Some(group.id)) else {
+            return;
+        };
+        group.name = name;
+        let choice = TargetChoice::Group(group.id, group.name.clone());
+        if self.store_group(group) {
+            self.choose(choice);
+            self.notice = None;
+        }
+    }
+
+    /// Replaces the chosen group's members with the saved sessions of the selected tabs.
+    fn use_selected_as_members(&mut self) {
+        let Some(mut group) = self.chosen_group().cloned() else {
+            return;
+        };
+        let mut session_ids: Vec<SessionId> = Vec::new();
+        let mut skipped = 0;
+        for tab in &self.selected {
+            match self
+                .open
+                .context
+                .saved_sessions
+                .iter()
+                .find(|(known, _)| known == tab)
+            {
+                Some((_, session)) if !session_ids.contains(session) => session_ids.push(*session),
+                Some(_) => {}
+                None => skipped += 1,
+            }
+        }
+        if session_ids.is_empty() {
+            self.notice = Some(strings::COMMAND_GROUP_SELECT_FIRST.to_owned());
             return;
         }
-        self.choice = TargetChoice::Group(group.id, group.name.clone());
-        self.groups.push(group);
-        self.group_name.clear();
-        self.notice = None;
+        let members = session_ids.len();
+        group.session_ids = session_ids;
+        if self.store_group(group) {
+            self.notice = Some(strings::command_group_members(members, skipped));
+        }
     }
 
     fn delete_group(&mut self) {
@@ -554,6 +787,7 @@ impl CommandPanel {
                 .on_toggle(Message::RecordToggled),
         );
 
+        let raw_problem = self.raw_problem();
         let input = row![
             key_hook(
                 text_input(strings::COMMAND_INPUT_PLACEHOLDER, &self.input)
@@ -574,7 +808,7 @@ impl CommandPanel {
                 .on_toggle(Message::NoRecordToggled),
             small_button(
                 strings::COMMAND_SEND,
-                (!targets.is_empty()).then_some(Message::Send)
+                (!targets.is_empty() && raw_problem.is_none()).then_some(Message::Send)
             ),
         ]
         .spacing(GAP)
@@ -588,10 +822,22 @@ impl CommandPanel {
             input
         ]
         .spacing(GAP);
+        if self.raw {
+            panel = panel.push(self.key_chips());
+            panel = panel.push(match &raw_problem {
+                Some(error) => text(strings::command_raw_problem(error))
+                    .size(SMALL_TEXT_SIZE)
+                    .style(text::danger),
+                None => text(strings::COMMAND_RAW_HINT)
+                    .size(SMALL_TEXT_SIZE)
+                    .style(crate::theme::secondary_text),
+            });
+        }
         if let Some(pending) = &self.pending {
             panel = panel.push(
                 row![
-                    text(strings::command_confirm(pending.targets.len())).size(TEXT_SIZE),
+                    text(strings::command_confirm(pending.targets.len(), pending.vnc))
+                        .size(TEXT_SIZE),
                     small_button(strings::COMMAND_CONFIRM, Some(Message::Confirm)),
                     small_button(strings::COMMAND_CANCEL, Some(Message::Cancel)),
                 ]
@@ -606,13 +852,28 @@ impl CommandPanel {
                     .style(crate::theme::secondary_text),
             );
         }
-        panel = panel.push(self.group_row()).push(self.tab_rows(&targets));
+        panel = panel.push(self.group_row());
+        if self.chosen_group().is_some() {
+            panel = panel.push(self.manage_row());
+        }
+        panel = panel.push(self.tab_rows(&targets));
         scrollable(panel.padding(GAP)).width(Length::Fill).into()
     }
 
-    /// Saving the current target as a group, and deleting the chosen one.
+    /// Chips that add a key token to the end of the input; the text input has no caret API, so
+    /// a token always lands after what is already typed.
+    fn key_chips(&self) -> Element<'_, Message> {
+        row(strings::COMMAND_KEY_CHIPS
+            .iter()
+            .map(|(label, key)| small_button(label, Some(Message::InsertKey(*key)))))
+        .spacing(GAP)
+        .wrap()
+        .into()
+    }
+
+    /// Saving the current target as a group.
     fn group_row(&self) -> Element<'_, Message> {
-        let mut group = row![
+        row![
             text_input(strings::COMMAND_GROUP_NAME_PLACEHOLDER, &self.group_name)
                 .on_input(Message::GroupNameChanged)
                 .on_submit(Message::SaveGroup)
@@ -622,14 +883,33 @@ impl CommandPanel {
             small_button(strings::COMMAND_SAVE_GROUP, Some(Message::SaveGroup)),
         ]
         .spacing(GAP)
-        .align_y(Alignment::Center);
-        if matches!(self.choice, TargetChoice::Group(..)) {
-            group = group.push(small_button(
-                strings::COMMAND_DELETE_GROUP,
-                Some(Message::DeleteGroup),
-            ));
-        }
-        group.into()
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// Renaming, re-membering and deleting the chosen group.
+    fn manage_row(&self) -> Element<'_, Message> {
+        row![
+            text(strings::COMMAND_MANAGE_GROUP).size(SMALL_TEXT_SIZE),
+            text_input(
+                strings::COMMAND_GROUP_RENAME_PLACEHOLDER,
+                &self.group_rename
+            )
+            .on_input(Message::GroupRenameChanged)
+            .on_submit(Message::RenameGroup)
+            .size(SMALL_TEXT_SIZE)
+            .padding(2.0)
+            .width(Length::Fill),
+            small_button(strings::COMMAND_RENAME_GROUP, Some(Message::RenameGroup)),
+            small_button(
+                strings::COMMAND_GROUP_USE_SELECTED,
+                Some(Message::UseSelectedAsMembers)
+            ),
+            small_button(strings::COMMAND_DELETE_GROUP, Some(Message::DeleteGroup)),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .into()
     }
 
     /// One row per session tab: whether the next send reaches it, its title, and the toggles.
@@ -647,18 +927,31 @@ impl CommandPanel {
             } else {
                 strings::COMMAND_NOT_MEMBER_MARK
             };
-            row![
-                text(mark).size(TEXT_SIZE),
-                text(tab.title.as_str()).size(TEXT_SIZE).width(Length::Fill),
+            let open = tab.blocked.is_none();
+            let mut line = row![text(mark).size(TEXT_SIZE)];
+            if tab.kind == TabKind::Vnc {
+                line = line.push(text(strings::COMMAND_VNC_MARK).size(SMALL_TEXT_SIZE));
+            }
+            line = line.push(text(tab.title.as_str()).size(TEXT_SIZE).width(Length::Fill));
+            if let Some(reason) = tab.blocked {
+                line = line.push(
+                    text(strings::command_blocked(reason))
+                        .size(SMALL_TEXT_SIZE)
+                        .style(crate::theme::secondary_text),
+                );
+            }
+            line.push(
                 key_check(self.selected.contains(&id))
                     .label(strings::COMMAND_TAB_SELECT)
                     .text_size(SMALL_TEXT_SIZE)
-                    .on_toggle(move |on| Message::Selected(id, on)),
+                    .on_toggle_maybe(open.then_some(move |on: bool| Message::Selected(id, on))),
+            )
+            .push(
                 key_check(self.excluded.contains(&id))
                     .label(strings::COMMAND_TAB_EXCLUDE)
                     .text_size(SMALL_TEXT_SIZE)
-                    .on_toggle(move |on| Message::Excluded(id, on)),
-            ]
+                    .on_toggle_maybe(open.then_some(move |on: bool| Message::Excluded(id, on))),
+            )
             .spacing(GAP)
             .align_y(Alignment::Center)
             .into()
@@ -666,10 +959,25 @@ impl CommandPanel {
         .spacing(2.0)
         .into()
     }
+
+    /// The defaults a send starts from, as saved.
+    pub fn defaults(&self) -> SendDefaults {
+        SendDefaults {
+            ending: self.prefs.line_ending,
+            threshold: self.prefs.confirm_threshold,
+        }
+    }
+
+    /// Makes `defaults` the line ending and confirmation threshold from now on and saves them.
+    pub fn set_defaults(&mut self, defaults: SendDefaults) {
+        self.prefs.line_ending = defaults.ending;
+        self.prefs.confirm_threshold = defaults.threshold;
+        self.save_prefs();
+    }
 }
 
 fn small_button<'a>(label: &str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
+    key_button(text(label.to_owned()).size(SMALL_TEXT_SIZE))
         .padding([2.0, 6.0])
         .style(button::secondary)
         .on_press_maybe(on_press)
@@ -715,7 +1023,10 @@ mod tests {
     use transitus_proto::lifecycle::ReconnectPolicy;
     use transitus_proto::transport::ConnectTarget;
 
+    use iced::keyboard::key::Named;
+
     use super::*;
+    use crate::panels::focus_probe::Probe;
     use crate::panels::session_tree::{QuickConnect, QuickProtocol};
     use crate::session::spec::ConnectSpec;
     use crate::session::test_support::{Harness, RecordingTransport, wait_until};
@@ -793,7 +1104,14 @@ mod tests {
         let dispatch = panel.update(Message::Send).expect("under the threshold");
         let delivery = dispatch.deliver(&h.sessions);
 
-        assert_eq!(delivery, Delivery { sent: 2, failed: 0 });
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 0,
+                skipped: 0
+            }
+        );
         wait_until(|| {
             transports[0].written() == b"uptime\r" && transports[2].written() == b"uptime\r"
         })
@@ -841,6 +1159,130 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_raw_key_token_writes_its_bytes_to_every_target() {
+        let (h, _tabs, transports) = connected(2).await;
+        let mut panel = panel_over(&h);
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:ctrl-c}q{{");
+
+        let delivery = panel
+            .update(Message::Send)
+            .expect("sends")
+            .deliver(&h.sessions);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 0,
+                skipped: 0
+            }
+        );
+        wait_until(|| transports.iter().all(|t| t.written() == b"\x03q{")).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn raw_text_that_cannot_be_read_sends_nothing() {
+        let (h, _tabs, transports) = connected(1).await;
+        let mut panel = panel_over(&h);
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:nope}");
+
+        assert!(panel.raw_problem().is_some());
+        assert!(panel.update(Message::Send).is_none());
+        assert_eq!(panel.input, "{key:nope}", "the text stays to be fixed");
+
+        typed(&mut panel, "{key:esc}");
+        let fixed = panel.update(Message::Send).expect("sends once readable");
+        assert_eq!(fixed.deliver(&h.sessions).sent, 1);
+        wait_until(|| transports[0].written() == b"\x1b").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_may_contain_braces_in_line_mode() {
+        let (h, _tabs, transports) = connected(1).await;
+        let mut panel = panel_over(&h);
+        typed(&mut panel, "echo {a}");
+
+        let dispatch = panel.update(Message::Send).expect("sends");
+
+        assert_eq!(dispatch.deliver(&h.sessions).sent, 1);
+        wait_until(|| transports[0].written() == b"echo {a}\r").await;
+    }
+
+    #[test]
+    fn key_chips_add_tokens_to_the_end_and_the_result_sends() {
+        let (mut panel, ..) = fake_tabs(1);
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "x");
+
+        let tapped = Probe::new(panel.content()).activate_each(Named::Space);
+        let keys: Vec<KeyToken> = tapped
+            .into_iter()
+            .flatten()
+            .filter_map(|message| match message {
+                Message::InsertKey(key) => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                KeyToken::Esc,
+                KeyToken::Tab,
+                KeyToken::Ctrl('c'),
+                KeyToken::Ctrl('d'),
+                KeyToken::Ctrl('z'),
+                KeyToken::Up,
+                KeyToken::Down,
+                KeyToken::Enter,
+            ],
+            "the keyboard reaches every chip, in order"
+        );
+
+        for key in keys {
+            let _ = panel.update(Message::InsertKey(key));
+        }
+        assert_eq!(
+            panel.input,
+            "x{key:esc}{key:tab}{key:ctrl-c}{key:ctrl-d}{key:ctrl-z}{key:up}{key:down}{key:enter}"
+        );
+        assert!(panel.raw_problem().is_none());
+        let sent = panel.update(Message::Send).expect("sends");
+        assert_eq!(sent.bytes, b"x\x1b\t\x03\x04\x1a\x1b[A\x1b[B\r");
+    }
+
+    #[test]
+    fn chips_show_only_in_raw_mode_and_an_unreadable_input_disables_send() {
+        let (mut panel, ..) = fake_tabs(1);
+        let tap = |panel: &CommandPanel| -> Vec<Message> {
+            Probe::new(panel.content())
+                .activate_each(Named::Space)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let has =
+            |messages: &[Message], wanted: &dyn Fn(&Message) -> bool| messages.iter().any(wanted);
+        let is_insert = |m: &Message| matches!(m, Message::InsertKey(_));
+        let is_send = |m: &Message| matches!(m, Message::Send);
+
+        assert!(!has(&tap(&panel), &is_insert), "no chips in line mode");
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:up}");
+        let readable = tap(&panel);
+        assert!(has(&readable, &is_insert));
+        assert!(has(&readable, &is_send));
+
+        typed(&mut panel, "{key:up");
+        assert!(
+            !has(&tap(&panel), &is_send),
+            "Send cannot be reached while the text is unreadable"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_tab_that_is_not_connected_is_reported_not_written_to() {
         let (mut h, tabs, transports) = connected(2).await;
         h.sessions.disconnect(tabs[1]);
@@ -853,7 +1295,14 @@ mod tests {
             .expect("sends")
             .deliver(&h.sessions);
 
-        assert_eq!(delivery, Delivery { sent: 1, failed: 1 });
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 1,
+                failed: 1,
+                skipped: 0
+            }
+        );
         wait_until(|| transports[0].written() == b"x\r").await;
     }
 
@@ -867,6 +1316,8 @@ mod tests {
                 .map(|id| TabRow {
                     id: *id,
                     title: "tab".to_owned(),
+                    kind: TabKind::Terminal,
+                    blocked: None,
                 })
                 .collect(),
             context: TargetContext {
@@ -880,6 +1331,227 @@ mod tests {
         panel.set_open(open);
         let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
         (panel, tabs, sessions)
+    }
+
+    /// A sink over fake tabs: terminal tabs record bytes, VNC tabs record what they were typed.
+    #[derive(Default)]
+    struct FakeSink {
+        kinds: std::collections::HashMap<TabId, TabKind>,
+        refusals: std::collections::HashMap<TabId, Refusal>,
+        /// How many characters every VNC tab reports as keyless.
+        skipped: usize,
+        bytes: std::cell::RefCell<Vec<(TabId, Vec<u8>)>>,
+        typed: std::cell::RefCell<Vec<(TabId, Vec<Piece<'static>>)>>,
+    }
+
+    impl FakeSink {
+        fn over(panel: &CommandPanel) -> Self {
+            Self {
+                kinds: panel.open.rows.iter().map(|r| (r.id, r.kind)).collect(),
+                ..Self::default()
+            }
+        }
+
+        fn bytes_of(&self, tab: TabId) -> Vec<u8> {
+            let bytes = self.bytes.borrow();
+            bytes
+                .iter()
+                .filter(|(to, _)| *to == tab)
+                .flat_map(|(_, bytes)| bytes.clone())
+                .collect()
+        }
+
+        fn typed_to(&self, tab: TabId) -> Vec<Piece<'static>> {
+            let typed = self.typed.borrow();
+            typed
+                .iter()
+                .filter(|(to, _)| *to == tab)
+                .flat_map(|(_, pieces)| pieces.clone())
+                .collect()
+        }
+    }
+
+    impl SendSink for FakeSink {
+        fn kind(&self, tab: TabId) -> Option<TabKind> {
+            self.kinds.get(&tab).copied()
+        }
+
+        fn send(&self, tab: TabId, bytes: &[u8]) -> bool {
+            self.bytes.borrow_mut().push((tab, bytes.to_vec()));
+            true
+        }
+
+        fn type_pieces(&self, tab: TabId, pieces: &[Piece<'_>]) -> Result<usize, Refusal> {
+            if let Some(refusal) = self.refusals.get(&tab) {
+                return Err(*refusal);
+            }
+            let owned = pieces.iter().cloned().map(Piece::into_owned).collect();
+            self.typed.borrow_mut().push((tab, owned));
+            Ok(self.skipped)
+        }
+
+        fn session(&self, _tab: TabId) -> Option<crate::panels::button_bar_panel::ActiveSession> {
+            None
+        }
+    }
+
+    /// Three fake tabs for the window target; the second is a VNC tab.
+    fn mixed_tabs() -> (CommandPanel, Vec<TabId>, Vec<SessionId>) {
+        let (mut panel, tabs, sessions) = fake_tabs(3);
+        let mut open = panel.open.clone();
+        open.rows[1].kind = TabKind::Vnc;
+        panel.set_open(open);
+        (panel, tabs, sessions)
+    }
+
+    #[test]
+    fn a_line_is_written_to_terminal_tabs_and_typed_into_vnc_tabs() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let _ = panel.update(Message::EndingChosen(LineEnding::Lf));
+        typed(&mut panel, "ls");
+        let sink = FakeSink::over(&panel);
+
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&sink);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 3,
+                failed: 0,
+                skipped: 0
+            }
+        );
+        assert_eq!(sink.bytes_of(tabs[0]), b"ls\n");
+        assert_eq!(sink.bytes_of(tabs[2]), b"ls\n");
+        assert!(sink.bytes_of(tabs[1]).is_empty(), "a desktop gets no bytes");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [Piece::Text("ls".into()), Piece::Key(KeyToken::Enter)],
+            "the line ending is an Enter press"
+        );
+        assert!(sink.typed_to(tabs[0]).is_empty());
+    }
+
+    #[test]
+    fn raw_key_tokens_are_bytes_for_terminals_and_key_presses_for_vnc_tabs() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let _ = panel.update(Message::RawToggled(true));
+        typed(&mut panel, "{key:ctrl-c}q");
+        let sink = FakeSink::over(&panel);
+
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&sink);
+
+        assert_eq!(delivery.sent, 3);
+        assert_eq!(sink.bytes_of(tabs[0]), b"\x03q");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [Piece::Key(KeyToken::Ctrl('c')), Piece::Text("q".into())]
+        );
+    }
+
+    #[test]
+    fn a_group_with_an_ssh_and_a_vnc_member_delivers_to_both_with_the_right_encoding() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        saved_group(&mut panel, &tabs, &[0, 1], "mixed");
+        assert!(matches!(panel.choice, TargetChoice::Group(..)));
+        typed(&mut panel, "uptime");
+        let sink = FakeSink::over(&panel);
+
+        let delivery = panel.update(Message::Send).expect("sends").deliver(&sink);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 0,
+                skipped: 0
+            }
+        );
+        assert_eq!(sink.bytes_of(tabs[0]), b"uptime\r");
+        assert_eq!(
+            sink.typed_to(tabs[1]),
+            [Piece::Text("uptime".into()), Piece::Key(KeyToken::Enter)]
+        );
+        assert!(sink.bytes_of(tabs[2]).is_empty() && sink.typed_to(tabs[2]).is_empty());
+    }
+
+    #[test]
+    fn a_vnc_tab_that_refuses_counts_as_failed_and_keyless_characters_are_reported() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        typed(&mut panel, "x");
+        let mut sink = FakeSink::over(&panel);
+        sink.refusals.insert(tabs[1], Refusal::ViewOnly);
+        let dispatch = panel.update(Message::Send).expect("sends");
+
+        let delivery = dispatch.deliver(&sink);
+
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 2,
+                failed: 1,
+                skipped: 0
+            }
+        );
+        assert!(sink.typed_to(tabs[1]).is_empty());
+
+        sink.refusals.clear();
+        sink.skipped = 2;
+        let delivery = dispatch.deliver(&sink);
+        assert_eq!(
+            delivery,
+            Delivery {
+                sent: 3,
+                failed: 0,
+                skipped: 2
+            }
+        );
+        panel.delivered(delivery);
+        let notice = panel.notice().expect("a notice");
+        assert!(notice.contains(&strings::vnc_keys_skipped(2)), "{notice}");
+    }
+
+    #[test]
+    fn the_confirmation_names_typed_keys_only_when_a_vnc_tab_is_a_target() {
+        let (mut panel, _tabs, _) = mixed_tabs();
+        panel.prefs.confirm_threshold = 1;
+        typed(&mut panel, "reboot");
+
+        assert!(panel.update(Message::Send).is_none());
+        let pending = panel.pending.as_ref().expect("asks first");
+        assert_eq!((pending.targets.len(), pending.vnc), (3, 1));
+        assert!(strings::command_confirm(3, 1).contains(strings::VNC_TYPED_KEYS_HINT));
+        assert!(!strings::command_confirm(3, 0).contains(strings::VNC_TYPED_KEYS_HINT));
+        drop(panel.content());
+        assert!(panel.update(Message::Confirm).is_some());
+
+        let (mut terminals, ..) = fake_tabs(3);
+        terminals.prefs.confirm_threshold = 1;
+        typed(&mut terminals, "reboot");
+        assert!(terminals.update(Message::Send).is_none());
+        assert_eq!(terminals.pending.as_ref().expect("asks").vnc, 0);
+    }
+
+    #[test]
+    fn a_vnc_tab_that_cannot_be_typed_into_is_listed_with_the_reason_but_is_no_target() {
+        let (mut panel, tabs, _) = mixed_tabs();
+        let mut open = panel.open.clone();
+        open.rows[1].blocked = Some(Refusal::ViewOnly);
+        open.context.window_tabs.retain(|tab| *tab != tabs[1]);
+        panel.set_open(open);
+
+        assert_eq!(panel.targets(), [tabs[0], tabs[2]]);
+        let toggles: Vec<Message> = Probe::new(panel.content())
+            .activate_each(Named::Space)
+            .into_iter()
+            .flatten()
+            .collect();
+        let count =
+            |wanted: &dyn Fn(&Message) -> bool| toggles.iter().filter(|m| wanted(m)).count();
+        assert_eq!(count(&|m| matches!(m, Message::Selected(..))), 2);
+        assert_eq!(count(&|m| matches!(m, Message::Excluded(..))), 2);
+        assert!(!strings::command_blocked(Refusal::ViewOnly).is_empty());
     }
 
     #[test]
@@ -950,6 +1622,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_picked_set_of_tabs_is_marked_as_receiving() {
+        let (mut panel, tabs, _) = fake_tabs(3);
+        let marked = |panel: &CommandPanel| {
+            let mut ids: Vec<TabId> = panel.member_tabs().into_iter().collect();
+            ids.sort();
+            ids
+        };
+
+        for choice in [
+            TargetChoice::Current,
+            TargetChoice::Window,
+            TargetChoice::Tiles,
+        ] {
+            let _ = panel.update(Message::TargetChosen(choice));
+            assert!(marked(&panel).is_empty(), "no one picked a set");
+        }
+
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Selected));
+        assert!(
+            marked(&panel).is_empty(),
+            "an empty selection marks nothing"
+        );
+
+        let _ = panel.update(Message::Selected(tabs[0], true));
+        let _ = panel.update(Message::Selected(tabs[2], true));
+        assert_eq!(marked(&panel), [tabs[0], tabs[2]]);
+
+        let _ = panel.update(Message::Excluded(tabs[0], true));
+        assert_eq!(marked(&panel), [tabs[2]], "an excluded tab is not marked");
+
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Window));
+        let _ = panel.update(Message::GroupNameChanged("all".to_owned()));
+        let _ = panel.update(Message::SaveGroup);
+        assert!(matches!(panel.choice, TargetChoice::Group(..)));
+        assert_eq!(marked(&panel), [tabs[1], tabs[2]], "a group marks its tabs");
+    }
+
+    #[test]
     fn history_and_groups_survive_closing_the_panel_and_a_restart() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (config, data) = (dir.path().join("config"), dir.path().join("data"));
@@ -1016,6 +1726,42 @@ mod tests {
         let (mut panel, ..) = fake_tabs(1);
         panel.open(&config, &dir.path().join("data"));
         (panel, dir, config)
+    }
+
+    #[test]
+    fn new_defaults_are_saved_and_come_back_after_a_restart() {
+        let (mut panel, _dir, config) = stored_panel();
+        let defaults = SendDefaults {
+            ending: LineEnding::CrLf,
+            threshold: 9,
+        };
+
+        panel.set_defaults(defaults);
+
+        assert_eq!(panel.defaults(), defaults);
+        let saved = saved_prefs(&config);
+        assert!(saved.contains("CrLf"), "{saved}");
+        assert!(saved.contains("confirm_threshold = 9"), "{saved}");
+        let mut again = CommandPanel::new();
+        again.open(&config, &config);
+        assert_eq!(again.defaults(), defaults);
+        assert_eq!(again.mode(), SendMode::Line(LineEnding::CrLf));
+    }
+
+    #[test]
+    fn the_threshold_is_a_whole_number_from_1_to_1000() {
+        for (text, expected) in [
+            ("1", Some(1)),
+            (" 1000 ", Some(1000)),
+            ("0", None),
+            ("1001", None),
+            ("-3", None),
+            ("2.5", None),
+            ("many", None),
+            ("", None),
+        ] {
+            assert_eq!(SendDefaults::parse_threshold(text), expected, "{text:?}");
+        }
     }
 
     #[test]
@@ -1157,6 +1903,189 @@ mod tests {
         );
     }
 
+    /// Saves a group named `name` from the tabs at `members` and leaves it chosen.
+    fn saved_group(panel: &mut CommandPanel, tabs: &[TabId], members: &[usize], name: &str) {
+        let _ = panel.update(Message::TargetChosen(TargetChoice::Selected));
+        for tab in tabs {
+            let _ = panel.update(Message::Selected(*tab, false));
+        }
+        for member in members {
+            let _ = panel.update(Message::Selected(tabs[*member], true));
+        }
+        let _ = panel.update(Message::GroupNameChanged(name.to_owned()));
+        let _ = panel.update(Message::SaveGroup);
+    }
+
+    fn rename(panel: &mut CommandPanel, name: &str) {
+        let _ = panel.update(Message::GroupRenameChanged(name.to_owned()));
+        let _ = panel.update(Message::RenameGroup);
+    }
+
+    #[test]
+    fn renaming_a_group_keeps_its_id_and_members_and_survives_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, data) = (dir.path().join("config"), dir.path().join("data"));
+        let (mut panel, tabs, sessions) = fake_tabs(3);
+        panel.open(&config, &data);
+        saved_group(&mut panel, &tabs, &[0, 1], "core");
+        saved_group(&mut panel, &tabs, &[2], "edge");
+        let TargetChoice::Group(id, _) = panel.choice else {
+            panic!("a group is chosen");
+        };
+
+        rename(&mut panel, "  Access  ");
+
+        assert_eq!(
+            panel.choice,
+            TargetChoice::Group(id, "Access".to_owned()),
+            "the chosen target follows the rename"
+        );
+        let names: Vec<_> = panel.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Access", "core"], "the list stays in name order");
+        assert_eq!(panel.group_rename, "Access");
+        assert_eq!(panel.choices().len(), 4 + 2);
+
+        let mut again = CommandPanel::new();
+        again.open(&config, &data);
+        let renamed = again.groups.iter().find(|g| g.id == id).expect("same id");
+        assert_eq!(renamed.name, "Access");
+        assert_eq!(renamed.session_ids, [sessions[2]]);
+        assert_eq!(again.groups.len(), 2, "no copy was left under the old name");
+    }
+
+    #[test]
+    fn a_group_name_must_be_new_not_blank_and_at_most_64_characters() {
+        let (mut panel, tabs, _) = fake_tabs(3);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        saved_group(&mut panel, &tabs, &[1], "edge");
+        let before = panel.groups.clone();
+
+        for (name, wanted) in [
+            (
+                "   ".to_owned(),
+                strings::COMMAND_GROUP_NEEDS_NAME.to_owned(),
+            ),
+            (
+                "CORE".to_owned(),
+                strings::COMMAND_GROUP_NAME_TAKEN.to_owned(),
+            ),
+            ("x".repeat(65), strings::command_group_name_too_long(64)),
+        ] {
+            rename(&mut panel, &name);
+            assert_eq!(panel.groups, before, "{name:?} is refused");
+            assert_eq!(panel.notice(), Some(wanted.as_str()));
+        }
+
+        rename(&mut panel, &"y".repeat(64));
+        assert_eq!(panel.groups.len(), 2, "64 characters is allowed");
+
+        rename(&mut panel, "edge");
+        assert!(
+            panel.groups.iter().any(|g| g.name == "edge"),
+            "a group may keep its own name"
+        );
+
+        let _ = panel.update(Message::GroupNameChanged("Edge".to_owned()));
+        let _ = panel.update(Message::SaveGroup);
+        assert_eq!(panel.groups.len(), 2, "a new group cannot reuse a name");
+    }
+
+    #[test]
+    fn using_the_selected_tabs_replaces_the_members_and_reports_skipped_tabs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, data) = (dir.path().join("config"), dir.path().join("data"));
+        let (mut panel, tabs, sessions) = fake_tabs(3);
+        panel.open(&config, &data);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        let TargetChoice::Group(id, _) = panel.choice else {
+            panic!("a group is chosen");
+        };
+        // The third tab is a quick connect: it has no saved session.
+        let mut open = panel.open.clone();
+        open.context
+            .saved_sessions
+            .retain(|(tab, _)| *tab != tabs[2]);
+        panel.set_open(open);
+        for tab in &tabs[1..] {
+            let _ = panel.update(Message::Selected(*tab, true));
+        }
+        let _ = panel.update(Message::Selected(tabs[0], false));
+
+        let _ = panel.update(Message::UseSelectedAsMembers);
+
+        assert_eq!(panel.groups[0].id, id, "the group keeps its id");
+        assert_eq!(panel.groups[0].session_ids, [sessions[1]]);
+        assert_eq!(panel.groups[0].name, "core");
+        assert_eq!(
+            panel.notice(),
+            Some(strings::command_group_members(1, 1).as_str())
+        );
+        let mut again = CommandPanel::new();
+        again.open(&config, &data);
+        assert_eq!(again.groups[0].session_ids, [sessions[1]]);
+    }
+
+    #[test]
+    fn selected_tabs_without_saved_sessions_leave_the_members_alone() {
+        let (mut panel, tabs, sessions) = fake_tabs(2);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        let mut open = panel.open.clone();
+        open.context.saved_sessions.clear();
+        panel.set_open(open);
+        let _ = panel.update(Message::Selected(tabs[0], false));
+
+        let _ = panel.update(Message::UseSelectedAsMembers);
+        assert_eq!(
+            panel.groups[0].session_ids,
+            [sessions[0]],
+            "nothing selected"
+        );
+
+        let _ = panel.update(Message::Selected(tabs[1], true));
+        let _ = panel.update(Message::UseSelectedAsMembers);
+        assert_eq!(
+            panel.groups[0].session_ids,
+            [sessions[0]],
+            "only quick connects"
+        );
+        assert_eq!(panel.notice(), Some(strings::COMMAND_GROUP_SELECT_FIRST));
+    }
+
+    #[test]
+    fn a_group_whose_members_are_all_closed_still_lists_and_can_be_managed() {
+        let (mut panel, tabs, sessions) = fake_tabs(2);
+        saved_group(&mut panel, &tabs, &[0, 1], "core");
+        panel.set_open(OpenTabs::default());
+
+        assert_eq!(panel.choices().len(), 4 + 1);
+        assert!(panel.targets().is_empty());
+        drop(panel.content());
+
+        rename(&mut panel, "gone");
+        assert_eq!(panel.groups[0].name, "gone");
+        assert_eq!(panel.groups[0].session_ids, sessions);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_the_group_controls_only_for_a_chosen_group() {
+        let (mut panel, tabs, _) = fake_tabs(2);
+        let pressed = |panel: &CommandPanel| -> Vec<Message> {
+            Probe::new(panel.content())
+                .activate_each(Named::Space)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let manages = |messages: &[Message]| {
+            ["RenameGroup", "UseSelectedAsMembers", "DeleteGroup"]
+                .map(|name| messages.iter().filter(|m| format!("{m:?}") == name).count())
+        };
+
+        assert_eq!(manages(&pressed(&panel)), [0, 0, 0]);
+        saved_group(&mut panel, &tabs, &[0], "core");
+        assert_eq!(manages(&pressed(&panel)), [1, 1, 1]);
+    }
+
     #[test]
     fn typed_text_never_appears_in_debug_output() {
         let message = Message::InputChanged(Typed("hunter2".to_owned()));
@@ -1176,7 +2105,11 @@ mod tests {
         typed(&mut panel, "x");
         let _ = panel.update(Message::Send);
         let _ = panel.update(Message::Excluded(tabs[0], true));
-        panel.delivered(Delivery { sent: 1, failed: 1 });
+        panel.delivered(Delivery {
+            sent: 1,
+            failed: 1,
+            skipped: 0,
+        });
         let _ = panel.update(Message::RawToggled(true));
         drop(panel.content());
         drop(CommandPanel::new().content());
@@ -1196,5 +2129,16 @@ mod tests {
         assert_eq!(probe.focused(), None);
         assert_eq!(probe.apply(gained), 1);
         assert_eq!(probe.focused(), Some(named("command-panel-input")));
+    }
+
+    #[test]
+    fn moving_focus_to_the_workspace_unfocuses_the_command_input() {
+        use crate::panels::focus_probe::{focus_round_trip, named};
+
+        let (panel, ..) = fake_tabs(1);
+        let (held, after) = focus_round_trip(panel, Slot::Bottom);
+
+        assert_eq!(held, Some(named("command-panel-input")));
+        assert_eq!(after, None);
     }
 }

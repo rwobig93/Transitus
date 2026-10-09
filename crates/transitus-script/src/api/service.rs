@@ -36,7 +36,8 @@ impl Api {
         locked: LockedFields,
         host: Arc<dyn Host>,
     ) -> Result<Self, ApiError> {
-        let store = ApiStore::open(data_root, SessionPolicy::new(locked), Events::new())?;
+        let store = ApiStore::open(data_root, SessionPolicy::new(locked), Events::new())?
+            .with_profile_validators(host.profile_validators());
         Ok(Self { store, host })
     }
 
@@ -73,6 +74,18 @@ impl Api {
             Request::MoveFolder(p) => to_json(self.store.move_folder(p.id, p.parent)?),
             Request::DeleteFolder(p) => to_json(self.store.delete_folder(p.id)?),
             Request::ListProfiles(p) => to_json(self.store.profiles(p.kind)?),
+            Request::GetProfile(p) => to_json(self.store.profile(p.kind, p.id)?),
+            Request::CreateProfile(p) => to_json(self.store.create_profile(p.kind, p.profile)?),
+            Request::UpdateProfile(p) => {
+                to_json(self.store.update_profile(p.kind, p.id, p.profile)?)
+            }
+            Request::DeleteProfile(p) => {
+                to_json(
+                    self.store
+                        .delete_profile(p.kind, p.id, p.replacement, p.use_default)?,
+                )
+            }
+            Request::SetDefaultProfile(p) => to_json(self.store.set_default_profile(p.kind, p.id)?),
             Request::ListTabs(_) => to_json(live(cancel, host.tabs()).await?),
             Request::Disconnect(p) => to_json(live(cancel, host.disconnect(p.tab)).await?),
             Request::SendText(p) => {
@@ -97,7 +110,11 @@ impl Api {
                     .line_ending
                     .map_or(SendMode::Raw, |e| SendMode::Line(e.into()));
                 let target = p.target.to_send_target();
-                let tabs = live(cancel, host.broadcast(target, mode.encode(&p.text))).await?;
+                let tabs = live(
+                    cancel,
+                    host.broadcast(target, mode.encode_verbatim(&p.text)),
+                )
+                .await?;
                 to_json(BroadcastResult { tabs })
             }
             Request::ListButtonBars(_) => to_json(self.store.button_bars()?),

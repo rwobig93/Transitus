@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-20 settings, 27 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+27 settings, 35 registry values. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -41,16 +41,23 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or `1`, `false` or `true` | allowed |
 | RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or `1`, `false` or `true` | allowed |
 | RDP smart card sign-in without NLA | `RdpSmartCardNlaFallback` (DWORD) | `rdp_smartcard_nla_fallback` | `0` or `1`, `false` or `true` | allowed |
+| RDP sessions without NLA (TLS only) | `RdpAllowTlsOnly` (DWORD) | `rdp_allow_tls_only` | `0` or `1`, `false` or `true` | allowed |
+| SSH port forwarding | `SshPortForwarding` (DWORD) | `ssh_port_forwarding` | `0` or `1`, `false` or `true` | allowed |
+| SSH forwards beyond loopback | `SshNonLoopbackBinds` (DWORD) | `ssh_non_loopback_binds` | `0` or `1`, `false` or `true` | allowed, with the forward's own opt-in |
+| SSH agent forwarding | `SshAgentForwarding` (DWORD) | `ssh_agent_forwarding` | `0` or `1`, `false` or `true` | allowed |
+| SSH X11 forwarding | `SshX11Forwarding` (DWORD) | `ssh_x11_forwarding` | `0` or `1`, `false` or `true` | allowed |
 | Changed server identities | `ForbidChangedIdentityUpdate` (DWORD) | `forbid_changed_identity_update` | `0` or `1`, `false` or `true` | users may update |
 | Update checks | `UpdatesEnabled` (DWORD) | `updates_enabled` | `0` or `1`, `false` or `true` | on |
 | Update check interval | `UpdateCheckIntervalHours` (DWORD) | `update_check_interval_hours` | `1` to `720` | `24` |
-| Update mode | `UpdateMode` (string), plus four `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
+| Update mode | `UpdateMode` (string), plus five `UpdateInstallWindow*` DWORDs | `update_mode` | `Notify`, or `Auto` with an install window | `Notify` |
 | Terminal escape sequence strict mode | `EscapeStrictMode` (DWORD) | `escape_strict_mode` | `0` or `1`, `false` or `true` | off |
 | SSH unknown host keys | `SshHostKeyTofu` (DWORD) | `ssh_host_key_tofu` | `0` or `1`, `false` or `true` | users choose, prompt |
 | SSH strict key exchange required | `SshStrictKexRequired` (DWORD) | `ssh_strict_kex_required` | `0` or `1`, `false` or `true` | users choose, warn only |
 | SSH legacy host key algorithms | `SshAllowLegacyHostKeyAlgorithms` (DWORD) | `ssh_allow_legacy_host_key_algorithms` | `0` or `1`, `false` or `true` | users choose, refused |
+| SSH legacy algorithm profiles | `SshForbidLegacyAlgorithms` (DWORD) | `ssh_forbid_legacy_algorithms` | `0` or `1`, `false` or `true` | legacy profiles allowed |
+| SSH allowed algorithm profiles | `SshAllowedProfiles` (string) | `ssh_allowed_profiles` | profile ids, comma-separated string on Windows, array of strings in TOML | every profile allowed |
 
-Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
+Every switch except `SessionLoggingDefault` is a security switch: a DWORD other than 0 or 1 is rejected, the setting stays unmanaged and the problem is listed. This includes the four older `Rdp*` values, which earlier builds read any non-zero DWORD as allowed: an `Rdp*` value of `2` or more is now reported and no longer locks anything. Only `SessionLoggingDefault` reads any non-zero DWORD as on, because it is a default and not a restriction. In TOML every boolean must be a real boolean, so `1` or `"no"` is rejected
 
 ### What each setting does
 
@@ -60,25 +67,46 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Session transcript logging default | `0` forbids transcript logging for every session and locks it off. `1` makes it the default for new sessions | Yes |
 | OSC 52 clipboard write | `Deny` blocks a program in a terminal from writing the clipboard, `Prompt` asks every time, `Allow` writes plain text silently and still asks for binary or control-character payloads. Reading the clipboard from a terminal is always denied and is not a setting | Yes |
 | Local automation API | `0` stops the API server from starting and locks the toggle off, `1` locks it on. See [local-api-policy.md](local-api-policy.md) | Yes |
-| Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field | Yes |
+| Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field, and a session's own jump host is ignored when it connects while the policy locks the proxy (only the policy proxy applies, even for a session file edited outside the app) | Yes |
 | Log level | Intended diagnostic log verbosity | No: the value is parsed and validated, but start-up logging uses `Info` and does not read it |
 | PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
+| RDP sessions without NLA (TLS only) | `0` forbids them: the session editor locks the choice to NLA, scripts cannot save a TLS-only session and a stored TLS-only session is refused at connect time. See [rdp-nla-policy.md](rdp-nla-policy.md) | Yes |
+| SSH port forwarding, forwards beyond loopback, agent forwarding, X11 forwarding | `0` forbids that forwarding: a session connects without it and says so, the session editor locks it, scripts cannot turn it on. `1` leaves the choice to each session. See [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | Yes |
 | Changed server identities | `1` removes "accept the changed identity" from VNC, RDP and SSH host key prompts and refuses it in the protocol layers. See [changed-identity-policy.md](changed-identity-policy.md) | Yes |
 | Update checks | `0` makes no request to the update server at all (manual checks included) and refuses installs. `1` keeps background checks on and locks that. See [update-check-policy.md](update-check-policy.md) | Yes |
 | Update check interval | Hours between background checks, rejected (never clamped) outside 1 to 720 | Yes |
-| Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window, see below | Yes |
+| Update mode | `Notify` announces updates. `Auto` also installs them inside a daily window on chosen days of the week, see below | Yes |
 | Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings screen then shows a locked "Escape sequence strict mode" row | Yes |
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applied at start-up (restart to change) |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applied at start-up (restart to change) |
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applied at start-up (restart to change) |
+| SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applied at start-up (restart to change) |
+| SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applied at start-up (restart to change) |
+
+### Allowed SSH profiles
+
+`SshAllowedProfiles` (Windows) and `ssh_allowed_profiles` (Linux) list the algorithm profiles sessions may use. A session whose profile is not listed fails to connect with a message naming the profile, and nothing falls back to another one. The list is checked against the profile a session ends up with: its own choice, else the default profile, else **Modern**, so a list that omits **Modern** also refuses every session that picks no profile. A session with its own custom algorithm set counts as the profile **Session override**, which is refused unless its id is listed
+
+| Profile | Id |
+| --- | --- |
+| Modern (built in) | `7f2da8c1-5b3e-4c6a-9d10-000000000001` |
+| Legacy network gear (built in) | `7f2da8c1-5b3e-4c6a-9d10-000000000002` |
+| Session override (a session's custom algorithm set) | `7f2da8c1-5b3e-4c6a-9d10-000000000003` |
+| A saved profile | the file name (without `.toml`) under `profiles/ssh-config` in the data folder |
+
+- Windows: one `REG_SZ` with the ids separated by commas, for example `7f2da8c1-5b3e-4c6a-9d10-000000000001,7f2da8c1-5b3e-4c6a-9d10-000000000002`
+- Linux: `ssh_allowed_profiles = ["7f2da8c1-5b3e-4c6a-9d10-000000000001"]`
+- One invalid id rejects the whole list: it is reported under **Administrator policy problems** and the setting stays unmanaged, so the list is never applied in part. Repeated ids count once
+- An empty list (a blank string, or `[]`) is valid and allows no profile, so every SSH connection is refused, jump hosts included. Use it only on purpose
+- It combines with `SshForbidLegacyAlgorithms`: a profile must be listed and not legacy when both are set
 
 ### Proxy values
 
 | Windows value | TOML | Meaning |
 | --- | --- | --- |
-| `ProxyMode` = `System` | `proxy = "System"` | No policy proxy: sessions connect directly, update checks follow the system proxy |
+| `ProxyMode` = `System` | `proxy = "System"` | No policy proxy: sessions and update checks follow the system proxy, see [Proxy configuration](deployment.md#proxy-configuration) |
 | `ProxyMode` = `Custom` | `[proxy.Custom]` | Use the proxy below |
 | `ProxyKind` = `Http` or `Socks` (string, default `Http`) | `kind = "Http"` or `"Socks"` | Proxy protocol. Any other name rejects the whole proxy setting |
 | `ProxyHost` (string) | `host = "proxy.example.com"` | Required and not empty for `Custom` |
@@ -93,8 +121,11 @@ A policy proxy carries no credentials
 | `UpdateMode` = `Notify` or `Auto` | `[update_mode]` with `mode = "Notify"` or `"Auto"` | Notify announces, Auto installs when allowed |
 | `UpdateInstallWindowStartHour`, `UpdateInstallWindowStartMinute` (DWORD) | `install_window.start_hour`, `start_minute` | Window start, local time, hour 0 to 23, minute 0 to 59 |
 | `UpdateInstallWindowEndHour`, `UpdateInstallWindowEndMinute` (DWORD) | `install_window.end_hour`, `end_minute` | Window end, exclusive |
+| `UpdateInstallWindowDays` (DWORD) | `install_window.days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]` | Days of the week the window applies to, default every day |
 
-The four window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead). The window repeats every day (there is no day-of-week setting) and may cross midnight. A start equal to the end means the whole day. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
+The five window values are only read for `Auto`, and a missing one counts as 0 (one of the wrong registry type rejects `Auto` instead), except the days, which count as every day. The window repeats on the chosen days and may cross midnight; a window that crosses midnight belongs to the day it starts on, so a Saturday 23:00 to 02:00 window also covers Sunday until 02:00 even when Sunday is not chosen. Weekdays and times are the machine's local time. A start equal to the end means the whole day (on the chosen days).
+
+`UpdateInstallWindowDays` is a bitmask: Monday 1, Tuesday 2, Wednesday 4, Thursday 8, Friday 16, Saturday 32, Sunday 64, added together. 127 is every day, 31 is Monday to Friday, 96 is the weekend. `0`, a value above 127 and a day list that is empty or names an unknown day (the names are `mon` to `sun`) are rejected and reported under **Administrator policy problems**, and the whole update mode stays unmanaged. Even in `Auto` mode an install is held back while any session is open, and a per-machine MSI or a deb is never installed without a person ([update details](../user/updates.md))
 
 ## Examples
 
@@ -174,10 +205,9 @@ These are enforced inside the code but have no registry value or TOML key, so an
 | Control | State |
 | --- | --- |
 | Legacy SSH algorithms | The SSH layer can forbid every legacy-flagged profile (`AlgorithmPolicy`), but the app always passes the default (nothing forbidden), and nothing reads policy for it. Legacy algorithms are opt-in per algorithm profile and show a warning |
-| SSH port forwarding | `ForwardPolicy` exists in `transitus-ssh` and the app does not use it |
 | Turning diagnostic logging off | `LogLevel` is the only logging key and it has no off value. Session transcript logging has its own switch, `SessionLoggingDefault` |
 | OSC 52 read, window title report, terminal replies | Always denied or validated, not configurable |
-| Kerberos credential delegation | Off by default and chosen per session |
+| Kerberos credential delegation | Off by default and chosen per session; delegated to the destination server only, never to jump hosts |
 | Install scope of the MSI | Chosen with `msiexec` properties at install time, see [deployment.md](deployment.md) |
 
 The Windows registry is the only place a managed setting can come from on Windows and the policy directory on Linux. A setting not listed under [Settings](#settings) is not read from either

@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use transitus_core::settings::{TimeWindow, UpdateMode};
+use transitus_core::settings::{TimeWindow, UpdateMode, Weekday};
 
 use crate::check::{UpdateCheckResult, UpdateChecker};
 use crate::install::InstallKind;
@@ -154,7 +154,7 @@ impl Drop for UpdateScheduler {
 // 10-2: when an available update may be installed without asking.
 //
 // `UpdateMode::Notify` (the default) never installs on its own. `UpdateMode::Auto` installs only
-// when the local time is inside its daily window, the install type can install without a person
+// when the local time is inside its install window on a chosen weekday, the install type can install without a person
 // (see `InstallKind::supports_automatic_install`) and no session is open. An install that came
 // due inside the window while sessions were open is deferred (D23): it runs as soon as no
 // session is active - even if the window has closed by then - or at the next app start.
@@ -180,38 +180,43 @@ impl<F: Fn() -> bool + Send + Sync> SessionActivity for F {
     }
 }
 
-/// A local wall-clock time of day.
+/// A local wall-clock time: the weekday and the time of day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WallClock {
+    weekday: Weekday,
     hour: u8,
     minute: u8,
 }
 
 impl WallClock {
-    pub fn new(hour: u8, minute: u8) -> Option<Self> {
-        (hour <= 23 && minute <= 59).then_some(Self { hour, minute })
+    pub fn at(weekday: Weekday, hour: u8, minute: u8) -> Option<Self> {
+        (hour <= 23 && minute <= 59).then_some(Self {
+            weekday,
+            hour,
+            minute,
+        })
     }
 
-    fn minutes(self) -> u16 {
-        u16::from(self.hour) * 60 + u16::from(self.minute)
-    }
-
-    /// `true` when this time lies in `window` (start inclusive, end exclusive). A window that
-    /// ends before it starts runs over midnight; `start == end` is the whole day.
+    /// `true` when this time lies in `window` (start inclusive, end exclusive) on one of its
+    /// days. A window that ends before it starts runs over midnight and belongs to the day it
+    /// starts on, so its part after midnight needs the day before; `start == end` is the whole
+    /// day.
     pub fn is_within(self, window: &TimeWindow) -> bool {
         let at = |hour: u8, minute: u8| u16::from(hour) * 60 + u16::from(minute);
         let start = at(window.start_hour, window.start_minute);
         let end = at(window.end_hour, window.end_minute);
-        let now = self.minutes();
+        let now = at(self.hour, self.minute);
+        let today = window.days.contains(self.weekday);
+        let yesterday = window.days.contains(self.weekday.previous());
         match start.cmp(&end) {
-            std::cmp::Ordering::Equal => true,
-            std::cmp::Ordering::Less => start <= now && now < end,
-            std::cmp::Ordering::Greater => now >= start || now < end,
+            std::cmp::Ordering::Equal => today,
+            std::cmp::Ordering::Less => today && start <= now && now < end,
+            std::cmp::Ordering::Greater => (today && now >= start) || (yesterday && now < end),
         }
     }
 }
 
-/// The local time of day, for the install window.
+/// The local weekday and time of day, for the install window.
 pub trait LocalClock: Send + Sync {
     fn now(&self) -> WallClock;
 }
@@ -222,9 +227,10 @@ pub struct SystemLocalClock;
 
 impl LocalClock for SystemLocalClock {
     fn now(&self) -> WallClock {
-        use chrono::Timelike;
+        use chrono::{Datelike, Timelike};
         let now = chrono::Local::now();
         WallClock {
+            weekday: Weekday::ALL[now.weekday().num_days_from_monday() as usize],
             hour: now.hour() as u8,
             minute: now.minute() as u8,
         }
@@ -320,30 +326,40 @@ impl std::fmt::Debug for AutoInstallGate {
 mod gate_tests {
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use transitus_core::settings::Weekdays;
 
     use super::*;
     use crate::install::MsiScope;
 
-    /// A clock the test can move; stores minutes since midnight.
-    #[derive(Clone, Default)]
-    struct TestClock(Arc<AtomicU16>);
+    /// A clock the test can move.
+    #[derive(Clone)]
+    struct TestClock(Arc<Mutex<WallClock>>);
 
     impl TestClock {
         fn set(&self, time: WallClock) {
-            self.0.store(time.minutes(), Ordering::SeqCst);
+            *self.0.lock().unwrap() = time;
         }
     }
 
     impl LocalClock for TestClock {
         fn now(&self) -> WallClock {
-            let minutes = self.0.load(Ordering::SeqCst);
-            at((minutes / 60) as u8, (minutes % 60) as u8)
+            *self.0.lock().unwrap()
         }
     }
 
+    /// A time on a Wednesday, for windows that apply to every day.
     fn at(hour: u8, minute: u8) -> WallClock {
-        WallClock::new(hour, minute).expect("valid time")
+        on(Weekday::Wednesday, hour, minute)
+    }
+
+    fn on(weekday: Weekday, hour: u8, minute: u8) -> WallClock {
+        WallClock::at(weekday, hour, minute).expect("valid time")
+    }
+
+    fn only(days: &[Weekday]) -> Weekdays {
+        Weekdays::try_from_days(days.iter().copied()).expect("a day")
     }
 
     fn window(start: (u32, u32), end: (u32, u32)) -> TimeWindow {
@@ -358,8 +374,7 @@ mod gate_tests {
 
     /// A gate reading `now` from a movable clock, with a session flag the test can flip.
     fn gate(mode: UpdateMode, now: WallClock) -> (AutoInstallGate, TestClock, Arc<AtomicBool>) {
-        let clock = TestClock::default();
-        clock.set(now);
+        let clock = TestClock(Arc::new(Mutex::new(now)));
         let active = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&active);
         let gate = AutoInstallGate::new(mode, clock.clone(), move || flag.load(Ordering::SeqCst));
@@ -521,7 +536,110 @@ mod gate_tests {
     #[test]
     fn the_system_clock_reads_a_valid_time_of_day() {
         let now = SystemLocalClock.now();
-        assert!(WallClock::new(now.hour, now.minute).is_some());
+        assert!(WallClock::at(now.weekday, now.hour, now.minute).is_some());
+    }
+
+    #[test]
+    fn the_system_clock_reports_the_local_weekday() {
+        use chrono::Datelike;
+        let before = chrono::Local::now().weekday().num_days_from_monday();
+        let now = SystemLocalClock.now();
+        let after = chrono::Local::now().weekday().num_days_from_monday();
+        let reported = now.weekday as u32;
+        assert!(reported == before || reported == after, "{now:?}");
+    }
+
+    #[test]
+    fn a_window_applies_only_on_its_days() {
+        let weekdays = window((2, 0), (4, 0)).with_days(only(&[Weekday::Monday, Weekday::Friday]));
+        assert!(on(Weekday::Monday, 3, 0).is_within(&weekdays));
+        assert!(on(Weekday::Friday, 2, 0).is_within(&weekdays));
+        assert!(!on(Weekday::Tuesday, 3, 0).is_within(&weekdays));
+        assert!(!on(Weekday::Sunday, 3, 0).is_within(&weekdays));
+        assert!(
+            !on(Weekday::Monday, 4, 0).is_within(&weekdays),
+            "the time still counts"
+        );
+
+        let all_day = window((0, 0), (0, 0)).with_days(only(&[Weekday::Saturday]));
+        assert!(on(Weekday::Saturday, 13, 37).is_within(&all_day));
+        assert!(!on(Weekday::Sunday, 13, 37).is_within(&all_day));
+    }
+
+    #[test]
+    fn a_window_over_midnight_belongs_to_the_day_it_starts_on() {
+        let saturday_night = window((23, 0), (2, 0)).with_days(only(&[Weekday::Saturday]));
+        assert!(on(Weekday::Saturday, 23, 0).is_within(&saturday_night));
+        assert!(on(Weekday::Saturday, 23, 59).is_within(&saturday_night));
+        assert!(
+            on(Weekday::Sunday, 0, 0).is_within(&saturday_night),
+            "the end of Saturday's window, though Sunday is not chosen"
+        );
+        assert!(on(Weekday::Sunday, 1, 59).is_within(&saturday_night));
+        assert!(!on(Weekday::Sunday, 2, 0).is_within(&saturday_night));
+        assert!(!on(Weekday::Sunday, 23, 30).is_within(&saturday_night));
+        assert!(
+            !on(Weekday::Monday, 1, 0).is_within(&saturday_night),
+            "Sunday's night was not chosen"
+        );
+        assert!(
+            !on(Weekday::Saturday, 1, 0).is_within(&saturday_night),
+            "Friday's night was not chosen"
+        );
+
+        let sunday_night = window((23, 0), (2, 0)).with_days(only(&[Weekday::Sunday]));
+        assert!(
+            on(Weekday::Monday, 1, 0).is_within(&sunday_night),
+            "Sunday wraps to Monday and the week wraps around"
+        );
+        let monday_night = window((23, 0), (2, 0)).with_days(only(&[Weekday::Monday]));
+        assert!(on(Weekday::Tuesday, 1, 0).is_within(&monday_night));
+        let wrap = window((23, 0), (2, 0)).with_days(only(&[Weekday::Sunday]));
+        assert!(!on(Weekday::Sunday, 1, 0).is_within(&wrap));
+    }
+
+    #[test]
+    fn the_gate_installs_only_on_the_chosen_days() {
+        let mode = UpdateMode::Auto {
+            install_window: window((2, 0), (4, 0))
+                .with_days(only(&[Weekday::Tuesday, Weekday::Thursday])),
+        };
+        let (gate, clock, _) = gate(mode, on(Weekday::Tuesday, 3, 0));
+        for (weekday, expected) in [
+            (Weekday::Monday, InstallDecision::OutsideWindow),
+            (Weekday::Tuesday, InstallDecision::InstallNow),
+            (Weekday::Wednesday, InstallDecision::OutsideWindow),
+            (Weekday::Thursday, InstallDecision::InstallNow),
+            (Weekday::Friday, InstallDecision::OutsideWindow),
+            (Weekday::Saturday, InstallDecision::OutsideWindow),
+            (Weekday::Sunday, InstallDecision::OutsideWindow),
+        ] {
+            clock.set(on(weekday, 3, 0));
+            assert_eq!(
+                gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+                expected,
+                "{weekday:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deferral_still_installs_on_a_day_outside_the_window() {
+        let mode = UpdateMode::Auto {
+            install_window: window((2, 0), (4, 0)).with_days(only(&[Weekday::Tuesday])),
+        };
+        let (gate, clock, active) = gate(mode, on(Weekday::Tuesday, 3, 0));
+        active.store(true, Ordering::SeqCst);
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::Deferred
+        );
+        clock.set(on(Weekday::Wednesday, 9, 0));
+        active.store(false, Ordering::SeqCst);
+        assert_eq!(
+            gate.decide(&PORTABLE, InstallTrigger::Scheduled),
+            InstallDecision::InstallNow
+        );
     }
 }
 

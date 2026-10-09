@@ -12,6 +12,7 @@ id_type!(SshConfigProfileId, "Unique id of a [`SshConfigProfile`].");
 /// `security.md` section 3: legacy algorithms are never enabled silently,
 /// only via this explicit, persistently-warned flag.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct SshConfigProfile {
     pub id: SshConfigProfileId,
     pub name: String,

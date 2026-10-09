@@ -21,6 +21,8 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | [local-api-policy.md](local-api-policy.md) | `LocalApiEnabled` |
 | [changed-identity-policy.md](changed-identity-policy.md) | `ForbidChangedIdentityUpdate` |
 | [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | `RdpSmartCardNlaFallback` (and how smart card sign-in to RDP works) |
+| [rdp-nla-policy.md](rdp-nla-policy.md) | `RdpAllowTlsOnly` (forbid RDP sessions without NLA) |
+| [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding`, `SshX11Forwarding` (forbid SSH forwarding) |
 
 ## Sign-in methods
 

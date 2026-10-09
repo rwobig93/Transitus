@@ -7,10 +7,18 @@
 //! - **Pointer**: RFB sends the whole button mask with every position; wheel notches are
 //!   button 4/5 (vertical) and 6/7 (horizontal) clicks. The forward button has no RFB bit.
 //!
+//! - **AltGr on Windows** arrives as a synthetic Left Ctrl press right before a Right Alt press.
+//!   Sent as is, the server sees Ctrl+Alt+character instead of the character, so the pair is
+//!   folded into one ISO_Level3_Shift (the key X servers know as AltGr); a Left Ctrl that is
+//!   not followed by Right Alt within [`ALTGR_WINDOW`] is a real Ctrl and is sent unchanged.
+//!
 //! Stuck modifiers after a focus change (TigerVNC #962/#1051/#1468) are handled before this:
 //! the display's `InputMapper` releases what the remote holds on focus loss and re-syncs
 //! modifiers on focus gain, and those events arrive here like any other key.
 
+use std::time::{Duration, Instant};
+
+use transitus_core::button_bar::{KeyToken, Piece};
 use transitus_display::input::WHEEL_UNITS_PER_NOTCH;
 use transitus_display::{KeyEvent, PointerButton, RemoteInputEvent, Scancode};
 
@@ -30,24 +38,217 @@ pub enum Outbound {
     },
 }
 
+/// The ISO_Level3_Shift keysym, which X servers treat as AltGr.
+const ISO_LEVEL3_SHIFT: u32 = 0xFE03;
+
+const CONTROL_L: u32 = 0xFFE3;
+const RETURN: u32 = 0xFF0D;
+const TAB: u32 = 0xFF09;
+const ESCAPE: u32 = 0xFF1B;
+const BACKSPACE: u32 = 0xFF08;
+
+/// Most key events one send may queue, well inside the session's input queue so a long text is
+/// refused whole instead of typed in part.
+pub const MAX_EVENTS: usize = 2000;
+
+/// Why text or keys were not typed into a VNC tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Still connecting, asking a question, reconnecting or closed.
+    NotConnected,
+    ViewOnly,
+    /// More keys than [`MAX_EVENTS`], or the session's input queue is full.
+    QueueFull,
+}
+
+/// Text and keys of a send as the key events a remote desktop gets for typing them, through the
+/// same keysyms as the keyboard ([`char_keysym`]). Characters that have no key are counted, never
+/// dropped unnoticed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct KeyStrokes {
+    events: Vec<Outbound>,
+    skipped: usize,
+}
+
+impl KeyStrokes {
+    pub fn from_pieces(pieces: &[Piece<'_>]) -> Self {
+        let mut strokes = Self::default();
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => strokes.text(text),
+                Piece::Key(key) => strokes.key(*key),
+            }
+        }
+        strokes
+    }
+
+    pub fn events(&self) -> &[Outbound] {
+        &self.events
+    }
+
+    /// How many characters had no key to press.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+
+    fn text(&mut self, text: &str) {
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\r' => {
+                    // CR LF is one Enter, as a line ending is.
+                    chars.next_if_eq(&'\n');
+                    self.tap(RETURN);
+                }
+                '\n' => self.tap(RETURN),
+                '\t' => self.tap(TAB),
+                '\x1b' => self.tap(ESCAPE),
+                '\x08' => self.tap(BACKSPACE),
+                // Unicode keysyms cover the whole range, but servers read the basic plane.
+                c if !c.is_control() && u32::from(c) <= 0xFFFF => self.tap(char_keysym(c)),
+                _ => self.skipped += 1,
+            }
+        }
+    }
+
+    /// A key token: Ctrl+letter (and NUL, which is Ctrl+Space) hold Control around the key.
+    fn key(&mut self, key: KeyToken) {
+        let (control, keysym) = match key {
+            KeyToken::Ctrl(letter) => (true, char_keysym(letter)),
+            KeyToken::Nul => (true, char_keysym(' ')),
+            KeyToken::Enter => (false, RETURN),
+            KeyToken::Tab => (false, TAB),
+            KeyToken::Esc => (false, ESCAPE),
+            KeyToken::Backspace => (false, BACKSPACE),
+            KeyToken::Delete => (false, 0xFFFF),
+            KeyToken::Insert => (false, 0xFF63),
+            KeyToken::Space => (false, char_keysym(' ')),
+            KeyToken::Up => (false, 0xFF52),
+            KeyToken::Down => (false, 0xFF54),
+            KeyToken::Right => (false, 0xFF53),
+            KeyToken::Left => (false, 0xFF51),
+            KeyToken::Home => (false, 0xFF50),
+            KeyToken::End => (false, 0xFF57),
+            KeyToken::PageUp => (false, 0xFF55),
+            KeyToken::PageDown => (false, 0xFF56),
+            KeyToken::Function(number) => (false, 0xFFBE + u32::from(number.saturating_sub(1))),
+        };
+        if control {
+            self.event(true, CONTROL_L);
+        }
+        self.tap(keysym);
+        if control {
+            self.event(false, CONTROL_L);
+        }
+    }
+
+    fn event(&mut self, down: bool, keysym: u32) {
+        self.events.push(Outbound::Key {
+            down,
+            keysym,
+            keycode: None,
+        });
+    }
+
+    fn tap(&mut self, keysym: u32) {
+        self.event(true, keysym);
+        self.event(false, keysym);
+    }
+}
+
+/// How soon after a Left Ctrl press a Right Alt press still makes the pair an AltGr press
+/// (Windows sends both with the same timestamp).
+const ALTGR_WINDOW: Duration = Duration::from_millis(20);
+
+/// Folds the Left Ctrl + Right Alt pair Windows sends for AltGr into one level 3 shift.
+#[derive(Clone, Debug)]
+struct AltGrState {
+    enabled: bool,
+    /// A Left Ctrl press held back until the next event shows whether it is AltGr's.
+    held_ctrl: Option<(KeyEvent, Instant)>,
+    /// The pending Left Ctrl release belongs to an AltGr press and is not sent.
+    swallowing_ctrl: bool,
+    level3_down: bool,
+}
+
+#[allow(
+    clippy::derivable_impls,
+    reason = "the default depends on the target OS"
+)]
+impl Default for AltGrState {
+    fn default() -> Self {
+        Self {
+            enabled: cfg!(windows),
+            held_ctrl: None,
+            swallowing_ctrl: false,
+            level3_down: false,
+        }
+    }
+}
+
 /// Tracks the button mask and wheel remainder of one session.
 #[derive(Clone, Debug, Default)]
 pub struct VncInput {
     buttons: u8,
     wheel: (i32, i32),
+    altgr: AltGrState,
 }
 
 impl VncInput {
     pub fn translate(&mut self, event: RemoteInputEvent) -> Vec<Outbound> {
+        self.translate_at(event, Instant::now())
+    }
+
+    fn translate_at(&mut self, event: RemoteInputEvent, now: Instant) -> Vec<Outbound> {
+        if let RemoteInputEvent::Key(key) = event {
+            return self.key(key, now);
+        }
+        let mut out = self.release_held_ctrl();
+        out.extend(self.pointer_event(event));
+        out
+    }
+
+    /// The held-back Left Ctrl turned out to be a real Ctrl.
+    fn release_held_ctrl(&mut self) -> Vec<Outbound> {
+        let held = self.altgr.held_ctrl.take();
+        held.and_then(|(ctrl, _)| plain_key(&ctrl))
+            .into_iter()
+            .collect()
+    }
+
+    fn key(&mut self, key: KeyEvent, now: Instant) -> Vec<Outbound> {
+        if !self.altgr.enabled {
+            return plain_key(&key).into_iter().collect();
+        }
+        let is_ctrl = key.scancode == Some(Scancode::CONTROL_LEFT);
+        let is_alt_right = key.scancode == Some(Scancode::ALT_RIGHT);
+        if let Some((_, at)) = self.altgr.held_ctrl
+            && is_alt_right
+            && key.pressed
+            && now.saturating_duration_since(at) <= ALTGR_WINDOW
+        {
+            self.altgr.held_ctrl = None;
+            self.altgr.swallowing_ctrl = true;
+            self.altgr.level3_down = true;
+            return vec![level3(&key)];
+        }
+        let mut out = self.release_held_ctrl();
+        if is_ctrl && key.pressed {
+            self.altgr.held_ctrl = Some((key, now));
+        } else if is_ctrl && self.altgr.swallowing_ctrl {
+            self.altgr.swallowing_ctrl = false;
+        } else if is_alt_right && self.altgr.level3_down {
+            self.altgr.level3_down = key.pressed;
+            out.push(level3(&key));
+        } else {
+            out.extend(plain_key(&key));
+        }
+        out
+    }
+
+    fn pointer_event(&mut self, event: RemoteInputEvent) -> Vec<Outbound> {
         match event {
-            RemoteInputEvent::Key(key) => keysym(&key)
-                .map(|keysym| Outbound::Key {
-                    down: key.pressed,
-                    keysym,
-                    keycode: key.scancode.map(Scancode::qnum),
-                })
-                .into_iter()
-                .collect(),
+            RemoteInputEvent::Key(_) => Vec::new(),
             RemoteInputEvent::PointerMove { x, y } => vec![self.pointer(x, y)],
             RemoteInputEvent::PointerButton {
                 button,
@@ -127,6 +328,24 @@ fn button_bit(button: PointerButton) -> Option<u8> {
     }
 }
 
+/// The key as the server gets it when nothing is folded.
+fn plain_key(key: &KeyEvent) -> Option<Outbound> {
+    keysym(key).map(|keysym| Outbound::Key {
+        down: key.pressed,
+        keysym,
+        keycode: key.scancode.map(Scancode::qnum),
+    })
+}
+
+/// The level 3 shift standing in for a Right Alt event of an AltGr press.
+fn level3(key: &KeyEvent) -> Outbound {
+    Outbound::Key {
+        down: key.pressed,
+        keysym: ISO_LEVEL3_SHIFT,
+        keycode: key.scancode.map(Scancode::qnum),
+    }
+}
+
 /// The keysym of a key event: its text for character keys, its scancode otherwise.
 pub fn keysym(key: &KeyEvent) -> Option<u32> {
     key.text
@@ -135,7 +354,7 @@ pub fn keysym(key: &KeyEvent) -> Option<u32> {
 }
 
 /// Latin-1 characters are their own keysym; the rest use the Unicode keysym range.
-fn char_keysym(c: char) -> u32 {
+pub fn char_keysym(c: char) -> u32 {
     match u32::from(c) {
         code @ (0x20..=0x7E | 0xA0..=0xFF) => code,
         code => 0x0100_0000 | code,
@@ -284,6 +503,171 @@ mod tests {
         );
     }
 
+    /// A translator with the AltGr fold on, whatever the platform, and a clock to step.
+    struct AltGrRig {
+        input: VncInput,
+        start: Instant,
+    }
+
+    impl AltGrRig {
+        fn new() -> Self {
+            let mut input = VncInput::default();
+            input.altgr.enabled = true;
+            Self {
+                input,
+                start: Instant::now(),
+            }
+        }
+
+        fn at(&mut self, millis: u64, event: RemoteInputEvent) -> Vec<Outbound> {
+            self.input
+                .translate_at(event, self.start + Duration::from_millis(millis))
+        }
+    }
+
+    fn out(down: bool, keysym: u32, scancode: Option<Scancode>) -> Outbound {
+        Outbound::Key {
+            down,
+            keysym,
+            keycode: scancode.map(Scancode::qnum),
+        }
+    }
+
+    #[test]
+    fn altgr_folds_the_ctrl_alt_pair_into_a_level3_shift_and_keeps_the_character() {
+        let mut rig = AltGrRig::new();
+        let q = Some(Scancode::new(0x10));
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        let mut sent = Vec::new();
+        sent.extend(rig.at(0, key(ctrl, None, true)));
+        sent.extend(rig.at(1, key(alt, None, true)));
+        sent.extend(rig.at(5, key(q, Some('@'), true)));
+        sent.extend(rig.at(90, key(q, Some('@'), false)));
+        // Windows releases the fake Ctrl first, then Right Alt.
+        sent.extend(rig.at(100, key(ctrl, None, false)));
+        sent.extend(rig.at(101, key(alt, None, false)));
+        assert_eq!(
+            sent,
+            vec![
+                out(true, 0xFE03, alt),
+                out(true, u32::from(b'@'), q),
+                out(false, u32::from(b'@'), q),
+                out(false, 0xFE03, alt),
+            ]
+        );
+        // The same with the releases the other way round.
+        let mut sent = Vec::new();
+        sent.extend(rig.at(200, key(ctrl, None, true)));
+        sent.extend(rig.at(201, key(alt, None, true)));
+        sent.extend(rig.at(300, key(alt, None, false)));
+        sent.extend(rig.at(301, key(ctrl, None, false)));
+        assert_eq!(sent, vec![out(true, 0xFE03, alt), out(false, 0xFE03, alt)]);
+        // Nothing is left swallowed: the next real Ctrl is sent.
+        let mut sent = rig.at(400, key(ctrl, None, true));
+        sent.extend(rig.at(401, key(Some(Scancode::new(0x2E)), Some('c'), true)));
+        assert_eq!(sent[0], out(true, 0xFFE3, ctrl));
+    }
+
+    #[test]
+    fn a_real_ctrl_is_sent_before_the_next_key_and_its_release_is_not_lost() {
+        let mut rig = AltGrRig::new();
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let c = Some(Scancode::new(0x2E));
+        assert!(rig.at(0, key(ctrl, None, true)).is_empty(), "held back");
+        assert_eq!(
+            rig.at(3, key(c, Some('c'), true)),
+            vec![out(true, 0xFFE3, ctrl), out(true, u32::from(b'c'), c)]
+        );
+        assert_eq!(
+            rig.at(60, key(c, Some('c'), false)),
+            vec![out(false, u32::from(b'c'), c)]
+        );
+        assert_eq!(
+            rig.at(70, key(ctrl, None, false)),
+            vec![out(false, 0xFFE3, ctrl)]
+        );
+        // A lone tap of Ctrl still reaches the server, press then release.
+        assert!(rig.at(100, key(ctrl, None, true)).is_empty());
+        assert_eq!(
+            rig.at(150, key(ctrl, None, false)),
+            vec![out(true, 0xFFE3, ctrl), out(false, 0xFFE3, ctrl)]
+        );
+        // Ctrl with the mouse: the pointer event flushes it first.
+        assert!(rig.at(200, key(ctrl, None, true)).is_empty());
+        let click = rig.at(210, RemoteInputEvent::PointerMove { x: 1, y: 2 });
+        assert_eq!(click.len(), 2);
+        assert_eq!(click[0], out(true, 0xFFE3, ctrl));
+    }
+
+    #[test]
+    fn right_alt_after_the_window_or_on_its_own_is_a_real_alt_and_left_alt_is_unaffected() {
+        let mut rig = AltGrRig::new();
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        // A held Ctrl and a much later Right Alt (genuine Ctrl+Alt_R): both are sent.
+        assert!(rig.at(0, key(ctrl, None, true)).is_empty());
+        assert_eq!(
+            rig.at(21, key(alt, None, true)),
+            vec![out(true, 0xFFE3, ctrl), out(true, 0xFFEA, alt)]
+        );
+        assert_eq!(
+            rig.at(40, key(alt, None, false)),
+            vec![out(false, 0xFFEA, alt)]
+        );
+        assert_eq!(
+            rig.at(41, key(ctrl, None, false)),
+            vec![out(false, 0xFFE3, ctrl)]
+        );
+        // Right Alt alone is Alt_R.
+        assert_eq!(
+            rig.at(100, key(alt, None, true)),
+            vec![out(true, 0xFFEA, alt)]
+        );
+        // Ctrl+Alt+Delete style chords use the left Alt and pass straight through.
+        let left = Some(Scancode::ALT_LEFT);
+        assert!(rig.at(200, key(ctrl, None, true)).is_empty());
+        assert_eq!(
+            rig.at(201, key(left, None, true)),
+            vec![out(true, 0xFFE3, ctrl), out(true, 0xFFE9, left)]
+        );
+    }
+
+    #[test]
+    fn focus_loss_while_altgr_is_held_releases_the_level3_shift() {
+        let mut rig = AltGrRig::new();
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        rig.at(0, key(ctrl, None, true));
+        rig.at(1, key(alt, None, true));
+        // The display releases what the remote holds, in any order.
+        let mut sent = rig.at(500, key(ctrl, None, false));
+        sent.extend(rig.at(500, key(alt, None, false)));
+        assert_eq!(sent, vec![out(false, 0xFE03, alt)]);
+        assert!(!rig.input.altgr.level3_down);
+    }
+
+    #[test]
+    fn without_the_fold_ctrl_and_alt_are_sent_as_they_come() {
+        let mut input = VncInput::default();
+        input.altgr.enabled = false;
+        let ctrl = Some(Scancode::CONTROL_LEFT);
+        let alt = Some(Scancode::ALT_RIGHT);
+        assert_eq!(
+            input.translate(key(ctrl, None, true)),
+            vec![out(true, 0xFFE3, ctrl)]
+        );
+        assert_eq!(
+            input.translate(key(alt, None, true)),
+            vec![out(true, 0xFFEA, alt)]
+        );
+    }
+
+    #[test]
+    fn the_fold_is_on_by_default_on_windows_only() {
+        assert_eq!(VncInput::default().altgr.enabled, cfg!(windows));
+    }
+
     #[test]
     fn the_button_mask_follows_presses_and_wheel_notches_click_buttons_4_to_7() {
         let mut input = VncInput::default();
@@ -359,5 +743,125 @@ mod tests {
             })
             .collect();
         assert_eq!(clicks, vec![64, 0]);
+    }
+
+    fn typed(pieces: &[Piece<'_>]) -> (Vec<(bool, u32)>, usize) {
+        let strokes = KeyStrokes::from_pieces(pieces);
+        let events = strokes
+            .events()
+            .iter()
+            .map(|event| match event {
+                Outbound::Key {
+                    down,
+                    keysym,
+                    keycode: None,
+                } => (*down, *keysym),
+                other => panic!("typed input is keysym key events only: {other:?}"),
+            })
+            .collect();
+        (events, strokes.skipped())
+    }
+
+    fn text(text: &str) -> Piece<'_> {
+        Piece::Text(text.into())
+    }
+
+    #[test]
+    fn text_is_typed_as_a_press_and_release_per_character_and_a_newline_is_enter() {
+        let (events, skipped) = typed(&[text("ls\n")]);
+
+        assert_eq!(
+            events,
+            [
+                (true, 0x6C),
+                (false, 0x6C),
+                (true, 0x73),
+                (false, 0x73),
+                (true, RETURN),
+                (false, RETURN),
+            ]
+        );
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn typed_characters_use_the_keysyms_of_the_keyboard() {
+        let (events, _) = typed(&[text("A\u{e9}\u{20ac}")]);
+
+        let pressed: Vec<u32> = events.iter().filter(|e| e.0).map(|e| e.1).collect();
+        assert_eq!(
+            pressed,
+            ['A', '\u{e9}', '\u{20ac}'].map(char_keysym),
+            "the same mapping as a key press with text"
+        );
+        assert_eq!(pressed, [0x41, 0xE9, 0x0100_20AC]);
+    }
+
+    #[test]
+    fn control_characters_become_their_keys_and_a_crlf_is_one_enter() {
+        let (events, skipped) = typed(&[text("\r\n\t\x1b\x08\r")]);
+
+        let pressed: Vec<u32> = events.iter().filter(|e| e.0).map(|e| e.1).collect();
+        assert_eq!(pressed, [RETURN, TAB, ESCAPE, BACKSPACE, RETURN]);
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn characters_without_a_key_are_counted_and_not_typed() {
+        let (events, skipped) = typed(&[text("a\u{1}\u{7f}\u{85}b\u{1F600}")]);
+
+        let pressed: Vec<u32> = events.iter().filter(|e| e.0).map(|e| e.1).collect();
+        assert_eq!(pressed, [0x61, 0x62]);
+        assert_eq!(
+            skipped, 4,
+            "two controls, a C1 control and a character outside the plane"
+        );
+    }
+
+    #[test]
+    fn a_ctrl_token_holds_control_around_the_letter() {
+        let (events, _) = typed(&[Piece::Key(KeyToken::Ctrl('c'))]);
+
+        assert_eq!(
+            events,
+            [
+                (true, CONTROL_L),
+                (true, 0x63),
+                (false, 0x63),
+                (false, CONTROL_L)
+            ]
+        );
+    }
+
+    #[test]
+    fn key_tokens_press_their_keysyms() {
+        let keysym = |key| typed(&[Piece::Key(key)]).0[0].1;
+
+        assert_eq!(keysym(KeyToken::Enter), 0xFF0D);
+        assert_eq!(keysym(KeyToken::Tab), 0xFF09);
+        assert_eq!(keysym(KeyToken::Esc), 0xFF1B);
+        assert_eq!(keysym(KeyToken::Backspace), 0xFF08);
+        assert_eq!(keysym(KeyToken::Delete), 0xFFFF);
+        assert_eq!(keysym(KeyToken::Space), 0x20);
+        assert_eq!(keysym(KeyToken::Up), 0xFF52);
+        assert_eq!(keysym(KeyToken::Down), 0xFF54);
+        assert_eq!(keysym(KeyToken::Right), 0xFF53);
+        assert_eq!(keysym(KeyToken::Left), 0xFF51);
+        assert_eq!(keysym(KeyToken::Home), 0xFF50);
+        assert_eq!(keysym(KeyToken::End), 0xFF57);
+        assert_eq!(keysym(KeyToken::PageUp), 0xFF55);
+        assert_eq!(keysym(KeyToken::PageDown), 0xFF56);
+        assert_eq!(keysym(KeyToken::Function(1)), 0xFFBE);
+        assert_eq!(keysym(KeyToken::Function(12)), 0xFFC9);
+        // NUL is Ctrl+Space.
+        assert_eq!(
+            typed(&[Piece::Key(KeyToken::Nul)]).0,
+            [
+                (true, CONTROL_L),
+                (true, 0x20),
+                (false, 0x20),
+                (false, CONTROL_L)
+            ]
+        );
     }
 }

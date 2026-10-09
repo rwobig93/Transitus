@@ -44,7 +44,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.api` | `version` |
 | `transitus.sessions` | `list`, `get`, `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
-| `transitus.profiles` | `list` by kind: `color`, `highlight`, `keepalive`, `ssh_config` |
+| `transitus.profiles` | `list`, `get`, `create`, `update`, `delete`, `set_default`, each for one `kind`: `color`, `highlight`, `keepalive`, `ssh_config` or `button_bar` |
 | `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `wait_for` |
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md) |
 | `transitus.button_bars` | `list`, `invoke` |
@@ -53,6 +53,24 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 `tabs.wait_for` always needs `timeout_ms`; a call without it is rejected. A write that changes a field an administrator locks is rejected with an error that names the field, instead of being ignored. Scripts receive their arguments as `transitus.args`. The Scripts panel starts scripts without arguments, so scripts that need arguments run through `transitus-cli run-script --arg KEY=VALUE`
 
 The exact names and types are generated from the API model: `crates/transitus-script/typings/api.d.ts` for JavaScript, `api.luals.lua` for Lua language servers and `api.pyi` for Python, in the same folder, and `crates/transitus-script/schema/api.v1.json` as JSON Schema. The JavaScript and Lua typings also describe what only those two engines provide: the [capability-gated](#capabilities-what-a-script-may-touch) `transitus.fs`, `transitus.process.exec`, `transitus.net.tcp_exchange` and `transitus.vault.resolve`, `transitus.args` and `console` (JavaScript) or `print` (Lua), each with the manifest entry it needs
+
+### Session settings
+
+The `protocol` of a session is an object with a `protocol` field (`Ssh`, `Telnet`, `Serial`, `Rdp` or `Vnc`) and that protocol's settings, and the typings describe every one of them: for SSH the auth method, jump host or proxy, file transfer mode and the `options` (port forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation, smart card key), for RDP the security mode, monitors, display scale and channels (clipboard, shared folder with its read-only switch, smart card), for VNC the security type, view-only, scale and clipboard, and the port settings for serial. Editors complete and check these names. A setting the typings mark optional (`?`) can be left out and gets the value a session saved by the GUI has; the typings are only editor help, so a script that passes a plain table keeps working exactly as before. Only the terminal profile choices and the position in the session tree are not part of the API: `sessions.update` leaves what the GUI stored for them untouched
+
+### Profiles
+
+`profiles.get` returns a profile in full, and `profiles.create` and `profiles.update` take one: an object with the same `kind` as the call, holding the fields the profile has when stored (see the typings for each kind). The API gives a new profile its own id and sets the schema version, so whatever a script puts in `id` and `schema_version` is ignored; `update` replaces the profile named by its `id` parameter. Reading profiles needs `sessions:read`; creating, changing, deleting and setting defaults need `profiles:write`
+
+A profile is checked as in the profile editors before it is saved: its name must be unused among the profiles of its kind (ignoring case) and at most 80 characters, keepalive intervals and payloads must be within the editor's limits, highlight rules must compile, and an SSH algorithm profile may list only algorithms Transitus supports and legacy ones only when it allows them. A rejected write changes nothing and fails with `invalid_request` naming each problem. A color with a channel outside 0 to 255 or a button with an invalid string is rejected the same way
+
+`profiles.delete` refuses a profile that saved sessions use, naming some of them, unless the call says what they use instead: `replacement` is the id of another profile of the same kind, or `use_default = true` points them at the default. It returns how many sessions were reassigned. `profiles.set_default` makes a profile the default of its kind, and without an `id` it leaves the kind with no default; deleting the default profile clears it. A button bar's default is the default bar. Terminals that are already open are not updated when a profile changes
+
+### Events
+
+The API's event stream carries `session_created`, `session_updated`, `session_deleted` and the same three for folders, with ids only. They are sent for every change to the session tree, whoever made it: a script or RPC client, an edit in the window (create, rename, move, delete, duplicate, saving in the session editor) or another program writing the data folder. Each change is reported once, and a write that leaves a session or folder unchanged reports nothing. Changes made by another program are noticed by polling and arrive within about two seconds
+
+Profile writes made through the API send `profile_changed` (for a create, an update and a delete) with the kind and id, and `profile_default_changed` with the kind. Edits made in the profile editors are not announced
 
 ## Capabilities: what a script may touch
 
@@ -69,7 +87,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `tabs:read`, `tabs:write`, `vault:list` | The [API](#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `vault:list` | The [API](#the-api) groups |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
 | `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |

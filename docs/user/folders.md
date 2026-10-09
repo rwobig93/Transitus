@@ -25,6 +25,7 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | Duplicate | Right-click a session and choose **Duplicate**. The copy is named `name (copy)`, then `name (copy 2)` and so on |
 | Delete | Right-click and choose **Delete...**, then confirm. Deleting a folder deletes the sessions and subfolders in it |
 | Move | Drag onto a folder to move into it, or onto a session to move next to it. While you drag a folder, a **Drop here for the top level** strip appears below the list |
+| Reorder | Select a row, then choose **Move up** or **Move down** at the top (or press Alt+Up, Alt+Down in the list). The row swaps places with its neighbour. The button is greyed out at either end |
 
 The right-click menu opens as a row of actions above the list, because the toolkit cannot place a menu at the pointer
 
@@ -37,6 +38,7 @@ Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one 
 | Up, Down, Home, End | Move to a row and select only it |
 | Shift+Up, Shift+Down, Shift+Home, Shift+End | Extend the selection |
 | Ctrl+Up, Ctrl+Down, Ctrl+Home, Ctrl+End | Move without changing the selection |
+| Alt+Up, Alt+Down | Move the current row up or down among its siblings. The row stays selected. Holding the key moves one step only |
 | Space | Select or deselect the current row |
 | Right | Open a closed folder, or go to its first item |
 | Left | Close an open folder, or go to the folder that holds the row |
@@ -50,7 +52,7 @@ Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one 
 
 Nothing connects except Enter on a session (or a press on **Connect**). A cut row shows `(cut)` after its name
 
-Folders are listed first, then sessions, each sorted by name without regard to case. There is no manual ordering. A folder cannot be moved into itself or into one of its own subfolders
+Folders are listed first, then sessions, and **Move up** and **Move down** only reorder within one of those two groups, so a session never moves above a folder. Rows you have never moved are sorted by name without regard to case, after the ones you have. The first move in a folder saves the current order of all the folders (or all the sessions) in it; later moves save only the two that swap. The order is kept across restarts and is the same in every Transitus window. New folders and imported sessions have no position yet and appear after the ordered ones. A folder cannot be moved into itself or into one of its own subfolders
 
 Names have at most 128 characters and no control characters. The tree shows each session's protocol next to its name
 
@@ -60,7 +62,7 @@ The bar at the bottom of the panel opens an ad hoc connection without saving any
 
 ### Changes from outside
 
-The tree reloads when sessions change on disk, for example when a [script](scripting.md) or another Transitus window edits them. If a session file cannot be read, the tree skips it and shows how many files were skipped. Folders whose parent is missing, and folder loops, are shown at the top level instead of failing
+The tree reloads when sessions change on disk, for example when a [script](scripting.md) or another Transitus window edits them. If a session file cannot be read, the tree skips it and shows how many files were skipped. Folders whose parent is missing, and folder loops, are shown at the top level instead of failing. If the order of a folder's items was changed elsewhere while you reorder, nothing is saved: the tree reloads and a notice says "the order was changed elsewhere", then you can move the row again
 
 ## Where sessions are stored
 

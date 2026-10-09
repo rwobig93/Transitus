@@ -79,6 +79,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | --- | --- |
 | `sessions:read` | List and read saved sessions, folders, profiles and button bars |
 | `sessions:write` | Create, change, move and delete saved sessions and folders |
+| `profiles:write` | Create, change and delete profiles (color, highlight, keepalive, SSH algorithm, button bar) and set their defaults |
 | `tabs:read` | List tabs, read their screen and scrollback, wait for text |
 | `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
 | `vault:list` | List vault entry ids (never secrets) |
@@ -102,6 +103,7 @@ What the API scopes hand over, so grant them like `network` or `filesystem`:
 - `tabs:write` types into every open tab, including SSH sessions you are logged in to, and connects any saved session
 - `sessions:write` with `tabs:write` reaches any host: a script can save a session to a host of its choosing and connect it. The `network` grant is not checked on `sessions.connect`, because saved sessions are endpoints you chose and a run over a folder must reach them
 - `sessions:write` can turn on clipboard or smart card redirection in an RDP session it saves, unless an administrator locks them
+- `profiles:write` changes how sessions that use a profile look and keep alive, and can allow legacy SSH algorithms in an SSH algorithm profile; deleting a profile points the sessions that use it at another one. A button bar it saves sends its text to a terminal when someone clicks one of its buttons
 
 Python scripts are not sandboxed. A Python script can do anything your user can do: read and write files, run programs, open connections. The only limit on what it can do to Transitus is the scopes of its token, which the server checks. So its manifest may only list API scopes, for example `# api = ["sessions:read"]`; the `filesystem`, `exec`, `network` and `vault` grants of Lua and JavaScript are rejected, since nothing could enforce them
 
@@ -112,6 +114,8 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 | `examples/lua/bulk-create-from-csv.lua` | Lua | Creates a session per row of `data/hosts.csv` in a folder, skipping ones that exist | `api = ["sessions:read", "sessions:write"]`, `filesystem = ["data"]` | Yes, through `transitus-cli` |
 | `examples/lua/run-command-on-folder.lua` | Lua | Runs a command on every session of a folder, waits for the prompt with a timeout, writes the output to `output/<folder>.txt` | `api = ["sessions:read", "tabs:read", "tabs:write"]`, `filesystem = ["output"]` | No, manual only: it needs live SSH targets |
 | `examples/js/update-jump-host.js` | JavaScript | Sets a jump host on the SSH sessions whose name contains a text; lists the changes unless `apply=true` | `api = ["sessions:read", "sessions:write"]` | Yes, through `transitus-cli` |
+| `examples/lua/ensure-keepalive-profile.lua` | Lua | Creates a keepalive profile unless one with that name exists; `default=true` makes it the default | `api = ["sessions:read", "profiles:write"]` | In the example test, not through `transitus-cli` |
+| `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | In the example test, not through `transitus-cli` |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
 
 Each manifest is the comment block at the top of the script, after the `transitus:capabilities` line. It requests only what that script uses: no example asks for `exec`, `network`, `vault` or `vault:list`, only the folder runner may type into tabs, and the filesystem grants are single folders next to the script

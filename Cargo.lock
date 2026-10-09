@@ -6661,6 +6661,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "transitus-cli",
  "transitus-core",
  "transitus-display",
@@ -6691,6 +6692,8 @@ dependencies = [
  "tokio",
  "transitus-core",
  "transitus-script",
+ "transitus-ssh",
+ "transitus-term",
  "uuid",
 ]
 
@@ -6699,6 +6702,7 @@ name = "transitus-core"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "schemars",
  "semver",
  "serde",
  "serde_json",

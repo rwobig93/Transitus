@@ -66,4 +66,5 @@ pub mod parser;
 pub mod reply;
 pub mod security_gate;
 pub mod session_log;
+pub mod stored_rules;
 mod work;

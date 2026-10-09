@@ -26,16 +26,20 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Folder | all | The folder must exist |
 | Protocol | all | SSH, Telnet, Serial, RDP or VNC |
 | Host, Port | SSH, Telnet, RDP, VNC | Defaults: SSH 22, Telnet 23, RDP 3389, VNC 5900 |
-| Credential | all | A vault credential, or none. See [Vault](vault.md) |
-| Jump host | SSH, Telnet, RDP, VNC | Another saved session to connect through. A loop is refused. An RDP session with a jump host or proxy is not connected: RDP through a jump host is not available yet |
+| Credential | all | A vault credential, or none. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) |
+| Connect through | SSH, Telnet, RDP, VNC | **Nothing** (direct), **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
 | Authentication | SSH | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first |
 | Algorithm profile | SSH | **Use default** or a saved [SSH algorithm profile](profiles.md) |
+| Custom algorithms | SSH | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
+| Kerberos delegation | SSH | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
+| File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
 | Terminal type | Telnet | Defaults to `xterm` |
+| Color profile | SSH, Telnet, Serial | **Use default** or a saved [color profile](profiles.md#color-profiles) for this session's terminal colors. Without a profile the terminal follows the app theme |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
 
-An administrator policy can lock the jump host field (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only
+An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host is ignored when it connects and only the administrator's proxy applies
 
 ## Open, reconnect and close
 
@@ -45,7 +49,7 @@ An administrator policy can lock the jump host field (when it manages the app-wi
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 
-When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal and RDP tabs, **Start fresh** discards it. VNC tabs come back as placeholders and are not reconnected
+When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal, RDP and VNC tabs, **Start fresh** discards it
 
 ## SSH
 
@@ -65,6 +69,12 @@ Transitus first asks the server which methods it accepts, then tries the method 
 
 Passphrases, PINs, security key touches and keyboard-interactive questions appear as dialogs over the window. Without an unlocked vault, saved credentials cannot be read and Transitus asks for the password instead (see [Vault](vault.md)). For the platform setup of Kerberos and smart cards see the admin pages [Kerberos](../admin/kerberos.md) and [Smart card on Linux](../admin/smartcard-linux.md)
 
+#### Choosing a smart card key
+
+By default every key on every connected card is tried in turn. To sign in with one key, open the SSH tab of the session editor and press **Choose key...** next to **Smart card key (optional)**. Transitus reads the keys on the cards (never asking for a PIN) and lists them as token, key label and the start of the SHA256 fingerprint. **Any key** goes back to trying every key. **Refresh keys** reads the cards again after you plug one in
+
+With a key chosen, only that key is offered and Transitus never falls back to another card key. If the card is not connected, or the key is gone, the connection report says "the chosen smart card key was not found" and the other sign-in methods go on. A stored choice whose card is absent stays in the list marked "not present", so you can see and keep it. Listing keys on Linux needs the PKCS#11 module path under [Settings](settings.md); the same module is used when connecting. A key is chosen by its token label, key label and fingerprint together, so a card re-issued with a new key under the same labels is not used until you choose it again. A jump host signs in with the key chosen in its own saved session
+
 Transitus remembers the signature counter of every security key in `ssh/fido-counters` in the data folder. A key whose counter does not increase between uses (a cloned key or a replayed signature) is refused, also after a restart. Delete a line from that file only after you knowingly reset or replaced a key. If the file ever fills up (10,000 keys), signing with keys it has not seen yet is refused rather than forgetting older ones
 
 ### Host keys
@@ -78,17 +88,19 @@ Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) 
 | Changed host key | The connection is refused. To trust the new key, verify it out of band and type its SHA256 fingerprint into the dialog. A host that now offers a key of a different type than before is treated as changed |
 | Revoked key (`@revoked`) | Refused, no override |
 
-An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md)). Administrator policy can also refuse unknown host keys without a prompt, refuse servers that lack strict key exchange, and forbid legacy host key algorithms (DSA, short RSA keys, SHA-1 `ssh-rsa`). These are read when Transitus starts, so restart it after a change ([settings](../admin/policy-reference.md))
+An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md)). Administrator policy can also refuse unknown host keys without a prompt, refuse servers that lack strict key exchange, and forbid legacy host key algorithms (DSA, short RSA keys, SHA-1 `ssh-rsa`). These are read when Transitus starts, so restart it after a change ([settings](../admin/policy-reference.md)). You can set the same three choices yourself under **SSH host keys** in [Settings](settings.md#settings-screen); a value the administrator sets is shown there as locked and wins
 
 The host key dialog works from the keyboard. **Reject** has focus when it opens, Enter presses whichever button has focus, and Escape rejects from anywhere. Enter does nothing while no button has focus. To accept, press Tab to **Accept once** or **Accept and remember** and press Enter or Space on it. On a changed host key **Close** has focus when it opens, Escape closes the dialog, and Tab moves to **Override** (Shift+Tab to the fingerprint field, where Enter does nothing). Replacing the stored key takes typing the new fingerprint, Tab to the **Override** button and a press on it. The same keys work in the other dialogs: Escape cancels (a session or profile editor with unsaved changes asks first), Enter runs the default action such as Save or Connect, and Tab and Shift+Tab move between fields and buttons
 
 ### Algorithms and legacy equipment
 
-New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar
+New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its status bar. If an administrator forbids legacy profiles or lists the allowed ones, a session with any other profile (jump hosts included) fails to start and the tab says which policy refused it
+
+To give one session its own algorithms without creating a profile, tick **Custom algorithms** on the SSH tab. The four lists (key exchange, host key, ciphers, MACs) start as a copy of the profile that applies to the session, one name per line in order of preference, with a switch for compression and the **Allow legacy algorithms** opt-in. The custom set wins over the profile; unticking it applies the profile again. Each problem is shown under its list in the same words as the profile editor, and the session cannot be saved until they are fixed. Administrator policy on algorithms is checked when the session connects, not in this dialog: a custom set that allows legacy algorithms is refused like a legacy profile, and when the administrator lists the allowed profiles a custom set is refused unless the list names it. A session used as a jump host connects to it with its own custom set too. **Kerberos delegation** applies when the session connects, to that server only (never to a jump host, even when the jump host's own session has it on)
 
 ### Warnings you may see
 
-The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), and a stopped session log. Agent forwarding, X11 forwarding and port forwarding are not enabled by sessions today (see [Forwarding](forwarding.md))
+The status bar keeps these until the session ends: unencrypted Telnet, a profile that allows legacy algorithms, a server without strict key exchange (exposed to the Terrapin attack, CVE-2023-48795), a stopped session log, agent forwarding, problems with X11 forwarding, and port forwards that could not start or that listen beyond loopback (see [Forwarding](forwarding.md))
 
 ### Keepalive
 
@@ -96,7 +108,12 @@ Sessions use the default [keepalive profile](profiles.md) if one is set. There i
 
 ### Jump hosts and proxies
 
-Choosing a **Jump host** connects through that saved session first, like OpenSSH `ProxyJump`. The jump host can itself have a jump host, so a chain can have several hops, and each hop verifies its own host key. A session can also carry an HTTP CONNECT or SOCKS proxy in its stored data; the dialog does not edit those and shows them as **Configured proxy (kept as is)**. A loop is detected before anything connects
+**Connect through** chooses the hop a session reaches its host by:
+
+- **Another session** connects through that saved session first, like OpenSSH `ProxyJump`. A filter box narrows the list by name or host. The jump host can itself have a jump host, so a chain can have several hops, and each hop verifies its own host key. A loop is refused
+- **HTTP proxy** and **SOCKS proxy** connect through a proxy server. Enter its host and port (defaults 8080 and 1080), an optional user name, and an optional vault credential holding the password. The password is never stored in the session; only the credential is referenced. A SOCKS proxy has a version: **SOCKS 5** (default), **SOCKS 4a** or **SOCKS 4**. SOCKS 4 and 4a send a user name but no password, so a credential is refused for them. The user name is at most 255 bytes without control characters
+
+A proxy stored by an earlier version opens in these fields and saves unchanged. Switching between the two proxy kinds keeps the host, port and user name
 
 ## Telnet
 
@@ -119,11 +136,11 @@ Pick the device, baud rate and line settings. If the device is unplugged the tab
 | Open a link | Ctrl+click, then confirm |
 | Cancel a running paste | Escape |
 
-Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off. A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
+A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy selection when it is made** in [Settings](settings.md#settings-screen). A paste that contains a line break asks for confirmation first, because without bracketed paste each line runs as it is pasted; **Ask before pasting several lines** in Settings turns the question off. Pasted control characters are removed so pasted text cannot end bracketed paste early. Pastes over 16 MiB are refused. Scrollback keeps up to 10,000 lines or 32 MiB per tab, whichever is reached first
 
 Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
 
-On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them. A sideways wheel or touchpad swipe reaches only programs that track the mouse
+On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless you turned off **Mouse wheel sends arrow keys on full-screen programs** in Settings. A sideways wheel or touchpad swipe reaches only programs that track the mouse
 
 ### What the remote host may do to your terminal
 
@@ -149,6 +166,6 @@ Transcript logging is off by default and has no switch in the window yet. To tur
 | --- | --- | --- |
 | Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
-| Password asked although a credential is chosen | No vault is unlocked, and the app has no unlock flow yet | Type the password. See [Vault](vault.md) |
+| Password asked although a credential is chosen | No vault exists, its unlock was skipped, or the vault was created after Transitus started | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. After creating a vault, restart Transitus. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |
 | Warning "does not support strict key exchange" | The server is vulnerable to Terrapin | Update the server's SSH software |

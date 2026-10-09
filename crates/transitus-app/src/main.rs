@@ -9,6 +9,7 @@ mod chrome_keys;
 #[cfg(test)]
 mod contrast;
 mod dialogs;
+mod keyboard_layout;
 mod layout;
 mod monitor_windows;
 mod monitors;
@@ -118,9 +119,10 @@ fn main() -> ExitCode {
         return ExitCode::from(updates::headless::CRASH_EXIT);
     }
 
-    // No vault is opened at startup: the unlock flow does not exist yet, so the session lock
-    // holds no vault until it does.
-    match app::run(paths, None) {
+    // The vault, when one exists: unlocked through the keyring if its slot is keyring-backed,
+    // otherwise the window asks for its master password.
+    let vault = session_lock::VaultAtStart::open(&paths.vault_dir());
+    match app::run(paths, vault) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("transitus: {err}");

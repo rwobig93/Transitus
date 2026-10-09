@@ -12,14 +12,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::wire::{
-    CommandFlags, SinkDecoder, SinkEvent, SinkRequest, Times, display_safe, source_command,
-    validate_name,
+    CommandFlags, SinkDecoder, SinkEvent, SinkRequest, Times, display_safe, validate_name,
 };
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{
-    EXIT_WAIT, RemoteExit, ScpConnector, ScpOptions, ScpPipe, exit_failure, explain, hang_up,
-    or_cancel, wait_exit,
+    EXIT_WAIT, RemoteExit, ScpOptions, ScpPipe, Server, exit_failure, explain, hang_up, or_cancel,
+    wait_exit,
 };
 use crate::BoxFuture;
 use crate::transfer::paths::{self, PART_SUFFIX, remote_file_name, sanitize_component};
@@ -33,7 +32,7 @@ const CHUNK: usize = 64 * 1024;
 /// Downloads `job.remote_path` to `job.local_path`: a file goes to that path, a directory
 /// (with [`ScpOptions::recursive`]) becomes that directory.
 pub(super) async fn download(
-    connector: &dyn ScpConnector,
+    server: Server<'_>,
     options: &ScpOptions,
     job: &TransferJob,
     ctx: &TransferContext,
@@ -45,16 +44,13 @@ pub(super) async fn download(
         .ok_or_else(|| TransferError::Remote(format!("`{shown}` has no file name")))?;
     validate_name(top_name)
         .map_err(|err| TransferError::Remote(format!("cannot download `{shown}`: {err}")))?;
-    let command = source_command(
-        &job.remote_path,
-        CommandFlags {
-            recursive: options.recursive,
-            preserve_times: options.preserve_times,
-            target_is_directory: false,
-        },
-    )?;
+    let flags = CommandFlags {
+        recursive: options.recursive,
+        preserve_times: options.preserve_times,
+        target_is_directory: false,
+    };
 
-    let pipe = connector.open(&command).await?;
+    let pipe = or_cancel(ctx, server.source(&job.remote_path, flags)).await??;
     let mut receiver = Receiver::new(pipe, top_name, options, job, ctx);
     let result = receiver.run().await;
     receiver.cleanup(result.is_err()).await;

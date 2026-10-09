@@ -1,5 +1,5 @@
 //! Native encrypted export/import and the shared import pipeline third-party importers
-//! (SecureCRT, PuTTY, Remmina) plug into.
+//! (SecureCRT, PuTTY, Remmina, OpenSSH config) plug into.
 //!
 //! Pipeline: an [`Importer`] parses untrusted bytes into an [`ImportBundle`] without touching
 //! storage; [`ImportPreview::new`] validates it and classifies each item against an
@@ -25,6 +25,7 @@ mod native;
 mod putty;
 mod remmina;
 mod securecrt;
+mod ssh_config;
 mod stores;
 
 #[cfg(test)]
@@ -49,4 +50,5 @@ pub use putty::{
 };
 pub use remmina::{RemminaImporter, RemminaSecret};
 pub use securecrt::SecureCrtImporter;
+pub use ssh_config::SshConfigImporter;
 pub use stores::Stores;

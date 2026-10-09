@@ -2,7 +2,7 @@
 
 Audience: end users who change Transitus settings or need to find, back up or move its files
 
-Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API and how Transitus updates itself. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
+Choose **Settings** in the toolbar to change the theme, window mode, the terminal's clipboard policy, the smart card module, the local automation API, how Transitus updates itself and when the credential vault locks. Changes are saved at once. An administrator can lock any of them; a locked setting is shown as text with a **Locked** badge and cannot be edited
 
 ## Settings screen
 
@@ -17,6 +17,20 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 | Hyperlink activation (OSC 8) | Confirmation required | Fixed | Shown for information |
 | PKCS#11 module path | A file path, or empty | Auto-discover | The smart card module used for SSH authentication. Type a path and choose **Apply** |
 | Local automation API | On, Off | On | Lets [scripts](scripting.md) and command-line tools drive Transitus. A running Transitus instance that already serves the API is reached instead of starting a second server |
+| Copy selection when it is made | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
+| Ask before pasting several lines | On, Off | On | Under **Terminal input**. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
+| Mouse wheel sends arrow keys on full-screen programs | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
+| Lock after inactivity | Never, 5, 15, 30 or 60 minutes | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 240 minutes and shown as it is |
+| Titles on panel tabs | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left and right edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
+| Line ending of sent lines | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
+| Ask before sending to more than | A whole number from 1 to 1000 | 5 | Under **Panels and sending**. Type the number and choose **Apply**. A send to more sessions than this [asks first](broadcast.md#confirmation-for-large-sends). Stored as `confirm_threshold` in `command-panel.toml` |
+| Ask before trusting a new host | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
+| Require strict key exchange | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes refuses servers that do not support strict key exchange instead of only warning. Stored as `strict_kex_required` |
+| Accept legacy host key algorithms | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](sessions.md#host-keys) |
+
+The three **Terminal input** settings apply at once to every open and new session terminal; no administrator policy governs them
+
+The **Panels and sending** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
 If the settings file cannot be loaded, the screen says so and every field is read-only, so a save cannot overwrite it. Administrator values that were present but invalid are listed under **Administrator policy problems** with their source and the reason they were ignored
 
@@ -58,6 +72,7 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 | Install type | Per-user MSI install, Per-machine MSI install, Portable, AppImage, Debian package, Not updatable | | Detected, not a choice |
 | Update mode | Notify only, Automatic: install in a daily window | Notify only | Disabled while background checks are off |
 | Install window starts, ends | Times in 30 minute steps | 02:00 and 04:00 | Shown only in Automatic mode |
+| Install window days | Seven boxes, Mon to Sun | Every day | Shown only in Automatic mode. At least one day must stay ticked. A window that runs past midnight belongs to the day it starts on |
 | Check interval | Every N hours | Every 24 hours | Set by an administrator only, shown for information |
 | Last check | The time (UTC) and the result, or **Never checked** | | Shown for information |
 | Check for updates | **Check now** | | Runs one check now and records the result under Last check. Disabled while a check or update is already in progress |
@@ -67,6 +82,21 @@ With background checks off, the mode and window rows say **Background checks are
 ### Settings that only exist in the file
 
 `settings.toml` holds a few more values with no control on the screen. The one you are most likely to want is `session_logging_default = true`, which turns on [session logging](sessions.md#session-logging)
+
+### Proxy
+
+`proxy = "System"` is the default. SSH, Telnet, VNC and RDP connections then use the proxy of your system, read each time you connect: the `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `SOCKS_PROXY` and `NO_PROXY` environment variables, and on Windows the Internet Settings proxy when no variable is set. Local addresses and the hosts on the bypass list connect directly, and so does everything when no proxy is set. Update checks follow the same sources. Proxy auto-configuration scripts (PAC, WPAD) are not supported
+
+A proxy of your own replaces the system one for every connection
+
+```toml
+[proxy.Custom]
+kind = "Socks"
+host = "proxy.example.com"
+port = 1080
+```
+
+An administrator can lock the proxy, which also ignores the jump host saved in a session. [Proxy configuration](../admin/deployment.md#proxy-configuration) lists the exact rules
 
 ## Where files live
 
@@ -91,6 +121,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 | Data: `scripts/` | The script library |
 | Data: `session-logs/` | Session transcripts, when logging is on |
 | Data: `updates/` | Downloaded update packages, the update state (`state.toml`) and Windows Installer logs |
+| Data: `vault/` | The [credential vault](vault.md#files), when one exists |
 
 The folders are created for your user only: mode `0700` on Linux, and on Windows they inherit the protection of your profile folder. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
 

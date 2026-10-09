@@ -12,7 +12,7 @@ Transitus offers `gssapi-with-mic` (RFC 4462) with the Kerberos 5 mechanism only
 
 The service principal is `host/<fqdn>` built from the host name as typed in the session, lower-cased, without DNS canonicalisation (like OpenSSH `GSSAPITrustDns no`) - connect to the name the server's keytab holds, not to an IP address or a CNAME
 
-Credential delegation (forwardable tickets) is off by default and is enabled only per session (no admin policy key controls it), never because a server asks for it
+Credential delegation (forwardable tickets) is off by default and is enabled only per session (no admin policy key controls it), never because a server asks for it. The ticket is delegated only to the destination server, never to jump hosts
 
 ## Linux packaging and runtime
 

@@ -67,9 +67,25 @@ pub enum PromptResponse {
     Unavailable,
 }
 
+/// The question asked before trusted X11 forwarding is enabled for one connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustedX11Request {
+    /// The host the session connects to (the destination, never a jump host).
+    pub host: String,
+    pub port: u16,
+    /// What the user must be shown before answering.
+    pub warning: &'static str,
+}
+
 /// UI callback for interactive authentication input.
 pub trait AuthPrompter: Send + Sync {
     fn prompt<'a>(&'a self, request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse>;
+
+    /// Whether the user allows trusted X11 forwarding for this connection. Only an explicit
+    /// `true` enables it; a prompter that cannot ask (the default) refuses.
+    fn confirm_trusted_x11<'a>(&'a self, _request: &'a TrustedX11Request) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Prompter for headless sessions: every prompt is [`PromptResponse::Unavailable`].

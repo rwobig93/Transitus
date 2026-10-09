@@ -49,7 +49,8 @@ use crate::transfer::{TransferProtocol, TransferQueue};
 pub use backend::FsTransferBackend;
 pub use memory::MemoryFs;
 pub use plan::{
-    MAX_PLAN_DEPTH, MAX_PLAN_ENTRIES, PlanSkip, TransferPlan, plan_download, plan_upload,
+    DeleteError, DeleteLimits, DeletePlan, DeleteReport, MAX_PLAN_DEPTH, MAX_PLAN_ENTRIES,
+    PlanSkip, TransferPlan, plan_delete, plan_download, plan_upload,
 };
 
 /// How long one SFTP request may take before the session gives up on it.
@@ -185,7 +186,12 @@ pub trait RemoteFs: Send + Sync {
 
     fn create_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
 
+    /// Removes the file or symbolic link at `path` (a link is removed, not what it points to).
     fn remove_file<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
+
+    /// `rmdir`: removes the empty directory at `path`. Fails for a directory with entries and
+    /// for anything that is not a directory.
+    fn remove_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
 
     /// Renames `from` to `to`. Like SFTP v3 this fails when `to` exists.
     fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
@@ -361,6 +367,15 @@ impl RemoteFs for SftpSession {
         Box::pin(async move {
             self.inner
                 .remove_file(path)
+                .await
+                .map_err(|err| SftpError::from_client(path, &err))
+        })
+    }
+
+    fn remove_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move {
+            self.inner
+                .remove_dir(path)
                 .await
                 .map_err(|err| SftpError::from_client(path, &err))
         })

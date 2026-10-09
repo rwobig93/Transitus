@@ -16,7 +16,8 @@ use std::fmt::Display;
 use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, DataBits, FlowControl, Parity, ProtocolConfig, SshAuthMethod, StopBits,
+    CredentialRef, DataBits, FlowControl, ForwardingFeature, Parity, PortForwardSpec,
+    ProtocolConfig, SocksVersion, SshAuthMethod, StopBits,
 };
 use transitus_core::settings::{Osc52Policy, PolicyIssue, ThemeChoice, WindowMode};
 use transitus_core::storage::LoadError;
@@ -25,6 +26,7 @@ use transitus_term::gate::Verdict;
 use transitus_term::highlight::{MAX_PATTERN_BYTES, MAX_RULES};
 
 use crate::dialogs::profile_editors::ProfileType;
+use crate::dialogs::profile_editors::button_bar::{ButtonProblem, MAX_LABEL_CHARS, MAX_TEXT_BYTES};
 use crate::dialogs::profile_editors::color::Slot as ColorSlot;
 use crate::dialogs::profile_editors::color_import::{Format as ImportFormat, ImportError};
 use crate::dialogs::profile_editors::defaults::DefaultsError;
@@ -35,8 +37,11 @@ use crate::dialogs::profile_editors::keepalive::{
 use crate::dialogs::profile_editors::kind::DeleteError;
 use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
 use crate::dialogs::session_editor::{
-    EditorError, ErrorKind, ForwardKind, ForwardProblem, ProtocolKind,
+    EditorError, ErrorKind, ForwardKind, ForwardProblem, JumpKind, ProtocolKind,
 };
+use crate::dialogs::vault_manager::EntryChoice;
+use crate::dialogs::vault_manager::Uses;
+use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
 use crate::layout::Region;
 use crate::panels::session_tree::{
     MenuCommand, MoveError, NameError, QuickConnectError, QuickProtocol,
@@ -46,6 +51,7 @@ use crate::session::spec::SpecError;
 use crate::session::status_bar::{Protocol as SessionProtocol, Warning as SessionWarning};
 use crate::theme::ThemeError;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshWarning};
+use transitus_ssh::forward::ForwardKind as RunningForward;
 use transitus_ssh::prompt::PromptKind;
 
 // Application
@@ -79,6 +85,7 @@ pub const SETTINGS_TITLE: &str = "Settings";
 pub const SECTION_APPEARANCE: &str = "Appearance";
 pub const SECTION_SECURITY: &str = "Terminal escape sequences";
 pub const SECTION_SMART_CARD: &str = "Smart cards";
+pub const SECTION_TERMINAL_INPUT: &str = "Terminal input";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
 pub const SECTION_POLICY_ISSUES: &str = "Administrator policy problems";
 
@@ -90,10 +97,16 @@ pub const LABEL_TITLE_REPORT: &str = "Title report";
 pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies (DECRQSS, color queries)";
 pub const LABEL_HYPERLINKS: &str = "Hyperlink activation (OSC 8)";
 pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
+pub const LABEL_COPY_ON_SELECT: &str = "Copy selection when it is made";
+pub const LABEL_CONFIRM_MULTILINE_PASTE: &str = "Ask before pasting several lines";
+pub const LABEL_ALTERNATE_SCROLL: &str = "Mouse wheel sends arrow keys on full-screen programs";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
 pub const BUTTON_APPLY: &str = "Apply";
+pub const COPY_ON_SELECT_ENABLE: &str = "Put a selection on the clipboard as soon as it ends";
+pub const CONFIRM_MULTILINE_PASTE_ENABLE: &str = "Show the text and ask first";
+pub const ALTERNATE_SCROLL_ENABLE: &str = "Send Up and Down keys instead of scrolling";
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 
@@ -160,6 +173,31 @@ pub const LABEL_UPDATE_INSTALL_TYPE: &str = "Install type";
 pub const LABEL_UPDATE_MODE: &str = "Update mode";
 pub const LABEL_UPDATE_WINDOW_START: &str = "Install window starts";
 pub const LABEL_UPDATE_WINDOW_END: &str = "Install window ends";
+pub const LABEL_UPDATE_WINDOW_DAYS: &str = "Install window days";
+pub const NOTE_UPDATE_WINDOW_LAST_DAY: &str = "At least one day must stay selected";
+
+pub const fn weekday_short(day: transitus_core::settings::Weekday) -> &'static str {
+    use transitus_core::settings::Weekday;
+    match day {
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
+    }
+}
+
+pub fn weekdays_text(days: transitus_core::settings::Weekdays) -> String {
+    if days.is_all() {
+        return "Every day".to_owned();
+    }
+    days.iter()
+        .map(weekday_short)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 pub const LABEL_UPDATE_INTERVAL: &str = "Check interval";
 pub const LABEL_UPDATE_LAST_CHECK: &str = "Last check";
 pub const LABEL_UPDATE_CHECK_NOW: &str = "Check for updates";
@@ -464,6 +502,91 @@ pub fn sftp_rename_failed(reason: &str) -> String {
     format!("Cannot rename: {reason}")
 }
 
+// --- SFTP panel: delete (17-64) ---
+pub const SFTP_DELETE: &str = "Delete";
+
+pub fn sftp_delete_checking(name: &str) -> String {
+    format!("Checking {name}...")
+}
+
+pub fn sftp_deleting(name: &str) -> String {
+    format!("Deleting {name}...")
+}
+
+pub fn sftp_delete_file_question(name: &str) -> String {
+    format!("Delete {name}?")
+}
+
+pub fn sftp_delete_link_question(name: &str) -> String {
+    format!("Delete the link {name}? What it points to stays")
+}
+
+pub fn sftp_delete_folder_question(name: &str, inside: usize, has_links: bool) -> String {
+    let mut question = match inside {
+        0 => format!("Delete the empty folder {name}?"),
+        n => format!("Delete {name} and its {}?", sftp_item_count(n)),
+    };
+    if has_links {
+        question.push_str(" Links in it are removed, not what they point to");
+    }
+    question
+}
+
+pub fn sftp_deleted(name: &str, total: usize) -> String {
+    match total {
+        0 | 1 => format!("Deleted {name}"),
+        n => format!("Deleted {name} and its {}", sftp_item_count(n - 1)),
+    }
+}
+
+pub fn sftp_delete_stopped(name: &str, removed: usize, total: usize, reason: &str) -> String {
+    format!(
+        "Deleted {removed} of {total} items of {name}, then stopped: {reason}. The rest is still on the server"
+    )
+}
+
+pub fn sftp_delete_failed(reason: &str) -> String {
+    format!("Cannot delete: {reason}")
+}
+
+// --- SFTP panel: servers with SCP but no SFTP, typed paths (17-78) ---
+pub const SFTP_TYPED_NOTICE: &str =
+    "This server has no SFTP; files are transferred over SCP with typed paths";
+pub const SFTP_TYPED_HEADING: &str = "Server (SCP, typed paths)";
+pub const SFTP_TYPED_PLACEHOLDER: &str = "Remote file or folder path";
+pub const SFTP_TYPED_DOWNLOAD: &str = "Download to the local folder";
+pub const SFTP_TYPED_UPLOAD: &str = "Upload selection";
+pub const SFTP_TYPED_HELP: &str = "Type the path of a file or folder to download, or of the folder to upload into. Select an entry on the left, or drop files here, to upload them to that folder";
+pub const SFTP_TYPED_DISABLED: &str = "Listing, New folder, Rename, Delete and Permissions need SFTP, which this server does not offer";
+pub const SFTP_TYPED_NO_LOCAL_FOLDER: &str = "Open a folder on this computer first";
+pub const SFTP_TYPED_NO_NAME: &str = "That path has no file or folder name";
+pub const SFTP_TYPED_NOT_TEXT: &str = "the name is not valid text";
+pub const SFTP_TYPED_LINK: &str = "symbolic links are not followed";
+pub const SFTP_TYPED_NOT_REGULAR: &str = "not a regular file or folder";
+
+pub const fn sftp_typed_path_problem(
+    problem: crate::panels::sftp_panel::PathProblem,
+) -> &'static str {
+    use crate::panels::sftp_panel::PathProblem;
+    match problem {
+        PathProblem::Empty => "Type the path on the server first",
+        PathProblem::TooLong => "A path can be at most 4096 bytes",
+        PathProblem::Control => "A path cannot contain control characters or line breaks",
+    }
+}
+
+pub fn sftp_typed_too_many(limit: usize) -> String {
+    format!("the folder has more than {limit} files and folders; send it in parts")
+}
+
+pub fn sftp_typed_too_deep(limit: usize) -> String {
+    format!("the folder is nested deeper than {limit} levels")
+}
+
+pub fn sftp_typed_bad_name(name: &str, reason: &str) -> String {
+    format!("{name} cannot be sent over SCP: {reason}")
+}
+
 // --- Session tree panel (4-5) ---
 pub const SESSION_TREE_TITLE: &str = "Sessions";
 pub const SESSION_TREE_ICON: &str = "S";
@@ -471,6 +594,10 @@ pub const TREE_NEW_FOLDER: &str = "New folder";
 pub const TREE_NEW_SESSION: &str = "New session";
 pub const TREE_EXPAND_ALL: &str = "Expand all";
 pub const TREE_COLLAPSE_ALL: &str = "Collapse all";
+pub const TREE_MOVE_UP: &str = "Move up";
+pub const TREE_MOVE_UP_ICON: &str = "^";
+pub const TREE_MOVE_DOWN: &str = "Move down";
+pub const TREE_MOVE_DOWN_ICON: &str = "v";
 pub const TREE_SEARCH_PLACEHOLDER: &str = "Search name, host or tag";
 pub const TREE_CLEAR_SEARCH: &str = "Clear";
 pub const TREE_CLOSE_MENU: &str = "Close";
@@ -625,6 +752,7 @@ pub const TERMINAL_LINK_TITLE: &str = "Open this link?";
 pub const TERMINAL_LINK_OPEN: &str = "Open link";
 pub const TERMINAL_PROMPT_DISMISS: &str = "OK";
 pub const TERMINAL_PASTE_CANCEL: &str = "Cancel paste";
+pub const TERMINAL_PASTE_PAUSED: &str = "Paused while a dialog is open";
 
 /// The keyboard answers of a prompt, under its buttons: "Ctrl+Shift+Enter: Allow   Esc: Deny".
 pub fn terminal_prompt_keys_hint(
@@ -732,6 +860,22 @@ pub const TILE_RESTORE_HINT: &str = "Restore (Ctrl+Shift+X)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
 
+// Tab indicators (17-54)
+pub const TAB_BELL_GLYPH: &str = "!";
+pub const TAB_BELL_HINT: &str = "Rang the bell while in the background";
+pub const TAB_BROADCAST_GLYPH: &str = "»";
+pub const TAB_BROADCAST_HINT: &str = "Receives lines from the send panel";
+
+/// The title the host set, shown after the tab's own title.
+pub fn tab_host_title_suffix(host: &str) -> String {
+    format!(" - {host}")
+}
+
+/// The tab's title and the title the host set, for the tab's tooltip.
+pub fn tab_host_title_tip(title: &str, host: &str) -> String {
+    format!("{title} - {host}")
+}
+
 // State cues that do not depend on color (12-52)
 /// Leading text of the selected tab, profile entry or script run, and of the focused tile.
 pub const SELECTED_MARKER: &str = "> ";
@@ -779,7 +923,7 @@ pub const EDITOR_LABEL_PROTOCOL: &str = "Protocol";
 pub const EDITOR_LABEL_HOST: &str = "Host";
 pub const EDITOR_LABEL_PORT: &str = "Port";
 pub const EDITOR_LABEL_CREDENTIAL: &str = "Credential";
-pub const EDITOR_LABEL_JUMP: &str = "Jump host";
+pub const EDITOR_LABEL_JUMP: &str = "Connect through";
 pub const EDITOR_LABEL_SSH_AUTH: &str = "Authentication";
 pub const EDITOR_LABEL_SSH_PROFILE: &str = "Algorithm profile";
 pub const EDITOR_LABEL_TELNET_TERMINAL: &str = "Terminal type";
@@ -798,12 +942,11 @@ pub const EDITOR_PLACEHOLDER_BAUD: &str = "115200";
 pub const EDITOR_USE_DEFAULT: &str = "Use default";
 pub const EDITOR_PROFILE_MISSING: &str = "Profile not found (kept)";
 pub const EDITOR_NO_CREDENTIAL: &str = "None";
-pub const EDITOR_NO_JUMP: &str = "None (connect directly)";
-pub const EDITOR_JUMP_KEPT_PROXY: &str = "Configured proxy (kept as is)";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
 pub const EDITOR_NO_FOLDERS: &str =
     "There are no folders yet. Create a folder in the session tree first.";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
+pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_TELNET_WARNING: &str =
     "Telnet is not encrypted: everything sent, including passwords, can be read on the network";
 
@@ -858,8 +1001,8 @@ pub const fn flow_control_label(flow: FlowControl) -> &'static str {
     }
 }
 
-/// The first characters of a credential id: the vault keeps no display names and the dialog
-/// never decrypts an entry, so the id is all there is to show.
+/// The first characters of a credential id, shown for an entry without a label and while the
+/// vault is locked (its labels are encrypted).
 fn short_credential_id(id: CredentialRef) -> String {
     id.0.simple().to_string().chars().take(8).collect()
 }
@@ -890,6 +1033,15 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::JumpSelf => "A session cannot jump through itself",
         ErrorKind::JumpMissing => "The jump host no longer exists",
         ErrorKind::JumpLoop => "That jump host leads back to this session",
+        ErrorKind::ProxyHostEmpty => "Enter the proxy host",
+        ErrorKind::ProxyHostInvalid => "That is not a valid proxy host name or address",
+        ErrorKind::ProxyPortInvalid => "The proxy port must be a number from 1 to 65535",
+        ErrorKind::ProxyUserInvalid => {
+            "The proxy user name is at most 255 bytes and has no control characters"
+        }
+        ErrorKind::ProxyCredentialWithSocks4 => {
+            "SOCKS 4 and 4a send a user name but no password; choose no credential or SOCKS 5"
+        }
         ErrorKind::TerminalTypeInvalid => "Use 1 to 40 letters, digits or symbols, without spaces",
         ErrorKind::DeviceInvalid => "Enter the serial device",
         ErrorKind::BaudRateInvalid => "The baud rate must be a positive number",
@@ -898,8 +1050,17 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         }
         ErrorKind::RdpReconnectsInvalid => "Reconnect attempts are a whole number from 0 to 20",
         ErrorKind::RdpDrive(problem) => problem.message(),
+        ErrorKind::RdpMonitors(error) => {
+            use transitus_core::model::RdpMonitorChoiceError as Error;
+            match error {
+                Error::TooManyMonitors => "At most 32 monitors can be left out",
+                Error::NameTooLong => "A monitor name is longer than 128 characters",
+                Error::NameControl => "A monitor name contains a control character",
+            }
+        }
         ErrorKind::Forward(error) => forward_problem(error.problem),
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
+        ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
     }
 }
 
@@ -912,6 +1073,48 @@ pub fn editor_error(error: &EditorError) -> String {
         }
         EditorError::Invalid(found) => form_error(found.kind).to_owned(),
         EditorError::Failed(reason) => format!("The session store reported an error: {reason}"),
+    }
+}
+
+// Session editor: jump host filter
+pub const EDITOR_JUMP_FILTER_PLACEHOLDER: &str = "Filter by name or host";
+
+pub fn editor_jump_more(hidden: usize) -> String {
+    format!("{hidden} more, refine the filter")
+}
+
+// Session editor: proxy hop
+pub const EDITOR_LABEL_JUMP_SESSION: &str = "Session";
+pub const EDITOR_LABEL_PROXY_HOST: &str = "Proxy host";
+pub const EDITOR_LABEL_PROXY_PORT: &str = "Proxy port";
+pub const EDITOR_LABEL_PROXY_USER: &str = "Proxy user name";
+pub const EDITOR_LABEL_PROXY_CREDENTIAL: &str = "Proxy credential";
+pub const EDITOR_LABEL_SOCKS_VERSION: &str = "SOCKS version";
+pub const EDITOR_PLACEHOLDER_PROXY_USER: &str = "Optional";
+
+pub const fn jump_kind_label(kind: JumpKind) -> &'static str {
+    match kind {
+        JumpKind::Direct => "Nothing (connect directly)",
+        JumpKind::Session => "Another session",
+        JumpKind::Http => "HTTP proxy",
+        JumpKind::Socks => "SOCKS proxy",
+    }
+}
+
+pub const fn socks_version_label(version: SocksVersion) -> &'static str {
+    match version {
+        SocksVersion::V5 => "SOCKS 5",
+        SocksVersion::V4a => "SOCKS 4a",
+        SocksVersion::V4 => "SOCKS 4",
+    }
+}
+
+/// The one-line form of a locked "connect through" choice.
+pub fn editor_jump_summary(kind: JumpKind, detail: &str) -> String {
+    if detail.is_empty() {
+        jump_kind_label(kind).to_owned()
+    } else {
+        format!("{}: {detail}", jump_kind_label(kind))
     }
 }
 
@@ -986,6 +1189,91 @@ pub const fn forward_problem(problem: ForwardProblem) -> &'static str {
             "Reachable from other machines: allow that below, or use a loopback address"
         }
         ForwardProblem::Duplicate => "Another forward already listens on this address and port",
+        ForwardProblem::NonLoopbackForbidden => {
+            "Your administrator does not allow forwards that listen beyond loopback: use a loopback address"
+        }
+    }
+}
+
+pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
+    "Locked by your administrator: forwards may only listen on a loopback address";
+
+// Session editor: algorithms, Kerberos delegation and file transfer (17-73)
+pub const EDITOR_LABEL_SSH_ALGORITHMS: &str = "Custom algorithms";
+pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Use these algorithms instead of the profile";
+pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";
+pub const EDITOR_LABEL_SSH_DELEGATION: &str = "Kerberos delegation";
+pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate my Kerberos ticket to the server";
+pub const EDITOR_SSH_DELEGATION_NOTE: &str =
+    "Lets the server use your Kerberos ticket; enable only for hosts you trust";
+pub const EDITOR_LABEL_SSH_SMARTCARD_KEY: &str = "Smart card key (optional)";
+pub const EDITOR_SSH_SMARTCARD_ANY: &str = "Any key";
+pub const EDITOR_SSH_SMARTCARD_CHOOSE: &str = "Choose key...";
+pub const EDITOR_SSH_SMARTCARD_REFRESH: &str = "Refresh keys";
+pub const EDITOR_SSH_SMARTCARD_LISTING: &str = "Reading the smart cards...";
+pub const EDITOR_SSH_SMARTCARD_EMPTY: &str = "No keys were found on the connected smart cards";
+pub const EDITOR_SSH_SMARTCARD_NOTE: &str =
+    "Signs in with this key only; with any key, every key on the cards is tried in turn";
+
+/// A smart card key as the picker shows it: the token, the key label and the start of the
+/// fingerprint, whichever of them are known.
+pub fn editor_ssh_smartcard_key(
+    token: Option<&str>,
+    label: Option<&str>,
+    fingerprint: Option<&str>,
+) -> String {
+    let fingerprint = fingerprint.map(|fingerprint| {
+        let start: String = fingerprint.chars().take(15).collect();
+        format!("{start}...")
+    });
+    [
+        token.map(str::to_owned),
+        label.map(str::to_owned),
+        fingerprint,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" - ")
+}
+
+pub fn editor_ssh_smartcard_missing(key: &str) -> String {
+    format!("{key} (not present)")
+}
+
+pub const EDITOR_LABEL_SSH_TRANSFER: &str = "File transfer";
+pub const EDITOR_SSH_TRANSFER_SCP_NOTE: &str =
+    "SCP cannot list folders, so the file browser works with typed paths";
+
+pub const fn transfer_mode_label(mode: transitus_core::model::TransferMode) -> &'static str {
+    use transitus_core::model::TransferMode;
+    match mode {
+        TransferMode::Sftp => "SFTP",
+        TransferMode::Scp => "SCP",
+        TransferMode::SftpWithScpFallback => "SFTP, SCP when there is no SFTP",
+    }
+}
+
+pub const fn transfer_mode_note(mode: transitus_core::model::TransferMode) -> &'static str {
+    use transitus_core::model::TransferMode;
+    match mode {
+        TransferMode::Sftp => "Transfers use SFTP; a server without it fails instead of switching",
+        TransferMode::Scp => "Transfers use legacy SCP, for devices that have no SFTP",
+        TransferMode::SftpWithScpFallback => {
+            "Transfers use SFTP, and SCP only when the server refuses the SFTP subsystem"
+        }
+    }
+}
+
+/// The text under the algorithm lists of `kind` that have unusable entries.
+pub const fn algorithm_list_error(kind: AlgorithmKind) -> &'static str {
+    match kind {
+        AlgorithmKind::Kex => "Key exchange: fix the entries marked below",
+        AlgorithmKind::HostKey => "Host key: fix the entries marked below",
+        AlgorithmKind::Cipher => "Ciphers: fix the entries marked below",
+        AlgorithmKind::Mac => "MACs: fix the entries marked below",
+        AlgorithmKind::Compression => "Compression: fix the entries marked below",
     }
 }
 
@@ -1053,6 +1341,7 @@ pub const PROFILES_DISCARD_PROMPT: &str = "Discard your changes?";
 pub const PROFILES_SET_DEFAULT: &str = "Set as default";
 pub const PROFILES_CLEAR_DEFAULT: &str = "Remove default";
 pub const PROFILES_DELETE: &str = "Delete";
+pub const PROFILES_DUPLICATE: &str = "Duplicate";
 pub const PROFILES_REASSIGN_AND_DELETE: &str = "Reassign and delete";
 pub const PROFILES_REPLACE_WITH: &str = "Those sessions will use";
 
@@ -1125,6 +1414,8 @@ pub const SSH_LIST_EMPTY: &str = "This list is empty; add at least one algorithm
 pub const SSH_COMPRESSION: &str = "Compression";
 pub const SSH_COMPRESSION_NOTE: &str =
     "Offers zlib compression to the server; uncompressed stays acceptable";
+pub const SSH_COMPRESSION_LIST_NOTE: &str =
+    "Compression is offered in list order; none means no compression and is usually listed last";
 pub const SSH_ALLOW_LEGACY: &str = "Allow legacy algorithms";
 pub const SSH_ALLOW_LEGACY_NOTE: &str = "Off by default. Legacy algorithms are weak or deprecated: turn this on only for old equipment that offers nothing better";
 pub const SSH_STRICT_KEX_NOTE: &str =
@@ -1136,6 +1427,7 @@ pub const fn profile_type_label(ty: ProfileType) -> &'static str {
         ProfileType::Highlight => "Highlight",
         ProfileType::Keepalive => "Keepalive",
         ProfileType::SshConfig => "SSH algorithms",
+        ProfileType::ButtonBar => "Button bar",
     }
 }
 
@@ -1192,6 +1484,15 @@ pub fn profile_notice(notice: &Notice) -> String {
         Notice::DefaultCleared => "There is no default profile now".to_owned(),
         Notice::Deleted => "Deleted".to_owned(),
         Notice::Error(text) => text.clone(),
+    }
+}
+
+/// The name of the `n`th copy of `name` (the first is plain "copy").
+pub fn profile_copy_name(name: &str, n: usize) -> String {
+    if n == 1 {
+        format!("{name} copy")
+    } else {
+        format!("{name} copy {n}")
     }
 }
 
@@ -1448,10 +1749,6 @@ pub fn session_scp_unavailable(reason: &str) -> String {
     format!("SCP is not available for this session: {reason}")
 }
 
-/// SFTP was refused and the transfer mode fell back to SCP, which cannot list folders.
-pub const SESSION_SFTP_FELL_BACK: &str =
-    "This server has no SFTP, so the file browser cannot open (SCP cannot list folders)";
-
 pub fn session_sftp_panel_failed(reason: &str) -> String {
     format!("The SFTP panel could not be opened: {reason}")
 }
@@ -1522,6 +1819,142 @@ pub fn session_banner(banner: &str) -> String {
     format!("Server banner: {banner}")
 }
 
+/// `address:port`, bracketing IPv6 literals; an empty server-side address is `*`.
+fn forward_listen(address: &str, port: impl Display) -> String {
+    match address {
+        "" => format!("*:{port}"),
+        address if address.contains(':') => format!("[{address}]:{port}"),
+        address => format!("{address}:{port}"),
+    }
+}
+
+/// One forward in the words of the status bar: `L 127.0.0.1:8080 -> db:5432`,
+/// `R localhost:9000 on the server -> web:80`, `D 127.0.0.1:1080`.
+fn forward_line(kind: char, listen: String, target: Option<String>, remote: bool) -> String {
+    let side = if remote { " on the server" } else { "" };
+    match target {
+        Some(target) => format!("{kind} {listen}{side} -> {target}"),
+        None => format!("{kind} {listen}{side}"),
+    }
+}
+
+/// A stored forward, for a warning about it (`auto` for a port the system picks).
+pub fn session_forward_spec(spec: &PortForwardSpec) -> String {
+    let port = |port: u16| {
+        if port == 0 {
+            "auto".to_owned()
+        } else {
+            port.to_string()
+        }
+    };
+    match spec {
+        PortForwardSpec::Local {
+            bind_addr,
+            bind_port,
+            remote_host,
+            remote_port,
+            ..
+        } => forward_line(
+            'L',
+            forward_listen(bind_addr, port(*bind_port)),
+            Some(session_endpoint(remote_host, *remote_port)),
+            false,
+        ),
+        PortForwardSpec::Remote {
+            remote_bind_addr,
+            remote_bind_port,
+            local_host,
+            local_port,
+            ..
+        } => forward_line(
+            'R',
+            forward_listen(remote_bind_addr, port(*remote_bind_port)),
+            Some(session_endpoint(local_host, *local_port)),
+            true,
+        ),
+        PortForwardSpec::Dynamic {
+            bind_addr,
+            bind_port,
+            ..
+        } => forward_line(
+            'D',
+            forward_listen(bind_addr, port(*bind_port)),
+            None,
+            false,
+        ),
+    }
+}
+
+/// A running forward in full, for the hover list of the status bar.
+pub fn session_forward_detail(kind: &RunningForward) -> String {
+    match kind {
+        RunningForward::Local {
+            bind_addr,
+            bind_port,
+            remote_host,
+            remote_port,
+        } => forward_line(
+            'L',
+            forward_listen(&bind_addr.to_string(), bind_port),
+            Some(session_endpoint(remote_host, *remote_port)),
+            false,
+        ),
+        RunningForward::Remote {
+            remote_bind_addr,
+            remote_bind_port,
+            local_host,
+            local_port,
+        } => forward_line(
+            'R',
+            forward_listen(remote_bind_addr, remote_bind_port),
+            Some(session_endpoint(local_host, *local_port)),
+            true,
+        ),
+        RunningForward::Dynamic {
+            bind_addr,
+            bind_port,
+        } => forward_line(
+            'D',
+            forward_listen(&bind_addr.to_string(), bind_port),
+            None,
+            false,
+        ),
+    }
+}
+
+/// The running forwards in one compact line: `Forwards: L 8080 -> db:5432, D 1080`.
+pub fn session_forwards(forwards: &[RunningForward]) -> String {
+    let short: Vec<String> = forwards
+        .iter()
+        .map(|forward| match forward {
+            RunningForward::Local {
+                bind_port,
+                remote_host,
+                remote_port,
+                ..
+            } => format!(
+                "L {bind_port} -> {}",
+                session_endpoint(remote_host, *remote_port)
+            ),
+            RunningForward::Remote {
+                remote_bind_port,
+                local_host,
+                local_port,
+                ..
+            } => format!(
+                "R {remote_bind_port} -> {}",
+                session_endpoint(local_host, *local_port)
+            ),
+            RunningForward::Dynamic { bind_port, .. } => format!("D {bind_port}"),
+        })
+        .collect();
+    format!("Forwards: {}", short.join(", "))
+}
+
+fn session_endpoint(host: &str, port: u16) -> String {
+    crate::session::spec::endpoint(host, port)
+}
+
 pub fn session_warning(warning: &SessionWarning) -> String {
     match warning {
         SessionWarning::Unencrypted { message } => format!("Warning: {message}"),
@@ -1534,6 +1967,20 @@ pub fn session_warning(warning: &SessionWarning) -> String {
         SessionWarning::SessionLog { error } => {
             format!("Warning: the session log stopped: {error}")
         }
+        SessionWarning::Forward { forward, error } => {
+            format!("Warning: the port forward {forward} did not start: {error}")
+        }
+        SessionWarning::ForwardingDenied(feature) => forwarding_denied(*feature).to_owned(),
+    }
+}
+
+const fn forwarding_denied(feature: ForwardingFeature) -> &'static str {
+    match feature {
+        ForwardingFeature::PortForwarding => "Port forwarding is turned off by your administrator",
+        ForwardingFeature::AgentForwarding => {
+            "Agent forwarding is turned off by your administrator"
+        }
+        ForwardingFeature::X11Forwarding => "X11 forwarding is turned off by your administrator",
     }
 }
 
@@ -1561,6 +2008,9 @@ fn ssh_warning(warning: &SshWarning) -> String {
             "Warning: {}",
             transitus_ssh::x11::X11ForwardConfig::TRUSTED_WARNING
         ),
+        SshWarning::X11TrustedNotAllowed => "Warning: X11 forwarding was not enabled; trusted \
+            forwarding was not allowed for this connection"
+            .to_owned(),
         SshWarning::X11ForwardingRefused => "Warning: the server refused X11 forwarding".to_owned(),
         SshWarning::X11ChannelRejected(reason) => {
             format!("Warning: an X11 connection was refused: {reason}")
@@ -1629,6 +2079,13 @@ pub const HOSTKEY_OVERRIDE_ADVICE: &str = "The connection was refused. Someone m
     and type its SHA256 fingerprint below.";
 pub const HOSTKEY_OVERRIDE_PLACEHOLDER: &str = "SHA256:...";
 pub const HOSTKEY_OVERRIDE: &str = "Trust the new key";
+
+pub const TRUSTED_X11_DENY: &str = "Do not forward";
+pub const TRUSTED_X11_ALLOW: &str = "Forward (trusted)";
+
+pub fn trusted_x11_title(host: &str, port: u16) -> String {
+    format!("Allow trusted X11 forwarding to {host}:{port}?")
+}
 
 pub fn hostkey_unknown_intro(host: &str, port: u16) -> String {
     format!("The authenticity of {host} port {port} cannot be established.")
@@ -1711,8 +2168,45 @@ pub fn line_ending_label(ending: transitus_core::broadcast::LineEnding) -> &'sta
     }
 }
 
-pub fn command_confirm(targets: usize) -> String {
-    format!("Send to {targets} sessions?")
+pub const COMMAND_VNC_MARK: &str = "VNC";
+
+pub fn command_blocked(reason: crate::vnc::input::Refusal) -> String {
+    use crate::vnc::input::Refusal;
+    match reason {
+        Refusal::NotConnected => "not connected yet".to_owned(),
+        Refusal::ViewOnly => "view only".to_owned(),
+        Refusal::QueueFull => "busy".to_owned(),
+    }
+}
+
+/// The confirmation of a send to `targets` sessions, `vnc` of them VNC tabs.
+pub fn command_confirm(targets: usize, vnc: usize) -> String {
+    let question = format!("Send to {targets} sessions?");
+    if vnc == 0 {
+        question
+    } else {
+        format!("{question} {VNC_TYPED_KEYS_HINT}")
+    }
+}
+
+pub const VNC_TYPED_KEYS_HINT: &str = "VNC tabs receive typed keys";
+
+/// Why typed text or keys did not reach a VNC tab.
+pub fn vnc_send_refused(reason: crate::vnc::input::Refusal) -> String {
+    use crate::vnc::input::Refusal;
+    match reason {
+        Refusal::NotConnected => "The VNC tab is not connected".to_owned(),
+        Refusal::ViewOnly => "The VNC tab is view only".to_owned(),
+        Refusal::QueueFull => "The VNC tab's input is full or the text is too long".to_owned(),
+    }
+}
+
+/// Characters of a send that have no key on a VNC desktop and were left out.
+pub fn vnc_keys_skipped(skipped: usize) -> String {
+    match skipped {
+        1 => "1 character has no key and was not typed on VNC tabs".to_owned(),
+        skipped => format!("{skipped} characters have no key and were not typed on VNC tabs"),
+    }
 }
 
 pub fn command_sent(sent: usize, failed: usize) -> String {
@@ -1732,16 +2226,135 @@ pub const COMMAND_RECORD_HISTORY: &str = "Remember sent lines";
 pub const COMMAND_NO_RECORD_NEXT: &str = "Do not record the next line";
 pub const COMMAND_HISTORY_PRIVACY: &str = "Sent lines are stored unencrypted in the config folder. Turn off Remember sent lines before typing a password. Up and Down in the box recall earlier lines";
 
+// 6-1 raw key tokens and group management
+pub const COMMAND_KEY_CHIPS: [(&str, transitus_core::button_bar::KeyToken); 8] = {
+    use transitus_core::button_bar::KeyToken;
+    [
+        ("Esc", KeyToken::Esc),
+        ("Tab", KeyToken::Tab),
+        ("Ctrl+C", KeyToken::Ctrl('c')),
+        ("Ctrl+D", KeyToken::Ctrl('d')),
+        ("Ctrl+Z", KeyToken::Ctrl('z')),
+        ("Up", KeyToken::Up),
+        ("Down", KeyToken::Down),
+        ("Enter", KeyToken::Enter),
+    ]
+};
+pub const COMMAND_RAW_HINT: &str =
+    "Keys: {key:ctrl-c}, {key:f5}, {key:up} and so on. Write {{ and }} for a brace";
+pub const COMMAND_MANAGE_GROUP: &str = "Manage group";
+pub const COMMAND_RENAME_GROUP: &str = "Rename";
+pub const COMMAND_GROUP_RENAME_PLACEHOLDER: &str = "New group name";
+pub const COMMAND_GROUP_USE_SELECTED: &str = "Use selected tabs as members";
+pub const COMMAND_GROUP_NAME_TAKEN: &str = "Another group already has that name";
+pub const COMMAND_GROUP_SELECT_FIRST: &str =
+    "Select tabs of saved sessions first; the group keeps its members";
+
+pub fn command_raw_problem(error: &transitus_core::broadcast::RawError) -> String {
+    format!("{error}. Nothing is sent until this is fixed")
+}
+
+pub fn command_group_name_too_long(max: usize) -> String {
+    format!("A group name has at most {max} characters")
+}
+
+pub fn command_group_members(members: usize, skipped: usize) -> String {
+    let noun = if members == 1 { "session" } else { "sessions" };
+    if skipped == 0 {
+        format!("The group now has {members} {noun}")
+    } else {
+        format!(
+            "The group now has {members} {noun}; {skipped} selected without a saved session left out"
+        )
+    }
+}
+
 // 6-2 button bars
 pub const BUTTON_BARS_TITLE: &str = "Button bars";
 pub const BUTTON_BARS_ICON: &str = "Bb";
-pub const BUTTON_BARS_EMPTY: &str = "No button bars yet. Copy an exported bar and use Import.";
+pub const BUTTON_BARS_EMPTY: &str =
+    "No button bars yet. Use Edit bars to create one, or copy an exported bar and use Import.";
 pub const BUTTON_BARS_EMPTY_BAR: &str = "This bar has no buttons";
 pub const BUTTON_BARS_CHOOSE: &str = "Choose a bar";
 pub const BUTTON_BARS_USE_DEFAULT: &str = "Use default";
 pub const BUTTON_BARS_MAKE_DEFAULT: &str = "Make default";
 pub const BUTTON_BARS_EXPORT: &str = "Export";
 pub const BUTTON_BARS_IMPORT: &str = "Import";
+pub const BUTTON_BARS_EDIT: &str = "Edit bars...";
+pub const BAR_NEW_NAME: &str = "New button bar";
+pub const BAR_BUTTONS_HEADING: &str = "Buttons";
+pub const BAR_BUTTON_ADD: &str = "Add button";
+pub const BAR_BUTTON_UP: &str = "Up";
+pub const BAR_BUTTON_DOWN: &str = "Down";
+pub const BAR_BUTTON_REMOVE: &str = "Remove";
+pub const BAR_PLACEHOLDER_LABEL: &str = "Label";
+pub const BAR_PLACEHOLDER_TEXT: &str = "Text to send, e.g. show version\\r";
+pub const BAR_CHOOSE_SCRIPT: &str = "Choose a script";
+pub const BAR_NO_SCRIPTS: &str = "The script library has no scripts to run";
+pub const BAR_SYNTAX_HINT: &str = "In the text: \\r \\n \\t \\\\ for control characters and a backslash, {host} {user} {prompt:Label} {vault:id} {delay:500ms} {key:ctrl-c} for variables, pauses and keys";
+
+pub fn bar_button_count(count: usize, limit: usize) -> String {
+    format!("{count} of {limit} buttons")
+}
+
+pub fn bar_kind_label(runs_script: bool) -> &'static str {
+    if runs_script {
+        "Run script"
+    } else {
+        "Send text"
+    }
+}
+
+pub fn bar_preview(preview: &str) -> String {
+    format!("Sends: {preview}")
+}
+
+/// A key or a variable in the preview, shown by its name and never resolved.
+pub fn bar_preview_name(name: impl Display) -> String {
+    format!("<{name}>")
+}
+
+pub fn bar_preview_delay(delay: std::time::Duration) -> String {
+    if delay.subsec_millis() == 0 {
+        format!("<wait {} s>", delay.as_secs())
+    } else {
+        format!("<wait {} ms>", delay.as_millis())
+    }
+}
+
+pub fn bar_preview_prompt(label: &str) -> String {
+    format!("<ask {label}>")
+}
+
+pub const BAR_PREVIEW_VAULT: &str = "<vault password>";
+
+pub fn bar_button_problem(problem: &ButtonProblem) -> String {
+    match problem {
+        ButtonProblem::LabelEmpty => "Enter a label".to_owned(),
+        ButtonProblem::LabelTooLong => {
+            format!("Use at most {MAX_LABEL_CHARS} characters for the label")
+        }
+        ButtonProblem::LabelControl => "The label cannot hold control characters".to_owned(),
+        ButtonProblem::TextTooLong => format!("Use at most {MAX_TEXT_BYTES} bytes of text"),
+        ButtonProblem::Escape(error) => format!("The text is not valid: {error}"),
+        ButtonProblem::NoScript => "Choose the script to run".to_owned(),
+        ButtonProblem::ScriptMissing(name) => {
+            format!("The script `{name}` is not in the script library")
+        }
+    }
+}
+
+/// A problem that stops a save, worded with the button it belongs to (counting from 1).
+pub fn bar_save_problem(position: usize, label: &str, problem: &ButtonProblem) -> String {
+    format!(
+        "Button {position} ({label}): {}",
+        bar_button_problem(problem)
+    )
+}
+
+pub fn bar_too_many_buttons(limit: usize) -> String {
+    format!("A bar has at most {limit} buttons")
+}
 pub const BUTTON_BARS_DISMISS: &str = "Dismiss";
 pub const BUTTON_BARS_SEND: &str = "Send";
 pub const BUTTON_BARS_CANCEL: &str = "Cancel";
@@ -1815,8 +2428,13 @@ pub fn button_bars_send_to_label(choice: &crate::panels::button_bar_panel::SendC
     }
 }
 
-pub fn button_bars_confirm_title(button: &str, sessions: usize) -> String {
-    format!("Send {button} to {sessions} sessions?")
+pub fn button_bars_confirm_title(button: &str, sessions: usize, vnc: usize) -> String {
+    let question = format!("Send {button} to {sessions} sessions?");
+    if vnc == 0 {
+        question
+    } else {
+        format!("{question} {VNC_TYPED_KEYS_HINT}")
+    }
 }
 
 /// The notice after a click that reached several sessions or skipped some; `failure` is the
@@ -1872,6 +2490,19 @@ pub const VNC_PASSWORD_LABEL: &str = "Password";
 pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";
 pub const VNC_CONNECT: &str = "Connect";
 pub const VNC_NO_RUNTIME: &str = "VNC sessions need the async runtime, which is not running";
+
+/// Notice for a restored VNC tab whose saved session is gone or is no longer a VNC session.
+pub fn vnc_restore_missing(title: &str) -> String {
+    format!(
+        "The VNC tab \"{title}\" was not reconnected: its saved session no longer exists or is not a VNC session"
+    )
+}
+
+/// Notice for a restored VNC tab whose connection could not be set up.
+pub fn vnc_restore_failed(title: &str, reason: &str) -> String {
+    format!("The VNC tab \"{title}\" was not reconnected: {reason}")
+}
+
 pub const EDITOR_LABEL_VNC_SECURITY: &str = "Security type";
 pub const EDITOR_LABEL_VNC_USERNAME: &str = "Username";
 pub const EDITOR_PLACEHOLDER_VNC_USERNAME: &str = "For VeNCrypt Plain, ARD, RA2 and jump hosts";
@@ -2007,8 +2638,6 @@ pub const RDP_CERT_REMEMBER: &str = "Trust and remember";
 pub const RDP_NLA_OFF_WARNING: &str = "Network Level Authentication is off for this session: \
      the server shows its logon screen before anyone authenticates, which exposes it to \
      everyone who can reach it.";
-pub const RDP_PROXY_UNSUPPORTED: &str = "RDP through a proxy or jump host is not available yet. \
-     The session was not connected (it would have bypassed the proxy).";
 pub const EDITOR_RDP_NLA: &str = "Require Network Level Authentication (recommended)";
 pub const EDITOR_RDP_NLA_OFF: &str = "Without NLA the server's logon screen is exposed before \
      authentication; the session shows a warning while connected.";
@@ -2118,6 +2747,13 @@ pub fn rdp_monitor_label(number: usize, monitor: &transitus_display::Monitor) ->
     )
 }
 
+/// A monitor the session leaves out that is not connected now (session editor).
+pub fn rdp_monitor_absent(name: &str) -> String {
+    format!("{name} (not connected)")
+}
+
+pub const EDITOR_RDP_DISPLAY: &str = "Display";
+
 /// The status bar part of a multi-monitor session.
 pub fn rdp_on_monitors(count: usize, span: bool) -> String {
     match (span, count) {
@@ -2126,6 +2762,9 @@ pub fn rdp_on_monitors(count: usize, span: bool) -> String {
         (false, _) => format!("full screen on {count} monitors"),
     }
 }
+
+/// Over a monitor window's display while a dialog is open in the main window.
+pub const MONITOR_WINDOW_MODAL_BANNER: &str = "A dialog is open in the main window";
 
 /// The title of a monitor window: its session tab's title and the monitor's number.
 pub fn remote_monitor_window_title(session: Option<&str>, index: usize) -> String {
@@ -2144,6 +2783,19 @@ pub const EDITOR_RDP_DRIVE_NONE: &str = "None";
 pub const EDITOR_RDP_DRIVE_WARNING: &str = "The server, and anyone signed in to it, can read, \
      change and delete every file in this folder and its subfolders while the session is \
      connected. Share only a folder made for this.";
+pub const EDITOR_RDP_DRIVE_WARNING_READ_ONLY: &str = "The server, and anyone signed in to it, \
+     can read every file in this folder and its subfolders while the session is connected. \
+     Share only a folder made for this.";
+pub const EDITOR_RDP_DRIVE_ACCESS: &str = "Folder access";
+pub const EDITOR_RDP_DRIVE_READ_ONLY: &str = "Read-only (the server cannot change files)";
+
+pub const fn editor_rdp_drive_access(read_only: bool) -> &'static str {
+    if read_only {
+        "Read-only"
+    } else {
+        "Read and write"
+    }
+}
 pub const EDITOR_RDP_DRIVE_ACCEPT: &str = "Share this folder with the server";
 pub const EDITOR_RDP_DRIVE_NOT_ABSOLUTE: &str = "Enter the full path of the folder";
 pub const EDITOR_RDP_DRIVE_WHOLE_DISK: &str = "A whole disk cannot be shared, only a folder on it";
@@ -2201,6 +2853,7 @@ pub const CHANGED_IDENTITY_FORBIDDEN: &str =
 // 7-11 RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
 pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";
+pub const EDITOR_RDP_SMARTCARD_REFRESH: &str = "Refresh readers";
 pub const EDITOR_RDP_SMARTCARD_WARNING: &str = "The server can use the card in this reader \
      while the session is connected: it asks for the PIN itself, and a server that tries \
      wrong PINs can block the card. Redirect a reader only to a server you trust.";
@@ -2224,6 +2877,12 @@ pub const RDP_SMARTCARD_SIGN_IN_WARNING: &str = "NLA is off so the redirected sm
      sign in at the server's sign-in screen; no password is sent.";
 pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
     "Sign in with the smart card at the server's sign-in screen; no password is needed.";
+
+// RDP without NLA forbidden by the administrator
+pub const EDITOR_RDP_NLA_REQUIRED: &str = "Locked by your administrator: NLA is required";
+pub const EDITOR_RDP_NLA_STORED_OFF: &str = "This session is stored without NLA, which your \
+     administrator does not allow: it will not connect until it is saved. Saving sets NLA.";
+pub const RDP_TLS_ONLY_FORBIDDEN: &str = "The administrator policy requires NLA for RDP";
 
 // 8-2 scripting
 pub const SCRIPTS_TITLE: &str = "Scripts";
@@ -2311,6 +2970,254 @@ pub const fn on_off_label(on: bool) -> &'static str {
 
 pub fn local_api_failed(reason: &str) -> String {
     format!("The local automation API could not start: {reason}")
+}
+
+// Settings screen: panels and sending, SSH host keys
+pub const SECTION_PANELS_SENDING: &str = "Panels and sending";
+pub const LABEL_PANEL_TAB_TITLES: &str = "Titles on panel tabs";
+pub const PANEL_TAB_TITLES_ENABLE: &str =
+    "Show each panel's name beside its icon on the left and right edges";
+pub const LABEL_SEND_LINE_ENDING: &str = "Line ending of sent lines";
+pub const NOTE_SEND_LINE_ENDING: &str =
+    "The send panel starts from this choice; raw sends add no line ending";
+pub const LABEL_SEND_CONFIRM_THRESHOLD: &str = "Ask before sending to more than";
+pub const NOTE_SEND_CONFIRM_THRESHOLD: &str = "A number of sessions from 1 to 1000";
+pub const SEND_THRESHOLD_PLACEHOLDER: &str = "Sessions";
+pub const NOTE_SEND_CONFIRM_THRESHOLD_INVALID: &str =
+    "Enter a whole number of sessions from 1 to 1000";
+pub const SECTION_SSH_HOST_KEYS: &str = "SSH host keys";
+pub const NOTE_HOST_KEYS_RESTART: &str =
+    "Host key settings apply to sessions opened after Transitus restarts";
+pub const LABEL_HOST_KEY_TOFU: &str = "Ask before trusting a new host";
+pub const NOTE_HOST_KEY_TOFU: &str =
+    "Default: Yes. No refuses hosts that are not in the known hosts list";
+pub const LABEL_HOST_KEY_STRICT_KEX: &str = "Require strict key exchange";
+pub const NOTE_HOST_KEY_STRICT_KEX: &str =
+    "Default: No, which only warns. Yes refuses servers that do not support it";
+pub const LABEL_HOST_KEY_LEGACY: &str = "Accept legacy host key algorithms";
+pub const NOTE_HOST_KEY_LEGACY: &str =
+    "Default: No. Yes accepts DSA, short RSA and SHA-1 ssh-rsa host keys";
+
+pub const fn host_key_choice_label(choice: Option<bool>) -> &'static str {
+    match choice {
+        None => "Default",
+        Some(true) => "Yes",
+        Some(false) => "No",
+    }
+}
+
+// Vault unlock
+pub const VAULT_LOCKED_BUTTON: &str = "Vault: locked";
+pub const VAULT_LOCK_BUTTON: &str = "Lock vault";
+pub const VAULT_UNLOCK_TITLE: &str = "Unlock the credential vault";
+pub const VAULT_UNLOCK_PASSWORD_INTRO: &str = "Type the vault's master password. With Skip the vault stays locked and connections ask for their passwords";
+pub const VAULT_UNLOCK_KEYRING_INTRO: &str = "This vault opens with a key kept in your system keyring. With Skip the vault stays locked and connections ask for their passwords";
+pub const VAULT_UNLOCK_UNAVAILABLE: &str =
+    "This vault has no key slot this window can open, so connections ask for their passwords";
+pub const VAULT_UNLOCK_PLACEHOLDER: &str = "Master password";
+pub const VAULT_UNLOCK_BUTTON: &str = "Unlock";
+pub const VAULT_UNLOCK_SKIP: &str = "Skip";
+pub const VAULT_UNLOCK_CLOSE: &str = "Close";
+pub const VAULT_UNLOCK_BUSY: &str = "Unlocking...";
+pub const VAULT_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
+pub const VAULT_UNLOCK_NO_VAULT: &str = "there is no vault";
+pub const SECTION_VAULT: &str = "Credential vault";
+pub const LABEL_VAULT_IDLE_LOCK: &str = "Lock after inactivity";
+
+pub fn vault_wrong_password(failures: u32) -> String {
+    if failures == 1 {
+        "Wrong password (1 failed attempt)".to_owned()
+    } else {
+        format!("Wrong password ({failures} failed attempts)")
+    }
+}
+
+pub fn vault_unlock_failed(reason: &str) -> String {
+    format!("The vault could not be unlocked: {reason}")
+}
+
+pub fn vault_open_failed(reason: &str) -> String {
+    format!("The credential vault could not be opened, so Transitus runs without it: {reason}")
+}
+
+// Vault creation and the credential manager
+pub const VAULT_CREATE_BUTTON: &str = "Create vault";
+pub const VAULT_MANAGE_BUTTON: &str = "Credentials";
+pub const VAULT_CREATED_RESTART: &str =
+    "The vault was created. Connections, button bars and scripts use it after Transitus restarts";
+pub const VAULT_SHOW_SECRETS: &str = "Show";
+pub const VAULT_SETUP_TITLE: &str = "Create a credential vault";
+pub const VAULT_SETUP_INTRO: &str =
+    "The vault keeps passwords and keys encrypted on this computer. Choose how it opens";
+pub const VAULT_SETUP_PASSWORD: &str = "With a master password";
+pub const VAULT_SETUP_KEYRING: &str = "With the system keyring";
+pub const VAULT_SETUP_PASSWORD_PLACEHOLDER: &str = "Master password";
+pub const VAULT_SETUP_CONFIRM_PLACEHOLDER: &str = "Master password again";
+pub const VAULT_SETUP_NO_RECOVERY: &str =
+    "Nothing opens the vault without this password, and it cannot be recovered";
+pub const VAULT_SETUP_KEYRING_NOTE: &str = "The vault's key is kept in your system keyring (Windows Credential Manager or the Secret Service), so the vault opens without a password whenever you are signed in";
+pub const VAULT_SETUP_EXISTS: &str = "This folder already holds a vault. Transitus never replaces one; move it away by hand to start over";
+pub const VAULT_SETUP_BUSY: &str = "Creating the vault...";
+pub const VAULT_SETUP_CANCEL: &str = "Cancel";
+pub const VAULT_SETUP_CREATE: &str = "Create";
+pub const VAULT_SETUP_INTERRUPTED: &str = "the creation was interrupted";
+
+/// The strength hint under the master password: its length, and what still keeps Create off.
+pub fn vault_password_hint(
+    problem: Option<PasswordProblem>,
+    typed: usize,
+    confirmation_typed: bool,
+) -> String {
+    match problem {
+        Some(PasswordProblem::TooShort { typed }) => {
+            format!("At least {MIN_PASSWORD_CHARS} characters ({typed} so far)")
+        }
+        Some(PasswordProblem::Mismatch) if confirmation_typed => {
+            "The two passwords are not the same".to_owned()
+        }
+        Some(PasswordProblem::Mismatch) => "Type the password again below".to_owned(),
+        None => format!("{typed} characters"),
+    }
+}
+
+pub fn vault_setup_failed(failure: &SetupFailure) -> String {
+    match failure {
+        SetupFailure::Exists => VAULT_SETUP_EXISTS.to_owned(),
+        SetupFailure::KeyringUnavailable(reason) => format!(
+            "The system keyring cannot keep the vault's key ({reason}). Choose a master password instead"
+        ),
+        SetupFailure::Other(reason) => format!("The vault was not created: {reason}"),
+    }
+}
+
+pub const VAULT_MANAGER_TITLE: &str = "Credentials";
+pub const VAULT_MANAGER_EMPTY: &str = "The vault holds no credentials yet";
+pub const VAULT_MANAGER_NEW: &str = "New";
+pub const VAULT_MANAGER_EDIT: &str = "Edit";
+pub const VAULT_MANAGER_RENAME: &str = "Rename";
+pub const VAULT_MANAGER_DELETE: &str = "Delete";
+pub const VAULT_MANAGER_NEW_TITLE: &str = "New credential";
+pub const VAULT_MANAGER_EDIT_TITLE: &str = "Edit credential";
+pub const VAULT_MANAGER_RENAME_TITLE: &str = "Rename credential";
+pub const VAULT_MANAGER_DELETE_TITLE: &str = "Delete credential";
+pub const VAULT_MANAGER_BACK: &str = "Back";
+pub const VAULT_MANAGER_SAVE: &str = "Save";
+pub const VAULT_MANAGER_KEEP: &str = "Keep";
+pub const VAULT_MANAGER_DISCARD_QUESTION: &str = "Discard what you typed?";
+pub const VAULT_MANAGER_DISCARD: &str = "Discard";
+pub const VAULT_MANAGER_KEEP_EDITING: &str = "Keep editing";
+pub const VAULT_ENTRY_NAME: &str = "Name";
+pub const VAULT_ENTRY_NAME_PLACEHOLDER: &str = "For example: prod bastion key";
+pub const VAULT_ENTRY_NAME_PROBLEM: &str =
+    "Give a name of 1 to 128 characters without control characters";
+pub const VAULT_ENTRY_KIND: &str = "Kind";
+pub const VAULT_ENTRY_PASSWORD: &str = "Password";
+pub const VAULT_ENTRY_NEW_PASSWORD: &str = "New password";
+pub const VAULT_ENTRY_KEEP_PASSWORD: &str = "Leave it empty to keep the stored password";
+pub const VAULT_ENTRY_PRIVATE_KEY: &str = "Private key";
+pub const VAULT_ENTRY_PASTE_KEY: &str = "Paste from clipboard";
+pub const VAULT_ENTRY_CLEAR_KEY: &str = "Clear";
+pub const VAULT_ENTRY_KEY_FILE: &str = "Or read from file";
+pub const VAULT_ENTRY_PATH: &str = "Key file";
+pub const VAULT_ENTRY_PATH_PLACEHOLDER: &str = "Full path of the file";
+pub const VAULT_ENTRY_PASSPHRASE: &str = "Passphrase";
+pub const VAULT_ENTRY_KEY_NOTE: &str = "Copy the private key (OpenSSH, PuTTY or PEM) and paste it, or give its file. Leave the passphrase empty when the key has none";
+pub const VAULT_ENTRY_KEEP_KEY: &str =
+    "Leave the key empty to keep the stored one; give the key again to change it or its passphrase";
+pub const VAULT_ENTRY_PASSWORD_REQUIRED: &str = "Type the password to store";
+pub const VAULT_ENTRY_KEY_REQUIRED: &str = "Paste the private key or give its file";
+pub const VAULT_ENTRY_KEY_FOR_PASSPHRASE: &str = "Give the key again to change its passphrase";
+pub const VAULT_ENTRY_PATH_REQUIRED: &str = "Give the path of the key file";
+pub const VAULT_ENTRY_KEY_TOO_LARGE: &str = "That file is too large to be a private key";
+pub const VAULT_ENTRY_KEY_NOT_A_FILE: &str = "That path is not a regular file";
+pub const VAULT_ENTRY_NOT_A_KEY: &str =
+    "That is not a private key Transitus can read (OpenSSH, PuTTY or PEM)";
+
+pub const fn vault_entry_kind(kind: EntryChoice) -> &'static str {
+    match kind {
+        EntryChoice::Password => "Password",
+        EntryChoice::SshKey => "SSH key",
+        EntryChoice::KeyFile => "Key file reference",
+    }
+}
+
+pub fn vault_key_pasted(bytes: usize) -> String {
+    format!("A key is ready to save ({bytes} bytes)")
+}
+
+pub fn vault_entry_unreadable(reason: &str) -> String {
+    format!("The credential could not be read: {reason}")
+}
+
+pub fn vault_key_file_unreadable(reason: &str) -> String {
+    format!("The key file could not be read: {reason}")
+}
+
+pub fn vault_list_failed(reason: &str) -> String {
+    format!("The credentials could not be listed: {reason}")
+}
+
+/// A vault write that failed. The vault's errors carry no key material or entry text.
+pub fn vault_change_failed(err: &transitus_vault::VaultError) -> String {
+    format!("Nothing was changed: {err}")
+}
+
+pub fn vault_use_sessions(count: usize) -> String {
+    match count {
+        1 => "1 saved session".to_owned(),
+        count => format!("{count} saved sessions"),
+    }
+}
+
+pub fn vault_use_button_bars(count: usize) -> String {
+    match count {
+        1 => "1 button bar".to_owned(),
+        count => format!("{count} button bars"),
+    }
+}
+
+pub fn vault_use_scripts(count: usize) -> String {
+    match count {
+        1 => "1 script".to_owned(),
+        count => format!("{count} scripts"),
+    }
+}
+
+pub const VAULT_USE_DEFAULT_PROXY: &str = "the default proxy";
+pub const VAULT_USE_SESSIONS_UNCHECKED: &str = "saved sessions";
+pub const VAULT_USE_DEFAULT_PROXY_UNCHECKED: &str = "the default proxy";
+pub const VAULT_USE_BUTTON_BARS_UNCHECKED: &str = "button bars";
+pub const VAULT_USE_SCRIPTS_UNCHECKED: &str = "scripts";
+
+/// The delete question: the entry, what still uses it and what could not be checked.
+pub fn vault_delete_question(name: &str, uses: &Uses) -> String {
+    let (used, unchecked) = uses.report();
+    let mut question = format!("Delete \"{name}\"?");
+    if !used.is_empty() {
+        question.push_str(&format!(
+            " Still used by {}, which will not find it any more.",
+            used.join(", ")
+        ));
+    }
+    if !unchecked.is_empty() {
+        question.push_str(&format!(
+            " Not checked, because they could not be read: {}.",
+            unchecked.join(", ")
+        ));
+    }
+    if used.is_empty() && unchecked.is_empty() {
+        question.push_str(" Nothing uses it.");
+    }
+    question.push_str(" This cannot be undone");
+    question
+}
+
+pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {
+    match minutes {
+        None => "Never".to_owned(),
+        Some(1) => "1 minute".to_owned(),
+        Some(minutes) => format!("{minutes} minutes"),
+    }
 }
 
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs

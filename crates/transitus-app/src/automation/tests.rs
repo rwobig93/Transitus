@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
+use transitus_core::model::{FolderId, ProtocolConfig, SshSessionConfig};
 use transitus_core::settings::{LockedFields, ProxyMode};
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::ConnectTarget;
@@ -10,7 +11,7 @@ use transitus_script::api::{self, Api, ApiError, CancelToken, ErrorKind, TabKind
 use transitus_script::host::{EngineRegistry, LogStream, MemoryLog, RunRequest, ScriptHost};
 
 use super::*;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol, SessionTree};
 use crate::session::spec::ConnectSpec;
 use crate::session::test_support::{Harness, RecordingTransport};
 use crate::session::transports::{Connector, Launch};
@@ -397,6 +398,42 @@ fn a_button_hook_names_a_library_script_and_starts_it_through_the_app() {
 }
 
 #[test]
+fn the_bar_editor_is_offered_exactly_the_scripts_a_button_hook_accepts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (events, _rx) = mpsc::unbounded_channel();
+    let api = Api::open(
+        dir.path(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(events.clone(), None)),
+    )
+    .expect("api");
+    let library = ScriptLibrary::in_data_dir(dir.path());
+    library.ensure().expect("library");
+    std::fs::create_dir_all(library.root().join("network")).expect("folder");
+    std::fs::write(library.root().join("backup.lua"), "").expect("script");
+    std::fs::write(library.root().join("network").join("audit.lua"), "").expect("nested");
+    std::fs::write(library.root().join("notes.txt"), "").expect("not a script");
+    let scripts = Arc::new(ScriptHost::new(Arc::new(api), EngineRegistry::builtin()));
+    let hooks = LibraryHooks {
+        library: library.clone(),
+        scripts: scripts.clone(),
+        events,
+    };
+    let mut automation = Automation::default();
+    assert!(automation.script_names().is_empty(), "no library yet");
+
+    automation.library = Some(library);
+    automation.scripts = Some(scripts);
+
+    let names = automation.script_names();
+    assert_eq!(names, ["backup.lua", "network/audit.lua"]);
+    for name in &names {
+        assert!(hooks.is_registered(&ScriptHookId(name.clone())), "{name}");
+    }
+    assert!(!hooks.is_registered(&ScriptHookId("notes.txt".to_owned())));
+}
+
+#[test]
 fn a_run_log_is_capped_for_the_panel() {
     let (events, mut rx) = mpsc::unbounded_channel();
     let log = PanelLog {
@@ -477,4 +514,118 @@ fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {
     assert_eq!(served.1, fixture.endpoint);
     assert_ne!(reached.message, strings::SCRIPTS_PYTHON_NEEDS_LOCAL_API);
     assert!(automation.served.get().is_none(), "cleared when stopped");
+}
+
+/// Ticks `tree` until `done` or a deadline, then a while longer so a duplicate report would
+/// have time to arrive, publishing what it reports through `automation` as the app routes it.
+fn pump_tree(tree: &mut SessionTree, automation: &Automation, done: impl Fn() -> bool) {
+    use crate::panels::session_tree::{Action, Message};
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut extra = 15;
+    while extra > 0 {
+        if done() || std::time::Instant::now() > deadline {
+            extra -= 1;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        for action in tree.update(Message::Tick).actions {
+            if let Action::StoreChanged(events) = action {
+                automation.publish_store_change(events);
+            }
+        }
+    }
+}
+
+fn ssh_request(name: &str, folder: FolderId) -> api::CreateSessionRequest {
+    api::CreateSessionRequest {
+        name: name.to_owned(),
+        folder,
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Ssh(SshSessionConfig {
+            host: "10.0.0.1".to_owned(),
+            ..Default::default()
+        }),
+    }
+}
+
+#[tokio::test]
+async fn api_writes_are_published_once_and_another_process_writes_are_published_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut automation = Automation::default();
+    let mut panels = Panels::default();
+    let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
+    let api = automation.api.clone().expect("api");
+    let mut tree = SessionTree::new();
+    tree.open_loaded(dir.path());
+    let mut events = api.events().subscribe();
+
+    let folder = api
+        .store()
+        .create_folder("Lab".into(), None)
+        .expect("folder");
+    let created = api
+        .store()
+        .create_session(ssh_request("api", folder.id))
+        .expect("session");
+    // Another process has a store (and an event stream) of its own.
+    let outside = api::ApiStore::open(
+        dir.path(),
+        api::SessionPolicy::new(LockedFields::default()),
+        api::Events::new(),
+    )
+    .expect("outside store");
+    let scripted = outside
+        .create_session(ssh_request("outside", folder.id))
+        .expect("outside session");
+    // The tree reports the outside session after a tick; the ticks around it are also when the
+    // API's own writes could be wrongly repeated.
+    pump_tree(&mut tree, &automation, || false);
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push(event);
+    }
+
+    assert_eq!(
+        seen,
+        [
+            api::Event::FolderCreated { folder: folder.id },
+            api::Event::SessionCreated {
+                session: created.id
+            },
+            api::Event::SessionCreated {
+                session: scripted.id
+            },
+        ],
+        "each change once: the API's own from the API, the outside one from the tree"
+    );
+}
+
+#[tokio::test]
+async fn a_thousand_store_changes_are_published_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut automation = Automation::default();
+    let mut panels = Panels::default();
+    let _ = automation.open(dir.path(), LockedFields::default(), None, &mut panels);
+    let mut events = automation.api.as_ref().expect("api").events().subscribe();
+
+    let started = std::time::Instant::now();
+    automation.publish_store_change(
+        (0..1_000)
+            .map(|_| api::Event::SessionCreated {
+                session: SessionId::random(),
+            })
+            .collect(),
+    );
+
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // The subscriber was not draining, so it is told how many it missed; the rest are there.
+    let missed = match events.try_recv() {
+        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(missed)) => missed,
+        other => panic!("expected a lag report, got {other:?}"),
+    };
+    let mut kept = 0;
+    while events.try_recv().is_ok() {
+        kept += 1;
+    }
+    assert_eq!(missed + kept, 1_000);
 }

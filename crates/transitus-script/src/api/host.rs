@@ -8,6 +8,7 @@ use transitus_core::model::{ButtonBarId, CredentialRef, SessionId};
 use super::error::ApiError;
 use super::model::{ScreenText, TabId, TabInfo, WaitMatch};
 use super::request::WaitPattern;
+use super::validators::ProfileValidators;
 
 /// The future a [`Host`] operation returns.
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>;
@@ -20,6 +21,12 @@ pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + 
 /// Every operation on a tab that does not exist fails with `NotFound`, and text operations on
 /// a remote display tab fail with `InvalidRequest`.
 pub trait Host: Send + Sync {
+    /// The checks a profile write makes beyond what `transitus-core` can check, the same ones
+    /// the profile editors make. A host that has none keeps the default (core checks only).
+    fn profile_validators(&self) -> ProfileValidators {
+        ProfileValidators::default()
+    }
+
     fn tabs(&self) -> HostFuture<'_, Vec<TabInfo>>;
 
     /// Opens a tab for a saved session and starts connecting; resolves once the tab is open.

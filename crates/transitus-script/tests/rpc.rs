@@ -186,6 +186,14 @@ fn ssh_session(folder: &Value, name: &str) -> Value {
     })
 }
 
+/// A keepalive profile as a caller sends it; the API assigns the id.
+fn keepalive_profile(name: &str) -> Value {
+    json!({
+        "kind": "keepalive", "id": "00000000-0000-0000-0000-000000000000", "name": name,
+        "schema_version": 1, "protocol_keepalive": { "secs": 30, "nanos": 0 },
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owner_drives_the_api_over_the_real_transport() {
     let f = Fixture::start(RpcConfig::default());
@@ -359,6 +367,94 @@ async fn a_scoped_token_is_held_to_its_scopes_by_the_server() {
     assert_eq!(code(escalate), RpcErrorCode::PermissionDenied);
     assert_eq!(f.host.sends.load(Ordering::SeqCst), 0);
     assert_eq!(f.folder_count().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_is_created_read_and_deleted_over_rpc_with_a_profiles_write_token() {
+    let f = Fixture::start(RpcConfig::default());
+    let token = f
+        .auth
+        .issue_scoped(
+            &[Scope::SessionsRead, Scope::ProfilesWrite],
+            Duration::from_secs(60),
+        )
+        .expect("issue");
+    let mut client = RpcClient::connect(&f.endpoint, token.expose())
+        .await
+        .expect("connects");
+    let keepalive = keepalive_profile("Idle");
+
+    let created = client
+        .call(
+            "profiles.create",
+            json!({ "kind": "keepalive", "profile": keepalive }),
+        )
+        .await
+        .expect("create");
+    let read = client
+        .call(
+            "profiles.get",
+            json!({ "kind": "keepalive", "id": created["id"] }),
+        )
+        .await
+        .expect("get");
+    let listed = client
+        .call("profiles.list", json!({ "kind": "keepalive" }))
+        .await
+        .expect("list");
+    let deleted = client
+        .call(
+            "profiles.delete",
+            json!({ "kind": "keepalive", "id": created["id"] }),
+        )
+        .await
+        .expect("delete");
+    let gone = client
+        .call(
+            "profiles.get",
+            json!({ "kind": "keepalive", "id": created["id"] }),
+        )
+        .await;
+
+    assert_eq!(read, created);
+    assert_eq!(listed, json!([{ "id": created["id"], "name": "Idle" }]));
+    assert_eq!(deleted, json!({ "reassigned": 0 }));
+    assert_eq!(code(gone), RpcErrorCode::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_writes_need_the_profiles_write_scope() {
+    let f = Fixture::start(RpcConfig::default());
+    let read_only = f
+        .auth
+        .issue_scoped(
+            &[Scope::SessionsRead, Scope::SessionsWrite],
+            Duration::from_secs(60),
+        )
+        .expect("issue");
+    let mut client = RpcClient::connect(&f.endpoint, read_only.expose())
+        .await
+        .expect("connects");
+
+    let create = client
+        .call(
+            "profiles.create",
+            json!({ "kind": "keepalive", "profile": keepalive_profile("x") }),
+        )
+        .await;
+    let default = client
+        .call("profiles.set_default", json!({ "kind": "color" }))
+        .await;
+
+    let err = create.expect_err("denied");
+    assert_eq!(err.code(), Some(RpcErrorCode::PermissionDenied));
+    assert!(err.to_string().contains("profiles:write"), "{err}");
+    assert_eq!(code(default), RpcErrorCode::PermissionDenied);
+    let listed = client
+        .call("profiles.list", json!({ "kind": "color" }))
+        .await
+        .expect("reading profiles needs sessions:read only");
+    assert_eq!(listed, json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

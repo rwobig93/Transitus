@@ -52,6 +52,9 @@ pub enum SshWarning {
     /// Trusted X11 forwarding was requested: the remote host gets full access to the local X
     /// server for the life of the connection.
     X11TrustedForwardingEnabled,
+    /// Trusted X11 forwarding was requested but the user did not allow it (or did not answer
+    /// in time); the session runs without X11.
+    X11TrustedNotAllowed,
     /// The server refused the `x11-req` (for example `X11Forwarding no` in `sshd_config`).
     X11ForwardingRefused,
     /// A forwarded X11 connection was closed without relaying (wrong cookie, malformed setup,

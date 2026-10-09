@@ -28,7 +28,8 @@ pub use keepalive_profile::{
 pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyRef, ProxyRefError, SocksVersion};
 pub use resolve::{ProfileResolver, resolve};
 pub use session::{
-    ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpSmartCardShare,
+    ClipboardSharing, RdpChannelGate, RdpChannelSettings, RdpDriveShare, RdpMonitorChoice,
+    RdpMonitorChoiceError, RdpSmartCardShare,
 };
 pub use session::{
     DataBits, FlowControl, Folder, FolderId, Parity, ProtocolConfig,
@@ -39,8 +40,8 @@ pub use session::{
 pub use session::{VncClipboard, VncScaleMode, VncSecurityPreference};
 pub use ssh_config_profile::{SshConfigProfile, SshConfigProfileId};
 pub use ssh_options::{
-    InlineAlgorithms, PortForwardSpec, SmartCardKeyChoice, SpecError, SshSessionOptions, X11Mode,
-    X11Settings,
+    ForwardingFeature, InlineAlgorithms, PortForwardSpec, SmartCardKeyChoice, SpecError,
+    SshForwardingGate, SshSessionOptions, X11Mode, X11Settings,
 };
 pub use terminal_settings::{SessionLogging, TerminalSettings};
 
@@ -55,6 +56,23 @@ macro_rules! id_type {
         )]
         #[serde(transparent)]
         pub struct $name(pub ::uuid::Uuid);
+
+        // Inline, so a profile's `id` is a plain UUID string and its schema defines no type of
+        // its own next to the API's own id types.
+        #[cfg(feature = "jsonschema")]
+        impl ::schemars::JsonSchema for $name {
+            fn inline_schema() -> bool {
+                true
+            }
+
+            fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                stringify!($name).into()
+            }
+
+            fn json_schema(_: &mut ::schemars::SchemaGenerator) -> ::schemars::Schema {
+                ::schemars::json_schema!({ "type": "string", "format": "uuid" })
+            }
+        }
 
         impl $name {
             /// Generates a new random id.

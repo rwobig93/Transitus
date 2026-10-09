@@ -4,22 +4,27 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iced::window;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod, SshSessionConfig,
-    TerminalSettings, VncDisplaySettings, VncSecurityPreference, VncSessionConfig,
+    CredentialRef, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
+    SshSessionConfig, TerminalSettings, VncDisplaySettings, VncSecurityPreference,
+    VncSessionConfig,
 };
 use transitus_core::settings::{ProxyMode, WindowMode};
+use transitus_core::storage::TypedStore;
 use transitus_rfb::pixel_format::PixelFormat;
 use transitus_rfb::security::vnc_auth_response;
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::BoxFuture;
+use transitus_ssh::jump::ChainConnector;
 use transitus_ssh::prompt::{AuthPrompter, PromptRequest, PromptResponse};
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::verifier::PinnedHostKeys;
@@ -27,14 +32,17 @@ use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
 use super::connect::VncTarget;
 use super::tab::{TabState, VncTab};
-use super::{ConnectEnv, Message, VncSessions};
+use super::{ConnectEnv, Message, VncKey, VncSessions};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::rdp_session::RdpKey;
+use crate::session::spec::SessionKey;
 use crate::session::test_support::{SSH_PASSWORD, SshServer, bounded, policy};
 use crate::session::transports::{
     AuthFactory, AuthSources, ConnectEnv as SshEnv, Connector, SerialPorts, SystemConnector,
 };
 use crate::strings;
 use crate::window_modes::WindowModes;
-use crate::workspace::TabId;
+use crate::workspace::{self, Content, TabId};
 
 const VNC_PASSWORD: &str = "hunter2";
 const CHALLENGE: [u8; 16] = [0x42; 16];
@@ -207,7 +215,8 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
     );
     let store: HashMap<SessionId, Session> =
         [(jump.id, jump.clone()), (target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
 
     // The terminal sessions' real chain connector: pinned host key, prompted password.
     let system = SystemConnector {
@@ -218,11 +227,13 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
                 vault: None,
+                unlock: None,
                 counters: Arc::new(transitus_ssh::fido::MemoryCounterStore::new()),
                 pkcs11_module: None,
             },
             serial_ports: SerialPorts::Fake(FakeBackend::new()),
             chain_probe: ResourceProbe::new(),
+            rules: Default::default(),
         },
     };
     let chains = |username: &str| Connector::chain_connector(&system, username);
@@ -230,6 +241,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         data_dir: Some(dir.path()),
         vault: Some(Arc::new(Mutex::new(vault))),
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &chains,
     };
@@ -307,12 +319,14 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
     let no_chains = |_: &str| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &no_chains,
     };
@@ -359,12 +373,14 @@ async fn open_focus_tab(
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
     let no_chains = |_: &str| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &no_chains,
     };
@@ -497,23 +513,44 @@ async fn a_focused_vnc_display_claims_the_keyboard_from_a_terminal_in_another_ti
 }
 
 /// 7-6: an RFB server (security None) whose 32x16 desktop has pixels encoding their position,
-/// painted once; the pointer positions the client sends arrive on the receiver.
+/// painted once for every connection; the pointer positions the clients send arrive on the
+/// receiver.
 async fn position_server() -> (SocketAddr, mpsc::UnboundedReceiver<(u16, u16)>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let (pointer, pointer_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let Ok((mut io, _)) = listener.accept().await else {
-            return;
-        };
-        let _ = serve_positions(&mut io, &pointer).await;
+        while let Ok((mut io, _)) = listener.accept().await {
+            let pointer = pointer.clone();
+            tokio::spawn(async move {
+                let _ = serve_positions(&mut io, &pointer, None).await;
+            });
+        }
     });
     (addr, pointer_rx)
+}
+
+/// The same server, reporting the key events (pressed, keysym) the clients send.
+async fn key_server() -> (SocketAddr, mpsc::UnboundedReceiver<(bool, u32)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (keys, keys_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut io, _)) = listener.accept().await {
+            let keys = keys.clone();
+            tokio::spawn(async move {
+                let (pointer, _unused) = mpsc::unbounded_channel();
+                let _ = serve_positions(&mut io, &pointer, Some(&keys)).await;
+            });
+        }
+    });
+    (addr, keys_rx)
 }
 
 async fn serve_positions(
     io: &mut TcpStream,
     pointer: &mpsc::UnboundedSender<(u16, u16)>,
+    keys: Option<&mpsc::UnboundedSender<(bool, u32)>>,
 ) -> std::io::Result<()> {
     io.write_all(b"RFB 003.008\n").await?;
     let mut greeting = [0u8; 12];
@@ -552,8 +589,13 @@ async fn serve_positions(
                 io.read_exact(&mut rest).await?;
             }
             4 => {
-                let mut rest = [0u8; 7];
-                io.read_exact(&mut rest).await?;
+                let down = io.read_u8().await? != 0;
+                let mut padding = [0u8; 2];
+                io.read_exact(&mut padding).await?;
+                let keysym = io.read_u32().await?;
+                if let Some(keys) = keys {
+                    let _ = keys.send((down, keysym));
+                }
             }
             5 => {
                 let _buttons = io.read_u8().await?;
@@ -590,12 +632,14 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         }),
     );
     let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
-    let resolved = VncTarget::from_session(&target, &store, &ProxyMode::System).expect("VNC");
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
     let no_chains = |_: &str| None;
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
         proxy: &ProxyMode::System,
+        locked_proxy: false,
         forbid_changed_identity_update: false,
         chains: &no_chains,
     };
@@ -739,4 +783,458 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         &mut windows,
     );
     assert!(vnc.monitors.group_of(tab).is_none());
+}
+
+// ---- Restored layouts: the saved tabs reconnect in place ----
+
+/// A data directory holding a vault with the VNC password and the saved sessions.
+struct Data {
+    dir: tempfile::TempDir,
+    vault: Arc<Mutex<Vault>>,
+    credential: CredentialRef,
+    proxy: ProxyMode,
+}
+
+impl Data {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kek = MasterPasswordKek::new(Secret::new("vault pass".to_owned())).expect("kek");
+        let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new(VNC_PASSWORD.to_owned())));
+        vault.put_entry(&entry).expect("store the password");
+        Self {
+            dir,
+            vault: Arc::new(Mutex::new(vault)),
+            credential: entry.id,
+            proxy: ProxyMode::System,
+        }
+    }
+
+    fn save(&self, session: &Session) {
+        TypedStore::<Session>::open(self.dir.path(), 3)
+            .expect("session store")
+            .save(session)
+            .expect("save the session");
+    }
+
+    fn env<'a>(&'a self, chains: &'a dyn Fn(&str) -> Option<ChainConnector>) -> ConnectEnv<'a> {
+        ConnectEnv {
+            data_dir: Some(self.dir.path()),
+            vault: Some(self.vault.clone()),
+            proxy: &self.proxy,
+            locked_proxy: false,
+            forbid_changed_identity_update: false,
+            chains,
+        }
+    }
+}
+
+fn vnc_session(name: &str, port: u16, credential: Option<CredentialRef>) -> Session {
+    session(
+        name,
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port,
+            display: VncDisplaySettings {
+                security: VncSecurityPreference::VncAuth,
+                ..VncDisplaySettings::default()
+            },
+            credential,
+            proxy: None,
+        }),
+    )
+}
+
+fn quick_key(port: u16) -> String {
+    VncKey::Quick {
+        host: "127.0.0.1".into(),
+        port,
+    }
+    .to_string()
+}
+
+/// Saves a layout of VNC placeholder tabs with the given titles and session keys, as a run
+/// that ended with those tabs open leaves it.
+fn save_layout(config: &Path, tabs: &[(&str, String)]) {
+    let mut windows = windows();
+    windows.load_persisted(config);
+    for (title, key) in tabs {
+        let content = Content::Placeholder {
+            kind: super::tab::KIND.into(),
+        };
+        let _ = windows.open_session(*title, Some(key.clone()), content);
+    }
+}
+
+/// The next run: the saved layout in `config` accepted, its tabs not yet reconnected.
+fn relaunched(config: &Path) -> (WindowModes, window::Id) {
+    let mut windows = windows();
+    windows.load_persisted(config);
+    let main = windows.main_window();
+    let workspace = windows.workspace_mut(main).expect("main workspace");
+    let _ = workspace.update(workspace::Message::RestoreAccepted);
+    assert!(
+        workspace
+            .take_events()
+            .contains(&workspace::Event::LayoutRestored)
+    );
+    (windows, main)
+}
+
+/// The title and session key of every tab of `window`, in order.
+fn tab_keys(windows: &WindowModes, window: window::Id) -> Vec<(String, Option<String>)> {
+    let workspace = windows.workspace(window).expect("workspace");
+    workspace
+        .tabs()
+        .map(|tab| (tab.title().to_owned(), tab.session().map(str::to_owned)))
+        .collect()
+}
+
+fn tab_ids(windows: &WindowModes, window: window::Id) -> Vec<TabId> {
+    let workspace = windows.workspace(window).expect("workspace");
+    workspace.tabs().map(|tab| tab.id()).collect()
+}
+
+fn is_placeholder(windows: &WindowModes, window: window::Id, tab: TabId) -> bool {
+    let workspace = windows.workspace(window).expect("workspace");
+    workspace.tabs().any(|candidate| {
+        candidate.id() == tab
+            && matches!(candidate.content(), Content::Placeholder { kind } if kind == super::tab::KIND)
+    })
+}
+
+#[test]
+fn a_vnc_key_round_trips_and_malformed_keys_are_rejected() {
+    let id = SessionId::random();
+    let quick = VncKey::Quick {
+        host: "kvm.lan".into(),
+        port: 5901,
+    };
+    let keys = [
+        VncKey::Saved(id),
+        quick.clone(),
+        VncKey::Quick {
+            host: "2001:db8::1".into(),
+            port: 5900,
+        },
+    ];
+    for key in keys {
+        assert_eq!(key.to_string().parse::<VncKey>(), Ok(key.clone()), "{key}");
+    }
+    assert_eq!(VncKey::Saved(id).to_string(), format!("vnc:saved:{}", id.0));
+
+    for bad in [
+        "",
+        "vnc:",
+        "vnc:saved:",
+        "vnc:saved:not-a-uuid",
+        "vnc:quick:",
+        "vnc:quick:kvm.lan",
+        "vnc:quick::5900",
+        "vnc:quick:kvm.lan:0",
+        "vnc:quick:kvm.lan:65536",
+        "vnc:quick:kvm.lan:vnc",
+        "vnc:other:kvm.lan:5900",
+        "rdp:quick:kvm.lan:5900",
+        "quick:vnc:kvm.lan:5900",
+        &id.0.to_string(),
+    ] {
+        assert!(bad.parse::<VncKey>().is_err(), "{bad:?}");
+    }
+
+    // The terminal and RDP integrations skip a VNC tab on a restore.
+    for key in [VncKey::Saved(id).to_string(), quick.to_string()] {
+        assert!(key.parse::<SessionKey>().is_err(), "{key}");
+        assert!(key.parse::<RdpKey>().is_err(), "{key}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_layout_holds_the_keys_and_restoring_reconnects_the_tabs_in_place() {
+    let data = Data::new();
+    let (saved_addr, _closed) = fake_vnc_server().await;
+    let (quick_addr, _pointer) = position_server().await;
+    let saved = vnc_session("desktop", saved_addr.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let config = tempfile::tempdir().expect("tempdir");
+
+    // The first run opens a saved session and a quick connect.
+    let before = {
+        let mut windows = windows();
+        windows.load_persisted(config.path());
+        let mut vnc = VncSessions::default();
+        let _ = vnc
+            .connect_saved(saved.id, &env, &mut windows)
+            .expect("VNC");
+        let request = QuickConnect {
+            protocol: QuickProtocol::Vnc,
+            host: "127.0.0.1".into(),
+            port: quick_addr.port(),
+        };
+        let _ = vnc
+            .connect_quick(&request, &env, &mut windows)
+            .expect("VNC");
+        tab_keys(&windows, windows.main_window())
+    };
+    assert_eq!(
+        before,
+        [
+            (
+                "desktop".to_owned(),
+                Some(VncKey::Saved(saved.id).to_string())
+            ),
+            (
+                format!("127.0.0.1:{}", quick_addr.port()),
+                Some(quick_key(quick_addr.port()))
+            ),
+        ]
+    );
+    // The layout file names the sessions, never a credential.
+    let layout: String = std::fs::read_dir(config.path())
+        .expect("config dir")
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+        .collect();
+    for (_, key) in &before {
+        assert!(layout.contains(key.as_deref().expect("a key")), "{layout}");
+    }
+    assert!(layout.contains("\"vnc\""), "{layout}");
+    assert!(!layout.contains(VNC_PASSWORD), "{layout}");
+
+    let (mut windows, main) = relaunched(config.path());
+    let tabs = tab_ids(&windows, main);
+    assert_eq!(tabs.len(), 2);
+    assert!(tabs.iter().all(|tab| is_placeholder(&windows, main, *tab)));
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+
+    let restored = vnc.restore(main, &env, &mut windows);
+    assert!(restored.notices.is_empty(), "{:?}", restored.notices);
+
+    // The same tabs, in the same places, now with a display each.
+    assert_eq!(tab_ids(&windows, main), tabs);
+    assert_eq!(tab_keys(&windows, main), before);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        tabs.iter()
+            .all(|tab| state(windows, *tab) == TabState::Connected)
+    })
+    .await;
+}
+
+#[test]
+fn a_restored_tab_whose_session_cannot_be_connected_stays_a_placeholder_with_a_notice() {
+    let data = Data::new();
+    let now_ssh = session("now ssh", ProtocolConfig::Ssh(SshSessionConfig::default()));
+    data.save(&now_ssh);
+    let mut jumpy = vnc_session("jumpy", 5900, None);
+    if let ProtocolConfig::Vnc(config) = &mut jumpy.protocol {
+        config.proxy = Some(ProxyRef::Session(SessionId::random()));
+    }
+    data.save(&jumpy);
+    let config = tempfile::tempdir().expect("tempdir");
+    save_layout(
+        config.path(),
+        &[
+            ("gone", VncKey::Saved(SessionId::random()).to_string()),
+            ("now ssh", VncKey::Saved(now_ssh.id).to_string()),
+            ("jumpy", VncKey::Saved(jumpy.id).to_string()),
+            ("garbled", "vnc:saved:garbage".to_owned()),
+        ],
+    );
+    let (mut windows, main) = relaunched(config.path());
+    let tabs = tab_ids(&windows, main);
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut vnc = VncSessions::default();
+
+    let restored = vnc.restore(main, &env, &mut windows);
+
+    assert_eq!(restored.notices.len(), 3, "{:?}", restored.notices);
+    assert_eq!(restored.notices[0], strings::vnc_restore_missing("gone"));
+    assert_eq!(restored.notices[1], strings::vnc_restore_missing("now ssh"));
+    assert!(
+        restored.notices[2].starts_with("The VNC tab \"jumpy\" was not reconnected: "),
+        "{:?}",
+        restored.notices
+    );
+    assert_ne!(restored.notices[2], strings::vnc_restore_missing("jumpy"));
+    assert_eq!(tab_ids(&windows, main), tabs);
+    assert!(tabs.iter().all(|tab| is_placeholder(&windows, main, *tab)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_restored_tabs_ask_for_their_passwords_separately() {
+    let (first, _first_closed) = fake_vnc_server().await;
+    let (second, _second_closed) = fake_vnc_server().await;
+    let config = tempfile::tempdir().expect("tempdir");
+    save_layout(
+        config.path(),
+        &[
+            ("one", quick_key(first.port())),
+            ("two", quick_key(second.port())),
+        ],
+    );
+    let (mut windows, main) = relaunched(config.path());
+    let tabs = tab_ids(&windows, main);
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        chains: &no_chains,
+    };
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+
+    let restored = vnc.restore(main, &env, &mut windows);
+    assert!(restored.notices.is_empty(), "{:?}", restored.notices);
+
+    // Both servers need a password nobody stored: no tab connects silently, and each one shows
+    // its own question.
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        tabs.iter()
+            .all(|tab| matches!(state(windows, *tab), TabState::Closed { .. }))
+    })
+    .await;
+    for tab in tabs {
+        let (_, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        assert!(vnc_tab.asks_for_password());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_restored_tab_frees_it_and_its_connection() {
+    let data = Data::new();
+    let (addr, mut closed) = fake_vnc_server().await;
+    let saved = vnc_session("desktop", addr.port(), Some(data.credential));
+    data.save(&saved);
+    let config = tempfile::tempdir().expect("tempdir");
+    save_layout(
+        config.path(),
+        &[("desktop", VncKey::Saved(saved.id).to_string())],
+    );
+    let (mut windows, main) = relaunched(config.path());
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let restored = vnc.restore(main, &env, &mut windows);
+    assert!(restored.notices.is_empty(), "{:?}", restored.notices);
+    let tab = only_tab(&windows);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+    assert_eq!(windows.live_tracker().live(), 1);
+
+    let workspace = windows.workspace_mut(main).expect("main workspace");
+    assert!(workspace.close_tab(tab));
+
+    assert_eq!(windows.live_tracker().live(), 0, "the tab was freed");
+    bounded(closed.recv())
+        .await
+        .expect("the server saw the close");
+}
+
+/// Text and key tokens sent to a VNC tab reach the server as key events, but only once the tab
+/// is connected, and characters with no key are counted instead of typed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_connected() {
+    use transitus_core::button_bar::{KeyToken, Piece};
+
+    use super::input::Refusal;
+    use crate::panels::command_panel::OpenTabs;
+    use crate::panels::send_sink::{SendSink, SendTabs, TabKind};
+    use crate::session::Sessions;
+
+    let (addr, mut keys) = key_server().await;
+    let no_chains = |_: &str| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        chains: &no_chains,
+    };
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let target = session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+            display: VncDisplaySettings::default(),
+            credential: None,
+            proxy: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
+    let _ = vnc.open(resolved, &env, &mut windows);
+    let tab = only_tab(&windows);
+    let sessions = Sessions::new(policy());
+    let pieces = [Piece::Text("ls\n".into()), Piece::Key(KeyToken::Ctrl('c'))];
+
+    {
+        let tabs = SendTabs::new(&windows, &sessions);
+        assert_eq!(tabs.kind(tab), Some(TabKind::Vnc));
+        assert_eq!(
+            tabs.type_pieces(tab, &pieces),
+            Err(Refusal::NotConnected),
+            "a tab that is still connecting is never typed into"
+        );
+        let open = OpenTabs::collect(&windows, &sessions);
+        assert_eq!(open.rows.len(), 1);
+        assert_eq!(open.rows[0].kind, TabKind::Vnc);
+        assert_eq!(open.rows[0].blocked, Some(Refusal::NotConnected));
+        assert!(open.context.window_tabs.is_empty(), "it is no target yet");
+    }
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+
+    let open = OpenTabs::collect(&windows, &sessions);
+    assert_eq!(open.rows[0].blocked, None);
+    assert_eq!(open.context.window_tabs, [tab]);
+    assert_eq!(open.context.view_tabs, [tab]);
+    assert_eq!(open.context.current, Some(tab));
+    assert_eq!(
+        open.context.saved_sessions,
+        [(tab, target.id)],
+        "a group finds the tab by its saved session"
+    );
+    let tabs = SendTabs::new(&windows, &sessions);
+    assert_eq!(tabs.type_pieces(tab, &pieces), Ok(0));
+    let (l, s, enter, control, c) = (0x6c, 0x73, 0xFF0D, 0xFFE3, 0x63);
+    for expected in [
+        (true, l),
+        (false, l),
+        (true, s),
+        (false, s),
+        (true, enter),
+        (false, enter),
+        (true, control),
+        (true, c),
+        (false, c),
+        (false, control),
+    ] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
+
+    let odd = [Piece::Text("a\u{1}b\u{1F600}".into())];
+    assert_eq!(
+        tabs.type_pieces(tab, &odd),
+        Ok(2),
+        "two characters have no key"
+    );
+    for expected in [(true, 0x61), (false, 0x61), (true, 0x62), (false, 0x62)] {
+        assert_eq!(bounded(keys.recv()).await, Some(expected));
+    }
 }

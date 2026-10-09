@@ -10,17 +10,19 @@
 //!   backend sends the tree), after a bounded look at the tree ([`TreeScan`]) that refuses one
 //!   that is too big or too deep and reports the links it leaves out.
 //!
-//! The typed path reaches the server inside a shell command line; the SCP backend quotes it
-//! (`scp::wire::quote_path`). Here it is only checked to be one plain line of text of sane
-//! length, and the name a download is saved under goes through the same sanitizer as every name
-//! from a server, so it can never leave the chosen local folder.
+//! The typed path reaches the server inside a shell command line; the SCP backend quotes it for
+//! the server's shell, or refuses it when that shell is not POSIX
+//! (`scp::wire::RemoteShell::quote`). Here it is only checked to be one plain line of text of
+//! sane length, and the name a download is saved under goes through the same sanitizer as every
+//! name from a server, so it can never leave the chosen local folder (the backend checks the
+//! whole local target again before it writes).
 
 use std::path::{Path, PathBuf};
 
 use transitus_ssh::scp::wire::validate_name;
 use transitus_ssh::sftp::PlanSkip;
 use transitus_ssh::transfer::paths::{
-    check_local_target, display_safe, remote_file_name, remote_join, sanitize_component,
+    display_safe, remote_file_name, remote_join, sanitize_component,
 };
 use transitus_ssh::transfer::{TransferOptions, TransferProtocol, TransferRequest};
 
@@ -81,7 +83,6 @@ impl RemotePath {
         let name =
             remote_file_name(&self.0).ok_or_else(|| strings::SFTP_TYPED_NO_NAME.to_owned())?;
         let target = local_dir.join(sanitize_component(name).map_err(|err| err.to_string())?);
-        check_local_target(&target).map_err(|err| err.to_string())?;
         Ok(
             TransferRequest::download(TransferProtocol::Scp, self.0.as_str(), target)
                 .with_options(options),
@@ -358,13 +359,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_folder_that_is_too_big_or_too_deep_is_refused_whole() {
+    async fn a_folder_of_exactly_the_entry_limit_is_sent_and_one_more_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let wide = dir.path().join("wide");
-        std::fs::create_dir(&wide).unwrap();
-        for n in 0..=MAX_TREE_ENTRIES {
-            std::fs::write(wide.join(format!("f{n}")), b"").unwrap();
+        // Folders count as entries too: one folder plus its files make up the limit.
+        std::fs::create_dir_all(wide.join("sub")).unwrap();
+        for n in 1..MAX_TREE_ENTRIES {
+            let parent = if n % 2 == 0 {
+                wide.join("sub")
+            } else {
+                wide.clone()
+            };
+            std::fs::write(parent.join(format!("f{n}")), b"x").unwrap();
         }
+
+        let planned = path("/up")
+            .upload(vec![wide.clone()], TransferOptions::default())
+            .await;
+        let [request] = planned.requests.as_slice() else {
+            panic!("sent whole: {:?}", planned.skipped);
+        };
+        assert_eq!(request.bytes_total, Some(MAX_TREE_ENTRIES as u64 - 1));
+
+        std::fs::write(wide.join("one-more"), b"").unwrap();
+        let planned = path("/up")
+            .upload(vec![wide], TransferOptions::default())
+            .await;
+        assert!(planned.requests.is_empty(), "{:?}", planned.requests);
+        assert!(planned.skipped[0].reason.contains("10000"));
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_too_deep_is_refused_whole() {
+        let dir = tempfile::tempdir().unwrap();
         let mut deep = dir.path().join("deep");
         for _ in 0..=MAX_TREE_DEPTH {
             deep.push("d");
@@ -372,17 +399,13 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
 
         let planned = path("/up")
-            .upload(
-                vec![wide, dir.path().join("deep")],
-                TransferOptions::default(),
-            )
+            .upload(vec![dir.path().join("deep")], TransferOptions::default())
             .await;
 
         assert!(planned.requests.is_empty(), "{:?}", planned.requests);
-        let [wide, deep] = planned.skipped.as_slice() else {
-            panic!("both left out: {:?}", planned.skipped);
+        let [deep] = planned.skipped.as_slice() else {
+            panic!("left out: {:?}", planned.skipped);
         };
-        assert!(wide.reason.contains("10000"), "{}", wide.reason);
         assert!(deep.reason.contains("32"), "{}", deep.reason);
     }
 

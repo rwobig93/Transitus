@@ -280,6 +280,59 @@ async fn scp_interoperates_with_openssh_scp() {
         b"odd"
     );
 
+    // 3b. Glob characters are literal for OpenSSH's `scp`: the existence check, the conflict
+    //     policy and a download all see exactly the named file, not a pattern match or an
+    //     escaped name.
+    let globbed = format!("{work}/photo[1] *?.jpg");
+    remote(
+        &client,
+        &format!("printf original > '{globbed}' && printf decoy > '{work}/photo1 ab.jpg'"),
+    )
+    .await;
+    std::fs::write(local.path().join("new.jpg"), b"replacement").unwrap();
+    let refused = finish(
+        &queue,
+        TransferRequest::upload(
+            TransferProtocol::Scp,
+            local.path().join("new.jpg"),
+            globbed.clone(),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(&refused.state, TransferState::Failed(why) if why.contains("already exists")),
+        "{refused:?}"
+    );
+    let skipped = finish(
+        &queue,
+        TransferRequest::upload(
+            TransferProtocol::Scp,
+            local.path().join("new.jpg"),
+            globbed.clone(),
+        )
+        .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Skip)),
+    )
+    .await;
+    assert_eq!(skipped.state, TransferState::Skipped, "{skipped:?}");
+    let job = finish(
+        &queue,
+        TransferRequest::download(
+            TransferProtocol::Scp,
+            globbed.clone(),
+            local.path().join("photo.jpg"),
+        ),
+    )
+    .await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(local.path().join("photo.jpg")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        remote(&client, &format!("cat '{globbed}'")).await,
+        "original"
+    );
+
     // 4. A tree with `-p`: sizes and modification times survive the round trip through
     //    OpenSSH in both directions.
     let tree = local.path().join("tree");
@@ -383,6 +436,6 @@ async fn scp_interoperates_with_openssh_scp() {
     }
 
     // The script downloads `data.bin`, `tree` and `big.bin` with the real scp; leave them.
-    remote(&client, &format!("rm -f '{work}'/it*")).await;
+    remote(&client, &format!("rm -f '{work}'/it* '{work}'/photo*")).await;
     client.disconnect().await.expect("disconnect");
 }

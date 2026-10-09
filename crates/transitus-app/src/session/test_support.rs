@@ -444,7 +444,8 @@ impl russh::server::Handler for ServerHandler {
         Ok(())
     }
 
-    /// Runs `scp -t` / `scp -f` against the SCP root; any other command is refused.
+    /// Runs `scp -t` / `scp -f` (and the client's shell check, as a POSIX shell) against the
+    /// SCP root; any other command is refused.
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -456,7 +457,7 @@ impl russh::server::Handler for ServerHandler {
         let stream = self
             .channels
             .remove(&channel)
-            .filter(|_| command.starts_with("scp "));
+            .filter(|_| ScpServer::handles(&command));
         let Some(stream) = stream else {
             session.channel_failure(channel)?;
             return Ok(());

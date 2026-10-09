@@ -11,13 +11,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::wire::{
     Ack, AckDecoder, CommandFlags, Record, SinkDecoder, SinkEvent, SinkLimits, SinkRequest, Times,
-    display_safe, sink_command, source_command, validate_name,
+    display_safe, validate_name,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
-    RemoteExit, ScpConnector, ScpOptions, ScpPipe, exit_failure, explain, hang_up, or_cancel,
-    wait_exit,
+    RemoteExit, ScpOptions, ScpPipe, Server, exit_failure, explain, hang_up, or_cancel, wait_exit,
 };
 use crate::BoxFuture;
 use crate::transfer::paths::{self, remote_file_name, remote_parent};
@@ -190,7 +189,7 @@ fn to_times(mtime: SystemTime) -> Option<Times> {
 /// Uploads `job.local_path` to `job.remote_path`: a file becomes that remote file, a directory
 /// (with [`ScpOptions::recursive`]) that remote directory.
 pub(super) async fn upload(
-    connector: &dyn ScpConnector,
+    server: Server<'_>,
     options: &ScpOptions,
     job: &TransferJob,
     ctx: &TransferContext,
@@ -224,19 +223,16 @@ pub(super) async fn upload(
     };
     ctx.progress.set_total(plan.total);
 
-    if let Some(outcome) = check_destination(connector, job, &plan, meta.len()).await? {
+    if let Some(outcome) = check_destination(server, job, &plan, meta.len()).await? {
         return Ok(outcome);
     }
 
-    let command = sink_command(
-        &parent,
-        CommandFlags {
-            recursive: plan.is_tree,
-            preserve_times: options.preserve_times,
-            target_is_directory: options.target_is_directory,
-        },
-    )?;
-    let pipe = connector.open(&command).await?;
+    let flags = CommandFlags {
+        recursive: plan.is_tree,
+        preserve_times: options.preserve_times,
+        target_is_directory: options.target_is_directory,
+    };
+    let pipe = or_cancel(ctx, server.sink(&parent, flags)).await??;
     let mut sender = Sender::new(pipe, options, ctx);
     let result = sender.run(&plan).await;
     if result.is_err() {
@@ -257,7 +253,7 @@ enum Remote {
 
 /// Applies the [`ConflictPolicy`]: `Ok(Some(outcome))` ends the job, `Ok(None)` goes on.
 async fn check_destination(
-    connector: &dyn ScpConnector,
+    server: Server<'_>,
     job: &TransferJob,
     plan: &Plan,
     file_size: u64,
@@ -267,7 +263,7 @@ async fn check_destination(
         return Ok(None);
     }
     let shown = display_safe(&job.remote_path);
-    let remote = probe(connector, &job.remote_path).await;
+    let remote = probe(server, &job.remote_path).await;
     match (remote, plan.is_tree) {
         (Remote::Missing, _) => Ok(None),
         (Remote::Unknown(reason), _) => Err(TransferError::Other(format!(
@@ -292,7 +288,7 @@ async fn check_destination(
 
 /// Asks the server about `path` with a short `scp -f -r`: the first thing a source sends is
 /// the header (or an error message), which is all that is needed.
-async fn probe(connector: &dyn ScpConnector, path: &str) -> Remote {
+async fn probe(server: Server<'_>, path: &str) -> Remote {
     let Some(name) = remote_file_name(path) else {
         return Remote::Unknown("no file name".into());
     };
@@ -300,12 +296,8 @@ async fn probe(connector: &dyn ScpConnector, path: &str) -> Remote {
         recursive: true,
         ..CommandFlags::default()
     };
-    let command = match source_command(path, flags) {
-        Ok(command) => command,
-        Err(err) => return Remote::Unknown(err.to_string()),
-    };
     let asked = async {
-        let mut pipe = match connector.open(&command).await {
+        let mut pipe = match server.source(path, flags).await {
             Ok(pipe) => pipe,
             Err(err) => return Remote::Unknown(err.to_string()),
         };

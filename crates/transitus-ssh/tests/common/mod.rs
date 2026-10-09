@@ -436,7 +436,7 @@ impl russh::server::Handler for FixtureHandler {
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.log(format!("exec:{command}"));
-        if command.starts_with("scp ")
+        if scp_server::ScpServer::handles(&command)
             && let Some(server) = self.behavior.scp.clone()
         {
             let Some(stream) = self.channels.remove(&channel) else {

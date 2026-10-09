@@ -98,7 +98,8 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 | Download | Type the path of a file or folder, for example `/flash/config` or `flash:/startup.cfg`, then choose **Download to the local folder**. It is saved in the folder shown in **This computer** under the last part of the path. A folder is copied with everything below it |
 | Upload | Type the folder to upload into, select an item in **This computer**, then choose **Upload selection**. Or drag the item onto the server side, or drop files from your file manager onto the window |
 
-- `~`, `$VARIABLES` and `*` are not expanded: the path is taken literally, and the server receives it quoted, so spaces, quotes, `;` and `$(...)` in a name are plain characters
+- `~`, `$VARIABLES`, `*`, `?` and `[...]` are not expanded: the path names exactly one file or folder. The server's shell receives it quoted, so spaces, quotes, `;` and `$(...)` in a name are plain characters
+- Quoting is only safe with a Unix (POSIX) shell. Before the first path that needs quoting, Transitus runs one harmless `printf` command to check the server's shell. If the shell is anything else, such as Windows `cmd` or PowerShell, or the device has no shell, a path that needs quoting is refused and nothing is sent: there a path may only use letters, digits and `_ - . / : + = @`, and must start with a letter, `/`, `_` or `.`. Names of files inside an uploaded folder are not affected: they travel inside SCP, not on the command line
 - A path cannot be empty, contain a line break or another control character, or be longer than 4096 bytes. Spaces around it are ignored. A bad path shows its reason and nothing is sent
 - A path with no usable file name to save under (the root `/`, one ending in `..` or `.`, or a drive letter such as `C:`) is refused
 - A folder to upload may hold up to 10,000 files and folders and be 32 levels deep. A bigger one is refused: send it in parts. Symbolic links and special files inside it are left out, and a notice says which
@@ -114,6 +115,7 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 | "SFTP is not available on this server" | The server does not offer the `sftp` subsystem and the session's **File transfer** is **SFTP** | Choose **SCP** or **SFTP, SCP when there is no SFTP** for that session |
 | "Type the path on the server first" or "A path cannot contain control characters or line breaks" | The typed remote path (servers without SFTP) is empty or not one plain line | Type or fix the path |
 | "Cannot open the folder: ..." | No permission, or the folder is gone | Pick another folder |
+| Transfer `Failed: ... the server's shell is not a POSIX shell ...` | An SCP path needs quoting (a space, a quote, `&`, `%`, a letter outside A-Z, a leading digit) and the server runs Windows `cmd` or PowerShell, or has no shell | Use a path made only of the plain characters listed in [SCP](#servers-without-sftp-typed-paths). To upload a file with such a name, upload it into a plain folder with **Replace it**: then only the folder is on the command line |
 | Transfer `Failed: ... already exists` | The conflict choice is **Stop with an error** | Choose **Skip**, **Replace** or **Resume** and retry |
 | "Select a file or folder first" | **Apply** with nothing selected | Select an item first |
 | "Left out ...: ..." after a transfer starts | An item could not be planned, for example a special file | See the reason in the notice |

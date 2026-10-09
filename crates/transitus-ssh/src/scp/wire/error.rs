@@ -47,4 +47,11 @@ pub enum ProtocolError {
     RemoteFatal(String),
     #[error("the remote path {0}")]
     BadRemotePath(&'static str),
+    /// The path needs quoting and the server's shell is not known to be a POSIX shell.
+    #[error(
+        "the server's shell is not a POSIX shell (for example Windows cmd or PowerShell, or a \
+         device without a shell), so a remote path may only use letters, digits and `_-./:+=@` \
+         and must start with a letter, `/`, `_` or `.`"
+    )]
+    NeedsPosixShell,
 }

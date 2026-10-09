@@ -1709,11 +1709,14 @@ fn outside_quotes(command: &str) -> String {
     outside
 }
 
+/// The `scp` commands the server ran (not the client's shell check).
 fn scp_commands(server: &SshServer) -> Vec<String> {
     server
         .log()
         .iter()
-        .filter_map(|entry| entry.strip_prefix("exec:").map(ToOwned::to_owned))
+        .filter_map(|entry| entry.strip_prefix("exec:"))
+        .filter(|command| command.starts_with("scp "))
+        .map(ToOwned::to_owned)
         .collect()
 }
 
@@ -1785,6 +1788,12 @@ async fn hostile_remote_paths_reach_the_server_as_one_inert_word() {
     session.send(PanelMessage::Transfer(Side::Local)).await;
     assert_eq!(scp_commands(&server).len(), before);
     assert_eq!(session.panel().queue().snapshot().len(), 3);
+    let shell_checks = server
+        .log()
+        .iter()
+        .filter(|entry| entry.starts_with("exec:") && !entry.starts_with("exec:scp "))
+        .count();
+    assert_eq!(shell_checks, 1, "the shell is checked once per connection");
     session.close().await;
 }
 

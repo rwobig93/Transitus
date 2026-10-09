@@ -174,4 +174,5 @@ No prose, no exhaustive file listings.
 - cliff.toml - git-cliff changelog config (bump logic authoritative in `xtask/src/commands/version.rs`)
 - .claude/memories/repo/ - repo specific memories; keep to a minimum, context must provide long term benefit
 - .claude/memories/repo/build-and-ci.md - verified xtask, packaging and local CI gotchas
+- .claude/memories/repo/agent-brief-template.md - brief for parallel worktree implementation agents (checkout, CI, signed one-commit, Linux clippy, semgrep baseline, disk hygiene rules)
 - temp/ - agent working docs: research `temp/research/`, plans `temp/todo/` (start at 0-0-overview.md), finished `temp/finished/`, human review `temp/human-review/` (scope.md, phase-N-pipeline-checks.md), backlog `temp/backlog.md`, spike findings `temp/spikes/`

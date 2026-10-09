@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use common::scp_server::{FakeShell, ScpServer};
+use common::scp_server::{FakeShell, Finish, ScpServer};
 use common::sftp_server::SftpFiles;
 use common::{Behavior, TestServer, bounded, connect_with_password, password_behavior, wait_idle};
 use sha2::{Digest, Sha256};
@@ -783,6 +783,125 @@ async fn a_host_without_scp_fails_with_the_shells_own_words() {
         )
         .await;
     assert!(failed_reason(&down).contains("scp: not found"), "{down:?}");
+}
+
+/// Uploads to a host without `scp` that ends the channel the way `finish` says.
+async fn upload_to_host_without_scp(finish: Finish) -> String {
+    let f = Fixture::start_with(
+        |server| server.without_scp().finishing(finish),
+        ScpOptions::default(),
+    )
+    .await;
+    std::fs::write(f.local("a.txt"), b"x").unwrap();
+    let up = f.upload(&f.local("a.txt"), "/srv/a.txt", overwrite()).await;
+    failed_reason(&up).to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_status_that_trails_the_end_of_output_is_still_reported() {
+    let reason =
+        upload_to_host_without_scp(Finish::StatusAfterEof(Duration::from_millis(400))).await;
+    assert!(reason.contains("exit status 127"), "{reason}");
+    assert!(reason.contains("scp: not found"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_status_is_reported_when_the_server_never_closes_the_channel() {
+    let reason = upload_to_host_without_scp(Finish::NeverClose).await;
+    assert!(reason.contains("exit status 127"), "{reason}");
+    assert!(reason.contains("scp: not found"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_closed_before_any_exit_status_still_fails_with_the_stderr_text() {
+    let reason = upload_to_host_without_scp(Finish::CloseBeforeStatus).await;
+    assert!(reason.contains("without answering"), "{reason}");
+    assert!(reason.contains("scp: not found"), "{reason}");
+}
+
+/// A server whose `scp -f` answers the existence check with `message` as a warning.
+async fn upload_over_a_failed_probe(message: &str, conflict: ConflictPolicy) -> (Fixture, String) {
+    let bytes = format!("\u{1}{message}\n");
+    let f = Fixture::start_with(|server| server.hostile_source(bytes), ScpOptions::default()).await;
+    std::fs::write(f.remote_file("/srv/x.txt"), b"remote").unwrap();
+    std::fs::write(f.local("x.txt"), b"local!!").unwrap();
+    let job = f
+        .upload(&f.local("x.txt"), "/srv/x.txt", policy(conflict))
+        .await;
+    let reason = failed_reason(&job).to_owned();
+    (f, reason)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_existence_check_never_lets_fail_skip_or_resume_overwrite() {
+    for message in [
+        "scp: /srv/x.txt: Permission denied",
+        "scp: /srv/x.txt: Input/output error",
+        "scp: /srv/x.txt: Not a directory",
+    ] {
+        for conflict in [
+            ConflictPolicy::Fail,
+            ConflictPolicy::Skip,
+            ConflictPolicy::Resume,
+        ] {
+            let (f, reason) = upload_over_a_failed_probe(message, conflict).await;
+            assert!(
+                reason.contains("cannot check whether `/srv/x.txt` exists"),
+                "{conflict:?} {message}: {reason}"
+            );
+            assert!(
+                reason.contains(message.rsplit(": ").next().unwrap()),
+                "{reason}"
+            );
+            assert_eq!(
+                std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+                b"remote",
+                "{conflict:?} {message}"
+            );
+            assert!(
+                f.commands().iter().all(|command| !command.contains(" -t")),
+                "no upload was started: {:?}",
+                f.commands()
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overwrite_still_uploads_when_the_existence_check_fails() {
+    let f = Fixture::start_with(
+        |server| server.hostile_source("\u{1}scp: /srv/x.txt: Permission denied\n"),
+        ScpOptions::default(),
+    )
+    .await;
+    std::fs::write(f.remote_file("/srv/x.txt"), b"remote").unwrap();
+    std::fs::write(f.local("x.txt"), b"local!!").unwrap();
+    let job = f.upload(&f.local("x.txt"), "/srv/x.txt", overwrite()).await;
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+        b"local!!"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_remote_file_is_uploaded_under_every_policy() {
+    for conflict in [
+        ConflictPolicy::Fail,
+        ConflictPolicy::Skip,
+        ConflictPolicy::Resume,
+    ] {
+        let f = Fixture::start().await;
+        std::fs::write(f.local("new.txt"), b"fresh").unwrap();
+        let job = f
+            .upload(&f.local("new.txt"), "/srv/new.txt", policy(conflict))
+            .await;
+        assert_eq!(job.state, TransferState::Completed, "{conflict:?} {job:?}");
+        assert_eq!(
+            std::fs::read(f.remote_file("/srv/new.txt")).unwrap(),
+            b"fresh"
+        );
+    }
 }
 
 /// Downloads `/srv/top` from a server that answers `scp -f` with `stream`.

@@ -333,6 +333,66 @@ async fn scp_interoperates_with_openssh_scp() {
         "original"
     );
 
+    // 3c. An existing file the existence check cannot read (write-only, or behind a folder that
+    //     cannot be searched) is reported by `scp -f` as "Permission denied", not as missing:
+    //     Fail and Skip stop and leave it alone, Overwrite still replaces the writable one.
+    remote(
+        &client,
+        &format!(
+            "printf kept > '{work}/write-only.txt' && chmod 200 '{work}/write-only.txt' \
+             && mkdir '{work}/closed' && printf kept > '{work}/closed/f.txt' && chmod 000 '{work}/closed'"
+        ),
+    )
+    .await;
+    std::fs::write(local.path().join("new.txt"), b"replacement").unwrap();
+    for target in [
+        format!("{work}/write-only.txt"),
+        format!("{work}/closed/f.txt"),
+    ] {
+        for conflict in [ConflictPolicy::Fail, ConflictPolicy::Skip] {
+            let stopped = finish(
+                &queue,
+                TransferRequest::upload(
+                    TransferProtocol::Scp,
+                    local.path().join("new.txt"),
+                    target.clone(),
+                )
+                .with_options(TransferOptions::default().with_conflict(conflict)),
+            )
+            .await;
+            assert!(
+                matches!(&stopped.state, TransferState::Failed(why)
+                    if why.contains("cannot check whether") && why.contains("Permission denied")),
+                "{conflict:?} {target}: {stopped:?}"
+            );
+        }
+    }
+    remote(&client, &format!("chmod 700 '{work}/closed'")).await;
+    assert_eq!(
+        remote(&client, &format!("cat '{work}/closed/f.txt'")).await,
+        "kept"
+    );
+    remote(&client, &format!("chmod 600 '{work}/write-only.txt'")).await;
+    assert_eq!(
+        remote(&client, &format!("cat '{work}/write-only.txt'")).await,
+        "kept"
+    );
+    let replaced = finish(
+        &queue,
+        TransferRequest::upload(
+            TransferProtocol::Scp,
+            local.path().join("new.txt"),
+            format!("{work}/write-only.txt"),
+        )
+        .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Overwrite)),
+    )
+    .await;
+    assert_eq!(replaced.state, TransferState::Completed, "{replaced:?}");
+    assert_eq!(
+        remote(&client, &format!("cat '{work}/write-only.txt'")).await,
+        "replacement"
+    );
+
     // 4. A tree with `-p`: sizes and modification times survive the round trip through
     //    OpenSSH in both directions.
     let tree = local.path().join("tree");

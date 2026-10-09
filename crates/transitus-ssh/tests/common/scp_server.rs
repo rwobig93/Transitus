@@ -23,6 +23,19 @@ pub struct ScpRun {
     pub stderr: Option<String>,
 }
 
+/// How the server ends the channel after a run: the order of exit report, EOF and close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// Exit status, EOF, close: what sshd does.
+    InOrder,
+    /// EOF, then the exit status after this long, then close.
+    StatusAfterEof(Duration),
+    /// Exit status and EOF, and the channel stays open until the client gives up on it.
+    NeverClose,
+    /// Close before the exit status; a client cannot get the status after that.
+    CloseBeforeStatus,
+}
+
 /// The login shell the server pretends to run, for the client's shell check
 /// ([`RemoteShell::PROBE`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +77,8 @@ pub struct ScpServer {
     pub missing: bool,
     /// After acknowledging a file header, stop reading (a server that has stalled).
     pub stall_sink: bool,
+    /// How the channel ends after the run.
+    pub finish: Finish,
     /// What answers the shell check.
     pub shell: FakeShell,
 }
@@ -75,6 +90,7 @@ impl ScpServer {
             hostile: None,
             missing: false,
             stall_sink: false,
+            finish: Finish::InOrder,
             shell: FakeShell::Posix,
         }
     }
@@ -96,6 +112,11 @@ impl ScpServer {
 
     pub fn hostile_source(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.hostile = Some(Arc::new(bytes.into()));
+        self
+    }
+
+    pub fn finishing(mut self, finish: Finish) -> Self {
+        self.finish = finish;
         self
     }
 

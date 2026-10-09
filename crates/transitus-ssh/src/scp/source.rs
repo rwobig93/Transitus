@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::wire::{
-    Ack, AckDecoder, CommandFlags, Record, SinkDecoder, SinkEvent, SinkLimits, SinkRequest, Times,
-    display_safe, validate_name,
+    Ack, AckDecoder, CommandFlags, ProtocolError, Record, SinkDecoder, SinkEvent, SinkLimits,
+    SinkRequest, Times, display_safe, validate_name,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -31,6 +31,8 @@ const FILE_MODE: u32 = 0o644;
 const DIR_MODE: u32 = 0o755;
 /// How long the existence check may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How scp words a path that does not exist (`strerror(ENOENT)`).
+const NOT_FOUND: &str = "No such file or directory";
 
 /// One step of an upload.
 enum Op {
@@ -341,8 +343,11 @@ async fn probe_answer(pipe: &mut ScpPipe, name: &str) -> Remote {
         }
         match fed {
             Ok(()) => {}
-            // `scp: <path>: No such file or directory` and the like: nothing there to lose.
-            Err(super::wire::ProtocolError::RemoteWarning(_)) => return Remote::Missing,
+            // Only `scp: <path>: No such file or directory` means there is nothing to lose; any
+            // other warning (permission denied, an I/O error) says nothing about the path.
+            Err(ProtocolError::RemoteWarning(text)) if text.trim_end().ends_with(NOT_FOUND) => {
+                return Remote::Missing;
+            }
             Err(other) => return Remote::Unknown(other.to_string()),
         }
     }

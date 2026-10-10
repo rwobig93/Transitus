@@ -35,6 +35,8 @@ pub enum DisconnectReason {
     Protocol { detail: Option<String> },
     /// The protocol keepalive gave up.
     KeepaliveFailed { detail: Option<String> },
+    /// The server refused the credentials or the account's access.
+    AuthFailed { detail: Option<String> },
     /// The session could not be started at all (no runtime, bad configuration).
     NotStarted { detail: String },
 }
@@ -52,6 +54,7 @@ impl DisconnectReason {
             ErrorKind::Io => Self::ConnectFailed { detail },
             ErrorKind::Protocol => Self::Protocol { detail },
             ErrorKind::Keepalive => Self::KeepaliveFailed { detail },
+            ErrorKind::Auth => Self::AuthFailed { detail },
         }
     }
 }
@@ -177,7 +180,8 @@ impl SessionConnection {
         if let ConnectionState::Disconnected(
             DisconnectReason::ConnectFailed { detail: shown }
             | DisconnectReason::ConnectionLost { detail: shown }
-            | DisconnectReason::Protocol { detail: shown },
+            | DisconnectReason::Protocol { detail: shown }
+            | DisconnectReason::AuthFailed { detail: shown },
         ) = &mut self.state
             && shown.is_none()
         {

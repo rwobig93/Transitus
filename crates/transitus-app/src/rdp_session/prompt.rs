@@ -195,6 +195,15 @@ impl PromptQueue {
         });
     }
 
+    /// The request of the account dialog shown first, if that is one.
+    #[cfg(test)]
+    pub fn account_request(&self) -> Option<&AccountRequest> {
+        match self.items.front()? {
+            Pending::Account { request, .. } => Some(request),
+            _ => None,
+        }
+    }
+
     pub fn ask_trust(&mut self, ask: TrustAsk) {
         self.items.push_back(Pending::Trust { ask });
     }

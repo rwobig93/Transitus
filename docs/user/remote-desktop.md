@@ -35,7 +35,7 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | --- | --- | --- |
 | Require Network Level Authentication | On | The server must support NLA, or the connection fails. Turning it off connects with TLS only and the server's own logon screen, and shows a warning for the whole session |
 | Desktop scale (%) | Follow the screen | 100 to 500. Overrides the OS scale for the remote desktop |
-| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection. 0 turns auto-reconnect off |
+| Reconnect attempts | 5 | 0 to 20 retries with growing delays after a lost connection, once the desktop was shown. 0 turns auto-reconnect off |
 | Clipboard | Off | Off, to the server only, from the server only, or both. Text only |
 | Display | Tab | The tab, or full screen on the monitors you tick, optionally spanned. Saved with the session; see [Several monitors](#several-monitors) |
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
@@ -43,6 +43,20 @@ After a dialog closes, click the desktop or press Ctrl+Shift+K to give it the ke
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 
 The desktop resolution follows the size of the tab or window. The user name you type is remembered for this run of Transitus only; the password comes from the session's vault credential or from the dialog, and manual reconnects ask again
+
+### When the connection fails
+
+Until the desktop appears, the tab shows the connection state. When the session cannot connect, ends or is disconnected, the tab shows why with two buttons:
+
+- **Retry** opens the connect dialog with your user name filled in and uses the vault password
+- **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change
+
+While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Tab moves between the buttons and Enter or Space presses the focused one
+
+Transitus never retries a refused sign-in on its own, so a wrong password cannot lock your account through repeated attempts:
+
+- The server refused the user name or password, the account's access, or the license: the tab says **Sign-in failed**, and every retry asks for the password again until a connection succeeds
+- The server closed the connection before it showed a desktop: some servers do this after a wrong password, so the tab asks you to check the user name and password and does not reconnect
 
 ### Server certificates
 
@@ -111,6 +125,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
+| RDP tab shows **Sign-in failed** | The server refused the user name, the password or the account's access | Choose **Edit credentials** and type the correct password. Update the vault entry in the credential manager if it is wrong there |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |
 | VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |

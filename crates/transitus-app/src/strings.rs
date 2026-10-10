@@ -1781,6 +1781,7 @@ pub fn disconnect_reason(reason: &DisconnectReason) -> String {
         DisconnectReason::KeepaliveFailed { detail } => {
             with("the server stopped answering keepalives", detail)
         }
+        DisconnectReason::AuthFailed { detail } => with(AUTH_FAILED_REASON, detail),
         DisconnectReason::NotStarted { detail } => format!("not started ({detail})"),
     }
 }
@@ -3476,6 +3477,19 @@ pub const UPDATE_FEEDBACK_NOT_AUTOMATIC: &str =
 pub const UPDATE_FEEDBACK_NOTHING_TO_CANCEL: &str = "There is nothing to cancel";
 pub const UPDATE_FEEDBACK_SHUT_DOWN: &str = "Updates are shutting down";
 pub const UPDATE_FEEDBACK_OPEN_FAILED: &str = "Transitus could not open that";
+
+// RDP tab failure view (18-6)
+pub const AUTH_FAILED_REASON: &str = "the sign-in was refused";
+pub const RDP_TAB_SIGN_IN_FAILED: &str = "Sign-in failed";
+pub const RDP_TAB_DISCONNECTED: &str = "Disconnected";
+pub const RDP_TAB_RECONNECTING: &str = "Connection lost, reconnecting";
+pub const RDP_TAB_HINT_CREDENTIALS: &str =
+    "Check the user name and password. The next try asks for the password again";
+pub const RDP_TAB_HINT_NO_DESKTOP: &str =
+    "The server closed the connection before it showed a desktop. Check the user name and password";
+pub const RDP_TAB_RETRY: &str = "Retry";
+pub const RDP_TAB_EDIT_CREDENTIALS: &str = "Edit credentials";
+pub const RDP_TAB_CANCEL: &str = "Cancel";
 
 #[cfg(test)]
 mod tests {

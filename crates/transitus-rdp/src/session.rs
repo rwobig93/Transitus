@@ -6,7 +6,10 @@
 //! The same states as every other transport (`transitus_proto::transport::TransportState`,
 //! reported as [`RdpEvent::State`]): `Connecting`, `Connected`, then either `Closed` (the user
 //! disconnected or the server ended the session) or, after a lost link, `Reconnecting` with
-//! backoff ([`Reconnector`]) until connected again or `Failed`. An untrusted server
+//! backoff ([`Reconnector`]) until connected again or `Failed`. Only a connection that drew the
+//! desktop counts as established, so a link lost before that (a server dropping a refused
+//! sign-in) is `Failed` at once; a server refusing the account (`ServerSetErrorInfo`, see
+//! [`RdpError::denial_from_reason`]) ends as `Failed(Auth)`, never retried. An untrusted server
 //! certificate stops the attempt and goes to the [`TrustPrompter`]; only an explicit
 //! acceptance retries. Dropping the [`RdpSession`] cancels everything.
 //!
@@ -161,6 +164,7 @@ impl RdpSession {
             events,
             negotiator,
             close: close.clone(),
+            shown: false,
         };
         let name = format!("rdp {}", config.endpoint());
         let driver = RdpDriver::new(config, env.dialer, env.trust.clone(), surfaces.into());
@@ -262,6 +266,8 @@ pub(crate) struct Context {
     negotiator: ResizeNegotiator,
     /// The user disconnected.
     close: CancellationToken,
+    /// The current connection drew the desktop at least once.
+    shown: bool,
 }
 
 impl Context {
@@ -312,6 +318,7 @@ impl Supervisor {
         cx.emit(RdpEvent::State(TransportState::Connecting)).await;
         let close = cx.close.clone();
         loop {
+            cx.shown = false;
             let attempt = tokio::select! {
                 () = close.cancelled() => Err(None),
                 result = driver.connect(cx) => result.map_err(Some),
@@ -319,15 +326,24 @@ impl Supervisor {
             let failure = match attempt {
                 Err(None) => return cx.emit(RdpEvent::State(TransportState::Closed)).await,
                 Ok(()) => {
-                    self.reconnector.connected();
                     cx.emit(RdpEvent::State(TransportState::Connected)).await;
-                    match driver.run(cx).await {
+                    let ended = driver.run(cx).await;
+                    // Established only once drawn: a dropped bad sign-in is never retried.
+                    if cx.shown {
+                        self.reconnector.connected();
+                    }
+                    match ended {
                         Ended::Closed => {
                             return cx.emit(RdpEvent::State(TransportState::Closed)).await;
                         }
                         Ended::Terminated(reason) => {
+                            let denial = RdpError::denial_from_reason(&reason);
                             cx.emit(RdpEvent::Error(reason)).await;
-                            return cx.emit(RdpEvent::State(TransportState::Closed)).await;
+                            let state = match denial {
+                                Some(denial) => TransportState::Failed(denial.kind()),
+                                None => TransportState::Closed,
+                            };
+                            return cx.emit(RdpEvent::State(state)).await;
                         }
                         Ended::Lost(error) => error,
                     }
@@ -810,6 +826,7 @@ impl RdpDriver {
                 let (width, height) = (active.image.width(), active.image.height());
                 cx.emit(desktop_event(width, height, &cx.negotiator)).await;
             }
+            cx.shown |= drew;
             if drew && frame_due.is_none() {
                 let now = Instant::now();
                 if now >= last_frame + frame_interval && cx.events.try_send(RdpEvent::Frame).is_ok()
@@ -1002,7 +1019,7 @@ mod tests {
     /// followed by the next `run` outcome.
     struct FakeDriver {
         connects: VecDeque<Result<(), RdpError>>,
-        runs: VecDeque<Ended>,
+        runs: VecDeque<Run>,
         attempts: Arc<Mutex<Vec<Instant>>>,
     }
 
@@ -1014,8 +1031,30 @@ mod tests {
                 .unwrap_or_else(|| Err(RdpError::Io("script ended".into())))
         }
 
-        async fn run(&mut self, _cx: &mut Context) -> Ended {
-            self.runs.pop_front().unwrap_or(Ended::Closed)
+        async fn run(&mut self, cx: &mut Context) -> Ended {
+            let run = self.runs.pop_front().unwrap_or(Run {
+                ended: Ended::Closed,
+                shown: false,
+            });
+            cx.shown = run.shown;
+            run.ended
+        }
+    }
+
+    /// A scripted `run`: how it ends, and whether it drew the desktop first.
+    struct Run {
+        ended: Ended,
+        shown: bool,
+    }
+
+    fn drawn(ended: Ended) -> Run {
+        Run { ended, shown: true }
+    }
+
+    fn blank(ended: Ended) -> Run {
+        Run {
+            ended,
+            shown: false,
         }
     }
 
@@ -1059,7 +1098,7 @@ mod tests {
     /// times.
     async fn supervise(
         connects: Vec<Result<(), RdpError>>,
-        runs: Vec<Ended>,
+        runs: Vec<Run>,
         max_attempts: u32,
         prompter: Arc<dyn TrustPrompter>,
     ) -> (Vec<RdpEvent>, Vec<Instant>) {
@@ -1069,7 +1108,7 @@ mod tests {
     /// [`supervise`] with the certificate question timing out after `prompt_timeout`.
     async fn supervise_within(
         connects: Vec<Result<(), RdpError>>,
-        runs: Vec<Ended>,
+        runs: Vec<Run>,
         max_attempts: u32,
         prompter: Arc<dyn TrustPrompter>,
         prompt_timeout: Duration,
@@ -1087,6 +1126,7 @@ mod tests {
             events,
             negotiator: ResizeNegotiator::new(DesktopLayout::default(), None),
             close: CancellationToken::new(),
+            shown: false,
         };
         let supervisor = Supervisor {
             trust: Arc::new(CertificateTrust::pins_only(Arc::new(
@@ -1120,7 +1160,7 @@ mod tests {
     async fn a_killed_link_is_retried_with_backoff_up_to_the_configured_count() {
         let (events, attempts) = supervise(
             vec![Ok(()), Err(refused()), Err(refused()), Err(refused())],
-            vec![Ended::Lost(lost())],
+            vec![drawn(Ended::Lost(lost()))],
             3,
             Arc::new(RejectUntrusted),
         )
@@ -1167,7 +1207,7 @@ mod tests {
     async fn a_reconnect_that_succeeds_goes_back_to_connected() {
         let (events, _) = supervise(
             vec![Ok(()), Err(refused()), Ok(())],
-            vec![Ended::Lost(lost()), Ended::Closed],
+            vec![drawn(Ended::Lost(lost())), drawn(Ended::Closed)],
             5,
             Arc::new(RejectUntrusted),
         )
@@ -1200,7 +1240,7 @@ mod tests {
 
         let (events, attempts) = supervise(
             vec![Ok(())],
-            vec![Ended::Terminated("logged off".into())],
+            vec![drawn(Ended::Terminated("logged off".into()))],
             5,
             Arc::new(RejectUntrusted),
         )
@@ -1215,11 +1255,78 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_loss_before_the_first_frame_is_not_retried() {
+        let (events, attempts) = supervise(
+            vec![Ok(()), Ok(())],
+            vec![blank(Ended::Lost(lost()))],
+            5,
+            Arc::new(RejectUntrusted),
+        )
+        .await;
+        assert_eq!(
+            attempts.len(),
+            1,
+            "the same credentials are not tried again"
+        );
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Io))
+        );
+        assert!(!states(&events).contains(&TransportState::Reconnecting));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_that_never_draws_does_not_start_the_count_over() {
+        let (events, attempts) = supervise(
+            vec![Ok(()), Ok(()), Ok(()), Ok(())],
+            vec![
+                drawn(Ended::Lost(lost())),
+                blank(Ended::Lost(lost())),
+                blank(Ended::Lost(lost())),
+            ],
+            2,
+            Arc::new(RejectUntrusted),
+        )
+        .await;
+        assert_eq!(attempts.len(), 3, "the first connect and two reconnects");
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Io))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_logon_denial_fails_without_retry() {
+        use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+
+        let denied =
+            ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::ServerDeniedConnection)
+                .description();
+        let (events, attempts) = supervise(
+            vec![Ok(()), Ok(())],
+            vec![blank(Ended::Terminated(denied.clone()))],
+            5,
+            Arc::new(RejectUntrusted),
+        )
+        .await;
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            states(&events).last(),
+            Some(&TransportState::Failed(ErrorKind::Auth))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RdpEvent::Error(reason) if *reason == denied))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_untrusted_certificate_needs_an_explicit_accept_to_go_on() {
         let asked = Arc::new(Mutex::new(0));
         let (events, attempts) = supervise(
             vec![Err(untrusted()), Ok(())],
-            vec![Ended::Closed],
+            vec![drawn(Ended::Closed)],
             5,
             Arc::new(Prompter(TrustDecision::Reject, asked.clone())),
         )
@@ -1234,7 +1341,7 @@ mod tests {
         let asked = Arc::new(Mutex::new(0));
         let (events, attempts) = supervise(
             vec![Err(untrusted()), Ok(())],
-            vec![Ended::Closed],
+            vec![drawn(Ended::Closed)],
             5,
             Arc::new(Prompter(TrustDecision::AcceptOnce, asked.clone())),
         )
@@ -1271,7 +1378,7 @@ mod tests {
         let started = Instant::now();
         let (events, attempts) = supervise_within(
             vec![Err(untrusted()), Ok(())],
-            vec![Ended::Closed],
+            vec![drawn(Ended::Closed)],
             5,
             Arc::new(Silent(dropped.clone())),
             Duration::from_secs(7),
@@ -1309,7 +1416,7 @@ mod tests {
             let asked = Arc::new(Mutex::new(0));
             let (events, attempts) = supervise(
                 vec![Err(changed()), Ok(())],
-                vec![Ended::Closed],
+                vec![drawn(Ended::Closed)],
                 5,
                 Arc::new(Prompter(decision, asked.clone())),
             )
@@ -1326,7 +1433,7 @@ mod tests {
         let asked = Arc::new(Mutex::new(0));
         let (events, attempts) = supervise(
             vec![Err(changed()), Ok(())],
-            vec![Ended::Closed],
+            vec![drawn(Ended::Closed)],
             5,
             Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked)),
         )

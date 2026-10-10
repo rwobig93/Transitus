@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod labels;
+mod username;
 
 const SENTINEL: &str = "PLAINTEXT-SENTINEL-7f3a9c";
 

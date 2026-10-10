@@ -10,19 +10,22 @@
 //! field | for SSH keys a passphrase flag u8 and optional u32-prefixed passphrase. Credentials
 //! stay out of serde so their bytes are copied exactly once into pre-sized buffers.
 //!
-//! Labels: when at least one credential has a label, a section follows the credentials with,
-//! per credential in order, a presence byte u8 and the u32-prefixed label. With no labels
-//! the section is left out, so such a file is byte for byte what builds without labels
-//! write, and files they wrote have no section and import unlabelled. Builds without
-//! labels refuse a file that has the section (trailing bytes) instead of dropping labels.
+//! Labels and usernames: when at least one credential has a label or a username, a label
+//! section follows the credentials with, per credential in order, a presence byte u8 and the
+//! u32-prefixed label. When at least one credential has a username, a username section of
+//! the same shape follows the label section (whose presence bytes may then all be zero).
+//! With neither the sections are left out, so such a file is byte for byte what builds
+//! without labels write, and files they wrote import without labels or usernames. A build
+//! without labels (or usernames) refuses a file that has the section (trailing bytes)
+//! instead of dropping them.
 
 use std::path::PathBuf;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_vault::{
-    EntryKind, EntryLabel, KdfParams, NONCE_LEN, SALT_LEN, SealingKey, VaultEntry, VaultError,
-    random_nonce, random_salt,
+    EntryKind, EntryLabel, EntryUsername, KdfParams, NONCE_LEN, SALT_LEN, SealingKey, VaultEntry,
+    VaultError, random_nonce, random_salt,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -222,14 +225,19 @@ impl ImportBundle {
                 .iter()
                 .map(CredentialFields::encoded_len)
                 .sum::<usize>()
-            + LabelSection::encoded_len(&credentials);
+            + TextSection::ALL
+                .iter()
+                .map(|section| section.encoded_len(&credentials))
+                .sum::<usize>();
         let mut out = Zeroizing::new(Vec::with_capacity(len));
         put_prefixed(&mut out, &entities)?;
         out.extend_from_slice(&len_u32(credentials.len())?.to_be_bytes());
         for fields in &credentials {
             fields.write(&mut out)?;
         }
-        LabelSection::write(&credentials, &mut out)?;
+        for section in TextSection::ALL {
+            section.write(&credentials, &mut out)?;
+        }
         Ok(out)
     }
 
@@ -256,7 +264,9 @@ impl ImportBundle {
         for _ in 0..count {
             credentials.push(CredentialFields::read(&mut r)?);
         }
-        LabelSection::read(&mut r, &mut credentials)?;
+        for section in TextSection::ALL {
+            section.read(&mut r, &mut credentials)?;
+        }
         if !r.is_empty() {
             return Err(ImportError::Malformed("trailing bytes after payload"));
         }
@@ -277,8 +287,10 @@ struct CredentialFields<'a> {
     required: &'a [u8],
     /// `Some` only for SSH keys: the optional passphrase.
     optional: Option<Option<&'a [u8]>>,
-    /// Not part of the credential's own layout; see [`LabelSection`].
+    /// Not part of the credential's own layout; see [`TextSection`].
     label: Option<&'a str>,
+    /// Not part of the credential's own layout; see [`TextSection`].
+    username: Option<&'a str>,
 }
 
 impl<'a> CredentialFields<'a> {
@@ -308,6 +320,10 @@ impl<'a> CredentialFields<'a> {
             required,
             optional,
             label: entry.label.as_deref(),
+            username: entry
+                .username
+                .as_ref()
+                .map(|username| username.expose_secret().as_str()),
         })
     }
 
@@ -364,58 +380,114 @@ impl<'a> CredentialFields<'a> {
             id,
             kind,
             label: None,
+            username: None,
         })
     }
 }
 
-/// The optional section of credential labels after the credentials.
-struct LabelSection;
+/// The optional text sections after the credentials, in this order: per credential, a
+/// presence byte u8 and the u32-prefixed UTF-8 text.
+#[derive(Clone, Copy)]
+enum TextSection {
+    Label,
+    Username,
+}
 
-impl LabelSection {
-    /// Zero when no credential has a label: the section is then left out.
-    fn encoded_len(credentials: &[CredentialFields<'_>]) -> usize {
-        if credentials.iter().all(|fields| fields.label.is_none()) {
+impl TextSection {
+    /// In the order they are written and read.
+    const ALL: [Self; 2] = [Self::Label, Self::Username];
+
+    fn text<'a>(self, fields: &CredentialFields<'a>) -> Option<&'a str> {
+        match self {
+            Self::Label => fields.label,
+            Self::Username => fields.username,
+        }
+    }
+
+    /// The label section is also written when only usernames exist (every presence byte
+    /// zero), so builds without usernames see the username section as trailing bytes.
+    fn written(self, credentials: &[CredentialFields<'_>]) -> bool {
+        let any = |section: Self| {
+            credentials
+                .iter()
+                .any(|fields| section.text(fields).is_some())
+        };
+        match self {
+            Self::Label => any(Self::Label) || any(Self::Username),
+            Self::Username => any(Self::Username),
+        }
+    }
+
+    /// Zero when the section is left out.
+    fn encoded_len(self, credentials: &[CredentialFields<'_>]) -> usize {
+        if !self.written(credentials) {
             return 0;
         }
         credentials
             .iter()
-            .map(|fields| 1 + fields.label.map_or(0, |label| 4 + label.len()))
+            .map(|fields| 1 + self.text(fields).map_or(0, |text| 4 + text.len()))
             .sum()
     }
 
-    fn write(credentials: &[CredentialFields<'_>], out: &mut Vec<u8>) -> Result<()> {
-        if Self::encoded_len(credentials) == 0 {
+    fn write(self, credentials: &[CredentialFields<'_>], out: &mut Vec<u8>) -> Result<()> {
+        if !self.written(credentials) {
             return Ok(());
         }
         for fields in credentials {
-            out.push(u8::from(fields.label.is_some()));
-            if let Some(label) = fields.label {
-                put_prefixed(out, label.as_bytes())?;
+            let text = self.text(fields);
+            out.push(u8::from(text.is_some()));
+            if let Some(text) = text {
+                put_prefixed(out, text.as_bytes())?;
             }
         }
         Ok(())
     }
 
-    /// Reads the section if bytes remain after the credentials; labels are checked against
-    /// the vault's label rules.
-    fn read(r: &mut Reader<'_>, credentials: &mut [VaultEntry]) -> Result<()> {
+    /// Reads the section if bytes remain; the text is checked against the vault's rules.
+    fn read(self, r: &mut Reader<'_>, credentials: &mut [VaultEntry]) -> Result<()> {
         if r.is_empty() {
             return Ok(());
         }
-        let truncated = || ImportError::Malformed("truncated credential label");
+        let (truncated, invalid, bad_flag) = match self {
+            Self::Label => (
+                "truncated credential label",
+                "credential label is not valid",
+                "bad credential label flag",
+            ),
+            Self::Username => (
+                "truncated credential username",
+                "credential username is not valid",
+                "bad credential username flag",
+            ),
+        };
+        let mut present = false;
         for entry in credentials {
-            match r.u8().ok_or_else(truncated)? {
+            match r.u8().ok_or(ImportError::Malformed(truncated))? {
                 0 => {}
                 1 => {
-                    let raw = r.prefixed().ok_or_else(truncated)?;
-                    let label = std::str::from_utf8(raw)
-                        .ok()
-                        .and_then(|text| EntryLabel::parse(text).ok())
-                        .ok_or(ImportError::Malformed("credential label is not valid"))?;
-                    entry.label = Some(label);
+                    present = true;
+                    let raw = r.prefixed().ok_or(ImportError::Malformed(truncated))?;
+                    let text =
+                        std::str::from_utf8(raw).map_err(|_| ImportError::Malformed(invalid))?;
+                    let invalid = |_| ImportError::Malformed(invalid);
+                    match self {
+                        Self::Label => {
+                            entry.label = Some(EntryLabel::parse(text).map_err(invalid)?)
+                        }
+                        Self::Username => {
+                            entry.username =
+                                Some(Secret::new(EntryUsername::parse(text).map_err(invalid)?));
+                        }
+                    }
                 }
-                _ => return Err(ImportError::Malformed("bad credential label flag")),
+                _ => return Err(ImportError::Malformed(bad_flag)),
             }
+        }
+        // Only written when some credential has a username, so one without any is not ours.
+        if matches!(self, Self::Username) && !present {
+            return Err(ImportError::Malformed(
+                "credential username section is empty",
+            ));
         }
         Ok(())
     }

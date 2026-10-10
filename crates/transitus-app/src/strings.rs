@@ -3217,6 +3217,17 @@ pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {
     }
 }
 
+// Credential username (18-8)
+pub const VAULT_ENTRY_USERNAME: &str = "Username";
+pub const VAULT_ENTRY_USERNAME_PLACEHOLDER: &str = "Optional";
+pub const VAULT_ENTRY_USERNAME_PROBLEM: &str =
+    "Give a username of up to 256 characters without control characters, or leave it empty";
+
+/// A credential in a list: its name followed by its username.
+pub fn credential_with_username(name: &str, username: &str) -> String {
+    format!("{name} ({username})")
+}
+
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.
 pub const UPDATE_MARK_AVAILABLE: &str = "[^]";

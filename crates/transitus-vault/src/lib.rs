@@ -40,7 +40,7 @@ mod test_support;
 mod tests;
 
 pub use dek::{Dek, WrappedDek, rewrap};
-pub use entry::{EntryKind, EntryLabel, VaultEntry};
+pub use entry::{EntryKind, EntryLabel, EntrySummary, EntryUsername, VaultEntry};
 pub use error::{Result, VaultError};
 pub use headless::{UNATTENDED_SERVICE, UnattendedKeyringKek};
 pub use kdf::KdfParams;

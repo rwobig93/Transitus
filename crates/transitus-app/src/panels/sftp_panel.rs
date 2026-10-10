@@ -2077,9 +2077,9 @@ impl PanelHost<app::Message> for SftpPanel {
     }
 
     /// The bottom slot lays panels side by side across the window, which suits two panes and a
-    /// queue; the right slot is allowed for narrower layouts.
+    /// queue.
     fn slots(&self) -> &[Slot] {
-        &[Slot::Bottom, Slot::Right]
+        &[Slot::Bottom]
     }
 
     fn view(&self) -> Element<'_, app::Message> {

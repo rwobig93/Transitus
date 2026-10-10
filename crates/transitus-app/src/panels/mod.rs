@@ -1,4 +1,4 @@
-//! The dockable panel framework: left, right and bottom panel slots around the workspace.
+//! The dockable panel framework: left and bottom panel slots around the workspace.
 //!
 //! The framework hosts panels; it knows nothing about any specific panel (session tree, command
 //! panel, button bars, SFTP). A panel is a type that implements [`PanelHost`] and is registered
@@ -50,10 +50,10 @@
 //!
 //! | Keys | Action |
 //! |------|--------|
-//! | Ctrl+Alt+Left, Ctrl+Alt+Right, Ctrl+Alt+Down | Show or hide the left, right or bottom slot |
+//! | Ctrl+Alt+Left, Ctrl+Alt+Down | Show or hide the left or bottom slot |
 //! | F6, Shift+F6 | Move focus to the next or previous panel, and out to the workspace |
 //! | Tab, Shift+Tab | While a panel has focus (not the workspace): move focus to the next or previous field, see `dialogs::focus` |
-//! | Ctrl+Alt+Shift+Left, Right | Move the divider of the focused, docked panel's side slot: the left slot grows towards the right and shrinks towards the left, the right slot the other way round |
+//! | Ctrl+Alt+Shift+Left, Right | Move the divider of the focused, docked panel's left slot: it grows towards the right and shrinks towards the left |
 //! | Ctrl+Alt+Shift+Up, Down | The same for the bottom slot: Up grows it, Down shrinks it |
 //! | Escape | Close the auto-hide overlay |
 //!
@@ -98,31 +98,30 @@ use crate::windows::FromWindow;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Slot {
     Left,
-    Right,
     Bottom,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 3] = [Slot::Left, Slot::Right, Slot::Bottom];
+    pub const ALL: [Slot; 2] = [Slot::Left, Slot::Bottom];
 
     /// Size of a slot's docked area the first time the app runs.
     pub const fn default_size(self) -> f32 {
         match self {
-            Slot::Left | Slot::Right => 220.0,
+            Slot::Left => 220.0,
             Slot::Bottom => 140.0,
         }
     }
 
     pub const fn min_size(self) -> f32 {
         match self {
-            Slot::Left | Slot::Right => 120.0,
+            Slot::Left => 120.0,
             Slot::Bottom => 80.0,
         }
     }
 
     pub const fn max_size(self) -> f32 {
         match self {
-            Slot::Left | Slot::Right => 640.0,
+            Slot::Left => 640.0,
             Slot::Bottom => 480.0,
         }
     }
@@ -140,19 +139,19 @@ impl Slot {
     /// The component of a pointer position along the axis this slot resizes on.
     fn resize_axis(self, position: Point) -> f32 {
         match self {
-            Slot::Left | Slot::Right => position.x,
+            Slot::Left => position.x,
             Slot::Bottom => position.y,
         }
     }
 
     /// How moving the slot's divider towards `heading` changes its size: `1.0` grows it, `-1.0`
-    /// shrinks it, `None` when the divider does not move that way (a side slot's divider moves
+    /// shrinks it, `None` when the divider does not move that way (the left slot's divider moves
     /// left and right only, the bottom slot's up and down). Matches the drag: a left slot grows
-    /// as its divider moves right, the right and bottom slots as theirs move left and up.
+    /// as its divider moves right, the bottom slot as its divider moves up.
     fn resize_sign(self, heading: Heading) -> Option<f32> {
         match (self, heading) {
-            (Slot::Left, Heading::Right) | (Slot::Right, Heading::Left) => Some(1.0),
-            (Slot::Left, Heading::Left) | (Slot::Right, Heading::Right) => Some(-1.0),
+            (Slot::Left, Heading::Right) => Some(1.0),
+            (Slot::Left, Heading::Left) => Some(-1.0),
             (Slot::Bottom, Heading::Up) => Some(1.0),
             (Slot::Bottom, Heading::Down) => Some(-1.0),
             _ => None,
@@ -374,14 +373,14 @@ impl<M: Send + 'static> Panels<M> {
         host.downcast_mut()
     }
 
-    /// Shows or hides the titles beside the icons of the left and right edge tabs and saves the
+    /// Shows or hides the titles beside the icons of the left edge tabs and saves the
     /// choice (12-56). The saved layout file can also set it (`edge_labels`).
     pub fn set_edge_labels(&mut self, on: bool) {
         self.dock.set_edge_labels(on);
         self.persist();
     }
 
-    /// Whether the left and right edge tabs show their titles.
+    /// Whether the left edge tabs show their titles.
     pub fn edge_labels(&self) -> bool {
         self.dock.layout().edge_labels
     }
@@ -565,7 +564,6 @@ impl Chord {
             Named::ArrowUp if resize_chord => Some(Self::Resize(Heading::Up)),
             Named::ArrowDown if resize_chord => Some(Self::Resize(Heading::Down)),
             Named::ArrowLeft if slot_chord => Some(Self::ToggleSlot(Slot::Left)),
-            Named::ArrowRight if slot_chord => Some(Self::ToggleSlot(Slot::Right)),
             Named::ArrowDown if slot_chord => Some(Self::ToggleSlot(Slot::Bottom)),
             Named::F6 if plain && modifiers.shift() => Some(Self::FocusPrevious),
             Named::F6 if plain => Some(Self::FocusNext),
@@ -730,7 +728,6 @@ mod tests {
 
         let plan = panels.dock().plan(Slot::Left);
         assert_eq!(plan.docked, vec![id("tree")]);
-        assert!(panels.dock().plan(Slot::Right).is_empty());
         assert!(panels.dock().plan(Slot::Bottom).is_empty());
 
         let _ = panels.update(Message::ToggleCollapsed(id("tree")));
@@ -760,7 +757,7 @@ mod tests {
     fn a_duplicate_id_is_refused_and_keeps_the_first_panel() {
         let mut panels = panels_with(&[("tree", Slot::Left)]);
 
-        let result = panels.register(Stub::new("tree", &Slot::ALL), Slot::Right);
+        let result = panels.register(Stub::new("tree", &Slot::ALL), Slot::Bottom);
 
         assert_eq!(result, Err(RegisterError::Duplicate(id("tree"))));
         assert_eq!(panels.dock().slot_of(&id("tree")), Some(Slot::Left));
@@ -987,10 +984,10 @@ mod tests {
         let _ = panels.update(bottom);
         assert!(!panels.dock().is_slot_visible(Slot::Bottom));
 
-        let right = shortcut(&slot_shortcut(Named::ArrowRight), event::Status::Ignored)
-            .expect("ctrl+alt+right is a shortcut");
-        let _ = panels.update(right);
-        assert!(!panels.dock().is_slot_visible(Slot::Right));
+        assert!(
+            shortcut(&slot_shortcut(Named::ArrowRight), event::Status::Ignored).is_none(),
+            "ctrl+alt+right is not a panel shortcut"
+        );
     }
 
     #[test]
@@ -1114,14 +1111,13 @@ mod tests {
             event
         };
         assert!(shortcut(&held(resize_shortcut(Named::ArrowRight)), ignored).is_some());
-        assert!(shortcut(&held(slot_shortcut(Named::ArrowRight)), ignored).is_none());
+        assert!(shortcut(&held(slot_shortcut(Named::ArrowLeft)), ignored).is_none());
     }
 
     #[test]
     fn the_resize_shortcut_moves_the_focused_panels_divider_like_a_drag() {
         for (slot, grow, shrink, across) in [
             (Slot::Left, Heading::Right, Heading::Left, Heading::Up),
-            (Slot::Right, Heading::Left, Heading::Right, Heading::Down),
             (Slot::Bottom, Heading::Up, Heading::Down, Heading::Left),
         ] {
             let mut panels = panels_with(&[("tree", slot)]);
@@ -1153,7 +1149,7 @@ mod tests {
             let _ = dragged.update(Message::ResizeStarted(slot));
             let (from, to) = match slot {
                 Slot::Left => (100.0, 100.0 + RESIZE_STEP),
-                Slot::Right | Slot::Bottom => (100.0, 100.0 - RESIZE_STEP),
+                Slot::Bottom => (100.0, 100.0 - RESIZE_STEP),
             };
             let _ = dragged.update(Message::PointerMoved(Point::new(from, from)));
             let _ = dragged.update(Message::PointerMoved(Point::new(to, to)));
@@ -1288,7 +1284,7 @@ mod tests {
         first.load_persisted(dir.path());
         let _ = first.update(Message::TogglePinned(id("tree")));
         let _ = first.update(Message::ToggleCollapsed(id("cmd")));
-        let _ = first.update(Message::ToggleSlot(Slot::Right));
+        let _ = first.update(Message::ToggleSlot(Slot::Left));
         let _ = first.update(Message::ResizeStarted(Slot::Bottom));
         let _ = first.update(Message::PointerMoved(Point::new(0.0, 500.0)));
         let _ = first.update(Message::PointerMoved(Point::new(0.0, 450.0)));
@@ -1308,7 +1304,7 @@ mod tests {
         for restored in [&second, &third] {
             assert!(!restored.dock().is_pinned(&id("tree")));
             assert!(restored.dock().is_collapsed(&id("cmd")));
-            assert!(!restored.dock().is_slot_visible(Slot::Right));
+            assert!(!restored.dock().is_slot_visible(Slot::Left));
             assert_eq!(
                 restored.dock().plan(Slot::Bottom).size,
                 first.dock().plan(Slot::Bottom).size
@@ -1369,7 +1365,7 @@ mod tests {
         let mut panels = panels_with(&[
             ("tree", Slot::Left),
             ("cmd", Slot::Bottom),
-            ("sftp", Slot::Right),
+            ("sftp", Slot::Bottom),
         ]);
         let build = |panels: &Panels<()>| {
             let mut slots = layout::Slots::default();
@@ -1384,7 +1380,7 @@ mod tests {
         let _ = panels.update(Message::TabClicked(id("cmd")));
         build(&panels);
         let _ = panels.update(Message::TabClicked(id("sftp")));
-        let _ = panels.update(Message::ToggleSlot(Slot::Right));
+        let _ = panels.update(Message::ToggleSlot(Slot::Bottom));
         build(&panels);
     }
 
@@ -1396,10 +1392,9 @@ mod tests {
         panels.fill_slots(&mut slots, |_| ());
 
         assert!(slots.left.is_some());
-        assert!(slots.right.is_none(), "an empty slot keeps its placeholder");
-        assert!(slots.bottom.is_none());
+        assert!(slots.bottom.is_none(), "an empty slot is left out");
         assert_eq!(slots.extents.left, panels.dock().plan(Slot::Left).extent());
-        assert_eq!(slots.extents.right, layout::Extents::default().right);
+        assert_eq!(slots.extents.bottom, layout::Extents::default().bottom);
         assert!(slots.overlay.is_none());
     }
 

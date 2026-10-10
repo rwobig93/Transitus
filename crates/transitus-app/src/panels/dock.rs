@@ -23,7 +23,7 @@ use super::{PanelId, Slot};
 
 /// Thickness of the edge strip that holds the tabs of non-docked panels.
 pub const STRIP_THICKNESS: f32 = 26.0;
-/// Width of a left or right edge strip that shows each tab's title beside its icon.
+/// Width of a left edge strip that shows each tab's title beside its icon.
 pub const LABELLED_STRIP_WIDTH: f32 = 112.0;
 
 /// Why a registration was refused.
@@ -59,7 +59,7 @@ pub struct SlotPlan {
     pub docked: Vec<PanelId>,
     /// Non-docked panels in registration order.
     pub tabs: Vec<Tab>,
-    /// Width (left, right) or height (bottom) of the docked area.
+    /// Width (left) or height (bottom) of the docked area.
     pub size: f32,
     /// The overlay panel if it belongs to this slot.
     pub overlay: Option<PanelId>,
@@ -69,17 +69,17 @@ pub struct SlotPlan {
 
 impl SlotPlan {
     /// Whether the edge tabs show their titles: always in the bottom strip, which is wide
-    /// enough, and in the left and right ones when the layout asks.
+    /// enough, and in the left one when the layout asks.
     pub fn labelled(&self) -> bool {
         self.slot == Slot::Bottom || self.edge_labels
     }
 
     /// Thickness of the edge strip: the icon-only thickness, or [`LABELLED_STRIP_WIDTH`] for a
-    /// left or right strip that shows titles.
+    /// left strip that shows titles.
     pub fn strip_thickness(&self) -> f32 {
         match self.slot {
-            Slot::Left | Slot::Right if self.edge_labels => LABELLED_STRIP_WIDTH,
-            Slot::Left | Slot::Right | Slot::Bottom => STRIP_THICKNESS,
+            Slot::Left if self.edge_labels => LABELLED_STRIP_WIDTH,
+            Slot::Left | Slot::Bottom => STRIP_THICKNESS,
         }
     }
 
@@ -259,7 +259,7 @@ impl Dock {
         }
     }
 
-    /// Turns the titles beside the icons of the left and right edge tabs on or off.
+    /// Turns the titles beside the icons of the left edge tabs on or off.
     pub fn set_edge_labels(&mut self, on: bool) {
         self.layout.edge_labels = on;
     }
@@ -397,11 +397,11 @@ impl Dock {
         }
         let origin = *drag.origin.get_or_insert(coordinate);
         let delta = coordinate - origin;
-        // Dragging a left handle right grows the slot; the right and bottom handles grow it
-        // when dragged towards the window's centre (left, up).
+        // Dragging the left handle right grows the slot; the bottom handle grows it
+        // when dragged towards the window's centre (up).
         let signed = match drag.slot {
             Slot::Left => delta,
-            Slot::Right | Slot::Bottom => -delta,
+            Slot::Bottom => -delta,
         };
         let slot = drag.slot;
         // Not `clamp_size`: that treats a non-positive value as "unset", but a drag past the
@@ -476,7 +476,7 @@ mod tests {
         let mut dock = dock_with(&[("tree", Slot::Left)]);
         assert!(dock.is_docked(&id("tree")));
         assert_eq!(dock.plan(Slot::Left).docked, vec![id("tree")]);
-        assert!(dock.plan(Slot::Right).is_empty());
+        assert!(dock.plan(Slot::Bottom).is_empty());
 
         dock.toggle_collapsed(&id("tree"));
 
@@ -504,7 +504,7 @@ mod tests {
     fn a_duplicate_id_is_refused() {
         let mut dock = dock_with(&[("tree", Slot::Left)]);
         assert_eq!(
-            dock.register(id("tree"), Slot::Right),
+            dock.register(id("tree"), Slot::Bottom),
             Err(DockError::Duplicate(id("tree")))
         );
         assert_eq!(dock.slot_of(&id("tree")), Some(Slot::Left));
@@ -622,7 +622,7 @@ mod tests {
         let mut dock = dock_with(&[
             ("tree", Slot::Left),
             ("cmd", Slot::Bottom),
-            ("sftp", Slot::Right),
+            ("sftp", Slot::Bottom),
         ]);
         dock.toggle_collapsed(&id("cmd"));
         dock.set_pinned(&id("sftp"), false);
@@ -683,16 +683,6 @@ mod tests {
     }
 
     #[test]
-    fn a_right_handle_grows_when_dragged_left() {
-        let mut dock = dock_with(&[("sftp", Slot::Right)]);
-        let start = dock.layout().right.size;
-        dock.begin_resize(Slot::Right);
-        dock.resize_to(800.0);
-        dock.resize_to(740.0);
-        assert_eq!(dock.layout().right.size, start + 60.0);
-    }
-
-    #[test]
     fn resizing_without_a_drag_does_nothing() {
         let mut dock = dock_with(&[("tree", Slot::Left)]);
         let before = dock.layout().clone();
@@ -721,7 +711,7 @@ mod tests {
         let mut dock = dock_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
         dock.set_pinned(&id("tree"), false);
         dock.toggle_collapsed(&id("cmd"));
-        dock.toggle_slot(Slot::Right);
+        dock.toggle_slot(Slot::Bottom);
         dock.begin_resize(Slot::Left);
         dock.resize_to(10.0);
         dock.resize_to(50.0);
@@ -735,7 +725,7 @@ mod tests {
 
         assert_eq!(restored.plan(Slot::Left), dock.plan(Slot::Left));
         assert_eq!(restored.plan(Slot::Bottom), dock.plan(Slot::Bottom));
-        assert!(!restored.is_slot_visible(Slot::Right));
+        assert!(!restored.is_slot_visible(Slot::Bottom));
         assert_eq!(restored.layout(), dock.layout());
     }
 

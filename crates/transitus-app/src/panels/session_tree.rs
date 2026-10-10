@@ -1766,7 +1766,7 @@ impl PanelHost<crate::app::Message> for SessionTree {
     }
 
     fn slots(&self) -> &[Slot] {
-        &[Slot::Left, Slot::Right]
+        &[Slot::Left]
     }
 
     fn view(&self) -> Element<'_, crate::app::Message> {

@@ -116,7 +116,7 @@ impl PanelHost<app::Message> for DemoPanel {
     }
 
     fn slots(&self) -> &[Slot] {
-        &[Slot::Bottom, Slot::Right]
+        &[Slot::Bottom]
     }
 
     fn view(&self) -> Element<'_, app::Message> {

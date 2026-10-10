@@ -3,20 +3,21 @@
 //! ```text
 //! +--------------------------------------------+
 //! | toolbar                                    |
-//! +--------+-------------------------+---------+
-//! | left   | workspace               | right   |
-//! | panel  +-------------------------+ panel   |
-//! |        | bottom panel            |         |
-//! +--------+-------------------------+---------+
+//! +--------+-----------------------------------+
+//! | left   | workspace                         |
+//! | panel  +-----------------------------------+
+//! |        | bottom panel                      |
+//! +--------+-----------------------------------+
 //! | status bar                                 |
 //! +--------------------------------------------+
 //! ```
 //!
-//! [`view`] takes a [`Slots`] value with one optional element per region. A region left as
-//! `None` shows a labelled placeholder, so an item fills its region by setting one field where
-//! `App::view` builds the slots, for example `left: Some(panels::left(&self.panels))`. The
-//! panel regions (left, right, bottom) are filled by the panel framework (`panels/`), which also
-//! sets their sizes in [`Extents`] and the [`Slots::overlay`] drawn over the workspace.
+//! [`view`] takes a [`Slots`] value with one optional element per region. The toolbar,
+//! workspace and status bar show a labelled placeholder when left as `None`; the left and bottom
+//! panel regions are not drawn at all. An item fills its region by setting one field where
+//! `App::view` builds the slots. The panel regions are filled by the panel framework
+//! (`panels/`), which also sets their sizes in [`Extents`] and the [`Slots::overlay`] drawn over
+//! the workspace.
 //!
 //! This module also owns which [`Screen`] the workspace region shows, since the toolbar's
 //! navigation buttons are the only thing that changes it.
@@ -31,23 +32,13 @@ use crate::widgets::key_button::key_button;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
     MenuToolbar,
-    LeftPanel,
-    RightPanel,
-    BottomPanel,
     Workspace,
     StatusBar,
 }
 
 #[cfg(test)]
 impl Region {
-    pub const ALL: [Region; 6] = [
-        Region::MenuToolbar,
-        Region::LeftPanel,
-        Region::RightPanel,
-        Region::BottomPanel,
-        Region::Workspace,
-        Region::StatusBar,
-    ];
+    pub const ALL: [Region; 3] = [Region::MenuToolbar, Region::Workspace, Region::StatusBar];
 }
 
 /// What the workspace region currently shows.
@@ -71,13 +62,11 @@ pub fn update(screen: &mut Screen, message: Message) {
     }
 }
 
-/// How much window space each panel slot takes: the width of the left and right slots and the
-/// height of the bottom slot. The panel framework sets these from its dock state; the defaults
-/// suit an empty slot showing its placeholder.
+/// How much window space each panel slot takes: the width of the left slot and the height of the
+/// bottom slot. The panel framework sets these from its dock state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Extents {
     pub left: f32,
-    pub right: f32,
     pub bottom: f32,
 }
 
@@ -85,17 +74,16 @@ impl Default for Extents {
     fn default() -> Self {
         Self {
             left: 220.0,
-            right: 220.0,
             bottom: 140.0,
         }
     }
 }
 
-/// The content of every region; `None` shows the region's placeholder.
+/// The content of every region; `None` shows the placeholder of the toolbar, workspace and
+/// status bar and leaves the left and bottom panel regions out.
 pub struct Slots<'a, M> {
     pub toolbar: Option<Element<'a, M>>,
     pub left: Option<Element<'a, M>>,
-    pub right: Option<Element<'a, M>>,
     pub bottom: Option<Element<'a, M>>,
     pub workspace: Option<Element<'a, M>>,
     pub status: Option<Element<'a, M>>,
@@ -111,7 +99,6 @@ impl<M> Default for Slots<'_, M> {
         Self {
             toolbar: None,
             left: None,
-            right: None,
             bottom: None,
             workspace: None,
             status: None,
@@ -132,12 +119,13 @@ pub fn view<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
     let toolbar = container(fill(slots.toolbar, Region::MenuToolbar))
         .height(TOOLBAR_HEIGHT)
         .width(Length::Fill);
-    let left = container(fill(slots.left, Region::LeftPanel))
-        .width(slots.extents.left)
-        .height(Length::Fill);
-    let right = container(fill(slots.right, Region::RightPanel))
-        .width(slots.extents.right)
-        .height(Length::Fill);
+    let left = slots.left.map(|left| {
+        Element::from(
+            container(left)
+                .width(slots.extents.left)
+                .height(Length::Fill),
+        )
+    });
     let workspace: Element<'a, M> = fill(slots.workspace, Region::Workspace);
     let workspace = match slots.overlay {
         Some(overlay) => stack![workspace, overlay].into(),
@@ -146,19 +134,21 @@ pub fn view<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
     let workspace = container(workspace)
         .width(Length::Fill)
         .height(Length::Fill);
-    let bottom = container(fill(slots.bottom, Region::BottomPanel))
-        .width(Length::Fill)
-        .height(slots.extents.bottom);
+    let bottom = slots.bottom.map(|bottom| {
+        Element::from(
+            container(bottom)
+                .width(Length::Fill)
+                .height(slots.extents.bottom),
+        )
+    });
     let status = container(fill(slots.status, Region::StatusBar))
         .height(STATUS_BAR_HEIGHT)
         .width(Length::Fill);
 
-    column![
-        toolbar,
-        row![left, column![workspace, bottom].width(Length::Fill), right].height(Length::Fill),
-        status,
-    ]
-    .into()
+    let centre = column![workspace].extend(bottom).width(Length::Fill);
+    let body = row![].extend(left).push(centre).height(Length::Fill);
+
+    column![toolbar, body, status].into()
 }
 
 /// Arranges only the toolbar, workspace and status bar of `slots`, without panel regions: the
@@ -255,6 +245,39 @@ mod tests {
         }
     }
 
+    /// How many panel regions `view` drew: the children of the body row (the centre column and
+    /// the left panel) and of the centre column (the workspace and the bottom panel).
+    fn drawn_regions(slots: Slots<'_, ()>) -> (usize, usize) {
+        use iced::advanced::widget::Tree;
+
+        let element = view(slots);
+        let tree = Tree::new(&element);
+        let body = &tree.children[1];
+        (
+            body.children.len(),
+            body.children[body.children.len() - 1].children.len(),
+        )
+    }
+
+    #[test]
+    fn panel_regions_are_drawn_only_when_they_have_content() {
+        let content = || Some(space::horizontal().into());
+        let (body, centre) = drawn_regions(Slots {
+            toolbar: content(),
+            workspace: content(),
+            ..Slots::default()
+        });
+        assert_eq!((body, centre), (1, 1), "no left or bottom region");
+
+        let (body, centre) = drawn_regions(Slots {
+            workspace: content(),
+            left: content(),
+            bottom: content(),
+            ..Slots::default()
+        });
+        assert_eq!((body, centre), (2, 2), "left and bottom regions");
+    }
+
     #[test]
     fn every_region_builds_with_and_without_content() {
         let empty: Element<'_, ()> = view(Slots::default());
@@ -263,13 +286,11 @@ mod tests {
         let filled: Element<'_, ()> = view(Slots {
             toolbar: Some(space::horizontal().into()),
             left: Some(space::horizontal().into()),
-            right: Some(space::horizontal().into()),
             bottom: Some(space::horizontal().into()),
             workspace: Some(space::horizontal().into()),
             status: Some(status_bar(String::new())),
             extents: Extents {
                 left: 30.0,
-                right: 40.0,
                 bottom: 50.0,
             },
             overlay: Some(space::horizontal().into()),

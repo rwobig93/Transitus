@@ -72,13 +72,12 @@ impl Default for PanelPref {
 #[serde(default)]
 pub struct PanelLayout {
     pub schema_version: u32,
-    /// Draw each panel's title beside its icon on the left and right edge strips (12-56). Off by
-    /// default: those strips then show the icon alone, named by a tooltip and by a tip while the
-    /// tab has keyboard focus. The bottom strip always shows both. Declared before the tables
-    /// because TOML wants plain values first.
+    /// Draw each panel's title beside its icon on the left edge strip (12-56). Off by default:
+    /// that strip then shows the icon alone, named by a tooltip and by a tip while the tab has
+    /// keyboard focus. The bottom strip always shows both. Declared before the tables because
+    /// TOML wants plain values first.
     pub edge_labels: bool,
     pub left: SlotPref,
-    pub right: SlotPref,
     pub bottom: SlotPref,
     /// Preferences by panel id.
     pub panels: BTreeMap<String, PanelPref>,
@@ -91,7 +90,6 @@ impl PanelLayout {
     pub fn slot(&self, slot: Slot) -> &SlotPref {
         match slot {
             Slot::Left => &self.left,
-            Slot::Right => &self.right,
             Slot::Bottom => &self.bottom,
         }
     }
@@ -99,7 +97,6 @@ impl PanelLayout {
     pub fn slot_mut(&mut self, slot: Slot) -> &mut SlotPref {
         match slot {
             Slot::Left => &mut self.left,
-            Slot::Right => &mut self.right,
             Slot::Bottom => &mut self.bottom,
         }
     }
@@ -154,10 +151,6 @@ impl Default for PanelLayout {
             left: SlotPref {
                 visible: true,
                 size: Slot::Left.default_size(),
-            },
-            right: SlotPref {
-                visible: true,
-                size: Slot::Right.default_size(),
             },
             bottom: SlotPref {
                 visible: true,
@@ -361,15 +354,42 @@ mod tests {
         let store = store(&dir);
         let mut layout = PanelLayout::default();
         layout.left.size = 5.0;
-        layout.right.size = f32::NAN;
         layout.bottom.size = 1.0e9;
         store.save(&layout).expect("save");
 
         let loaded = store.load().layout;
 
         assert_eq!(loaded.left.size, Slot::Left.min_size());
-        assert_eq!(loaded.right.size, Slot::Right.default_size());
         assert_eq!(loaded.bottom.size, Slot::Bottom.max_size());
+
+        layout.bottom.size = f32::NAN;
+        store.save(&layout).expect("save");
+
+        assert_eq!(store.load().layout.bottom.size, Slot::Bottom.default_size());
+    }
+
+    #[test]
+    fn a_file_with_the_removed_right_table_loads_without_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir);
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\n\n[left]\nvisible = false\nsize = 300.0\n\n\
+             [right]\nvisible = false\nsize = 300.0\n\n[bottom]\nvisible = false\nsize = 200.0\n",
+        )
+        .expect("write");
+
+        let outcome = store.load();
+
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert!(!outcome.layout.left.visible);
+        assert_eq!(outcome.layout.left.size, 300.0);
+        assert!(!outcome.layout.bottom.visible);
+        assert_eq!(outcome.layout.bottom.size, 200.0);
+
+        store.save(&outcome.layout).expect("save");
+        let rewritten = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+        assert!(!rewritten.contains("[right]"), "{rewritten}");
     }
 
     #[test]

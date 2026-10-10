@@ -2325,7 +2325,7 @@ mod tests {
             ));
             chords.push((keyboard::Key::Named(named), ctrl_alt_shift));
         }
-        for named in [Named::ArrowLeft, Named::ArrowRight, Named::ArrowDown] {
+        for named in [Named::ArrowLeft, Named::ArrowDown] {
             chords.push((
                 keyboard::Key::Named(named),
                 Modifiers::CTRL | Modifiers::ALT,
@@ -2374,6 +2374,11 @@ mod tests {
             keyboard::Key::Named(Named::ArrowUp),
             Modifiers::CTRL | Modifiers::ALT,
             b"\x1b[1;7A",
+        );
+        sends(
+            keyboard::Key::Named(Named::ArrowRight),
+            Modifiers::CTRL | Modifiers::ALT,
+            b"\x1b[1;7C",
         );
         sends(
             keyboard::Key::Named(Named::ArrowLeft),

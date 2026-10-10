@@ -61,9 +61,6 @@ pub const APP_NAME: &str = "Transitus";
 pub const fn region_label(region: Region) -> &'static str {
     match region {
         Region::MenuToolbar => "Menu and toolbar",
-        Region::LeftPanel => "Left panel",
-        Region::RightPanel => "Right panel",
-        Region::BottomPanel => "Bottom panel",
         Region::Workspace => "Workspace",
         Region::StatusBar => "Status bar",
     }

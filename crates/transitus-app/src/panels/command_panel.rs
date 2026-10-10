@@ -998,7 +998,7 @@ impl PanelHost<crate::app::Message> for CommandPanel {
     }
 
     fn slots(&self) -> &[Slot] {
-        &[Slot::Bottom, Slot::Left, Slot::Right]
+        &[Slot::Bottom, Slot::Left]
     }
 
     fn view(&self) -> Element<'_, crate::app::Message> {

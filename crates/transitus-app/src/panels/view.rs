@@ -19,8 +19,8 @@ const HEADER_TEXT_SIZE: f32 = 13.0;
 const TAB_TEXT_SIZE: f32 = 12.0;
 
 impl<M: Clone + Send + 'static> Panels<M> {
-    /// Fills the left, right and bottom slots (and the overlay) of `slots`. A slot with no
-    /// registered panel is left alone, so it keeps its placeholder and default extent. `wrap`
+    /// Fills the left and bottom slots (and the overlay) of `slots`. A slot with no registered
+    /// panel is left alone, so it is not drawn and keeps its default extent. `wrap`
     /// turns the framework's messages into the app's, for example `Message::Panels`.
     pub fn fill_slots<'a>(&'a self, slots: &mut layout::Slots<'a, M>, wrap: fn(Message) -> M) {
         for slot in Slot::ALL {
@@ -34,10 +34,6 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 Slot::Left => {
                     slots.left = Some(element);
                     slots.extents.left = extent;
-                }
-                Slot::Right => {
-                    slots.right = Some(element);
-                    slots.extents.right = extent;
                 }
                 Slot::Bottom => {
                     slots.bottom = Some(element);
@@ -63,10 +59,10 @@ impl<M: Clone + Send + 'static> Panels<M> {
         let strip = (!plan.tabs.is_empty()).then(|| self.strip(plan, wrap));
         let parts: Vec<Element<'a, M>> = match plan.slot {
             Slot::Left => strip.into_iter().chain(docked).collect(),
-            Slot::Right | Slot::Bottom => docked.into_iter().chain(strip).collect(),
+            Slot::Bottom => docked.into_iter().chain(strip).collect(),
         };
         match plan.slot {
-            Slot::Left | Slot::Right => row(parts).height(Length::Fill).into(),
+            Slot::Left => row(parts).height(Length::Fill).into(),
             Slot::Bottom => column(parts).width(Length::Fill).into(),
         }
     }
@@ -81,10 +77,6 @@ impl<M: Clone + Send + 'static> Panels<M> {
         let handle = resize_handle(plan.slot, wrap);
         match plan.slot {
             Slot::Left => row![fill(column(frames)), handle]
-                .width(plan.size)
-                .height(Length::Fill)
-                .into(),
-            Slot::Right => row![handle, fill(column(frames))]
                 .width(plan.size)
                 .height(Length::Fill)
                 .into(),
@@ -103,7 +95,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
             .filter_map(|tab| Some((tab, self.host_ref(&tab.id)?)))
             .map(|(tab, host)| tab_button(plan.slot, tab, host, plan.labelled(), wrap));
         match plan.slot {
-            Slot::Left | Slot::Right => container(column(tabs).spacing(PADDING))
+            Slot::Left => container(column(tabs).spacing(PADDING))
                 .width(plan.strip_thickness())
                 .height(Length::Fill)
                 .padding(2.0)
@@ -130,8 +122,6 @@ impl<M: Clone + Send + 'static> Panels<M> {
         let anchored = match plan.slot {
             Slot::Left => container(panel.width(plan.size).height(Length::Fill))
                 .align_x(alignment::Horizontal::Left),
-            Slot::Right => container(panel.width(plan.size).height(Length::Fill))
-                .align_x(alignment::Horizontal::Right),
             Slot::Bottom => container(panel.width(Length::Fill).height(plan.size))
                 .align_y(alignment::Vertical::Bottom),
         }
@@ -287,7 +277,6 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     };
     let position = match slot {
         Slot::Left => tooltip::Position::Right,
-        Slot::Right => tooltip::Position::Left,
         Slot::Bottom => tooltip::Position::Top,
     };
     let button = named_icon_button(
@@ -311,7 +300,7 @@ fn tab_button<'a, M: Clone + Send + 'static>(
 /// The draggable strip between a docked area and the workspace.
 fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Element<'a, M> {
     let (bar, cursor) = match slot {
-        Slot::Left | Slot::Right => (
+        Slot::Left => (
             container(space::vertical())
                 .width(HANDLE_THICKNESS)
                 .height(Length::Fill),
@@ -400,20 +389,19 @@ mod tests {
         }
     }
 
-    /// Panels `tree` (left), `log` (bottom) and `side` (right), all collapsed to edge tabs.
+    /// Panels `tree` (left) and `log` (bottom), both collapsed to edge tabs.
     fn collapsed_panels() -> Panels<Message> {
         let mut panels = Panels::<Message>::default();
         panels.register(Blank("tree"), Slot::Left).expect("left");
         panels.register(Blank("log"), Slot::Bottom).expect("bottom");
-        panels.register(Blank("side"), Slot::Right).expect("right");
-        for id in ["tree", "log", "side"] {
+        for id in ["tree", "log"] {
             let _ = panels.update(Message::ToggleCollapsed(PanelId::new(id)));
         }
         panels
     }
 
-    /// The name of every control in each edge strip: `(left, right, bottom)`.
-    fn strip_names(panels: &Panels<Message>) -> [Vec<ControlName>; 3] {
+    /// The name of every control in each edge strip: `(left, bottom)`.
+    fn strip_names(panels: &Panels<Message>) -> [Vec<ControlName>; 2] {
         use crate::widgets::annotated::probe::collect;
 
         let mut slots = layout::Slots::default();
@@ -421,11 +409,7 @@ mod tests {
         let names = |slot: Option<Element<'_, Message>>| {
             collect::<ControlName, Message>(slot.expect("a strip"))
         };
-        [
-            names(slots.left.take()),
-            names(slots.right.take()),
-            names(slots.bottom.take()),
-        ]
+        [names(slots.left.take()), names(slots.bottom.take())]
     }
 
     fn name(name: &str, labelled: bool) -> ControlName {
@@ -440,33 +424,29 @@ mod tests {
     fn every_edge_tab_carries_its_panel_title_as_its_name() {
         let panels = collapsed_panels();
 
-        let [left, right, bottom] = strip_names(&panels);
+        let [left, bottom] = strip_names(&panels);
 
-        // The left and right strips are icon only by default, the bottom one shows both.
+        // The left strip is icon only by default, the bottom one shows both.
         assert_eq!(left, [name("tree", false)]);
-        assert_eq!(right, [name("side", false)]);
         assert_eq!(bottom, [name("log", true)]);
     }
 
     #[test]
-    fn the_edge_label_layout_flag_shows_titles_on_the_side_strips_and_widens_them() {
+    fn the_edge_label_layout_flag_shows_titles_on_the_side_strip_and_widens_it() {
         let mut panels = collapsed_panels();
         let icon_only = panels.dock().plan(Slot::Left).extent();
         assert_eq!(icon_only, super::super::dock::STRIP_THICKNESS);
 
         panels.set_edge_labels(true);
 
-        let [left, right, bottom] = strip_names(&panels);
+        let [left, bottom] = strip_names(&panels);
         assert_eq!(left, [name("tree", true)]);
-        assert_eq!(right, [name("side", true)]);
         assert_eq!(bottom, [name("log", true)]);
-        for slot in [Slot::Left, Slot::Right] {
-            assert_eq!(
-                panels.dock().plan(slot).extent(),
-                super::super::dock::LABELLED_STRIP_WIDTH,
-                "{slot:?} makes room for the titles"
-            );
-        }
+        assert_eq!(
+            panels.dock().plan(Slot::Left).extent(),
+            super::super::dock::LABELLED_STRIP_WIDTH,
+            "the left strip makes room for the titles"
+        );
         assert_eq!(
             panels.dock().plan(Slot::Bottom).extent(),
             super::super::dock::STRIP_THICKNESS,

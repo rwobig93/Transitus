@@ -36,7 +36,7 @@ If the settings file cannot be loaded, the screen says so and every field is rea
 
 ### Theme
 
-Transitus ships a dark and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **Follow system including high contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
+Transitus ships a dark theme (neutral near-black with grey text and one blue accent, the default) and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **Follow system including high contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
 
 | System | How high contrast is detected | Not detected |
 | --- | --- | --- |
@@ -51,12 +51,12 @@ id = "solar"
 name = "Solar"
 
 [palette]
-background = "#1b1d23"
-text = "#d7dae0"
+background = "#0a0a0b"
+text = "#e4e4e7"
 primary = "#4f8cff"
-success = "#4caf78"
+success = "#3fb97a"
 warning = "#e0a030"
-danger = "#e05561"
+danger = "#f0616d"
 ```
 
 Every palette key is required and colors are `#rrggbb`. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is loaded but cannot be selected yet, because the **Theme** choice only offers the built-in themes. The font is the bundled JetBrains Mono

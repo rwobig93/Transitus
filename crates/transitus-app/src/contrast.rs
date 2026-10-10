@@ -9,7 +9,7 @@
 
 use iced::{Color, Theme};
 
-use crate::theme::{AppTheme, Derived, floor};
+use crate::theme::{AppTheme, Derived, TabStatus, floor};
 
 /// The minimum ratio each kind of pair must reach.
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +20,8 @@ pub struct Floors {
     pub selected_text: f32,
     pub tab: f32,
     pub disabled: f32,
+    /// The 1 px divider against the page.
+    pub border: f32,
 }
 
 impl Floors {
@@ -30,7 +32,8 @@ impl Floors {
         selected_text: floor::SELECTION,
         tab: floor::TAB,
         // Disabled text is exempt from WCAG but should stay legible.
-        disabled: 3.0,
+        disabled: floor::DISABLED,
+        border: floor::BORDER,
     };
 
     /// The floors the high-contrast themes are held to, chosen before measuring: text at WCAG
@@ -44,7 +47,9 @@ impl Floors {
         selection: floor::SELECTION,
         selected_text: floor::TEXT,
         tab: floor::HIGH_TAB,
-        disabled: 3.0,
+        disabled: floor::DISABLED,
+        // A high-contrast divider is held to the non-text level.
+        border: floor::SELECTION,
     };
 }
 
@@ -83,7 +88,28 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
         half(page.g, palette.text.g),
         half(page.b, palette.text.b),
     );
-    vec![
+    let text_on = |name, fill: Color| Check {
+        name,
+        ratio: palette.text.relative_contrast(fill),
+        min: floors.text,
+    };
+    let disabled_surface = Derived::disabled_surface(theme);
+    let status = |name, kind| {
+        let color = Derived::tab_status(theme, kind);
+        [
+            Check {
+                name,
+                ratio: color.relative_contrast(inactive.color),
+                min: floors.selection,
+            },
+            Check {
+                name,
+                ratio: color.relative_contrast(active.color),
+                min: floors.selection,
+            },
+        ]
+    };
+    let mut checks = vec![
         on_page("body text", palette.text, floors.text),
         on_page("primary text", palette.primary, floors.text),
         on_page(
@@ -130,7 +156,26 @@ pub fn checks(theme: &Theme, floors: &Floors) -> Vec<Check> {
             ratio: active.text.relative_contrast(active.color),
             min: floors.text,
         },
-    ]
+        text_on("text on panel fill", Derived::panel_fill(theme)),
+        text_on("text on raised fill", Derived::raised_fill(theme)),
+        text_on("text on hover fill", Derived::hover_fill(theme)),
+        Check {
+            name: "disabled text on disabled surface",
+            ratio: Derived::disabled_text(theme).relative_contrast(disabled_surface),
+            min: floors.disabled,
+        },
+        on_page("border", Derived::border(theme), floors.border),
+    ];
+    for (name, kind) in [
+        ("closed tab mark vs tab fill", TabStatus::Closed),
+        ("active tab mark vs tab fill", TabStatus::Active),
+        ("changed tab mark vs tab fill", TabStatus::Changed),
+        ("waiting tab mark vs tab fill", TabStatus::Waiting),
+        ("neutral tab mark vs tab fill", TabStatus::Neutral),
+    ] {
+        checks.extend(status(name, kind));
+    }
+    checks
 }
 
 /// The pairs of `theme` that are below their floor, as `name: ratio < min` lines.

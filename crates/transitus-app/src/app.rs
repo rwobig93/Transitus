@@ -66,6 +66,7 @@ use transitus_vault::Vault;
 use crate::automation::panel::ScriptsPanel;
 use crate::automation::{self, Automation};
 use crate::chrome_keys::{self, Chord};
+use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys};
@@ -118,6 +119,8 @@ pub enum Message {
     Panels(panels::Message),
     /// The session tree panel (routed to it by id, see `route_session_tree`).
     SessionTree(session_tree::Message),
+    /// The "move to folder" picker opened from the session tree's menu.
+    FolderPicker(folder_picker::Message),
     /// The OS light/dark mode changed or was read.
     SystemThemeMode(Mode),
     /// The session editor of a session properties window, and that window's close button.
@@ -172,6 +175,12 @@ enum Initiator {
     Automation,
 }
 
+/// The folder picker and the move it answers.
+struct MovePicker {
+    picker: FolderPicker,
+    request: session_tree::MoveRequest,
+}
+
 /// The application state.
 pub struct App {
     settings: SettingsModel,
@@ -192,6 +201,9 @@ pub struct App {
     session_editors: SessionEditors,
     /// The profile editors dialog, a modal drawn over the whole window in `view`.
     profile_editors: ProfileEditors,
+    /// The "move to folder" picker, a modal over the main window while a move waits for its
+    /// answer.
+    folder_picker: Option<MovePicker>,
     /// Opens and routes the per-session SFTP panels (registered in `panels` as sessions
     /// connect).
     sftp: SftpHost,
@@ -352,6 +364,7 @@ impl App {
             panels,
             session_editors: SessionEditors::default(),
             profile_editors: ProfileEditors::default(),
+            folder_picker: None,
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),
             vnc: crate::vnc::VncSessions::default(),
@@ -532,6 +545,7 @@ impl App {
                 return Task::batch([task, sessions]);
             }
             Message::SessionTree(message) => return self.route_session_tree(message),
+            Message::FolderPicker(message) => return self.route_folder_picker(message),
             Message::SystemThemeMode(mode) => {
                 self.system_mode = mode;
                 self.refresh_system_contrast();
@@ -1405,7 +1419,13 @@ impl App {
         };
         // The profile editors are a modal over the main window (workspace windows have no
         // toolbar, so they are never opened from them): when open they cover the whole window.
-        self.profile_editors.overlay(base, Message::ProfileEditors)
+        let base = self.profile_editors.overlay(base, Message::ProfileEditors);
+        match &self.folder_picker {
+            Some(open) => {
+                crate::dialogs::modal(base, open.picker.view().map(Message::FolderPicker))
+            }
+            None => base,
+        }
     }
 
     /// The main window's content in Session-list mode: the session tree.
@@ -1474,11 +1494,13 @@ impl App {
         chrome_keys::subscription().map(|(window, chord)| Message::Chrome(window, chord))
     }
 
-    /// Whether a modal dialog is open: the profile editors, a session or RDP prompt, or a vault
-    /// dialog (unlock, create, credential manager). Session properties windows are not modal.
+    /// Whether a modal dialog is open: the profile editors, the folder picker, a session or RDP
+    /// prompt, or a vault dialog (unlock, create, credential manager). Session properties windows
+    /// are not modal.
     fn modal_open(&self) -> bool {
         self.session_lock.is_dialog_open()
             || self.profile_editors.is_open()
+            || self.folder_picker.is_some()
             || self.sessions.has_prompt()
             || self.rdp.has_prompt()
             || self.updates.is_modal()
@@ -1563,6 +1585,41 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Opens the folder picker for a move the session tree asked about.
+    fn open_folder_picker(&mut self, request: session_tree::MoveRequest) -> Task<Message> {
+        let picker = FolderPicker::new(request.subject(), request.folders(), request.here());
+        let opening = picker.opening().map(Message::FolderPicker);
+        self.folder_picker = Some(MovePicker { picker, request });
+        opening
+    }
+
+    /// Hands a message to the folder picker; its answer goes back to the session tree as the move.
+    fn route_folder_picker(&mut self, message: folder_picker::Message) -> Task<Message> {
+        let Some(open) = self.folder_picker.as_mut() else {
+            return Task::none();
+        };
+        let (outcome, task) = open.picker.update(message);
+        let task = task.map(Message::FolderPicker);
+        let answered = match outcome {
+            folder_picker::Outcome::Open => return task,
+            folder_picker::Outcome::Cancelled => None,
+            folder_picker::Outcome::Chosen(folder) => Some(folder),
+        };
+        let Some(MovePicker { request, .. }) = self.folder_picker.take() else {
+            return task;
+        };
+        match answered {
+            Some(folder) => Task::batch([
+                task,
+                self.route_session_tree(session_tree::Message::MoveTo(
+                    request.into_nodes(),
+                    folder,
+                )),
+            ]),
+            None => task,
+        }
+    }
+
     /// [`App::session_tree_action`], except that an RDP or VNC connect needing the locked
     /// vault first asks to unlock it and runs once the dialog closes (see `session_lock`).
     fn unlock_or_session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
@@ -1632,6 +1689,7 @@ impl App {
                 Task::batch([focus, self.session_effects(effects)])
             }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
+            session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
             session_tree::Action::NewSession { folder } => {
                 self.open_properties_window(session_editor::Target::New(folder))
             }
@@ -2078,6 +2136,71 @@ mod tests {
         let _ = app.open_session_tree(dir.path());
         let _ = app.panels.sync();
         app
+    }
+
+    /// An app whose session tree holds two folders, the second inside the first.
+    fn app_with_nested_folders(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        app.panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+            .expect("registered")
+            .open_loaded(dir.path());
+        for _ in 0..2 {
+            let _ = app.update(Message::SessionTree(session_tree::Message::NewFolder));
+        }
+        assert_eq!(tree_depths(&app), [0, 1]);
+        app
+    }
+
+    fn tree_depths(app: &App) -> Vec<usize> {
+        app.panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .expect("registered")
+            .row_depths()
+    }
+
+    fn ask_where_row_1_goes(app: &mut App) {
+        let request = app
+            .panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .and_then(|tree| tree.move_request_for_row(1))
+            .expect("a second row");
+        let _ = app.session_tree_action(session_tree::Action::ChooseFolder(request));
+    }
+
+    #[test]
+    fn the_folder_picker_is_a_modal_whose_answer_moves_the_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_nested_folders(&dir);
+        assert!(!app.modal_open());
+
+        ask_where_row_1_goes(&mut app);
+
+        assert!(
+            app.modal_open(),
+            "the picker takes the keyboard like a dialog"
+        );
+        drop(app.main_view(app.active_theme().terminal_theme()));
+        assert_eq!(tree_depths(&app), [0, 1], "asking moves nothing");
+
+        let _ = app.update(Message::FolderPicker(folder_picker::Message::Pick(None)));
+        let _ = app.update(Message::FolderPicker(folder_picker::Message::Confirm));
+
+        assert!(!app.modal_open());
+        assert_eq!(tree_depths(&app), [0, 0], "moved to the top level");
+    }
+
+    #[test]
+    fn cancelling_the_folder_picker_moves_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_nested_folders(&dir);
+        ask_where_row_1_goes(&mut app);
+
+        let _ = app.update(Message::FolderPicker(folder_picker::Message::Pick(None)));
+        let _ = app.update(Message::FolderPicker(folder_picker::Message::Cancel));
+
+        assert!(!app.modal_open());
+        assert_eq!(tree_depths(&app), [0, 1]);
     }
 
     #[tokio::test]

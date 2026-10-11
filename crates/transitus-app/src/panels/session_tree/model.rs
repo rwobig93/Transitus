@@ -215,6 +215,39 @@ pub struct DuplicatePlan {
     pub root: NodeId,
 }
 
+/// A "move to folder" question for the folder picker: what moves and where it may go. The answer
+/// comes back as [`super::Message::MoveTo`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveRequest {
+    nodes: Vec<NodeId>,
+    folders: Vec<(FolderId, String)>,
+    here: Option<Option<FolderId>>,
+    subject: String,
+}
+
+impl MoveRequest {
+    /// What is being moved, in words.
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    /// The folders the nodes may go into with their paths (`A / B`), sorted by path. A folder
+    /// being moved and the folders below it are not offered.
+    pub fn folders(&self) -> &[(FolderId, String)] {
+        &self.folders
+    }
+
+    /// Where every node already is, when they all share one place (`Some(None)` is the top
+    /// level).
+    pub fn here(&self) -> Option<Option<FolderId>> {
+        self.here
+    }
+
+    pub fn into_nodes(self) -> Vec<NodeId> {
+        self.nodes
+    }
+}
+
 /// Why a name typed by the user is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameError {
@@ -507,6 +540,43 @@ impl TreeModel {
             .collect();
     }
 
+    /// Opens `folder` and every folder below it.
+    pub fn expand_subtree(&mut self, folder: FolderId) {
+        for id in self.subtree(folder) {
+            self.collapsed.remove(&id);
+        }
+    }
+
+    /// Closes `folder` and every folder below it that has something in it.
+    pub fn collapse_subtree(&mut self, folder: FolderId) {
+        let closing: Vec<FolderId> = self
+            .subtree(folder)
+            .into_iter()
+            .filter(|id| {
+                self.children
+                    .get(&Some(*id))
+                    .is_some_and(|c| !c.folders.is_empty() || !c.sessions.is_empty())
+            })
+            .collect();
+        self.collapsed.extend(closing);
+    }
+
+    /// `root` and every folder below it. Empty when `root` does not exist.
+    fn subtree(&self, root: FolderId) -> Vec<FolderId> {
+        let mut folders = Vec::new();
+        let mut stack = vec![root];
+        while let Some(folder) = stack.pop() {
+            if !self.folders.contains_key(&folder) {
+                continue;
+            }
+            folders.push(folder);
+            if let Some(children) = self.children.get(&Some(folder)) {
+                stack.extend(children.folders.iter().copied());
+            }
+        }
+        folders
+    }
+
     // ---- rows ----
 
     /// The visible lines in display order.
@@ -627,15 +697,7 @@ impl TreeModel {
         if !self.contains(source) {
             return Err(MoveError::Unknown);
         }
-        let to = match target {
-            DropTarget::TopLevel => None,
-            DropTarget::Node(node) => match node {
-                NodeId::Folder(id) if self.folders.contains_key(&id) => Some(id),
-                NodeId::Folder(_) => return Err(MoveError::Unknown),
-                NodeId::Session(_) if self.contains(node) => self.parent_of(node),
-                NodeId::Session(_) => return Err(MoveError::Unknown),
-            },
-        };
+        let to = self.drop_parent(target)?;
         match source {
             NodeId::Session(id) => {
                 // The stored folder, not the repaired one: a session whose folder is gone shows
@@ -663,6 +725,18 @@ impl TreeModel {
             }
         }
         Ok(MovePlan { node: source, to })
+    }
+
+    /// The folder a node dropped (or pasted) on `target` goes into; `None` is the top level.
+    pub fn drop_parent(&self, target: DropTarget) -> Result<Option<FolderId>, MoveError> {
+        match target {
+            DropTarget::TopLevel => Ok(None),
+            DropTarget::Node(NodeId::Folder(id)) if self.folders.contains_key(&id) => Ok(Some(id)),
+            DropTarget::Node(node @ NodeId::Session(_)) if self.contains(node) => {
+                Ok(self.parent_of(node))
+            }
+            DropTarget::Node(_) => Err(MoveError::Unknown),
+        }
     }
 
     /// Whether `candidate` is `ancestor` or sits anywhere below it.
@@ -723,14 +797,20 @@ impl TreeModel {
     /// New entities that copy `node`; for a folder, its whole subtree. The copy of the node
     /// itself lands beside the original with a name no sibling has.
     pub fn duplicate_plan(&self, node: NodeId) -> Option<DuplicatePlan> {
+        self.copy_plan(node, self.parent_of(node))
+    }
+
+    /// Like [`Self::duplicate_plan`], but the copy goes into `parent` (`None`: the top level). It
+    /// keeps the original's name unless a sibling there already has it.
+    pub fn copy_plan(&self, node: NodeId, parent: Option<FolderId>) -> Option<DuplicatePlan> {
         match node {
             NodeId::Session(id) => {
                 let entry = self.sessions.get(&id)?;
-                let siblings = self.parent_of(node);
-                let taken = self.sibling_names(siblings, false);
+                let taken = self.sibling_names(parent, false);
                 let mut copy = entry.session.clone();
                 copy.id = SessionId::random();
-                copy.name = first_free(&taken, |n| strings::copy_name(&entry.session.name, n));
+                copy.folder = parent;
+                copy.name = copy_name_in(&taken, &entry.session.name);
                 Some(DuplicatePlan {
                     folders: Vec::new(),
                     sessions: vec![copy.clone()],
@@ -738,8 +818,7 @@ impl TreeModel {
                 })
             }
             NodeId::Folder(id) => {
-                let root_entry = self.folders.get(&id)?;
-                let taken = self.sibling_names(root_entry.parent, true);
+                let taken = self.sibling_names(parent, true);
                 let mut new_ids: HashMap<FolderId, FolderId> = HashMap::new();
                 let mut folders = Vec::new();
                 let mut sessions = Vec::new();
@@ -753,9 +832,8 @@ impl TreeModel {
                     let mut copy = entry.folder.clone();
                     copy.id = new_id;
                     if old_id == id {
-                        copy.parent = entry.parent;
-                        copy.name =
-                            first_free(&taken, |n| strings::copy_name(&entry.folder.name, n));
+                        copy.parent = parent;
+                        copy.name = copy_name_in(&taken, &entry.folder.name);
                     } else {
                         // The stack pops parents before their children, so this is present.
                         copy.parent = entry
@@ -782,6 +860,55 @@ impl TreeModel {
                 })
             }
         }
+    }
+
+    /// The question "where should `nodes` go" for the folder picker.
+    pub fn move_request(&self, nodes: Vec<NodeId>) -> MoveRequest {
+        let moving: HashSet<FolderId> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                NodeId::Folder(id) => Some(*id),
+                NodeId::Session(_) => None,
+            })
+            .flat_map(|id| self.subtree(id))
+            .collect();
+        let mut folders: Vec<(FolderId, String)> = self
+            .folders
+            .keys()
+            .filter(|id| !moving.contains(id))
+            .map(|id| (*id, self.path_of(*id)))
+            .collect();
+        folders.sort_by_cached_key(|(_, path)| path.to_lowercase());
+        let mut parents = nodes.iter().map(|node| self.parent_of(*node));
+        let here = parents
+            .next()
+            .filter(|first| parents.all(|parent| parent == *first));
+        let name = match nodes.as_slice() {
+            [only] => self.name_of(*only),
+            _ => None,
+        };
+        MoveRequest {
+            subject: strings::move_subject(name, nodes.len()),
+            nodes,
+            folders,
+            here,
+        }
+    }
+
+    /// The names from the top level down to `folder`, joined with ` / `.
+    fn path_of(&self, folder: FolderId) -> String {
+        let mut names = Vec::new();
+        let mut current = Some(folder);
+        // The repaired parents never form a cycle; the bound is a guard only.
+        for _ in 0..=self.folders.len() {
+            let Some(entry) = current.and_then(|id| self.folders.get(&id)) else {
+                break;
+            };
+            names.push(entry.folder.name.as_str());
+            current = entry.parent;
+        }
+        names.reverse();
+        names.join(" / ")
     }
 
     /// A new folder under `parent` with a name no sibling folder has.
@@ -962,6 +1089,16 @@ fn folder_entry(folder: Folder) -> FolderEntry {
         name_lc: folder.name.to_lowercase(),
         parent: folder.parent,
         folder,
+    }
+}
+
+/// The name a copy of `name` gets among siblings named `taken`: its own name while free, else
+/// the first free `name (copy)`.
+fn copy_name_in(taken: &HashSet<&str>, name: &str) -> String {
+    if taken.contains(name) {
+        first_free(taken, |n| strings::copy_name(name, n))
+    } else {
+        name.to_owned()
     }
 }
 
@@ -1804,6 +1941,140 @@ mod tests {
                 .chain(plan.sessions.clone()),
         );
         assert_eq!(model.rows().len(), 7 + 5);
+    }
+
+    #[test]
+    fn a_copy_into_another_folder_keeps_its_name_unless_a_sibling_has_it() {
+        let f = fixture();
+
+        let elsewhere = f
+            .model
+            .copy_plan(NodeId::Session(f.sw1.id), Some(f.edge.id))
+            .expect("plan");
+        assert_eq!(elsewhere.sessions[0].name, "sw-1");
+        assert_eq!(elsewhere.sessions[0].folder, Some(f.edge.id));
+        assert_ne!(elsewhere.sessions[0].id, f.sw1.id);
+
+        let beside = f
+            .model
+            .copy_plan(NodeId::Session(f.sw1.id), Some(f.core.id))
+            .expect("plan");
+        assert_eq!(beside.sessions[0].name, "sw-1 (copy)");
+
+        let top = f
+            .model
+            .copy_plan(NodeId::Session(f.sw1.id), None)
+            .expect("plan");
+        assert_eq!(top.sessions[0].folder, None);
+        assert_eq!(top.sessions[0].name, "sw-1");
+    }
+
+    #[test]
+    fn a_folder_copy_lands_under_the_given_parent_with_its_subtree() {
+        let f = fixture();
+
+        let plan = f
+            .model
+            .copy_plan(NodeId::Folder(f.core.id), Some(f.cloud.id))
+            .expect("plan");
+
+        assert_eq!(plan.folders.len(), 1);
+        assert_eq!(plan.folders[0].name, "core");
+        assert_eq!(plan.folders[0].parent, Some(f.cloud.id));
+        assert_eq!(plan.sessions.len(), 2);
+        assert!(
+            plan.sessions
+                .iter()
+                .all(|s| s.folder == Some(plan.folders[0].id))
+        );
+
+        let beside = f
+            .model
+            .copy_plan(NodeId::Folder(f.core.id), Some(f.lab.id))
+            .expect("plan");
+        assert_eq!(beside.folders[0].name, "core (copy)");
+        assert!(
+            f.model
+                .copy_plan(NodeId::Folder(FolderId::random()), None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_drop_parent_is_the_folder_itself_or_the_folder_of_a_session() {
+        let f = fixture();
+
+        assert_eq!(f.model.drop_parent(DropTarget::TopLevel), Ok(None));
+        assert_eq!(
+            f.model
+                .drop_parent(DropTarget::Node(NodeId::Folder(f.edge.id))),
+            Ok(Some(f.edge.id))
+        );
+        assert_eq!(
+            f.model
+                .drop_parent(DropTarget::Node(NodeId::Session(f.sw1.id))),
+            Ok(Some(f.core.id))
+        );
+        assert_eq!(
+            f.model
+                .drop_parent(DropTarget::Node(NodeId::Folder(FolderId::random()))),
+            Err(MoveError::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_subtree_opens_and_closes_without_touching_the_rest() {
+        let mut f = fixture();
+        f.model.toggle_collapsed(f.cloud.id);
+
+        f.model.collapse_subtree(f.lab.id);
+        assert!(f.model.is_collapsed(f.lab.id) && f.model.is_collapsed(f.core.id));
+        assert!(
+            !f.model.is_collapsed(f.edge.id),
+            "a folder with nothing in it has nothing to close"
+        );
+        assert!(
+            f.model.is_collapsed(f.cloud.id),
+            "a sibling is left as it was"
+        );
+
+        f.model.expand_subtree(f.lab.id);
+        assert!(!f.model.is_collapsed(f.lab.id) && !f.model.is_collapsed(f.core.id));
+        assert!(f.model.is_collapsed(f.cloud.id), "still as it was");
+
+        f.model.expand_subtree(FolderId::random());
+        f.model.collapse_subtree(FolderId::random());
+        assert!(
+            !f.model.is_collapsed(f.lab.id),
+            "an unknown folder changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_move_request_lists_folders_by_path_without_the_moved_ones() {
+        let f = fixture();
+
+        let sessions = f.model.move_request(vec![NodeId::Session(f.sw1.id)]);
+        assert_eq!(
+            sessions.folders(),
+            [
+                (f.cloud.id, "Cloud".to_owned()),
+                (f.lab.id, "Lab".to_owned()),
+                (f.core.id, "Lab / core".to_owned()),
+                (f.edge.id, "Lab / Edge".to_owned()),
+            ]
+        );
+        assert_eq!(sessions.here(), Some(Some(f.core.id)));
+
+        let folder = f.model.move_request(vec![NodeId::Folder(f.lab.id)]);
+        assert_eq!(folder.folders(), [(f.cloud.id, "Cloud".to_owned())]);
+        assert_eq!(folder.here(), Some(None));
+
+        let apart = f
+            .model
+            .move_request(vec![NodeId::Session(f.sw1.id), NodeId::Session(f.web.id)]);
+        assert_eq!(apart.here(), None, "they are not in one place");
+        assert_eq!(apart.subject(), strings::move_subject(None, 2));
     }
 
     #[test]

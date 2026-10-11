@@ -28,9 +28,9 @@
 //! | F2 | rename |
 //! | Delete | delete, after the usual confirmation |
 //! | Menu key, Shift+F10 | open the context menu below the current row |
-//! | Ctrl+X, Ctrl+V | cut the current row, paste it into the current folder (or next to the current session) |
-//! | Ctrl+Shift+V | paste the cut folder at the top level |
-//! | Escape | closes the menu, the delete prompt, the rename or the cut (see `SessionTree::subscription`) |
+//! | Ctrl+X, Ctrl+C, Ctrl+V | cut or copy the selected rows (the current row when it is not selected), paste into the current folder (or next to the current session): a cut moves, a copy makes copies |
+//! | Ctrl+Shift+V | paste at the top level |
+//! | Escape | closes the menu, the delete prompt, the rename or the cut or copy (see `SessionTree::subscription`) |
 //!
 //! Enter is armed by a fresh press and fires on the release, like [`KeyButton`], so a key held
 //! down before the list got focus (for example the Enter that closed a dialog) cannot connect
@@ -58,6 +58,9 @@ use crate::widgets::key_button::{
 
 /// Marks a row that waits to be pasted. Text, so it does not depend on color.
 pub const CUT_MARK: &str = " (cut)";
+
+/// Marks a row that waits to be copied by a paste.
+pub const COPY_MARK: &str = " (copied)";
 
 /// What moving the current row does to the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +90,7 @@ pub enum TreeKey {
     Delete,
     Menu,
     Cut,
+    Copy,
     Paste,
     PasteTopLevel,
 }
@@ -130,6 +134,7 @@ impl TreeKey {
             N(Named::ContextMenu) if !primary => Some(Self::Menu),
             N(Named::F10) if shift && !primary => Some(Self::Menu),
             Character(c) if primary && !shift && c.eq_ignore_ascii_case("x") => Some(Self::Cut),
+            Character(c) if primary && !shift && c.eq_ignore_ascii_case("c") => Some(Self::Copy),
             Character(c) if primary && c.eq_ignore_ascii_case("v") => Some(if shift {
                 Self::PasteTopLevel
             } else {
@@ -635,6 +640,14 @@ mod tests {
         );
         assert_eq!(map(ch("x"), Modifiers::COMMAND), Some(TreeKey::Cut));
         assert_eq!(map(ch("X"), Modifiers::COMMAND), Some(TreeKey::Cut));
+        assert_eq!(map(ch("c"), Modifiers::COMMAND), Some(TreeKey::Copy));
+        assert_eq!(map(ch("C"), Modifiers::COMMAND), Some(TreeKey::Copy));
+        assert_eq!(
+            map(ch("c"), Modifiers::COMMAND | Modifiers::SHIFT),
+            None,
+            "Ctrl+Shift+C is not a copy"
+        );
+        assert_eq!(map(ch("c"), none), None);
         assert_eq!(map(ch("v"), Modifiers::COMMAND), Some(TreeKey::Paste));
         assert_eq!(
             map(ch("v"), Modifiers::COMMAND | Modifiers::SHIFT),
@@ -707,6 +720,7 @@ mod tests {
             TreeKey::Delete,
             TreeKey::Menu,
             TreeKey::Cut,
+            TreeKey::Copy,
             TreeKey::Paste,
             TreeKey::PasteTopLevel,
         ] {

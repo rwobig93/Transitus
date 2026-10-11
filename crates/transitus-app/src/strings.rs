@@ -634,12 +634,23 @@ pub const SESSION_HEADER_UNPIN: &str = "Unpin panel (auto-hide)";
 pub const fn menu_label(command: MenuCommand) -> &'static str {
     match command {
         MenuCommand::Connect => "Connect",
-        MenuCommand::Edit => "Edit...",
+        MenuCommand::Edit => "Properties...",
         MenuCommand::NewFolder => "New folder here",
         MenuCommand::NewSession => "New session here...",
+        MenuCommand::Copy => "Copy",
+        MenuCommand::Paste => "Paste",
+        MenuCommand::MoveToFolder => "Move to folder...",
+        MenuCommand::MoveUp => "Move up",
+        MenuCommand::MoveDown => "Move down",
+        MenuCommand::ExpandSubtree => "Expand",
+        MenuCommand::CollapseSubtree => "Collapse",
         MenuCommand::Duplicate => "Duplicate",
         MenuCommand::Rename => "Rename",
         MenuCommand::Delete => "Delete...",
+        MenuCommand::PanelNewFolder => TREE_NEW_FOLDER,
+        MenuCommand::PanelNewSession => "New session...",
+        MenuCommand::PanelExpandAll => TREE_EXPAND_ALL,
+        MenuCommand::PanelCollapseAll => TREE_COLLAPSE_ALL,
     }
 }
 
@@ -654,10 +665,46 @@ pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
         MenuCommand::Connect => Some(TREE_MENU_CONNECT_KEYS),
         MenuCommand::Rename => Some(TREE_MENU_RENAME_KEYS),
         MenuCommand::Delete => Some(TREE_MENU_DELETE_KEYS),
+        MenuCommand::Copy => Some(TREE_MENU_COPY_KEYS),
+        MenuCommand::Paste => Some(TREE_MENU_PASTE_KEYS),
+        MenuCommand::MoveUp => Some(TREE_MENU_MOVE_UP_KEYS),
+        MenuCommand::MoveDown => Some(TREE_MENU_MOVE_DOWN_KEYS),
         MenuCommand::Edit
         | MenuCommand::NewFolder
         | MenuCommand::NewSession
-        | MenuCommand::Duplicate => None,
+        | MenuCommand::MoveToFolder
+        | MenuCommand::ExpandSubtree
+        | MenuCommand::CollapseSubtree
+        | MenuCommand::Duplicate
+        | MenuCommand::PanelNewFolder
+        | MenuCommand::PanelNewSession
+        | MenuCommand::PanelExpandAll
+        | MenuCommand::PanelCollapseAll => None,
+    }
+}
+
+// Session tree menus (19-7)
+pub const TREE_MENU_COPY_KEYS: &str = "Ctrl+C";
+pub const TREE_MENU_PASTE_KEYS: &str = "Ctrl+V";
+pub const TREE_MENU_MOVE_UP_KEYS: &str = "Alt+Up";
+pub const TREE_MENU_MOVE_DOWN_KEYS: &str = "Alt+Down";
+/// Why Paste is disabled.
+pub const TREE_MENU_NOTHING_COPIED: &str = "Nothing copied";
+
+// Move to folder picker (19-7)
+pub const FOLDER_PICKER_TOP_LEVEL: &str = "Top level";
+pub const FOLDER_PICKER_FILTER_PLACEHOLDER: &str = "Filter folders";
+pub const FOLDER_PICKER_NO_MATCHES: &str = "No folder matches";
+pub const FOLDER_PICKER_CURRENT: &str = " (current location)";
+pub const FOLDER_PICKER_MOVE: &str = "Move";
+pub const FOLDER_PICKER_CANCEL: &str = "Cancel";
+
+/// The question the move picker asks: `Move "alpha" to` or `Move 3 items to`. `name` is set when
+/// exactly one node moves.
+pub fn move_subject(name: Option<&str>, count: usize) -> String {
+    match name {
+        Some(name) => format!("Move \"{name}\" to"),
+        None => format!("Move {} to", count_noun(count, "item")),
     }
 }
 

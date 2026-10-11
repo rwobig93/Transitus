@@ -18,8 +18,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced::widget::{column, container, row, scrollable, text, text_input};
-use iced::{Element, Length};
+use iced::font::Weight;
+use iced::widget::{Column, column, container, row, scrollable, text, text_input};
+use iced::{Border, Element, Font, Length, Theme};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
@@ -33,7 +34,8 @@ use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use crate::panels::command_panel::SendDefaults;
 use crate::strings;
-use crate::theme::{ThemeCatalog, secondary_text};
+use crate::style;
+use crate::theme::{Derived, ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
@@ -1208,7 +1210,7 @@ impl SettingsModel {
     }
 
     pub fn view<'a>(&'a self, themes: &'a ThemeCatalog) -> Element<'a, Message> {
-        let mut content = column![text(strings::SETTINGS_TITLE).size(24)].spacing(12);
+        let mut content = column![text(strings::SETTINGS_TITLE).size(24)].spacing(SECTION_GAP);
 
         if let Some(reason) = &self.load_error {
             content = content.push(text(strings::settings_load_failed(reason)).style(text::danger));
@@ -1216,27 +1218,39 @@ impl SettingsModel {
         if let Some(reason) = &self.save_error {
             content = content.push(text(strings::settings_save_failed(reason)).style(text::danger));
         }
-        if !self.policy_issues.is_empty() {
-            content = content.push(text(strings::SECTION_POLICY_ISSUES).size(18));
-            for issue in &self.policy_issues {
-                content = content.push(text(strings::policy_issue(issue)).style(text::warning));
-            }
+        for card in self.cards(themes) {
+            content = content.push(card.into_element());
         }
 
+        scrollable(container(content).padding(16).width(Length::Fill)).into()
+    }
+
+    /// The sections of the screen in order, one card each.
+    fn cards<'a>(&'a self, themes: &'a ThemeCatalog) -> Vec<SectionCard<'a>> {
         let rows = self.rows();
         let section = |title: &'static str, ids: &[RowId]| {
-            let mut section = column![text(title).size(18)].spacing(8);
+            let mut card = SectionCard::new(title);
             for row in rows.iter().filter(|r| ids.contains(&r.id)) {
-                section = section.push(self.row_view(row));
+                card = card.push(self.row_view(row));
             }
-            section
+            card
         };
-        content = content
-            .push(section(
+        let mut cards = Vec::new();
+
+        if !self.policy_issues.is_empty() {
+            let mut card = SectionCard::new(strings::SECTION_POLICY_ISSUES);
+            for issue in &self.policy_issues {
+                card = card.push(text(strings::policy_issue(issue)).style(text::warning));
+            }
+            cards.push(card);
+        }
+
+        cards.extend([
+            section(
                 strings::SECTION_APPEARANCE,
                 &[RowId::Theme, RowId::WindowMode],
-            ))
-            .push(section(
+            ),
+            section(
                 strings::SECTION_SECURITY,
                 &[
                     RowId::Osc52Write,
@@ -1246,35 +1260,31 @@ impl SettingsModel {
                     RowId::EscapeStrict,
                     RowId::Hyperlinks,
                 ],
-            ))
-            .push(section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]))
-            .push(section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]))
-            .push(section(
-                strings::SECTION_TERMINAL_INPUT,
-                &RowId::TERMINAL_INPUT,
-            ))
-            .push(section(strings::SECTION_UPDATES, &RowId::UPDATES))
-            .push(section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]))
-            .push(section(strings::SECTION_PANELS_SENDING, &RowId::PANELS))
-            .push(
-                section(strings::SECTION_SSH_HOST_KEYS, &RowId::HOST_KEYS).push(
-                    text(strings::NOTE_HOST_KEYS_RESTART)
-                        .size(12)
-                        .style(secondary_text),
-                ),
-            );
+            ),
+            section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]),
+            section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]),
+            section(strings::SECTION_TERMINAL_INPUT, &RowId::TERMINAL_INPUT),
+            section(strings::SECTION_UPDATES, &RowId::UPDATES),
+            section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]),
+            section(strings::SECTION_PANELS_SENDING, &RowId::PANELS),
+            section(strings::SECTION_SSH_HOST_KEYS, &RowId::HOST_KEYS).push(
+                text(strings::NOTE_HOST_KEYS_RESTART)
+                    .size(12)
+                    .style(secondary_text),
+            ),
+        ]);
 
-        content = content.push(text(strings::SECTION_CUSTOM_THEMES).size(18));
+        let mut custom = SectionCard::new(strings::SECTION_CUSTOM_THEMES);
         if themes.errors.is_empty() {
-            content = content.push(text(strings::NO_CUSTOM_THEMES).style(secondary_text));
+            custom = custom.push(text(strings::NO_CUSTOM_THEMES).style(secondary_text));
         }
         for failure in &themes.errors {
-            content = content.push(
+            custom = custom.push(
                 text(strings::theme_load_failed(&failure.path, &failure.error)).style(text::danger),
             );
         }
-
-        scrollable(container(content).padding(16).width(Length::Fill)).into()
+        cards.push(custom);
+        cards
     }
 
     fn row_view<'a>(&'a self, row: &Row) -> Element<'a, Message> {
@@ -1463,6 +1473,57 @@ impl SettingsModel {
             cell = cell.push(text(note).size(12).style(secondary_text));
         }
         cell.into()
+    }
+}
+
+/// Space between the cards of the screen.
+const SECTION_GAP: f32 = 16.0;
+
+/// One section of the screen: a bold heading above its content in a bordered block. Layout only,
+/// it adds no focusable widget.
+struct SectionCard<'a> {
+    #[cfg(test)]
+    title: &'static str,
+    body: Column<'a, Message>,
+}
+
+impl<'a> SectionCard<'a> {
+    fn new(title: &'static str) -> Self {
+        let heading = text(title).size(18).font(Font {
+            weight: Weight::Bold,
+            ..Font::DEFAULT
+        });
+        Self {
+            #[cfg(test)]
+            title,
+            body: column![heading].spacing(style::SPACE_SM),
+        }
+    }
+
+    fn push(mut self, element: impl Into<Element<'a, Message>>) -> Self {
+        self.body = self.body.push(element);
+        self
+    }
+
+    fn into_element(self) -> Element<'a, Message> {
+        container(self.body)
+            .padding(style::SPACE_MD)
+            .width(Length::Fill)
+            .style(Self::style)
+            .into()
+    }
+
+    /// The border of the card over the page. The fill stays the page color: secondary text only
+    /// keeps its contrast floor on the page, not on the lifted panel fills.
+    fn style(theme: &Theme) -> container::Style {
+        container::Style {
+            border: Border {
+                color: Derived::border(theme),
+                width: style::BORDER,
+                radius: style::RADIUS_MD.into(),
+            },
+            ..container::Style::default()
+        }
     }
 }
 
@@ -2866,6 +2927,94 @@ mod tests {
         let view = model.view(&themes);
 
         drop(view);
+    }
+
+    fn card_titles(model: &SettingsModel, themes: &ThemeCatalog) -> Vec<&'static str> {
+        model.cards(themes).iter().map(|c| c.title).collect()
+    }
+
+    const SECTION_TITLES: [&str; 10] = [
+        strings::SECTION_APPEARANCE,
+        strings::SECTION_SECURITY,
+        strings::SECTION_SMART_CARD,
+        strings::SECTION_AUTOMATION,
+        strings::SECTION_TERMINAL_INPUT,
+        strings::SECTION_UPDATES,
+        strings::SECTION_VAULT,
+        strings::SECTION_PANELS_SENDING,
+        strings::SECTION_SSH_HOST_KEYS,
+        strings::SECTION_CUSTOM_THEMES,
+    ];
+
+    #[test]
+    fn every_section_is_one_card_in_order() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let mut themes = ThemeCatalog::builtin();
+
+        assert_eq!(card_titles(&model, &themes), SECTION_TITLES);
+
+        model.policy_issues.push(PolicyIssue {
+            source: "registry".to_owned(),
+            key: "Theme".to_owned(),
+            value: "Neon".to_owned(),
+            reason: "unknown".to_owned(),
+        });
+        model.load_error = Some("unreadable".to_owned());
+        model.save_error = Some("disk full".to_owned());
+        themes.errors.push(crate::theme::ThemeLoadError {
+            path: PathBuf::from("broken.toml"),
+            error: crate::theme::ThemeError::EmptyName,
+        });
+
+        let mut expected = vec![strings::SECTION_POLICY_ISSUES];
+        expected.extend(SECTION_TITLES);
+        assert_eq!(
+            card_titles(&model, &themes),
+            expected,
+            "load and save errors stay above the cards"
+        );
+        drop(model.view(&themes));
+    }
+
+    #[test]
+    fn a_card_is_a_bordered_block_whose_secondary_text_keeps_its_contrast_floor() {
+        use crate::contrast::Floors;
+
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let card = SectionCard::style(&theme);
+            assert_eq!(card.border.width, style::BORDER, "{}", app_theme.id);
+            assert_eq!(
+                card.border.color,
+                Derived::border(&theme),
+                "{}",
+                app_theme.id
+            );
+            assert_eq!(
+                card.border.radius,
+                style::RADIUS_MD.into(),
+                "{}",
+                app_theme.id
+            );
+
+            let fill = match card.background {
+                Some(iced::Background::Color(color)) => color,
+                Some(other) => panic!("{}: unexpected fill {other:?}", app_theme.id),
+                None => theme.palette().background,
+            };
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+            let ratio = Derived::secondary_text(&theme).relative_contrast(fill);
+            assert!(
+                ratio >= floors.text,
+                "{}: secondary text on the card is {ratio:.2} < {:.2}",
+                app_theme.id,
+                floors.text
+            );
+        }
     }
 
     /// The keyboard traversal of the screen (12-59): Tab reaches every editable control in

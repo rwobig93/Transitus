@@ -43,6 +43,8 @@
 #![allow(dead_code, reason = "window primitives for 7-3 and 7-17")]
 
 use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::sync::OnceLock;
 
 use iced::window::{self, Position};
 use iced::{Point, Size, Subscription, Task, event};
@@ -129,13 +131,21 @@ pub struct WindowRequest {
 }
 
 impl WindowRequest {
+    /// What every window shares: the application icon on top of the iced defaults.
+    fn base_settings() -> window::Settings {
+        window::Settings {
+            icon: app_icon(),
+            ..window::Settings::default()
+        }
+    }
+
     /// A normal decorated window of `size` that cannot shrink below `min_size`.
     pub fn sized(size: Size, min_size: Size) -> Self {
         Self {
             settings: window::Settings {
                 size,
                 min_size: Some(min_size),
-                ..window::Settings::default()
+                ..Self::base_settings()
             },
         }
     }
@@ -156,7 +166,7 @@ impl WindowRequest {
                 position: Position::Specific(position),
                 decorations: false,
                 fullscreen: true,
-                ..window::Settings::default()
+                ..Self::base_settings()
             },
         }
     }
@@ -452,6 +462,43 @@ fn lifecycle_event(event: iced::Event, _status: event::Status, id: window::Id) -
     }
 }
 
+/// The application icon shared by every window: the source art of `packaging/icons/transitus.ico`,
+/// decoded once. `None` (logged) if the embedded PNG cannot be decoded, which leaves the platform
+/// default icon.
+fn app_icon() -> Option<window::Icon> {
+    static ICON: OnceLock<Option<window::Icon>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let icon = decode_icon(include_bytes!("../../../packaging/appimage/transitus.png"));
+        if let Err(error) = &icon {
+            tracing::warn!(%error, "the application icon could not be decoded");
+        }
+        icon.ok()
+    })
+    .clone()
+}
+
+fn decode_icon(png_bytes: &[u8]) -> Result<window::Icon, String> {
+    let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
+    let mut buffer = vec![0; reader.output_buffer_size().ok_or("icon too large")?];
+    let frame = reader
+        .next_frame(&mut buffer)
+        .map_err(|error| error.to_string())?;
+    buffer.truncate(frame.buffer_size());
+    let rgba = match (frame.color_type, frame.bit_depth) {
+        (png::ColorType::Rgba, png::BitDepth::Eight) => buffer,
+        (png::ColorType::Rgb, png::BitDepth::Eight) => buffer
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect(),
+        other => return Err(format!("unsupported icon format {other:?}")),
+    };
+    window::icon::from_rgba(rgba, frame.width, frame.height).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,5 +777,18 @@ mod tests {
 
         let fullscreen = WindowRequest::borderless_fullscreen_at(Point::new(1920.0, 0.0));
         assert!(fullscreen.settings().fullscreen && !fullscreen.settings().decorations);
+    }
+
+    #[test]
+    fn every_request_constructor_sets_the_application_icon() {
+        let sized = WindowRequest::sized(Size::new(800.0, 600.0), Size::new(400.0, 300.0));
+        let fullscreen = WindowRequest::borderless_fullscreen_at(Point::ORIGIN);
+        assert!(sized.settings().icon.is_some());
+        assert!(fullscreen.settings().icon.is_some());
+    }
+
+    #[test]
+    fn a_broken_icon_is_reported_not_unwrapped() {
+        assert!(decode_icon(b"not a png").is_err());
     }
 }

@@ -12,6 +12,7 @@ mod commit_lint;
 mod deny;
 mod fmt_check;
 mod fuzz;
+mod icons;
 mod lint;
 mod package;
 mod release_guard;
@@ -28,6 +29,7 @@ pub use commit_lint::CommitLintCommand;
 pub use deny::DenyCommand;
 pub use fmt_check::FmtCheckCommand;
 pub use fuzz::FuzzCommand;
+pub use icons::IconsCommand;
 pub use lint::LintCommand;
 pub use package::PackageCommand;
 pub use release_guard::ReleaseGuardCommand;
@@ -92,6 +94,7 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             action: action.clone(),
         }),
         Command::Changelog => Box::new(ChangelogCommand),
+        Command::Icons { check } => Box::new(IconsCommand { check: *check }),
         Command::CommitLint { ref_range, title } => Box::new(CommitLintCommand {
             ref_range: ref_range.clone(),
             title: title.clone(),

@@ -84,6 +84,12 @@ pub enum Command {
         #[command(subcommand)]
         action: VersionAction,
     },
+    /// Regenerate packaging/icons/transitus.ico from packaging/appimage/transitus.png.
+    Icons {
+        /// Fail instead of writing when the committed icon is out of date.
+        #[arg(long)]
+        check: bool,
+    },
     /// Regenerate CHANGELOG.md with git-cliff.
     Changelog,
     /// Lint a commit message, a git ref range, or an MR title against the

@@ -5,6 +5,7 @@ description = "Transitus terminal, serial, SSH, Telnet and RDP client (GUI)"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+build = "build.rs"
 
 [lints]
 workspace = true
@@ -74,6 +75,8 @@ fontdb = "0.23.0"
 # iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
 iced = { version = "0.14.0", features = ["advanced", "tokio"] }
+# PNG decode of the window icon (windows.rs); same version transitus-rfb uses.
+png = "0.18.1"
 # 15-6: the update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -126,6 +129,10 @@ windows-sys = { version = "0.61.2", features = [
 # 7-3: RandR monitors on X11/XWayland through the `x11rb` winit already uses (same features).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13.2", default-features = false, features = ["randr", "resource_manager"] }
+
+# Embeds the exe icon on Windows targets (build.rs); MIT, maintained fork of winres.
+[build-dependencies]
+winresource = "0.1.31"
 
 [dev-dependencies]
 # Test-time host key generation for the in-process SSH server (no key material committed).

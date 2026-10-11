@@ -25,9 +25,10 @@ use super::Message;
 use super::content::{Tab, TabId};
 use super::tab_scroll::CONTROLS_WIDTH;
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
-use crate::strings;
+use crate::theme::Derived;
 use crate::widgets::named_button::named_icon_button;
 use crate::widgets::terminal::TerminalTheme;
+use crate::{strings, style};
 
 pub use pane_grid::Pane;
 
@@ -535,31 +536,32 @@ fn icon_button<'a>(
 }
 
 fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
-    let palette = theme.extended_palette();
-    let pair = if focused {
-        palette.background.strong
+    let fill = if focused {
+        Derived::raised_fill(theme)
     } else {
-        palette.background.weak
+        Derived::panel_fill(theme)
     };
     container::Style {
-        text_color: Some(pair.text),
-        background: Some(pair.color.into()),
+        text_color: Some(theme.palette().text),
+        background: Some(fill.into()),
         ..container::Style::default()
     }
 }
 
 fn content_style(theme: &Theme, focused: bool) -> container::Style {
-    let palette = theme.extended_palette();
     let (color, width) = if focused {
-        (palette.primary.strong.color, FOCUSED_BORDER_WIDTH)
+        (
+            theme.extended_palette().primary.strong.color,
+            FOCUSED_BORDER_WIDTH,
+        )
     } else {
-        (palette.background.strong.color, BORDER_WIDTH)
+        (Derived::border(theme), BORDER_WIDTH)
     };
     container::Style {
         border: Border {
             color,
             width,
-            radius: 2.0.into(),
+            radius: style::RADIUS_SM.into(),
         },
         ..container::Style::default()
     }
@@ -1197,6 +1199,38 @@ mod tests {
                 app_theme.id
             );
             assert_ne!(focused.color, idle.color, "{}", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn an_idle_tile_border_shows_against_the_page_and_the_focused_one_is_thicker() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let page = theme.palette().background;
+            let idle = content_style(&theme, false).border;
+            let focused = content_style(&theme, true).border;
+
+            assert_eq!(idle.width, BORDER_WIDTH, "{}", app_theme.id);
+            assert_eq!(idle.radius, style::RADIUS_SM.into(), "{}", app_theme.id);
+            assert!(
+                idle.color.relative_contrast(page) >= crate::theme::floor::BORDER,
+                "{}: idle border contrast",
+                app_theme.id
+            );
+            assert!(focused.width > idle.width, "{}", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn the_focused_title_bar_is_raised_above_the_others() {
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            assert_ne!(
+                title_bar_style(&theme, true).background,
+                title_bar_style(&theme, false).background,
+                "{}",
+                app_theme.id
+            );
         }
     }
 

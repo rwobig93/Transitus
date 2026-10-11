@@ -25,8 +25,8 @@
 use iced::widget::{column, container, row, space, stack, text};
 use iced::{Alignment, Element, Length};
 
-use crate::strings;
 use crate::widgets::key_button::key_button;
+use crate::{strings, style};
 
 /// A named region of the main window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +116,7 @@ const PADDING: f32 = 6.0;
 pub fn view<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
     let fill = |slot: Option<Element<'a, M>>, region| slot.unwrap_or_else(|| placeholder(region));
 
-    let toolbar = container(fill(slots.toolbar, Region::MenuToolbar))
-        .height(TOOLBAR_HEIGHT)
-        .width(Length::Fill);
+    let toolbar = toolbar_region(fill(slots.toolbar, Region::MenuToolbar));
     let left = slots.left.map(|left| {
         Element::from(
             container(left)
@@ -141,9 +139,7 @@ pub fn view<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
                 .height(slots.extents.bottom),
         )
     });
-    let status = container(fill(slots.status, Region::StatusBar))
-        .height(STATUS_BAR_HEIGHT)
-        .width(Length::Fill);
+    let status = status_region(fill(slots.status, Region::StatusBar));
 
     let centre = column![workspace].extend(bottom).width(Length::Fill);
     let body = row![].extend(left).push(centre).height(Length::Fill);
@@ -156,24 +152,36 @@ pub fn view<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
 pub fn view_without_panels<'a, M: 'a>(slots: Slots<'a, M>) -> Element<'a, M> {
     let fill = |slot: Option<Element<'a, M>>, region| slot.unwrap_or_else(|| placeholder(region));
     column![
-        container(fill(slots.toolbar, Region::MenuToolbar))
-            .height(TOOLBAR_HEIGHT)
-            .width(Length::Fill),
+        toolbar_region(fill(slots.toolbar, Region::MenuToolbar)),
         container(fill(slots.workspace, Region::Workspace))
             .width(Length::Fill)
             .height(Length::Fill),
-        container(fill(slots.status, Region::StatusBar))
-            .height(STATUS_BAR_HEIGHT)
-            .width(Length::Fill),
+        status_region(fill(slots.status, Region::StatusBar)),
     ]
     .into()
+}
+
+/// The toolbar's strip: a fixed height on the panel fill between dividers.
+fn toolbar_region<'a, M: 'a>(content: Element<'a, M>) -> container::Container<'a, M> {
+    container(content)
+        .height(TOOLBAR_HEIGHT)
+        .width(Length::Fill)
+        .style(style::bar)
+}
+
+/// The status bar's strip, drawn like the toolbar's.
+fn status_region<'a, M: 'a>(content: Element<'a, M>) -> container::Container<'a, M> {
+    container(content)
+        .height(STATUS_BAR_HEIGHT)
+        .width(Length::Fill)
+        .style(style::bar)
 }
 
 /// A labelled empty box standing in for a region nobody has filled yet.
 fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
     container(text(strings::region_label(region)).style(crate::theme::secondary_text))
         .center(Length::Fill)
-        .style(container::bordered_box)
+        .style(style::panel)
         .into()
 }
 
@@ -181,7 +189,9 @@ fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
 pub fn toolbar(active: Screen) -> Element<'static, Message> {
     let nav = |label: &'static str, screen: Screen| {
         let target = (active != screen).then_some(Message::Show(screen));
-        key_button(text(label)).on_press_maybe(target)
+        key_button(text(label))
+            .style(style::button_secondary)
+            .on_press_maybe(target)
     };
 
     row![

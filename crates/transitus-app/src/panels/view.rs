@@ -7,6 +7,7 @@ use iced::{Alignment, Border, Color, Element, Length, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
 use super::{Message, PanelHost, PanelId, Panels, Slot};
+use crate::theme::Derived;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::named_icon_button;
 use crate::widgets::selection_cue::{marked, underlined};
@@ -14,9 +15,8 @@ use crate::{layout, strings, style};
 
 /// Thickness of the draggable resize handle at the docked area's inner edge.
 const HANDLE_THICKNESS: f32 = 5.0;
-const PADDING: f32 = 4.0;
-const HEADER_TEXT_SIZE: f32 = 13.0;
-const TAB_TEXT_SIZE: f32 = 12.0;
+const PADDING: f32 = style::SPACE_XS;
+const TAB_TEXT_SIZE: f32 = style::TEXT_SM;
 
 impl<M: Clone + Send + 'static> Panels<M> {
     /// Fills the left and bottom slots (and the overlay) of `slots`. A slot with no registered
@@ -99,7 +99,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 .width(plan.strip_thickness())
                 .height(Length::Fill)
                 .padding(2.0)
-                .style(container::bordered_box)
+                .style(style::panel)
                 .into(),
             Slot::Bottom => container(row(tabs).spacing(PADDING))
                 .width(Length::Fill)
@@ -118,7 +118,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
         wrap: fn(Message) -> M,
     ) -> Option<Element<'a, M>> {
         let host = self.host_ref(plan.overlay.as_ref()?)?;
-        let panel = container(self.frame(host, false, wrap)).style(container::bordered_box);
+        let panel = container(self.frame(host, false, wrap)).style(style::panel);
         let anchored = match plan.slot {
             Slot::Left => container(panel.width(plan.size).height(Length::Fill))
                 .align_x(alignment::Horizontal::Left),
@@ -161,15 +161,18 @@ impl<M: Clone + Send + 'static> Panels<M> {
         let header = panel_header(host.title(), focused, actions);
 
         focus_frame(
-            column![
-                header,
-                container(host.view())
-                    .padding(PADDING)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill),
+            container(
+                column![
+                    header,
+                    container(host.view())
+                        .padding(PADDING)
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .style(style::panel),
             focused,
         )
     }
@@ -190,22 +193,37 @@ pub(super) fn header_title(title: &str, focused: bool) -> String {
     }
 }
 
-/// The header row shared by every panel: the title (marked and colored while `focused`) and the
-/// `actions` buttons on its right.
+/// [`header_title`] as the chip shows it: uppercase, for display only.
+fn chip_text(title: &str, focused: bool) -> String {
+    header_title(title, focused).to_uppercase()
+}
+
+/// The color of a header title: the body text while the panel is focused, otherwise secondary
+/// text. The accent is not used: it falls below the text floor on the chip in the light theme.
+fn header_text_color(theme: &Theme, focused: bool) -> Color {
+    if focused {
+        theme.palette().text
+    } else {
+        Derived::secondary_text(theme)
+    }
+}
+
+/// The header row shared by every panel: the title as an uppercase chip (marked and colored
+/// while `focused`) and the `actions` buttons on its right.
 pub(super) fn panel_header<'a, M: 'a>(
     title: &str,
     focused: bool,
     actions: impl IntoIterator<Item = Element<'a, M>>,
 ) -> Element<'a, M> {
-    let title = text(header_title(title, focused))
-        .size(HEADER_TEXT_SIZE)
-        .width(Length::Fill)
-        .style(if focused {
-            text::primary
-        } else {
-            text::default
+    let title = text(chip_text(title, focused))
+        .size(style::TEXT_CHIP)
+        .style(move |theme: &Theme| text::Style {
+            color: Some(header_text_color(theme, focused)),
         });
-    row![title]
+    let chip = container(title)
+        .padding([1.0, style::SPACE_SM])
+        .style(style::chip);
+    row![chip, space::horizontal()]
         .extend(actions)
         .spacing(PADDING)
         .padding(PADDING)
@@ -237,7 +255,7 @@ fn focus_frame_style(theme: &Theme, focused: bool) -> container::Style {
         border: Border {
             color,
             width: FOCUS_FRAME_WIDTH,
-            radius: 0.0.into(),
+            radius: style::RADIUS_MD.into(),
         },
         ..container::Style::default()
     }
@@ -254,7 +272,7 @@ fn fill<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
 fn header_button<'a, M: Clone + 'a>(label: &'static str, message: M) -> Element<'a, M> {
     key_button(text(label).size(TAB_TEXT_SIZE))
         .padding([1.0, PADDING])
-        .style(button::text)
+        .style(style::button_header)
         .on_press(message)
         .into()
 }
@@ -302,9 +320,9 @@ fn tab_button<'a, M: Clone + Send + 'static>(
         marked(underlined(control, open), open, TAB_TEXT_SIZE)
     } else {
         let control = control.style(if stands_out {
-            button::primary
+            style::button_primary
         } else {
-            button::secondary
+            style::button_secondary
         });
         underlined(control, stands_out)
     }
@@ -323,23 +341,43 @@ fn drawer_tab_style(theme: &Theme, status: button::Status, open: bool) -> button
     }
 }
 
+/// The 1 px line drawn in the middle of a resize handle.
+fn divider_line(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Derived::border(theme).into()),
+        ..container::Style::default()
+    }
+}
+
 /// The draggable strip between a docked area and the workspace.
 fn resize_handle<'a, M: Clone + 'a>(slot: Slot, wrap: fn(Message) -> M) -> Element<'a, M> {
     let (bar, cursor) = match slot {
         Slot::Left => (
-            container(space::vertical())
-                .width(HANDLE_THICKNESS)
-                .height(Length::Fill),
+            container(
+                container(space::vertical())
+                    .width(style::BORDER)
+                    .height(Length::Fill)
+                    .style(divider_line),
+            )
+            .align_x(alignment::Horizontal::Center)
+            .width(HANDLE_THICKNESS)
+            .height(Length::Fill),
             mouse::Interaction::ResizingHorizontally,
         ),
         Slot::Bottom => (
-            container(space::horizontal())
-                .width(Length::Fill)
-                .height(HANDLE_THICKNESS),
+            container(
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(style::BORDER)
+                    .style(divider_line),
+            )
+            .align_y(alignment::Vertical::Center)
+            .width(Length::Fill)
+            .height(HANDLE_THICKNESS),
             mouse::Interaction::ResizingVertically,
         ),
     };
-    mouse_area(bar.style(container::secondary))
+    mouse_area(bar)
         .on_press(wrap(Message::ResizeStarted(slot)))
         .interaction(cursor)
         .into()
@@ -563,6 +601,37 @@ mod tests {
             header_title("Commands", true),
             header_title("Commands", false)
         );
+    }
+
+    #[test]
+    fn the_chip_header_text_reads_on_the_chip_fill_in_every_built_in_theme() {
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let chip = style::chip(&theme);
+            let Some(iced::Background::Color(fill)) = chip.background else {
+                panic!("{}: the chip is a flat fill", app_theme.id);
+            };
+            let floor = if app_theme.id.starts_with("high-contrast") {
+                floor::HIGH_TEXT
+            } else {
+                floor::TEXT
+            };
+            for focused in [false, true] {
+                let ratio = header_text_color(&theme, focused).relative_contrast(fill);
+                assert!(
+                    ratio >= floor,
+                    "{} focused={focused}: chip text contrast {ratio:.2}",
+                    app_theme.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_chip_shows_the_uppercase_title_while_header_title_keeps_its_casing() {
+        assert_eq!(chip_text("Send to sessions", true), "> SEND TO SESSIONS");
+        assert_eq!(chip_text("Send to sessions", false), "SEND TO SESSIONS");
+        assert_eq!(header_title("Send to sessions", true), "> Send to sessions");
     }
 
     #[test]

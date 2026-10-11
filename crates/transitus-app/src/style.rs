@@ -59,6 +59,16 @@ pub fn panel(theme: &Theme) -> container::Style {
     }
 }
 
+/// A full-width strip such as the toolbar or status bar: the panel fill between 1 px dividers.
+pub fn bar(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        background: fill(Derived::panel_fill(theme)),
+        border: outline(theme, 0.0),
+        ..container::Style::default()
+    }
+}
+
 /// A compact label pill, such as a panel header.
 pub fn chip(theme: &Theme) -> container::Style {
     container::Style {
@@ -145,6 +155,24 @@ pub fn button_ghost(theme: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background,
         text_color: theme.palette().text,
+        border: border::rounded(RADIUS_SM),
+        ..button::Style::default()
+    }
+}
+
+/// A compact action in a panel header: muted text and no fill until the pointer is over it, then
+/// the hover fill with the body text color.
+pub fn button_header(theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text) = match status {
+        button::Status::Active => (None, Derived::secondary_text(theme)),
+        button::Status::Hovered | button::Status::Pressed => {
+            (fill(Derived::hover_fill(theme)), theme.palette().text)
+        }
+        button::Status::Disabled => return button_disabled(theme),
+    };
+    button::Style {
+        background,
+        text_color: text,
         border: border::rounded(RADIUS_SM),
         ..button::Style::default()
     }
@@ -343,11 +371,12 @@ mod tests {
 
     #[test]
     fn every_button_uses_the_disabled_colors_when_disabled() {
-        let styles: [fn(&Theme, button::Status) -> button::Style; 4] = [
+        let styles: [fn(&Theme, button::Status) -> button::Style; 5] = [
             button_primary,
             button_secondary,
             button_ghost,
             button_danger,
+            button_header,
         ];
         for (id, theme) in themes() {
             for style in styles {
@@ -382,12 +411,53 @@ mod tests {
                 hover,
                 "{id}"
             );
+            assert_eq!(
+                color_of(button_header(&theme, hovered).background),
+                hover,
+                "{id}"
+            );
             assert!(
                 button_ghost(&theme, button::Status::Active)
                     .background
                     .is_none()
             );
             assert_eq!(color_of(tab(&theme, false, true).background), hover, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_header_button_text_reads_at_rest_and_under_the_pointer() {
+        use crate::theme::floor;
+
+        for (id, theme) in themes() {
+            let at_rest = button_header(&theme, button::Status::Active);
+            let hovered = button_header(&theme, button::Status::Hovered);
+            for (state, style, fill) in [
+                ("rest on the panel", at_rest, Derived::panel_fill(&theme)),
+                ("rest on a chip", at_rest, Derived::raised_fill(&theme)),
+                ("hover", hovered, Derived::hover_fill(&theme)),
+            ] {
+                let ratio = style.text_color.relative_contrast(fill);
+                assert!(ratio >= floor::TEXT, "{id} {state}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_is_a_panel_fill_between_dividers_that_show_against_the_page() {
+        for (id, theme) in themes() {
+            let bar = bar(&theme);
+            assert_eq!(
+                color_of(bar.background),
+                Derived::panel_fill(&theme),
+                "{id}"
+            );
+            assert_eq!(bar.border.width, BORDER, "{id}");
+            let page = theme.palette().background;
+            assert!(
+                bar.border.color.relative_contrast(page) >= crate::theme::floor::BORDER,
+                "{id}"
+            );
         }
     }
 

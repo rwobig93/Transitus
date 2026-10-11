@@ -128,7 +128,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::{SelectMove, key_select};
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
 use crate::windows::FromWindow;
-use crate::{app, strings, theme};
+use crate::{app, strings, style, theme};
 
 /// Panels of every session share this prefix; the rest is the session's [`SftpKey`].
 const PANEL_ID_PREFIX: &str = "sftp:";
@@ -1479,13 +1479,13 @@ fn status_line<'a>(pane: &Pane, target: bool) -> Element<'a, Message> {
 }
 
 fn pane_style(theme: &Theme, target: bool) -> container::Style {
-    let mut style = container::bordered_box(theme);
+    let mut pane = style::card(theme);
     if target {
-        style.background = Some(iced::Background::Color(theme::Derived::drop_fill(
+        pane.background = Some(iced::Background::Color(theme::Derived::drop_fill(
             theme, true,
         )));
     }
-    style
+    pane
 }
 
 impl SftpPanel {

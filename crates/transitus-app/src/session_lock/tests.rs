@@ -479,7 +479,7 @@ fn saved(protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: "saved".into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,

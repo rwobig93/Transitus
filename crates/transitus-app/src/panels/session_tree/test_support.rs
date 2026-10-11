@@ -17,9 +17,17 @@ pub fn folder(name: &str, parent: Option<FolderId>) -> Folder {
 
 pub fn session(name: &str, folder: FolderId, host: &str, tags: &[&str]) -> Session {
     Session {
+        folder: Some(folder),
+        ..root_session(name, host, tags)
+    }
+}
+
+/// A session at the top level, outside any folder.
+pub fn root_session(name: &str, host: &str, tags: &[&str]) -> Session {
+    Session {
         id: SessionId::random(),
         name: name.to_owned(),
-        folder,
+        folder: None,
         tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: host.to_owned(),

@@ -529,7 +529,8 @@ impl CredentialUsername {
 }
 
 /// The name of the folder holding `session`, when the tab title it resolves against `app` shows
-/// it; the folder file is not read otherwise. `None` when the folder cannot be read.
+/// it; the folder file is not read otherwise. `None` when the folder cannot be read or the session
+/// sits at the top level.
 pub fn folder_for_title(dir: &Path, session: &Session, app: &TabTitle) -> Option<String> {
     if !session
         .terminal
@@ -539,8 +540,9 @@ pub fn folder_for_title(dir: &Path, session: &Session, app: &TabTitle) -> Option
     {
         return None;
     }
+    let folder = session.folder?;
     let store = TypedStore::<Folder>::open(dir, FOLDER_BACKUPS).ok()?;
-    let loaded = store.load(session.folder).ok()?;
+    let loaded = store.load(folder).ok()?;
     Some(loaded.into_value().name)
 }
 
@@ -672,7 +674,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: name.into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: format!("{name}.lan"),
@@ -692,6 +694,35 @@ mod tests {
 
     fn store(sessions: &[&Session]) -> HashMap<SessionId, Session> {
         sessions.iter().map(|s| (s.id, (*s).clone())).collect()
+    }
+
+    #[test]
+    fn a_top_level_session_has_no_folder_for_its_tab_title() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut session = ssh_session("sw", None);
+        let folder = Folder {
+            id: session.folder.expect("in a folder"),
+            name: "Lab".into(),
+            parent: None,
+            schema_version: Folder::SCHEMA_VERSION,
+            order: None,
+        };
+        TypedStore::<Folder>::open(dir.path(), FOLDER_BACKUPS)
+            .expect("folder store")
+            .save(&folder)
+            .expect("save");
+        let app = TabTitle {
+            mode: transitus_core::tab_title::TabTitleMode::Template,
+            template: "{folder}".into(),
+        };
+        assert_eq!(
+            folder_for_title(dir.path(), &session, &app).as_deref(),
+            Some("Lab")
+        );
+
+        session.folder = None;
+
+        assert_eq!(folder_for_title(dir.path(), &session, &app), None);
     }
 
     #[test]

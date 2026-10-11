@@ -58,8 +58,10 @@ pub struct Session {
     #[schemars(with = "SessionIdSchema")]
     pub id: SessionId,
     pub name: String,
-    #[schemars(with = "FolderIdSchema")]
-    pub folder: FolderId,
+    /// The folder holding the session; null at the top level.
+    #[serde(default)]
+    #[schemars(with = "Option<FolderIdSchema>")]
+    pub folder: Option<FolderId>,
     pub tags: Vec<String>,
     /// The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI
     /// reads them.
@@ -381,7 +383,7 @@ mod tests {
         domain::Session {
             id: SessionId::random(),
             name: "core-sw1".into(),
-            folder,
+            folder: Some(folder),
             tags: vec!["lab".into()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "10.0.0.1".into(),

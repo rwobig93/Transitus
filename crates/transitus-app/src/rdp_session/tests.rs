@@ -28,7 +28,7 @@ fn saved(protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: "win-desk".into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
@@ -784,7 +784,7 @@ fn a_tab_title_template_is_applied_when_the_session_opens_and_again_on_reconnect
     TypedStore::<Folder>::open(dir.path(), STORE_BACKUPS)
         .expect("folder store")
         .save(&Folder {
-            id: session.folder,
+            id: session.folder.expect("in a folder"),
             name: "Lab".into(),
             parent: None,
             schema_version: Folder::SCHEMA_VERSION,

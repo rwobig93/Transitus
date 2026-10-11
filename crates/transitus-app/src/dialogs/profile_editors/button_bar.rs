@@ -1372,7 +1372,7 @@ mod tests {
                 let session = Session {
                     id: SessionId::random(),
                     name: name.to_owned(),
-                    folder: FolderId::random(),
+                    folder: Some(FolderId::random()),
                     tags: Vec::new(),
                     protocol: ProtocolConfig::Ssh(SshSessionConfig::default()),
                     schema_version: Session::SCHEMA_VERSION,

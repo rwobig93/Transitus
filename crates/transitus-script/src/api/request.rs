@@ -53,8 +53,10 @@ pub struct SessionRequest {
 #[serde(deny_unknown_fields)]
 pub struct CreateSessionRequest {
     pub name: String,
-    #[schemars(with = "FolderIdSchema")]
-    pub folder: FolderId,
+    /// The folder to save the session in; top level when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<FolderIdSchema>")]
+    pub folder: Option<FolderId>,
     #[serde(default)]
     pub tags: Vec<String>,
     pub protocol: ProtocolConfig,
@@ -72,8 +74,10 @@ pub struct UpdateSessionRequest {
 pub struct MoveSessionRequest {
     #[schemars(with = "SessionIdSchema")]
     pub id: SessionId,
-    #[schemars(with = "FolderIdSchema")]
-    pub folder: FolderId,
+    /// The folder to move the session to; top level when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<FolderIdSchema>")]
+    pub folder: Option<FolderId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -439,11 +443,11 @@ methods! {
     ListSessions = "sessions.list", ListSessionsRequest => Vec<Session>;
     /// One saved session.
     GetSession = "sessions.get", SessionRequest => Session;
-    /// Saves a new session in an existing folder.
+    /// Saves a new session in an existing folder or at the top level.
     CreateSession = "sessions.create", CreateSessionRequest => Session;
     /// Replaces a saved session; fields an admin policy locks must stay unchanged.
     UpdateSession = "sessions.update", UpdateSessionRequest => Session;
-    /// Moves a session to another folder.
+    /// Moves a session to another folder or to the top level.
     MoveSession = "sessions.move", MoveSessionRequest => Session;
     /// Deletes a saved session; its file keeps the usual backups.
     DeleteSession = "sessions.delete", SessionRequest => ();

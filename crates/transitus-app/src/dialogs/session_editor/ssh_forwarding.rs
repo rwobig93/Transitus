@@ -776,7 +776,7 @@ mod tests {
         let mut stored = Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: vec!["lab".to_owned()],
             protocol: ProtocolConfig::Ssh(ssh),
             schema_version: Session::SCHEMA_VERSION,
@@ -1018,7 +1018,7 @@ mod tests {
         let mut stored = Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(ssh),
             schema_version: Session::SCHEMA_VERSION,

@@ -479,7 +479,7 @@ fn session(credential: Option<CredentialRef>, proxy: Option<ProxyRef>) -> Sessio
     Session {
         id: SessionId::random(),
         name: "s".to_owned(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: "h".to_owned(),

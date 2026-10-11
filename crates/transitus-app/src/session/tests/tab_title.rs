@@ -50,7 +50,7 @@ async fn connect_saved_telnet(h: &mut Harness, own: TabTitle, app: TabTitle) -> 
     TypedStore::<Folder>::open(h.dir.path(), 5)
         .expect("folder store")
         .save(&Folder {
-            id: session.folder,
+            id: session.folder.expect("in a folder"),
             name: "Lab".into(),
             parent: None,
             schema_version: Folder::SCHEMA_VERSION,

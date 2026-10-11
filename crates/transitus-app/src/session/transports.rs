@@ -1580,7 +1580,7 @@ mod tests {
         let session = Session {
             id: SessionId::random(),
             name: "bastion".into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "bastion.lan".into(),

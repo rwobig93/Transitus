@@ -208,7 +208,9 @@ impl Entities {
             }
         }
         for session in &mut self.sessions {
-            renames.remap(ItemKind::Folder, &mut session.folder.0);
+            if let Some(folder) = &mut session.folder {
+                renames.remap(ItemKind::Folder, &mut folder.0);
+            }
             if let ProtocolConfig::Ssh(ssh) = &mut session.protocol
                 && let Some(SshConfigProfileId(profile)) = &mut ssh.algorithm_profile
             {

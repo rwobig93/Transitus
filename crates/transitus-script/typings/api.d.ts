@@ -85,7 +85,8 @@ export interface CreateProfileRequest {
 }
 
 export interface CreateSessionRequest {
-	folder: FolderId;
+	/** The folder to save the session in; top level when absent. */
+	folder?: FolderId | null;
 	name: string;
 	protocol: ProtocolConfig;
 	tags?: string[];
@@ -236,7 +237,8 @@ export interface MoveFolderRequest {
 }
 
 export interface MoveSessionRequest {
-	folder: FolderId;
+	/** The folder to move the session to; top level when absent. */
+	folder?: FolderId | null;
 	id: SessionId;
 }
 
@@ -437,7 +439,8 @@ export interface SerialSessionConfig {
 
 /** A saved session. */
 export interface Session {
-	folder: FolderId;
+	/** The folder holding the session; null at the top level. */
+	folder?: FolderId | null;
 	id: SessionId;
 	name: string;
 	/** The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them. */
@@ -697,11 +700,11 @@ export interface Transitus {
 		list(params?: ListSessionsRequest): Promise<Session[]>;
 		/** One saved session. */
 		get(params: SessionRequest): Promise<Session>;
-		/** Saves a new session in an existing folder. */
+		/** Saves a new session in an existing folder or at the top level. */
 		create(params: CreateSessionRequest): Promise<Session>;
 		/** Replaces a saved session; fields an admin policy locks must stay unchanged. */
 		update(params: UpdateSessionRequest): Promise<Session>;
-		/** Moves a session to another folder. */
+		/** Moves a session to another folder or to the top level. */
 		move(params: MoveSessionRequest): Promise<Session>;
 		/** Deletes a saved session; its file keeps the usual backups. */
 		delete(params: SessionRequest): Promise<void>;

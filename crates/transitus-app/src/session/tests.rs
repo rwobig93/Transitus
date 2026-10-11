@@ -130,7 +130,7 @@ fn serial_spec() -> ConnectSpec {
     let session = Session {
         id: SessionId::random(),
         name: "console".into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol: ProtocolConfig::Serial(SerialSessionConfig {
             port: SERIAL_PORT.into(),
@@ -383,7 +383,7 @@ fn saved(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: name.into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,

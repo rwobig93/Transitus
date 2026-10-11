@@ -898,7 +898,7 @@ mod tests {
             .expect("stored")
             .into_value();
         assert_eq!(saved.name, "core");
-        assert_eq!(saved.folder, lab.id);
+        assert_eq!(saved.folder, Some(lab.id));
     }
 
     #[test]

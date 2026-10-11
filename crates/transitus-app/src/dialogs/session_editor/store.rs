@@ -423,7 +423,7 @@ pub mod test_support {
         Session {
             id: SessionId::random(),
             name: name.to_owned(),
-            folder,
+            folder: Some(folder),
             tags: vec!["keep".to_owned()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: host.to_owned(),

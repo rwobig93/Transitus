@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(outcome, SaveOutcome::Saved);
         let saved = stored(&dir, state.form().id());
         assert_eq!(saved.name, "core-sw-1");
-        assert_eq!(saved.folder, lab.id);
+        assert_eq!(saved.folder, Some(lab.id));
         assert_eq!(saved.protocol.credential(), Some(credential));
         let ProtocolConfig::Ssh(config) = &saved.protocol else {
             panic!("ssh config");

@@ -186,7 +186,6 @@ impl FieldPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     Name(NameError),
-    FolderRequired,
     FolderMissing,
     HostEmpty,
     HostInvalid,
@@ -233,7 +232,8 @@ impl FormError {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Name(String),
-    Folder(FolderId),
+    /// The folder to save the session in; `None` is the top level.
+    Folder(Option<FolderId>),
     /// The session's protocol (new sessions only).
     Kind(ProtocolKind),
     Host(String),
@@ -373,7 +373,7 @@ impl SessionForm {
         }
         match edit {
             Edit::Name(value) => self.general.name = value,
-            Edit::Folder(folder) => self.general.folder = Some(folder),
+            Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => self.general.set_protocol(kind),
             Edit::Host(value) => self.general.host = value,
             Edit::Port(value) => self.general.port = value,
@@ -406,13 +406,13 @@ impl SessionForm {
         self.protocols.apply(&mut session.protocol, &self.policy);
     }
 
-    /// The session a new form creates. Validate first: a form without a folder falls back to a
-    /// folder id that does not exist, which the tree shows at the top level.
+    /// The session a new form creates; validate first. A form without a folder makes a top-level
+    /// session.
     pub fn new_session_record(&self) -> Session {
         let mut session = Session {
             id: self.id,
             name: String::new(),
-            folder: self.general.folder.unwrap_or_else(FolderId::random),
+            folder: self.general.folder,
             tags: Vec::new(),
             protocol: blank_config(self.kind()),
             schema_version: Session::SCHEMA_VERSION,
@@ -582,7 +582,7 @@ mod tests {
         let session = form.new_session_record();
 
         assert_eq!(session.id, form.id());
-        assert_eq!(session.folder, folder);
+        assert_eq!(session.folder, Some(folder));
         assert_eq!(session.name, "core");
         let ProtocolConfig::Ssh(config) = &session.protocol else {
             panic!("ssh config");

@@ -757,13 +757,9 @@ impl SessionTree {
     /// Persists a validated move and applies the stored result to the tree.
     fn move_node(&mut self, plan: MovePlan) -> Outcome {
         let saved = match plan.node {
-            NodeId::Session(id) => {
-                let Some(folder) = plan.to else {
-                    return Outcome::none();
-                };
-                self.run(|repo| repo.update_session(id, |s| s.folder = folder))
-                    .map(Change::Session)
-            }
+            NodeId::Session(id) => self
+                .run(|repo| repo.update_session(id, |s| s.folder = plan.to))
+                .map(Change::Session),
             NodeId::Folder(id) => self
                 .run(|repo| repo.update_folder(id, |f| f.parent = plan.to))
                 .map(Change::Folder),
@@ -1239,7 +1235,7 @@ impl SessionTree {
     fn content(&self) -> Element<'_, Message> {
         let mut body = column![self.toolbar(), self.search_bar()].spacing(GAP);
         body = body.push(self.tree_view());
-        if self.drag_folder_active() {
+        if self.shows_top_level_drop() {
             body = body.push(self.top_level_drop());
         }
         if let Some(pending) = &self.delete {
@@ -1526,8 +1522,9 @@ impl SessionTree {
         Some(self.model.resolve_move(source, target).is_ok())
     }
 
-    fn drag_folder_active(&self) -> bool {
-        matches!(self.drag.pressed, Some(NodeId::Folder(_)))
+    /// Any drag offers the top level as a drop target: folders and sessions may both live there.
+    fn shows_top_level_drop(&self) -> bool {
+        self.drag.pressed.is_some()
     }
 
     fn top_level_drop(&self) -> Element<'_, Message> {
@@ -1977,7 +1974,7 @@ mod tests {
         assert_eq!(stored.len(), 2);
         let copy = stored.iter().find(|s| s.id != a.id).expect("the copy");
         assert_eq!(copy.name, "alpha (copy)");
-        assert_eq!(copy.folder, core.id);
+        assert_eq!(copy.folder, Some(core.id));
         assert_eq!(copy.protocol, a.protocol);
         assert_eq!(h.tree.selection.ordered(&h.tree.rows), vec![node_of(copy)]);
     }
@@ -2134,7 +2131,7 @@ mod tests {
         );
 
         let stored = h.stored().sessions;
-        assert_eq!(stored[0].folder, elsewhere.id);
+        assert_eq!(stored[0].folder, Some(elsewhere.id));
         assert_eq!(stored[0].name, "alpha");
         assert_eq!(h.names(), ["Elsewhere", "  alpha", "Lab", "  Core"]);
         assert!(h.tree.drag.pressed.is_none());
@@ -2155,7 +2152,7 @@ mod tests {
                 .iter()
                 .find(|s| s.id == a.id)
                 .map(|s| s.folder),
-            Some(elsewhere.id)
+            Some(Some(elsewhere.id))
         );
     }
 
@@ -2186,7 +2183,7 @@ mod tests {
         assert_eq!(parent(&h, core.id), Some(Some(other.id)));
         assert_eq!(
             h.stored().sessions[0].folder,
-            core.id,
+            Some(core.id),
             "its content goes along"
         );
     }
@@ -2229,11 +2226,37 @@ mod tests {
         let _ = h.send(Message::Exited(DropTarget::Node(NodeId::Folder(other.id))));
         let _ = h.send(Message::Released);
 
-        assert_ne!(h.stored().sessions[0].folder, other.id);
+        assert_ne!(h.stored().sessions[0].folder, Some(other.id));
         assert!(h.tree.drag.pressed.is_none());
         // A later release with no press does nothing either.
         let _ = h.send(Message::Released);
-        assert_ne!(h.stored().sessions[0].folder, other.id);
+        assert_ne!(h.stored().sessions[0].folder, Some(other.id));
+    }
+
+    #[test]
+    fn dragging_a_session_to_the_top_level_strip_takes_it_out_of_its_folder() {
+        let (lab, core, a, _) = lab_fixture();
+        let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(
+            h.tree.shows_top_level_drop(),
+            "a session drag offers the top level"
+        );
+        let _ = h.send(Message::Entered(DropTarget::TopLevel));
+        assert_eq!(h.tree.drop_hint(DropTarget::TopLevel), Some(true));
+        let _ = h.send(Message::Released);
+
+        assert_eq!(h.stored().sessions[0].folder, None);
+        assert_eq!(h.names(), ["Lab", "  Core", "alpha"]);
+        assert!(h.tree.notice.is_none());
+
+        drag(
+            &mut h,
+            node_of(&a),
+            DropTarget::Node(NodeId::Folder(core.id)),
+        );
+        assert_eq!(h.stored().sessions[0].folder, Some(core.id));
     }
 
     #[test]
@@ -2254,7 +2277,7 @@ mod tests {
 
         let stored = h.stored().sessions;
         assert_eq!(stored[0].tags, vec!["scripted".to_owned()]);
-        assert_eq!(stored[0].folder, other.id);
+        assert_eq!(stored[0].folder, Some(other.id));
     }
 
     // ---- live refresh ----
@@ -3484,7 +3507,7 @@ mod tests {
             .into_iter()
             .find(|s| s.id == a.id)
             .expect("alpha");
-        assert_eq!(moved.folder, other.id);
+        assert_eq!(moved.folder, Some(other.id));
         assert_eq!(h.tree.cut, None, "the cut is spent");
         assert_eq!(selected(&h), ["alpha"]);
         assert_eq!(current(&h).as_deref(), Some("alpha"), "and shown");
@@ -3516,7 +3539,7 @@ mod tests {
                 .find(|s| s.id == id)
                 .map(|s| s.folder)
         };
-        assert_eq!(folder_of(a.id), Some(other.id), "next to bravo");
+        assert_eq!(folder_of(a.id), Some(Some(other.id)), "next to bravo");
     }
 
     #[test]
@@ -3545,7 +3568,7 @@ mod tests {
 
     #[test]
     fn a_paste_the_rules_refuse_says_why_and_changes_nothing() {
-        let (mut h, lab, core, _, a, _) = move_fixture();
+        let (mut h, lab, core, ..) = move_fixture();
 
         // A folder into its own subfolder.
         let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
@@ -3565,25 +3588,25 @@ mod tests {
                 .map(|f| f.parent),
             Some(None)
         );
+    }
 
-        // A session cannot live at the top level.
-        h.tree.notice = None;
+    #[test]
+    fn a_cut_session_pastes_to_the_top_level() {
+        let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Cut);
+
         let _ = key(&mut h, TreeKey::PasteTopLevel);
-        assert_eq!(
-            h.tree.notice.as_deref(),
-            Some(strings::move_error(MoveError::SessionNeedsFolder))
-        );
-        let stored = h.stored();
-        assert_eq!(
-            stored
-                .sessions
-                .iter()
-                .find(|s| s.id == a.id)
-                .map(|s| s.folder),
-            Some(core.id)
-        );
+
+        assert!(h.tree.notice.is_none());
+        let moved = h
+            .stored()
+            .sessions
+            .into_iter()
+            .find(|s| s.id == a.id)
+            .expect("alpha");
+        assert_eq!(moved.folder, None, "Ctrl+Shift+V: top level");
+        assert_eq!(h.names(), ["Lab", "  Core", "    bravo", "Other", "alpha"]);
     }
 
     #[test]
@@ -3611,7 +3634,7 @@ mod tests {
         };
         let _ = h.send(Message::Pressed(NodeId::Folder(other.id)));
         let _ = key(&mut h, TreeKey::Paste);
-        assert_eq!(folder_of_alpha(&h), Some(core.id), "nothing was cut");
+        assert_eq!(folder_of_alpha(&h), Some(Some(core.id)), "nothing was cut");
 
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Cut);
@@ -3621,7 +3644,7 @@ mod tests {
         let _ = key(&mut h, TreeKey::Paste);
         assert_eq!(
             folder_of_alpha(&h),
-            Some(core.id),
+            Some(Some(core.id)),
             "after Escape a paste moves nothing"
         );
     }

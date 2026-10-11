@@ -167,7 +167,7 @@ impl GeneralForm {
         let (host, port) = read_endpoint(&session.protocol);
         Self {
             name: session.name.clone(),
-            folder: Some(session.folder),
+            folder: session.folder,
             protocol,
             host,
             port,
@@ -243,14 +243,11 @@ impl GeneralForm {
         {
             report(FieldId::Name, ErrorKind::Name(error));
         }
-        if policy.allows(FieldId::Folder) {
-            match self.folder {
-                None => report(FieldId::Folder, ErrorKind::FolderRequired),
-                Some(folder) if !refs.has_folder(folder) => {
-                    report(FieldId::Folder, ErrorKind::FolderMissing);
-                }
-                Some(_) => {}
-            }
+        if policy.allows(FieldId::Folder)
+            && let Some(folder) = self.folder
+            && !refs.has_folder(folder)
+        {
+            report(FieldId::Folder, ErrorKind::FolderMissing);
         }
         if self.protocol.is_network() {
             if policy.allows(FieldId::Host)
@@ -299,10 +296,8 @@ impl GeneralForm {
         {
             session.name = name;
         }
-        if policy.allows(FieldId::Folder)
-            && let Some(folder) = self.folder
-        {
-            session.folder = folder;
+        if policy.allows(FieldId::Folder) {
+            session.folder = self.folder;
         }
         let endpoint = endpoint(&mut session.protocol);
         if policy.allows(FieldId::Host)
@@ -509,20 +504,22 @@ pub fn view<'a>(
     let is_network = general.protocol.is_network();
 
     let name = general.name.clone();
-    let folders: Vec<Choice<FolderId>> = context
-        .folders
-        .iter()
-        .map(|folder| Choice {
-            value: folder.id,
+    let top_level = Choice {
+        value: None,
+        label: strings::EDITOR_FOLDER_TOP_LEVEL.to_owned(),
+    };
+    let folders: Vec<Choice<Option<FolderId>>> = std::iter::once(top_level)
+        .chain(context.folders.iter().map(|folder| Choice {
+            value: Some(folder.id),
             label: folder.path.clone(),
-        })
+        }))
         .collect();
-    let shown_folder = general
-        .folder
-        .and_then(|id| context.folders.iter().find(|folder| folder.id == id))
-        .map(|folder| folder.path.clone())
-        .unwrap_or_default();
     let current_folder = general.folder;
+    let shown_folder = folders
+        .iter()
+        .find(|choice| choice.value == current_folder)
+        .map(|choice| choice.label.clone())
+        .unwrap_or_default();
     let kinds: Vec<Choice<ProtocolKind>> = ProtocolKind::ALL
         .into_iter()
         .map(|value| Choice {
@@ -548,7 +545,7 @@ pub fn view<'a>(
             FieldId::Folder,
             strings::EDITOR_LABEL_FOLDER,
             shown_folder,
-            move || choice_list(folders, current_folder.as_ref(), |v| {
+            move || choice_list(folders, Some(&current_folder), |v| {
                 Message::Edit(Edit::Folder(v))
             }),
         ),
@@ -560,9 +557,6 @@ pub fn view<'a>(
         ),
     ]
     .spacing(10);
-    if context.folders.is_empty() {
-        content = content.push(text(strings::EDITOR_NO_FOLDERS).style(text::warning));
-    }
 
     if is_network {
         let host = general.host.clone();
@@ -815,19 +809,29 @@ mod tests {
     }
 
     #[test]
-    fn a_session_needs_an_existing_folder() {
+    fn a_session_may_sit_at_the_top_level_but_not_in_a_missing_folder() {
         let (mut form, refs) = valid(FolderId::random());
         form.folder = None;
-        assert_eq!(
-            errors(&form, &refs),
-            vec![FormError::new(FieldId::Folder, ErrorKind::FolderRequired)]
-        );
+        assert!(errors(&form, &refs).is_empty());
 
         form.folder = Some(FolderId::random());
         assert_eq!(
             errors(&form, &refs),
             vec![FormError::new(FieldId::Folder, ErrorKind::FolderMissing)]
         );
+    }
+
+    #[test]
+    fn choosing_the_top_level_takes_a_saved_session_out_of_its_folder() {
+        let mut saved = stored_ssh(None, None);
+        let mut form = GeneralForm::from_session(&saved);
+        assert!(saved.folder.is_some() && form.folder == saved.folder);
+
+        form.folder = None;
+        form.apply(&mut saved, &FieldPolicy::default());
+
+        assert_eq!(saved.folder, None);
+        assert_eq!(GeneralForm::from_session(&saved).folder, None);
     }
 
     #[test]
@@ -910,7 +914,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: "sw".to_owned(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: vec!["t".to_owned()],
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "h".to_owned(),

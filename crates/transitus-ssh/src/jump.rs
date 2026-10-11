@@ -1024,7 +1024,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: name.into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: format!("{}.example", name.to_lowercase()),

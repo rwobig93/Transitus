@@ -290,7 +290,7 @@ fn the_context_of_a_session_reads_its_endpoint_and_protocol() {
     let session = |protocol| Session {
         id: SessionId::random(),
         name: "s".to_owned(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,

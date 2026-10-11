@@ -409,7 +409,7 @@ mod tests {
         Session {
             id: SessionId::random(),
             name: "kvm".into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Vnc(VncSessionConfig {
                 host: "10.0.0.5".into(),
@@ -432,7 +432,7 @@ mod tests {
         let jump = Session {
             id: SessionId::random(),
             name: "bastion".into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Ssh(SshSessionConfig {
                 host: "bastion.lan".into(),

@@ -243,7 +243,11 @@ impl Tree {
         let mut stack: Vec<SessionId> = self
             .sessions
             .values()
-            .filter(|session| subtree.contains(&session.folder))
+            .filter(|session| {
+                session
+                    .folder
+                    .is_some_and(|folder| subtree.contains(&folder))
+            })
             .map(|session| session.id)
             .collect();
         for &id in selected {
@@ -274,7 +278,7 @@ impl Tree {
         let starts: Vec<FolderId> = subtree
             .iter()
             .copied()
-            .chain(sessions.iter().map(|session| session.folder))
+            .chain(sessions.iter().filter_map(|session| session.folder))
             .collect();
         let mut picked = subtree;
         for start in starts {

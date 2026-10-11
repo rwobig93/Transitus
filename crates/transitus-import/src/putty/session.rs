@@ -191,7 +191,7 @@ impl SessionMapper {
         self.bundle.entities.sessions.push(Session {
             id: SessionId(IDS.id("session", name)),
             name: name.to_owned(),
-            folder: self.folder,
+            folder: Some(self.folder),
             tags: Vec::new(),
             protocol,
             schema_version: Session::SCHEMA_VERSION,

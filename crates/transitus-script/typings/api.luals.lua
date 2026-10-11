@@ -88,7 +88,7 @@
 ---@field profile Profile # The profile to store, of the same `kind`; it gets a new id, so the one sent is ignored.
 
 ---@class CreateSessionRequest
----@field folder FolderId
+---@field folder? FolderId # The folder to save the session in; top level when absent.
 ---@field name string
 ---@field protocol ProtocolConfig
 ---@field tags? string[]
@@ -242,7 +242,7 @@
 ---@field parent? FolderId # The new parent folder; top level when absent.
 
 ---@class MoveSessionRequest
----@field folder FolderId
+---@field folder? FolderId # The folder to move the session to; top level when absent.
 ---@field id SessionId
 
 --- Parameters of a method that takes none.
@@ -513,7 +513,7 @@
 
 --- A saved session.
 ---@class Session
----@field folder FolderId
+---@field folder? FolderId # The folder holding the session; null at the top level.
 ---@field id SessionId
 ---@field name string
 ---@field protocol ProtocolConfig # The settings of the session's protocol, tagged by `protocol`; stored exactly as the GUI reads them.
@@ -717,9 +717,9 @@
 ---@class TransitusSessions
 ---@field list fun(params?: ListSessionsRequest): Session[] # Saved sessions, optionally only those directly in one folder.
 ---@field get fun(params: SessionRequest): Session # One saved session.
----@field create fun(params: CreateSessionRequest): Session # Saves a new session in an existing folder.
+---@field create fun(params: CreateSessionRequest): Session # Saves a new session in an existing folder or at the top level.
 ---@field update fun(params: UpdateSessionRequest): Session # Replaces a saved session; fields an admin policy locks must stay unchanged.
----@field move fun(params: MoveSessionRequest): Session # Moves a session to another folder.
+---@field move fun(params: MoveSessionRequest): Session # Moves a session to another folder or to the top level.
 ---@field delete fun(params: SessionRequest) # Deletes a saved session; its file keeps the usual backups.
 ---@field connect fun(params: SessionRequest): TabInfo # Opens a tab for a saved session and starts connecting, as a double click in the tree does.
 

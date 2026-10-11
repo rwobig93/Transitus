@@ -129,7 +129,7 @@ fn a_realistic_config_becomes_one_session_per_named_host() {
             .entities
             .sessions
             .iter()
-            .all(|s| s.folder == folder.id)
+            .all(|s| s.folder == Some(folder.id))
     );
     assert!(bundle.entities.sessions.iter().all(|s| s.tags.is_empty()));
 

@@ -2,7 +2,7 @@
 
 Audience: end users who organise and find their saved sessions
 
-The Sessions panel, docked on the left, shows your saved sessions in nested folders. Every session lives in a folder, so create a folder before the first session. The panel also has a quick connect bar and a search box
+The Sessions panel, docked on the left, shows your saved sessions in nested folders and at the top level. The panel also has a quick connect bar and a search box
 
 ## Quickstart: organise sessions
 
@@ -24,7 +24,7 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | Rename | Right-click and choose **Rename**, type the name, choose **OK** |
 | Duplicate | Right-click a session and choose **Duplicate**. The copy is named `name (copy)`, then `name (copy 2)` and so on |
 | Delete | Right-click and choose **Delete...**, then confirm. Deleting a folder deletes the sessions and subfolders in it |
-| Move | Drag onto a folder to move into it, or onto a session to move next to it. While you drag a folder, a **Drop here for the top level** strip appears below the list |
+| Move | Drag onto a folder to move into it, or onto a session to move next to it. While you drag a folder or a session, a **Drop here for the top level** strip appears below the list |
 | Reorder | Select a row, then choose **Move up** or **Move down** at the top (or press Alt+Up, Alt+Down in the list). The row swaps places with its neighbour. The button is greyed out at either end |
 
 The right-click menu is a floating list of actions that opens at the pointer. With the keyboard, the Menu key or Shift+F10 opens it below the current row with its first action highlighted. Up, Down, Home and End move the highlight, Enter or Space chooses it, and Escape, Tab or a click outside closes the menu without choosing anything. A disabled action is greyed out and says why
@@ -55,7 +55,7 @@ Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one 
 | Delete | Ask to delete. Focus lands on **Cancel**, so Tab to **Delete** and press Enter to confirm |
 | Menu key, Shift+F10 | Open the menu below the current row with its first action highlighted. The list keeps the keyboard focus and gets it back when the menu closes. Escape closes it |
 | Ctrl+X, then Ctrl+V | Cut the current row, then move it into the current folder, or next to the current session |
-| Ctrl+X, then Ctrl+Shift+V | Move the cut folder to the top level |
+| Ctrl+X, then Ctrl+Shift+V | Move the cut folder or session to the top level |
 | Escape | Close the menu, the delete question or a rename, or forget a cut |
 
 Nothing connects except Enter on a session (or a press on **Connect**). A cut row shows `(cut)` after its name
@@ -70,7 +70,7 @@ The bar at the bottom of the panel opens an ad hoc connection without saving any
 
 ### Changes from outside
 
-The tree reloads when sessions change on disk, for example when a [script](scripting.md) or another Transitus window edits them. If a session file cannot be read, the tree skips it and shows how many files were skipped. Folders whose parent is missing, and folder loops, are shown at the top level instead of failing. If the order of a folder's items was changed elsewhere while you reorder, nothing is saved: the tree reloads and a notice says "the order was changed elsewhere", then you can move the row again
+The tree reloads when sessions change on disk, for example when a [script](scripting.md) or another Transitus window edits them. If a session file cannot be read, the tree skips it and shows how many files were skipped. Folders whose parent is missing, sessions whose folder is missing, and folder loops are shown at the top level instead of failing. If the order of a folder's items was changed elsewhere while you reorder, nothing is saved: the tree reloads and a notice says "the order was changed elsewhere", then you can move the row again
 
 ## Where sessions are stored
 
@@ -80,7 +80,6 @@ Each session and folder is one TOML file in the data folder: `sessions/<id>.toml
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "No sessions yet. Create a folder to start." | The tree is empty | Choose **New folder**, then create a session in it |
+| "No sessions yet. Create a session or folder to start." | The tree is empty | Choose **New session** or **New folder** |
 | "The session store is not available" | The data folder cannot be opened | Check permissions on the data folder |
 | "N files could not be read and are not shown" | Hand-edited or damaged session files | Fix or remove the named files; backups are in the `.backups` folder |
-| "A session must be inside a folder" | You tried to drop a session on the top level | Drop it on a folder |

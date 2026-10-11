@@ -618,7 +618,7 @@ pub const TREE_RENAME_CANCEL: &str = "Cancel";
 pub const TREE_EXPANDED: &str = "v";
 pub const TREE_COLLAPSED: &str = ">";
 pub const TREE_LOADING: &str = "Loading sessions...";
-pub const TREE_EMPTY: &str = "No sessions yet. Create a folder to start.";
+pub const TREE_EMPTY: &str = "No sessions yet. Create a session or folder to start.";
 pub const TREE_NO_MATCHES: &str = "Nothing matches the search";
 pub const TREE_DROP_TOP_LEVEL: &str = "Drop here for the top level";
 pub const TREE_DROP_ACCEPT: &str = " (move here)";
@@ -680,7 +680,6 @@ pub const fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
 pub const fn move_error(error: MoveError) -> &'static str {
     match error {
         MoveError::Unknown => "The item was removed, so it cannot be moved",
-        MoveError::SessionNeedsFolder => "A session must be inside a folder",
         MoveError::IntoSelf => "A folder cannot be moved into itself",
         MoveError::IntoDescendant => "A folder cannot be moved into one of its own subfolders",
         MoveError::AlreadyThere => "The item is already there",
@@ -958,8 +957,7 @@ pub const EDITOR_USE_DEFAULT: &str = "Use default";
 pub const EDITOR_PROFILE_MISSING: &str = "Profile not found (kept)";
 pub const EDITOR_NO_CREDENTIAL: &str = "None";
 pub const EDITOR_JUMP_MISSING: &str = "Session not found (kept)";
-pub const EDITOR_NO_FOLDERS: &str =
-    "There are no folders yet. Create a folder in the session tree first.";
+pub const EDITOR_FOLDER_TOP_LEVEL: &str = "Top level";
 pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to pick";
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_TELNET_WARNING: &str =
@@ -1040,7 +1038,6 @@ pub fn session_option_label(name: &str, host: &str) -> String {
 pub const fn form_error(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::Name(error) => name_error(error),
-        ErrorKind::FolderRequired => "Choose a folder",
         ErrorKind::FolderMissing => "That folder no longer exists",
         ErrorKind::HostEmpty => "Enter a host",
         ErrorKind::HostInvalid => "That is not a valid host name or address",

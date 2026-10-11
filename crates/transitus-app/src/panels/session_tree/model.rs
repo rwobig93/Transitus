@@ -12,9 +12,7 @@
 //!   shown at the top level;
 //! - a session whose folder does not exist is shown at the top level.
 //!
-//! Sessions always belong to a folder in the stored model, so the only way to reach the
-//! top level from the UI is a folder; the top-level sessions above exist only for broken data
-//! and a move into a real folder repairs them.
+//! A session without a folder (`Session::folder` is `None`) lives at the top level by design.
 //!
 //! Sorting is folders first, then sessions. Within each group an explicit `order` comes first
 //! (lower first), then the siblings without one, each by case-insensitive name and then by id,
@@ -184,8 +182,6 @@ pub struct OrderChange {
 pub enum MoveError {
     /// The dragged node or the target no longer exists.
     Unknown,
-    /// Sessions cannot live outside a folder.
-    SessionNeedsFolder,
     /// A folder cannot be dropped on itself.
     IntoSelf,
     /// A folder cannot be dropped into one of its own descendants.
@@ -387,7 +383,7 @@ impl TreeModel {
             NodeId::Session(id) => self
                 .sessions
                 .get(&id)
-                .map(|entry| entry.session.folder)
+                .and_then(|entry| entry.session.folder)
                 .filter(|folder| self.folders.contains_key(folder)),
         }
     }
@@ -641,11 +637,11 @@ impl TreeModel {
             },
         };
         match source {
-            NodeId::Session(_) => match to {
-                None => return Err(MoveError::SessionNeedsFolder),
-                Some(_) if self.parent_of(source) == to => return Err(MoveError::AlreadyThere),
-                Some(_) => {}
-            },
+            NodeId::Session(_) => {
+                if self.parent_of(source) == to {
+                    return Err(MoveError::AlreadyThere);
+                }
+            }
             NodeId::Folder(id) => {
                 if let Some(destination) = to {
                     if destination == id {
@@ -767,7 +763,7 @@ impl TreeModel {
                             if let Some(session) = self.sessions.get(session_id) {
                                 let mut copy = session.session.clone();
                                 copy.id = SessionId::random();
-                                copy.folder = new_id;
+                                copy.folder = Some(new_id);
                                 sessions.push(copy);
                             }
                         }
@@ -855,7 +851,10 @@ impl TreeModel {
                 .push(entry.folder.id);
         }
         for entry in self.sessions.values() {
-            let folder = Some(entry.session.folder).filter(|f| self.folders.contains_key(f));
+            let folder = entry
+                .session
+                .folder
+                .filter(|f| self.folders.contains_key(f));
             children
                 .entry(folder)
                 .or_default()
@@ -1142,7 +1141,7 @@ pub fn reveal_offset(
 mod tests {
     use std::time::Instant;
 
-    use super::super::test_support::{folder, session};
+    use super::super::test_support::{folder, root_session, session};
     use super::*;
 
     fn names(model: &TreeModel) -> Vec<String> {
@@ -1295,7 +1294,10 @@ mod tests {
         let mut again = TreeModel::default();
         let mut reversed = sessions.clone();
         reversed.reverse();
-        let parent = model.folder(sessions[0].folder).expect("F").clone();
+        let parent = model
+            .folder(sessions[0].folder.expect("in F"))
+            .expect("F")
+            .clone();
         again.replace_all([parent], reversed);
 
         assert_eq!(listed(&again), listed(&model));
@@ -1599,7 +1601,10 @@ mod tests {
         assert_eq!(
             f.model
                 .resolve_move(NodeId::Session(f.sw1.id), DropTarget::TopLevel),
-            Err(MoveError::SessionNeedsFolder)
+            Ok(MovePlan {
+                node: NodeId::Session(f.sw1.id),
+                to: None
+            })
         );
     }
 
@@ -1702,7 +1707,7 @@ mod tests {
             .expect("plan");
         assert_eq!(first.sessions[0].name, "web (copy)");
         assert_ne!(first.sessions[0].id, f.web.id);
-        assert_eq!(first.sessions[0].folder, f.cloud.id);
+        assert_eq!(first.sessions[0].folder, Some(f.cloud.id));
         assert_eq!(first.sessions[0].protocol, f.web.protocol);
         assert_eq!(first.root, NodeId::Session(first.sessions[0].id));
 
@@ -1740,7 +1745,7 @@ mod tests {
             .find(|f| f.name == "core")
             .expect("core copy");
         assert_eq!(core_copy.parent, Some(root.id));
-        assert!(plan.sessions.iter().all(|s| s.folder == core_copy.id));
+        assert!(plan.sessions.iter().all(|s| s.folder == Some(core_copy.id)));
         // The copy is applied as a whole: the new tree has the same shape twice.
         let mut model = TreeModel::default();
         model.replace_all(
@@ -1785,6 +1790,35 @@ mod tests {
             validate_name(&"x".repeat(MAX_NAME_CHARS + 1)),
             Err(NameError::TooLong)
         );
+    }
+
+    #[test]
+    fn a_session_without_a_folder_sits_at_the_top_level_after_the_folders() {
+        let mut f = fixture();
+        let top = root_session("top", "h", &[]);
+        f.model.apply([Change::Session(top.clone())]);
+        let node = NodeId::Session(top.id);
+
+        assert_eq!(
+            names(&f.model),
+            [
+                "Cloud", "  web", "Lab", "  core", "    sw-1", "    SW-2", "  Edge", "top"
+            ]
+        );
+        assert_eq!(f.model.parent_of(node), None);
+        assert_eq!(
+            f.model.resolve_move(node, DropTarget::TopLevel),
+            Err(MoveError::AlreadyThere)
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(node, DropTarget::Node(NodeId::Folder(f.core.id)))
+                .map(|plan| plan.to),
+            Ok(Some(f.core.id))
+        );
+        let copy = f.model.duplicate_plan(node).expect("plan");
+        assert_eq!(copy.sessions[0].folder, None);
+        assert_eq!(copy.sessions[0].name, "top (copy)");
     }
 
     #[test]

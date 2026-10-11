@@ -147,11 +147,11 @@ fn folder(name: &str, parent: Option<FolderId>) -> Folder {
     }
 }
 
-fn ssh_session(name: &str, folder: FolderId) -> Session {
+fn ssh_session(name: &str, folder: impl Into<Option<FolderId>>) -> Session {
     Session {
         id: SessionId::random(),
         name: name.into(),
-        folder,
+        folder: folder.into(),
         tags: vec!["core".into()],
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: format!("{name}.example"),
@@ -388,6 +388,30 @@ fn round_trip_into_an_empty_store_recreates_the_selection_and_its_dependencies()
     assert_eq!(report.added.len(), 10);
     assert!(report.overwritten.is_empty() && report.renamed.is_empty());
     assert!(target.vault.list_entries().expect("entries").is_empty());
+}
+
+#[test]
+fn a_top_level_session_round_trips_without_a_folder() {
+    let source = Install::new();
+    let other = folder("Bastions", None);
+    let jump = ssh_session("jump", other.id);
+    let mut top = ssh_session("top", None);
+    ssh_config(&mut top).proxy = Some(ProxyRef::Session(jump.id));
+    source.save(&other);
+    source.save(&jump);
+    source.save(&top);
+    let file = source.export(&Selection {
+        sessions: vec![top.id],
+        ..Selection::default()
+    });
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    assert_eq!(target.load(&top), Some(top.clone()));
+    assert_eq!(target.load(&jump), Some(jump));
+    assert_eq!(target.load(&other), Some(other));
+    assert_eq!(target.count::<Folder>(), 1);
 }
 
 #[test]

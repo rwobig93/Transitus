@@ -3,7 +3,7 @@
 //!
 //! A profile is a GLib key file with one `[remmina]` section of `key=value` lines. RDP, VNC
 //! and SSH profiles map to sessions; the `group` (a `/`-separated path) becomes nested folders
-//! under one root folder, because a Transitus session always has a folder. Everything the
+//! under one root folder, so an import stays together in the session tree. Everything the
 //! session model has no field for is listed in [`ImportBundle::unmapped`] by key name, never
 //! with its value: RDP resolution and color depth, window and view settings, and the user
 //! names of RDP and SSH sessions (only VNC has one). A profile that goes through an SSH
@@ -233,7 +233,7 @@ impl<'a> Collector<'a> {
         self.bundle.entities.sessions.push(Session {
             id: SessionId(IDS.id("session", &mapped.key)),
             name: mapped.name,
-            folder,
+            folder: Some(folder),
             tags: Vec::new(),
             protocol: config.protocol,
             schema_version: Session::SCHEMA_VERSION,

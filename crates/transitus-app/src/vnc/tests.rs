@@ -124,7 +124,7 @@ fn session(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
         id: SessionId::random(),
         name: name.into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol,
         schema_version: Session::SCHEMA_VERSION,
@@ -1128,7 +1128,7 @@ fn titled_vnc_session(data: &Data, port: u16, choice: TabTitle) -> Session {
     TypedStore::<Folder>::open(data.dir.path(), 3)
         .expect("folder store")
         .save(&Folder {
-            id: session.folder,
+            id: session.folder.expect("in a folder"),
             name: "Lab".into(),
             parent: None,
             schema_version: Folder::SCHEMA_VERSION,

@@ -142,7 +142,7 @@ fn ssh_session(name: &str, port: u16, proxy: Option<ProxyRef>) -> Session {
     Session {
         id: SessionId::random(),
         name: name.into(),
-        folder: FolderId::random(),
+        folder: Some(FolderId::random()),
         tags: Vec::new(),
         protocol: ProtocolConfig::Ssh(SshSessionConfig {
             host: "127.0.0.1".into(),

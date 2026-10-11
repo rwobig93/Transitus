@@ -2773,7 +2773,7 @@ mod tests {
         let session = Session {
             id: SessionId::random(),
             name: "switch".into(),
-            folder: FolderId::random(),
+            folder: Some(FolderId::random()),
             tags: Vec::new(),
             protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
                 host: "switch.lan".into(),

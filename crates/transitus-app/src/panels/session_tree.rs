@@ -46,10 +46,13 @@
 //!
 //! - Drag and drop is built from `mouse_area` events: pressing a row starts a drag, the row
 //!   under the pointer is the target, and a release anywhere (also outside the panel) ends it.
-//!   Dropping on a folder moves into it, on a session moves next to it, and while a folder is
-//!   dragged a "top level" strip appears below the list. Only the pressed node moves, and a
-//!   drop changes the parent only. The order among siblings is set with
-//!   Alt+Up and Alt+Down (see [`model::TreeModel::move_within_parent`]).
+//!   The row under the pointer is split by the pointer's height (see
+//!   [`model::DropTarget::in_row`]): the middle of a folder moves into it, the top or bottom of
+//!   any row places the node above or below it, among that row's siblings, with a line along
+//!   the edge. A "top level" strip appears below the list once the pointer leaves the pressed
+//!   row. The pressed node moves, or every selected row in display order when it is one of
+//!   several, keeping their relative order. Alt+Up and Alt+Down (see
+//!   [`model::TreeModel::move_within_parent`]) still swap with a neighbour.
 //! - The context menu (right click, the Menu key or Shift+F10) is the floating
 //!   [`context_menu`](crate::widgets::context_menu) wrapped around each row: it opens at the
 //!   pointer, or below the current row when a key opens it. Only the row it belongs to is given
@@ -90,7 +93,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
-use iced::widget::{self, button, column, container, mouse_area, row, scrollable, space, text};
+use iced::widget::{
+    self, button, column, container, mouse_area, row, scrollable, space, stack, text,
+};
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
@@ -102,7 +107,8 @@ use self::model::{
     Change, Direction, DropTarget, DuplicatePlan, MovePlan, NodeId, Row, Selection, Step, TreeModel,
 };
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
-use super::{PanelHost, PanelId, Slot, row_cues};
+use super::row_cues::{self, DropEdge};
+use super::{PanelHost, PanelId, Slot};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
@@ -573,7 +579,12 @@ impl SessionTree {
                 Outcome::none()
             }
             Message::Exited(target) => {
-                if self.drag.hover == Some(target) {
+                // The pointer may already be on another part of the same row.
+                if self
+                    .drag
+                    .hover
+                    .is_some_and(|hover| hover.row() == target.row())
+                {
                     self.drag.hover = None;
                 }
                 Outcome::none()
@@ -829,36 +840,54 @@ impl SessionTree {
             return Outcome::none();
         };
         match self.drag.hover.take() {
-            Some(target) if target != DropTarget::Node(source) => self.drop_node(source, target),
+            Some(target) if target.row() != Some(source) => {
+                let nodes = self.dragged(source);
+                let (task, _) = self.move_all(&nodes, target);
+                Outcome::task(task)
+            }
             _ => Outcome::none(),
         }
     }
 
-    fn drop_node(&mut self, source: NodeId, target: DropTarget) -> Outcome {
-        match self.model.resolve_move(source, target) {
-            Ok(plan) => self.move_node(plan),
-            Err(MoveError::AlreadyThere) => Outcome::none(),
-            Err(error) => {
-                self.notice = Some(strings::move_error(error).to_owned());
-                Outcome::none()
-            }
+    /// What a drag from `source` carries: every selected row when it is one of several (the
+    /// content of a selected folder goes along with it), else only `source`.
+    fn dragged(&self, source: NodeId) -> Vec<NodeId> {
+        if self.selection.contains(source) {
+            self.model.outermost(&self.selection.ordered(&self.rows))
+        } else {
+            vec![source]
         }
     }
 
-    /// Persists a validated move and applies the stored result to the tree.
+    /// Persists a validated move and applies the stored result to the tree. A drop above or
+    /// below a row stores the sibling orders first, so a stale order refuses the whole move.
     fn move_node(&mut self, plan: MovePlan) -> Outcome {
-        let saved = match plan.node {
-            NodeId::Session(id) => self
-                .run(|repo| repo.update_session(id, |s| s.folder = plan.to))
-                .map(Change::Session),
-            NodeId::Folder(id) => self
-                .run(|repo| repo.update_folder(id, |f| f.parent = plan.to))
-                .map(Change::Folder),
-        };
-        let Some(change) = saved else {
-            return Outcome::none();
-        };
-        self.apply_changes([change]);
+        let mut changes = Vec::new();
+        if !plan.orders.is_empty() {
+            match self.run(|repo| repo.reorder(&plan.orders)) {
+                Some(saved) => changes.extend(saved),
+                None => return self.reload_after_failed_write(),
+            }
+        }
+        if plan.reparent {
+            let saved = match plan.node {
+                NodeId::Session(id) => self
+                    .run(|repo| repo.update_session(id, |s| s.folder = plan.to))
+                    .map(Change::Session),
+                NodeId::Folder(id) => self
+                    .run(|repo| repo.update_folder(id, |f| f.parent = plan.to))
+                    .map(Change::Folder),
+            };
+            match saved {
+                Some(change) => changes.push(change),
+                None if changes.is_empty() => return Outcome::none(),
+                None => {
+                    self.apply_changes(changes);
+                    return self.reload_after_failed_write();
+                }
+            }
+        }
+        self.apply_changes(changes);
         // Show the moved node: open the folder it went into.
         if let Some(folder) = plan.to
             && self.model.is_collapsed(folder)
@@ -882,17 +911,21 @@ impl SessionTree {
             return Outcome::none();
         }
         let Some(saved) = self.run(|repo| repo.reorder(&changes)) else {
-            // A failure may have left some files written; show what is really there.
-            return if self.repo.is_some() {
-                Outcome::task(self.load_task())
-            } else {
-                Outcome::none()
-            };
+            return self.reload_after_failed_write();
         };
         self.apply_changes(saved);
         let task = self.refresh_rows();
         self.pick(node);
         Outcome::task(Task::batch([task, self.reveal_current()]))
+    }
+
+    /// A failed write may have left some files written; show what is really there.
+    fn reload_after_failed_write(&mut self) -> Outcome {
+        if self.repo.is_some() {
+            Outcome::task(self.load_task())
+        } else {
+            Outcome::none()
+        }
     }
 
     // ---- keyboard ----
@@ -1120,7 +1153,14 @@ impl SessionTree {
     fn move_all(&mut self, nodes: &[NodeId], target: DropTarget) -> (Task<Message>, bool) {
         let mut tasks = Vec::new();
         let mut refused = false;
-        for node in nodes {
+        // Each node goes next to the same row, so below it they are placed last first to keep
+        // their relative order.
+        let in_order: Vec<NodeId> = if matches!(target, DropTarget::After(_)) {
+            nodes.iter().rev().copied().collect()
+        } else {
+            nodes.to_vec()
+        };
+        for node in &in_order {
             match self.model.resolve_move(*node, target) {
                 Ok(plan) => tasks.push(self.move_node(plan).task),
                 Err(MoveError::AlreadyThere) => {}
@@ -1709,9 +1749,21 @@ impl SessionTree {
             _ => label,
         };
 
-        // An accepted or refused drop says so in words, not only in the fill.
-        let hint = self.drop_hint(DropTarget::Node(node));
-        let label: Element<'_, Message> = match row_cues::drop_label(hint) {
+        // An accepted or refused drop says so in words, not only in the fill. An insertion
+        // above or below the row is a line along that edge, and a refused one fills the row.
+        let into = self.drop_hint(DropTarget::Node(node));
+        let above = self.drop_hint(DropTarget::Before(node));
+        let below = self.drop_hint(DropTarget::After(node));
+        let hint = into.or(above.filter(|ok| !ok)).or(below.filter(|ok| !ok));
+        let edge = match (above, below) {
+            (Some(true), _) => Some(DropEdge::Above),
+            (_, Some(true)) => Some(DropEdge::Below),
+            _ => None,
+        };
+        let words = row_cues::drop_label(into)
+            .or_else(|| row_cues::edge_drop_label(DropEdge::Above, above))
+            .or_else(|| row_cues::edge_drop_label(DropEdge::Below, below));
+        let label: Element<'_, Message> = match words {
             Some(words) => row![label, text(words).size(SMALL_TEXT_SIZE)]
                 .align_y(Alignment::Center)
                 .into(),
@@ -1729,26 +1781,38 @@ impl SessionTree {
         .clip(true)
         .style(move |theme: &Theme| row_style(theme, selected, hint));
 
-        let mut area = mouse_area(line_box)
+        let row_box = stack![line_box, row_cues::insertion_line(edge)]
+            .width(Length::Fill)
+            .height(ROW_HEIGHT);
+        let mut area = mouse_area(row_box)
             .on_press(Message::Pressed(node))
             .on_double_click(Message::Activated(node))
             .interaction(mouse::Interaction::Pointer);
         if self.drag.pressed.is_some() {
+            // The part of the row under the pointer says whether this is before, into or after.
+            let open = line.expanded && line.has_children;
             area = area
-                .on_enter(Message::Entered(DropTarget::Node(node)))
+                .on_move(move |at| {
+                    Message::Entered(DropTarget::in_row(node, at.y / ROW_HEIGHT, open))
+                })
                 .on_exit(Message::Exited(DropTarget::Node(node)));
         }
         self.with_row_menu(node, area.into())
     }
 
     /// Whether dropping on `target` now would be accepted (`Some(true)`), refused
-    /// (`Some(false)`), or is not being considered at all (`None`).
+    /// (`Some(false)`), or is not being considered at all (`None`), which includes a drop that
+    /// would leave the node where it is.
     fn drop_hint(&self, target: DropTarget) -> Option<bool> {
         let source = self.drag.pressed?;
-        if self.drag.hover != Some(target) || target == DropTarget::Node(source) {
+        if self.drag.hover != Some(target) || target.row() == Some(source) {
             return None;
         }
-        Some(self.model.resolve_move(source, target).is_ok())
+        match self.model.resolve_move(source, target) {
+            Ok(_) => Some(true),
+            Err(MoveError::AlreadyThere) => None,
+            Err(_) => Some(false),
+        }
     }
 
     /// A drag offers the top level as a drop target: folders and sessions may both live there.
@@ -1757,7 +1821,7 @@ impl SessionTree {
     fn shows_top_level_drop(&self) -> bool {
         self.drag
             .pressed
-            .is_some_and(|source| self.drag.hover != Some(DropTarget::Node(source)))
+            .is_some_and(|source| self.drag.hover.and_then(DropTarget::row) != Some(source))
     }
 
     fn top_level_drop(&self) -> Element<'_, Message> {
@@ -2561,6 +2625,367 @@ mod tests {
         let stored = h.stored().sessions;
         assert_eq!(stored[0].tags, vec!["scripted".to_owned()]);
         assert_eq!(stored[0].folder, Some(other.id));
+    }
+
+    // ---- drag to reorder ----
+
+    /// Folder `Box` with sessions s0..s3, and a folder `Other` with `o0`.
+    fn reorder_fixture() -> (Harness, Folder, Folder, Vec<Session>, Session) {
+        let boxed = folder("Box", None);
+        let other = folder("Other", None);
+        let sessions: Vec<Session> = (0..4)
+            .map(|i| session(&format!("s{i}"), boxed.id, "10.0.0.1", &[]))
+            .collect();
+        let o0 = session("o0", other.id, "10.0.0.2", &[]);
+        let mut all = sessions.clone();
+        all.push(o0.clone());
+        let h = Harness::new(&[boxed.clone(), other.clone()], &all);
+        (h, boxed, other, sessions, o0)
+    }
+
+    #[test]
+    fn dropping_above_or_below_a_session_reorders_it_among_its_siblings_in_the_store() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+
+        drag(&mut h, node_of(&s[3]), DropTarget::Before(node_of(&s[1])));
+        assert_eq!(
+            h.names()[..5],
+            ["Box", "  s0", "  s3", "  s1", "  s2"],
+            "s3 is above s1"
+        );
+        assert_eq!(
+            [0, 3, 1, 2].map(|i| stored_order(&h, &s[i])),
+            [Some(0), Some(1), Some(2), Some(3)],
+            "the order is stored for the siblings"
+        );
+
+        drag(&mut h, node_of(&s[0]), DropTarget::After(node_of(&s[2])));
+        assert_eq!(h.names()[..5], ["Box", "  s3", "  s1", "  s2", "  s0"]);
+        assert_eq!(stored_order(&h, &s[0]), Some(3));
+        assert!(h.tree.notice.is_none());
+    }
+
+    #[test]
+    fn a_drop_that_leaves_the_order_alone_writes_nothing() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+
+        drag(&mut h, node_of(&s[1]), DropTarget::Before(node_of(&s[2])));
+        drag(&mut h, node_of(&s[1]), DropTarget::After(node_of(&s[0])));
+
+        assert!(h.tree.notice.is_none(), "not a refusal");
+        assert!(
+            h.stored().sessions.iter().all(|s| s.order.is_none()),
+            "nothing was numbered"
+        );
+    }
+
+    #[test]
+    fn dropping_next_to_a_session_in_another_folder_moves_it_there_at_that_place() {
+        let (mut h, _, other, s, o0) = reorder_fixture();
+
+        drag(&mut h, node_of(&s[0]), DropTarget::After(node_of(&o0)));
+
+        assert_eq!(stored_session(&h, s[0].id).folder, Some(other.id));
+        assert_eq!(
+            h.names(),
+            ["Box", "  s1", "  s2", "  s3", "Other", "  o0", "  s0"],
+            "below o0 in Other"
+        );
+        assert_eq!(stored_order(&h, &o0), Some(0));
+        assert_eq!(stored_order(&h, &s[0]), Some(1));
+        assert!(h.tree.notice.is_none());
+    }
+
+    #[test]
+    fn folders_are_reordered_the_same_way() {
+        let (mut h, boxed, other, ..) = reorder_fixture();
+        let third = folder("Third", None);
+        h.outside().save_folder(&third).expect("outside save");
+        let snapshot = h.stored();
+        let _ = h.send(Message::Loaded(Arc::new(Ok(snapshot))));
+
+        drag(
+            &mut h,
+            NodeId::Folder(third.id),
+            DropTarget::Before(NodeId::Folder(boxed.id)),
+        );
+
+        let top: Vec<_> = h
+            .names()
+            .into_iter()
+            .filter(|name| !name.starts_with(' '))
+            .collect();
+        assert_eq!(top, ["Third", "Box", "Other"]);
+        let order = |id| {
+            h.stored()
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .and_then(|f| f.order)
+        };
+        assert_eq!(
+            [third.id, boxed.id, other.id].map(order),
+            [Some(0), Some(1), Some(2)]
+        );
+    }
+
+    #[test]
+    fn a_folder_dropped_above_a_row_of_its_own_subtree_is_refused() {
+        let (lab, core, a, _) = lab_fixture();
+        let mut h = Harness::new(&[lab.clone(), core.clone()], std::slice::from_ref(&a));
+
+        drag(
+            &mut h,
+            NodeId::Folder(lab.id),
+            DropTarget::Before(node_of(&a)),
+        );
+
+        assert_eq!(
+            h.tree.notice.as_deref(),
+            Some(strings::move_error(MoveError::IntoDescendant))
+        );
+        assert_eq!(h.names(), ["Lab", "  Core", "    alpha"]);
+        assert!(h.stored().folders.iter().all(|f| f.order.is_none()));
+    }
+
+    #[test]
+    fn dragging_a_selection_keeps_the_rows_in_their_relative_order() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        let select = |h: &mut Harness, nodes: &[&Session]| {
+            let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+            for node in nodes {
+                let _ = h.send(Message::Pressed(node_of(node)));
+            }
+        };
+
+        // s3 then s1 are picked, but they travel in the list's order: s1, s3.
+        select(&mut h, &[&s[3], &s[1]]);
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&s[0]))));
+        let _ = h.send(Message::Released);
+        assert_eq!(h.names()[1..5], ["  s1", "  s3", "  s0", "  s2"]);
+
+        let (mut h, _, _, s, _) = reorder_fixture();
+        select(&mut h, &[&s[3], &s[1]]);
+        let _ = h.send(Message::Entered(DropTarget::After(node_of(&s[0]))));
+        let _ = h.send(Message::Released);
+        assert_eq!(h.names()[1..5], ["  s0", "  s1", "  s3", "  s2"]);
+    }
+
+    #[test]
+    fn dragging_a_selected_folder_takes_its_selected_content_along() {
+        let (mut h, boxed, other, s, _) = reorder_fixture();
+        let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+        let _ = h.send(Message::Pressed(NodeId::Folder(boxed.id)));
+        let _ = h.send(Message::Pressed(node_of(&s[0])));
+        let _ = h.send(Message::Entered(DropTarget::After(NodeId::Folder(
+            other.id,
+        ))));
+        let _ = h.send(Message::Released);
+
+        let stored = h.stored();
+        let at = |id| {
+            stored
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.folder)
+        };
+        assert_eq!(at(s[0].id), Some(Some(boxed.id)), "s0 stays in its folder");
+        let order = |id| stored.folders.iter().find(|f| f.id == id).map(|f| f.order);
+        assert_eq!(
+            [other.id, boxed.id].map(order),
+            [Some(Some(0)), Some(Some(1))],
+            "Box went below Other"
+        );
+    }
+
+    #[test]
+    fn a_reorder_against_an_order_changed_from_outside_is_refused_and_writes_nothing() {
+        let (mut h, _, _, s, _) = reorder_fixture();
+        let mut scripted = s[1].clone();
+        scripted.order = Some(7);
+        h.outside().save_session(&scripted).expect("script save");
+
+        drag(&mut h, node_of(&s[3]), DropTarget::Before(node_of(&s[0])));
+
+        assert!(h.tree.notice.is_some(), "the refusal is shown");
+        let stored = h.stored();
+        let orders: Vec<_> = stored.sessions.iter().filter_map(|s| s.order).collect();
+        assert_eq!(orders, [7], "only the script's order is stored");
+    }
+
+    #[test]
+    fn the_pointer_height_over_a_row_picks_the_drop_target() {
+        use crate::panels::row_cues::paint::pointer_moved;
+        let (mut h, lab, core, other, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let target_at = |h: &Harness, node: NodeId, y: f32| {
+            let line = h.tree.rows.iter().find(|r| r.node == node).expect("row");
+            let size = iced::Size::new(300, ROW_HEIGHT as u32);
+            let messages = pointer_moved(h.tree.row_view(line), size, Point::new(100.0, y));
+            match messages.last() {
+                Some(Message::Entered(target)) => *target,
+                unexpected => panic!("the row reports the target, got {unexpected:?}"),
+            }
+        };
+        let folder = |f: &Folder| NodeId::Folder(f.id);
+
+        // A session: the top half is before it, the bottom half after it.
+        assert_eq!(
+            target_at(&h, node_of(&a), 3.0),
+            DropTarget::Before(node_of(&a))
+        );
+        assert_eq!(
+            target_at(&h, node_of(&a), 20.0),
+            DropTarget::After(node_of(&a))
+        );
+        // A folder without content: edges before and after, the middle into.
+        assert_eq!(
+            target_at(&h, folder(&other), 2.0),
+            DropTarget::Before(folder(&other))
+        );
+        assert_eq!(
+            target_at(&h, folder(&other), 12.0),
+            DropTarget::Node(folder(&other))
+        );
+        assert_eq!(
+            target_at(&h, folder(&other), 22.0),
+            DropTarget::After(folder(&other))
+        );
+        // An open folder's lower edge is on top of its first child.
+        assert_eq!(
+            target_at(&h, folder(&lab), 2.0),
+            DropTarget::Before(folder(&lab))
+        );
+        assert_eq!(
+            target_at(&h, folder(&core), 22.0),
+            DropTarget::Node(folder(&core))
+        );
+    }
+
+    #[test]
+    fn hovering_over_the_pressed_rows_edge_is_no_drop_and_keeps_the_strip_hidden() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
+
+        assert_eq!(h.tree.drop_hint(DropTarget::Before(node_of(&a))), None);
+        assert!(!h.tree.shows_top_level_drop());
+        let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
+        assert!(
+            h.tree.drag.hover.is_none(),
+            "leaving any part of the row ends the hover"
+        );
+        assert!(h.tree.shows_top_level_drop());
+    }
+
+    #[test]
+    fn an_insertion_is_marked_by_a_line_along_the_edge_and_in_words() {
+        use crate::contrast::Floors;
+        use crate::panels::row_cues::paint::{GLYPH_SCALE, rgb8};
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let line = rgb8(row_cues::insertion_line_color(&theme));
+            let last = ROW_HEIGHT as u32 - 1;
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+
+            let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
+            let plain = paint_row(&h, node_of(&a), &theme);
+            let label_end = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE)
+                .ink(0)
+                .pixels
+                .iter()
+                .map(|pixel| pixel.0)
+                .max()
+                .expect("the label is drawn");
+            for y in [0, last] {
+                assert_ne!(
+                    plain.rgb(150, y),
+                    line,
+                    "{}: no line without a drag",
+                    app_theme.id
+                );
+            }
+
+            // Bravo is dragged over alpha: above alpha is a move, below it is where bravo is.
+            let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
+            let above = paint_row(&h, node_of(&a), &theme);
+            for y in [0, 1] {
+                assert_eq!(
+                    above.rgb(150, y),
+                    line,
+                    "{}: line on top, y {y}",
+                    app_theme.id
+                );
+            }
+            assert_ne!(
+                above.rgb(150, last),
+                line,
+                "{}: not at the bottom",
+                app_theme.id
+            );
+            let words = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE).ink(label_end + 1);
+            assert!(
+                words.pixels.len() > 40 && words.contrast >= floors.text,
+                "{}: the words are drawn and readable",
+                app_theme.id
+            );
+
+            let _ = h.send(Message::Entered(DropTarget::After(node_of(&a))));
+            assert_eq!(h.tree.drop_hint(DropTarget::After(node_of(&a))), None);
+        }
+    }
+
+    #[test]
+    fn an_insertion_above_and_below_say_different_words_and_a_refusal_has_no_line() {
+        use crate::panels::row_cues::paint::{GLYPH_SCALE, rgb8};
+        let (lab, core, a, b) = lab_fixture();
+        let c = session("charlie", core.id, "10.0.0.3", &[]);
+        let mut h = Harness::new(
+            &[lab.clone(), core.clone()],
+            &[a.clone(), b.clone(), c.clone()],
+        );
+        let theme = crate::theme::ThemeCatalog::builtin().themes()[0].iced();
+        let line = rgb8(row_cues::insertion_line_color(&theme));
+        let last = ROW_HEIGHT as u32 - 1;
+
+        let _ = h.send(Message::Pressed(node_of(&c)));
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&b))));
+        let above = paint_row_scaled(&h, node_of(&b), &theme, GLYPH_SCALE);
+        let _ = h.send(Message::Entered(DropTarget::After(node_of(&a))));
+        let below = paint_row_scaled(&h, node_of(&a), &theme, GLYPH_SCALE);
+        assert_ne!(
+            above.ink(0).pixels,
+            below.ink(0).pixels,
+            "different rows and words"
+        );
+        let below = paint_row(&h, node_of(&a), &theme);
+        assert_eq!(
+            below.rgb(150, last),
+            line,
+            "the line is along the bottom edge"
+        );
+        assert_ne!(below.rgb(150, 0), line);
+
+        // Lab dragged above a row of its own subtree: refused, so words and fill but no line.
+        let _ = h.send(Message::Released);
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
+        assert_eq!(
+            h.tree.drop_hint(DropTarget::Before(node_of(&a))),
+            Some(false)
+        );
+        let refused = paint_row(&h, node_of(&a), &theme);
+        for y in [0, 1] {
+            assert_ne!(refused.rgb(150, y), line, "no insertion line for a refusal");
+        }
     }
 
     // ---- live refresh ----

@@ -699,6 +699,12 @@ pub const FOLDER_PICKER_CURRENT: &str = " (current location)";
 pub const FOLDER_PICKER_MOVE: &str = "Move";
 pub const FOLDER_PICKER_CANCEL: &str = "Cancel";
 
+// Session tree reorder (19-9)
+/// Said after a row's label while a drag is over its upper edge.
+pub const TREE_DROP_ABOVE: &str = " (insert above)";
+/// Said after a row's label while a drag is over its lower edge.
+pub const TREE_DROP_BELOW: &str = " (insert below)";
+
 /// The question the move picker asks: `Move "alpha" to` or `Move 3 items to`. `name` is set when
 /// exactly one node moves.
 pub fn move_subject(name: Option<&str>, count: usize) -> String {

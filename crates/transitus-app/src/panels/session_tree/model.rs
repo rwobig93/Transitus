@@ -16,8 +16,9 @@
 //!
 //! Sorting is folders first, then sessions. Within each group an explicit `order` comes first
 //! (lower first), then the siblings without one, each by case-insensitive name and then by id,
-//! so the order is total and does not depend on the order the store lists files. A drop changes
-//! the parent only; [`TreeModel::move_within_parent`] changes the sibling order.
+//! so the order is total and does not depend on the order the store lists files. A drop on a row
+//! changes the parent only; a drop above or below a row also places the node among its new
+//! siblings, and [`TreeModel::move_within_parent`] swaps it with a neighbour.
 //!
 //! # Cost
 //!
@@ -152,13 +153,45 @@ pub enum DropTarget {
     TopLevel,
     /// On a folder: into it. On a session: next to it, into its folder.
     Node(NodeId),
+    /// Just above a row: among its siblings, in front of it.
+    Before(NodeId),
+    /// Just below a row: among its siblings, behind it.
+    After(NodeId),
 }
 
-/// A validated move: `node` gets `to` as its new folder (or parent folder; `None` is top level).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl DropTarget {
+    /// The target for a pointer `fraction` (0 top, 1 bottom) of the way down the row of `node`.
+    /// A session's top half is before it and its bottom half after it. A folder's middle is
+    /// into it; its top quarter is before it and its bottom quarter after it, except while it
+    /// is open with content below it, where the bottom quarter stays into it.
+    pub fn in_row(node: NodeId, fraction: f32, open_folder: bool) -> Self {
+        match node {
+            NodeId::Session(_) if fraction < 0.5 => Self::Before(node),
+            NodeId::Session(_) => Self::After(node),
+            NodeId::Folder(_) if fraction < 0.25 => Self::Before(node),
+            NodeId::Folder(_) if fraction >= 0.75 && !open_folder => Self::After(node),
+            NodeId::Folder(_) => Self::Node(node),
+        }
+    }
+
+    /// The row this target is on, none for the top level.
+    pub fn row(self) -> Option<NodeId> {
+        match self {
+            Self::TopLevel => None,
+            Self::Node(node) | Self::Before(node) | Self::After(node) => Some(node),
+        }
+    }
+}
+
+/// A validated move: `node` gets `to` as its new folder (or parent folder; `None` is top level)
+/// and the sibling orders in `orders` (empty when the drop does not place it among them).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MovePlan {
     pub node: NodeId,
     pub to: Option<FolderId>,
+    /// Whether the folder or parent of `node` changes, as opposed to only its place.
+    pub reparent: bool,
+    pub orders: Vec<OrderChange>,
 }
 
 /// Which way a node moves among its siblings.
@@ -454,10 +487,24 @@ impl TreeModel {
         if !self.can_move(node, direction) {
             return Vec::new();
         }
-        let Some(children) = self.children.get(&self.parent_of(node)) else {
+        let mut siblings = self.kind_siblings(self.parent_of(node), node);
+        let Some(index) = siblings.iter().position(|sibling| *sibling == node) else {
             return Vec::new();
         };
-        let mut siblings: Vec<NodeId> = match node {
+        match direction {
+            Direction::Up => siblings.swap(index, index - 1),
+            Direction::Down => siblings.swap(index, index + 1),
+        }
+        self.numbered(&siblings)
+    }
+
+    /// The children of `parent` of the same kind as `like` (folders or sessions), in display
+    /// order.
+    fn kind_siblings(&self, parent: Option<FolderId>, like: NodeId) -> Vec<NodeId> {
+        let Some(children) = self.children.get(&parent) else {
+            return Vec::new();
+        };
+        match like {
             NodeId::Folder(_) => children
                 .folders
                 .iter()
@@ -470,27 +517,52 @@ impl TreeModel {
                 .copied()
                 .map(NodeId::Session)
                 .collect(),
-        };
-        let Some(index) = siblings.iter().position(|sibling| *sibling == node) else {
-            return Vec::new();
-        };
-        match direction {
-            Direction::Up => siblings.swap(index, index - 1),
-            Direction::Down => siblings.swap(index, index + 1),
         }
+    }
+
+    /// The orders that number `siblings` `0..n` in this sequence, only for those whose stored
+    /// order differs.
+    fn numbered(&self, siblings: &[NodeId]) -> Vec<OrderChange> {
         siblings
-            .into_iter()
+            .iter()
             .enumerate()
             .filter_map(|(position, sibling)| {
                 let to = u32::try_from(position).ok()?;
-                let from = self.order_of(sibling);
+                let from = self.order_of(*sibling);
                 (from != Some(to)).then_some(OrderChange {
-                    node: sibling,
+                    node: *sibling,
                     from,
                     to,
                 })
             })
             .collect()
+    }
+
+    /// The siblings of `source`'s kind under `to` after `source` is dropped just before or after
+    /// `anchor`. Folders list above sessions, so a node dropped next to the other kind goes to
+    /// the edge of its own kind that is nearest: a session to the top of the sessions, a folder
+    /// to the bottom of the folders.
+    fn placed(
+        &self,
+        source: NodeId,
+        to: Option<FolderId>,
+        anchor: NodeId,
+        after: bool,
+    ) -> Vec<NodeId> {
+        let mut siblings = self.kind_siblings(to, source);
+        siblings.retain(|sibling| *sibling != source);
+        let index = match (source, anchor) {
+            (NodeId::Folder(_), NodeId::Folder(_)) | (NodeId::Session(_), NodeId::Session(_)) => {
+                siblings
+                    .iter()
+                    .position(|sibling| *sibling == anchor)
+                    .map_or(siblings.len(), |at| at + usize::from(after))
+            }
+            (NodeId::Session(_), NodeId::Folder(_)) => 0,
+            (NodeId::Folder(_), NodeId::Session(_)) => siblings.len(),
+        };
+        siblings.insert(index, source);
+        siblings
     }
 
     fn order_of(&self, node: NodeId) -> Option<u32> {
@@ -698,17 +770,13 @@ impl TreeModel {
             return Err(MoveError::Unknown);
         }
         let to = self.drop_parent(target)?;
-        match source {
+        let reparent = match source {
             NodeId::Session(id) => {
                 // The stored folder, not the repaired one: a session whose folder is gone shows
                 // at the top level, and dropping it there clears the dangling reference.
-                if self
-                    .sessions
+                self.sessions
                     .get(&id)
-                    .is_some_and(|entry| entry.session.folder == to)
-                {
-                    return Err(MoveError::AlreadyThere);
-                }
+                    .is_some_and(|entry| entry.session.folder != to)
             }
             NodeId::Folder(id) => {
                 if let Some(destination) = to {
@@ -719,12 +787,67 @@ impl TreeModel {
                         return Err(MoveError::IntoDescendant);
                     }
                 }
-                if self.parent_of(source) == to {
-                    return Err(MoveError::AlreadyThere);
-                }
+                self.parent_of(source) != to
             }
+        };
+        let (anchor, after) = match target {
+            DropTarget::Before(anchor) => (Some(anchor), false),
+            DropTarget::After(anchor) => (Some(anchor), true),
+            DropTarget::TopLevel | DropTarget::Node(_) => (None, false),
+        };
+        let Some(anchor) = anchor else {
+            return if reparent {
+                Ok(MovePlan {
+                    node: source,
+                    to,
+                    reparent,
+                    orders: Vec::new(),
+                })
+            } else {
+                Err(MoveError::AlreadyThere)
+            };
+        };
+        if anchor == source {
+            return Err(MoveError::AlreadyThere);
         }
-        Ok(MovePlan { node: source, to })
+        let placed = self.placed(source, to, anchor, after);
+        if !reparent && placed == self.kind_siblings(to, source) {
+            return Err(MoveError::AlreadyThere);
+        }
+        Ok(MovePlan {
+            node: source,
+            to,
+            reparent,
+            orders: self.numbered(&placed),
+        })
+    }
+
+    /// `nodes` without those that sit inside a folder that is in `nodes` too: moving the folder
+    /// moves them.
+    pub fn outermost(&self, nodes: &[NodeId]) -> Vec<NodeId> {
+        let folders: HashSet<FolderId> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                NodeId::Folder(id) => Some(*id),
+                NodeId::Session(_) => None,
+            })
+            .collect();
+        nodes
+            .iter()
+            .copied()
+            .filter(|node| {
+                let mut parent = self.parent_of(*node);
+                // The bound is a guard only: repaired parents never form a cycle.
+                for _ in 0..=self.folders.len() {
+                    match parent {
+                        Some(folder) if folders.contains(&folder) => return false,
+                        Some(folder) => parent = self.parent_of(NodeId::Folder(folder)),
+                        None => break,
+                    }
+                }
+                true
+            })
+            .collect()
     }
 
     /// The folder a node dropped (or pasted) on `target` goes into; `None` is the top level.
@@ -735,7 +858,12 @@ impl TreeModel {
             DropTarget::Node(node @ NodeId::Session(_)) if self.contains(node) => {
                 Ok(self.parent_of(node))
             }
-            DropTarget::Node(_) => Err(MoveError::Unknown),
+            DropTarget::Before(node) | DropTarget::After(node) if self.contains(node) => {
+                Ok(self.parent_of(node))
+            }
+            DropTarget::Node(_) | DropTarget::Before(_) | DropTarget::After(_) => {
+                Err(MoveError::Unknown)
+            }
         }
     }
 
@@ -1348,6 +1476,16 @@ mod tests {
         );
     }
 
+    /// The plan of a drop that only changes the parent.
+    fn reparent_plan(node: NodeId, to: Option<FolderId>) -> MovePlan {
+        MovePlan {
+            node,
+            to,
+            reparent: true,
+            orders: Vec::new(),
+        }
+    }
+
     fn with_order(mut session: Session, order: Option<u32>) -> Session {
         session.order = order;
         session
@@ -1719,10 +1857,7 @@ mod tests {
                 NodeId::Session(f.sw1.id),
                 DropTarget::Node(NodeId::Folder(f.cloud.id))
             ),
-            Ok(MovePlan {
-                node: NodeId::Session(f.sw1.id),
-                to: Some(f.cloud.id)
-            })
+            Ok(reparent_plan(NodeId::Session(f.sw1.id), Some(f.cloud.id)))
         );
         // Dropping on a session moves next to it, into its folder.
         assert_eq!(
@@ -1744,10 +1879,7 @@ mod tests {
         assert_eq!(
             f.model
                 .resolve_move(NodeId::Session(f.sw1.id), DropTarget::TopLevel),
-            Ok(MovePlan {
-                node: NodeId::Session(f.sw1.id),
-                to: None
-            })
+            Ok(reparent_plan(NodeId::Session(f.sw1.id), None))
         );
     }
 
@@ -1765,20 +1897,14 @@ mod tests {
         assert_eq!(f.model.parent_of(orphan), None, "it shows at the top level");
         assert_eq!(
             f.model.resolve_move(orphan, DropTarget::TopLevel),
-            Ok(MovePlan {
-                node: orphan,
-                to: None
-            })
+            Ok(reparent_plan(orphan, None))
         );
         assert_eq!(
             f.model.resolve_move(
                 orphan,
                 DropTarget::Node(NodeId::Session(top_level_session.id))
             ),
-            Ok(MovePlan {
-                node: orphan,
-                to: None
-            })
+            Ok(reparent_plan(orphan, None))
         );
         // A session that really is at the top level is still already there.
         assert_eq!(
@@ -1998,6 +2124,310 @@ mod tests {
                 .copy_plan(NodeId::Folder(FolderId::random()), None)
                 .is_none()
         );
+    }
+
+    /// Resolves a drop and stores it as the panel does: the orders, then the new parent.
+    fn dropped(model: &mut TreeModel, source: NodeId, target: DropTarget) -> MovePlan {
+        let plan = model.resolve_move(source, target).expect("an allowed drop");
+        commit(model, &plan.orders);
+        if plan.reparent {
+            let moved = match source {
+                NodeId::Folder(id) => {
+                    let mut folder = model.folder(id).expect("folder").clone();
+                    folder.parent = plan.to;
+                    Change::Folder(folder)
+                }
+                NodeId::Session(id) => {
+                    let mut session = model.session(id).expect("session").clone();
+                    session.folder = plan.to;
+                    Change::Session(session)
+                }
+            };
+            model.apply([moved]);
+        }
+        plan
+    }
+
+    #[test]
+    fn dropping_above_or_below_a_sibling_places_the_node_there() {
+        let (mut model, s) = model_of(&[None; 4]);
+        let node = |i: usize| NodeId::Session(s[i].id);
+
+        let plan = dropped(&mut model, node(3), DropTarget::Before(node(1)));
+        assert_eq!(listed(&model), ["s0", "s3", "s1", "s2"]);
+        assert!(!plan.reparent, "the folder is the same");
+        assert_eq!(plan.orders.len(), 4, "the first move numbers every sibling");
+
+        let plan = dropped(&mut model, node(0), DropTarget::After(node(2)));
+        assert_eq!(listed(&model), ["s3", "s1", "s2", "s0"]);
+        assert_eq!(plan.orders.len(), 4, "everyone shifts one place");
+
+        let plan = dropped(&mut model, node(1), DropTarget::After(node(2)));
+        assert_eq!(listed(&model), ["s3", "s2", "s1", "s0"]);
+        let touched: Vec<_> = plan.orders.iter().map(|change| change.node).collect();
+        assert_eq!(
+            touched,
+            [node(2), node(1)],
+            "only the swapped pair is stored"
+        );
+    }
+
+    #[test]
+    fn dropping_where_the_node_already_is_changes_nothing() {
+        let (model, s) = model_of(&[None; 3]);
+        let node = |i: usize| NodeId::Session(s[i].id);
+
+        for target in [
+            DropTarget::Before(node(2)),
+            DropTarget::After(node(0)),
+            DropTarget::Before(node(1)),
+            DropTarget::After(node(1)),
+        ] {
+            assert_eq!(
+                model.resolve_move(node(1), target),
+                Err(MoveError::AlreadyThere),
+                "{target:?}"
+            );
+        }
+        assert_eq!(listed(&model), ["s0", "s1", "s2"]);
+
+        // Numbered or not, the display order is what counts.
+        let (numbered, s) = model_of(&[Some(0), Some(1), Some(2)]);
+        assert_eq!(
+            numbered.resolve_move(
+                NodeId::Session(s[0].id),
+                DropTarget::Before(NodeId::Session(s[1].id))
+            ),
+            Err(MoveError::AlreadyThere)
+        );
+    }
+
+    #[test]
+    fn dropping_next_to_a_row_in_another_folder_moves_the_node_there_in_place() {
+        let mut f = fixture();
+        let sw1 = NodeId::Session(f.sw1.id);
+        let web = NodeId::Session(f.web.id);
+
+        let plan = dropped(&mut f.model, sw1, DropTarget::Before(web));
+        assert_eq!(plan.to, Some(f.cloud.id));
+        assert!(plan.reparent);
+        assert_eq!(
+            names(&f.model)[..3],
+            ["Cloud", "  sw-1", "  web"],
+            "above web in Cloud"
+        );
+
+        let plan = dropped(&mut f.model, sw1, DropTarget::After(web));
+        assert_eq!(plan.to, Some(f.cloud.id));
+        assert!(!plan.reparent, "it is in Cloud already");
+        assert_eq!(names(&f.model)[..3], ["Cloud", "  web", "  sw-1"]);
+    }
+
+    #[test]
+    fn dropping_next_to_a_top_level_row_moves_the_node_to_the_top_level() {
+        let mut f = fixture();
+        let core = NodeId::Folder(f.core.id);
+        let loose = root_session("loose", "10.0.0.8", &[]);
+        f.model.apply([Change::Session(loose.clone())]);
+
+        let plan = dropped(
+            &mut f.model,
+            core,
+            DropTarget::Before(NodeId::Folder(f.cloud.id)),
+        );
+        assert_eq!(plan.to, None);
+        assert!(plan.reparent);
+        assert_eq!(f.model.parent_of(core), None);
+        assert_eq!(
+            names(&f.model)[..4],
+            ["core", "  sw-1", "  SW-2", "Cloud"],
+            "core is the first top-level folder"
+        );
+
+        let sw1 = NodeId::Session(f.sw1.id);
+        let plan = dropped(
+            &mut f.model,
+            sw1,
+            DropTarget::After(NodeId::Session(loose.id)),
+        );
+        assert_eq!(plan.to, None);
+        assert_eq!(f.model.parent_of(sw1), None);
+        assert_eq!(
+            names(&f.model).last().map(String::as_str),
+            Some("sw-1"),
+            "after loose at the top level"
+        );
+    }
+
+    #[test]
+    fn dropping_on_the_middle_of_a_folder_still_moves_into_it_without_reordering() {
+        let f = fixture();
+
+        let plan = f
+            .model
+            .resolve_move(
+                NodeId::Session(f.web.id),
+                DropTarget::Node(NodeId::Folder(f.edge.id)),
+            )
+            .expect("allowed");
+
+        assert_eq!(
+            plan,
+            reparent_plan(NodeId::Session(f.web.id), Some(f.edge.id))
+        );
+    }
+
+    #[test]
+    fn a_folder_cannot_be_dropped_above_or_below_a_row_in_its_own_subtree() {
+        let f = fixture();
+        let lab = NodeId::Folder(f.lab.id);
+        let core = NodeId::Folder(f.core.id);
+
+        for target in [
+            DropTarget::Before(NodeId::Folder(f.core.id)),
+            DropTarget::After(NodeId::Session(f.sw1.id)),
+            DropTarget::Before(NodeId::Folder(f.edge.id)),
+        ] {
+            let error = f.model.resolve_move(lab, target).expect_err("refused");
+            assert!(
+                matches!(error, MoveError::IntoSelf | MoveError::IntoDescendant),
+                "{target:?}: {error:?}"
+            );
+        }
+        // Next to a row of the folder itself means inside it.
+        assert_eq!(
+            f.model
+                .resolve_move(core, DropTarget::After(NodeId::Session(f.sw1.id))),
+            Err(MoveError::IntoSelf)
+        );
+        assert_eq!(
+            f.model
+                .resolve_move(lab, DropTarget::Before(NodeId::Folder(FolderId::random()))),
+            Err(MoveError::Unknown)
+        );
+    }
+
+    #[test]
+    fn folders_and_sessions_stay_apart_when_dropped_next_to_the_other_kind() {
+        let mut f = fixture();
+        let inside = session("inside", f.lab.id, "10.0.0.7", &[]);
+        f.model.apply([Change::Session(inside.clone())]);
+        let inside = NodeId::Session(inside.id);
+        let cloud = NodeId::Folder(f.cloud.id);
+
+        // A folder dropped on a session joins the end of the folders.
+        dropped(&mut f.model, cloud, DropTarget::Before(inside));
+        assert_eq!(
+            names(&f.model)[..4],
+            ["Lab", "  core", "    sw-1", "    SW-2"]
+        );
+        assert_eq!(f.model.parent_of(cloud), Some(f.lab.id));
+        let top = names(&f.model);
+        let at = |name: &str| top.iter().position(|n| n.trim() == name).expect(name);
+        assert!(at("Edge") < at("Cloud") && at("Cloud") < at("inside"));
+
+        // A session dropped on a folder joins the top of the sessions.
+        let web = NodeId::Session(f.web.id);
+        dropped(
+            &mut f.model,
+            web,
+            DropTarget::After(NodeId::Folder(f.edge.id)),
+        );
+        let top = names(&f.model);
+        let at = |name: &str| top.iter().position(|n| n.trim() == name).expect(name);
+        assert!(at("Cloud") < at("web") && at("web") < at("inside"));
+    }
+
+    #[test]
+    fn a_stale_stored_order_is_what_the_plan_reports_as_from() {
+        let (model, s) = model_of(&[Some(5), None, Some(5)]);
+        let plan = model
+            .resolve_move(
+                NodeId::Session(s[1].id),
+                DropTarget::Before(NodeId::Session(s[0].id)),
+            )
+            .expect("allowed");
+
+        for change in &plan.orders {
+            assert_eq!(change.from, model.order_of(change.node));
+        }
+        assert!(plan.orders.iter().any(|change| change.from == Some(5)));
+    }
+
+    #[test]
+    fn the_pointer_height_picks_before_into_or_after() {
+        let session = NodeId::Session(SessionId::random());
+        let folder = NodeId::Folder(FolderId::random());
+
+        assert_eq!(
+            DropTarget::in_row(session, 0.1, false),
+            DropTarget::Before(session)
+        );
+        assert_eq!(
+            DropTarget::in_row(session, 0.49, false),
+            DropTarget::Before(session)
+        );
+        assert_eq!(
+            DropTarget::in_row(session, 0.5, false),
+            DropTarget::After(session)
+        );
+        assert_eq!(
+            DropTarget::in_row(session, 0.99, true),
+            DropTarget::After(session)
+        );
+
+        assert_eq!(
+            DropTarget::in_row(folder, 0.1, false),
+            DropTarget::Before(folder)
+        );
+        assert_eq!(
+            DropTarget::in_row(folder, 0.25, false),
+            DropTarget::Node(folder)
+        );
+        assert_eq!(
+            DropTarget::in_row(folder, 0.5, false),
+            DropTarget::Node(folder)
+        );
+        assert_eq!(
+            DropTarget::in_row(folder, 0.75, false),
+            DropTarget::After(folder)
+        );
+        // An open folder's bottom quarter sits on top of its first child.
+        assert_eq!(
+            DropTarget::in_row(folder, 0.9, true),
+            DropTarget::Node(folder)
+        );
+        assert_eq!(
+            DropTarget::in_row(folder, 0.1, true),
+            DropTarget::Before(folder)
+        );
+    }
+
+    #[test]
+    fn the_content_of_a_selected_folder_is_not_moved_on_its_own() {
+        let f = fixture();
+        let lab = NodeId::Folder(f.lab.id);
+        let core = NodeId::Folder(f.core.id);
+        let sw1 = NodeId::Session(f.sw1.id);
+        let web = NodeId::Session(f.web.id);
+
+        assert_eq!(f.model.outermost(&[lab, core, sw1, web]), [lab, web]);
+        assert_eq!(f.model.outermost(&[core, sw1]), [core]);
+        assert_eq!(f.model.outermost(&[sw1, web]), [sw1, web]);
+    }
+
+    #[test]
+    fn every_target_but_the_top_level_names_its_row() {
+        let session = NodeId::Session(SessionId::random());
+
+        assert_eq!(DropTarget::TopLevel.row(), None);
+        for target in [
+            DropTarget::Node(session),
+            DropTarget::Before(session),
+            DropTarget::After(session),
+        ] {
+            assert_eq!(target.row(), Some(session));
+        }
     }
 
     #[test]

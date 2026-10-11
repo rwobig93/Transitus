@@ -27,7 +27,7 @@
 //! | Enter | connect a session, open or close a folder (like a double click) |
 //! | F2 | rename |
 //! | Delete | delete, after the usual confirmation |
-//! | Menu key, Shift+F10 | open the context menu strip for the current row |
+//! | Menu key, Shift+F10 | open the context menu below the current row |
 //! | Ctrl+X, Ctrl+V | cut the current row, paste it into the current folder (or next to the current session) |
 //! | Ctrl+Shift+V | paste the cut folder at the top level |
 //! | Escape | closes the menu, the delete prompt, the rename or the cut (see `SessionTree::subscription`) |

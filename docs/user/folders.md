@@ -27,7 +27,7 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | Move | Drag onto a folder to move into it, or onto a session to move next to it. While you drag a folder, a **Drop here for the top level** strip appears below the list |
 | Reorder | Select a row, then choose **Move up** or **Move down** at the top (or press Alt+Up, Alt+Down in the list). The row swaps places with its neighbour. The button is greyed out at either end |
 
-The right-click menu opens as a row of actions above the list, because the toolkit cannot place a menu at the pointer
+The right-click menu is a floating list of actions that opens at the pointer. With the keyboard, the Menu key or Shift+F10 opens it below the current row with its first action highlighted. Up, Down, Home and End move the highlight, Enter or Space chooses it, and Escape, Tab or a click outside closes the menu without choosing anything. A disabled action is greyed out and says why
 
 ### Pin or auto-hide the session list
 
@@ -39,7 +39,7 @@ New and existing installs start pinned
 
 ### Keyboard
 
-Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one Tab stop between the search box and the quick connect bar). A frame marks the current row, which is the row the keys act on and can differ from the selected rows. Tab and Shift+Tab always move on, the list never traps the keyboard. Every button, including the menu actions, takes Tab, and Enter or Space presses it
+Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one Tab stop between the search box and the quick connect bar). A frame marks the current row, which is the row the keys act on and can differ from the selected rows. Tab and Shift+Tab always move on, the list never traps the keyboard. Every button takes Tab, and Enter or Space presses it
 
 | Key | Action |
 | --- | --- |
@@ -53,7 +53,7 @@ Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one 
 | Enter | Open a session (all selected sessions when it is one of several), or open or close a folder |
 | F2 | Rename. Enter saves, Escape cancels |
 | Delete | Ask to delete. Focus lands on **Cancel**, so Tab to **Delete** and press Enter to confirm |
-| Menu key, Shift+F10 | Open the menu above the list and move to its first action. Escape closes it |
+| Menu key, Shift+F10 | Open the menu below the current row with its first action highlighted. The list keeps the keyboard focus and gets it back when the menu closes. Escape closes it |
 | Ctrl+X, then Ctrl+V | Cut the current row, then move it into the current folder, or next to the current session |
 | Ctrl+X, then Ctrl+Shift+V | Move the cut folder to the top level |
 | Escape | Close the menu, the delete question or a rename, or forget a cut |

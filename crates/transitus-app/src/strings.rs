@@ -607,7 +607,6 @@ pub const TREE_MOVE_DOWN: &str = "Move down";
 pub const TREE_MOVE_DOWN_ICON: &str = "v";
 pub const TREE_SEARCH_PLACEHOLDER: &str = "Search name, host or tag";
 pub const TREE_CLEAR_SEARCH: &str = "Clear";
-pub const TREE_CLOSE_MENU: &str = "Close";
 pub const TREE_NAME_PLACEHOLDER: &str = "Name";
 pub const TREE_RENAME_OK: &str = "OK";
 pub const TREE_RENAME_CANCEL: &str = "Cancel";
@@ -642,6 +641,24 @@ pub const fn menu_label(command: MenuCommand) -> &'static str {
         MenuCommand::Duplicate => "Duplicate",
         MenuCommand::Rename => "Rename",
         MenuCommand::Delete => "Delete...",
+    }
+}
+
+// Session tree context menu (18-22)
+pub const TREE_MENU_CONNECT_KEYS: &str = "Enter";
+pub const TREE_MENU_RENAME_KEYS: &str = "F2";
+pub const TREE_MENU_DELETE_KEYS: &str = "Delete";
+
+/// The keys that do the same in the row list, shown right aligned in the menu.
+pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
+    match command {
+        MenuCommand::Connect => Some(TREE_MENU_CONNECT_KEYS),
+        MenuCommand::Rename => Some(TREE_MENU_RENAME_KEYS),
+        MenuCommand::Delete => Some(TREE_MENU_DELETE_KEYS),
+        MenuCommand::Edit
+        | MenuCommand::NewFolder
+        | MenuCommand::NewSession
+        | MenuCommand::Duplicate => None,
     }
 }
 

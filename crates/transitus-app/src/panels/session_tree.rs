@@ -49,17 +49,21 @@
 //!   dragged a "top level" strip appears below the list. Only the pressed node moves, and a
 //!   drop changes the parent only. The order among siblings is set with the Move up and Move
 //!   down buttons or Alt+Up and Alt+Down (see [`model::TreeModel::move_within_parent`]).
-//! - There is no popup widget in iced 0.14 that can be placed at the pointer, so the context
-//!   menu (right click) opens as a strip of actions above the list.
+//! - The context menu (right click, the Menu key or Shift+F10) is the floating
+//!   [`context_menu`](crate::widgets::context_menu) wrapped around each row: it opens at the
+//!   pointer, or below the current row when a key opens it. Only the row it belongs to is given
+//!   the open state and the items. The menu owns the keys while it is open, Escape or Tab close
+//!   it and the list gets focus back; [`PanelHost::keeps_open`] holds an auto-hidden panel open
+//!   under it.
 //! - Long lists are drawn through a fixed-row-height window (see [`model::visible_window`]), so
 //!   only the rows in view are built.
 //! - The keyboard (12-46): the row list is one tab stop (see [`keys`] for the key table). The
 //!   *current row* (`SessionTree::focus`) is where the keys act; it is separate from the
 //!   selection, shown as a frame while the list has focus, and kept in view with the scroll
-//!   offset. Every toolbar, menu, delete and notice button is a `key_button`, so Tab reaches
-//!   them and Enter or Space presses them. Opening the context menu moves focus to its first
-//!   command and the delete prompt to its Cancel button (never to Delete); Escape closes them
-//!   and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
+//!   offset. Every toolbar, delete and notice button is a `key_button`, so Tab reaches
+//!   them and Enter or Space presses them. The context menu keeps focus on the list and
+//!   highlights its first command; the delete prompt moves focus to its Cancel button (never to
+//!   Delete); Escape closes them and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
 //!   the same [`model::TreeModel::resolve_move`] rules as a drop.
 //!
 //! # Security
@@ -84,7 +88,7 @@ use iced::widget::{
     self, button, column, container, mouse_area, row, scrollable, space, text, text_input,
 };
 use iced::{
-    Alignment, Element, Font, Length, Subscription, Task, Theme, event, mouse, time, window,
+    Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
 use transitus_core::model::{FolderId, SessionId};
 use transitus_script::api::Event;
@@ -96,6 +100,7 @@ use self::model::{
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::dialogs::session_editor::SessionInfo;
+use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{named_icon_button, with_reason};
 use crate::windows::FromWindow;
@@ -114,8 +119,6 @@ const RENAME_ID: widget::Id = widget::Id::new("session-tree-rename");
 const TREE_SCROLL_ID: widget::Id = widget::Id::new("session-tree-list");
 /// The row list as a keyboard stop.
 const TREE_ID: widget::Id = widget::Id::new("session-tree-rows");
-/// The first command of the context menu strip, focused when the menu opens from the keyboard.
-const MENU_FIRST_ID: widget::Id = widget::Id::new("session-tree-menu-first");
 /// The Cancel button of the delete prompt, focused when it opens: Enter must not delete.
 const DELETE_CANCEL_ID: widget::Id = widget::Id::new("session-tree-delete-cancel");
 
@@ -252,8 +255,11 @@ pub enum Message {
     Key(TreeKey, Span),
     /// Escape: close the menu, the delete prompt or the rename, or drop a pending cut.
     Cancel,
-    /// Right click on a row.
+    /// Open the menu of a row below it (the Menu key).
     OpenMenu(NodeId),
+    /// Right click on a row, at this point relative to the row.
+    OpenMenuAt(NodeId, Point),
+    /// The menu closed itself: Escape, Tab, a click outside or an item.
     CloseMenu,
     Menu(MenuCommand),
     NewFolder,
@@ -319,6 +325,8 @@ pub struct SessionTree {
     search: String,
     rename: Option<Rename>,
     menu: Option<NodeId>,
+    /// Where a right click opened the menu, relative to its row; `None` opens it below the row.
+    menu_at: Option<Point>,
     delete: Option<PendingDelete>,
     drag: Drag,
     modifiers: Modifiers,
@@ -355,6 +363,7 @@ impl SessionTree {
             search: String::new(),
             rename: None,
             menu: None,
+            menu_at: None,
             delete: None,
             drag: Drag::default(),
             modifiers: Modifiers::default(),
@@ -530,12 +539,20 @@ impl SessionTree {
             }
             Message::Cancel => self.cancel(),
             Message::OpenMenu(node) => {
-                self.open_menu(node);
+                self.open_menu(node, None);
                 Outcome::none()
             }
+            Message::OpenMenuAt(node, at) => {
+                self.open_menu(node, Some(at));
+                Outcome::none()
+            }
+            // A chosen item took the menu already and put focus where its command needs it.
             Message::CloseMenu => {
-                self.menu = None;
-                Self::refocus_tree(Outcome::none())
+                if self.menu.take().is_some() {
+                    Self::refocus_tree(Outcome::none())
+                } else {
+                    Outcome::none()
+                }
             }
             Message::Menu(command) => self.menu_command(command),
             Message::NewFolder => {
@@ -891,10 +908,7 @@ impl SessionTree {
                 self.menu = None;
                 Outcome::task(self.request_delete(node))
             }
-            TreeKey::Menu => {
-                self.open_menu(node);
-                Outcome::task(widget::operation::focus(MENU_FIRST_ID))
-            }
+            TreeKey::Menu => self.handle(Message::OpenMenu(node)),
             TreeKey::Cut => {
                 self.focus = Some(node);
                 self.cut = Some(node);
@@ -1200,12 +1214,14 @@ impl SessionTree {
         widget::operation::focus(DELETE_CANCEL_ID)
     }
 
-    fn open_menu(&mut self, node: NodeId) {
+    /// Opens the menu of `node` at `at` in its row, or below the row.
+    fn open_menu(&mut self, node: NodeId, at: Option<Point>) {
         self.focus = Some(node);
         if !self.selection.contains(node) {
             self.selection.select_only(node);
         }
         self.menu = Some(node);
+        self.menu_at = at;
         self.rename = None;
     }
 
@@ -1223,9 +1239,6 @@ impl SessionTree {
 
     fn content(&self) -> Element<'_, Message> {
         let mut body = column![self.toolbar(), self.search_bar()].spacing(GAP);
-        if let Some(node) = self.menu {
-            body = body.push(self.context_menu(node));
-        }
         body = body.push(self.tree_view());
         if self.drag_folder_active() {
             body = body.push(self.top_level_drop());
@@ -1300,38 +1313,32 @@ impl SessionTree {
         bar.into()
     }
 
-    fn context_menu(&self, node: NodeId) -> Element<'_, Message> {
-        let title = self.model.name_of(node).unwrap_or_default();
-        let commands = MenuCommand::for_node(node)
-            .iter()
-            .enumerate()
-            .map(|(position, command)| {
-                let label = strings::menu_label(*command);
-                let press = Some(Message::Menu(*command));
-                if position == 0 {
-                    small_button_with_id(label, press, MENU_FIRST_ID)
-                } else {
-                    small_button(label, press)
-                }
-            });
-        container(
-            column![
-                row![
-                    text(title)
-                        .size(SMALL_TEXT_SIZE)
-                        .width(Length::Fill)
-                        .wrapping(text::Wrapping::None),
-                    small_button(strings::TREE_CLOSE_MENU, Some(Message::CloseMenu)),
-                ]
-                .align_y(Alignment::Center),
-                row(commands).spacing(GAP).wrap(),
-            ]
-            .spacing(GAP),
-        )
-        .padding(GAP)
-        .width(Length::Fill)
-        .style(container::bordered_box)
-        .into()
+    /// Wraps the row of `node` in the context menu. Only the row the menu is open on is given
+    /// the open state and the items, so a long list builds none for rows that cannot show them.
+    fn with_row_menu<'a>(&self, node: NodeId, line: Element<'a, Message>) -> Element<'a, Message> {
+        let mut state = ContextMenuState::new(TREE_ID);
+        let mut entries = Vec::new();
+        if self.menu == Some(node) {
+            match self.menu_at {
+                Some(at) => state.open_at(at),
+                None => state.open_on_content(),
+            }
+            entries = MenuCommand::for_node(node)
+                .iter()
+                .map(|command| {
+                    let item =
+                        MenuItem::new(strings::menu_label(*command), Message::Menu(*command));
+                    match strings::menu_shortcut(*command) {
+                        Some(keys) => item.shortcut(keys).into(),
+                        None => MenuEntry::from(item),
+                    }
+                })
+                .collect();
+        }
+        context_menu(line, entries, &state)
+            .on_open(move |at| Message::OpenMenuAt(node, at))
+            .on_close(Message::CloseMenu)
+            .into()
     }
 
     fn tree_view(&self) -> Element<'_, Message> {
@@ -1501,14 +1508,13 @@ impl SessionTree {
         let mut area = mouse_area(line_box)
             .on_press(Message::Pressed(node))
             .on_double_click(Message::Activated(node))
-            .on_right_press(Message::OpenMenu(node))
             .interaction(mouse::Interaction::Pointer);
         if self.drag.pressed.is_some() {
             area = area
                 .on_enter(Message::Entered(DropTarget::Node(node)))
                 .on_exit(Message::Exited(DropTarget::Node(node)));
         }
-        area.into()
+        self.with_row_menu(node, area.into())
     }
 
     /// Whether dropping on `target` now would be accepted (`Some(true)`), refused
@@ -1734,6 +1740,10 @@ impl PanelHost<crate::app::Message> for SessionTree {
         } else {
             Task::none()
         }
+    }
+
+    fn keeps_open(&self) -> bool {
+        self.menu.is_some() || self.drag.pressed.is_some()
     }
 }
 
@@ -2831,6 +2841,8 @@ mod tests {
     // ---- keyboard (12-46) ----
 
     use crate::panels::focus_probe::{Probe, named};
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::context_menu::MenuNode;
 
     const SPAN: Span = Span {
         offset_y: 0.0,
@@ -3242,24 +3254,169 @@ mod tests {
         );
     }
 
+    // ---- context menu (18-22) ----
+
+    /// What the menu in the panel's view reports: the menu itself, then its items.
+    fn menu_nodes(h: &Harness) -> Vec<MenuNode> {
+        collect::<MenuNode, Message>(h.tree.content())
+    }
+
+    fn menu_labels(h: &Harness) -> Vec<String> {
+        menu_nodes(h)
+            .into_iter()
+            .filter_map(|node| match node {
+                MenuNode::Item { label, .. } => Some(label),
+                MenuNode::Menu { .. } => None,
+            })
+            .collect()
+    }
+
+    fn shown(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    /// Whether the task runs a widget operation.
+    fn runs_operation(h: &Harness, task: Task<Message>) -> bool {
+        Probe::new(h.tree.content()).apply(task) > 0
+    }
+
     #[test]
-    fn the_menu_key_opens_the_strip_and_focuses_its_first_command() {
+    fn the_menu_key_opens_the_menu_and_leaves_focus_on_the_list() {
         let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(menu_nodes(&h).is_empty(), "no menu until asked");
 
         let outcome = key(&mut h, TreeKey::Menu);
 
         assert_eq!(h.tree.menu, Some(node_of(&a)));
-        assert_eq!(focus_after(&h, outcome.task), Some(named(MENU_FIRST_ID)));
-        // The first command of a session's menu is Connect: the keyboard reaches it.
-        assert_eq!(
-            MenuCommand::for_node(node_of(&a)).first(),
-            Some(&MenuCommand::Connect)
+        assert!(
+            !runs_operation(&h, outcome.task),
+            "no widget takes focus from the list"
         );
+        assert_eq!(
+            menu_labels(&h),
+            ["Connect", "Edit...", "Duplicate", "Rename", "Delete..."]
+        );
+        assert!(matches!(menu_nodes(&h)[0], MenuNode::Menu { .. }));
         assert_eq!(
             h.send(Message::Menu(MenuCommand::Connect)),
             vec![Action::Connect(a.id)]
         );
+    }
+
+    #[test]
+    fn a_folder_menu_offers_its_own_commands() {
+        let (mut h, lab, ..) = move_fixture();
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+
+        assert_eq!(
+            menu_labels(&h),
+            [
+                "New session here...",
+                "New folder here",
+                "Duplicate",
+                "Rename",
+                "Delete..."
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_row_the_menu_belongs_to_gets_the_menu() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        assert_eq!(menu_labels(&h).len(), 5);
+
+        let _ = h.send(Message::OpenMenu(node_of(&b)));
+        assert_eq!(menu_labels(&h).len(), 5, "one menu at a time");
+        assert_eq!(h.tree.menu, Some(node_of(&b)));
+    }
+
+    #[test]
+    fn a_right_click_on_a_row_opens_its_menu_at_the_pointer() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let mut probe = Probe::new(h.tree.content());
+        let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        let opened = (0..700)
+            .step_by(4)
+            .flat_map(|y| {
+                (0..900)
+                    .step_by(24)
+                    .map(move |x| Point::new(x as f32, y as f32))
+            })
+            .flat_map(|at| probe.send_at(std::slice::from_ref(&right), at))
+            .find(|message| matches!(message, Message::OpenMenuAt(node, _) if *node == node_of(&a)))
+            .expect("a row of the list answers a right press");
+        drop(probe);
+
+        let _ = h.tree.update(opened);
+
+        assert_eq!(h.tree.menu, Some(node_of(&a)));
+        assert!(h.tree.menu_at.is_some(), "opened where the pointer is");
+        assert_eq!(selected(&h), ["alpha"], "the row is selected");
+        assert_eq!(menu_labels(&h).len(), 5);
+    }
+
+    #[test]
+    fn enter_on_the_highlighted_item_chooses_it_and_escape_closes_the_menu() {
+        use crate::dialogs::keys::harness::press;
+        use iced::keyboard::key::Named;
+
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = key(&mut h, TreeKey::Menu);
+
+        let chosen = Probe::new(h.tree.content()).send(&[press(Named::Enter, false)]);
+        assert_eq!(
+            shown(&chosen),
+            [
+                format!("{:?}", Message::Menu(MenuCommand::Connect)),
+                format!("{:?}", Message::CloseMenu)
+            ],
+            "the first command is highlighted when a key opens the menu"
+        );
+
+        let closed = Probe::new(h.tree.content()).send(&[press(Named::Escape, false)]);
+        assert_eq!(shown(&closed), [format!("{:?}", Message::CloseMenu)]);
+        let outcome = h.tree.update(Message::CloseMenu);
+        assert!(h.tree.menu.is_none());
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
+        assert!(menu_nodes(&h).is_empty());
+    }
+
+    #[test]
+    fn closing_after_an_item_does_not_take_focus_from_what_the_item_opened() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+
+        let chosen = h.tree.update(Message::Menu(MenuCommand::Rename));
+        assert_eq!(focus_after(&h, chosen.task), Some(named(RENAME_ID)));
+        let closed = h.tree.update(Message::CloseMenu);
+
+        assert!(
+            !runs_operation(&h, closed.task),
+            "the menu's own close must not move focus off the rename box"
+        );
+    }
+
+    fn keeps_open(h: &Harness) -> bool {
+        PanelHost::<crate::app::Message>::keeps_open(&h.tree)
+    }
+
+    #[test]
+    fn an_open_menu_or_a_row_drag_keeps_an_auto_hidden_list_open() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        assert!(!keeps_open(&h));
+
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+        assert!(keeps_open(&h), "a menu is open");
+        let _ = h.send(Message::CloseMenu);
+        assert!(!keeps_open(&h));
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(keeps_open(&h), "a drag runs");
+        let _ = h.send(Message::Released);
+        assert!(!keeps_open(&h));
     }
 
     #[test]
@@ -3276,15 +3433,26 @@ mod tests {
 
     #[test]
     fn every_menu_command_is_reachable_from_the_keyboard() {
-        // The strip's buttons are focusable key buttons: Tab reaches each and Enter presses it.
-        // The first is focused by the Menu key; here every command works from its message.
+        // The menu owns the keys: Down walks the commands and Enter chooses the highlighted one.
+        use crate::dialogs::keys::harness::press;
+        use iced::keyboard::key::Named;
+
         let (mut h, lab, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Menu);
-        let mut probe = Probe::new(h.tree.content());
-        let _ = probe.apply(widget::operation::focus::<Message>(MENU_FIRST_ID));
-        assert_eq!(probe.focused(), Some(named(MENU_FIRST_ID)));
-        drop(probe);
+        for (downs, command) in MenuCommand::for_node(node_of(&a)).iter().enumerate() {
+            let mut probe = Probe::new(h.tree.content());
+            let mut events = vec![press(Named::ArrowDown, false); downs];
+            events.push(press(Named::Enter, false));
+            assert_eq!(
+                shown(&probe.send(&events)),
+                [
+                    format!("{:?}", Message::Menu(*command)),
+                    format!("{:?}", Message::CloseMenu)
+                ],
+                "{command:?}"
+            );
+        }
 
         // Duplicate refocuses the list, Rename and Delete move to their own controls.
         let outcome = h.tree.update(Message::Menu(MenuCommand::Duplicate));
@@ -3874,22 +4042,26 @@ mod tests {
     }
 
     #[test]
-    fn the_context_menu_strip_is_a_tab_stop_before_the_list() {
+    fn the_open_context_menu_is_not_a_tab_stop_and_tab_closes_it() {
+        use crate::dialogs::keys::harness::press;
+        use iced::keyboard::key::Named;
+
         let (mut h, _, _, _, a, _) = move_fixture();
         let _ = h.send(Message::Pressed(node_of(&a)));
         let _ = key(&mut h, TreeKey::Menu);
+        assert_eq!(menu_labels(&h).len(), 5, "the menu is open");
+
+        // The search box is followed by the list: no menu control sits between them.
         let mut probe = Probe::new(h.tree.content());
-        let _ = probe.apply(widget::operation::focus::<Message>(MENU_FIRST_ID));
-
-        // The strip reads Close, Connect, Edit, Duplicate, Rename, Delete, and the list follows.
-        // Focus starts on Connect: four steps reach Delete, the fifth the list.
-        for _ in 0..4 {
-            let _ = probe.apply(widget::operation::focus_next::<Message>());
-            assert_ne!(probe.focused(), Some(named(TREE_ID)));
-        }
+        let _ = probe.apply(widget::operation::focus::<Message>(SEARCH_ID));
         let _ = probe.apply(widget::operation::focus_next::<Message>());
-
         assert_eq!(probe.focused(), Some(named(TREE_ID)));
+        drop(probe);
+
+        let tab = Probe::new(h.tree.content()).send(&[press(Named::Tab, false)]);
+        assert_eq!(shown(&tab), [format!("{:?}", Message::CloseMenu)]);
+        let outcome = h.tree.update(Message::CloseMenu);
+        assert_eq!(focus_after(&h, outcome.task), Some(named(TREE_ID)));
     }
 
     // ---- escape listeners ----
@@ -4026,9 +4198,9 @@ mod tests {
         let _ = h.send(Message::Pressed(node_of(&a)));
         assert_eq!(tab_stops(h.tree.content()), 8);
 
-        // The menu strip adds its five commands and Close.
+        // The floating menu adds none: it owns the keys while it is open.
         let _ = key(&mut h, TreeKey::Menu);
-        assert_eq!(tab_stops(h.tree.content()), 14);
+        assert_eq!(tab_stops(h.tree.content()), 8);
         let _ = h.tree.update(Message::Cancel);
 
         // The delete prompt adds Delete and Cancel.

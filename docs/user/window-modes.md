@@ -6,9 +6,9 @@ Transitus has two ways to lay out your sessions. In Central mode everything is i
 
 ## Choose a mode
 
-1. Choose **Settings** in the toolbar
+1. Choose **Settings** in the toolbar, which opens the settings window
 2. Under **Window mode**, pick **Central: tabs and tiles in one window** or **Session list: one window per session**
-3. If you leave Central mode while tabs are open in the main window, a confirmation asks first. Choose **Close tabs and switch** or **Cancel**
+3. If you leave Central mode while tabs are open in the main window, a confirmation asks first in the main window, which comes forward for it. Choose **Close tabs and switch** or **Cancel**
 
 Central is the default. An administrator can lock the setting, in which case it is shown read-only
 

@@ -67,7 +67,6 @@ pub const fn region_label(region: Region) -> &'static str {
 }
 
 // Toolbar
-pub const NAV_WORKSPACE: &str = "Workspace";
 pub const NAV_SETTINGS: &str = "Settings";
 
 // Status bar
@@ -79,6 +78,12 @@ pub fn status_theme(theme_name: &str) -> String {
 
 // Settings screen: structure
 pub const SETTINGS_TITLE: &str = "Settings";
+
+/// The title of the settings window.
+pub fn settings_window_title() -> String {
+    format!("{SETTINGS_TITLE} - {APP_NAME}")
+}
+
 pub const SECTION_APPEARANCE: &str = "Appearance";
 pub const SECTION_SECURITY: &str = "Terminal escape sequences";
 pub const SECTION_SMART_CARD: &str = "Smart cards";

@@ -1312,7 +1312,7 @@ impl SettingsModel {
     }
 
     pub fn view<'a>(&'a self, themes: &'a ThemeCatalog) -> Element<'a, Message> {
-        let mut content = column![text(strings::SETTINGS_TITLE).size(24)].spacing(SECTION_GAP);
+        let mut content = column![].spacing(SECTION_GAP);
 
         if let Some(reason) = &self.load_error {
             content = content.push(text(strings::settings_load_failed(reason)).style(text::danger));

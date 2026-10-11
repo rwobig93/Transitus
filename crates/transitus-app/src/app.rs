@@ -30,7 +30,8 @@
 //! window gets the toolbar, panels and status bar, a workspace window only its own workspace.
 //! Everything window-related routes through [`Message::Windows`]. Session properties windows
 //! (the session editor, one per saved session) are not modal: their state lives in
-//! `session_editors` and their messages route through [`Message::SessionProperties`].
+//! `session_editors` and their messages route through [`Message::SessionProperties`]. The
+//! settings are a window of their own too ([`App::open_settings`]), at most one at a time.
 //!
 //! # Modal dialogs own the keyboard (12-43)
 //!
@@ -53,7 +54,7 @@ use std::sync::{Mutex, PoisonError};
 
 use iced::theme::Mode;
 use iced::widget::{column, row, space};
-use iced::{Alignment, Element, Length, Subscription, Task, system, window};
+use iced::{Alignment, Element, Length, Size, Subscription, Task, system, window};
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::WindowMode;
@@ -67,9 +68,9 @@ use crate::automation::{self, Automation};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, FieldPolicy, SessionEditors};
-use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner};
+use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
-use crate::layout::{self, Screen};
+use crate::layout;
 use crate::os_contrast::SystemContrast;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
 use crate::panels::command_panel::{self, CommandPanel};
@@ -94,15 +95,15 @@ use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
-use crate::windows::{self, WindowRole};
+use crate::windows::{self, Lifecycle, WindowRequest, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
 /// Every event the app reacts to. See the module docs for how to add a variant.
 #[derive(Clone, Debug)]
 pub enum Message {
-    /// Toolbar navigation.
-    Layout(layout::Message),
-    /// The settings screen.
+    /// The toolbar's Settings button: opens the settings window or focuses it.
+    OpenSettings,
+    /// The settings window.
     Settings(settings_screen::Message),
     /// The vault's lock: the periodic check, user activity, the toolbar button and unlock
     /// requests from connections.
@@ -146,8 +147,8 @@ pub enum Message {
     Automation(automation::Message),
     /// Self-update (15-6): service events, the healthy-start timer and "Restart now".
     Updates(updates::Message),
-    /// Tab or Shift+Tab pressed while a dialog, the settings screen or a panel owns the
-    /// keyboard (12-40): moves focus between its fields.
+    /// Tab or Shift+Tab pressed while a dialog or a panel owns the keyboard (12-40): moves focus
+    /// between its fields.
     Focus(FocusMove),
     /// A chrome shortcut (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP,
     /// connect bar) pressed in a window (12-44).
@@ -159,6 +160,10 @@ pub enum Message {
 /// The widget id of the toolbar connect bar's input.
 const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
 
+/// How big the settings window opens, and the smallest it can be made.
+const SETTINGS_WINDOW_SIZE: Size = Size::new(720.0, 640.0);
+const SETTINGS_WINDOW_MIN_SIZE: Size = Size::new(480.0, 360.0);
+
 /// Who asked for a connect.
 #[derive(Clone, Copy)]
 enum Initiator {
@@ -169,7 +174,6 @@ enum Initiator {
 
 /// The application state.
 pub struct App {
-    screen: Screen,
     settings: SettingsModel,
     themes: ThemeCatalog,
     system_mode: Mode,
@@ -336,7 +340,6 @@ impl App {
         crate::widgets::remote_display::demo::register(&mut panels);
         let app = Self {
             sessions,
-            screen: Screen::default(),
             windows,
             escape_policy,
             input_config,
@@ -365,7 +368,7 @@ impl App {
         let task = self.route(message);
         self.refresh_tab_status();
         self.refresh_update_activity();
-        if self.screen == Screen::Settings {
+        if self.settings_window().is_some() {
             self.settings.sync_updates(&self.updates);
             self.sync_settings_panels();
         }
@@ -417,7 +420,7 @@ impl App {
     /// Hands `message` to the module that owns it. See the module docs for adding an arm.
     fn route(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Layout(message) => layout::update(&mut self.screen, message),
+            Message::OpenSettings => return self.open_settings(),
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
                 self.settings.update(message);
@@ -444,10 +447,17 @@ impl App {
                 if let Some(mode) = self.settings.take_window_mode_request() {
                     let decision = self.windows.request_mode(mode, &mut self.settings);
                     let changed = self.after_windows_changed();
-                    // The question that closes tabs takes keyboard focus; nothing else does.
+                    // The question that closes tabs takes keyboard focus; nothing else does. It
+                    // is drawn in the main window, so that window comes forward first.
                     return match decision {
                         ModeDecision::NeedsConfirmation { .. } => {
-                            Task::batch([changed, window_modes::focus_question()])
+                            let main = self.windows.main_window();
+                            let ask = self
+                                .windows
+                                .focus_window(main)
+                                .map(Message::Windows)
+                                .chain(window_modes::focus_question());
+                            Task::batch([changed, ask])
                         }
                         _ => changed,
                     };
@@ -684,13 +694,17 @@ impl App {
             return Task::none();
         }
         match chord {
-            Chord::Settings => self.route(Message::Layout(layout::Message::Show(Screen::Settings))),
+            Chord::Settings => self.open_settings(),
             Chord::Workspace => {
-                let shown = self.route(Message::Layout(layout::Message::Show(Screen::Workspace)));
+                let main = self.windows.main_window();
                 // The keyboard goes back to the workspace's terminal, as when it is clicked.
-                let claimed = self.panels.focus_workspace();
+                let shown = self
+                    .windows
+                    .focus_window(main)
+                    .map(Message::Windows)
+                    .chain(self.panels.focus_workspace());
                 let sessions = self.after_windows_changed();
-                Task::batch([shown, claimed, sessions])
+                Task::batch([shown, sessions])
             }
             Chord::ProfileEditors => self.route(Message::ProfileEditors(
                 profile_editors::Message::Open(profile_editors::ProfileType::Color),
@@ -908,7 +922,7 @@ impl App {
         }
     }
 
-    /// Carries out the panel changes the settings screen recorded.
+    /// Carries out the panel changes the settings window recorded.
     fn apply_settings_requests(&mut self) {
         for request in self.settings.take_requests() {
             match request {
@@ -925,7 +939,7 @@ impl App {
         }
     }
 
-    /// Shows the settings screen what the panels use now (the send panel's own line ending
+    /// Shows the settings window what the panels use now (the send panel's own line ending
     /// choice also changes its default).
     fn sync_settings_panels(&mut self) {
         let send = self
@@ -1256,6 +1270,13 @@ impl App {
                     .map(move |message| Message::SessionProperties(window, message));
                 column![slim, editor].height(Length::Fill).into()
             }
+            // Tab stays inside the window's own content, not the main window's widgets.
+            Some(WindowRole::Settings) => {
+                let settings = ModalKeys::new("settings")
+                    .with_tab_traversal()
+                    .wrap(self.settings.view(&self.themes).map(Message::Settings));
+                column![slim, settings].height(Length::Fill).into()
+            }
             // A window that is still opening or already closed.
             None => space().into(),
         }
@@ -1299,13 +1320,12 @@ impl App {
 
     fn main_view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         let session_list = self.windows.mode() == WindowMode::SessionList;
-        let content = match self.screen {
-            Screen::Workspace if session_list => self.session_list_view(),
-            Screen::Workspace => self
-                .windows
+        let content = if session_list {
+            self.session_list_view()
+        } else {
+            self.windows
                 .main_workspace_view(theme)
-                .map(|view| view.map(Message::Windows)),
-            Screen::Settings => Some(self.settings.view(&self.themes).map(Message::Settings)),
+                .map(|view| view.map(Message::Windows))
         };
         // Always two children, so the workspace keeps its widget state when the mode-switch
         // question comes and goes.
@@ -1313,10 +1333,7 @@ impl App {
             .windows
             .confirmation_view()
             .map_or_else(|| space().into(), |view| view.map(Message::Windows));
-        let bar = match self.screen {
-            Screen::Workspace => self.session_bar(self.windows.main_window()),
-            Screen::Settings => Sessions::no_bar(),
-        };
+        let bar = self.session_bar(self.windows.main_window());
         let workspace = Some(
             column![question, content.unwrap_or_else(|| space().into()), bar]
                 .height(Length::Fill)
@@ -1331,9 +1348,10 @@ impl App {
             status.push_str("  |  ");
             status.push_str(notice);
         }
-        // The connect bar sits between the navigation and the profile editors, in both modes.
+        // The connect bar sits between the Settings button and the profile editors, in both
+        // modes.
         let mut toolbar = row![
-            layout::toolbar(self.screen).map(Message::Layout),
+            layout::toolbar(Message::OpenSettings),
             space::horizontal(),
             self.connect_bar
                 .view(Placement::Toolbar)
@@ -1394,9 +1412,6 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        // Tab shortcuts of the main window only apply while its workspace is showing, not over
-        // the settings screen; other windows always have theirs.
-        let main_workspace_shown = self.screen == Screen::Workspace;
         // The workspaces drop their own shortcuts under a modal (`WindowModes::set_modal`).
         Subscription::batch([
             system::theme_changes().map(Message::SystemThemeMode),
@@ -1407,9 +1422,7 @@ impl App {
             self.button_bar_subscription(),
             FocusKeys::subscription(self.keyboard_owner(), self.windows.main_window())
                 .map(Message::Focus),
-            self.windows
-                .subscription(main_workspace_shown)
-                .map(Message::Windows),
+            self.windows.subscription().map(Message::Windows),
             self.session_lock.subscription().map(Message::SessionLock),
             SessionEditors::close_requests()
                 .map(|(window, message)| Message::SessionProperties(window, message)),
@@ -1459,8 +1472,6 @@ impl App {
     fn keyboard_owner(&self) -> KeyboardOwner {
         if self.modal_open() {
             KeyboardOwner::Modal
-        } else if self.screen == Screen::Settings {
-            KeyboardOwner::Screen
         } else if self.panels.dock().focus().is_some()
             || self.connect_bar.is_focused()
             || self
@@ -1660,6 +1671,29 @@ impl App {
             .map(move |message| Message::SessionProperties(window, message));
         // The editor's first focus request has to find the window's widgets.
         open.map(Message::Windows).chain(load)
+    }
+
+    /// The settings window, unless it is closing.
+    fn settings_window(&self) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        registry.ids_with_role(WindowRole::Settings).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the settings window, or focuses it when it is already open. The OS or the title
+    /// bar closes it directly, so it does not ask first.
+    fn open_settings(&mut self) -> Task<Message> {
+        if let Some(window) = self.settings_window() {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        self.settings.sync_updates(&self.updates);
+        self.sync_settings_panels();
+        let request = WindowRequest::sized(SETTINGS_WINDOW_SIZE, SETTINGS_WINDOW_MIN_SIZE);
+        let (_, open) = self.windows.open_aux_window(WindowRole::Settings, &request);
+        open.map(Message::Windows)
     }
 
     /// Whether any window has a tab of the saved session `session` (terminal, RDP or VNC).
@@ -2077,15 +2111,83 @@ mod tests {
         assert_eq!(app.session_tree_subscription().units(), ticking);
     }
 
+    // ---- Settings window (19-3) ----
+
+    fn settings_windows(app: &App) -> Vec<window::Id> {
+        app.windows
+            .registry()
+            .ids_with_role(WindowRole::Settings)
+            .collect()
+    }
+
     #[test]
-    fn toolbar_messages_switch_the_screen() {
+    fn the_settings_button_opens_one_window_and_a_second_press_focuses_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        assert_eq!(app.screen, Screen::Workspace);
+        assert!(settings_windows(&app).is_empty());
 
-        let _ = app.update(Message::Layout(layout::Message::Show(Screen::Settings)));
+        let opened = app.update(Message::OpenSettings);
+        let windows = settings_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::settings_window_title());
+        drop(app.view(window));
 
-        assert_eq!(app.screen, Screen::Settings);
+        let again = app.update(Message::OpenSettings);
+        assert_eq!(settings_windows(&app), [window], "no second window");
+        assert_eq!(again.units(), 1, "only a focus request");
+    }
+
+    #[test]
+    fn closing_the_settings_window_lets_the_next_press_open_a_new_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::OpenSettings);
+        let first = settings_windows(&app)[0];
+
+        let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+            first,
+            title_bar::Message::Close,
+        )));
+        assert_eq!(app.settings_window(), None, "closing is not open");
+        let _ = app.update(Message::Windows(window_modes::Message::Window(
+            windows::Message::Event(first, window::Event::Closed),
+        )));
+        assert!(settings_windows(&app).is_empty(), "dropped on close");
+        assert!(!app.windows.is_shutting_down());
+
+        let _ = app.update(Message::OpenSettings);
+        let reopened = settings_windows(&app);
+        assert_eq!(reopened.len(), 1);
+        assert_ne!(reopened[0], first);
+    }
+
+    #[test]
+    fn the_settings_window_follows_a_line_ending_chosen_in_the_send_panel_while_it_is_open() {
+        use transitus_core::broadcast::LineEnding;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let ending = |app: &App| {
+            SettingsModel::rows(&app.settings)
+                .into_iter()
+                .find(|row| row.id == settings_screen::RowId::SendLineEnding)
+                .expect("row")
+                .value
+        };
+        let _ = app.update(Message::CommandPanel(command_panel::Message::EndingChosen(
+            LineEnding::Lf,
+        )));
+        assert_eq!(ending(&app), "CR", "nothing syncs while no window is open");
+
+        let _ = app.update(Message::OpenSettings);
+        assert_eq!(ending(&app), "LF", "synced when the window opens");
+
+        let _ = app.update(Message::CommandPanel(command_panel::Message::EndingChosen(
+            LineEnding::CrLf,
+        )));
+        assert_eq!(ending(&app), "CR+LF");
     }
 
     // ---- Session properties windows (18-24) ----
@@ -2350,20 +2452,54 @@ mod tests {
     }
 
     #[test]
-    fn every_screen_builds_a_view() {
+    fn tab_in_the_settings_window_moves_focus_inside_it() {
+        use crate::panels::focus_probe::Probe;
+        use crate::workspace::test_support::key_press;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
-        for screen in [Screen::Workspace, Screen::Settings] {
-            app.screen = screen;
-            drop(app.view(app.windows.main_window()));
+        let _ = app.update(Message::OpenSettings);
+        let window = settings_windows(&app)[0];
+        let mut probe = Probe::new(app.view(window));
+        assert!(probe.focusable_count() > 1, "the settings have controls");
+        let tab = |shift| {
+            let modifiers = if shift {
+                iced::keyboard::Modifiers::SHIFT
+            } else {
+                iced::keyboard::Modifiers::empty()
+            };
+            key_press(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
+                modifiers,
+                None,
+            )
+        };
+        assert_eq!(probe.focused_position(), None);
+
+        probe.send(&[tab(false)]);
+        assert_eq!(probe.focused_position(), Some(0));
+        probe.send(&[tab(false)]);
+        assert_eq!(probe.focused_position(), Some(1));
+        probe.send(&[tab(true)]);
+        assert_eq!(probe.focused_position(), Some(0));
+    }
+
+    #[test]
+    fn the_main_and_settings_windows_build_a_view() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        drop(app.view(app.windows.main_window()));
+
+        let _ = app.update(Message::OpenSettings);
+        for window in app.windows.registry().ids().collect::<Vec<_>>() {
+            drop(app.view(window));
         }
     }
 
     // ---- Tab focus traversal (12-40) ----
 
     #[test]
-    fn tab_belongs_to_the_terminal_unless_a_modal_the_settings_screen_or_a_panel_owns_the_keyboard()
-    {
+    fn tab_belongs_to_the_terminal_unless_a_modal_or_a_panel_owns_the_keyboard() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
         app.profile_editors.set_data_dir(dir.path());
@@ -2374,10 +2510,12 @@ mod tests {
         assert_eq!(scope(&app), None, "the terminal gets Tab");
         drop(app.subscription());
 
-        app.screen = Screen::Settings;
-        assert_eq!(app.keyboard_owner(), KeyboardOwner::Screen);
-        assert!(scope(&app).is_some());
-        app.screen = Screen::Workspace;
+        let _ = app.update(Message::OpenSettings);
+        assert_eq!(
+            app.keyboard_owner(),
+            KeyboardOwner::Workspace,
+            "the settings window keeps its Tab to itself (ModalKeys), the main window is unchanged"
+        );
 
         let _ = app.panels.update(panels::Message::FocusNext);
         assert!(app.panels.dock().focus().is_some(), "F6 focused a panel");
@@ -2461,11 +2599,12 @@ mod tests {
         let elsewhere = window::Id::unique();
         assert!(!heard_chords(&app, elsewhere, "r").is_empty());
 
-        assert_eq!(app.screen, Screen::Workspace);
+        assert!(settings_windows(&app).is_empty());
         let _ = app.update(Message::Chrome(Some(main), Chord::Settings));
-        assert_eq!(app.screen, Screen::Settings, "Ctrl+Shift+P shows settings");
-        let _ = app.update(Message::Chrome(Some(main), Chord::Workspace));
-        assert_eq!(app.screen, Screen::Workspace, "Ctrl+Shift+B goes back");
+        let opened = settings_windows(&app);
+        assert_eq!(opened.len(), 1, "Ctrl+Shift+P opens the settings window");
+        let _ = app.update(Message::Chrome(Some(opened[0]), Chord::Settings));
+        assert_eq!(settings_windows(&app), opened, "again from it: still one");
 
         assert!(!app.profile_editors.is_open());
         let _ = app.update(Message::Chrome(Some(main), Chord::ProfileEditors));
@@ -2522,6 +2661,22 @@ mod tests {
     }
 
     #[test]
+    fn the_workspace_chord_works_from_the_settings_window_and_focuses_the_main_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::Panels(panels::Message::FocusNext));
+        assert!(!main_terminal_focused(&app));
+        let _ = app.update(Message::OpenSettings);
+        let settings = settings_windows(&app)[0];
+
+        let task = app.update(Message::Chrome(Some(settings), Chord::Workspace));
+
+        assert!(main_terminal_focused(&app), "the terminal has the keys");
+        assert!(task.units() > 0, "the main window is asked to focus");
+        assert_eq!(settings_windows(&app), [settings], "the window stays open");
+    }
+
+    #[test]
     fn the_chrome_chords_are_not_heard_or_acted_on_while_a_modal_is_open() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
@@ -2535,9 +2690,8 @@ mod tests {
 
         // One that was already in flight when the dialog opened.
         let _ = app.update(Message::Chrome(Some(main), Chord::Settings));
-        assert_eq!(
-            app.screen,
-            Screen::Workspace,
+        assert!(
+            settings_windows(&app).is_empty(),
             "a dropped chord does nothing"
         );
 
@@ -2546,17 +2700,17 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_workspace_and_profile_chords_belong_to_the_main_window() {
+    fn the_settings_chord_works_from_any_window_and_the_profile_chord_only_from_the_main_one() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
         app.profile_editors.set_data_dir(dir.path());
 
         let other = window::Id::unique();
-        let _ = app.update(Message::Chrome(Some(other), Chord::Settings));
         let _ = app.update(Message::Chrome(Some(other), Chord::ProfileEditors));
-
-        assert_eq!(app.screen, Screen::Workspace);
         assert!(!app.profile_editors.is_open());
+
+        let _ = app.update(Message::Chrome(Some(other), Chord::Settings));
+        assert_eq!(settings_windows(&app).len(), 1);
     }
 
     #[test]
@@ -2897,7 +3051,7 @@ mod tests {
 
         pick_mode(&mut app, WindowMode::SessionList);
         assert_eq!(app.windows.pending_switch(), Some(WindowMode::SessionList));
-        app.screen = Screen::Settings;
+        let _ = app.update(Message::OpenSettings);
         drop(app.view(app.windows.main_window()));
 
         let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
@@ -2906,9 +3060,8 @@ mod tests {
             app.settings.effective().window_mode,
             WindowMode::SessionList
         );
-        for screen in [Screen::Workspace, Screen::Settings] {
-            app.screen = screen;
-            drop(app.view(app.windows.main_window()));
+        for window in app.windows.registry().ids().collect::<Vec<_>>() {
+            drop(app.view(window));
         }
         drop(app.subscription());
 
@@ -2918,7 +3071,11 @@ mod tests {
             WindowMode::Central,
             "nothing to confirm"
         );
-        assert_eq!(app.windows.registry().len(), 1);
+        assert_eq!(
+            app.windows.registry().len(),
+            2,
+            "the main window and the open settings window"
+        );
     }
 
     #[test]
@@ -3439,29 +3596,6 @@ mod tests {
             saved.contains("CrLf") && saved.contains("confirm_threshold = 25"),
             "{saved}"
         );
-    }
-
-    #[test]
-    fn the_settings_screen_follows_a_line_ending_chosen_in_the_send_panel() {
-        use transitus_core::broadcast::LineEnding;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut app = app_in(&dir, LockedFields::default());
-        let _ = app.update(Message::Layout(layout::Message::Show(Screen::Settings)));
-        let ending = |app: &App| {
-            settings_screen::SettingsModel::rows(&app.settings)
-                .into_iter()
-                .find(|row| row.id == settings_screen::RowId::SendLineEnding)
-                .expect("row")
-                .value
-        };
-        assert_eq!(ending(&app), "CR");
-
-        let _ = app.update(Message::CommandPanel(command_panel::Message::EndingChosen(
-            LineEnding::Lf,
-        )));
-
-        assert_eq!(ending(&app), "LF");
     }
 
     // ---- Local automation API (8-3) ----

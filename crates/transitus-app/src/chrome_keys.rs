@@ -1,5 +1,5 @@
 //! Keyboard shortcuts for the window chrome outside the panels and the workspace (plan item
-//! 12-44): the toolbar's Settings, Workspace, Profile editors and connect bar, and the session
+//! 12-44): the toolbar's Settings, Profile editors and connect bar, the main workspace, and the session
 //! status bar's Reconnect, Disconnect and SFTP actions.
 //!
 //! The chrome's buttons are focusable (`widgets::key_button`), but Tab does not reach them
@@ -8,8 +8,8 @@
 //!
 //! | Keys | Action |
 //! |------|--------|
-//! | Ctrl+Shift+P | Show the settings screen |
-//! | Ctrl+Shift+B | Back to the workspace (and the keyboard to its terminal) |
+//! | Ctrl+Shift+P | Open the settings window, or focus it when it is open (from any window) |
+//! | Ctrl+Shift+B | Focus the main window's workspace (and the keyboard to its terminal), from any window |
 //! | Ctrl+Shift+A | Open the profile editors |
 //! | Ctrl+Shift+R | Reconnect the session of the active tab (when its bar offers Reconnect) |
 //! | Ctrl+Shift+D | Disconnect the session of the active tab (when its bar offers Disconnect) |
@@ -129,13 +129,11 @@ impl Chord {
         }
     }
 
-    /// Whether this chord acts on the main window's chrome (the others act on the window the
-    /// keys were pressed in: its session, or its connect prompt).
+    /// Whether this chord acts on the main window's chrome only (Settings and Workspace work
+    /// from any window; the session chords act on the window the keys were pressed in: its
+    /// session, or its connect prompt).
     pub const fn is_main_window_only(self) -> bool {
-        matches!(
-            self,
-            Chord::Settings | Chord::Workspace | Chord::ProfileEditors
-        )
+        matches!(self, Chord::ProfileEditors)
     }
 }
 
@@ -277,8 +275,8 @@ mod tests {
         for chord in Chord::ALL {
             assert_eq!(
                 chord.is_main_window_only(),
-                chord.bar_action().is_none() && chord != Chord::ConnectBar,
-                "{chord:?}: a window without a toolbar opens its own connect prompt"
+                chord == Chord::ProfileEditors,
+                "{chord:?}: only the profile editors need the main window's toolbar"
             );
         }
     }

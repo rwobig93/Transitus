@@ -18,9 +18,6 @@
 //! `App::view` builds the slots. The panel regions are filled by the panel framework
 //! (`panels/`), which also sets their sizes in [`Extents`] and the [`Slots::overlay`] drawn over
 //! the workspace.
-//!
-//! This module also owns which [`Screen`] the workspace region shows, since the toolbar's
-//! navigation buttons are the only thing that changes it.
 
 use iced::widget::{column, container, row, stack, text};
 use iced::{Alignment, Element, Length};
@@ -39,27 +36,6 @@ pub enum Region {
 #[cfg(test)]
 impl Region {
     pub const ALL: [Region; 3] = [Region::MenuToolbar, Region::Workspace, Region::StatusBar];
-}
-
-/// What the workspace region currently shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Screen {
-    #[default]
-    Workspace,
-    Settings,
-}
-
-/// Toolbar actions.
-#[derive(Clone, Copy, Debug)]
-pub enum Message {
-    Show(Screen),
-}
-
-/// Applies a toolbar action to the current screen.
-pub fn update(screen: &mut Screen, message: Message) {
-    match message {
-        Message::Show(next) => *screen = next,
-    }
 }
 
 /// How much window space each panel slot takes: the width of the left slot and the height of the
@@ -186,21 +162,14 @@ fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
         .into()
 }
 
-/// The toolbar's navigation between screens, the active one disabled. It takes only the room
-/// its buttons need; `App::main_view` lays out the rest of the toolbar around it.
-pub fn toolbar(active: Screen) -> Element<'static, Message> {
-    let nav = |label: &'static str, screen: Screen| {
-        let target = (active != screen).then_some(Message::Show(screen));
-        key_button(text(label))
-            .style(style::button_secondary)
-            .on_press_maybe(target)
-    };
-
+/// The toolbar's Settings button, sending `open_settings`. It takes only the room the button
+/// needs; `App::main_view` lays out the rest of the toolbar around it.
+pub fn toolbar<M: Clone + 'static>(open_settings: M) -> Element<'static, M> {
     row![
-        nav(strings::NAV_WORKSPACE, Screen::Workspace),
-        nav(strings::NAV_SETTINGS, Screen::Settings),
+        key_button(text(strings::NAV_SETTINGS))
+            .style(style::button_secondary)
+            .on_press(open_settings)
     ]
-    .spacing(PADDING)
     .padding(PADDING)
     .align_y(Alignment::Center)
     .into()
@@ -221,40 +190,19 @@ mod tests {
 
     use super::*;
 
+    /// The Settings button is reached by Tab and pressed by Enter or Space, and it is the only
+    /// control on the toolbar.
     #[test]
-    fn toolbar_actions_switch_screens() {
-        let mut screen = Screen::default();
-        assert_eq!(screen, Screen::Workspace);
-
-        update(&mut screen, Message::Show(Screen::Settings));
-        assert_eq!(screen, Screen::Settings);
-
-        update(&mut screen, Message::Show(Screen::Workspace));
-        assert_eq!(screen, Screen::Workspace);
-    }
-
-    /// The toolbar's navigation is reached by Tab and pressed by Enter or Space, and the button
-    /// of the screen already showing is neither focusable nor pressable.
-    #[test]
-    fn the_toolbar_navigation_works_from_the_keyboard() {
+    fn the_settings_button_works_from_the_keyboard() {
         use iced::keyboard::key::Named;
 
         use crate::panels::focus_probe::Probe;
 
-        for (active, target) in [
-            (Screen::Workspace, Screen::Settings),
-            (Screen::Settings, Screen::Workspace),
-        ] {
-            for key in [Named::Enter, Named::Space] {
-                let mut probe = Probe::new(toolbar(active));
-                let pressed = probe.activate_each(key);
+        for key in [Named::Enter, Named::Space] {
+            let mut probe = Probe::new(toolbar("settings"));
+            let pressed = probe.activate_each(key);
 
-                assert_eq!(pressed.len(), 1, "only the other screen's button");
-                assert!(
-                    matches!(pressed[0].as_slice(), [Message::Show(shown)] if *shown == target),
-                    "{active:?} {key:?}: {pressed:?}"
-                );
-            }
+            assert_eq!(pressed, [vec!["settings"]], "{key:?}");
         }
     }
 

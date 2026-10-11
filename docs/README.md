@@ -27,7 +27,7 @@ Start with [Sessions](user/sessions.md) to connect, then the page for what you w
 | [Run scripts from the command line and on a schedule](cli-scheduling.md) | The full guide to the CLI |
 | [Import and export](user/import-export.md) | The engine, its formats and its status |
 | [Credential vault](user/vault.md) | Creating a vault, managing its credentials, and how secrets are protected |
-| [Settings and data folders](user/settings.md) | The settings screen, themes, where files live, backups |
+| [Settings and data folders](user/settings.md) | The settings window, themes, where files live, backups |
 | [Updates](user/updates.md) | The update notice, what each button does, install types, automatic mode, going back, `transitus --check-for-updates` |
 
 ## Administrators

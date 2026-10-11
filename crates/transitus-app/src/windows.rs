@@ -101,13 +101,19 @@ pub enum WindowRole {
     /// The properties of one saved session, or of a new one, in a window of its own
     /// (`dialogs::session_editor::SessionEditors`); its close button asks the app first.
     SessionProperties,
+    /// The settings, in a window of its own; at most one is open. The OS or the title bar
+    /// closes it directly.
+    Settings,
 }
 
 impl WindowRole {
     /// Whether the app draws this window's title bar when the style is
     /// [`TitleBarStyle::Custom`]; remote monitor windows never have one.
     pub fn has_title_bar(self) -> bool {
-        matches!(self, Self::Main | Self::Workspace | Self::SessionProperties)
+        matches!(
+            self,
+            Self::Main | Self::Workspace | Self::SessionProperties | Self::Settings
+        )
     }
 }
 
@@ -1004,6 +1010,7 @@ mod tests {
             WindowRole::Main,
             WindowRole::Workspace,
             WindowRole::SessionProperties,
+            WindowRole::Settings,
         ];
         for role in titled {
             assert!(

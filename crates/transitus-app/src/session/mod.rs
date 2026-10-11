@@ -58,7 +58,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use iced::widget::space;
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
 use transitus_core::model::{Session, SessionId};
@@ -1436,11 +1435,6 @@ impl Sessions {
             Some(dialog) => dialogs::modal(base, dialog.map(Message::Prompt).map(wrap)),
             None => base,
         }
-    }
-
-    /// An empty element for windows without a session bar (keeps the widget tree stable).
-    pub fn no_bar<'a, M: 'a>() -> Element<'a, M> {
-        space().into()
     }
 }
 

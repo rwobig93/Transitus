@@ -688,6 +688,8 @@ impl WindowModes {
             WindowRole::RemoteMonitor => self.monitors.closed(&mut self.registry, closed.id),
             // The app dropped the window's state when it asked for the close.
             WindowRole::SessionProperties => Task::none(),
+            // The app keeps no state for it beyond the window itself.
+            WindowRole::Settings => Task::none(),
         }
     }
 
@@ -774,6 +776,7 @@ impl WindowModes {
             }
             // The app titles it from the edited session (`SessionEditors::title`).
             Some(WindowRole::SessionProperties) => strings::secondary_window_title(None),
+            Some(WindowRole::Settings) => strings::settings_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }
     }
@@ -781,16 +784,13 @@ impl WindowModes {
     // ---- Subscription ----
 
     /// Window lifecycle events, plus each workspace's own subscription scoped to its window.
-    /// The main workspace listens only while `main_workspace_shown` (not over the settings).
-    pub fn subscription(&self, main_workspace_shown: bool) -> Subscription<Message> {
+    pub fn subscription(&self) -> Subscription<Message> {
         let mut parts = vec![WindowRegistry::subscription().map(Message::Window)];
         for (id, workspace) in self.workspaces() {
-            if id != self.main || main_workspace_shown {
-                parts.push(
-                    windows::scoped(workspace.subscription(), id)
-                        .map(|(id, message)| Message::Workspace(id, message)),
-                );
-            }
+            parts.push(
+                windows::scoped(workspace.subscription(), id)
+                    .map(|(id, message)| Message::Workspace(id, message)),
+            );
         }
         Subscription::batch(parts)
     }
@@ -1665,8 +1665,7 @@ mod tests {
         drop(h.modes.workspace_window_view(window::Id::unique(), theme));
         assert_eq!(h.modes.title(main), strings::APP_NAME);
         assert_eq!(h.modes.title(window::Id::unique()), strings::APP_NAME);
-        drop(h.modes.subscription(true));
-        drop(h.modes.subscription(false));
+        drop(h.modes.subscription());
     }
 
     #[test]
@@ -1692,6 +1691,24 @@ mod tests {
         assert!(h.modes.role(id).is_none());
         assert!(!h.modes.is_shutting_down());
         assert_eq!(h.closed_sessions(), Vec::<Option<String>>::new());
+        assert_eq!(h.modes.main_workspace().map(|w| w.tabs().count()), Some(1));
+    }
+
+    #[test]
+    fn a_settings_window_has_its_own_title_and_closes_without_ending_the_app() {
+        let mut h = Harness::new(WindowMode::Central);
+        h.open_session("a", "s1");
+        let request = WindowRequest::sized(Size::new(720.0, 640.0), Size::new(560.0, 420.0));
+
+        let (id, _open) = h.modes.open_aux_window(WindowRole::Settings, &request);
+        h.opened(id);
+        assert_eq!(h.modes.title(id), strings::settings_window_title());
+        assert!(h.modes.title_bar(id).is_some(), "the app draws its bar");
+
+        h.window_event(id, window::Event::Closed);
+
+        assert!(h.modes.role(id).is_none());
+        assert!(!h.modes.is_shutting_down());
         assert_eq!(h.modes.main_workspace().map(|w| w.tabs().count()), Some(1));
     }
 }

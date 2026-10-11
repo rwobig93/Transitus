@@ -47,6 +47,7 @@ async fn connected() -> (Harness, TabId, RecordingTransport) {
     let spec = ConnectSpec::quick(
         &QuickConnect {
             protocol: QuickProtocol::Telnet,
+            username: None,
             host: "core-sw1".into(),
             port: 23,
         },

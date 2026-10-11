@@ -1069,6 +1069,7 @@ mod tests {
             let spec = ConnectSpec::quick(
                 &QuickConnect {
                     protocol: QuickProtocol::Telnet,
+                    username: None,
                     host: format!("host{n}"),
                     port: 23,
                 },

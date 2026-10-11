@@ -1752,6 +1752,7 @@ mod tests {
         ConnectSpec::quick(
             &crate::panels::session_tree::QuickConnect {
                 protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: None,
                 host: "127.0.0.1".into(),
                 port: 22,
             },

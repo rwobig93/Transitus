@@ -1180,6 +1180,7 @@ mod tests {
                 key: VncKey::Quick {
                     host: "kvm.lan".into(),
                     port: 5900,
+                    username: None,
                 },
                 title: "kvm".into(),
                 host: "kvm.lan".into(),

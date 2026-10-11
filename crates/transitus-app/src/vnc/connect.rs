@@ -79,7 +79,7 @@ impl VncTarget {
     }
 
     /// `None` when the request is not VNC. No credential or jump host; the app-wide proxy
-    /// applies.
+    /// applies. A typed `user@` is the username, as a saved session's would be.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
         if request.protocol != QuickProtocol::Vnc {
             return None;
@@ -92,11 +92,15 @@ impl VncTarget {
             key: VncKey::Quick {
                 host: request.host.clone(),
                 port: request.port,
+                username: request.username.clone(),
             },
-            title: endpoint(&request.host, request.port),
+            title: request.title(),
             host: request.host.clone(),
             port: request.port,
-            settings: VncDisplaySettings::default(),
+            settings: VncDisplaySettings {
+                username: request.username.clone(),
+                ..VncDisplaySettings::default()
+            },
             credential: None,
             chain,
         }))
@@ -512,6 +516,7 @@ mod tests {
                 key: VncKey::Quick {
                     host: "kvm.lan".into(),
                     port: 5900,
+                    username: None,
                 },
                 title: "kvm".into(),
                 host: "kvm.lan".into(),

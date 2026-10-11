@@ -14,7 +14,30 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or
 
 The tab shows the session's status bar with the connection state. The session is connected when it reads **Connected**
 
-For a one-off connection without saving anything, use the quick connect bar at the bottom of the Sessions panel: pick SSH, Telnet, RDP or VNC, type `host` or `host:port` and choose **Connect**. `[2001:db8::1]:2222` and a bare IPv6 address are accepted; `user@host` and URLs are refused
+For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
+
+## Connect bar
+
+The connect bar sits in the toolbar at the top of the window, in both window modes. It has a protocol list (SSH, Telnet, RDP or VNC), one input and **Connect**. Press Ctrl+Shift+Q to jump to it from anywhere, also from a terminal
+
+- Type part of a saved session's name, host or tag: the matching sessions are listed under the bar, best first (the exact name, then names that start with what you typed, names that contain it, hosts, tags), at most 20. The highlighted one is marked with `>` and bold text
+- Down and Up move the highlight. Enter or a click opens the highlighted session the same way as a double-click in the Sessions panel
+- With no match highlighted, Enter or **Connect** connects to what you typed, without saving anything: `host`, `host:port`, `user@host` or `user@host:port`. `[2001:db8::1]:2222` and a bare IPv6 address work too. Press Up from the first match to leave the list when a saved session matches but you want the typed host
+- What is not a valid entry, for example a URL or a space in the user or host, is refused with a reason that starts with `[!]`
+- Escape empties the bar and gives the keyboard back to the terminal
+
+The user before `@` is used like this:
+
+| Protocol | `user@` |
+| --- | --- |
+| SSH | Logs in as that user, without asking for a user name |
+| RDP | Fills the user field of the sign-in dialog |
+| VNC | Is the user name for the security types that take one, and for jump hosts |
+| Telnet | Only names the tab; the device asks for its login in the terminal |
+
+A password or passphrase is still asked for whenever one is needed. A name you type into a prompt is remembered per host and user until you close Transitus, so two users of one host never share it
+
+A new tab shows the same bar inside its tile, see [Tabs and tiles](tiling.md#tabs)
 
 ## Create and edit a session
 

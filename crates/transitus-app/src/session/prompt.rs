@@ -1151,6 +1151,7 @@ mod tests {
         let spec = crate::session::spec::ConnectSpec::quick(
             &crate::panels::session_tree::QuickConnect {
                 protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: None,
                 host: "h".into(),
                 port: 22,
             },
@@ -1180,6 +1181,7 @@ mod tests {
         let spec = crate::session::spec::ConnectSpec::quick(
             &crate::panels::session_tree::QuickConnect {
                 protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: None,
                 host: "h".into(),
                 port: 22,
             },
@@ -1684,6 +1686,7 @@ mod tests {
         let spec = crate::session::spec::ConnectSpec::quick(
             &crate::panels::session_tree::QuickConnect {
                 protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: None,
                 host: "h".into(),
                 port: 22,
             },

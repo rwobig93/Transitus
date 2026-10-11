@@ -97,6 +97,12 @@ fn keys_round_trip_and_are_never_terminal_session_keys() {
         RdpKey::Quick {
             host: "::1".into(),
             port: 3389,
+            username: None,
+        },
+        RdpKey::Quick {
+            host: "win".into(),
+            port: 3389,
+            username: Some(r"CORP\alice".into()),
         },
     ];
     for key in keys {
@@ -109,6 +115,7 @@ fn keys_round_trip_and_are_never_terminal_session_keys() {
         "rdp:saved:nope",
         "quick:rdp:h:1",
         "rdp:quick:h:x",
+        "rdp:quick:@h:3389",
     ] {
         assert!(bad.parse::<RdpKey>().is_err(), "{bad}");
     }
@@ -205,6 +212,7 @@ fn the_app_wide_proxy_applies_to_saved_and_quick_sessions() {
 
     let quick = QuickConnect {
         protocol: QuickProtocol::Rdp,
+        username: None,
         host: "h".into(),
         port: 3389,
     };
@@ -456,6 +464,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     let target = RdpTarget::quick(
         &QuickConnect {
             protocol: QuickProtocol::Rdp,
+            username: None,
             host: "127.0.0.1".into(),
             port: 1,
         },
@@ -1432,6 +1441,34 @@ fn prefilled_username(
         .to_owned();
     let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), windows);
     name
+}
+
+#[test]
+fn a_quick_connect_user_starts_the_account_dialog_and_names_the_tab() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let request = |username: Option<&str>| QuickConnect {
+        protocol: QuickProtocol::Rdp,
+        username: username.map(str::to_owned),
+        host: "win".into(),
+        port: 3389,
+    };
+    let target = |username| {
+        RdpTarget::quick(&request(username), &ProxyMode::System)
+            .expect("RDP")
+            .expect("resolves")
+    };
+
+    assert_eq!(target(Some("alice")).title, "alice@win:3389");
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, target(Some("alice"))),
+        "alice"
+    );
+    assert_eq!(
+        prefilled_username(&mut rdp, &mut windows, target(None)),
+        "",
+        "the same host without a user is another key"
+    );
 }
 
 #[test]

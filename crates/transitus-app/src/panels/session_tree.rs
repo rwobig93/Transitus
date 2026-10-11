@@ -1,12 +1,14 @@
 //! The session tree panel: saved sessions in nested folders, with search, create, rename,
-//! duplicate and delete, drag and drop, multi-select, context menus, a quick-connect bar and a
-//! live refresh when the store changes outside the panel.
+//! duplicate and delete, drag and drop, multi-select, context menus and a live refresh when the
+//! store changes outside the panel.
 //!
 //! # Layout of the code
 //!
 //! - [`model`] is the tree as plain data (sorting, filter, selection, drop and delete rules);
 //! - [`repo`] persists through 2-2's stores and turns store-watcher events into changes;
-//! - [`quick_connect`] parses the quick-connect bar;
+//! - [`quick_connect`] parses the ad hoc entry of the connect bar (`widgets::connect_bar`, in
+//!   the toolbar and in new tabs), which also searches the sessions through
+//!   [`SessionTree::connect_matches`];
 //! - this file holds the panel state, its `update`, and the thin iced view.
 //!
 //! # What the panel does not do
@@ -95,13 +97,15 @@ use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::widgets::key_button::key_button;
-use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::{named_icon_button, with_reason};
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
 pub use self::model::{MoveError, NameError, host_of, validate_name};
-pub use self::quick_connect::{QuickConnect, QuickConnectError, QuickProtocol};
+pub use self::quick_connect::{
+    QuickConnect, QuickConnectError, QuickProtocol, key_address, parse as parse_quick_connect,
+    parse_key_address,
+};
 
 /// The panel's id, also the key of its saved pin/collapse preferences.
 const PANEL_ID: &str = "session-tree";
@@ -144,7 +148,7 @@ pub enum Action {
     /// Create a session in the editor dialog. `folder` is the folder to preselect, if the user's
     /// selection or menu names one.
     NewSession { folder: Option<FolderId> },
-    /// Connect to a host typed into the quick-connect bar, without a saved session.
+    /// Connect to a host typed into the connect bar, without a saved session.
     QuickConnect(QuickConnect),
     /// Entities created, updated or deleted in the store, from the panel's own edits and from
     /// changes by the editor or other processes. The app reports them to the automation API.
@@ -260,9 +264,6 @@ pub enum Message {
     RenameCancel,
     DeleteConfirm,
     DeleteCancel,
-    QuickProtocolChanged(QuickProtocol),
-    QuickInputChanged(String),
-    QuickSubmit,
     DismissNotice,
 }
 
@@ -298,12 +299,6 @@ struct Scroll {
     viewport_height: f32,
 }
 
-struct QuickForm {
-    protocol: QuickProtocol,
-    input: String,
-    error: Option<QuickConnectError>,
-}
-
 /// The panel.
 pub struct SessionTree {
     data_dir: Option<PathBuf>,
@@ -328,7 +323,6 @@ pub struct SessionTree {
     drag: Drag,
     modifiers: Modifiers,
     scroll: Scroll,
-    quick: QuickForm,
     notice: Option<String>,
     visible: bool,
 }
@@ -368,11 +362,6 @@ impl SessionTree {
                 offset_y: 0.0,
                 viewport_height: DEFAULT_VIEWPORT_HEIGHT,
             },
-            quick: QuickForm {
-                protocol: QuickProtocol::default(),
-                input: String::new(),
-                error: None,
-            },
             notice: None,
             visible: false,
         }
@@ -384,6 +373,18 @@ impl SessionTree {
     pub fn session_index(&self) -> Option<Vec<SessionInfo>> {
         (matches!(self.load, LoadState::Ready { .. }) && self.visible)
             .then(|| self.model.session_index())
+    }
+
+    /// The saved sessions matching the connect bar's `text`, best first and at most `limit`
+    /// (see [`model::TreeModel::ranked_sessions`]); none until the store is loaded. A hidden
+    /// panel keeps applying the watcher's changes (see `subscription`), so it searches a
+    /// current copy too.
+    pub fn connect_matches(&self, text: &str, limit: usize) -> Vec<SessionInfo> {
+        if matches!(self.load, LoadState::Ready { .. }) {
+            self.model.ranked_sessions(text, limit)
+        } else {
+            Vec::new()
+        }
     }
 
     /// Opens the session and folder stores under `data_dir`, starts watching them and returns
@@ -577,17 +578,6 @@ impl SessionTree {
                 self.delete = None;
                 Self::refocus_tree(Outcome::none())
             }
-            Message::QuickProtocolChanged(protocol) => {
-                self.quick.protocol = protocol;
-                self.quick.error = None;
-                Outcome::none()
-            }
-            Message::QuickInputChanged(input) => {
-                self.quick.input = input;
-                self.quick.error = None;
-                Outcome::none()
-            }
-            Message::QuickSubmit => self.submit_quick_connect(),
             Message::DismissNotice => {
                 self.notice = None;
                 Outcome::none()
@@ -1157,7 +1147,7 @@ impl SessionTree {
         }
     }
 
-    // ---- menu, connect, quick connect ----
+    // ---- menu, connect ----
 
     fn menu_command(&mut self, command: MenuCommand) -> Outcome {
         let Some(node) = self.menu.take() else {
@@ -1229,20 +1219,6 @@ impl SessionTree {
         )
     }
 
-    fn submit_quick_connect(&mut self) -> Outcome {
-        match quick_connect::parse(self.quick.protocol, &self.quick.input) {
-            Ok(request) => {
-                self.quick.input.clear();
-                self.quick.error = None;
-                Outcome::actions(vec![Action::QuickConnect(request)])
-            }
-            Err(error) => {
-                self.quick.error = Some(error);
-                Outcome::none()
-            }
-        }
-    }
-
     // ---- view ----
 
     fn content(&self) -> Element<'_, Message> {
@@ -1260,7 +1236,6 @@ impl SessionTree {
         if let Some(notice) = &self.notice {
             body = body.push(self.notice_bar(notice));
         }
-        body = body.push(self.quick_connect_bar());
         body.width(Length::Fill).height(Length::Fill).into()
     }
 
@@ -1616,37 +1591,6 @@ impl SessionTree {
         .width(Length::Fill)
         .style(container::bordered_box)
         .into()
-    }
-
-    fn quick_connect_bar(&self) -> Element<'_, Message> {
-        let mut bar = column![
-            row![
-                key_select(
-                    QuickProtocol::ALL,
-                    Some(self.quick.protocol),
-                    Message::QuickProtocolChanged
-                )
-                .text_size(TEXT_SIZE),
-                text_input(strings::QUICK_CONNECT_PLACEHOLDER, &self.quick.input)
-                    .on_input(Message::QuickInputChanged)
-                    .on_submit(Message::QuickSubmit)
-                    .size(TEXT_SIZE)
-                    .padding(3.0)
-                    .width(Length::Fill),
-                small_button(strings::QUICK_CONNECT_GO, Some(Message::QuickSubmit)),
-            ]
-            .spacing(GAP)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(GAP);
-        if let Some(error) = self.quick.error {
-            bar = bar.push(
-                text(strings::quick_connect_error(error))
-                    .size(SMALL_TEXT_SIZE)
-                    .style(text::danger),
-            );
-        }
-        bar.into()
     }
 }
 
@@ -2580,7 +2524,7 @@ mod tests {
         assert_eq!(h.tree.selection.len(), 0);
     }
 
-    // ---- connect, edit, new session, quick connect ----
+    // ---- connect, edit, new session, connect bar search ----
 
     #[test]
     fn connect_selected_emits_one_request_per_selected_session_in_display_order() {
@@ -2697,29 +2641,19 @@ mod tests {
     }
 
     #[test]
-    fn quick_connect_emits_a_request_for_a_valid_entry_only() {
-        let mut tree = SessionTree::new();
-        let _ = tree.update(Message::QuickProtocolChanged(QuickProtocol::Telnet));
-        let _ = tree.update(Message::QuickInputChanged("10.0.0.1:2323".into()));
-
-        let actions = tree.update(Message::QuickSubmit).actions;
-
-        assert_eq!(
-            actions,
-            vec![Action::QuickConnect(QuickConnect {
-                protocol: QuickProtocol::Telnet,
-                host: "10.0.0.1".into(),
-                port: 2323,
-            })]
+    fn the_connect_bar_searches_the_loaded_sessions_also_while_the_panel_is_hidden() {
+        let (lab, core, a, _) = lab_fixture();
+        assert!(
+            SessionTree::new().connect_matches("alpha", 20).is_empty(),
+            "nothing is loaded"
         );
-        assert_eq!(tree.quick.input, "");
+        let mut h = Harness::new(&[lab, core], std::slice::from_ref(&a));
+        let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, false);
 
-        let _ = tree.update(Message::QuickInputChanged("bad host".into()));
-        let actions = tree.update(Message::QuickSubmit).actions;
-        assert!(actions.is_empty());
-        assert_eq!(tree.quick.error, Some(QuickConnectError::InvalidHost));
-        let _ = tree.update(Message::QuickInputChanged("ok".into()));
-        assert_eq!(tree.quick.error, None, "typing clears the error");
+        let found = h.tree.connect_matches(" ALP ", 20);
+
+        assert_eq!(found.iter().map(|info| info.id).collect::<Vec<_>>(), [a.id]);
+        assert!(h.tree.connect_matches("alpha", 0).is_empty(), "the limit");
     }
 
     // ---- view state ----
@@ -2780,7 +2714,6 @@ mod tests {
         let _ = h.send(Message::Released);
 
         h.tree.notice = Some("notice".into());
-        h.tree.quick.error = Some(QuickConnectError::Empty);
         drop(h.tree.content());
 
         for state in [
@@ -4084,29 +4017,29 @@ mod tests {
     #[test]
     fn the_toolbar_and_every_prompt_button_are_tab_stops() {
         // Nothing selected: New folder, New session, Expand all, Collapse all (Connect
-        // selected and both Move buttons are disabled and skipped), the search box, the row
-        // list, the protocol list, the quick-connect input and Go.
+        // selected and both Move buttons are disabled and skipped), the search box and the row
+        // list. The connect bar is in the toolbar now, not here.
         let (mut h, _, _, _, a, _) = move_fixture();
-        assert_eq!(tab_stops(h.tree.content()), 9);
+        assert_eq!(tab_stops(h.tree.content()), 6);
 
         // A selection enables Connect selected, and alpha, first in its folder, can move down.
         let _ = h.send(Message::Pressed(node_of(&a)));
-        assert_eq!(tab_stops(h.tree.content()), 11);
+        assert_eq!(tab_stops(h.tree.content()), 8);
 
         // The menu strip adds its five commands and Close.
         let _ = key(&mut h, TreeKey::Menu);
-        assert_eq!(tab_stops(h.tree.content()), 17);
+        assert_eq!(tab_stops(h.tree.content()), 14);
         let _ = h.tree.update(Message::Cancel);
 
         // The delete prompt adds Delete and Cancel.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 13);
+        assert_eq!(tab_stops(h.tree.content()), 10);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.
         h.tree.notice = Some("notice".into());
-        assert_eq!(tab_stops(h.tree.content()), 12);
+        assert_eq!(tab_stops(h.tree.content()), 9);
         let _ = h.send(Message::SearchChanged("alpha".into()));
-        assert_eq!(tab_stops(h.tree.content()), 13);
+        assert_eq!(tab_stops(h.tree.content()), 10);
     }
 }

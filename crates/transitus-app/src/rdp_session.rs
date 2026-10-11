@@ -80,7 +80,7 @@ use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use crate::dialogs;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{CredentialUsername, local_username, quick_chain, session_chain};
@@ -102,14 +102,37 @@ pub const START_FALLBACK: Duration = Duration::from_millis(750);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RdpKey {
     Saved(SessionId),
-    Quick { host: String, port: u16 },
+    /// A connect bar entry; `username` is the `user@` typed with it.
+    Quick {
+        host: String,
+        port: u16,
+        username: Option<String>,
+    },
+}
+
+impl RdpKey {
+    /// The user typed with a quick connect.
+    fn quick_username(&self) -> Option<&str> {
+        match self {
+            Self::Quick { username, .. } => username.as_deref(),
+            Self::Saved(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for RdpKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Saved(id) => write!(f, "rdp:saved:{}", id.0),
-            Self::Quick { host, port } => write!(f, "rdp:quick:{host}:{port}"),
+            Self::Quick {
+                host,
+                port,
+                username,
+            } => write!(
+                f,
+                "rdp:quick:{}",
+                key_address(username.as_deref(), host, *port)
+            ),
         }
     }
 }
@@ -124,14 +147,12 @@ impl FromStr for RdpKey {
             return Ok(Self::Saved(SessionId(id)));
         }
         let quick = rest.strip_prefix("quick:").ok_or(())?;
-        let (host, port) = quick.rsplit_once(':').ok_or(())?;
-        let port = port.parse().map_err(|_| ())?;
-        (!host.is_empty())
-            .then(|| Self::Quick {
-                host: host.to_owned(),
-                port,
-            })
-            .ok_or(())
+        let (username, host, port) = parse_key_address(quick).ok_or(())?;
+        Ok(Self::Quick {
+            host,
+            port,
+            username,
+        })
     }
 }
 
@@ -182,6 +203,7 @@ impl RdpTarget {
     }
 
     /// A quick connect: NLA, no credential, the default reconnects; the app-wide proxy applies.
+    /// A typed `user@` starts the account dialog's user field.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Option<Result<Self, String>> {
         if request.protocol != QuickProtocol::Rdp {
             return None;
@@ -190,13 +212,13 @@ impl RdpTarget {
             Ok(chain) => chain,
             Err(err) => return Some(Err(err.to_string())),
         };
-        let key = RdpKey::Quick {
-            host: request.host.clone(),
-            port: request.port,
-        };
-        let target = Self {
-            key,
-            title: String::new(),
+        Some(Ok(Self {
+            key: RdpKey::Quick {
+                host: request.host.clone(),
+                port: request.port,
+                username: request.username.clone(),
+            },
+            title: request.title(),
             host: request.host.clone(),
             port: request.port,
             security: RdpSecurity::Nla,
@@ -204,10 +226,6 @@ impl RdpTarget {
             scale_percent: None,
             reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
             chain: chain.map(Box::new),
-        };
-        Some(Ok(Self {
-            title: target.endpoint(),
-            ..target
         }))
     }
 
@@ -627,6 +645,7 @@ impl RdpSessions {
         let username = CredentialUsername::read(self.vault.as_deref(), target.credential)
             .found()
             .or_else(|| self.usernames.get(&key).cloned())
+            .or_else(|| target.key.quick_username().map(str::to_owned))
             .unwrap_or_default();
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
@@ -1017,7 +1036,7 @@ impl RdpSessions {
                     monitors,
                 } => {
                     self.remember_monitors(&request.target.key, monitors.choice());
-                    self.open(request, username, password, monitors.setup(), windows)
+                    self.open(*request, username, password, monitors.setup(), windows)
                 }
                 Outcome::Focus => Effects::task(focus_input()),
                 Outcome::None => Effects::none(),
@@ -1193,9 +1212,10 @@ impl RdpSessions {
             workspace::Event::LayoutRestored => {
                 self.restore(window, &effective.proxy, locked.proxy, windows)
             }
-            workspace::Event::TerminalResized { .. } | workspace::Event::TabDraggedOut { .. } => {
-                Effects::none()
-            }
+            workspace::Event::TerminalResized { .. }
+            | workspace::Event::TabDraggedOut { .. }
+            | workspace::Event::ConnectRequested(_)
+            | workspace::Event::OpenSession(_) => Effects::none(),
         }
     }
 
@@ -1267,9 +1287,14 @@ impl RdpSessions {
         for (tab, key) in keys {
             let target = match key {
                 RdpKey::Saved(id) => self.saved_target(id, proxy, locked_proxy),
-                RdpKey::Quick { host, port } => RdpTarget::quick(
+                RdpKey::Quick {
+                    host,
+                    port,
+                    username,
+                } => RdpTarget::quick(
                     &QuickConnect {
                         protocol: QuickProtocol::Rdp,
+                        username,
                         host,
                         port,
                     },

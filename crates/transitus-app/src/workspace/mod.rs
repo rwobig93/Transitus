@@ -55,6 +55,18 @@
 //!   reaches its chrome and display together with [`Workspace::display_tab_mut`]. A protocol
 //!   without chrome (RDP) leaves it off.
 //!
+//! # New tabs: the connect prompt
+//!
+//! A new tab (the **+** button, Ctrl+Shift+T, the empty tile's button) does not open an empty
+//! terminal: it shows the connect bar (`widgets::connect_bar`) in the tile instead of its active
+//! tab. There is one prompt per workspace and it lives in the focused tile: focus moving to
+//! another tile, or Escape, closes it and the tile shows its active tab (or its empty state)
+//! again. Picking a session or entering a host closes it too and reports
+//! [`Event::OpenSession`] or [`Event::ConnectRequested`] with that tile focused, so the host
+//! opens the new tab where the prompt was. The host answers the prompt's searches
+//! ([`Workspace::take_prompt_query`], [`Workspace::set_prompt_matches`]). Splitting a tile still
+//! opens an empty terminal in the new tile.
+//!
 //! # Persistence
 //!
 //! With [`Workspace::load_persisted`] the layout is saved to `workspace-layout.toml` in the
@@ -66,7 +78,7 @@
 //!
 //! | Keys | Action |
 //! |------|--------|
-//! | Ctrl+Shift+T / Ctrl+Shift+W | New tab / close the active tab of the focused tile |
+//! | Ctrl+Shift+T / Ctrl+Shift+W | New tab (the connect prompt) / close the active tab of the focused tile |
 //! | Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab of the focused tile |
 //! | Ctrl+Shift+E / Ctrl+Shift+O | Split the focused tile side by side / one above the other |
 //! | Ctrl+Shift+X | Maximize / restore the focused tile |
@@ -120,6 +132,7 @@ use iced::keyboard::{self, Key};
 use iced::widget::pane_grid::{self, Axis, Direction};
 use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Point, Subscription, Task, event, mouse, time, window};
+use transitus_core::model::SessionId;
 use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use content::{
@@ -132,7 +145,10 @@ use tabs::{DragOutcome, DropTarget, RENAME_INPUT_ID, TabDrag};
 pub use tiling::Pane;
 use tiling::{GridContext, Tiling};
 
+use crate::dialogs::session_editor::SessionInfo;
+use crate::panels::session_tree::QuickConnect;
 use crate::strings;
+use crate::widgets::connect_bar::{self, ConnectBar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
@@ -166,6 +182,10 @@ pub enum Event {
     /// A remote display took the keyboard: a click into it, its tile focused, or its window
     /// came back. The host may offer what was copied elsewhere meanwhile.
     KeyboardGained { tab: TabId },
+    /// The connect prompt asks to connect ad hoc; its tile has focus, so the new tab opens there.
+    ConnectRequested(QuickConnect),
+    /// The connect prompt asks to open this saved session, likewise.
+    OpenSession(SessionId),
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -238,6 +258,8 @@ pub enum Message {
     RemoteDisplay(remote_display::Message),
     /// A message of a remote display tab's [`Chrome`], routed to the tab with that display id.
     Chrome(ChromeMessage),
+    /// The connect prompt (see the module docs).
+    ConnectBar(connect_bar::Message),
 }
 
 impl Message {
@@ -259,6 +281,15 @@ impl Message {
 struct Rename {
     pane: Pane,
     buffer: String,
+}
+
+/// The widget id of the connect prompt's input.
+const PROMPT_INPUT_ID: &str = "workspace-connect-input";
+
+/// The connect prompt shown in tile `pane` (see the module docs).
+struct Prompt {
+    pane: Pane,
+    bar: ConnectBar,
 }
 
 /// Saving and restoring the layout.
@@ -283,6 +314,7 @@ pub struct Workspace {
     tabs_opened: u32,
     drag: Option<TabDrag>,
     rename: Option<Rename>,
+    prompt: Option<Prompt>,
     events: Vec<Event>,
     persistence: Persistence,
     /// Whether this workspace may hold keyboard focus at all; false while a panel of its window
@@ -327,6 +359,7 @@ impl Workspace {
             tabs_opened: 0,
             drag: None,
             rename: None,
+            prompt: None,
             events: Vec::new(),
             persistence: Persistence::default(),
             keyboard: true,
@@ -642,6 +675,7 @@ impl Workspace {
                 | Message::Resized(_)
                 | Message::RenameInput(_)
                 | Message::Chrome(_)
+                | Message::ConnectBar(_)
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
@@ -666,10 +700,7 @@ impl Workspace {
                 self.tiling.drop_pane(pane, target);
             }
             Message::PaneDragged(_) => {}
-            Message::NewTab(pane) => {
-                self.tiling.set_focus(pane);
-                self.open_new_terminal(pane);
-            }
+            Message::NewTab(pane) => task = self.open_prompt(pane),
             Message::TabPressed(pane, id) => {
                 self.commit_rename();
                 self.tiling.set_focus(pane);
@@ -732,6 +763,7 @@ impl Workspace {
             Message::PersistTick => self.persistence.resize_dirty = false,
             Message::RemoteDisplay(message) => task = self.route_display(message),
             Message::Chrome(message) => task = self.route_chrome(&message),
+            Message::ConnectBar(message) => self.route_prompt(message),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -790,12 +822,22 @@ impl Workspace {
             self.drag = None;
         }
         let focus = self.tiling.focus();
+        // The prompt belongs to the focused tile; a tile that lost focus (or is gone) drops it.
+        if self
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.pane != focus)
+        {
+            self.prompt = None;
+        }
+        let prompting = self.prompt.is_some();
         let keyboard = self.has_keyboard_focus();
         let mut released = Vec::new();
         for (pane, tile) in self.tiling.tiles_mut() {
             let active = tile.active_index();
             for (index, tab) in tile.tabs_mut().iter_mut().enumerate() {
-                let focused = keyboard && pane == focus && index == active;
+                // The prompt covers the focused tile's tab, which must not take keys under it.
+                let focused = keyboard && !prompting && pane == focus && index == active;
                 let id = tab.id();
                 match tab.content_mut() {
                     Content::Terminal(terminal) => {
@@ -895,6 +937,73 @@ impl Workspace {
         id
     }
 
+    /// Shows the connect prompt in tile `pane`, which takes focus, and focuses its input. A
+    /// prompt already open there keeps what was typed.
+    fn open_prompt<T: Send + 'static>(&mut self, pane: Pane) -> Task<T> {
+        self.commit_rename();
+        self.tiling.set_focus(pane);
+        let pane = self.tiling.focus();
+        let prompt = match self.prompt.take() {
+            Some(prompt) if prompt.pane == pane => prompt,
+            _ => Prompt {
+                pane,
+                bar: ConnectBar::new(PROMPT_INPUT_ID),
+            },
+        };
+        let prompt = self.prompt.insert(prompt);
+        let task = prompt.bar.focus();
+        self.settle();
+        task
+    }
+
+    /// Hands a message to the connect prompt; a pick or an entered host closes it and asks the
+    /// host for the connection, with the prompt's tile focused.
+    fn route_prompt(&mut self, message: connect_bar::Message) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let event = match prompt.bar.update(message) {
+            connect_bar::Outcome::None => return,
+            connect_bar::Outcome::Closed => None,
+            connect_bar::Outcome::OpenSession(id) => Some(Event::OpenSession(id)),
+            connect_bar::Outcome::Connect(request) => Some(Event::ConnectRequested(request)),
+        };
+        let pane = prompt.pane;
+        self.prompt = None;
+        self.tiling.set_focus(pane);
+        self.events.extend(event);
+    }
+
+    /// Opens the connect prompt in the focused tile (Ctrl+Shift+T, or the connect bar chord in
+    /// a window without a toolbar) and returns the task that focuses its input.
+    pub fn open_connect_prompt<T: Send + 'static>(&mut self) -> Task<T> {
+        self.open_prompt(self.tiling.focus())
+    }
+
+    /// The search typed into the connect prompt that the host has not answered yet.
+    pub fn take_prompt_query(&mut self) -> Option<String> {
+        self.prompt.as_mut()?.bar.take_query()
+    }
+
+    /// The host's answer to [`take_prompt_query`](Self::take_prompt_query).
+    pub fn set_prompt_matches(&mut self, matches: Vec<SessionInfo>) {
+        if let Some(prompt) = &mut self.prompt {
+            prompt.bar.set_matches(matches);
+        }
+    }
+
+    /// The tile showing the connect prompt, if one is open.
+    pub fn prompt_pane(&self) -> Option<Pane> {
+        self.prompt.as_ref().map(|prompt| prompt.pane)
+    }
+
+    /// Whether keyboard focus is in the connect prompt.
+    pub fn prompt_has_focus(&self) -> bool {
+        self.prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.bar.is_focused())
+    }
+
     fn open_new_terminal(&mut self, pane: Pane) -> TabId {
         self.tabs_opened += 1;
         let title = strings::workspace_tab_title(self.tabs_opened);
@@ -949,9 +1058,7 @@ impl Workspace {
     fn act(&mut self, action: Action) -> Task<Message> {
         let focus = self.tiling.focus();
         match action {
-            Action::NewTab => {
-                self.open_new_terminal(focus);
-            }
+            Action::NewTab => return self.open_prompt(focus),
             Action::CloseTab => {
                 if let Some(id) = self
                     .tiling
@@ -1107,6 +1214,10 @@ impl Workspace {
                 .rename
                 .as_ref()
                 .map(|rename| (rename.pane, rename.buffer.as_str())),
+            prompt: self
+                .prompt
+                .as_ref()
+                .map(|prompt| (prompt.pane, &prompt.bar)),
         };
         // Always two children, so the grid keeps its widget state when the banner comes and
         // goes.
@@ -1755,14 +1866,121 @@ mod tests {
     }
 
     #[test]
-    fn the_keyboard_and_new_tabs_scroll_the_bar_too() {
+    fn the_keyboard_scrolls_the_bar_too() {
         let (mut workspace, _, _) = crowded(30);
 
         let next = workspace.update(Message::Action(Action::NextTab));
-        let new = workspace.update(Message::Action(Action::NewTab));
 
         assert_eq!(next.units(), 1);
-        assert_eq!(new.units(), 1);
+    }
+
+    // ---- The connect prompt ----
+
+    fn prompt(workspace: &mut Workspace, message: connect_bar::Message) {
+        send(workspace, Message::ConnectBar(message));
+    }
+
+    fn terminal_focused(workspace: &Workspace) -> bool {
+        workspace
+            .active_tab()
+            .and_then(|tab| tab.content().terminal())
+            .is_some_and(Terminal::is_focused)
+    }
+
+    #[test]
+    fn a_new_tab_is_the_connect_prompt_not_a_terminal_and_escape_closes_it() {
+        let mut workspace = empty();
+        let pane = workspace.focused_pane();
+
+        let task = workspace.update(Message::NewTab(pane));
+
+        assert_eq!(workspace.tabs().count(), 0, "no interim terminal");
+        assert_eq!(workspace.prompt_pane(), Some(pane));
+        assert!(workspace.prompt_has_focus());
+        assert_eq!(task.units(), 1, "its input takes the keyboard");
+        drop(workspace.view(TerminalTheme::default()));
+
+        prompt(&mut workspace, connect_bar::Message::Escape);
+        assert_eq!(workspace.prompt_pane(), None);
+        assert!(workspace.take_events().is_empty());
+    }
+
+    #[test]
+    fn the_shortcut_covers_the_active_terminal_which_gets_the_keyboard_back_on_escape() {
+        let mut workspace = with_terminals(1, 1);
+        assert!(terminal_focused(&workspace));
+
+        let _ = workspace.update(Message::Action(Action::NewTab));
+
+        assert_eq!(workspace.tabs().count(), 1);
+        assert_eq!(workspace.prompt_pane(), Some(workspace.focused_pane()));
+        assert!(
+            !terminal_focused(&workspace),
+            "no typing into the hidden tab"
+        );
+
+        prompt(&mut workspace, connect_bar::Message::Escape);
+        assert!(terminal_focused(&workspace));
+    }
+
+    #[test]
+    fn the_prompt_asks_the_host_for_a_session_or_a_host_with_its_tile_focused() {
+        let mut workspace = with_terminals(2, 1);
+        let first = workspace
+            .tiling
+            .tiles()
+            .map(|(pane, _)| pane)
+            .next()
+            .expect("tile");
+        assert_ne!(workspace.focused_pane(), first);
+        let saved = SessionInfo {
+            id: SessionId::random(),
+            name: "web".into(),
+            host: "web.example".into(),
+            jump: None,
+        };
+
+        send(&mut workspace, Message::NewTab(first));
+        assert_eq!(workspace.focused_pane(), first);
+        prompt(&mut workspace, connect_bar::Message::Input("we".into()));
+        assert_eq!(workspace.take_prompt_query().as_deref(), Some("we"));
+        workspace.set_prompt_matches(vec![saved.clone()]);
+        prompt(&mut workspace, connect_bar::Message::Submit);
+
+        assert_eq!(workspace.take_events(), [Event::OpenSession(saved.id)]);
+        assert_eq!(workspace.prompt_pane(), None);
+        assert_eq!(workspace.focused_pane(), first);
+
+        send(&mut workspace, Message::NewTab(first));
+        prompt(
+            &mut workspace,
+            connect_bar::Message::Input("bob@db:2222".into()),
+        );
+        workspace.set_prompt_matches(Vec::new());
+        prompt(&mut workspace, connect_bar::Message::Submit);
+        assert_eq!(
+            workspace.take_events(),
+            [Event::ConnectRequested(QuickConnect {
+                protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+                username: Some("bob".into()),
+                host: "db".into(),
+                port: 2222,
+            })]
+        );
+    }
+
+    #[test]
+    fn moving_to_another_tile_closes_the_prompt() {
+        let mut workspace = with_terminals(2, 1);
+        let panes: Vec<Pane> = workspace.tiling.tiles().map(|(pane, _)| pane).collect();
+
+        send(&mut workspace, Message::NewTab(panes[0]));
+        prompt(&mut workspace, connect_bar::Message::Input("typed".into()));
+        send(&mut workspace, Message::Focus(panes[1]));
+
+        assert_eq!(workspace.prompt_pane(), None);
+        send(&mut workspace, Message::NewTab(panes[0]));
+        assert_eq!(workspace.take_prompt_query(), None, "a fresh prompt");
     }
 
     #[test]

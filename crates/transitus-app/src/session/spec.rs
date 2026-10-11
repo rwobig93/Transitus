@@ -10,7 +10,9 @@
 //!
 //! The username a connect uses is the first of:
 //!
-//! 1. the session's own saved username, where the protocol model has one (VNC only);
+//! 1. the session's own saved username, where the protocol model has one (VNC only), or the
+//!    `user@` typed into the connect bar for a quick connect (SSH, RDP and VNC; quick keys
+//!    carry it, so step 3 never crosses users of one host);
 //! 2. the username of the session's vault credential ([`CredentialUsername`]), read at each
 //!    connect so an edit of the credential applies to the next one;
 //! 3. a name typed earlier this run for the same session key (in memory, never saved);
@@ -38,7 +40,7 @@ use transitus_ssh::jump::{
 use transitus_vault::{Vault, VaultError};
 
 use super::status_bar::Protocol;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 
 /// SSH settings of a connection.
 #[derive(Clone, Debug, PartialEq)]
@@ -154,7 +156,9 @@ impl ConnectSpec {
     }
 
     /// A quick connect: no saved session, so no credential, jump host or algorithm profile;
-    /// the app-wide proxy still applies.
+    /// the app-wide proxy still applies. An SSH user typed with the host logs in without the
+    /// username prompt; a Telnet device asks for its login in the terminal, so the user only
+    /// names the tab.
     pub fn quick(request: &QuickConnect, proxy: &ProxyMode) -> Result<Self, SpecError> {
         let chain = quick_chain(&request.host, request.port, proxy)
             .map_err(|err| SpecError::Chain(err.to_string()))?;
@@ -162,7 +166,7 @@ impl ConnectSpec {
             QuickProtocol::Ssh => Target::Ssh(SshTarget {
                 host: request.host.clone(),
                 port: request.port,
-                username: None,
+                username: request.username.clone(),
                 auth_method: SshAuthMethod::PublicKey,
                 credential: None,
                 algorithm_profile: None,
@@ -188,7 +192,7 @@ impl ConnectSpec {
         };
         Ok(Self {
             key: SessionKey::Quick(request.clone()),
-            title: endpoint(&request.host, request.port),
+            title: request.title(),
             target,
             terminal: TerminalSettings::default(),
             unattended: false,
@@ -552,7 +556,8 @@ impl fmt::Display for SessionKey {
                     QuickProtocol::Rdp => "rdp",
                     QuickProtocol::Vnc => "vnc",
                 };
-                write!(f, "{QUICK_PREFIX}{protocol}:{}:{}", quick.host, quick.port)
+                let address = key_address(quick.username.as_deref(), &quick.host, quick.port);
+                write!(f, "{QUICK_PREFIX}{protocol}:{address}")
             }
         }
     }
@@ -569,7 +574,6 @@ impl FromStr for SessionKey {
                 .map_err(|_| ());
         };
         let (protocol, rest) = rest.split_once(':').ok_or(())?;
-        let (host, port) = rest.rsplit_once(':').ok_or(())?;
         let protocol = match protocol {
             "ssh" => QuickProtocol::Ssh,
             "telnet" => QuickProtocol::Telnet,
@@ -577,13 +581,11 @@ impl FromStr for SessionKey {
             "vnc" => QuickProtocol::Vnc,
             _ => return Err(()),
         };
-        let port = port.parse::<u16>().map_err(|_| ())?;
-        if host.is_empty() || port == 0 {
-            return Err(());
-        }
+        let (username, host, port) = parse_key_address(rest).ok_or(())?;
         Ok(Self::Quick(QuickConnect {
             protocol,
-            host: host.to_owned(),
+            username,
+            host,
             port,
         }))
     }
@@ -700,6 +702,7 @@ mod tests {
         let quick = ConnectSpec::quick(
             &QuickConnect {
                 protocol: QuickProtocol::Ssh,
+                username: None,
                 host: "h".into(),
                 port: 22,
             },
@@ -873,12 +876,38 @@ mod tests {
 
         let quick = QuickConnect {
             protocol: QuickProtocol::Telnet,
+            username: None,
             host: "2001:db8::1".into(),
             port: 23,
         };
         let spec = ConnectSpec::quick(&quick, &ProxyMode::System).unwrap();
         assert_eq!(spec.endpoint(), "[2001:db8::1]:23");
         assert!(!spec.needs_username());
+
+        let ssh = QuickConnect {
+            protocol: QuickProtocol::Ssh,
+            username: Some("alice".into()),
+            host: "db.example".into(),
+            port: 2222,
+        };
+        let spec = ConnectSpec::quick(&ssh, &ProxyMode::System).unwrap();
+        assert!(!spec.needs_username(), "the typed user logs in, no prompt");
+        assert_eq!(spec.username(), Some("alice"));
+        assert_eq!(spec.title, "alice@db.example:2222");
+        let without = ConnectSpec::quick(
+            &QuickConnect {
+                username: None,
+                ..ssh.clone()
+            },
+            &ProxyMode::System,
+        )
+        .unwrap();
+        assert!(without.needs_username());
+        assert_ne!(
+            spec.key.to_string(),
+            without.key.to_string(),
+            "names remembered by key stay apart per user"
+        );
 
         let rdp = QuickConnect {
             protocol: QuickProtocol::Rdp,
@@ -894,6 +923,7 @@ mod tests {
     fn the_app_proxy_applies_to_quick_connects() {
         let quick = QuickConnect {
             protocol: QuickProtocol::Ssh,
+            username: None,
             host: "h".into(),
             port: 22,
         };
@@ -919,17 +949,45 @@ mod tests {
             SessionKey::Saved(id),
             SessionKey::Quick(QuickConnect {
                 protocol: QuickProtocol::Ssh,
+                username: None,
                 host: "fe80::1".into(),
                 port: 2222,
             }),
             SessionKey::Quick(QuickConnect {
                 protocol: QuickProtocol::Telnet,
+                username: None,
                 host: "router".into(),
                 port: 23,
+            }),
+            SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: Some("alice".into()),
+                host: "fe80::1".into(),
+                port: 22,
             }),
         ] {
             assert_eq!(key.to_string().parse::<SessionKey>(), Ok(key));
         }
+        assert_eq!(
+            SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: Some("alice".into()),
+                host: "db".into(),
+                port: 22,
+            })
+            .to_string(),
+            "quick:ssh:alice@db:22"
+        );
+        assert_eq!(
+            "quick:ssh:db:22".parse::<SessionKey>(),
+            Ok(SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: None,
+                host: "db".into(),
+                port: 22,
+            })),
+            "a key saved before users were accepted"
+        );
         for bad in [
             "",
             "s1",
@@ -937,6 +995,8 @@ mod tests {
             "quick:ftp:h:1",
             "quick:ssh::22",
             "quick:ssh:h:0",
+            "quick:ssh:@h:22",
+            "quick:ssh:a b@h:22",
         ] {
             assert!(bad.parse::<SessionKey>().is_err(), "{bad}");
         }
@@ -963,6 +1023,7 @@ mod tests {
         fn quick(protocol: QuickProtocol, host: &str, port: u16) -> QuickConnect {
             QuickConnect {
                 protocol,
+                username: None,
                 host: host.into(),
                 port,
             }

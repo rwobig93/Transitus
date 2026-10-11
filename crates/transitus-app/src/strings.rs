@@ -623,8 +623,6 @@ pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
 pub const TREE_DELETE_CONFIRM: &str = "Delete";
 pub const TREE_DELETE_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
-pub const QUICK_CONNECT_PLACEHOLDER: &str = "host or host:port";
-pub const QUICK_CONNECT_GO: &str = "Connect";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
 
 pub fn connect_selected(count: usize) -> String {
@@ -654,23 +652,6 @@ pub const fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
         ProtocolConfig::Serial(_) => "Serial",
         ProtocolConfig::Rdp(_) => "RDP",
         ProtocolConfig::Vnc(_) => "VNC",
-    }
-}
-
-pub const fn quick_protocol_label(protocol: QuickProtocol) -> &'static str {
-    match protocol {
-        QuickProtocol::Ssh => "SSH",
-        QuickProtocol::Telnet => "Telnet",
-        QuickProtocol::Rdp => "RDP",
-        QuickProtocol::Vnc => "VNC",
-    }
-}
-
-pub const fn quick_connect_error(error: QuickConnectError) -> &'static str {
-    match error {
-        QuickConnectError::Empty => "Enter a host",
-        QuickConnectError::InvalidHost => "That is not a valid host name or address",
-        QuickConnectError::InvalidPort => "The port must be a number from 1 to 65535",
     }
 }
 
@@ -846,7 +827,6 @@ pub fn workspace_placeholder(kind: &str) -> String {
 }
 
 pub const WORKSPACE_EMPTY_TILE: &str = "No tabs open in this tile";
-pub const WORKSPACE_NEW_TERMINAL: &str = "New terminal";
 pub const TILE_LABEL_PLACEHOLDER: &str = "Tile name";
 
 // Tab bar and tile controls: a short glyph for the button, a hint for its tooltip
@@ -3305,6 +3285,43 @@ pub const TERMINAL_MENU_COPY_KEYS: &str = "Ctrl+Shift+C";
 pub const TERMINAL_MENU_PASTE_KEYS: &str = "Ctrl+Shift+V";
 pub const TERMINAL_MENU_NO_SELECTION: &str = "Nothing selected";
 pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
+
+// Connect bar (18-18)
+pub const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
+pub const CONNECT_BAR_GO: &str = "Connect";
+pub const CONNECT_BAR_NAME: &str = "Connect bar (Ctrl+Shift+Q)";
+pub const CONNECT_BAR_LIST_NAME: &str = "Matching sessions";
+pub const CONNECT_BAR_TILE_HEADING: &str =
+    "Open a saved session or connect to a host. Esc closes this";
+/// The empty-tile button that shows the connect bar in the tile.
+pub const CONNECT_BAR_OPEN: &str = "New connection";
+/// Leads an error so it does not rest on color alone.
+pub const CONNECT_BAR_ERROR_MARK: &str = "[!]";
+
+pub const fn quick_protocol_label(protocol: QuickProtocol) -> &'static str {
+    match protocol {
+        QuickProtocol::Ssh => "SSH",
+        QuickProtocol::Telnet => "Telnet",
+        QuickProtocol::Rdp => "RDP",
+        QuickProtocol::Vnc => "VNC",
+    }
+}
+
+pub const fn quick_connect_error(error: QuickConnectError) -> &'static str {
+    match error {
+        QuickConnectError::Empty => "Enter a host",
+        QuickConnectError::InvalidUser => {
+            "The user name before @ must not be empty or contain spaces, : or /"
+        }
+        QuickConnectError::InvalidHost => "That is not a valid host name or address",
+        QuickConnectError::InvalidPort => "The port must be a number from 1 to 65535",
+    }
+}
+
+/// The error line under the connect bar.
+pub fn connect_bar_error(error: QuickConnectError) -> String {
+    format!("{CONNECT_BAR_ERROR_MARK} {}", quick_connect_error(error))
+}
 
 // Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
 /// Marks in front of the status line indicator, so its state never rests on color alone.

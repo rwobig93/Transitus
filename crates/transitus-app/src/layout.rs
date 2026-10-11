@@ -22,7 +22,7 @@
 //! This module also owns which [`Screen`] the workspace region shows, since the toolbar's
 //! navigation buttons are the only thing that changes it.
 
-use iced::widget::{column, container, row, space, stack, text};
+use iced::widget::{column, container, row, stack, text};
 use iced::{Alignment, Element, Length};
 
 use crate::widgets::key_button::key_button;
@@ -185,7 +185,8 @@ fn placeholder<'a, M: 'a>(region: Region) -> Element<'a, M> {
         .into()
 }
 
-/// The toolbar: navigation between screens, the active one disabled.
+/// The toolbar's navigation between screens, the active one disabled. It takes only the room
+/// its buttons need; `App::main_view` lays out the rest of the toolbar around it.
 pub fn toolbar(active: Screen) -> Element<'static, Message> {
     let nav = |label: &'static str, screen: Screen| {
         let target = (active != screen).then_some(Message::Show(screen));
@@ -197,7 +198,6 @@ pub fn toolbar(active: Screen) -> Element<'static, Message> {
     row![
         nav(strings::NAV_WORKSPACE, Screen::Workspace),
         nav(strings::NAV_SETTINGS, Screen::Settings),
-        space::horizontal(),
     ]
     .spacing(PADDING)
     .padding(PADDING)
@@ -216,6 +216,8 @@ pub fn status_bar<'a, M: 'a>(status: String) -> Element<'a, M> {
 
 #[cfg(test)]
 mod tests {
+    use iced::widget::space;
+
     use super::*;
 
     #[test]

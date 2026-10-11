@@ -76,7 +76,7 @@ use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit
 use self::pins::FilePinStore;
 use self::tab::VncTab;
 use crate::monitor_windows::MonitorGroup;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
@@ -91,14 +91,27 @@ const STORE_BACKUPS: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VncKey {
     Saved(SessionId),
-    Quick { host: String, port: u16 },
+    /// A connect bar entry; `username` is the `user@` typed with it.
+    Quick {
+        host: String,
+        port: u16,
+        username: Option<String>,
+    },
 }
 
 impl fmt::Display for VncKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Saved(id) => write!(f, "vnc:saved:{}", id.0),
-            Self::Quick { host, port } => write!(f, "vnc:quick:{host}:{port}"),
+            Self::Quick {
+                host,
+                port,
+                username,
+            } => write!(
+                f,
+                "vnc:quick:{}",
+                key_address(username.as_deref(), host, *port)
+            ),
         }
     }
 }
@@ -113,14 +126,12 @@ impl FromStr for VncKey {
             return Ok(Self::Saved(SessionId(id)));
         }
         let quick = rest.strip_prefix("quick:").ok_or(())?;
-        let (host, port) = quick.rsplit_once(':').ok_or(())?;
-        let port: u16 = port.parse().map_err(|_| ())?;
-        (!host.is_empty() && port != 0)
-            .then(|| Self::Quick {
-                host: host.to_owned(),
-                port,
-            })
-            .ok_or(())
+        let (username, host, port) = parse_key_address(quick).ok_or(())?;
+        Ok(Self::Quick {
+            host,
+            port,
+            username,
+        })
     }
 }
 
@@ -403,9 +414,14 @@ impl VncSessions {
         for (tab, title, key) in keys {
             let target = match key {
                 VncKey::Saved(id) => Self::saved_target(id, env),
-                VncKey::Quick { host, port } => VncTarget::quick(
+                VncKey::Quick {
+                    host,
+                    port,
+                    username,
+                } => VncTarget::quick(
                     &QuickConnect {
                         protocol: QuickProtocol::Vnc,
+                        username,
                         host,
                         port,
                     },

@@ -26,6 +26,8 @@ use super::content::{Tab, TabId};
 use super::tab_scroll::CONTROLS_WIDTH;
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::theme::Derived;
+use crate::widgets::connect_bar::{ConnectBar, Placement};
+use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::named_icon_button;
 use crate::widgets::terminal::TerminalTheme;
 use crate::{strings, style};
@@ -337,6 +339,8 @@ pub struct GridContext<'a> {
     pub drag: Option<&'a TabDrag>,
     /// The tile whose label is being edited, and the text so far.
     pub renaming: Option<(Pane, &'a str)>,
+    /// The tile showing the connect prompt instead of its active tab, and the prompt.
+    pub prompt: Option<(Pane, &'a ConnectBar)>,
 }
 
 const SPACING: f32 = 4.0;
@@ -395,9 +399,10 @@ fn body<'a>(
     ctx: &GridContext<'a>,
     hover: Option<DropZone>,
 ) -> Element<'a, Message> {
-    let content = match tile.active_tab() {
-        Some(tab) => tab.view(ctx.theme),
-        None => empty_tile(pane),
+    let content = match (ctx.prompt, tile.active_tab()) {
+        (Some((prompting, bar)), _) if prompting == pane => prompt_tile(bar),
+        (_, Some(tab)) => tab.view(ctx.theme),
+        (_, None) => empty_tile(pane),
     };
     let layer = if ctx.drag.is_some() {
         drop_layer(pane, hover)
@@ -407,11 +412,22 @@ fn body<'a>(
     stack![content, layer].into()
 }
 
+/// The connect prompt filling a tile, near its top so the match list has room below it.
+fn prompt_tile(bar: &ConnectBar) -> Element<'_, Message> {
+    container(bar.view(Placement::Tile).map(Message::ConnectBar))
+        .padding(style::SPACE_MD)
+        .center_x(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 fn empty_tile<'a>(pane: Pane) -> Element<'a, Message> {
     container(
         column![
             text(strings::WORKSPACE_EMPTY_TILE).style(crate::theme::secondary_text),
-            button(text(strings::WORKSPACE_NEW_TERMINAL)).on_press(Message::NewTab(pane)),
+            key_button(text(strings::CONNECT_BAR_OPEN))
+                .style(style::button_secondary)
+                .on_press(Message::NewTab(pane)),
         ]
         .spacing(8)
         .align_x(Alignment::Center),
@@ -1026,10 +1042,19 @@ mod tests {
                 theme: TerminalTheme::default(),
                 drag,
                 renaming,
+                prompt: None,
             }
         }
 
         drop(view(&tiling, &ctx(None, None)));
+        let bar = ConnectBar::new("tile-prompt");
+        drop(view(
+            &tiling,
+            &GridContext {
+                prompt: Some((first, &bar)),
+                ..ctx(None, None)
+            },
+        ));
         drop(view(&tiling, &ctx(None, Some((first, "label")))));
         let mut drag = TabDrag::new(id_of(&tiling, first, 0));
         drag.moved(iced::Point::new(0.0, 0.0));
@@ -1156,6 +1181,7 @@ mod tests {
             theme: TerminalTheme::default(),
             drag: None,
             renaming: None,
+            prompt: None,
         };
         let mut probe = Probe::new(view(&tiling, &ctx));
         let mut edges = Edges::default();
@@ -1246,6 +1272,7 @@ mod tests {
             theme: TerminalTheme::default(),
             drag: None,
             renaming: None,
+            prompt: None,
         };
 
         assert_eq!(tiling.focus(), second);

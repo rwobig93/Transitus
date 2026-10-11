@@ -83,6 +83,8 @@ use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::updates::{self, Updates};
+use crate::widgets::connect_bar::{self, ConnectBar, Placement};
+use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
@@ -140,10 +142,15 @@ pub enum Message {
     /// Tab or Shift+Tab pressed while a dialog, the settings screen or a panel owns the
     /// keyboard (12-40): moves focus between its fields.
     Focus(FocusMove),
-    /// A chrome shortcut (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP)
-    /// pressed in a window (12-44).
+    /// A chrome shortcut (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP,
+    /// connect bar) pressed in a window (12-44).
     Chrome(Option<window::Id>, Chord),
+    /// The toolbar's connect bar.
+    ConnectBar(connect_bar::Message),
 }
+
+/// The widget id of the toolbar connect bar's input.
+const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
 
 /// Who asked for a connect.
 #[derive(Clone, Copy)]
@@ -189,6 +196,8 @@ pub struct App {
     automation: Automation,
     /// The update service and what the app does with its outcomes (15-6).
     updates: Updates,
+    /// The toolbar's connect bar; new tabs show their own in the tile.
+    connect_bar: ConnectBar,
 }
 
 impl App {
@@ -335,6 +344,7 @@ impl App {
             rdp,
             automation: Automation::default(),
             updates: Updates::default(),
+            connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
         };
         (app, open.map(Message::Windows))
     }
@@ -591,6 +601,7 @@ impl App {
                 let window = window.unwrap_or_else(|| self.windows.main_window());
                 return self.route_chord(window, chord);
             }
+            Message::ConnectBar(message) => return self.route_connect_bar(message),
             Message::Automation(message) => {
                 let outcome = self.automation.update(
                     message,
@@ -651,6 +662,59 @@ impl App {
                 .bar_action()
                 .and_then(|action| self.bar_message(window, action))
                 .map_or_else(Task::none, |message| self.route(message)),
+            // The main window has the toolbar's bar; a workspace window opens its prompt.
+            Chord::ConnectBar if window == self.windows.main_window() => {
+                let focus = self.connect_bar.focus();
+                Task::batch([focus, self.after_windows_changed()])
+            }
+            Chord::ConnectBar => {
+                let focus = self
+                    .windows
+                    .workspace_mut(window)
+                    .map_or_else(Task::none, workspace::Workspace::open_connect_prompt);
+                Task::batch([focus, self.after_windows_changed()])
+            }
+        }
+    }
+
+    /// Hands a message to the toolbar's connect bar and carries out what it asks: the saved
+    /// session or the ad hoc host connects the way the session tree's requests do.
+    fn route_connect_bar(&mut self, message: connect_bar::Message) -> Task<Message> {
+        let outcome = self.connect_bar.update(message);
+        self.refresh_connect_matches();
+        let task = match outcome {
+            connect_bar::Outcome::None => Task::none(),
+            // Escape gives the keyboard back to the workspace.
+            connect_bar::Outcome::Closed => unfocus_all(),
+            connect_bar::Outcome::OpenSession(id) => Task::batch([
+                unfocus_all(),
+                self.unlock_or_session_tree_action(session_tree::Action::Connect(id)),
+            ]),
+            connect_bar::Outcome::Connect(request) => Task::batch([
+                unfocus_all(),
+                self.session_tree_action(session_tree::Action::QuickConnect(request)),
+            ]),
+        };
+        Task::batch([task, self.after_windows_changed()])
+    }
+
+    /// Answers what the connect bars typed since the last call (the toolbar's and every
+    /// window's prompt) from the session tree's copy of the store.
+    fn refresh_connect_matches(&mut self) {
+        let Some(tree) = self.panels.host::<SessionTree>(&SessionTree::panel_id()) else {
+            return;
+        };
+        let matches = |query: String| tree.connect_matches(&query, connect_bar::MAX_ROWS);
+        if let Some(query) = self.connect_bar.take_query() {
+            self.connect_bar.set_matches(matches(query));
+        }
+        let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();
+        for id in windows {
+            if let Some(workspace) = self.windows.workspace_mut(id)
+                && let Some(query) = workspace.take_prompt_query()
+            {
+                workspace.set_prompt_matches(matches(query));
+            }
         }
     }
 
@@ -850,11 +914,25 @@ impl App {
     /// what the windows' workspaces report to the sessions (resize the remote side, tear down
     /// on `TabClosed` from any window, reconnect a restored layout).
     fn after_windows_changed(&mut self) -> Task<Message> {
+        // The toolbar's connect bar holds the keyboard like a focused panel does.
         self.windows
-            .set_panel_focus(self.panels.dock().focus().is_some());
+            .set_panel_focus(self.panels.dock().focus().is_some() || self.connect_bar.is_focused());
         self.refresh_command_panel();
+        self.refresh_connect_matches();
         let mut tasks = Vec::new();
         for (window, event) in self.windows.take_events() {
+            // A tile's connect prompt: the new tab opens in its tile, which has focus.
+            let action = match &event {
+                workspace::Event::OpenSession(id) => Some(session_tree::Action::Connect(*id)),
+                workspace::Event::ConnectRequested(request) => {
+                    Some(session_tree::Action::QuickConnect(request.clone()))
+                }
+                _ => None,
+            };
+            if let Some(action) = action {
+                tasks.push(self.unlock_or_session_tree_action(action));
+                continue;
+            }
             if let workspace::Event::TabClosed { tab, .. } = &event {
                 tasks.push(
                     self.session_sftp
@@ -1052,8 +1130,14 @@ impl App {
             status.push_str("  |  ");
             status.push_str(notice);
         }
+        // The connect bar sits between the navigation and the profile editors, in both modes.
         let mut toolbar = row![
             layout::toolbar(self.screen).map(Message::Layout),
+            space::horizontal(),
+            self.connect_bar
+                .view(Placement::Toolbar)
+                .map(Message::ConnectBar),
+            space::horizontal(),
             profile_editors::toolbar().map(Message::ProfileEditors),
         ]
         .width(Length::Fill)
@@ -1167,7 +1251,14 @@ impl App {
             KeyboardOwner::Modal
         } else if self.screen == Screen::Settings {
             KeyboardOwner::Screen
-        } else if self.panels.dock().focus().is_some() {
+        } else if self.panels.dock().focus().is_some()
+            || self.connect_bar.is_focused()
+            || self
+                .windows
+                .workspace(self.windows.main_window())
+                .is_some_and(workspace::Workspace::prompt_has_focus)
+        {
+            // A connect bar, like a panel, moves focus with Tab.
             KeyboardOwner::Panel
         } else {
             KeyboardOwner::Workspace
@@ -2179,6 +2270,7 @@ mod tests {
         let _ = app.session_tree_action(session_tree::Action::QuickConnect(
             session_tree::QuickConnect {
                 protocol: session_tree::QuickProtocol::Telnet,
+                username: None,
                 host: "switch".into(),
                 port: 23,
             },
@@ -2207,6 +2299,164 @@ mod tests {
             app.sessions.tabs().count(),
             0,
             "TabClosed tore the session down"
+        );
+    }
+
+    // ---- Connect bar ----
+
+    fn bar(app: &mut App, message: connect_bar::Message) {
+        let _ = app.update(Message::ConnectBar(message));
+    }
+
+    fn tile_prompt(app: &mut App, message: crate::workspace::Message) {
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main, message,
+        )));
+    }
+
+    /// The session keys of the open terminal tabs.
+    fn session_keys(app: &App) -> Vec<String> {
+        app.sessions
+            .tabs()
+            .filter_map(|tab| Some(app.sessions.spec(tab)?.key.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_toolbar_bar_connects_a_typed_user_without_asking_for_a_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+
+        bar(
+            &mut app,
+            connect_bar::Message::Input("alice@db.example:2222".into()),
+        );
+        bar(&mut app, connect_bar::Message::Submit);
+
+        assert_eq!(session_keys(&app), ["quick:ssh:alice@db.example:2222"]);
+        assert!(!app.sessions.has_prompt(), "no username prompt");
+        assert_eq!(app.connect_bar.input(), "");
+    }
+
+    #[test]
+    fn the_toolbar_bar_opens_a_picked_session_the_way_the_tree_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let gone = session_editor::SessionInfo {
+            id: transitus_core::model::SessionId::random(),
+            name: "gone".into(),
+            host: "h".into(),
+            jump: None,
+        };
+
+        bar(&mut app, connect_bar::Message::Input("gone".into()));
+        app.connect_bar.set_matches(vec![gone]);
+        bar(&mut app, connect_bar::Message::Submit);
+
+        // The tree's connect of a session that is not in the store: its notice, no tab.
+        assert!(app.sessions.has_prompt());
+        assert_eq!(app.sessions.tabs().count(), 0);
+    }
+
+    #[test]
+    fn the_chord_focuses_the_toolbar_bar_which_keeps_keys_from_the_terminal_until_escape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        assert!(main_terminal_focused(&app));
+
+        let focus = app.update(Message::Chrome(Some(main), Chord::ConnectBar));
+
+        assert!(focus.units() >= 1, "the focus operation");
+        assert!(app.connect_bar.is_focused());
+        assert!(!main_terminal_focused(&app));
+        assert_eq!(
+            app.keyboard_owner(),
+            KeyboardOwner::Panel,
+            "Tab moves focus"
+        );
+
+        bar(&mut app, connect_bar::Message::Escape);
+        assert!(main_terminal_focused(&app));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+    }
+
+    #[test]
+    fn a_tile_prompt_opens_the_new_tab_in_its_tile() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let pane = app
+            .windows
+            .main_workspace()
+            .expect("central")
+            .focused_pane();
+
+        tile_prompt(&mut app, crate::workspace::Message::NewTab(pane));
+        assert!(!main_terminal_focused(&app));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Panel);
+        tile_prompt(
+            &mut app,
+            crate::workspace::Message::ConnectBar(connect_bar::Message::Input(
+                "alice@db.example:2222".into(),
+            )),
+        );
+        tile_prompt(
+            &mut app,
+            crate::workspace::Message::ConnectBar(connect_bar::Message::Submit),
+        );
+
+        assert_eq!(session_keys(&app), ["quick:ssh:alice@db.example:2222"]);
+        let workspace = app.windows.main_workspace().expect("central");
+        assert_eq!(workspace.prompt_pane(), None);
+        assert_eq!(workspace.focused_pane(), pane);
+        let tab = app.sessions.tabs().next().expect("the session tab");
+        assert_eq!(
+            workspace.active_tab().map(crate::workspace::Tab::id),
+            Some(tab)
+        );
+    }
+
+    #[test]
+    fn the_bar_is_in_the_toolbar_in_both_window_modes_and_the_chord_opens_a_window_prompt() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let has_bar = |app: &App| {
+            collect::<ControlName, Message>(app.view(main))
+                .iter()
+                .any(|name| name.name == strings::CONNECT_BAR_NAME)
+        };
+        assert!(has_bar(&app), "Central");
+
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert_eq!(app.windows.mode(), WindowMode::SessionList);
+        assert!(has_bar(&app), "Session list");
+
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                username: None,
+                host: "switch".into(),
+                port: 23,
+            },
+        ));
+        let tab = app.sessions.tabs().next().expect("a session tab");
+        let window = app.windows.find_tab(tab).expect("its window");
+        assert_ne!(window, main);
+
+        let _ = app.update(Message::Chrome(Some(window), Chord::ConnectBar));
+
+        assert!(!app.connect_bar.is_focused(), "not the main window's bar");
+        assert!(
+            app.windows
+                .workspace(window)
+                .and_then(crate::workspace::Workspace::prompt_pane)
+                .is_some()
         );
     }
 
@@ -2347,6 +2597,7 @@ mod tests {
         let _ = app.session_tree_action(session_tree::Action::QuickConnect(
             session_tree::QuickConnect {
                 protocol: session_tree::QuickProtocol::Telnet,
+                username: None,
                 host: "switch".into(),
                 port: 23,
             },
@@ -2391,6 +2642,7 @@ mod tests {
         let _ = app.session_tree_action(session_tree::Action::QuickConnect(
             session_tree::QuickConnect {
                 protocol: session_tree::QuickProtocol::Telnet,
+                username: None,
                 host: "switch".into(),
                 port: 23,
             },

@@ -108,6 +108,7 @@ fn quick(protocol: QuickProtocol, port: u16) -> ConnectSpec {
     ConnectSpec::quick(
         &QuickConnect {
             protocol,
+            username: None,
             host: "127.0.0.1".into(),
             port,
         },
@@ -1029,6 +1030,7 @@ async fn a_restored_layout_reconnects_its_session_tabs_in_place() {
     let mut h = Harness::new(Recording(transport.clone()));
     let key = super::spec::SessionKey::Quick(QuickConnect {
         protocol: QuickProtocol::Telnet,
+        username: None,
         host: "switch".into(),
         port: 23,
     });

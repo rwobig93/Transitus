@@ -849,6 +849,7 @@ fn quick_key(port: u16) -> String {
     VncKey::Quick {
         host: "127.0.0.1".into(),
         port,
+        username: None,
     }
     .to_string()
 }
@@ -909,6 +910,7 @@ fn a_vnc_key_round_trips_and_malformed_keys_are_rejected() {
     let quick = VncKey::Quick {
         host: "kvm.lan".into(),
         port: 5901,
+        username: None,
     };
     let keys = [
         VncKey::Saved(id),
@@ -916,11 +918,35 @@ fn a_vnc_key_round_trips_and_malformed_keys_are_rejected() {
         VncKey::Quick {
             host: "2001:db8::1".into(),
             port: 5900,
+            username: None,
+        },
+        VncKey::Quick {
+            host: "kvm.lan".into(),
+            port: 5901,
+            username: Some("alice".into()),
         },
     ];
     for key in keys {
         assert_eq!(key.to_string().parse::<VncKey>(), Ok(key.clone()), "{key}");
     }
+    let typed = VncTarget::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Vnc,
+            username: Some("alice".into()),
+            host: "kvm.lan".into(),
+            port: 5901,
+        },
+        &ProxyMode::System,
+    )
+    .expect("VNC")
+    .expect("resolves");
+    assert_eq!(typed.key.to_string(), "vnc:quick:alice@kvm.lan:5901");
+    assert_eq!(typed.title, "alice@kvm.lan:5901");
+    assert_eq!(
+        typed.hop_username(None),
+        "alice",
+        "the typed user signs in, as a saved one would"
+    );
     assert_eq!(VncKey::Saved(id).to_string(), format!("vnc:saved:{}", id.0));
 
     for bad in [
@@ -970,6 +996,7 @@ async fn a_saved_layout_holds_the_keys_and_restoring_reconnects_the_tabs_in_plac
             .expect("VNC");
         let request = QuickConnect {
             protocol: QuickProtocol::Vnc,
+            username: None,
             host: "127.0.0.1".into(),
             port: quick_addr.port(),
         };

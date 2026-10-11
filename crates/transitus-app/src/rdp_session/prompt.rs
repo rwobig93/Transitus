@@ -146,7 +146,7 @@ pub enum Outcome {
     /// The dialog was answered and the next one is now on screen: focus its first control.
     Focus,
     Connect {
-        request: AccountRequest,
+        request: Box<AccountRequest>,
         username: String,
         /// `None` when the vault supplies it.
         password: Option<Secret<String>>,
@@ -272,7 +272,7 @@ impl PromptQueue {
                 },
                 Message::Submit,
             ) => {
-                let request = request.clone();
+                let request = Box::new(request.clone());
                 let username = username.trim().to_owned();
                 let password = request
                     .needs_password
@@ -598,6 +598,7 @@ mod tests {
             key: RdpKey::Quick {
                 host: "win".into(),
                 port: 3389,
+                username: None,
             },
             title: "win".into(),
             host: "win".into(),

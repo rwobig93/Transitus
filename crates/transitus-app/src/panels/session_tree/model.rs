@@ -97,11 +97,37 @@ impl SessionEntry {
         }
     }
 
-    fn matches(&self, needle: &str) -> bool {
-        self.name_lc.contains(needle)
-            || self.host_lc.contains(needle)
-            || self.tags_lc.iter().any(|tag| tag.contains(needle))
+    /// How well the session matches the lower-cased `needle`; `None` when it does not.
+    fn rank(&self, needle: &str) -> Option<MatchRank> {
+        if self.name_lc == needle {
+            Some(MatchRank::Name)
+        } else if self.name_lc.starts_with(needle) {
+            Some(MatchRank::NamePrefix)
+        } else if self.name_lc.contains(needle) {
+            Some(MatchRank::InName)
+        } else if self.host_lc.contains(needle) {
+            Some(MatchRank::InHost)
+        } else if self.tags_lc.iter().any(|tag| tag.contains(needle)) {
+            Some(MatchRank::InTag)
+        } else {
+            None
+        }
     }
+
+    fn matches(&self, needle: &str) -> bool {
+        self.rank(needle).is_some()
+    }
+}
+
+/// Why a session matches a search, best first. The filter shows every rank; the connect bar
+/// lists them in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MatchRank {
+    Name,
+    NamePrefix,
+    InName,
+    InHost,
+    InTag,
 }
 
 #[derive(Default)]
@@ -310,6 +336,32 @@ impl TreeModel {
         self.sessions
             .values()
             .map(|entry| SessionInfo::of(&entry.session))
+            .collect()
+    }
+
+    /// The sessions matching `text` (trimmed, case-insensitive, by the filter's rule), best
+    /// first: the exact name, a name that starts with it, a name that contains it, then the
+    /// host, then a tag; within each, by name and then id. At most `limit`.
+    pub fn ranked_sessions(&self, text: &str, limit: usize) -> Vec<SessionInfo> {
+        let needle = text.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut ranked: Vec<_> = self
+            .sessions
+            .values()
+            .filter_map(|entry| Some((entry.rank(&needle)?, entry)))
+            .collect();
+        ranked.sort_unstable_by(|(rank_a, a), (rank_b, b)| {
+            rank_a
+                .cmp(rank_b)
+                .then_with(|| a.name_lc.cmp(&b.name_lc))
+                .then_with(|| a.session.id.0.cmp(&b.session.id.0))
+        });
+        ranked
+            .into_iter()
+            .take(limit)
+            .map(|(_, entry)| SessionInfo::of(&entry.session))
             .collect()
     }
 
@@ -1442,6 +1494,34 @@ mod tests {
 
         f.model.set_filter("switch");
         assert_eq!(names(&f.model), ["Lab", "  core", "    sw-1", "    SW-2"]);
+    }
+
+    #[test]
+    fn ranked_sessions_put_the_name_before_the_host_and_tags_and_stop_at_the_limit() {
+        let f = fixture();
+        let ranked = |text: &str, limit: usize| -> Vec<SessionId> {
+            f.model
+                .ranked_sessions(text, limit)
+                .into_iter()
+                .map(|info| info.id)
+                .collect()
+        };
+
+        assert_eq!(ranked(" sw-2 ", 20), [f.sw2.id], "the exact name");
+        assert_eq!(
+            ranked("w", 20),
+            [f.web.id, f.sw1.id, f.sw2.id],
+            "prefix first"
+        );
+        assert_eq!(
+            ranked("1", 20),
+            [f.sw1.id, f.sw2.id],
+            "sw-1 by its name before SW-2 by its host 10.0.0.2"
+        );
+        assert_eq!(ranked("PROD", 20), [f.web.id], "a tag");
+        assert_eq!(ranked("w", 1), [f.web.id]);
+        assert!(ranked("  ", 20).is_empty());
+        assert!(ranked("nothing", 20).is_empty());
     }
 
     #[test]

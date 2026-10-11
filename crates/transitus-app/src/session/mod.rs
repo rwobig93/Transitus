@@ -1239,6 +1239,10 @@ impl Sessions {
             workspace::Event::RemoteDisplay { .. } | workspace::Event::KeyboardGained { .. } => {
                 Effects::none()
             }
+            // A tile's connect prompt goes through the app, like the session tree's requests.
+            workspace::Event::ConnectRequested(_) | workspace::Event::OpenSession(_) => {
+                Effects::none()
+            }
         }
     }
 

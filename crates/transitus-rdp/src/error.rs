@@ -100,6 +100,22 @@ impl RdpError {
         }
     }
 
+    /// [`Self::from_connector`] for the part of the connection after the TLS upgrade. A server
+    /// that refuses the account of an NLA connection closes the socket without a CredSSP error
+    /// (FreeRDP), which only shows as a closed connection. IronRDP gives no connector state at
+    /// that point, so on an NLA connection a connection closed by the peer counts as the
+    /// sign-in being refused.
+    pub(crate) fn from_finalize(error: &ConnectorError, nla: bool) -> Self {
+        let classified = Self::from_connector(error);
+        if nla && matches!(classified, Self::Io(_)) && closed_by_peer(error) {
+            return Self::Authentication(format!(
+                "the server closed the connection during sign-in, check the account: {}",
+                describe(error)
+            ));
+        }
+        classified
+    }
+
     pub(crate) fn from_session(error: &SessionError) -> Self {
         let text = describe(error);
         if has_io_source(error) {
@@ -141,6 +157,25 @@ fn has_io_source(error: &dyn std::error::Error) -> bool {
     while let Some(cause) = source {
         if cause.is::<io::Error>() {
             return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
+/// Whether the peer ended the connection (an end of stream or a reset) rather than the network
+/// failing some other way.
+fn closed_by_peer(error: &dyn std::error::Error) -> bool {
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<io::Error>() {
+            return matches!(
+                io.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            );
         }
         source = cause.source();
     }
@@ -194,6 +229,39 @@ mod tests {
             panic!("an I/O cause is a lost connection");
         };
         assert!(!text.contains(".rs"), "no source locations: {text}");
+    }
+
+    #[test]
+    fn a_connection_closed_after_the_tls_upgrade_of_an_nla_session_is_a_refused_sign_in() {
+        let closed = |kind| {
+            ConnectorError::new("read frame by hint", ConnectorErrorKind::Custom)
+                .with_source(io::Error::new(kind, "not enough bytes"))
+        };
+        for kind in [
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::BrokenPipe,
+        ] {
+            let error = RdpError::from_finalize(&closed(kind), true);
+            assert!(
+                matches!(&error, RdpError::Authentication(text) if text.contains("check the account")),
+                "{kind:?}: {error}"
+            );
+            assert_eq!(error.kind(), ErrorKind::Auth);
+        }
+        assert!(matches!(
+            RdpError::from_finalize(&closed(io::ErrorKind::UnexpectedEof), false),
+            RdpError::Io(_)
+        ));
+        assert!(matches!(
+            RdpError::from_finalize(&closed(io::ErrorKind::TimedOut), true),
+            RdpError::Io(_)
+        ));
+        let protocol = ConnectorError::new("caps", ConnectorErrorKind::Custom);
+        assert!(matches!(
+            RdpError::from_finalize(&protocol, true),
+            RdpError::Protocol(_)
+        ));
     }
 
     #[test]

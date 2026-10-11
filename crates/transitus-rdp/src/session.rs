@@ -494,6 +494,7 @@ impl RdpDriver {
             .trust
             .upgrade(stream, &self.config.host, &endpoint)
             .await?;
+        let nla = self.config.security_in_use() == RdpSecurity::Nla;
         let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
         let server_key = public_key(&certificate)?;
         let stream: Box<dyn RdpStream> = Box::new(tls);
@@ -508,7 +509,7 @@ impl RdpDriver {
             self.kerberos(),
         )
         .await
-        .map_err(connector_error)?;
+        .map_err(|e| RdpError::from_finalize(&e, nla))?;
         self.channels.connected(&result);
 
         let size = result.desktop_size;

@@ -21,11 +21,9 @@
 //!   press, so a double click (maximize or restore) is never swallowed by the move. Windows keeps
 //!   Aero Snap and shake, and right-clicking the bar opens the system menu on Windows and Wayland
 //!   (X11 has none to show).
-//! - Windows 11 shows its Snap Layouts flyout only over a maximize button the OS itself hit-tests
-//!   (`HTMAXBUTTON` from `WM_NCHITTEST`); winit offers no hook for that hit test, so the flyout
-//!   does not appear over this button. Answering it would mean subclassing winit's window
-//!   procedure and replaying the button's hover and clicks from non-client messages; the Native
-//!   style is the way back to the flyout.
+//! - Windows 11 shows its Snap Layouts flyout over the maximize button: `snap_layouts` answers
+//!   the OS hit test there from [`maximize_button`], which must match where [`TitleBar::frame`]
+//!   draws the button.
 //! - Wayland draws no border or shadow around an undecorated window, hence the border here.
 //!
 //! # Keyboard
@@ -41,8 +39,10 @@ use iced::widget::{column, container, image, mouse_area, row, space, stack, text
 use iced::window::{self, Direction};
 use iced::{Alignment, Border, Element, Length, Task, Theme};
 
+use crate::snap_layouts::{Inset, MaximizeButton};
 use crate::widgets::named_button::named_icon_button;
-use crate::{strings, style, windows};
+use crate::windows::WindowRole;
+use crate::{layout, strings, style, windows};
 
 /// Height of the bar of workspace and session properties windows.
 pub const SLIM_HEIGHT: f32 = 32.0;
@@ -55,6 +55,32 @@ const BUTTON_WIDTH: f32 = 40.0;
 const CONTROLS_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
 const ICON_SIZE: f32 = 16.0;
 const GLYPH_SIZE: f32 = 14.0;
+
+/// The height of the bar [`TitleBar::frame`] gets on a window with `role`: the toolbar strip of
+/// the main window, a slim bar on the others.
+pub fn bar_height(role: WindowRole) -> f32 {
+    if role == WindowRole::Main {
+        layout::TOOLBAR_HEIGHT
+    } else {
+        SLIM_HEIGHT
+    }
+}
+
+/// Where [`TitleBar::frame`] draws the maximize button on a window with `role`, for the Snap
+/// Layouts hit test (`snap_layouts`). While restored, the top resize zone stays above it.
+pub fn maximize_button(role: WindowRole) -> MaximizeButton {
+    let height = bar_height(role);
+    let at = |border: f32, top: f32| Inset {
+        right: border + BUTTON_WIDTH,
+        width: BUTTON_WIDTH,
+        top,
+        bottom: border + height,
+    };
+    MaximizeButton {
+        restored: at(style::BORDER, EDGE),
+        maximized: at(0.0, 0.0),
+    }
+}
 
 /// What the user did on a title bar.
 #[derive(Clone, Copy, Debug)]
@@ -248,8 +274,8 @@ impl TitleBar {
         .into()
     }
 
-    /// Minimize, maximize or restore, and close; the maximize button shows two boxes while
-    /// maximized, so the state does not rest on its name or color.
+    /// Minimize, maximize or restore, and close, each the bar's full height; the maximize button
+    /// shows two boxes while maximized, so the state does not rest on its name or color.
     fn controls<'a, M: Clone + 'a>(&self, wrap: &impl Fn(Message) -> M) -> Element<'a, M> {
         let (glyph, name) = if self.maximized {
             (
@@ -266,7 +292,8 @@ impl TitleBar {
             named_icon_button(glyph, name, Some(wrap(message)))
                 .size(GLYPH_SIZE)
                 .width(BUTTON_WIDTH)
-                .padding([4.0, 0.0])
+                .height(Length::Fill)
+                .padding(0.0)
                 .style(style::button_header)
         };
         row![
@@ -283,7 +310,7 @@ impl TitleBar {
             )
             .style(close_style),
         ]
-        .align_y(Alignment::Center)
+        .height(Length::Fill)
         .into()
     }
 
@@ -594,6 +621,60 @@ mod tests {
         assert_ne!(
             strings::TITLE_BAR_RESTORE_GLYPH,
             strings::TITLE_BAR_MAXIMIZE_GLYPH
+        );
+    }
+
+    #[test]
+    fn the_snap_layouts_area_is_where_the_maximize_button_is_drawn() {
+        let click = |probe: &mut Probe<'_, Message>, (x, y): (f32, f32)| {
+            let click = [Mouse::ButtonPressed, Mouse::ButtonReleased]
+                .map(|event| Event::Mouse(event(Button::Left)));
+            described(&probe.send_at(&click, Point::new(x, y)))
+        };
+        for role in [WindowRole::Main, WindowRole::Workspace] {
+            for maximized in [false, true] {
+                let button = maximize_button(role);
+                let inset = if maximized {
+                    button.maximized
+                } else {
+                    button.restored
+                };
+                let (left, right) = (WIDTH - inset.right - inset.width, WIDTH - inset.right);
+                let (mid_x, mid_y) = ((left + right) / 2.0, (inset.top + inset.bottom) / 2.0);
+                // Window content fills the window, as the frame's does in the app.
+                let content = space().width(Length::Fill).height(Length::Fill);
+                let mut probe = Probe::new(TitleBar::new(maximized, false).frame(
+                    content.into(),
+                    bar_height(role),
+                    std::convert::identity,
+                ));
+                let case = format!("{role:?}, maximized {maximized}");
+                for inside in [
+                    (left + 0.5, inset.top + 0.5),
+                    (right - 0.5, inset.bottom - 0.5),
+                    (mid_x, mid_y),
+                ] {
+                    let sent = click(&mut probe, inside);
+                    assert_eq!(sent, "[ToggleMaximize]", "{case} at {inside:?}");
+                }
+                assert_eq!(
+                    click(&mut probe, (left - 0.5, mid_y)),
+                    "[Minimize]",
+                    "{case}"
+                );
+                assert_eq!(click(&mut probe, (right + 0.5, mid_y)), "[Close]", "{case}");
+                let below = click(&mut probe, (mid_x, inset.bottom + 0.5));
+                assert_eq!(below, "[]", "{case}");
+                if !maximized {
+                    let above = click(&mut probe, (mid_x, inset.top - 0.5));
+                    assert_eq!(above, "[Resize(North)]", "{case}");
+                }
+            }
+        }
+        assert_ne!(
+            maximize_button(WindowRole::Main),
+            maximize_button(WindowRole::SessionProperties),
+            "the main window's bar is the toolbar strip"
         );
     }
 

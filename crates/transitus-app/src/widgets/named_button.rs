@@ -354,6 +354,7 @@ pub fn named_icon_button<'a, Message: Clone + 'a>(
         size: None,
         padding: Padding::new(4.0),
         width: Length::Shrink,
+        height: Length::Shrink,
         position: Position::Bottom,
         style: Box::new(style::button_ghost),
     }
@@ -368,6 +369,7 @@ pub struct NamedButton<'a, Message> {
     size: Option<f32>,
     padding: Padding,
     width: Length,
+    height: Length,
     position: Position,
     style: StyleFn<'a>,
 }
@@ -402,6 +404,12 @@ impl<'a, Message: Clone + 'a> NamedButton<'a, Message> {
         self
     }
 
+    #[must_use]
+    pub fn height(mut self, height: impl Into<Length>) -> Self {
+        self.height = height.into();
+        self
+    }
+
     /// Which side of the button the tooltip and the focus tip appear on.
     #[must_use]
     pub fn position(mut self, position: Position) -> Self {
@@ -427,9 +435,17 @@ impl<'a, Message: Clone + 'a> From<NamedButton<'a, Message>> for Element<'a, Mes
         if let Some(size) = button.size {
             face = face.size(size);
         }
+        // A button given a size centers its glyph in it.
+        if button.width != Length::Shrink {
+            face = face.width(Length::Fill);
+        }
+        if button.height != Length::Shrink {
+            face = face.height(Length::Fill);
+        }
         let key = key_button(face)
             .padding(button.padding)
             .width(button.width)
+            .height(button.height)
             .style(button.style)
             .on_press_maybe(button.on_press);
         let control = focus_tip(

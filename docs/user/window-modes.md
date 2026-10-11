@@ -49,6 +49,7 @@ By default Transitus draws the title bar of the main window, the extra windows a
 | --- | --- |
 | Move a window | Drag an empty part of the title bar |
 | Maximize or restore | Double-click an empty part of the title bar, or use the middle button. While the window is maximized the button shows two boxes and is named Restore |
+| Snap the window into a layout (Windows 11) | Rest the pointer on the maximize button and pick a zone in the Snap Layouts menu, as on the desktop's title bar |
 | Minimize or close | Use the buttons at the right end of the title bar |
 | Resize | Drag any edge or corner of the window |
 | Open the window menu | Right-click an empty part of the title bar (Windows and Wayland) |
@@ -59,7 +60,6 @@ To use the desktop's own title bar instead, open **Settings** and under **Title 
 
 Platform notes:
 
-- Windows 11 shows its Snap Layouts menu when you hover the maximize button of a desktop title bar only. Pick the System title bar if you rely on it
 - Wayland draws no shadow around a window without the desktop's title bar; Transitus draws a thin border instead
 
 ## Saved layout

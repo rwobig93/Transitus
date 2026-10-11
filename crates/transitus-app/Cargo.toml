@@ -119,7 +119,8 @@ zeroize = "1.9.0"
 
 # 7-3: local monitor enumeration (`monitors`; iced 0.14 has none). The Win32 monitor APIs
 # through the `windows-sys` transitus-ssh already uses; `Win32_UI_Accessibility` is the
-# high-contrast query (`os_contrast`).
+# high-contrast query (`os_contrast`). `Win32_UI_Shell` (the comctl32 window subclass calls) and
+# `Win32_UI_Controls` (`WM_MOUSELEAVE`) serve Snap Layouts on the custom title bar (`snap_layouts`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
@@ -128,8 +129,10 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

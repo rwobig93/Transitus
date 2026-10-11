@@ -26,6 +26,7 @@ mod run_script;
 mod session;
 mod session_lock;
 mod settings_screen;
+mod snap_layouts;
 mod strings;
 mod style;
 mod theme;

@@ -27,6 +27,8 @@
 //!   asks the platform directly (7-3; no window handle needed).
 //! - No maximize event: the registry asks `window::is_maximized` after each `Resized` of a
 //!   window with a title bar ([`WindowInfo::maximized`]), which the app's own title bar needs.
+//! - No hook into the native window's messages: Snap Layouts on the app's own maximize button
+//!   subclass the window on Windows ([`WindowRegistry::snap_layouts`], `snap_layouts`).
 //! - No z-order query and no "which window is focused" query: focus is known only from
 //!   `Focused`/`Unfocused` events, which the registry records. Stacking is the OS's; the
 //!   registry only chooses which window gets focus after the focused one closes.
@@ -51,6 +53,9 @@ use std::sync::OnceLock;
 use iced::window::{self, Position};
 use iced::{Point, Size, Subscription, Task, event};
 use transitus_core::settings::TitleBarStyle;
+
+use crate::snap_layouts::{HitArea, Hookup};
+use crate::title_bar;
 
 /// A subscription message and the window whose event produced it. `None` marks a message that
 /// belongs to no single window (a timer) or that any window may deliver (the pointer release
@@ -287,7 +292,12 @@ impl WindowRegistry {
             return Task::none();
         }
         self.title_bar = style;
-        Task::batch(self.decorated_ids().map(window::toggle_decorations))
+        let ids: Vec<_> = self.decorated_ids().collect();
+        Task::batch(
+            ids.into_iter().map(|id| {
+                Task::batch([window::toggle_decorations(id), self.snap_layouts_task(id)])
+            }),
+        )
     }
 
     /// The windows a title bar style change applies to: those with a title bar not closing.
@@ -302,6 +312,26 @@ impl WindowRegistry {
     pub fn draws_title_bar(&self, id: window::Id) -> bool {
         self.title_bar == TitleBarStyle::Custom
             && self.role(id).is_some_and(WindowRole::has_title_bar)
+    }
+
+    /// What Snap Layouts on window `id`'s maximize button should become (`snap_layouts`):
+    /// attached while the app draws the title bar, detached while the OS does. `None` until the
+    /// window's scale factor is known (nothing is attached before), and for windows without a
+    /// title bar.
+    pub fn snap_layouts(&self, id: window::Id) -> Option<Hookup> {
+        let info = self.info(id)?;
+        let scale = info.scale_factor?;
+        if self.draws_title_bar(id) {
+            let button = title_bar::maximize_button(info.role);
+            Some(Hookup::Attach(HitArea::new(button, scale)))
+        } else {
+            info.role.has_title_bar().then_some(Hookup::Detach)
+        }
+    }
+
+    fn snap_layouts_task<M: Send + 'static>(&self, id: window::Id) -> Task<M> {
+        self.snap_layouts(id)
+            .map_or_else(Task::none, |hookup| hookup.task(id))
     }
 
     pub fn is_maximized(&self, id: window::Id) -> bool {
@@ -516,8 +546,10 @@ impl WindowRegistry {
             | Message::ScaleFactor(id, scale) => {
                 if self.set_scale_factor(id, scale) {
                     tracing::debug!(?id, scale, "window scale factor");
+                    self.snap_layouts_task(id)
+                } else {
+                    Task::none()
                 }
-                Task::none()
             }
             Message::MonitorSize(id, size) => {
                 self.set_monitor_size(id, size);
@@ -1028,6 +1060,47 @@ mod tests {
         assert_eq!(again.units(), 0, "already native");
         let back: Task<()> = registry.set_title_bar(TitleBarStyle::Custom);
         assert_eq!(back.units(), 3);
+    }
+
+    #[test]
+    fn snap_layouts_follow_the_scale_factor_and_the_title_bar_style() {
+        let (mut registry, ids) = registry_with(&[
+            WindowRole::Main,
+            WindowRole::Workspace,
+            WindowRole::RemoteMonitor,
+        ]);
+        let (main, other, monitor) = (ids[0], ids[1], ids[2]);
+        assert_eq!(registry.snap_layouts(main), None, "no scale factor yet");
+
+        for id in ids.iter().copied() {
+            let _ = registry.update(Message::ScaleFactor(id, 1.5), std::convert::identity);
+        }
+        let attached = |role| {
+            Some(Hookup::Attach(HitArea::new(
+                title_bar::maximize_button(role),
+                1.5,
+            )))
+        };
+        assert_eq!(registry.snap_layouts(main), attached(WindowRole::Main));
+        assert_eq!(
+            registry.snap_layouts(other),
+            attached(WindowRole::Workspace)
+        );
+        assert_eq!(registry.snap_layouts(monitor), None, "no title bar");
+        assert_eq!(registry.snap_layouts(window::Id::unique()), None);
+
+        let _ = event(&mut registry, main, window::Event::Rescaled(2.0));
+        assert_eq!(
+            registry.snap_layouts(main),
+            Some(Hookup::Attach(HitArea::new(
+                title_bar::maximize_button(WindowRole::Main),
+                2.0
+            )))
+        );
+
+        let _: Task<()> = registry.set_title_bar(TitleBarStyle::Native);
+        assert_eq!(registry.snap_layouts(main), Some(Hookup::Detach));
+        assert_eq!(registry.snap_layouts(monitor), None);
     }
 
     #[test]

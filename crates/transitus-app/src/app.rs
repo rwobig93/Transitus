@@ -1196,12 +1196,9 @@ impl App {
         let Some(bar) = self.windows.title_bar(window) else {
             return content;
         };
-        let (height, drag_on_top) = if role == Some(WindowRole::Main) {
-            // The toolbar's own controls take presses unless a dialog covers them.
-            (layout::TOOLBAR_HEIGHT, self.modal_open())
-        } else {
-            (title_bar::SLIM_HEIGHT, true)
-        };
+        let height = role.map_or(title_bar::SLIM_HEIGHT, title_bar::bar_height);
+        // The toolbar's own controls take presses unless a dialog covers them.
+        let drag_on_top = role != Some(WindowRole::Main) || self.modal_open();
         bar.drag_on_top(drag_on_top)
             .frame(content, height, move |message| {
                 Message::Windows(window_modes::Message::TitleBar(window, message))

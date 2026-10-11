@@ -20,7 +20,7 @@
       "disposition": "false positive",
       "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions. The updater routes its internal first-argument flags (--rollback-update, the MSI relaunch helper) and passes the arguments on to a relaunch without its flags; the helper re-validates every value it is given (record location, record contents, Windows Installer registration). --check-for-updates only accepts --json and only checks; the e2e flags (--e2e-update, --e2e-crash-on-start) exist only in test builds with the e2e-update-hooks feature, which xtask package keeps out of release packages",
       "files": {
-        "crates/transitus-app/src/main.rs": 1,
+        "crates/transitus-app/src/main.rs": 2,
         "crates/transitus-app/src/run_script.rs": 1,
         "crates/transitus-app/src/updates/check_cli.rs": 1,
         "crates/transitus-app/src/updates/headless.rs": 2,
@@ -83,6 +83,7 @@
       "informational": true,
       "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
+        "crates/transitus-app/src/console.rs": 5,
         "crates/transitus-app/src/keyboard_layout/windows.rs": 2,
         "crates/transitus-app/src/monitors/windows.rs": 5,
         "crates/transitus-app/src/os_contrast/windows.rs": 2,

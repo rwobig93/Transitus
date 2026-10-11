@@ -23,9 +23,11 @@
 //! | 2    | usage error                                                 |
 //! | 1    | internal error (paths, settings)                            |
 //!
-//! Windows: the `transitus` binary is a console-subsystem program (no `windows_subsystem`
-//! attribute), so stdout and stderr reach the calling console or pipe directly, the same way
-//! `--run-script` output does.
+//! Windows: `transitus.exe` is a GUI-subsystem program, so no console window opens when it is
+//! started from Explorer. For this flag it attaches to the console of the program that started
+//! it (`console.rs`), and redirected output (`> file`, a pipe) is untouched, the same as for
+//! `--run-script`. cmd.exe and PowerShell do not wait for a GUI program, so a script that needs
+//! the exit code waits explicitly (see `docs/admin/update-check-policy.md`).
 
 use std::ffi::OsString;
 use std::io::{self, Write};

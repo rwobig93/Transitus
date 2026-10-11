@@ -3532,6 +3532,18 @@ pub const RDP_TAB_RETRY: &str = "Retry";
 pub const RDP_TAB_EDIT_CREDENTIALS: &str = "Edit credentials";
 pub const RDP_TAB_CANCEL: &str = "Cancel";
 
+// Standalone GUI (18-1)
+#[cfg(windows)]
+pub const STARTUP_TITLE: &str = "Transitus";
+
+pub fn startup_data_dirs_failed(reason: &str) -> String {
+    format!("Transitus cannot set up its data directories: {reason}")
+}
+
+pub fn startup_panic(details: &str) -> String {
+    format!("Transitus hit an unexpected error and has to stop: {details}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

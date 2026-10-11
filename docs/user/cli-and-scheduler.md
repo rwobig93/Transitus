@@ -24,6 +24,8 @@ Audience: end users who run Transitus scripts without the window, from a termina
 
 `transitus-cli` is installed next to `transitus`. The GUI program accepts the same command line, so `transitus --run-script hello.lua` does the same without opening a window
 
+On Windows `transitus.exe` is a GUI program: starting it opens no console window. `--version`, `--run-script`, `--check-for-updates` and `--rollback-update` still print to the console you typed them in, and redirected output (`> out.txt`, a pipe) works. cmd.exe and PowerShell do not wait for a GUI program, so the prompt returns at once and the exit code is not available to the next command. To wait for it, use `start /wait transitus --check-for-updates` in cmd.exe or `Start-Process -Wait -PassThru transitus -ArgumentList '--check-for-updates'` in PowerShell and read `ExitCode`. For scripts, `transitus-cli run-script` is a console program and behaves like any other command
+
 ## Where the script runs
 
 | Situation | What happens |

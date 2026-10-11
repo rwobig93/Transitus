@@ -78,7 +78,7 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::RemoteDisplay;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
 use crate::windows::{self, ClosedWindow, WindowRegistry, WindowRequest, WindowRole};
-use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, Workspace};
+use crate::workspace::{self, Chrome, Content, LiveTracker, Tab, TabId, TitleRule, Workspace};
 
 /// The Cancel button of the mode-switch question: the safe answer, so it is the button that
 /// takes keyboard focus when the question appears (see [`focus_question`]).
@@ -278,6 +278,15 @@ impl WindowModes {
     pub fn terminal_mut(&mut self, tab: TabId) -> Option<&mut Terminal> {
         let window = self.find_tab(tab)?;
         self.workspace_mut(window)?.terminal_mut(tab)
+    }
+
+    /// Sets the title rule of tab `tab`, in whichever window it is; nothing for a missing tab.
+    pub fn set_tab_title_rule(&mut self, tab: TabId, rule: TitleRule) {
+        if let Some(window) = self.find_tab(tab)
+            && let Some(workspace) = self.workspace_mut(window)
+        {
+            workspace.set_tab_title_rule(tab, rule);
+        }
     }
 
     /// The display and the chrome of remote display tab `tab`, in whichever window it is, when
@@ -1193,6 +1202,46 @@ mod tests {
         assert_eq!(
             h.modes.title(new),
             strings::secondary_window_title(Some("switch"))
+        );
+    }
+
+    #[test]
+    fn a_title_rule_follows_its_tab_to_another_window() {
+        use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
+
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("router", "s1");
+        let moved = h.open_session("switch", "s2").tab;
+        let host = TabTitle {
+            mode: TabTitleMode::Host,
+            template: String::new(),
+        };
+        let context = TitleContext {
+            session: "switch".to_owned(),
+            ..TitleContext::default()
+        };
+        h.modes
+            .set_tab_title_rule(moved, TitleRule::new(&host, &TabTitle::default(), context));
+        let ghost = TabId::test(u64::MAX);
+        h.modes.set_tab_title_rule(
+            ghost,
+            TitleRule::new(&host, &TabTitle::default(), TitleContext::default()),
+        );
+
+        h.drag_out(main, moved);
+        let new = h.modes.find_tab(moved).expect("the tab is in a new window");
+        assert_ne!(new, main);
+        let workspace = h.modes.workspace_mut(new).expect("workspace");
+        workspace.set_tab_host_title(moved, Some("admin@switch:~".to_owned()));
+
+        let tab = workspace.tabs().find(|tab| tab.id() == moved).expect("tab");
+        assert_eq!(tab.label_parts().main, "admin@switch:~");
+        assert_eq!(tab.title(), "switch");
+        assert_eq!(
+            h.modes.title(new),
+            strings::secondary_window_title(Some("switch")),
+            "the window title keeps the session name"
         );
     }
 

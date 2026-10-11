@@ -65,6 +65,7 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::model::{Session, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::tab_title::TabTitle;
 use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
 use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
@@ -77,6 +78,7 @@ use self::pins::FilePinStore;
 use self::tab::VncTab;
 use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::session::spec::folder_for_title;
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
@@ -211,6 +213,8 @@ pub struct ConnectEnv<'a> {
     /// Admin policy (7-16): the trust layer refuses a changed server identity and the prompt
     /// offers no update.
     pub forbid_changed_identity_update: bool,
+    /// The app-wide tab title, for sessions that follow it.
+    pub tab_title: &'a TabTitle,
     /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
     /// the SSH hops log in with.
     pub chains: &'a dyn Fn(&str) -> Option<ChainConnector>,
@@ -297,7 +301,11 @@ impl VncSessions {
                 return None;
             }
         };
-        VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)
+        let mut target = VncTarget::from_session(&session, &store, env.proxy, env.locked_proxy)?;
+        if let Ok(target) = &mut target {
+            target.folder = folder_for_title(dir, &session, env.tab_title);
+        }
+        Some(target)
     }
 
     /// Opens a quick-connect request in a new tab when it is VNC; `None` otherwise.
@@ -341,9 +349,11 @@ impl VncSessions {
             }
         };
         let (title, key) = (target.title.clone(), target.key.to_string());
+        let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
         let (vnc, display) = self.new_tab(target, env);
         let content = Content::RemoteDisplay(Box::new(display));
         let (placement, window_task) = windows.open_session(title, Some(key), content);
+        windows.set_tab_title_rule(placement.tab, rule);
         Self::start_tab(placement.tab, vnc, windows);
         Opened {
             task: self.listen(),
@@ -400,9 +410,13 @@ impl VncSessions {
             });
         let mut notice = None;
         let mut recipe = None;
+        let mut rule = None;
         if let Some(id) = saved {
             match Self::saved_target(id, env) {
-                Some(Ok(target)) => recipe = Some(Arc::new(self.recipe(target, env))),
+                Some(Ok(target)) => {
+                    rule = Some(target.title_rule(env.vault.as_deref(), env.tab_title));
+                    recipe = Some(Arc::new(self.recipe(target, env)));
+                }
                 Some(Err(error)) => return Some(error),
                 // Without a data directory there is no store to have lost the session from.
                 None if env.data_dir.is_some() => {
@@ -416,6 +430,9 @@ impl VncSessions {
             vnc.use_recipe(recipe, display);
         }
         vnc.reconnect();
+        if let Some(rule) = rule {
+            windows.set_tab_title_rule(tab, rule);
+        }
         notice
     }
 
@@ -484,9 +501,11 @@ impl VncSessions {
                     continue;
                 }
             };
+            let rule = target.title_rule(env.vault.as_deref(), env.tab_title);
             let (vnc, display) = self.new_tab(target, env);
             let content = Content::RemoteDisplay(Box::new(display));
             if windows.replace_placeholder(tab, content) {
+                windows.set_tab_title_rule(tab, rule);
                 Self::start_tab(tab, vnc, windows);
                 restored = true;
             }

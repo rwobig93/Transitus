@@ -64,6 +64,7 @@ use transitus_core::model::{
 };
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{ClipboardError, DesktopSurfaces, DisplayRequest, KeyboardLayout, Monitor};
 use transitus_rdp::{
     BoxFuture, CertificateTrust, Connection, Credentials, DesktopLayout, Dialer, FilePinStore,
@@ -83,7 +84,9 @@ use crate::monitor_windows::MonitorGroup;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
-use crate::session::spec::{CredentialUsername, local_username, quick_chain, session_chain};
+use crate::session::spec::{
+    CredentialUsername, folder_for_title, local_username, quick_chain, session_chain,
+};
 use crate::session::status_bar::{
     BarAction, SftpButton, action_button, clean_remote_text, offered_actions,
 };
@@ -91,7 +94,7 @@ use crate::strings;
 use crate::style;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId};
+use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId, TitleRule};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
@@ -170,6 +173,10 @@ pub struct RdpTarget {
     pub reconnect_attempts: u32,
     /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
     pub chain: Option<Box<ProxyChain>>,
+    /// What the session's tab shows; the app setting for a quick connect.
+    pub tab_title: TabTitle,
+    /// The name of the saved session's folder, read only when the tab title shows it.
+    pub folder: Option<String>,
 }
 
 impl RdpTarget {
@@ -200,6 +207,8 @@ impl RdpTarget {
             scale_percent: rdp.display.scale_percent,
             reconnect_attempts: rdp.reconnect_attempts,
             chain: chain.map(Box::new),
+            tab_title: session.terminal.tab_title.clone(),
+            folder: None,
         }))
     }
 
@@ -227,7 +236,22 @@ impl RdpTarget {
             scale_percent: None,
             reconnect_attempts: RDP_DEFAULT_RECONNECT_ATTEMPTS,
             chain: chain.map(Box::new),
+            tab_title: TabTitle::default(),
+            folder: None,
         }))
+    }
+
+    /// The properties the tab title can show; `user` is the account the connection signs in with.
+    pub fn title_context(&self, user: &str) -> TitleContext {
+        TitleContext {
+            session: self.title.clone(),
+            host: Some(self.host.clone()),
+            port: Some(self.port),
+            user: Some(user.to_owned()),
+            protocol: "rdp",
+            folder: self.folder.clone(),
+            title: None,
+        }
     }
 
     /// `host:port` for dialogs and the status bar.
@@ -412,6 +436,8 @@ pub struct RdpSessions {
     /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
     proxy: ProxyMode,
     locked_proxy: bool,
+    /// The app-wide tab title as of the latest connect, for sessions that follow it.
+    tab_title_default: TabTitle,
     /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
     chains: Option<ChainSource>,
 }
@@ -446,6 +472,7 @@ impl Default for RdpSessions {
             gate: RdpChannelGate::default(),
             proxy: ProxyMode::default(),
             locked_proxy: false,
+            tab_title_default: TabTitle::app_default(),
             chains: None,
         }
     }
@@ -528,8 +555,8 @@ impl RdpSessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> Option<Effects> {
-        let target = self.saved_target(id, &effective.proxy, locked.proxy)?;
         self.remember_policy(effective, locked);
+        let target = self.saved_target(id, &effective.proxy, locked.proxy)?;
         Some(self.ask_account(target, None, false))
     }
 
@@ -538,6 +565,7 @@ impl RdpSessions {
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
         self.locked_proxy = locked.proxy;
+        self.tab_title_default.clone_from(&effective.tab_title);
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.
@@ -549,6 +577,7 @@ impl RdpSessions {
         let target = RdpTarget::quick(request, &effective.proxy)?;
         self.gate = effective.rdp_channels;
         self.proxy.clone_from(&effective.proxy);
+        self.tab_title_default.clone_from(&effective.tab_title);
         Some(self.ask_account(target, None, false))
     }
 
@@ -562,7 +591,11 @@ impl RdpSessions {
     ) -> Option<Result<RdpTarget, String>> {
         let store = self.store()?;
         let session = Self::read(&store, id)?;
-        RdpTarget::from_session(&session, &store, proxy, locked_proxy)
+        let mut target = RdpTarget::from_session(&session, &store, proxy, locked_proxy)?;
+        if let (Ok(target), Some(dir)) = (&mut target, self.data_dir.as_deref()) {
+            target.folder = folder_for_title(dir, &session, &self.tab_title_default);
+        }
+        Some(target)
     }
 
     fn store(&self) -> Option<TypedStore<Session>> {
@@ -731,6 +764,14 @@ impl RdpSessions {
                 placement.tab
             }
         };
+        windows.set_tab_title_rule(
+            tab,
+            TitleRule::new(
+                &target.tab_title,
+                &self.tab_title_default,
+                target.title_context(&username),
+            ),
+        );
         let chrome = self.chrome(windows, tab);
         // Read once per session; the server keeps the layout it is told until the next connect.
         let keyboard_layout = KeyboardLayoutChoice::detect().klid;
@@ -1217,6 +1258,7 @@ impl RdpSessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.gate = effective.rdp_channels;
+        self.tab_title_default.clone_from(&effective.tab_title);
         match event {
             workspace::Event::RemoteDisplay { tab, event } => {
                 self.on_display(tab, window, event, windows)

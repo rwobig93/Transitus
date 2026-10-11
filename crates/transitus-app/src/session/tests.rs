@@ -50,6 +50,7 @@ mod credential_username;
 mod forward_policy;
 mod keepalive;
 mod ssh_options;
+mod tab_title;
 
 const SERIAL_PORT: &str = "COM-TEST";
 

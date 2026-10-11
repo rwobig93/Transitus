@@ -1771,6 +1771,7 @@ impl App {
             proxy: &settings.effective().proxy,
             locked_proxy: settings.locked().proxy,
             forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,
+            tab_title: &settings.effective().tab_title,
             chains,
         }
     }

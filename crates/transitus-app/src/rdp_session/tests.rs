@@ -1,8 +1,9 @@
 use transitus_core::model::{
-    FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SshAuthMethod, SshSessionConfig,
-    TerminalSettings,
+    Folder, FolderId, ProxyRef, RdpDisplaySettings, RdpSessionConfig, SshAuthMethod,
+    SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
+use transitus_core::tab_title::TabTitleMode;
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
 
@@ -755,6 +756,124 @@ fn a_manual_reconnect_of_a_quick_tab_keeps_its_target_without_a_notice() {
 
     finish_reconnect(&mut rdp, &mut windows);
     assert_eq!(rdp.entries[&tab].target.endpoint(), "quick.example:3389");
+}
+
+// ---- Tab text ----
+
+fn title_choice(mode: TabTitleMode, template: &str) -> TabTitle {
+    TabTitle {
+        mode,
+        template: template.to_owned(),
+    }
+}
+
+/// The text the tab strip draws for `tab` and the secondary-style suffix.
+fn label_of(windows: &WindowModes, tab: TabId) -> (String, Option<String>) {
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.tabs().find(|candidate| candidate.id() == tab))
+        .expect("the tab");
+    let parts = tab.label_parts();
+    (parts.main.to_owned(), parts.host_suffix.map(str::to_owned))
+}
+
+#[test]
+fn a_tab_title_template_is_applied_when_the_session_opens_and_again_on_reconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut session, store, mut rdp) = stored_session(dir.path());
+    TypedStore::<Folder>::open(dir.path(), STORE_BACKUPS)
+        .expect("folder store")
+        .save(&Folder {
+            id: session.folder,
+            name: "Lab".into(),
+            parent: None,
+            schema_version: Folder::SCHEMA_VERSION,
+            order: None,
+        })
+        .expect("save the folder");
+    session.terminal.tab_title = title_choice(
+        TabTitleMode::Template,
+        "{user}@{host}:{port} {protocol} {folder}",
+    );
+    store.save(&session).expect("save");
+    let mut windows = windows();
+    let target = rdp
+        .saved_target(session.id, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("connectable");
+    let tab = connect(&mut rdp, &mut windows, target);
+
+    assert_eq!(
+        label_of(&windows, tab),
+        ("alice@win.example:3390 rdp Lab".to_owned(), None)
+    );
+    let name = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.title());
+    assert_eq!(name, Some("win-desk"), "the tab keeps the session name");
+
+    session.terminal.tab_title = title_choice(TabTitleMode::Template, "{host}");
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "new.example".into();
+    }
+    store.save(&session).expect("edit");
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    finish_reconnect(&mut rdp, &mut windows);
+
+    assert_eq!(label_of(&windows, tab).0, "new.example", "the reused tab");
+}
+
+#[test]
+fn rdp_has_no_host_title_so_host_and_name_and_host_show_the_name() {
+    for mode in [
+        TabTitleMode::Host,
+        TabTitleMode::NameAndHost,
+        TabTitleMode::Name,
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut session, store, mut rdp) = stored_session(dir.path());
+        session.terminal.tab_title = title_choice(mode, "");
+        store.save(&session).expect("save");
+        let mut windows = windows();
+        let target = rdp
+            .saved_target(session.id, &ProxyMode::System, false)
+            .expect("RDP")
+            .expect("connectable");
+        let tab = connect(&mut rdp, &mut windows, target);
+
+        assert_eq!(
+            label_of(&windows, tab),
+            ("win-desk".to_owned(), None),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_app_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (session, _, mut rdp) = stored_session(dir.path());
+    rdp.tab_title_default = title_choice(TabTitleMode::Template, "{protocol}://{host}");
+    let mut windows = windows();
+    let request = QuickConnect {
+        protocol: QuickProtocol::Rdp,
+        username: None,
+        host: "quick.example".into(),
+        port: 3389,
+    };
+    let quick = RdpTarget::quick(&request, &ProxyMode::System)
+        .expect("RDP")
+        .expect("connectable");
+    let quick_tab = connect(&mut rdp, &mut windows, quick);
+    assert_eq!(label_of(&windows, quick_tab).0, "rdp://quick.example");
+
+    let target = rdp
+        .saved_target(session.id, &ProxyMode::System, false)
+        .expect("RDP")
+        .expect("connectable");
+    let saved_tab = connect(&mut rdp, &mut windows, target);
+    assert_eq!(label_of(&windows, saved_tab).0, "rdp://win.example");
 }
 
 // ---- 7-12: smart card sign-in without NLA ----

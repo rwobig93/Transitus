@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use iced::widget::{container, text};
 use iced::{Element, Length, Task};
+use transitus_core::tab_title::{Placeholder, TabLabel, TabTitle, TitleContext};
 
 use super::Message;
 use crate::strings;
@@ -243,6 +244,47 @@ impl Drop for LiveGuard {
     }
 }
 
+/// What a tab shows as its text, chosen when its session connects: the resolved tab title choice
+/// and the properties of the session it is filled from. The tab adds the host title as the host
+/// sets it.
+#[derive(Clone, Debug)]
+pub struct TitleRule {
+    choice: TabTitle,
+    context: TitleContext,
+    follows_host: bool,
+}
+
+impl TitleRule {
+    /// The rule of a session whose own choice is `choice`; an `Inherit` choice takes `app`.
+    pub fn new(choice: &TabTitle, app: &TabTitle, context: TitleContext) -> Self {
+        let choice = choice.resolve(app);
+        let follows_host = choice.uses(Placeholder::Title);
+        Self {
+            choice,
+            context,
+            follows_host,
+        }
+    }
+
+    /// Whether the text changes when the host sets another title.
+    pub fn follows_host_title(&self) -> bool {
+        self.follows_host
+    }
+
+    fn label(&mut self, host_title: Option<&str>) -> TabLabel {
+        self.context.title = host_title.map(str::to_owned);
+        self.choice.label(&self.choice, &self.context)
+    }
+}
+
+/// The text of a tab: `main`, and for the session name with the host title the title the host
+/// set, drawn after it in a secondary style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelParts<'a> {
+    pub main: &'a str,
+    pub host_suffix: Option<&'a str>,
+}
+
 /// One tab: a title, the session key it is bound to, and its content.
 pub struct Tab {
     id: TabId,
@@ -251,8 +293,12 @@ pub struct Tab {
     content: Content,
     /// A remote display's protocol chrome (7-14); dropped with the tab.
     chrome: Option<Box<dyn Chrome>>,
-    /// The window title the host set; shown beside the title, never saved.
+    /// The window title the host set; shown by the title rule, never saved.
     host_title: Option<String>,
+    /// What the tab shows instead of its default look; set when the session connects.
+    rule: Option<TitleRule>,
+    /// The text of `rule` for the current host title.
+    label: TabLabel,
     /// The host rang the bell while the tab was in the background.
     bell: bool,
     /// The send panel's current targets include the tab.
@@ -279,6 +325,8 @@ impl Tab {
             content,
             chrome: None,
             host_title: None,
+            rule: None,
+            label: TabLabel::default(),
             bell: false,
             broadcast_member: false,
             changed: false,
@@ -308,6 +356,49 @@ impl Tab {
         self.host_title = title
             .map(|title| sanitize_text(title, MAX_HOST_TITLE_CHARS))
             .filter(|title| !title.is_empty());
+        if self
+            .rule
+            .as_ref()
+            .is_some_and(TitleRule::follows_host_title)
+        {
+            self.relabel();
+        }
+    }
+
+    /// Applies the rule of a session that just connected. The host title of an earlier
+    /// connection is forgotten: the new one has not set any.
+    pub fn set_title_rule(&mut self, rule: TitleRule) {
+        self.host_title = None;
+        self.rule = Some(rule);
+        self.relabel();
+    }
+
+    fn relabel(&mut self) {
+        if let Some(rule) = &mut self.rule {
+            self.label = rule.label(self.host_title.as_deref());
+        }
+    }
+
+    /// What the tab strip draws. A tab without a rule (restored, or not connected yet) shows its
+    /// title and the host title. [`title`](Self::title) is the session name either way.
+    pub fn label_parts(&self) -> LabelParts<'_> {
+        if self.rule.is_none() {
+            return LabelParts {
+                main: &self.title,
+                host_suffix: self.host_title(),
+            };
+        }
+        let main = Some(self.label.text.as_str())
+            .filter(|text| !text.is_empty())
+            .unwrap_or(&self.title);
+        LabelParts {
+            main,
+            host_suffix: self
+                .label
+                .host_title
+                .as_deref()
+                .filter(|host| *host != main),
+        }
     }
 
     /// Whether the tab rang the bell in the background and has not been shown since.
@@ -447,6 +538,8 @@ pub fn sanitize_text(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::tab_title::TabTitleMode;
+
     use super::*;
 
     fn placeholder(kind: &str) -> Content {
@@ -525,6 +618,180 @@ mod tests {
         let mut tab = tab_titled("router");
         tab.set_host_title(Some("router"));
         assert_eq!(tab.host_title(), None);
+    }
+
+    fn choice(mode: TabTitleMode, template: &str) -> TabTitle {
+        TabTitle {
+            mode,
+            template: template.to_owned(),
+        }
+    }
+
+    fn context() -> TitleContext {
+        TitleContext {
+            session: "router".to_owned(),
+            host: Some("10.0.0.1".to_owned()),
+            port: Some(22),
+            user: Some("admin".to_owned()),
+            protocol: "ssh",
+            folder: Some("lab".to_owned()),
+            title: None,
+        }
+    }
+
+    /// A tab for the session "router" titled by `choice`; the app-wide choice is the name only.
+    fn ruled(choice: TabTitle) -> Tab {
+        let mut tab = tab_titled("router");
+        tab.set_title_rule(TitleRule::new(&choice, &TabTitle::default(), context()));
+        tab
+    }
+
+    fn shown(tab: &Tab) -> (String, Option<String>) {
+        let parts = tab.label_parts();
+        (parts.main.to_owned(), parts.host_suffix.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_tab_without_a_rule_shows_its_name_and_the_host_title() {
+        let mut tab = tab_titled("router");
+        tab.set_host_title(Some("admin@router:~"));
+        assert_eq!(
+            shown(&tab),
+            ("router".to_owned(), Some("admin@router:~".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_name_choice_never_shows_the_host_title() {
+        let mut tab = ruled(choice(TabTitleMode::Name, ""));
+        tab.set_host_title(Some("admin@router:~"));
+        assert_eq!(shown(&tab), ("router".to_owned(), None));
+        assert_eq!(tab.title(), "router");
+    }
+
+    #[test]
+    fn the_name_and_host_choice_looks_as_it_always_did() {
+        let mut tab = ruled(choice(TabTitleMode::NameAndHost, ""));
+        assert_eq!(shown(&tab), ("router".to_owned(), None), "no title yet");
+        tab.set_host_title(Some("admin@router:~"));
+        assert_eq!(
+            shown(&tab),
+            ("router".to_owned(), Some("admin@router:~".to_owned()))
+        );
+        tab.set_host_title(Some("router"));
+        assert_eq!(
+            shown(&tab),
+            ("router".to_owned(), None),
+            "a title equal to the name is not repeated"
+        );
+        tab.set_host_title(None);
+        assert_eq!(shown(&tab), ("router".to_owned(), None));
+    }
+
+    #[test]
+    fn the_host_choice_shows_the_host_title_and_falls_back_to_the_name() {
+        let mut tab = ruled(choice(TabTitleMode::Host, ""));
+        assert_eq!(shown(&tab), ("router".to_owned(), None), "before a title");
+
+        tab.set_host_title(Some("admin@router:~"));
+        assert_eq!(shown(&tab), ("admin@router:~".to_owned(), None));
+        assert_eq!(tab.title(), "router");
+
+        tab.set_host_title(None);
+        assert_eq!(shown(&tab), ("router".to_owned(), None), "after a reset");
+    }
+
+    #[test]
+    fn a_template_shows_the_session_properties() {
+        let tab = ruled(choice(
+            TabTitleMode::Template,
+            "{user}@{host}:{port} {protocol} in {folder} ({session}) {{x}}",
+        ));
+        assert_eq!(
+            shown(&tab),
+            ("admin@10.0.0.1:22 ssh in lab (router) {x}".to_owned(), None)
+        );
+    }
+
+    #[test]
+    fn a_template_with_the_title_follows_the_host() {
+        let mut tab = ruled(choice(TabTitleMode::Template, "{session} ({title})"));
+        assert_eq!(
+            shown(&tab),
+            ("router ()".to_owned(), None),
+            "an unset title is empty"
+        );
+        tab.set_host_title(Some("vim"));
+        assert_eq!(shown(&tab), ("router (vim)".to_owned(), None));
+        tab.set_host_title(Some("top"));
+        assert_eq!(shown(&tab), ("router (top)".to_owned(), None));
+        tab.set_host_title(None);
+        assert_eq!(shown(&tab), ("router ()".to_owned(), None));
+    }
+
+    #[test]
+    fn a_template_without_the_title_ignores_the_host_title() {
+        let mut tab = ruled(choice(TabTitleMode::Template, "{host}"));
+        tab.set_host_title(Some("vim"));
+        assert_eq!(shown(&tab), ("10.0.0.1".to_owned(), None));
+        assert!(!tab.rule.as_ref().is_some_and(TitleRule::follows_host_title));
+    }
+
+    #[test]
+    fn a_host_title_cannot_smuggle_control_or_direction_characters_into_the_label() {
+        let mut tab = ruled(choice(TabTitleMode::Host, ""));
+        tab.set_host_title(Some("\x1b[31ma\u{202E}b\u{2066}c\r\nd\x07"));
+        let (main, _) = shown(&tab);
+        assert_eq!(main, "[31mabcd");
+
+        let mut tab = ruled(choice(TabTitleMode::Template, "{title}|{title}"));
+        tab.set_host_title(Some(&"w".repeat(5000)));
+        let (main, _) = shown(&tab);
+        assert_eq!(
+            main.chars().count(),
+            MAX_TITLE_CHARS,
+            "cut to the label limit"
+        );
+    }
+
+    #[test]
+    fn a_new_rule_forgets_the_host_title_of_the_earlier_connection() {
+        let mut tab = ruled(choice(TabTitleMode::Host, ""));
+        tab.set_host_title(Some("old"));
+        assert_eq!(shown(&tab).0, "old");
+
+        tab.set_title_rule(TitleRule::new(
+            &choice(TabTitleMode::Host, ""),
+            &TabTitle::default(),
+            context(),
+        ));
+        assert_eq!(shown(&tab).0, "router");
+        assert_eq!(tab.host_title(), None);
+    }
+
+    #[test]
+    fn a_session_that_inherits_takes_the_app_choice() {
+        let app = choice(TabTitleMode::Template, "{host}");
+        let mut tab = tab_titled("router");
+        tab.set_title_rule(TitleRule::new(&TabTitle::default(), &app, context()));
+        assert_eq!(shown(&tab).0, "10.0.0.1");
+
+        let mut tab = tab_titled("router");
+        tab.set_title_rule(TitleRule::new(
+            &choice(TabTitleMode::Name, ""),
+            &app,
+            context(),
+        ));
+        assert_eq!(shown(&tab).0, "router", "the session's own choice wins");
+    }
+
+    #[test]
+    fn a_template_that_does_not_parse_shows_the_name() {
+        for template in ["{vault:1}", "{nope}", "{host", "", "}"] {
+            let mut tab = ruled(choice(TabTitleMode::Template, template));
+            tab.set_host_title(Some("vim"));
+            assert_eq!(shown(&tab), ("router".to_owned(), None), "{template:?}");
+        }
     }
 
     #[test]

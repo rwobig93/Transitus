@@ -890,6 +890,12 @@ pub fn tab_host_title_tip(title: &str, host: &str) -> String {
     format!("{title} - {host}")
 }
 
+// Tab title applied (18-27)
+/// The session name and the text a tab shows instead of it, for the tab's tooltip.
+pub fn tab_label_tip(name: &str, label: &str) -> String {
+    format!("{name} - {label}")
+}
+
 // State cues that do not depend on color (12-52)
 /// Leading text of the selected tab, profile entry or script run, and of the focused tile.
 pub const SELECTED_MARKER: &str = "> ";

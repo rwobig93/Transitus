@@ -64,6 +64,7 @@ use tokio::sync::mpsc;
 use transitus_core::model::{Session, SessionId};
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings};
 use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::tab_title::TabTitle;
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
 use transitus_ssh::fido::FileCounterStore;
@@ -99,7 +100,7 @@ use crate::session_lock::UnlockHub;
 use crate::strings;
 use crate::widgets::terminal::{SharedInputConfig, Terminal, TerminalConfig};
 use crate::window_modes::{self, WindowModes};
-use crate::workspace::{self, ConnState, Content, LiveGuard, LiveTracker, TabId};
+use crate::workspace::{self, ConnState, Content, LiveGuard, LiveTracker, TabId, TitleRule};
 
 /// Backups kept by the session store opened for connecting (reads only).
 const STORE_BACKUPS: usize = 5;
@@ -257,6 +258,8 @@ pub struct Sessions {
     tracker: Option<LiveTracker>,
     data_dir: Option<PathBuf>,
     log: LogSettings,
+    /// The app-wide tab title as of the last connect, for sessions that follow it.
+    tab_title_default: TabTitle,
     /// Tests: pump receivers kept instead of iced tasks.
     #[cfg(test)]
     collected: Option<Vec<(TabId, u64, mpsc::Receiver<PumpEvent>)>>,
@@ -297,6 +300,7 @@ impl Sessions {
                 policy: SessionLogPolicy::unrestricted(),
                 directory: None,
             },
+            tab_title_default: TabTitle::app_default(),
             #[cfg(test)]
             collected: None,
             #[cfg(test)]
@@ -583,7 +587,9 @@ impl Sessions {
             Err(LoadError::NotFound(_)) => return Err(SpecError::NotFound),
             Err(err) => return Err(SpecError::Chain(err.to_string())),
         };
-        ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)
+        let mut spec = ConnectSpec::from_session(&session, &store, &effective.proxy, locked.proxy)?;
+        spec.folder = spec::folder_for_title(dir, &session, &effective.tab_title);
+        Ok(spec)
     }
 
     fn refuse(&mut self, error: &SpecError) -> Effects {
@@ -616,6 +622,7 @@ impl Sessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.log = self.log_settings(effective, locked);
+        self.tab_title_default.clone_from(&effective.tab_title);
         let spec = spec
             .with_forward_policy(forward_policy::forward_policy(effective))
             .with_forwarding_gate(&effective.ssh_forwarding_gate);
@@ -751,7 +758,20 @@ impl Sessions {
         };
         // A tab reused for a new spec drops its old session first.
         self.entries.insert(tab, entry);
+        self.apply_title_rule(tab, windows);
         self.start(tab, windows)
+    }
+
+    /// Gives the tab the text its session and the app setting choose, as of this connect.
+    fn apply_title_rule(&self, tab: TabId, windows: &mut WindowModes) {
+        if let Some(entry) = self.entries.get(&tab) {
+            let rule = TitleRule::new(
+                &entry.spec.terminal.tab_title,
+                &self.tab_title_default,
+                entry.spec.title_context(),
+            );
+            windows.set_tab_title_rule(tab, rule);
+        }
     }
 
     fn start_log(&self, spec: &ConnectSpec, status: &mut SessionStatus) -> Option<SessionLogger> {
@@ -916,6 +936,7 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
+        self.tab_title_default.clone_from(&effective.tab_title);
         if self.read_saved_again(tab, effective, locked) {
             self.restart(tab, windows)
         } else {
@@ -925,6 +946,7 @@ impl Sessions {
 
     /// Starts a new connection for the tab with the spec it has.
     fn restart(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+        self.apply_title_rule(tab, windows);
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };

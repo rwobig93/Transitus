@@ -609,6 +609,8 @@ mod tests {
             scale_percent: None,
             reconnect_attempts: 5,
             chain: None,
+            tab_title: Default::default(),
+            folder: None,
         }
     }
 

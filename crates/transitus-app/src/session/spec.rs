@@ -24,15 +24,18 @@
 //! the locked vault asks once to unlock it before it falls back to 3 and 4.
 
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 
 use transitus_core::model::{
-    CredentialRef, ForwardingFeature, ProtocolConfig, SerialSessionConfig, Session, SessionId,
-    SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshSessionOptions, TelnetSessionConfig,
-    TerminalSettings, TransferMode,
+    CredentialRef, Folder, ForwardingFeature, ProtocolConfig, SerialSessionConfig, Session,
+    SessionId, SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshSessionOptions,
+    TelnetSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::settings::{ProxyConfig, ProxyMode, SystemProxy};
+use transitus_core::storage::TypedStore;
+use transitus_core::tab_title::{Placeholder, TabTitle, TitleContext};
 use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
     ChainError, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
@@ -94,6 +97,9 @@ pub struct ConnectSpec {
     /// Started by a script or the local API: it never opens the vault unlock dialog, so a
     /// stored credential behind a locked vault falls back to the password prompt.
     pub unattended: bool,
+    /// The name of the folder holding the saved session, read only when its tab title shows
+    /// it ([`folder_for_title`]).
+    pub folder: Option<String>,
 }
 
 /// Why a session cannot be connected.
@@ -154,6 +160,7 @@ impl ConnectSpec {
             target,
             terminal: session.terminal.clone(),
             unattended: false,
+            folder: None,
         })
     }
 
@@ -198,7 +205,32 @@ impl ConnectSpec {
             target,
             terminal: TerminalSettings::default(),
             unattended: false,
+            folder: None,
         })
+    }
+
+    /// The properties a tab title can show. A Telnet login happens in the terminal, so only an
+    /// SSH target has a user.
+    pub fn title_context(&self) -> TitleContext {
+        let (protocol, host, port) = match &self.target {
+            Target::Ssh(ssh) => ("ssh", Some(ssh.host.clone()), Some(ssh.port)),
+            Target::Telnet { config, .. } => {
+                ("telnet", Some(config.host.clone()), Some(config.port))
+            }
+            Target::Serial(serial) => ("serial", Some(serial.port.clone()), None),
+        };
+        TitleContext {
+            session: self.title.clone(),
+            host,
+            port,
+            user: match &self.target {
+                Target::Ssh(ssh) => ssh.username.clone(),
+                Target::Telnet { .. } | Target::Serial(_) => None,
+            },
+            protocol,
+            folder: self.folder.clone(),
+            title: None,
+        }
     }
 
     pub fn protocol(&self) -> Protocol {
@@ -495,6 +527,25 @@ impl CredentialUsername {
         }
     }
 }
+
+/// The name of the folder holding `session`, when the tab title it resolves against `app` shows
+/// it; the folder file is not read otherwise. `None` when the folder cannot be read.
+pub fn folder_for_title(dir: &Path, session: &Session, app: &TabTitle) -> Option<String> {
+    if !session
+        .terminal
+        .tab_title
+        .resolve(app)
+        .uses(Placeholder::Folder)
+    {
+        return None;
+    }
+    let store = TypedStore::<Folder>::open(dir, FOLDER_BACKUPS).ok()?;
+    let loaded = store.load(session.folder).ok()?;
+    Some(loaded.into_value().name)
+}
+
+/// Backups the folder store keeps; the read here never writes.
+const FOLDER_BACKUPS: usize = 5;
 
 /// The local user's name, which SSH jump hosts log in with when a session names none.
 pub fn local_username() -> String {

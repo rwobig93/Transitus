@@ -1220,6 +1220,8 @@ mod tests {
                 settings: VncDisplaySettings::default(),
                 credential: None,
                 chain: None,
+                tab_title: Default::default(),
+                folder: None,
             },
             vault: None,
             pins: Arc::new(MemoryPinStore::new()),

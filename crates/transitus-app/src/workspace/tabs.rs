@@ -19,7 +19,7 @@ use super::tab_menu::TabMenu;
 use super::tab_scroll::{CONTROLS_WIDTH, TabScroll, inset};
 use crate::strings;
 use crate::style;
-use crate::theme::{Derived, TabStatus};
+use crate::theme::{Derived, TabStatus, secondary_text};
 use crate::widgets::annotated::annotate;
 use crate::widgets::context_menu::context_menu;
 use crate::widgets::menu_key::menu_key;
@@ -548,29 +548,36 @@ fn tip<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
         .into()
 }
 
-/// The tab's name, followed in the secondary style by the title its host set. Clipped to the
-/// tab width, with the whole text in a tip when the host set a title.
+/// The tab's text, followed in the secondary style by the title its host set when the tab shows
+/// the session name with it. Clipped to the tab width, with the whole text in a tip when it is
+/// not just the session name.
 fn title_label(tab: &Tab) -> Element<'_, Message> {
     let line = |content: String| {
         text(content)
             .size(TAB_TEXT_SIZE)
             .wrapping(text::Wrapping::None)
     };
-    let mut label = Row::new().push(line(tab.title().to_owned()));
-    let Some(host) = tab.host_title() else {
-        return container(label)
-            .max_width(TAB_TITLE_WIDTH)
-            .clip(true)
-            .into();
-    };
-    label = label.push(line(strings::tab_host_title_suffix(host)).style(text::secondary));
+    let parts = tab.label_parts();
+    let mut label = Row::new().push(line(parts.main.to_owned()));
+    if let Some(host) = parts.host_suffix {
+        label = label.push(line(strings::tab_host_title_suffix(host)).style(secondary_text));
+    }
     let clipped = container(label).max_width(TAB_TITLE_WIDTH).clip(true);
-    tooltip(
-        clipped,
-        tip(strings::tab_host_title_tip(tab.title(), host)),
-        tooltip::Position::Bottom,
-    )
-    .into()
+    match label_tip(tab) {
+        Some(full) => tooltip(clipped, tip(full), tooltip::Position::Bottom).into(),
+        None => clipped.into(),
+    }
+}
+
+/// The tooltip of a tab's text: the whole of it, with the session name when it shows something
+/// else; none when the text is the session name.
+fn label_tip(tab: &Tab) -> Option<String> {
+    let parts = tab.label_parts();
+    match parts.host_suffix {
+        Some(host) => Some(strings::tab_host_title_tip(parts.main, host)),
+        None if parts.main != tab.title() => Some(strings::tab_label_tip(tab.title(), parts.main)),
+        None => None,
+    }
 }
 
 /// The glyph and name that tell the tab's status without color; a neutral tab has none.
@@ -620,7 +627,9 @@ fn tab_style(theme: &Theme, active: bool, drop_slot: bool) -> container::Style {
 
 #[cfg(test)]
 mod tests {
-    use super::super::content::{Content, LiveTracker};
+    use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
+
+    use super::super::content::{Content, LiveTracker, TitleRule};
     use super::*;
 
     #[test]
@@ -899,6 +908,89 @@ mod tests {
         tile.tabs_mut()[2].set_host_title(Some("shell"));
 
         assert_eq!(cues(tab_bar(pane, &tile, &ctx)), plain);
+    }
+
+    /// A tab for the session "router" that chose `mode`/`template` and was titled "vim" by its host.
+    fn titled(tracker: &LiveTracker, mode: TabTitleMode, template: &str) -> Tab {
+        let mut tab = tab(tracker, "router");
+        let choice = TabTitle {
+            mode,
+            template: template.to_owned(),
+        };
+        let context = TitleContext {
+            session: "router".to_owned(),
+            host: Some("10.0.0.1".to_owned()),
+            ..TitleContext::default()
+        };
+        tab.set_title_rule(TitleRule::new(&choice, &TabTitle::default(), context));
+        tab.set_host_title(Some("vim"));
+        tab
+    }
+
+    /// Every text a view shows, in tree order.
+    struct Texts(Vec<String>);
+
+    impl iced::advanced::widget::Operation for Texts {
+        fn text(&mut self, _: Option<&iced::advanced::widget::Id>, _: iced::Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    fn texts_of(tab: &Tab) -> Vec<String> {
+        let mut texts = Texts(Vec::new());
+        crate::panels::focus_probe::Probe::new(title_label(tab)).operate(&mut texts);
+        texts.0
+    }
+
+    #[test]
+    fn the_host_title_is_drawn_after_the_name_only_for_the_name_and_host_choice() {
+        let tracker = LiveTracker::default();
+        let suffix = strings::tab_host_title_suffix("vim");
+        for (mode, template, expected) in [
+            (
+                TabTitleMode::NameAndHost,
+                "",
+                vec!["router".to_owned(), suffix],
+            ),
+            (TabTitleMode::Name, "", vec!["router".to_owned()]),
+            (TabTitleMode::Host, "", vec!["vim".to_owned()]),
+            (
+                TabTitleMode::Template,
+                "{host} {title}",
+                vec!["10.0.0.1 vim".to_owned()],
+            ),
+        ] {
+            let tab = titled(&tracker, mode, template);
+            assert_eq!(texts_of(&tab), expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_tooltip_holds_the_whole_text_and_exists_when_the_tab_shows_more_than_its_name() {
+        let tracker = LiveTracker::default();
+        let tip_of = |mode, template| label_tip(&titled(&tracker, mode, template));
+
+        assert_eq!(tip_of(TabTitleMode::Name, ""), None);
+        assert_eq!(
+            tip_of(TabTitleMode::NameAndHost, ""),
+            Some(strings::tab_host_title_tip("router", "vim"))
+        );
+        assert_eq!(
+            tip_of(TabTitleMode::Host, ""),
+            Some(strings::tab_label_tip("router", "vim"))
+        );
+        assert_eq!(
+            tip_of(TabTitleMode::Template, "{host}"),
+            Some(strings::tab_label_tip("router", "10.0.0.1"))
+        );
+        assert_eq!(label_tip(&tab(&tracker, "router")), None);
     }
 
     /// A background tab with `status`, set through what the app reports.

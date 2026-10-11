@@ -149,6 +149,7 @@ use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use content::{
     Chrome, ChromeMessage, ConnState, Content, LiveGuard, LiveTracker, Tab, TabId, TabSignal,
+    TitleRule,
 };
 use persist::{SavedLayout, SavedTab, WorkspaceStore};
 pub use tab_menu::{TabAction, TabMenu, TabMenuState};
@@ -573,6 +574,14 @@ impl Workspace {
     pub fn set_tab_host_title(&mut self, id: TabId, title: Option<String>) {
         if let Some(tab) = self.tiling.tab_mut(id) {
             tab.set_host_title(title.as_deref());
+        }
+    }
+
+    /// Sets what tab `id` shows as its text from now on (a session just connected). The tab's
+    /// own title, the saved layout and every other use of the session name are unchanged.
+    pub fn set_tab_title_rule(&mut self, id: TabId, rule: TitleRule) {
+        if let Some(tab) = self.tiling.tab_mut(id) {
+            tab.set_title_rule(rule);
         }
     }
 
@@ -1622,6 +1631,37 @@ mod tests {
         workspace.set_tab_host_title(tab, None);
         assert_eq!(tab_of(&workspace, tab).host_title(), None);
         workspace.set_tab_host_title(TabId::test(u64::MAX), Some("none".to_owned()));
+    }
+
+    fn host_rule(session: &str) -> TitleRule {
+        use transitus_core::tab_title::{TabTitle, TabTitleMode, TitleContext};
+
+        let host = TabTitle {
+            mode: TabTitleMode::Host,
+            template: String::new(),
+        };
+        let context = TitleContext {
+            session: session.to_owned(),
+            ..TitleContext::default()
+        };
+        TitleRule::new(&host, &TabTitle::default(), context)
+    }
+
+    #[test]
+    fn a_title_rule_changes_the_label_and_never_the_title_or_the_saved_layout() {
+        let mut workspace = empty();
+        let tab = open(&mut workspace, "router");
+        workspace.set_tab_title_rule(tab, host_rule("router"));
+        workspace.set_tab_host_title(tab, Some("admin@router:~".to_owned()));
+
+        assert_eq!(tab_of(&workspace, tab).label_parts().main, "admin@router:~");
+        assert_eq!(tab_of(&workspace, tab).title(), "router");
+        let saved = format!("{:?}", SavedLayout::capture(&workspace.tiling));
+        assert!(saved.contains("router"), "{saved}");
+        assert!(!saved.contains("admin@router"), "{saved}");
+
+        workspace.set_tab_title_rule(TabId::test(u64::MAX), host_rule("none"));
+        assert_eq!(workspace.tabs().count(), 1, "a missing tab is a no-op");
     }
 
     /// Sends `event` with the pointer at every spot of a sweep over the top of the window, where

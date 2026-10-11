@@ -12,6 +12,7 @@ use transitus_core::model::{
     CredentialRef, ProtocolConfig, Session, VncDisplaySettings, VncSecurityPreference,
 };
 use transitus_core::settings::ProxyMode;
+use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
 use transitus_rfb::security::{
     ArdSecurity, Credentials, IdentityPrompter, NoneSecurity, PinStore, Ra2Security, Ra2Variant,
@@ -32,6 +33,7 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::spec::{
     CredentialUsername, endpoint, local_username, quick_chain, session_chain,
 };
+use crate::workspace::TitleRule;
 
 /// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
@@ -48,6 +50,10 @@ pub struct VncTarget {
     pub credential: Option<CredentialRef>,
     /// Jump hosts and proxies before the server (the tunnel); `None` connects directly.
     pub chain: Option<ProxyChain>,
+    /// What the session's tab shows; the app setting for a quick connect.
+    pub tab_title: TabTitle,
+    /// The name of the saved session's folder, read only when the tab title shows it.
+    pub folder: Option<String>,
 }
 
 impl VncTarget {
@@ -75,6 +81,8 @@ impl VncTarget {
             settings: config.display.clone(),
             credential: config.credential,
             chain,
+            tab_title: session.terminal.tab_title.clone(),
+            folder: None,
         }))
     }
 
@@ -103,7 +111,30 @@ impl VncTarget {
             },
             credential: None,
             chain,
+            tab_title: TabTitle::default(),
+            folder: None,
         }))
+    }
+
+    /// What the tab shows, with the account the session or its credential signs in with as the
+    /// user; `app` is the app-wide choice for sessions that follow it.
+    pub fn title_rule(&self, vault: Option<&Mutex<Vault>>, app: &TabTitle) -> TitleRule {
+        let user = self
+            .saved_username()
+            .or_else(|| CredentialUsername::read(vault, self.credential).found());
+        TitleRule::new(
+            &self.tab_title,
+            app,
+            TitleContext {
+                session: self.title.clone(),
+                host: Some(self.host.clone()),
+                port: Some(self.port),
+                user,
+                protocol: "vnc",
+                folder: self.folder.clone(),
+                title: None,
+            },
+        )
     }
 
     /// `host:port`, or the route through the jump hosts.
@@ -527,6 +558,8 @@ mod tests {
                 },
                 credential: Some(entry.id),
                 chain: None,
+                tab_title: TabTitle::default(),
+                folder: None,
             },
             vault: Some(Arc::new(Mutex::new(vault))),
             pins: Arc::new(MemoryPinStore::new()),

@@ -1265,3 +1265,103 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         assert_eq!(bounded(keys.recv()).await, Some(expected));
     }
 }
+
+fn host_port_of(windows: &mut WindowModes, tab: TabId) -> u16 {
+    let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    vnc.host_port().1
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vnc_tab_offers_reconnect_only_once_it_has_ended_and_reconnect_reads_the_session_again() {
+    let data = Data::new();
+    let (first, _first_closed) = fake_vnc_server().await;
+    let (second, _second_closed) = fake_vnc_server().await;
+    let mut saved = vnc_session("desktop", first.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    let offers = |windows: &mut WindowModes| {
+        let (_, vnc) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+        (vnc.can_disconnect(), vnc.can_reconnect())
+    };
+    assert_eq!(offers(&mut windows), (true, false), "connecting");
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+    assert_eq!(offers(&mut windows), (true, false), "connected");
+
+    windows
+        .display_tab_mut::<VncTab>(tab)
+        .expect("a VNC tab")
+        .1
+        .disconnect();
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        matches!(state(windows, tab), TabState::Closed { .. })
+    })
+    .await;
+    assert_eq!(offers(&mut windows), (false, true), "ended");
+
+    saved.protocol = vnc_session("desktop", second.port(), Some(data.credential)).protocol;
+    data.save(&saved);
+    assert_eq!(vnc.reconnect(tab, &env, &mut windows), None);
+
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        state(windows, tab) == TabState::Connected
+    })
+    .await;
+    assert_eq!(host_port_of(&mut windows, tab), second.port());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_keeps_the_target_of_a_quick_tab_and_of_a_deleted_session() {
+    let data = Data::new();
+    let (addr, _closed) = fake_vnc_server().await;
+    let saved = vnc_session("desktop", addr.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let saved_tab = only_tab(&windows);
+    let request = QuickConnect {
+        protocol: QuickProtocol::Vnc,
+        username: None,
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+    };
+    let _ = vnc
+        .connect_quick(&request, &env, &mut windows)
+        .expect("VNC");
+    let quick_tab = windows
+        .workspace(windows.main_window())
+        .expect("main")
+        .tabs()
+        .map(|tab| tab.id())
+        .find(|tab| *tab != saved_tab)
+        .expect("a second tab");
+
+    assert_eq!(vnc.reconnect(quick_tab, &env, &mut windows), None);
+    assert_eq!(host_port_of(&mut windows, quick_tab), addr.port());
+
+    TypedStore::<Session>::open(data.dir.path(), 3)
+        .expect("store")
+        .delete(saved.id)
+        .expect("delete");
+    assert_eq!(
+        vnc.reconnect(saved_tab, &env, &mut windows).as_deref(),
+        Some(strings::TAB_MENU_SESSION_GONE)
+    );
+    assert_eq!(host_port_of(&mut windows, saved_tab), addr.port());
+}

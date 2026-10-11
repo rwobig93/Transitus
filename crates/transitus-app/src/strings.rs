@@ -3687,6 +3687,17 @@ pub const RDP_TAB_RETRY: &str = "Retry";
 pub const RDP_TAB_EDIT_CREDENTIALS: &str = "Edit credentials";
 pub const RDP_TAB_CANCEL: &str = "Cancel";
 
+// Tab context menu (18-25)
+pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
+pub const TAB_MENU_RECONNECT: &str = "Reconnect";
+pub const TAB_MENU_PROPERTIES: &str = "Properties";
+pub const TAB_MENU_CLOSE: &str = "Close";
+/// Why Properties is off: shown in place of the shortcut of a disabled item.
+pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
+/// Shown when Reconnect cannot read the saved session again because it was deleted.
+pub const TAB_MENU_SESSION_GONE: &str =
+    "The saved session no longer exists, so Reconnect used the settings the tab opened with";
+
 // Standalone GUI (18-1)
 #[cfg(windows)]
 pub const STARTUP_TITLE: &str = "Transitus";

@@ -46,7 +46,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 - The rest of Transitus keeps working while the window is open, and you can have several open at once
 - Each saved session has one properties window: choosing **Edit...** again brings it to the front. Every **New session** opens a new window
 - **Save** and **Cancel** close the window. Closing it with unsaved changes, with **Cancel**, Esc or the window's close button, first asks whether to discard them
-- Edits apply the next time the session connects. Tabs that are already open keep the settings they connected with, and the window says so while the session has open tabs
+- Edits apply the next time the session connects. Tabs that are already open keep the settings they connected with until you choose **Reconnect**, and the window says so while the session has open tabs
 - If the session is deleted while its window is open, the window closes and a notice says why
 
 | Field | Applies to | Notes |
@@ -75,7 +75,7 @@ An administrator policy can lock the connect-through choice (when it manages the
 
 - Double-click a session, choose **Connect** in its menu, or select several sessions and choose **Connect selected (N)**
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
-- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab
+- **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu)
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
 

@@ -23,6 +23,7 @@ use iced::{Alignment, Border, Color, Element, Length, Size, Theme};
 
 use super::Message;
 use super::content::{Tab, TabId};
+use super::tab_menu::TabMenu;
 use super::tab_scroll::CONTROLS_WIDTH;
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::theme::Derived;
@@ -341,6 +342,8 @@ pub struct GridContext<'a> {
     pub renaming: Option<(Pane, &'a str)>,
     /// The tile showing the connect prompt instead of its active tab, and the prompt.
     pub prompt: Option<(Pane, &'a ConnectBar)>,
+    /// The menu of the tabs.
+    pub menu: Option<&'a TabMenu>,
 }
 
 const SPACING: f32 = 4.0;
@@ -369,6 +372,7 @@ pub fn view<'a>(tiling: &'a Tiling, ctx: &GridContext<'a>) -> Element<'a, Messag
                 .renaming
                 .filter(|(renaming, _)| *renaming == pane)
                 .map(|(_, buffer)| buffer),
+            menu: ctx.menu,
         };
         let title_bar = pane_grid::TitleBar::new(tab_bar(pane, tile, &bar))
             .controls(controls(pane, maximized, tiling.len() > 1))
@@ -1043,6 +1047,7 @@ mod tests {
                 drag,
                 renaming,
                 prompt: None,
+                menu: None,
             }
         }
 
@@ -1182,6 +1187,7 @@ mod tests {
             drag: None,
             renaming: None,
             prompt: None,
+            menu: None,
         };
         let mut probe = Probe::new(view(&tiling, &ctx));
         let mut edges = Edges::default();
@@ -1273,6 +1279,7 @@ mod tests {
             drag: None,
             renaming: None,
             prompt: None,
+            menu: None,
         };
 
         assert_eq!(tiling.focus(), second);

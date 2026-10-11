@@ -41,6 +41,8 @@ use transitus_vault::{Vault, VaultError};
 
 use super::status_bar::Protocol;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::rdp_session::RdpKey;
+use crate::vnc::VncKey;
 
 /// SSH settings of a connection.
 #[derive(Clone, Debug, PartialEq)]
@@ -591,6 +593,18 @@ impl FromStr for SessionKey {
     }
 }
 
+/// The saved session a tab's key names, whichever protocol opened the tab: terminal, RDP and
+/// VNC tabs each have their own key format. `None` for a quick connection or a key none of
+/// them reads.
+pub fn saved_session_id(key: &str) -> Option<SessionId> {
+    match (key.parse(), key.parse(), key.parse()) {
+        (Ok(SessionKey::Saved(id)), _, _)
+        | (_, Ok(RdpKey::Saved(id)), _)
+        | (_, _, Ok(VncKey::Saved(id))) => Some(id),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -627,6 +641,46 @@ mod tests {
 
     fn store(sessions: &[&Session]) -> HashMap<SessionId, Session> {
         sessions.iter().map(|s| (s.id, (*s).clone())).collect()
+    }
+
+    #[test]
+    fn a_tab_key_of_any_protocol_names_its_saved_session_and_a_quick_key_none() {
+        let id = SessionId::random();
+        let saved = [
+            SessionKey::Saved(id).to_string(),
+            RdpKey::Saved(id).to_string(),
+            VncKey::Saved(id).to_string(),
+        ];
+        for key in saved {
+            assert_eq!(saved_session_id(&key), Some(id), "{key}");
+        }
+
+        let quick = [
+            SessionKey::Quick(QuickConnect {
+                protocol: QuickProtocol::Ssh,
+                username: None,
+                host: "host".into(),
+                port: 22,
+            })
+            .to_string(),
+            RdpKey::Quick {
+                host: "host".into(),
+                port: 3389,
+                username: None,
+            }
+            .to_string(),
+            VncKey::Quick {
+                host: "host".into(),
+                port: 5900,
+                username: Some("me".into()),
+            }
+            .to_string(),
+            String::new(),
+            "not a key".to_owned(),
+        ];
+        for key in quick {
+            assert_eq!(saved_session_id(&key), None, "{key:?}");
+        }
     }
 
     #[test]

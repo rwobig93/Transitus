@@ -906,13 +906,88 @@ impl Sessions {
         messages
     }
 
-    /// Starts a new connection for a disconnected (or live) tab with the same spec.
-    pub fn reconnect(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+    /// Starts a new connection for a disconnected (or live) tab. A tab of a saved session reads
+    /// the session again first, so edits made since the tab opened apply; a quick tab keeps its
+    /// spec, and so does a tab whose session was deleted, with a notice.
+    pub fn reconnect(
+        &mut self,
+        tab: TabId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        if self.read_saved_again(tab, effective, locked) {
+            self.restart(tab, windows)
+        } else {
+            Effects::none()
+        }
+    }
+
+    /// Starts a new connection for the tab with the spec it has.
+    fn restart(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
         entry.connection.reconnect();
         self.start(tab, windows)
+    }
+
+    /// Gives the tab of a saved session the spec the store holds now. False when the session
+    /// cannot be connected any more, after a notice says why; true when the tab connects, with
+    /// the new spec or, for a quick tab or a deleted session, the one it has.
+    fn read_saved_again(
+        &mut self,
+        tab: TabId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> bool {
+        let Some(entry) = self.entries.get(&tab) else {
+            return false;
+        };
+        let SessionKey::Saved(id) = entry.spec.key else {
+            return true;
+        };
+        let (unattended, username) = (
+            entry.spec.unattended,
+            entry.spec.username().map(str::to_owned),
+        );
+        let spec = match self.saved_spec(id, effective, locked) {
+            Ok(spec) => spec,
+            Err(SpecError::NotFound) => {
+                // Without a data directory there is no store to have lost the session from.
+                if self.data_dir.is_some() {
+                    self.prompts
+                        .notice(strings::TAB_MENU_SESSION_GONE.to_owned());
+                }
+                return true;
+            }
+            Err(error) => {
+                self.prompts.notice(strings::spec_error(&error));
+                return false;
+            }
+        };
+        let mut spec = spec
+            .with_forward_policy(forward_policy::forward_policy(effective))
+            .with_forwarding_gate(&effective.ssh_forwarding_gate);
+        spec.unattended = unattended;
+        // Never asks again: the name this tab connected with stands in for a prompt.
+        let spec = match (self.resolve_username(spec, true), username) {
+            (Resolution::Ready(spec), _) => spec,
+            (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec), Some(name)) => {
+                spec.with_username(name)
+            }
+            (Resolution::AskUnlock(..) | Resolution::Prompt(_), None) => return true,
+        };
+        if let Some(entry) = self.entries.get_mut(&tab) {
+            if entry.status.endpoint() != spec.endpoint()
+                || entry.status.route() != spec.route().as_deref()
+            {
+                entry.status = SessionStatus::new(spec.protocol(), spec.endpoint());
+                entry.status.set_route(spec.route());
+            }
+            entry.spec = spec;
+        }
+        true
     }
 
     /// Ends the tab's connection and keeps the tab.
@@ -971,7 +1046,9 @@ impl Sessions {
                 Outcome::Override { change, typed } => self.run_override(*change, typed),
                 outcome => self.focus(outcome),
             },
-            Message::Bar(tab, BarAction::Reconnect) => self.reconnect(tab, windows),
+            Message::Bar(tab, BarAction::Reconnect) => {
+                self.reconnect(tab, effective, locked, windows)
+            }
             Message::Bar(tab, BarAction::Disconnect) => {
                 self.disconnect(tab);
                 Effects::none()
@@ -1045,7 +1122,7 @@ impl Sessions {
             .map(|(tab, _)| *tab)
             .collect();
         tabs.into_iter().fold(Effects::none(), |effects, tab| {
-            effects.and(self.reconnect(tab, windows))
+            effects.and(self.restart(tab, windows))
         })
     }
 
@@ -1239,10 +1316,11 @@ impl Sessions {
             workspace::Event::RemoteDisplay { .. } | workspace::Event::KeyboardGained { .. } => {
                 Effects::none()
             }
-            // A tile's connect prompt goes through the app, like the session tree's requests.
-            workspace::Event::ConnectRequested(_) | workspace::Event::OpenSession(_) => {
-                Effects::none()
-            }
+            // A tile's connect prompt and a tab's menu go through the app, like the session
+            // tree's requests.
+            workspace::Event::ConnectRequested(_)
+            | workspace::Event::OpenSession(_)
+            | workspace::Event::TabAction { .. } => Effects::none(),
         }
     }
 

@@ -359,6 +359,12 @@ impl VncSessions {
         target: VncTarget,
         env: &ConnectEnv<'_>,
     ) -> (VncTab, remote_display::RemoteDisplay) {
+        let recipe = self.recipe(target, env);
+        VncTab::new(Arc::new(recipe), self.hub.clone())
+    }
+
+    /// How to connect `target`, with the chain it needs opened through `env`.
+    fn recipe(&mut self, target: VncTarget, env: &ConnectEnv<'_>) -> Recipe {
         let mut recipe = Recipe {
             vault: env.vault.clone(),
             pins: self.pins(env.data_dir),
@@ -371,7 +377,46 @@ impl VncSessions {
             let username = recipe.target.hop_username(recipe.stored_username());
             recipe.chains = (env.chains)(&username);
         }
-        VncTab::new(Arc::new(recipe), self.hub.clone())
+        recipe
+    }
+
+    /// Connects VNC tab `tab` again. A tab of a saved session reads the session again first, so
+    /// edits made since the tab opened apply; a quick tab keeps its target, and so does a tab
+    /// whose session was deleted. Returns what to tell the user: that, or why the saved
+    /// session cannot be connected (the tab then stays as it is).
+    pub fn reconnect(
+        &mut self,
+        tab: TabId,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Option<String> {
+        let saved = windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|candidate| candidate.id() == tab)
+            .and_then(|tab| match tab.session()?.parse() {
+                Ok(VncKey::Saved(id)) => Some(id),
+                _ => None,
+            });
+        let mut notice = None;
+        let mut recipe = None;
+        if let Some(id) = saved {
+            match Self::saved_target(id, env) {
+                Some(Ok(target)) => recipe = Some(Arc::new(self.recipe(target, env))),
+                Some(Err(error)) => return Some(error),
+                // Without a data directory there is no store to have lost the session from.
+                None if env.data_dir.is_some() => {
+                    notice = Some(strings::TAB_MENU_SESSION_GONE.to_owned());
+                }
+                None => {}
+            }
+        }
+        let (display, vnc) = windows.display_tab_mut::<VncTab>(tab)?;
+        if let Some(recipe) = recipe {
+            vnc.use_recipe(recipe, display);
+        }
+        vnc.reconnect();
+        notice
     }
 
     /// Puts `vnc` on workspace tab `tab` (which already shows its display) and connects it.

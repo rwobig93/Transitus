@@ -455,6 +455,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
         let far = tile.tabs()[29].id();
@@ -493,6 +494,7 @@ mod tests {
                 dragging: false,
                 hover_slot: None,
                 renaming: None,
+                menu: None,
             };
             let mut probe = Probe::new(tab_bar(pane, tile, &ctx));
             let before = placement(&mut probe, pane, far);
@@ -527,6 +529,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
 
@@ -543,6 +546,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let mut probe = Probe::new(tab_bar(pane, &tile, &ctx));
 

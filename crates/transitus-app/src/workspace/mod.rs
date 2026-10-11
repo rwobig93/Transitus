@@ -67,6 +67,17 @@
 //! ([`Workspace::take_prompt_query`], [`Workspace::set_prompt_matches`]). Splitting a tile still
 //! opens an empty terminal in the new tile.
 //!
+//! # The tab menu
+//!
+//! Every tab has a context menu (`tab_menu`) with Disconnect, Reconnect, Properties and Close.
+//! A right press on any tab opens it ([`Message::TabMenu`]); so do the Menu key and Shift+F10
+//! on a tab that has keyboard focus ([`Message::TabMenuKey`]), which a user reaches by moving
+//! focus out of the terminal (F6) and tabbing to the tab. A click never focuses a tab, so the
+//! terminal keeps those keys until then. The workspace does not know whether a tab has a
+//! connection or a saved session: the host answers every update with
+//! [`Workspace::set_open_tab_menu`], and chosen items other than Close come back as
+//! [`Event::TabAction`] (Close closes the tab like its button).
+//!
 //! # Persistence
 //!
 //! With [`Workspace::load_persisted`] the layout is saved to `workspace-layout.toml` in the
@@ -119,6 +130,7 @@
 
 mod content;
 mod persist;
+mod tab_menu;
 mod tab_scroll;
 mod tabs;
 mod tiling;
@@ -139,6 +151,7 @@ pub use content::{
     Chrome, ChromeMessage, ConnState, Content, LiveGuard, LiveTracker, Tab, TabId, TabSignal,
 };
 use persist::{SavedLayout, SavedTab, WorkspaceStore};
+pub use tab_menu::{TabAction, TabMenu, TabMenuState};
 use tab_scroll::TabScroll;
 pub use tabs::Tile;
 use tabs::{DragOutcome, DropTarget, RENAME_INPUT_ID, TabDrag};
@@ -186,6 +199,9 @@ pub enum Event {
     ConnectRequested(QuickConnect),
     /// The connect prompt asks to open this saved session, likewise.
     OpenSession(SessionId),
+    /// An item of a tab's menu was chosen: the host carries out `action` on that tab. Close is
+    /// done by the workspace itself and never reported here.
+    TabAction { tab: TabId, action: TabAction },
 }
 
 /// A tab taken out of the workspace without being closed ([`Workspace::detach_tab`]).
@@ -260,6 +276,14 @@ pub enum Message {
     Chrome(ChromeMessage),
     /// The connect prompt (see the module docs).
     ConnectBar(connect_bar::Message),
+    /// A right press opened the menu of a tab; the point is relative to the tab.
+    TabMenu(TabId, Point),
+    /// The Menu key or Shift+F10 opened the menu of the tab that has keyboard focus.
+    TabMenuKey(TabId),
+    /// The open tab menu closed.
+    TabMenuClose,
+    /// An item of a tab's menu was chosen (see [`Event::TabAction`]).
+    TabAction(TabId, TabAction),
 }
 
 impl Message {
@@ -315,6 +339,7 @@ pub struct Workspace {
     drag: Option<TabDrag>,
     rename: Option<Rename>,
     prompt: Option<Prompt>,
+    tab_menu: TabMenu,
     events: Vec<Event>,
     persistence: Persistence,
     /// Whether this workspace may hold keyboard focus at all; false while a panel of its window
@@ -360,6 +385,7 @@ impl Workspace {
             drag: None,
             rename: None,
             prompt: None,
+            tab_menu: TabMenu::default(),
             events: Vec::new(),
             persistence: Persistence::default(),
             keyboard: true,
@@ -499,7 +525,7 @@ impl Workspace {
     /// than sent to a session.
     fn blocked_by_modal(message: &Message) -> bool {
         match message {
-            Message::Action(_) => true,
+            Message::Action(_) | Message::TabMenuKey(_) => true,
             Message::Terminal(message) => message.carries_user_input(),
             _ => false,
         }
@@ -572,6 +598,16 @@ impl Workspace {
         for tab in self.tiling.tabs_mut() {
             tab.set_signal(signal(tab.id()));
         }
+    }
+
+    /// The tab whose menu is open; the host answers with [`set_open_tab_menu`](Self::set_open_tab_menu).
+    pub fn open_tab_menu(&self) -> Option<TabId> {
+        self.tab_menu.tab()
+    }
+
+    /// Sets which actions the open tab menu allows (none open: nothing changes).
+    pub fn set_open_tab_menu(&mut self, allowed: TabMenuState) {
+        self.tab_menu.set_allowed(allowed);
     }
 
     /// Marks exactly the tabs in `members` as receiving lines from the send panel.
@@ -676,6 +712,9 @@ impl Workspace {
                 | Message::RenameInput(_)
                 | Message::Chrome(_)
                 | Message::ConnectBar(_)
+                | Message::TabMenu(..)
+                | Message::TabMenuKey(_)
+                | Message::TabMenuClose
         );
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
@@ -764,6 +803,16 @@ impl Workspace {
             Message::RemoteDisplay(message) => task = self.route_display(message),
             Message::Chrome(message) => task = self.route_chrome(&message),
             Message::ConnectBar(message) => self.route_prompt(message),
+            Message::TabMenu(tab, at) if self.contains_tab(tab) => self.tab_menu.open_at(tab, at),
+            Message::TabMenuKey(tab) if self.contains_tab(tab) => {
+                self.tab_menu.open_on_content(tab);
+            }
+            Message::TabMenu(..) | Message::TabMenuKey(_) => {}
+            Message::TabMenuClose => task = self.tab_menu.close(),
+            Message::TabAction(tab, TabAction::Close) => {
+                self.close_tab(tab);
+            }
+            Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -820,6 +869,13 @@ impl Workspace {
             .is_some_and(|drag| self.tiling.find_tab(drag.tab()).is_none())
         {
             self.drag = None;
+        }
+        if self
+            .tab_menu
+            .tab()
+            .is_some_and(|tab| self.tiling.find_tab(tab).is_none())
+        {
+            self.tab_menu.forget();
         }
         let focus = self.tiling.focus();
         // The prompt belongs to the focused tile; a tile that lost focus (or is gone) drops it.
@@ -1218,6 +1274,7 @@ impl Workspace {
                 .prompt
                 .as_ref()
                 .map(|prompt| (prompt.pane, &prompt.bar)),
+            menu: Some(&self.tab_menu),
         };
         // Always two children, so the grid keeps its widget state when the banner comes and
         // goes.
@@ -1564,6 +1621,211 @@ mod tests {
         workspace.set_tab_host_title(tab, None);
         assert_eq!(tab_of(&workspace, tab).host_title(), None);
         workspace.set_tab_host_title(TabId::test(u64::MAX), Some("none".to_owned()));
+    }
+
+    /// Sends `event` with the pointer at every spot of a sweep over the top of the window, where
+    /// the tab bar is, and returns the first published message `wanted` accepts.
+    fn pointer_on_bar(
+        workspace: &Workspace,
+        event: iced::Event,
+        wanted: impl Fn(&Message) -> bool,
+    ) -> Option<Message> {
+        use crate::dialogs::keys::harness::Ui;
+
+        let mut ui = Ui::new(workspace.view(TerminalTheme::default()));
+        for y in (0..44).step_by(3) {
+            for x in (0..900).step_by(8) {
+                let at = Point::new(x as f32, y as f32);
+                if let Some(found) = ui
+                    .send(std::slice::from_ref(&event), Some(at))
+                    .into_iter()
+                    .find(&wanted)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn button_press(button: mouse::Button) -> iced::Event {
+        iced::Event::Mouse(mouse::Event::ButtonPressed(button))
+    }
+
+    #[test]
+    fn a_right_press_on_any_tab_opens_its_menu_and_starts_no_drag() {
+        let mut workspace = empty();
+        let (first, second) = (open(&mut workspace, "a"), open(&mut workspace, "b"));
+        assert_eq!(workspace_active(&workspace), Some(second));
+
+        let press = pointer_on_bar(
+            &workspace,
+            button_press(mouse::Button::Right),
+            |m| matches!(m, Message::TabMenu(tab, _) if *tab == first),
+        )
+        .expect("a right press on the first tab asks for its menu");
+        send(&mut workspace, press);
+
+        assert_eq!(workspace.open_tab_menu(), Some(first));
+        assert!(workspace.drag.is_none(), "a right press is not a drag");
+        assert_eq!(workspace_active(&workspace), Some(second), "no tab switch");
+    }
+
+    fn workspace_active(workspace: &Workspace) -> Option<TabId> {
+        workspace.active_tab().map(Tab::id)
+    }
+
+    #[test]
+    fn a_left_press_still_starts_a_drag_and_a_middle_press_still_closes() {
+        let mut workspace = empty();
+        let (first, _second) = (open(&mut workspace, "a"), open(&mut workspace, "b"));
+
+        let left = pointer_on_bar(
+            &workspace,
+            button_press(mouse::Button::Left),
+            |m| matches!(m, Message::TabPressed(_, tab) if *tab == first),
+        )
+        .expect("a left press on the first tab");
+        send(&mut workspace, left);
+        assert!(workspace.drag.is_some());
+        assert_eq!(workspace.open_tab_menu(), None, "no menu from a left press");
+
+        let middle = pointer_on_bar(
+            &workspace,
+            button_press(mouse::Button::Middle),
+            |m| matches!(m, Message::CloseTab(tab) if *tab == first),
+        )
+        .expect("a middle press on the first tab");
+        send(&mut workspace, middle);
+        assert!(!workspace.contains_tab(first));
+    }
+
+    #[test]
+    fn a_menu_choice_is_reported_to_the_host_except_close_which_closes_the_tab() {
+        let mut workspace = empty();
+        let (first, second) = (open(&mut workspace, "a"), open(&mut workspace, "b"));
+
+        send(
+            &mut workspace,
+            Message::TabAction(first, TabAction::Disconnect),
+        );
+        assert_eq!(
+            workspace.take_events(),
+            [Event::TabAction {
+                tab: first,
+                action: TabAction::Disconnect
+            }]
+        );
+
+        send(&mut workspace, Message::TabAction(first, TabAction::Close));
+        let events = workspace.take_events();
+        assert_eq!(closed(&events), 1, "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::TabAction { .. })),
+            "Close is the workspace's own"
+        );
+        assert!(!workspace.contains_tab(first));
+        assert!(workspace.contains_tab(second));
+    }
+
+    #[test]
+    fn a_menu_of_a_tab_that_closes_goes_away_and_a_stale_request_opens_nothing() {
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        send(&mut workspace, Message::TabMenu(first, Point::ORIGIN));
+        assert_eq!(workspace.open_tab_menu(), Some(first));
+
+        workspace.close_tab(first);
+        assert_eq!(workspace.open_tab_menu(), None);
+
+        send(&mut workspace, Message::TabMenu(first, Point::ORIGIN));
+        send(&mut workspace, Message::TabMenuKey(first));
+        assert_eq!(workspace.open_tab_menu(), None);
+    }
+
+    fn shown_messages(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    #[test]
+    fn the_menu_key_and_shift_f10_open_the_menu_of_the_focused_tab_and_escape_closes_it() {
+        use crate::dialogs::keys::harness::{Ui, press};
+
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        let _second = open(&mut workspace, "b");
+        let key = TabMenu::key_id(first);
+
+        let mut ui = Ui::new(workspace.view(TerminalTheme::default()));
+        assert!(
+            ui.send(&[press(Named::ContextMenu, false)], None)
+                .is_empty(),
+            "no tab has focus yet"
+        );
+        ui.focus(key.clone());
+        for event in [
+            press(Named::ContextMenu, false),
+            test_support::key_press(Key::Named(Named::F10), Modifiers::SHIFT, None),
+        ] {
+            let opened = ui.send(&[event], None);
+            assert_eq!(
+                shown_messages(&opened),
+                [format!("{:?}", Message::TabMenuKey(first))]
+            );
+        }
+        drop(ui);
+
+        send(&mut workspace, Message::TabMenuKey(first));
+        assert_eq!(workspace.open_tab_menu(), Some(first));
+        let mut ui = Ui::new(workspace.view(TerminalTheme::default()));
+        let closed = ui.send(&[press(Named::Escape, false)], None);
+        assert_eq!(
+            shown_messages(&closed),
+            [format!("{:?}", Message::TabMenuClose)]
+        );
+    }
+
+    #[test]
+    fn only_an_enabled_item_can_be_chosen_from_the_keyboard() {
+        use crate::dialogs::keys::harness::{Ui, press};
+
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        send(&mut workspace, Message::TabMenuKey(first));
+        // The host allows nothing but Close, as for a tab with no session.
+        workspace.set_open_tab_menu(TabMenuState::default());
+
+        let mut ui = Ui::new(workspace.view(TerminalTheme::default()));
+        let mut published = Vec::new();
+        for named in [Named::ArrowDown, Named::ArrowUp, Named::Home, Named::End] {
+            published.extend(ui.send(&[press(named, false)], None));
+        }
+        assert!(
+            published.is_empty(),
+            "moving the highlight publishes nothing"
+        );
+        published.extend(ui.send(&[press(Named::Enter, false)], None));
+
+        assert_eq!(
+            shown_messages(&published),
+            [
+                format!("{:?}", Message::TabAction(first, TabAction::Close)),
+                format!("{:?}", Message::TabMenuClose),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_menu_choice_in_flight_under_a_modal_is_dropped_for_keys_only() {
+        let mut workspace = empty();
+        let first = open(&mut workspace, "a");
+        workspace.set_modal(true);
+
+        send(&mut workspace, Message::TabMenuKey(first));
+
+        assert_eq!(workspace.open_tab_menu(), None, "a key under a modal");
     }
 
     #[test]

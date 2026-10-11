@@ -26,6 +26,14 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 A tab is named after its session. Press Escape to cancel a drag
 
+## Tab menu
+
+Right-click any tab, not only the active one, to open its menu: **Disconnect**, **Reconnect**, **Properties** and **Close**. Items that do not apply are greyed out and say so: **Disconnect** is available while the tab is connecting or connected and **Reconnect** once it has ended, **Properties** only for a tab opened from a saved session (a quick connection is not a saved session), and **Close** always
+
+- **Properties** opens the [session properties window](sessions.md#create-and-edit-a-session), or brings it to the front when it is already open
+- **Reconnect** reads the saved session again, so edits made in its properties window apply on the next connect. A quick connection keeps the settings it was opened with. When the saved session was deleted, a notice says so and the tab reconnects with the settings it had
+- The menu works from the keyboard too: press F6 to leave the terminal, Tab to the tab, then the Menu key or Shift+F10. Up and Down move, Enter chooses and Escape closes it. In the terminal itself Shift+F10 still goes to the program
+
 When the program in a terminal sets its own window title, the tab shows it after the session name in a lighter style, for example `router - user@host:~`. The text is cut to fit the tab; hover over the tab to read all of it. These titles are never saved with the layout
 
 A tab in the background that rings the terminal bell shows a leading `!`. It goes away when you switch to the tab. There is no sound. A tab that is a target of [multi-session send](broadcast.md) shows a `»` after its title

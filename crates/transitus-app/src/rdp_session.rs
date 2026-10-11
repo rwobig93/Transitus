@@ -408,6 +408,9 @@ pub struct RdpSessions {
     tracker: Option<LiveTracker>,
     /// The channels the admin policy allows (7-4), as of the latest connect.
     gate: RdpChannelGate,
+    /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
+    proxy: ProxyMode,
+    locked_proxy: bool,
     /// Opens the chains of sessions behind jump hosts or proxies (set by the app).
     chains: Option<ChainSource>,
 }
@@ -440,6 +443,8 @@ impl Default for RdpSessions {
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
             gate: RdpChannelGate::default(),
+            proxy: ProxyMode::default(),
+            locked_proxy: false,
             chains: None,
         }
     }
@@ -523,8 +528,15 @@ impl RdpSessions {
         locked: &LockedFields,
     ) -> Option<Effects> {
         let target = self.saved_target(id, &effective.proxy, locked.proxy)?;
-        self.gate = effective.rdp_channels;
+        self.remember_policy(effective, locked);
         Some(self.ask_account(target, None, false))
+    }
+
+    /// Keeps the settings a connect reads, as of this connect.
+    fn remember_policy(&mut self, effective: &EffectiveSettings, locked: &LockedFields) {
+        self.gate = effective.rdp_channels;
+        self.proxy.clone_from(&effective.proxy);
+        self.locked_proxy = locked.proxy;
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.
@@ -535,6 +547,7 @@ impl RdpSessions {
     ) -> Option<Effects> {
         let target = RdpTarget::quick(request, &effective.proxy)?;
         self.gate = effective.rdp_channels;
+        self.proxy.clone_from(&effective.proxy);
         Some(self.ask_account(target, None, false))
     }
 
@@ -984,6 +997,27 @@ impl RdpSessions {
         }
     }
 
+    /// Asks for the account of tab `tab` again and connects it. A tab of a saved session reads
+    /// the session again, so edits made since the tab opened apply; a quick tab keeps its
+    /// target, and so does a tab whose session was deleted, with a notice.
+    fn reconnect(&mut self, tab: TabId) -> Effects {
+        let Some(entry) = self.entries.get(&tab) else {
+            return Effects::none();
+        };
+        let (target, force_password) = (entry.target.clone(), entry.auth_failed);
+        if let RdpKey::Saved(id) = target.key {
+            match self.saved_target(id, &self.proxy, self.locked_proxy) {
+                Some(saved) => return self.ask_account(saved, Some(tab), force_password),
+                // Without a data directory there is no store to have lost the session from.
+                None if self.data_dir.is_some() => self
+                    .prompts
+                    .notice(strings::TAB_MENU_SESSION_GONE.to_owned()),
+                None => {}
+            }
+        }
+        self.ask_account(Ok(target), Some(tab), force_password)
+    }
+
     /// Forgets the tab's session: its thread and connection end now.
     pub fn close(&mut self, tab: TabId) {
         self.entries.remove(&tab);
@@ -1045,14 +1079,7 @@ impl RdpSessions {
                 self.disconnect(tab);
                 Effects::none()
             }
-            Message::Bar(tab, BarAction::Reconnect) => match self.entries.get(&tab) {
-                Some(entry) => {
-                    let target = entry.target.clone();
-                    let force_password = entry.auth_failed;
-                    self.ask_account(Ok(target), Some(tab), force_password)
-                }
-                None => Effects::none(),
-            },
+            Message::Bar(tab, BarAction::Reconnect) => self.reconnect(tab),
             Message::Bar(_, BarAction::Sftp) => Effects::none(),
             Message::Tab(tab, action) => self.on_tab_action(tab, action),
             Message::ClipboardReceived {
@@ -1210,12 +1237,14 @@ impl RdpSessions {
                 Effects::task(read.unwrap_or_else(Task::none))
             }
             workspace::Event::LayoutRestored => {
+                self.remember_policy(effective, locked);
                 self.restore(window, &effective.proxy, locked.proxy, windows)
             }
             workspace::Event::TerminalResized { .. }
             | workspace::Event::TabDraggedOut { .. }
             | workspace::Event::ConnectRequested(_)
-            | workspace::Event::OpenSession(_) => Effects::none(),
+            | workspace::Event::OpenSession(_)
+            | workspace::Event::TabAction { .. } => Effects::none(),
         }
     }
 

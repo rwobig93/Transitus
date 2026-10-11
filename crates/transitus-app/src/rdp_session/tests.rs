@@ -667,6 +667,96 @@ fn a_manual_reconnect_asks_for_the_account_again_with_the_user_name_remembered()
     assert_eq!(tabs, 1);
 }
 
+/// A saved RDP session in a store under `dir`, and a registry that reads that store.
+fn stored_session(dir: &Path) -> (Session, TypedStore<Session>, RdpSessions) {
+    let session = saved(rdp(RdpSecurity::Nla, None));
+    let store = TypedStore::<Session>::open(dir, STORE_BACKUPS).expect("store");
+    store.save(&session).expect("save");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir, None, false);
+    (session, store, rdp)
+}
+
+/// Answers the account dialog a reconnect opened (only the password is typed again).
+fn finish_reconnect(rdp: &mut RdpSessions, windows: &mut WindowModes) {
+    let _ = rdp.update(
+        Message::Prompt(prompt::Message::Password("pw".into())),
+        windows,
+    );
+    let _ = rdp.update(Message::Prompt(prompt::Message::Submit), windows);
+    assert!(!rdp.has_prompt(), "the dialog closed");
+}
+
+#[test]
+fn a_manual_reconnect_reads_the_saved_session_again_so_edits_apply() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut session, store, mut rdp) = stored_session(dir.path());
+    let mut windows = windows();
+    let tab = connect(
+        &mut rdp,
+        &mut windows,
+        resolve(&session, &ProxyMode::System, false)
+            .expect("an RDP session")
+            .expect("connectable"),
+    );
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "win.example:3390");
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "new.example".into();
+        config.port = 3391;
+    }
+    store.save(&session).expect("edit");
+
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+    finish_reconnect(&mut rdp, &mut windows);
+
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "new.example:3391");
+}
+
+#[test]
+fn a_manual_reconnect_of_a_deleted_session_keeps_the_target_and_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (session, store, mut rdp) = stored_session(dir.path());
+    let mut windows = windows();
+    let tab = connect(
+        &mut rdp,
+        &mut windows,
+        resolve(&session, &ProxyMode::System, false)
+            .expect("an RDP session")
+            .expect("connectable"),
+    );
+    store.delete(session.id).expect("delete");
+
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+
+    // The notice comes first; dismissing it leaves the account dialog.
+    let _ = rdp.update(Message::Prompt(prompt::Message::Dismiss), &mut windows);
+    assert!(rdp.has_prompt(), "the notice was there, the dialog follows");
+    finish_reconnect(&mut rdp, &mut windows);
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "win.example:3390");
+}
+
+#[test]
+fn a_manual_reconnect_of_a_quick_tab_keeps_its_target_without_a_notice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, _, mut rdp) = stored_session(dir.path());
+    let mut windows = windows();
+    let request = QuickConnect {
+        protocol: QuickProtocol::Rdp,
+        username: None,
+        host: "quick.example".into(),
+        port: 3389,
+    };
+    let quick = RdpTarget::quick(&request, &ProxyMode::System)
+        .expect("RDP")
+        .expect("connectable");
+    let tab = connect(&mut rdp, &mut windows, quick);
+
+    let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
+
+    finish_reconnect(&mut rdp, &mut windows);
+    assert_eq!(rdp.entries[&tab].target.endpoint(), "quick.example:3389");
+}
+
 // ---- 7-12: smart card sign-in without NLA ----
 
 /// A saved session on a closed local port (the connection fails fast) redirecting a reader,
@@ -1287,13 +1377,23 @@ fn edit_credentials_and_any_retry_after_a_refused_sign_in_ask_for_the_password_a
     let mut vault = Vault::create(dir.path(), &kek).expect("vault");
     let entry = transitus_vault::VaultEntry::new(EntryKind::Password(Secret::new("pw".into())));
     vault.put_entry(&entry).expect("store the password");
+    // Saved, so the status bar's reconnect finds the session to read again.
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.credential = Some(entry.id);
+    }
     let mut rdp = RdpSessions::default();
     rdp.open_system(dir.path(), Some(Arc::new(Mutex::new(vault))), false);
     let mut windows = windows();
-    let target = RdpTarget {
-        credential: Some(entry.id),
-        ..local(target(RdpSecurity::Nla))
-    };
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let target = local(
+        resolve(&session, &ProxyMode::System, false)
+            .expect("an RDP session")
+            .expect("connectable"),
+    );
 
     let _ = rdp.ask_account(Ok(target), None, false);
     assert!(!asks_for_password(&rdp), "the vault has it");

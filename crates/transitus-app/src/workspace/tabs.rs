@@ -15,11 +15,14 @@ use iced::{Alignment, Border, Element, Length, Point, Size, Theme, border, windo
 
 use super::Message;
 use super::content::{Tab, TabId};
+use super::tab_menu::TabMenu;
 use super::tab_scroll::{CONTROLS_WIDTH, TabScroll, inset};
 use crate::strings;
 use crate::style;
 use crate::theme::{Derived, TabStatus};
 use crate::widgets::annotated::annotate;
+use crate::widgets::context_menu::context_menu;
+use crate::widgets::menu_key::menu_key;
 use crate::widgets::named_button::{ControlName, named_icon_button};
 use crate::widgets::selection_cue::{marked, underlined};
 
@@ -413,6 +416,8 @@ pub struct BarContext<'a> {
     pub hover_slot: Option<usize>,
     /// The label being edited in this tile, if it is being renamed.
     pub renaming: Option<&'a str>,
+    /// The tab menu; tabs have none when this is `None`.
+    pub menu: Option<&'a TabMenu>,
 }
 
 /// The tab bar of the tile `pane`: its label (when set or being edited) and its tabs.
@@ -482,7 +487,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .id(TabScroll::tab_id(tab.id()))
             .style(move |theme: &Theme| tab_style(theme, active, hovered));
 
-        let mut area = mouse_area(underlined(body, active))
+        let mut area = mouse_area(with_menu(tab.id(), underlined(body, active), ctx.menu))
             .on_press(Message::TabPressed(pane, tab.id()))
             .on_middle_press(Message::CloseTab(tab.id()));
         if ctx.dragging {
@@ -504,6 +509,23 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .padding([0, 2]),
         CONTROLS_WIDTH,
     )
+}
+
+/// The tab `id` wrapped in its menu: a right press opens it, and the tab is a focus stop whose
+/// Menu key or Shift+F10 opens it too.
+fn with_menu<'a>(
+    id: TabId,
+    tab: impl Into<Element<'a, Message>>,
+    menu: Option<&'a TabMenu>,
+) -> Element<'a, Message> {
+    let tab = menu_key(tab, Message::TabMenuKey(id)).id(TabMenu::key_id(id));
+    let Some(menu) = menu else {
+        return tab.into();
+    };
+    context_menu(tab, menu.entries(id), menu.state_for(id))
+        .on_open(move |at| Message::TabMenu(id, at))
+        .on_close(Message::TabMenuClose)
+        .into()
 }
 
 /// A glyph that marks a tab by shape: named to widget operations and, on hover, by a tip.
@@ -631,6 +653,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         crate::widgets::selection_cue::probe::cues(tab_bar(pane, &tile, &ctx))
     }
@@ -667,6 +690,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
 
         let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
@@ -696,6 +720,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
 
         let names = collect::<ControlName, Message>(tab_bar(pane, &tile, &ctx));
@@ -801,6 +826,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         collect::<ControlName, Message>(tab_bar(pane, tile, &ctx))
             .into_iter()
@@ -864,6 +890,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let plain = cues(tab_bar(pane, &tile, &ctx));
 
@@ -999,6 +1026,7 @@ mod tests {
             dragging: false,
             hover_slot: None,
             renaming: None,
+            menu: None,
         };
         let plain = cues(tab_bar(pane, &tile, &ctx));
 

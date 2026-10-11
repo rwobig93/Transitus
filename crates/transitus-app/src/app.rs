@@ -80,7 +80,7 @@ use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::{self, RdpSessions};
 use crate::session::bar_slot::BarSlot;
 use crate::session::sftp::SessionSftp;
-use crate::session::spec::SessionKey;
+use crate::session::spec::{SessionKey, saved_session_id};
 use crate::session::status_bar::BarAction;
 use crate::session::{self, Sessions};
 use crate::session_lock::{self, CredentialName, ManagerOpening, SessionLock, VaultAtStart};
@@ -88,12 +88,13 @@ use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
 use crate::theme::{self, ThemeCatalog};
 use crate::updates::{self, Updates};
+use crate::vnc::tab::VncTab;
 use crate::widgets::connect_bar::{self, ConnectBar, Placement};
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::terminal::{Fonts, SharedInputConfig, TerminalTheme};
 use crate::window_modes::{self, ModeDecision, WindowModes};
 use crate::windows::{self, WindowRole};
-use crate::workspace;
+use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
 /// Every event the app reacts to. See the module docs for how to add a variant.
 #[derive(Clone, Debug)]
@@ -674,7 +675,9 @@ impl App {
             Chord::ProfileEditors => self.route(Message::ProfileEditors(
                 profile_editors::Message::Open(profile_editors::ProfileType::Color),
             )),
-            Chord::Reconnect | Chord::Disconnect | Chord::Sftp => chord
+            Chord::Reconnect => self.active_tab_action(window, TabAction::Reconnect),
+            Chord::Disconnect => self.active_tab_action(window, TabAction::Disconnect),
+            Chord::Sftp => chord
                 .bar_action()
                 .and_then(|action| self.bar_message(window, action))
                 .map_or_else(Task::none, |message| self.route(message)),
@@ -737,7 +740,12 @@ impl App {
     /// The message of the status bar button `action` in `window`, when the bar of the session
     /// in its active tab offers that button right now.
     fn bar_message(&self, window: window::Id, action: BarAction) -> Option<Message> {
-        let tab = self.windows.workspace(window)?.active_tab()?.id();
+        self.status_bar_message(self.windows.workspace(window)?.active_tab()?.id(), action)
+    }
+
+    /// The message of the status bar button `action` of session tab `tab`, when the bar of its
+    /// terminal or RDP session offers that button right now.
+    fn status_bar_message(&self, tab: TabId, action: BarAction) -> Option<Message> {
         let sftp_open = self.session_sftp.is_open(tab);
         if self
             .sessions
@@ -750,6 +758,109 @@ impl App {
         } else {
             None
         }
+    }
+
+    /// The open tab `tab`, in whichever window it is.
+    fn find_tab(&self, tab: TabId) -> Option<&workspace::Tab> {
+        self.windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|candidate| candidate.id() == tab)
+    }
+
+    /// What the menu of tab `tab` offers now. Disconnect and Reconnect follow what the tab's
+    /// connection can do, as its bar does, so a tab with no session offers neither; Properties
+    /// needs a saved session, which a quick connection is not; Close is always there.
+    fn tab_menu_state(&self, tab: TabId) -> TabMenuState {
+        let Some(found) = self.find_tab(tab) else {
+            return TabMenuState::default();
+        };
+        let bars = |action| {
+            self.sessions.offered_actions(tab, false).contains(&action)
+                || self.rdp.offered_actions(tab).contains(&action)
+        };
+        let vnc = found.chrome_as::<VncTab>();
+        TabMenuState::default()
+            .allowing(
+                TabAction::Disconnect,
+                bars(BarAction::Disconnect) || vnc.is_some_and(VncTab::can_disconnect),
+            )
+            .allowing(
+                TabAction::Reconnect,
+                bars(BarAction::Reconnect) || vnc.is_some_and(VncTab::can_reconnect),
+            )
+            .allowing(
+                TabAction::Properties,
+                found.session().and_then(saved_session_id).is_some()
+                    && !matches!(found.content(), workspace::Content::Placeholder { .. }),
+            )
+    }
+
+    /// Runs `action` on the active tab of `window`, as its chord does.
+    fn active_tab_action(&mut self, window: window::Id, action: TabAction) -> Task<Message> {
+        let active = self
+            .windows
+            .workspace(window)
+            .and_then(workspace::Workspace::active_tab)
+            .map(workspace::Tab::id);
+        active.map_or_else(Task::none, |tab| self.tab_action(tab, action))
+    }
+
+    /// Carries out a tab menu action (or the chord of one) on tab `tab`, when the tab's menu
+    /// offers it now: a click that was already in flight when the tab changed does nothing.
+    fn tab_action(&mut self, tab: TabId, action: TabAction) -> Task<Message> {
+        if !self.tab_menu_state(tab).enabled(action) {
+            return Task::none();
+        }
+        match action {
+            // The way the tab's own close button closes it, so every session behind it ends.
+            TabAction::Close => self
+                .windows
+                .find_tab(tab)
+                .map_or_else(Task::none, |window| {
+                    self.route(Message::Windows(window_modes::Message::Workspace(
+                        window,
+                        workspace::Message::CloseTab(tab),
+                    )))
+                }),
+            TabAction::Properties => {
+                let saved = self
+                    .find_tab(tab)
+                    .and_then(workspace::Tab::session)
+                    .and_then(saved_session_id);
+                saved.map_or_else(Task::none, |id| {
+                    self.session_tree_action_from(session_tree::Action::Edit(id), Initiator::User)
+                })
+            }
+            TabAction::Disconnect | TabAction::Reconnect => {
+                let button = if action == TabAction::Reconnect {
+                    BarAction::Reconnect
+                } else {
+                    BarAction::Disconnect
+                };
+                match self.status_bar_message(tab, button) {
+                    Some(message) => self.route(message),
+                    None => self.vnc_connection_action(tab, action),
+                }
+            }
+        }
+    }
+
+    /// Ends or restarts the connection of VNC tab `tab`, which has no status bar button.
+    fn vnc_connection_action(&mut self, tab: TabId, action: TabAction) -> Task<Message> {
+        if action == TabAction::Disconnect {
+            if let Some((_, vnc)) = self.windows.display_tab_mut::<VncTab>(tab) {
+                vnc.disconnect();
+            }
+            return Task::none();
+        }
+        let sessions = &self.sessions;
+        let chains = |username: &str| sessions.chain_connector(username);
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
+        if let Some(notice) = self.vnc.reconnect(tab, &env, &mut self.windows) {
+            self.sessions.notify(notice);
+        }
+        Task::none()
     }
 
     /// Starts or stops the local API server for the settings and the policy (8-3); a server
@@ -861,8 +972,9 @@ impl App {
     }
 
     /// Gives every window's tabs the state of their terminal or RDP session and whether a
-    /// prompt waits on them, for their status marks (VNC tabs track their own). Any message
-    /// may change a connection or open or answer a prompt.
+    /// prompt waits on them, for their status marks (VNC tabs track their own), and the open
+    /// tab menu what its items allow. Any message may change a connection or open or answer a
+    /// prompt.
     fn refresh_tab_status(&mut self) {
         let mut waiting = self.sessions.tabs_waiting();
         waiting.extend(self.rdp.tabs_waiting());
@@ -879,6 +991,18 @@ impl App {
         for id in windows {
             if let Some(workspace) = self.windows.workspace_mut(id) {
                 workspace.set_tab_signals(signal);
+            }
+        }
+        let menus: Vec<_> = self
+            .windows
+            .workspaces()
+            .filter_map(|(id, workspace)| {
+                Some((id, self.tab_menu_state(workspace.open_tab_menu()?)))
+            })
+            .collect();
+        for (id, state) in menus {
+            if let Some(workspace) = self.windows.workspace_mut(id) {
+                workspace.set_open_tab_menu(state);
             }
         }
     }
@@ -947,6 +1071,11 @@ impl App {
             };
             if let Some(action) = action {
                 tasks.push(self.unlock_or_session_tree_action(action));
+                continue;
+            }
+            // A tab's menu: the protocol modules do not see it.
+            if let workspace::Event::TabAction { tab, action } = &event {
+                tasks.push(self.tab_action(*tab, *action));
                 continue;
             }
             if let workspace::Event::TabClosed { tab, .. } = &event {
@@ -2334,6 +2463,229 @@ mod tests {
                 0,
                 "{chord:?}: no session, no task"
             );
+        }
+    }
+
+    // ---- Tab context menu (18-25) ----
+
+    /// Launches an in-memory transport per connection, which connects at once.
+    struct Linked;
+
+    impl crate::session::transports::Connector for Linked {
+        fn launch(
+            &self,
+            _spec: &crate::session::spec::ConnectSpec,
+            _cols: u16,
+            _rows: u16,
+        ) -> Result<crate::session::transports::Launch, String> {
+            Ok(crate::session::transports::Launch::spawn(
+                crate::session::test_support::RecordingTransport::new(),
+                transitus_proto::transport::ConnectTarget::new("test"),
+                transitus_proto::lifecycle::ReconnectPolicy::default(),
+                None,
+            ))
+        }
+    }
+
+    /// An app whose terminal sessions connect to an in-memory transport, with properties
+    /// windows that read the store in `dir`.
+    fn app_with_links(dir: &tempfile::TempDir) -> App {
+        let mut app = app_with_editors(dir);
+        app.sessions =
+            Sessions::new(app.escape_policy.clone()).with_connector(Box::new(Linked), None);
+        app.sessions.set_tracker(app.windows.live_tracker().clone());
+        app.sessions.collect_pumps();
+        app.sessions.set_data_dir(dir.path());
+        app
+    }
+
+    fn telnet_session(dir: &tempfile::TempDir) -> SessionId {
+        use transitus_core::model::{
+            FolderId, ProtocolConfig, Session, TelnetSessionConfig, TerminalSettings,
+        };
+
+        let session = Session {
+            id: SessionId::random(),
+            name: "switch".into(),
+            folder: FolderId::random(),
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
+                host: "switch.lan".into(),
+                port: 23,
+                terminal_type: "vt100".into(),
+                credential: None,
+                proxy: None,
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
+        };
+        transitus_core::storage::TypedStore::<Session>::open(dir.path(), 5)
+            .expect("store")
+            .save(&session)
+            .expect("save");
+        session.id
+    }
+
+    fn quick_telnet(app: &mut App, port: u16) -> TabId {
+        let before: Vec<_> = app.sessions.tabs().collect();
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                username: None,
+                host: "switch".into(),
+                port,
+            },
+        ));
+        app.sessions
+            .tabs()
+            .find(|tab| !before.contains(tab))
+            .expect("a session tab opened")
+    }
+
+    /// Delivers the sessions' pump events until `tab` is connected.
+    async fn connected(app: &mut App, tab: TabId) {
+        crate::session::test_support::bounded(async {
+            while !app.sessions.is_connected(tab) {
+                for message in app.sessions.take_ready_pump_events() {
+                    let _ = app.update(Message::Session(message));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
+    fn offers(app: &App, tab: TabId) -> [bool; 4] {
+        TabAction::ALL.map(|action| app.tab_menu_state(tab).enabled(action))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_menu_of_a_tab_offers_what_its_connection_and_session_allow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let saved = telnet_session(&dir);
+        let plain = app
+            .windows
+            .workspace(main)
+            .and_then(workspace::Workspace::active_tab)
+            .map(workspace::Tab::id)
+            .expect("the first tab");
+        let quick = quick_telnet(&mut app, 23);
+        let _ = app.session_tree_action(session_tree::Action::Connect(saved));
+        let linked = app.sessions.tabs().last().expect("the saved session's tab");
+        let placeholder = app.windows.workspace_mut(main).expect("main").open_content(
+            "gone",
+            Some(crate::vnc::VncKey::Saved(saved).to_string()),
+            workspace::Content::Placeholder { kind: "x".into() },
+        );
+        connected(&mut app, quick).await;
+        connected(&mut app, linked).await;
+
+        // [Disconnect, Reconnect, Properties, Close]
+        assert_eq!(
+            offers(&app, plain),
+            [false, false, false, true],
+            "no session"
+        );
+        assert_eq!(offers(&app, placeholder), [false, false, false, true]);
+        assert_eq!(
+            offers(&app, TabId::test(u64::MAX)),
+            [false, false, false, true]
+        );
+        assert_eq!(
+            offers(&app, quick),
+            [true, false, false, true],
+            "connected, and a quick connection is not saved"
+        );
+        assert_eq!(offers(&app, linked), [true, false, true, true]);
+
+        app.sessions.disconnect(quick);
+        assert_eq!(offers(&app, quick), [false, true, false, true], "ended");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_menu_acts_on_its_own_tab_and_not_on_the_active_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let first = quick_telnet(&mut app, 23);
+        let active = quick_telnet(&mut app, 24);
+        connected(&mut app, first).await;
+        connected(&mut app, active).await;
+        let main = app.windows.main_window();
+        assert_eq!(
+            app.windows
+                .workspace(main)
+                .and_then(workspace::Workspace::active_tab)
+                .map(workspace::Tab::id),
+            Some(active)
+        );
+
+        // The item as the tab bar's menu publishes it, through the workspace and its events.
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            workspace::Message::TabAction(first, TabAction::Disconnect),
+        )));
+
+        assert!(!app.sessions.is_connected(first));
+        assert!(app.sessions.is_connected(active), "the active tab stays");
+        assert!(offers(&app, first)[1], "Reconnect is on once it ended");
+
+        let stale = app.tab_action(active, TabAction::Reconnect);
+        assert_eq!(stale.units(), 0, "a connected tab has nothing to reconnect");
+        assert!(app.sessions.is_connected(active));
+
+        let _ = app.tab_action(first, TabAction::Reconnect);
+        connected(&mut app, first).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_menu_chords_act_on_the_active_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let first = quick_telnet(&mut app, 23);
+        let active = quick_telnet(&mut app, 24);
+        connected(&mut app, first).await;
+        connected(&mut app, active).await;
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::Disconnect));
+
+        assert!(!app.sessions.is_connected(active));
+        assert!(app.sessions.is_connected(first));
+
+        let _ = app.update(Message::Chrome(Some(main), Chord::Reconnect));
+        connected(&mut app, active).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn properties_opens_the_window_of_a_saved_tab_and_close_ends_any_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let saved = telnet_session(&dir);
+        let quick = quick_telnet(&mut app, 23);
+        let _ = app.session_tree_action(session_tree::Action::Connect(saved));
+        let linked = app.sessions.tabs().last().expect("the saved session's tab");
+        connected(&mut app, linked).await;
+
+        let _ = app.tab_action(quick, TabAction::Properties);
+        assert!(properties_windows(&app).is_empty(), "a quick tab has none");
+
+        let _ = app.tab_action(linked, TabAction::Properties);
+        let opened = properties_windows(&app);
+        assert_eq!(opened.len(), 1);
+        assert_eq!(
+            app.session_editors.window_for(saved),
+            opened.first().copied()
+        );
+        let _ = app.tab_action(linked, TabAction::Properties);
+        assert_eq!(properties_windows(&app), opened, "the open one is reused");
+
+        for tab in [quick, linked] {
+            let _ = app.tab_action(tab, TabAction::Close);
+            assert!(app.find_tab(tab).is_none());
+            assert!(app.sessions.state(tab).is_none(), "its session is gone");
         }
     }
 

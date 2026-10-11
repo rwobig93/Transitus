@@ -8,6 +8,7 @@ pub mod key_button;
 pub mod key_check;
 pub mod key_hook;
 pub mod key_select;
+pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
 pub mod remote_display;

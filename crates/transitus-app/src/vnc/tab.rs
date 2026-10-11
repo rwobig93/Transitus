@@ -410,6 +410,43 @@ impl VncTab {
         }
     }
 
+    /// Starts a new connection, as the bar's Reconnect does. A password typed into the tab's
+    /// field is used for it.
+    pub fn reconnect(&mut self) {
+        if !self.draft.is_empty() {
+            self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
+            self.draft = Zeroizing::new(String::new());
+        }
+        self.connect();
+    }
+
+    /// Whether the connection has ended or never started, so a new one can be made.
+    pub fn can_reconnect(&self) -> bool {
+        matches!(self.state, TabState::Idle | TabState::Closed { .. })
+    }
+
+    /// Whether there is a connection, or an attempt, to end.
+    pub fn can_disconnect(&self) -> bool {
+        matches!(
+            self.state,
+            TabState::Connecting | TabState::Connected | TabState::Reconnecting { .. }
+        )
+    }
+
+    /// Connects the way `recipe` says from the next connect on (a saved session read again).
+    /// The tab's display follows a changed scaling, and view-only follows the saved setting
+    /// only when that changed, so the bar's toggle is not undone by an unrelated edit.
+    pub fn use_recipe(&mut self, recipe: Arc<Recipe>, display: &mut RemoteDisplay) {
+        let (before, after) = (&self.recipe.target.settings, &recipe.target.settings);
+        if before.view_only != after.view_only {
+            self.view_only = after.view_only;
+        }
+        if before.scale != after.scale {
+            display.set_scale_mode(scale_mode(after.scale));
+        }
+        self.recipe = recipe;
+    }
+
     fn handle(&self) -> Option<&SessionHandle> {
         self.live.as_ref().map(|live| &live.handle)
     }
@@ -618,13 +655,7 @@ impl VncTab {
             return Task::none();
         }
         match message.action {
-            Action::Reconnect => {
-                if !self.draft.is_empty() {
-                    self.typed = Some(Zeroizing::new(self.draft.as_bytes().to_vec()));
-                    self.draft = Zeroizing::new(String::new());
-                }
-                self.connect();
-            }
+            Action::Reconnect => self.reconnect(),
             Action::Disconnect => {
                 if let Some(handle) = self.handle() {
                     handle.close();

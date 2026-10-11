@@ -41,7 +41,7 @@ To keep your settings out of the way while developing, put an empty file named `
 
 - Rust through [rustup](https://rustup.rs/), with the MSVC target (the default)
 - Visual Studio Build Tools with the C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), for the C and C++ dependencies. The workload's recommended Windows SDK provides `rc.exe`, which `crates/transitus-app/build.rs` needs to embed the application icon in `transitus.exe` (the GNU toolchain needs `windres` and `ar` instead)
-- Packaging only: the .NET SDK and WiX v5 (`dotnet tool install --global wix`) for the MSI, and `git-cliff` for release notes. [Windows runner setup](windows-runner.md) installs all of them and the pinned versions with one script, [`scripts/setup-windows-runner.ps1`](../../scripts/setup-windows-runner.ps1)
+- Packaging only: the .NET SDK, WiX v5 (`dotnet tool install --global wix --version 5.0.2`) and its UI extension for the installer wizard (`wix extension add -g WixToolset.UI.wixext/5.0.2`) for the MSI, and `git-cliff` for release notes. [Windows runner setup](windows-runner.md) installs all of them and the pinned versions with one script, [`scripts/setup-windows-runner.ps1`](../../scripts/setup-windows-runner.ps1)
 
 ### Linux
 
@@ -152,7 +152,7 @@ Module-level docs explain each crate's contract; the [architecture](architecture
 
 | Kind | Output | Builds on |
 | --- | --- | --- |
-| `msi` | Windows installer, per-user by default, per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""` | Windows, WiX v5 |
+| `msi` | Windows installer with a wizard, per-user by default, per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""`; checked with `wix msi validate` | Windows, WiX v5 and `WixToolset.UI.wixext` |
 | `zip` | Windows portable archive | Windows |
 | `deb` | Debian or Ubuntu package | Linux, `cargo-deb` |
 | `appimage` | AppImage | Linux, `linuxdeploy` and `appimagetool` |

@@ -17,6 +17,11 @@ this script, updates it through the real updater (msiexec started by the app, th
 of 15-5), checks the version, the msiexec result and the relaunch, and ALWAYS uninstalls it again,
 even on failure. It refuses to run when any Transitus MSI is already installed, and never installs
 per machine. Do not use -Msi on a machine whose own Transitus install you care about.
+The installer choices ride along: the OLD MSI is installed with SC_DESKTOP=1 SC_STARTMENU=0
+START_AT_SIGNIN=1 and the real update must keep the desktop shortcut and the sign-in Run value
+without a Start menu shortcut; a second install with the defaults is then updated by msiexec with
+the updater's own arguments plus SC_DESKTOP=1 SC_STARTMENU=0, which must win over the remembered
+choices. Each uninstall must remove the shortcuts, the Run value and the remembered choices.
 
 The hooks builds only talk to the loopback server and trust only the generated test key; nothing
 here touches packaging/keys. The app runs with APPDATA and LOCALAPPDATA pointed at the temp
@@ -121,6 +126,9 @@ try {
 		if ($Msi) {
 			$msiCase = [MsiCase]::new($work, $LogDir, $OldVersion, $NewVersion, $MsiInstallDir)
 			if (-not $msiCase.Run()) {
+				$failed = $true
+			}
+			if (-not [ShortcutCase]::new($msiCase).Run()) {
 				$failed = $true
 			}
 		}
@@ -341,6 +349,14 @@ class MsiCase {
 		return $codes
 	}
 
+	# The OLD and the NEW MSI built by run.sh.
+	[string[]] Packages() {
+		$oldMsi = (Get-ChildItem (Join-Path $this.Work "dist-$($this.OldVersion)") -Filter "transitus-$($this.OldVersion)-windows-*.msi").FullName
+		$newMsi = (Get-ChildItem (Join-Path $this.Work "release-dist") -Filter "transitus-$($this.NewVersion)-windows-*.msi").FullName
+		[Assert]::True(([bool]$oldMsi -and [bool]$newMsi), "the old and new MSI were not built")
+		return @($oldMsi, $newMsi)
+	}
+
 	[void] MsiExec([string[]]$arguments, [string]$what) {
 		$process = Start-Process -FilePath "msiexec.exe" -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
 		if ($process.ExitCode -notin 0, 3010) {
@@ -435,16 +451,15 @@ public static class UpdateE2eToken {
 				[Assert]::True(-not (Test-Path $this.DefaultDir()), "the default install folder $($this.DefaultDir()) already exists")
 				[Assert]::Equal($this.RememberedFolder(), "", "remembered folder before the install")
 			}
-			$oldMsi = (Get-ChildItem (Join-Path $this.Work "dist-$($this.OldVersion)") -Filter "transitus-$($this.OldVersion)-windows-*.msi").FullName
-			$newMsi = (Get-ChildItem (Join-Path $this.Work "release-dist") -Filter "transitus-$($this.NewVersion)-windows-*.msi").FullName
-			[Assert]::True(([bool]$oldMsi -and [bool]$newMsi), "the old and new MSI were not built")
+			$oldMsi = $this.Packages()[0]
 
 			$installed = $true
-			$installArguments = @("/i", "`"$oldMsi`"", "/qn", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "/l*v", "`"$(Join-Path $this.LogDir 'msi-install-old.log')`"")
+			$installArguments = @("/i", "`"$oldMsi`"", "/qn", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "/l*v", "`"$(Join-Path $this.LogDir 'msi-install-old.log')`"") + [ShortcutCase]::Chosen
 			if ($this.InstallDir) {
 				$installArguments += "APPLICATIONFOLDER=`"$($this.InstallDir)`""
 			}
 			$this.MsiExec($installArguments, "installing the old MSI")
+			[ShortcutCase]::Expect($false, $true, $true, "after the install")
 			$products = $this.Products()
 			[Assert]::Equal($products.Count, 1, "registered Transitus products after the install")
 			$this.ProductCode = $products[0]
@@ -491,6 +506,7 @@ public static class UpdateE2eToken {
 			}
 			[Assert]::True($arrived, "msiexec did not finish within 5 minutes")
 			$this.CheckInstalledNew()
+			[ShortcutCase]::Expect($false, $true, $true, "after the update")
 		} catch {
 			[Logger]::Log("FAIL msi: $($PSItem.ToString())", "Red")
 			return $false
@@ -576,6 +592,106 @@ public static class UpdateE2eToken {
 			[Logger]::Log("FAIL msi: the uninstall left $($this.InstallDir) or the remembered folder value (HKCU:\Software\Transitus) behind", "Red")
 			$this.Leftovers = $true
 		}
+		try {
+			[ShortcutCase]::ExpectRemoved("after the uninstall")
+		} catch {
+			[Logger]::Log("FAIL msi: $($PSItem.ToString())", "Red")
+			$this.Leftovers = $true
+		}
+	}
+}
+
+# The installer choices per user (18-3): the Start menu and desktop shortcuts, the sign-in Run value
+# and the HKCU:\Software\Transitus values that remember them for the next install. MsiCase installs
+# with Chosen and checks that the real update keeps them; Run checks the defaults and that a
+# property given on the update command line wins over the remembered value.
+class ShortcutCase {
+	[MsiCase]$Msi
+
+	static [string[]]$Chosen = @("SC_DESKTOP=1", "SC_STARTMENU=0", "START_AT_SIGNIN=1")
+	# What crates/transitus-update/src/install/msi.rs passes to msiexec for a per-user update.
+	static [string[]]$UpdaterArguments = @("/passive", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1")
+	static [string[]]$Remembered = @("StartMenuShortcut", "DesktopShortcut", "StartAtSignIn", "LaunchAfterInstall")
+
+	ShortcutCase([MsiCase]$msi) {
+		$this.Msi = $msi
+	}
+
+	static [string] StartMenuLink() {
+		return (Join-Path ([Environment]::GetFolderPath("Programs")) "Transitus.lnk")
+	}
+
+	static [string] DesktopLink() {
+		return (Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "Transitus.lnk")
+	}
+
+	static [string] RunValue() {
+		$run = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+		return [string]$run.Transitus
+	}
+
+	static [string] RememberedValue([string]$name) {
+		$key = Get-ItemProperty -Path "HKCU:\Software\Transitus" -ErrorAction SilentlyContinue
+		return [string]$key.$name
+	}
+
+	static [string] Flag([bool]$on) {
+		if ($on) {
+			return "1"
+		}
+		return "0"
+	}
+
+	# The shortcuts and the Run value exist exactly for the choices that are on, and the
+	# remembered values say so.
+	static [void] Expect([bool]$startMenu, [bool]$desktop, [bool]$signIn, [string]$when) {
+		[Assert]::Equal((Test-Path ([ShortcutCase]::StartMenuLink())), $startMenu, "Start menu shortcut $([ShortcutCase]::StartMenuLink()) $when")
+		[Assert]::Equal((Test-Path ([ShortcutCase]::DesktopLink())), $desktop, "desktop shortcut $([ShortcutCase]::DesktopLink()) $when")
+		[Assert]::Equal([bool][ShortcutCase]::RunValue(), $signIn, "sign-in Run value $when")
+		[Assert]::Equal([ShortcutCase]::RememberedValue("StartMenuShortcut"), [ShortcutCase]::Flag($startMenu), "remembered StartMenuShortcut $when")
+		[Assert]::Equal([ShortcutCase]::RememberedValue("DesktopShortcut"), [ShortcutCase]::Flag($desktop), "remembered DesktopShortcut $when")
+		[Assert]::Equal([ShortcutCase]::RememberedValue("StartAtSignIn"), [ShortcutCase]::Flag($signIn), "remembered StartAtSignIn $when")
+	}
+
+	static [void] ExpectRemoved([string]$when) {
+		[Assert]::True(-not (Test-Path ([ShortcutCase]::StartMenuLink())), "the Start menu shortcut is left $when")
+		[Assert]::True(-not (Test-Path ([ShortcutCase]::DesktopLink())), "the desktop shortcut is left $when")
+		[Assert]::Equal([ShortcutCase]::RunValue(), "", "sign-in Run value $when")
+		foreach ($name in [ShortcutCase]::Remembered) {
+			[Assert]::Equal([ShortcutCase]::RememberedValue($name), "", "remembered $name $when")
+		}
+	}
+
+	[bool] Run() {
+		[Logger]::Log("per-user MSI choices: default install, then an update that overrides them", "Cyan")
+		$installed = $false
+		try {
+			if ($this.Msi.Products().Count -gt 0) {
+				throw "a Transitus MSI is still installed; the choices case only runs where none is"
+			}
+			$packages = $this.Msi.Packages()
+
+			$installed = $true
+			$this.Msi.MsiExec(@("/i", "`"$($packages[0])`"", "/qn", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "/l*v", "`"$(Join-Path $this.Msi.LogDir 'msi-choices-install.log')`""), "installing the old MSI with the default choices")
+			[ShortcutCase]::Expect($true, $false, $false, "after a default install")
+			[Assert]::Equal([ShortcutCase]::RememberedValue("LaunchAfterInstall"), "1", "remembered LaunchAfterInstall after a default install")
+
+			$update = @("/i", "`"$($packages[1])`"") + [ShortcutCase]::UpdaterArguments + @("SC_DESKTOP=1", "SC_STARTMENU=0", "/l*v", "`"$(Join-Path $this.Msi.LogDir 'msi-choices-update.log')`"")
+			$this.Msi.MsiExec($update, "updating with SC_DESKTOP=1 SC_STARTMENU=0")
+			[ShortcutCase]::Expect($false, $true, $false, "after an update with SC_DESKTOP=1 SC_STARTMENU=0")
+		} catch {
+			[Logger]::Log("FAIL msi choices: $($PSItem.ToString())", "Red")
+			return $false
+		} finally {
+			if ($installed) {
+				$this.Msi.Uninstall()
+			}
+		}
+		if ($this.Msi.Leftovers) {
+			return $false
+		}
+		[Logger]::Log("PASS msi choices", "Green")
+		return $true
 	}
 }
 #endregion

@@ -6,7 +6,7 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, RDP or
 
 ## Quickstart: connect over SSH
 
-1. In the Sessions panel on the left, choose **New session**. With a folder selected the session goes into it, otherwise it goes to the top level
+1. In the Sessions panel on the left, choose the **New session** icon button (the plus) in the button row at the top. With a folder selected the session goes into it, otherwise it goes to the top level
 2. Enter a name, a host and choose **SSH** as the protocol. The port starts at 22
 3. Choose **Save**
 4. Double-click the session in the tree. A tab opens and asks for your user name
@@ -74,7 +74,7 @@ An administrator policy can lock the connect-through choice (when it manages the
 
 ## Open, reconnect and close
 
-- Double-click a session, choose **Connect** in its menu, or select several sessions and choose **Connect selected (N)**
+- Double-click a session, choose **Connect** in its menu, or select several sessions and press Enter
 - Each connection opens in its own tab. In [Session list mode](window-modes.md) it opens in its own window
 - **Disconnect** ends the connection and keeps the tab and its scrollback. **Reconnect** starts a new connection in the same tab and reads the saved session again, so edits made in its properties window apply on Reconnect. Both are also in the [tab menu](tiling.md#tab-menu)
 - SSH and Telnet do not reconnect by themselves, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged

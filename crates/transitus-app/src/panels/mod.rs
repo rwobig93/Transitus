@@ -242,6 +242,17 @@ pub trait PanelHost<M: 'static>: Any {
     fn keeps_open(&self) -> bool {
         false
     }
+
+    /// The panel draws its own pin button in its content, so the dock header leaves it out.
+    /// Such a panel is told the dock's pinned state through [`pinned_changed`](Self::pinned_changed)
+    /// and asks for a change with [`Message::TogglePinned`].
+    fn owns_pin(&self) -> bool {
+        false
+    }
+
+    /// The dock's pinned state of a panel that [owns its pin](Self::owns_pin): called on every
+    /// [`Panels::sync`], including the first one after the saved layout was applied.
+    fn pinned_changed(&mut self, _pinned: bool) {}
 }
 
 /// Why [`Panels::register`] refused a panel.
@@ -486,8 +497,17 @@ impl<M: Send + 'static> Panels<M> {
                 .is_some_and(|host| host.keeps_open())
     }
 
-    /// Sends the visibility and focus hooks for whatever changed since the last call.
+    /// Tells every panel that owns its pin button the dock's pinned state.
+    fn sync_pins(&mut self) {
+        for host in self.hosts.iter_mut().filter(|host| host.owns_pin()) {
+            host.pinned_changed(self.dock.is_pinned(&host.id()));
+        }
+    }
+
+    /// Sends the pinned state, then the visibility and focus hooks for whatever changed since
+    /// the last call.
     pub fn sync(&mut self) -> Task<M> {
+        self.sync_pins();
         let visible = self.dock.visible_panels();
         let focus = self.dock.focus().cloned();
         let mut events: Vec<(PanelId, Event)> = Vec::new();
@@ -778,6 +798,65 @@ mod tests {
 
     fn log(panels: &Panels<()>, name: &str) -> Vec<String> {
         panels.host::<Stub>(&id(name)).expect("stub").log.clone()
+    }
+
+    /// A panel that draws its own pin and remembers the pinned state it was told.
+    struct PinOwner {
+        id: &'static str,
+        owns: bool,
+        told: Option<bool>,
+    }
+
+    impl PanelHost<()> for PinOwner {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.id)
+        }
+        fn title(&self) -> &str {
+            self.id
+        }
+        fn icon(&self) -> &str {
+            "P"
+        }
+        fn slots(&self) -> &[Slot] {
+            &[Slot::Left]
+        }
+        fn view(&self) -> Element<'_, ()> {
+            space::horizontal().into()
+        }
+        fn owns_pin(&self) -> bool {
+            self.owns
+        }
+        fn pinned_changed(&mut self, pinned: bool) {
+            self.told = Some(pinned);
+        }
+    }
+
+    #[test]
+    fn a_panel_that_owns_its_pin_is_told_the_dock_state_after_every_change() {
+        let mut panels = Panels::<()>::default();
+        for (name, owns) in [("owner", true), ("plain", false)] {
+            let host = PinOwner {
+                id: name,
+                owns,
+                told: None,
+            };
+            panels.register(host, Slot::Left).expect("register");
+        }
+        let told =
+            |panels: &Panels<()>, name: &str| panels.host::<PinOwner>(&id(name)).unwrap().told;
+
+        let _ = panels.sync();
+        assert_eq!(told(&panels, "owner"), Some(true));
+        assert_eq!(
+            told(&panels, "plain"),
+            None,
+            "a panel without the pin is not told"
+        );
+
+        let _ = panels.update(Message::TogglePinned(id("owner")));
+        assert_eq!(told(&panels, "owner"), Some(false));
+        let _ = panels.update(Message::TogglePinned(id("owner")));
+        assert_eq!(told(&panels, "owner"), Some(true));
     }
 
     fn press(key: Key, modifiers: Modifiers) -> keyboard::Event {

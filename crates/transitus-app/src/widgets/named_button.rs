@@ -368,7 +368,6 @@ pub fn named_icon_button<'a, Message: Clone + 'a>(
 }
 
 /// Like [`named_icon_button`], with the face drawn from the bundled icon font.
-#[allow(dead_code, reason = "the controls that use it are added separately")]
 pub fn named_icon<'a, Message: Clone + 'a>(
     icon: Icon,
     name: &'a str,

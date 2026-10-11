@@ -606,10 +606,6 @@ pub const TREE_NEW_FOLDER: &str = "New folder";
 pub const TREE_NEW_SESSION: &str = "New session";
 pub const TREE_EXPAND_ALL: &str = "Expand all";
 pub const TREE_COLLAPSE_ALL: &str = "Collapse all";
-pub const TREE_MOVE_UP: &str = "Move up";
-pub const TREE_MOVE_UP_ICON: &str = "^";
-pub const TREE_MOVE_DOWN: &str = "Move down";
-pub const TREE_MOVE_DOWN_ICON: &str = "v";
 pub const TREE_SEARCH_PLACEHOLDER: &str = "Search name, host or tag";
 pub const TREE_CLEAR_SEARCH: &str = "Clear";
 pub const TREE_NAME_PLACEHOLDER: &str = "Name";
@@ -629,13 +625,11 @@ pub const TREE_DELETE_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
 
-pub fn connect_selected(count: usize) -> String {
-    if count == 0 {
-        "Connect selected".to_owned()
-    } else {
-        format!("Connect selected ({count})")
-    }
-}
+// Session panel header (19-6)
+/// The name of the header's pin button while the panel is auto-hidden.
+pub const SESSION_HEADER_PIN: &str = "Pin panel";
+/// The name of the header's pin button while the panel is pinned.
+pub const SESSION_HEADER_UNPIN: &str = "Unpin panel (auto-hide)";
 
 pub const fn menu_label(command: MenuCommand) -> &'static str {
     match command {
@@ -3696,7 +3690,6 @@ pub const UPDATE_FEEDBACK_OPEN_FAILED: &str = "Transitus could not open that";
 
 // Disabled reasons (18-12)
 pub const SEND_DISABLED_NO_TARGETS: &str = "Select at least one session tab to send to";
-pub const CONNECT_DISABLED_NO_SELECTION: &str = "Select a session to connect";
 
 // RDP tab failure view (18-6)
 pub const AUTH_FAILED_REASON: &str = "the sign-in was refused";

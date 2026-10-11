@@ -160,13 +160,18 @@ impl<M: Clone + Send + 'static> Panels<M> {
             } else {
                 strings::PANEL_HIDE
             };
-            vec![
+            let pin = (!host.owns_pin()).then(|| {
                 pin_button(
                     self.dock.is_pinned(&id),
                     wrap(Message::TogglePinned(id.clone())),
-                ),
-                header_button(close_label, wrap(Message::ToggleCollapsed(id))),
-            ]
+                )
+            });
+            pin.into_iter()
+                .chain([header_button(
+                    close_label,
+                    wrap(Message::ToggleCollapsed(id)),
+                )])
+                .collect()
         };
         let header = panel_header(host.title(), focused, actions);
 
@@ -686,6 +691,57 @@ mod tests {
 
         let _ = panels.update(Message::TogglePinned(PanelId::new("tree")));
         assert_eq!(pin_faces(&panels), [strings::PANEL_AUTO_HIDE_FACE]);
+    }
+
+    /// A panel that draws its own pin button.
+    struct OwnsPin(&'static str);
+
+    impl PanelHost<Message> for OwnsPin {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "O"
+        }
+        fn slots(&self) -> &[Slot] {
+            &Slot::ALL
+        }
+        fn view(&self) -> Element<'_, Message> {
+            space::horizontal().into()
+        }
+        fn owns_pin(&self) -> bool {
+            true
+        }
+    }
+
+    /// The pin faces and the number of header buttons of the docked panel in the left slot.
+    fn header_of(host: impl PanelHost<Message> + 'static) -> (Vec<String>, usize) {
+        use crate::widgets::annotated::probe::collect;
+
+        let mut panels = Panels::<Message>::default();
+        panels.register(host, Slot::Left).expect("left");
+        let element = slots_of(&panels).left.expect("a docked panel");
+        let faces = collect::<ControlName, Message>(element)
+            .into_iter()
+            .map(|name| name.glyph)
+            .filter(|glyph| glyph.starts_with('['))
+            .collect();
+        let element = slots_of(&panels).left.expect("a docked panel");
+        (faces, Probe::new(element).focusable_count())
+    }
+
+    #[test]
+    fn a_panel_that_owns_its_pin_gets_no_pin_in_the_dock_header_but_keeps_collapse() {
+        let (faces, buttons) = header_of(Blank("plain"));
+        assert_eq!(faces, [strings::PANEL_PINNED_FACE]);
+        assert_eq!(buttons, 2, "pin and collapse");
+
+        let (faces, buttons) = header_of(OwnsPin("own"));
+        assert!(faces.is_empty(), "{faces:?}");
+        assert_eq!(buttons, 1, "collapse only");
     }
 
     /// Panel `tree`, unpinned and open as the overlay.

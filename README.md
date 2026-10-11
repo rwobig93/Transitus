@@ -30,7 +30,7 @@ Download a package from the [releases page](https://gitlab.wobig.tech/applicatio
 Then:
 
 1. Start `transitus`
-2. In the Sessions panel choose **New folder**, then **New session**, enter a host and save
+2. In the Sessions panel use the **New folder** and **New session** icon buttons at the top, enter a host and save
 3. Double-click the session to connect
 
 More detail is in [Sessions](docs/user/sessions.md#quickstart-connect-over-ssh). `transitus-cli` is installed next to `transitus`

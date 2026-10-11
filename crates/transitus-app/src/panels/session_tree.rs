@@ -47,8 +47,8 @@
 //!   under the pointer is the target, and a release anywhere (also outside the panel) ends it.
 //!   Dropping on a folder moves into it, on a session moves next to it, and while a folder is
 //!   dragged a "top level" strip appears below the list. Only the pressed node moves, and a
-//!   drop changes the parent only. The order among siblings is set with the Move up and Move
-//!   down buttons or Alt+Up and Alt+Down (see [`model::TreeModel::move_within_parent`]).
+//!   drop changes the parent only. The order among siblings is set with
+//!   Alt+Up and Alt+Down (see [`model::TreeModel::move_within_parent`]).
 //! - The context menu (right click, the Menu key or Shift+F10) is the floating
 //!   [`context_menu`](crate::widgets::context_menu) wrapped around each row: it opens at the
 //!   pointer, or below the current row when a key opens it. Only the row it belongs to is given
@@ -60,7 +60,7 @@
 //! - The keyboard (12-46): the row list is one tab stop (see [`keys`] for the key table). The
 //!   *current row* (`SessionTree::focus`) is where the keys act; it is separate from the
 //!   selection, shown as a frame while the list has focus, and kept in view with the scroll
-//!   offset. Every toolbar, delete and notice button is a `key_button`, so Tab reaches
+//!   offset. Every header, delete and notice button is a `key_button`, so Tab reaches
 //!   them and Enter or Space presses them. The context menu keeps focus on the list and
 //!   highlights its first command; the delete prompt moves focus to its Cancel button (never to
 //!   Delete); Escape closes them and focus returns to the list. A cut (Ctrl+X) waits for a paste (Ctrl+V) and goes through
@@ -83,7 +83,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
-use iced::widget::tooltip::Position;
 use iced::widget::{self, button, column, container, mouse_area, row, scrollable, space, text};
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
@@ -100,8 +99,9 @@ use super::{PanelHost, PanelId, Slot, row_cues};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
+use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
-use crate::widgets::named_button::{named_icon_button, with_reason};
+use crate::widgets::named_button::named_icon;
 use crate::windows::FromWindow;
 use crate::{strings, theme};
 
@@ -138,6 +138,7 @@ const DEFAULT_VIEWPORT_HEIGHT: f32 = 1000.0;
 const MIN_BUILT_HEIGHT: f32 = 2000.0;
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
+const HEADER_ICON_SIZE: f32 = 14.0;
 const GAP: f32 = 4.0;
 
 /// What the app must do because of something the user did in the panel.
@@ -243,8 +244,9 @@ pub enum Message {
     ToggleFolder(FolderId),
     ExpandAll,
     CollapseAll,
-    /// Swap the current row with its neighbour (the toolbar buttons).
-    MoveSibling(Direction),
+    /// The header's pin button. The dock owns the state, so [`PanelHost::view`] turns this into
+    /// the dock's own message and it never reaches [`SessionTree::update`].
+    TogglePinned,
     ModifiersChanged(Modifiers),
     Scrolled {
         offset_y: f32,
@@ -263,7 +265,6 @@ pub enum Message {
     Menu(MenuCommand),
     NewFolder,
     NewSession,
-    ConnectSelected,
     RenameChanged(String),
     RenameSubmit,
     RenameCancel,
@@ -332,6 +333,9 @@ pub struct SessionTree {
     scroll: Scroll,
     notice: Option<String>,
     visible: bool,
+    /// The dock's pinned state, kept in step by [`PanelHost::pinned_changed`] for the header's
+    /// pin button.
+    pinned: bool,
 }
 
 impl Default for SessionTree {
@@ -372,6 +376,7 @@ impl SessionTree {
             },
             notice: None,
             visible: false,
+            pinned: true,
         }
     }
 
@@ -512,7 +517,7 @@ impl SessionTree {
                 self.model.collapse_all();
                 Outcome::task(self.refresh_rows())
             }
-            Message::MoveSibling(direction) => Self::refocus_tree(self.move_sibling(direction)),
+            Message::TogglePinned => Outcome::none(),
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
                 Outcome::none()
@@ -566,7 +571,6 @@ impl SessionTree {
                     .target_folder(&self.selection.ordered(&self.rows));
                 Outcome::actions(vec![Action::NewSession { folder }])
             }
-            Message::ConnectSelected => self.connect_selected(),
             Message::RenameChanged(buffer) => {
                 if let Some(rename) = &mut self.rename {
                     rename.buffer = buffer;
@@ -1220,20 +1224,10 @@ impl SessionTree {
         self.rename = None;
     }
 
-    fn connect_selected(&mut self) -> Outcome {
-        Outcome::actions(
-            self.selection
-                .sessions(&self.rows)
-                .into_iter()
-                .map(Action::Connect)
-                .collect(),
-        )
-    }
-
     // ---- view ----
 
     fn content(&self) -> Element<'_, Message> {
-        let mut body = column![self.toolbar(), self.search_bar()].spacing(GAP);
+        let mut body = column![self.header(), self.search_bar()].spacing(GAP);
         body = body.push(self.tree_view());
         if self.shows_top_level_drop() {
             body = body.push(self.top_level_drop());
@@ -1247,47 +1241,40 @@ impl SessionTree {
         body.width(Length::Fill).height(Length::Fill).into()
     }
 
-    fn toolbar(&self) -> Element<'_, Message> {
-        let connectable = self.selection.sessions(&self.rows).len();
-        let current = self.current_node();
-        let move_button = |glyph, name, direction| {
-            let enabled = current.is_some_and(|node| self.model.can_move(node, direction));
-            named_icon_button(
-                glyph,
-                name,
-                enabled.then_some(Message::MoveSibling(direction)),
-            )
-            .labelled(true)
-            .size(SMALL_TEXT_SIZE)
-            .padding([2.0, 6.0])
-            .style(style::button_secondary)
+    /// The icon button row above the search box: pin, new folder, expand all, collapse all, new
+    /// session. The pin shows the action it does, so its icon and name flip with the dock state.
+    fn header(&self) -> Element<'_, Message> {
+        let (pin_icon, pin_name) = if self.pinned {
+            (Icon::PinOff, strings::SESSION_HEADER_UNPIN)
+        } else {
+            (Icon::Pin, strings::SESSION_HEADER_PIN)
+        };
+        let button = |icon, name, message| {
+            named_icon(icon, name, Some(message))
+                .size(HEADER_ICON_SIZE)
+                .padding([3.0, 6.0])
+                .style(style::button_secondary)
         };
         row![
-            small_button(strings::TREE_NEW_FOLDER, Some(Message::NewFolder)),
-            small_button(strings::TREE_NEW_SESSION, Some(Message::NewSession)),
-            move_button(
-                strings::TREE_MOVE_UP_ICON,
-                strings::TREE_MOVE_UP,
-                Direction::Up
+            button(pin_icon, pin_name, Message::TogglePinned),
+            button(
+                Icon::FolderPlus,
+                strings::TREE_NEW_FOLDER,
+                Message::NewFolder
             ),
-            move_button(
-                strings::TREE_MOVE_DOWN_ICON,
-                strings::TREE_MOVE_DOWN,
-                Direction::Down
+            button(
+                Icon::ChevronsDown,
+                strings::TREE_EXPAND_ALL,
+                Message::ExpandAll
             ),
-            small_button(strings::TREE_EXPAND_ALL, Some(Message::ExpandAll)),
-            small_button(strings::TREE_COLLAPSE_ALL, Some(Message::CollapseAll)),
-            with_reason(
-                small_button(
-                    &strings::connect_selected(connectable),
-                    (connectable > 0).then_some(Message::ConnectSelected)
-                ),
-                (connectable == 0).then_some(strings::CONNECT_DISABLED_NO_SELECTION),
-                Position::Bottom,
+            button(
+                Icon::ChevronsUp,
+                strings::TREE_COLLAPSE_ALL,
+                Message::CollapseAll
             ),
+            button(Icon::Plus, strings::TREE_NEW_SESSION, Message::NewSession),
         ]
         .spacing(GAP)
-        .wrap()
         .into()
     }
 
@@ -1522,9 +1509,13 @@ impl SessionTree {
         Some(self.model.resolve_move(source, target).is_ok())
     }
 
-    /// Any drag offers the top level as a drop target: folders and sessions may both live there.
+    /// A drag offers the top level as a drop target: folders and sessions may both live there.
+    /// A press only starts one once the pointer has left the pressed row, so a plain click shows
+    /// no strip.
     fn shows_top_level_drop(&self) -> bool {
-        self.drag.pressed.is_some()
+        self.drag
+            .pressed
+            .is_some_and(|source| self.drag.hover != Some(DropTarget::Node(source)))
     }
 
     fn top_level_drop(&self) -> Element<'_, Message> {
@@ -1721,7 +1712,20 @@ impl PanelHost<crate::app::Message> for SessionTree {
     }
 
     fn view(&self) -> Element<'_, crate::app::Message> {
-        self.content().map(crate::app::Message::SessionTree)
+        self.content().map(|message| match message {
+            Message::TogglePinned => {
+                crate::app::Message::Panels(super::Message::TogglePinned(Self::panel_id()))
+            }
+            message => crate::app::Message::SessionTree(message),
+        })
+    }
+
+    fn owns_pin(&self) -> bool {
+        true
+    }
+
+    fn pinned_changed(&mut self, pinned: bool) {
+        self.pinned = pinned;
     }
 
     fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
@@ -1833,6 +1837,12 @@ mod tests {
                 }
             }
             actions
+        }
+
+        /// Connects through the menu of `on`, which acts on the whole selection when `on` is in it.
+        fn connect_through_menu(&mut self, on: NodeId) -> Vec<Action> {
+            let _ = self.send(Message::OpenMenu(on));
+            self.send(Message::Menu(MenuCommand::Connect))
         }
 
         /// What another process would see: the stored entities.
@@ -2105,7 +2115,7 @@ mod tests {
         let _ = h.send(Message::Pressed(node_of(&b)));
 
         let _ = h.send(Message::SearchChanged("alpha".into()));
-        let actions = h.send(Message::ConnectSelected);
+        let actions = h.connect_through_menu(node_of(&a));
 
         assert_eq!(actions, vec![Action::Connect(a.id)]);
     }
@@ -2239,6 +2249,11 @@ mod tests {
         let mut h = Harness::new(&[lab, core.clone()], std::slice::from_ref(&a));
 
         let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(
+            !h.tree.shows_top_level_drop(),
+            "a plain press on a row is not a drag yet"
+        );
+        let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
         assert!(
             h.tree.shows_top_level_drop(),
             "a session drag offers the top level"
@@ -2559,7 +2574,7 @@ mod tests {
     // ---- connect, edit, new session, connect bar search ----
 
     #[test]
-    fn connect_selected_emits_one_request_per_selected_session_in_display_order() {
+    fn connecting_emits_one_request_per_selected_session_in_display_order() {
         let (lab, core, a, b) = lab_fixture();
         let c = session("charlie", core.id, "10.0.0.3", &[]);
         let mut h = Harness::new(&[lab.clone(), core], &[a.clone(), b.clone(), c.clone()]);
@@ -2569,7 +2584,7 @@ mod tests {
             let _ = h.send(Message::Pressed(node));
         }
 
-        let actions = h.send(Message::ConnectSelected);
+        let actions = h.connect_through_menu(node_of(&c));
 
         assert_eq!(actions, vec![Action::Connect(a.id), Action::Connect(c.id)]);
     }
@@ -2583,7 +2598,7 @@ mod tests {
         let _ = h.send(Message::ModifiersChanged(Modifiers::SHIFT));
         let _ = h.send(Message::Pressed(node_of(&c)));
 
-        let actions = h.send(Message::ConnectSelected);
+        let actions = h.connect_through_menu(node_of(&c));
 
         assert_eq!(
             actions,
@@ -2603,7 +2618,7 @@ mod tests {
         let _ = h.send(Message::Pressed(node_of(&b)));
 
         assert_eq!(
-            h.send(Message::ConnectSelected),
+            h.connect_through_menu(node_of(&b)),
             vec![Action::Connect(b.id)]
         );
     }
@@ -2865,6 +2880,7 @@ mod tests {
     use crate::panels::focus_probe::{Probe, named};
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::context_menu::MenuNode;
+    use crate::widgets::named_button::ControlName;
 
     const SPAN: Span = Span {
         offset_y: 0.0,
@@ -3720,8 +3736,7 @@ mod tests {
         settle(&mut h);
         h.events.clear();
 
-        // The toolbar button does the same as the key.
-        let _ = h.send(Message::MoveSibling(Direction::Down));
+        let _ = h.send(Message::Key(TreeKey::MoveSibling(Direction::Down), SPAN));
         settle(&mut h);
 
         assert_eq!(h.names(), ["Lab", "  bravo", "  charlie", "  alpha"]);
@@ -4209,31 +4224,155 @@ mod tests {
     }
 
     #[test]
-    fn the_toolbar_and_every_prompt_button_are_tab_stops() {
-        // Nothing selected: New folder, New session, Expand all, Collapse all (Connect
-        // selected and both Move buttons are disabled and skipped), the search box and the row
-        // list. The connect bar is in the toolbar now, not here.
+    fn the_header_and_every_prompt_button_are_tab_stops() {
+        // Nothing selected: the five header buttons, the search box and the row list.
         let (mut h, _, _, _, a, _) = move_fixture();
-        assert_eq!(tab_stops(h.tree.content()), 6);
+        assert_eq!(tab_stops(h.tree.content()), 7);
 
-        // A selection enables Connect selected, and alpha, first in its folder, can move down.
+        // A selection adds nothing: Connect and Move live on the keyboard and in the menus.
         let _ = h.send(Message::Pressed(node_of(&a)));
-        assert_eq!(tab_stops(h.tree.content()), 8);
+        assert_eq!(tab_stops(h.tree.content()), 7);
 
         // The floating menu adds none: it owns the keys while it is open.
         let _ = key(&mut h, TreeKey::Menu);
-        assert_eq!(tab_stops(h.tree.content()), 8);
+        assert_eq!(tab_stops(h.tree.content()), 7);
         let _ = h.tree.update(Message::Cancel);
 
         // The delete prompt adds Delete and Cancel.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 10);
+        assert_eq!(tab_stops(h.tree.content()), 9);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.
         h.tree.notice = Some("notice".into());
-        assert_eq!(tab_stops(h.tree.content()), 9);
+        assert_eq!(tab_stops(h.tree.content()), 8);
         let _ = h.send(Message::SearchChanged("alpha".into()));
-        assert_eq!(tab_stops(h.tree.content()), 10);
+        assert_eq!(tab_stops(h.tree.content()), 9);
+    }
+
+    fn header_names(tree: &SessionTree) -> Vec<(String, String)> {
+        collect::<ControlName, Message>(tree.content())
+            .into_iter()
+            .inspect(|name| assert!(!name.labelled, "icon only: {name:?}"))
+            .map(|name| (name.glyph, name.name))
+            .collect()
+    }
+
+    fn icon_named(icon: Icon, name: &str) -> (String, String) {
+        (icon.glyph().to_string(), name.to_owned())
+    }
+
+    #[test]
+    fn the_header_is_the_five_named_icon_buttons_in_order_above_the_search_box() {
+        let (h, ..) = move_fixture();
+
+        assert_eq!(
+            header_names(&h.tree),
+            [
+                icon_named(Icon::PinOff, strings::SESSION_HEADER_UNPIN),
+                icon_named(Icon::FolderPlus, strings::TREE_NEW_FOLDER),
+                icon_named(Icon::ChevronsDown, strings::TREE_EXPAND_ALL),
+                icon_named(Icon::ChevronsUp, strings::TREE_COLLAPSE_ALL),
+                icon_named(Icon::Plus, strings::TREE_NEW_SESSION),
+            ],
+            "no Move up, Move down or Connect selected button"
+        );
+
+        // The search box is the focusable right after the five buttons.
+        let mut probe = Probe::new(h.tree.content());
+        for _ in 0..5 {
+            let _ = probe.apply(widget::operation::focus_next::<Message>());
+            assert_ne!(probe.focused(), Some(named(SEARCH_ID)));
+        }
+        let _ = probe.apply(widget::operation::focus_next::<Message>());
+        assert_eq!(probe.focused(), Some(named(SEARCH_ID)));
+    }
+
+    #[test]
+    fn the_header_buttons_send_the_messages_they_are_named_for() {
+        let (h, ..) = move_fixture();
+        let sent: Vec<String> = Probe::new(PanelHost::<crate::app::Message>::view(&h.tree))
+            .activate_each(iced::keyboard::key::Named::Enter)
+            .into_iter()
+            .take(5)
+            .map(|messages| format!("{messages:?}"))
+            .collect();
+
+        assert_eq!(
+            sent,
+            [
+                "[Panels(TogglePinned(PanelId(\"session-tree\")))]",
+                "[SessionTree(NewFolder)]",
+                "[SessionTree(ExpandAll)]",
+                "[SessionTree(CollapseAll)]",
+                "[SessionTree(NewSession)]",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_pin_button_flips_the_dock_pin_and_follows_it() {
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels
+            .register(SessionTree::new(), Slot::Left)
+            .expect("left");
+        let id = SessionTree::panel_id();
+        let _ = panels.sync();
+        assert!(panels.dock().is_pinned(&id));
+        let pin_face = |panels: &Panels<crate::app::Message>| {
+            let tree = panels.host::<SessionTree>(&id).expect("the tree");
+            header_names(tree).remove(0)
+        };
+        assert_eq!(
+            pin_face(&panels),
+            icon_named(Icon::PinOff, strings::SESSION_HEADER_UNPIN)
+        );
+
+        let tree = panels.host::<SessionTree>(&id).expect("the tree");
+        let mut pressed = Probe::new(PanelHost::<crate::app::Message>::view(tree))
+            .activate_each(iced::keyboard::key::Named::Enter)
+            .remove(0);
+        let Some(crate::app::Message::Panels(message)) = pressed.pop() else {
+            panic!("the pin button sends the dock message");
+        };
+        let _ = panels.update(message);
+
+        assert!(!panels.dock().is_pinned(&id), "the dock auto-hides it");
+        assert_eq!(
+            pin_face(&panels),
+            icon_named(Icon::Pin, strings::SESSION_HEADER_PIN)
+        );
+    }
+
+    #[test]
+    fn a_plain_press_on_a_row_shows_no_top_level_strip_until_the_pointer_leaves_it() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(!h.tree.shows_top_level_drop(), "a click is not a drag");
+        let _ = h.send(Message::Released);
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
+        assert!(h.tree.shows_top_level_drop(), "the pointer left the row");
+        let _ = h.send(Message::Entered(DropTarget::TopLevel));
+        assert!(
+            h.tree.shows_top_level_drop(),
+            "still dragging over a target"
+        );
+        let _ = h.send(Message::Released);
+        assert!(!h.tree.shows_top_level_drop(), "the drag ended");
+    }
+
+    #[test]
+    fn dropping_a_session_with_a_missing_folder_on_the_top_level_clears_its_stored_folder() {
+        let orphan = session("orphan", FolderId::random(), "10.0.0.9", &[]);
+        let mut h = Harness::new(&[], std::slice::from_ref(&orphan));
+        assert_eq!(h.names(), ["orphan"], "it shows at the top level");
+
+        drag(&mut h, node_of(&orphan), DropTarget::TopLevel);
+
+        assert_eq!(h.stored().sessions[0].folder, None);
+        assert!(h.tree.notice.is_none());
     }
 }

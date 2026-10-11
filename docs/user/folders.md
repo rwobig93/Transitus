@@ -6,7 +6,7 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 
 ## Quickstart: organise sessions
 
-1. Choose **New folder** at the top of the panel. A folder named `New folder` appears with its name ready to edit
+1. Choose **New folder** (the folder-plus icon) in the button row at the top of the panel. A folder named `New folder` appears with its name ready to edit
 2. Type a name and choose **OK**
 3. Right-click the folder and choose **New session here...**, then fill in the [session dialog](sessions.md#create-and-edit-a-session)
 4. Drag a session onto another folder to move it
@@ -16,22 +16,22 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | Task | How |
 | --- | --- |
 | Open a session | Double-click it, or right-click and choose **Connect** |
-| Open several sessions | Select them (Ctrl+click toggles one, Shift+click selects a range), then choose **Connect selected (N)**. Each session opens in order |
-| Open or close a folder | Double-click it, or use the arrow. **Expand all** and **Collapse all** act on the whole tree |
+| Open several sessions | Select them (Ctrl+click toggles one, Shift+click selects a range), then press Enter, or right-click one of them and choose **Connect**. Each selected session opens, in the order of the list |
+| Open or close a folder | Double-click it, or use the arrow. The **Expand all** and **Collapse all** icon buttons at the top act on the whole tree |
 | Search | Type in **Search name, host or tag**. Matching sessions are shown with the folders that hold them. **Clear** resets it |
-| Create | **New folder** and **New session** at the top create inside the selected folder (or the folder of the selected session), or at the top level when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
+| Create | The **New folder** and **New session** icon buttons at the top create inside the selected folder (or the folder of the selected session), or at the top level when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
 | Edit | Right-click a session and choose **Edit...** |
 | Rename | Right-click and choose **Rename**, type the name, choose **OK** |
 | Duplicate | Right-click a session and choose **Duplicate**. The copy is named `name (copy)`, then `name (copy 2)` and so on |
 | Delete | Right-click and choose **Delete...**, then confirm. Deleting a folder deletes the sessions and subfolders in it |
-| Move | Drag onto a folder to move into it, or onto a session to move next to it. While you drag a folder or a session, a **Drop here for the top level** strip appears below the list |
-| Reorder | Select a row, then choose **Move up** or **Move down** at the top (or press Alt+Up, Alt+Down in the list). The row swaps places with its neighbour. The button is greyed out at either end |
+| Move | Drag onto a folder to move into it, or onto a session to move next to it. While you drag a folder or a session, a **Drop here for the top level** strip appears below the list once the pointer leaves the row you pressed |
+| Reorder | Select a row, then press Alt+Up or Alt+Down in the list. The row swaps places with its neighbour |
 
 The right-click menu is a floating list of actions that opens at the pointer. With the keyboard, the Menu key or Shift+F10 opens it below the current row with its first action highlighted. Up, Down, Home and End move the highlight, Enter or Space chooses it, and Escape, Tab or a click outside closes the menu without choosing anything. A disabled action is greyed out and says why
 
 ### Pin or auto-hide the session list
 
-The pin button in the header of the Sessions panel shows how the panel is kept: **[*] Pinned** means it stays open next to the sessions and takes its own space, **[ ] Auto-hide** means it takes no space and slides in over the sessions when you need it. Click the button to switch. **Collapse** shrinks a pinned panel to its tab at the left edge
+The first icon button in the row at the top of the Sessions panel is the pin. Its tooltip names what a click does: **Unpin panel (auto-hide)** while the panel is pinned (it stays open next to the sessions and takes its own space), **Pin panel** while it is auto-hidden (it takes no space and slides in over the sessions when you need it). **Collapse** in the panel header shrinks a pinned panel to its tab at the left edge
 
 An auto-hidden list shows only its tab at the left edge. Point at the tab and the list opens over the sessions without taking the keyboard from the session you are typing in. Move the pointer off the list and it closes. Click inside the list, press F6 or click its tab to keep it open: it then stays until you press Escape, click outside it or move the keyboard elsewhere. Drag the list's right edge to change its width. Pointing is optional: F6 opens and focuses the list and Escape closes it
 
@@ -58,9 +58,9 @@ Press F6 to move to the Sessions panel, then Tab to the list of rows (it is one 
 | Ctrl+X, then Ctrl+Shift+V | Move the cut folder or session to the top level |
 | Escape | Close the menu, the delete question or a rename, or forget a cut |
 
-Nothing connects except Enter on a session (or a press on **Connect**). A cut row shows `(cut)` after its name
+Nothing connects except Enter on a session (or **Connect** in the menu). A cut row shows `(cut)` after its name
 
-Folders are listed first, then sessions, and **Move up** and **Move down** only reorder within one of those two groups, so a session never moves above a folder. Rows you have never moved are sorted by name without regard to case, after the ones you have. The first move in a folder saves the current order of all the folders (or all the sessions) in it; later moves save only the two that swap. The order is kept across restarts and is the same in every Transitus window. New folders and imported sessions have no position yet and appear after the ordered ones. A folder cannot be moved into itself or into one of its own subfolders
+Folders are listed first, then sessions, and moving a row up or down only reorders within one of those two groups, so a session never moves above a folder. Rows you have never moved are sorted by name without regard to case, after the ones you have. The first move in a folder saves the current order of all the folders (or all the sessions) in it; later moves save only the two that swap. The order is kept across restarts and is the same in every Transitus window. New folders and imported sessions have no position yet and appear after the ordered ones. A folder cannot be moved into itself or into one of its own subfolders
 
 Names have at most 128 characters and no control characters. The tree shows each session's protocol next to its name
 

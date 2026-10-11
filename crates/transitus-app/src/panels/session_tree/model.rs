@@ -637,8 +637,14 @@ impl TreeModel {
             },
         };
         match source {
-            NodeId::Session(_) => {
-                if self.parent_of(source) == to {
+            NodeId::Session(id) => {
+                // The stored folder, not the repaired one: a session whose folder is gone shows
+                // at the top level, and dropping it there clears the dangling reference.
+                if self
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|entry| entry.session.folder == to)
+                {
                     return Err(MoveError::AlreadyThere);
                 }
             }
@@ -1605,6 +1611,43 @@ mod tests {
                 node: NodeId::Session(f.sw1.id),
                 to: None
             })
+        );
+    }
+
+    #[test]
+    fn dropping_a_session_with_a_missing_folder_on_the_top_level_clears_the_folder() {
+        let mut f = fixture();
+        let orphan = session("orphan", FolderId::random(), "10.0.0.9", &[]);
+        let top_level_session = root_session("loose", "10.0.0.8", &[]);
+        f.model.apply([
+            Change::Session(orphan.clone()),
+            Change::Session(top_level_session.clone()),
+        ]);
+        let orphan = NodeId::Session(orphan.id);
+
+        assert_eq!(f.model.parent_of(orphan), None, "it shows at the top level");
+        assert_eq!(
+            f.model.resolve_move(orphan, DropTarget::TopLevel),
+            Ok(MovePlan {
+                node: orphan,
+                to: None
+            })
+        );
+        assert_eq!(
+            f.model.resolve_move(
+                orphan,
+                DropTarget::Node(NodeId::Session(top_level_session.id))
+            ),
+            Ok(MovePlan {
+                node: orphan,
+                to: None
+            })
+        );
+        // A session that really is at the top level is still already there.
+        assert_eq!(
+            f.model
+                .resolve_move(NodeId::Session(top_level_session.id), DropTarget::TopLevel),
+            Err(MoveError::AlreadyThere)
         );
     }
 

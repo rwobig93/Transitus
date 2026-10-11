@@ -8,7 +8,7 @@ use transitus_core::model::{
     Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, CredentialRef, Folder, FolderId,
     HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProtocolConfig,
     ProxyRef, Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
-    SshSessionConfig, TerminalSettings, TransferMode,
+    SshSessionConfig, TabTitle, TabTitleMode, TerminalSettings, TransferMode,
 };
 use transitus_vault::{EntryKind, KdfParams, KeyringKek, KeyringStore, Vault, VaultEntry};
 use uuid::Uuid;
@@ -264,6 +264,10 @@ impl Sample {
         ssh.credential = Some(session_credential);
         ssh.algorithm_profile = Some(ssh_profile.id);
         ssh.proxy = Some(ProxyRef::Session(jump.id));
+        web.terminal.tab_title = TabTitle {
+            mode: TabTitleMode::Template,
+            template: "{user}@{host}:{port}".into(),
+        };
         let stray = ssh_session("stray", unrelated.id);
         let color = ColorProfile {
             id: ColorProfileId::random(),
@@ -357,6 +361,9 @@ fn round_trip_into_an_empty_store_recreates_the_selection_and_its_dependencies()
     assert_eq!(target.load(&sample.root), Some(sample.root.clone()));
     assert_eq!(target.load(&sample.child), Some(sample.child.clone()));
     assert_eq!(target.load(&sample.web), Some(sample.web.clone()));
+    let tab_title = target.load(&sample.web).expect("web").terminal.tab_title;
+    assert_eq!(tab_title.mode, TabTitleMode::Template);
+    assert_eq!(tab_title.template, "{user}@{host}:{port}");
     // Pulled in as dependencies: the jump host, its folder and the session's SSH profile.
     assert_eq!(target.load(&sample.jump), Some(sample.jump.clone()));
     assert_eq!(target.load(&sample.other), Some(sample.other.clone()));

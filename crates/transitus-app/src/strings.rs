@@ -1075,6 +1075,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::Forward(error) => forward_problem(error.problem),
         ErrorKind::X11ScreenInvalid => EDITOR_X11_SCREEN_INVALID,
         ErrorKind::Algorithms(kind) => algorithm_list_error(kind),
+        ErrorKind::TabTitleTemplate(problem) => tab_title_problem(problem),
     }
 }
 
@@ -1309,6 +1310,65 @@ pub const fn session_logging_label(logging: transitus_core::model::SessionLoggin
         SessionLogging::Inherit => "Use the app setting",
         SessionLogging::Off => "Off for this session",
         SessionLogging::On => "On for this session",
+    }
+}
+
+// Tab title options (18-26)
+pub const EDITOR_GROUP_TAB_TITLE: &str = "Tab text";
+pub const EDITOR_LABEL_TAB_TITLE: &str = "Show in tab";
+pub const EDITOR_LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
+pub const SECTION_TAB_TITLES: &str = "Session tab text";
+pub const LABEL_TAB_TITLE: &str = "Show in tab";
+pub const LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
+pub const NOTE_TAB_TITLE: &str =
+    "Chosen when a tab connects or reconnects; a session can choose its own";
+pub const TAB_TITLE_TEMPLATE_PLACEHOLDER: &str = "{user}@{host}:{port}";
+pub const TAB_TITLE_TEMPLATE_HELP: &str = "Placeholders: {session} {host} {port} {user} {protocol} {folder} {title}. Write {{ or }} for a literal brace. An empty value is shown empty.";
+
+pub const fn tab_title_mode_label(mode: transitus_core::model::TabTitleMode) -> &'static str {
+    use transitus_core::model::TabTitleMode;
+    match mode {
+        TabTitleMode::Inherit => "Use the app setting",
+        TabTitleMode::Name => "Session name",
+        TabTitleMode::NameAndHost => "Session name and host title",
+        TabTitleMode::Host => "Host title",
+        TabTitleMode::Template => "Template",
+    }
+}
+
+/// The "Use the app setting" entry of the session picker, naming the app's choice.
+pub fn tab_title_inherit_label(app: transitus_core::model::TabTitleMode) -> String {
+    format!("Use the app setting ({})", tab_title_mode_label(app))
+}
+
+pub const fn tab_title_problem(
+    problem: transitus_core::tab_title::TemplateProblem,
+) -> &'static str {
+    use transitus_core::tab_title::TemplateProblem;
+    match problem {
+        TemplateProblem::Empty => "Enter a template",
+        TemplateProblem::TooLong => "A template is at most 200 characters",
+        TemplateProblem::Unknown => "The template uses a name that is not available in a tab title",
+        TemplateProblem::Braces => "A { or } is not paired; write {{ or }} for a literal brace",
+    }
+}
+
+/// Where and what is wrong in a template.
+pub fn tab_title_template_error(error: &transitus_core::tab_title::TemplateError) -> String {
+    use transitus_core::tab_title::TemplateError;
+    match error {
+        TemplateError::Unknown { name, position } => {
+            format!("{{{name}}} at position {position} is not available in a tab title")
+        }
+        TemplateError::Unclosed { position } => {
+            format!("The {{ at position {position} is never closed; write {{{{ for a literal brace")
+        }
+        TemplateError::Stray { position } => {
+            format!("The }} at position {position} has no {{; write }}}} for a literal brace")
+        }
+        TemplateError::Empty | TemplateError::TooLong => {
+            tab_title_problem(error.problem()).to_owned()
+        }
     }
 }
 

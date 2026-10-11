@@ -521,7 +521,7 @@ mod tests {
     use super::*;
     use crate::model::{
         ColorProfileId, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, PortForwardSpec,
-        SessionLogging, SmartCardKeyChoice, X11Mode, X11Settings,
+        SessionLogging, SmartCardKeyChoice, TabTitle, TabTitleMode, X11Mode, X11Settings,
     };
 
     fn sample_session() -> Session {
@@ -553,6 +553,10 @@ mod tests {
                 highlight_profile: Some(HighlightProfileId::random()),
                 keepalive_profile: Some(KeepaliveProfileId::random()),
                 logging: SessionLogging::On,
+                tab_title: TabTitle {
+                    mode: TabTitleMode::Template,
+                    template: "{user}@{host}:{port}".into(),
+                },
             },
             order: Some(3),
             ..sample_session()
@@ -578,6 +582,10 @@ mod tests {
         assert!(
             !toml.contains("order"),
             "an unset order stays out of the file"
+        );
+        assert!(
+            !toml.contains("tab_title"),
+            "an unchosen tab title stays out of the file: {toml}"
         );
     }
 
@@ -687,6 +695,11 @@ mod tests {
 
         let toml = toml::to_string(&original).expect("serialize");
         assert!(toml.contains("logging = \"on\""), "{toml}");
+        assert!(toml.contains("mode = \"template\""), "{toml}");
+        assert!(
+            toml.contains("template = \"{user}@{host}:{port}\""),
+            "{toml}"
+        );
         assert!(toml.contains("order = 3"), "{toml}");
         assert_eq!(original, toml::from_str::<Session>(&toml).expect("toml"));
 

@@ -209,6 +209,7 @@ mod tests {
             highlight_profile: Some(HighlightProfileId::random()),
             keepalive_profile: Some(KeepaliveProfileId::random()),
             logging: SessionLogging::On,
+            ..TerminalSettings::default()
         }
     }
 

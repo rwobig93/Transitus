@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use transitus_core::model::{
     ColorProfile, ColorProfileId, Folder, FolderId, HighlightProfile, HighlightProfileId,
     InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProxyRef, Session, SessionId,
-    SshConfigProfile, SshConfigProfileId,
+    SshConfigProfile, SshConfigProfileId, TabTitle,
 };
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 use transitus_ssh::profile::AlgorithmProfile;
@@ -125,6 +125,8 @@ pub struct EditorContext {
     pub smartcard_keys: KeyListing,
     /// The local monitors an RDP session may use, listed when the dialog opens.
     pub monitors: Vec<transitus_display::Monitor>,
+    /// The app-wide tab text choice, set by the caller.
+    pub app_tab_title: TabTitle,
 }
 
 /// Counts only: a debug print must not list every session's name and host.
@@ -301,6 +303,7 @@ impl EditorStore {
                 smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
                 smartcard_keys: KeyListing::default(),
                 monitors: Vec::new(),
+                app_tab_title: TabTitle::default(),
             },
             session,
         })
@@ -821,6 +824,47 @@ mod tests {
         assert_eq!(stored.terminal, sw.terminal);
         assert_eq!(stored.order, Some(3));
         assert_eq!(stored.protocol, sw.protocol);
+    }
+
+    #[test]
+    fn a_template_is_saved_and_a_bad_one_is_refused_without_touching_the_file() {
+        use super::super::form::{Edit, ErrorKind, FieldPolicy};
+        use super::super::tab_title::TabTitleEdit;
+        use transitus_core::model::TabTitleMode;
+        use transitus_core::tab_title::TemplateProblem;
+
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut form = SessionForm::from_session(&sw, FieldPolicy::default());
+        form.edit(Edit::TabTitle(TabTitleEdit::Mode(TabTitleMode::Template)))
+            .expect("mode");
+        form.edit(Edit::TabTitle(TabTitleEdit::Template(
+            "{prompt:Password}".to_owned(),
+        )))
+        .expect("template");
+
+        let refused = store.save(&form);
+
+        assert!(matches!(
+            refused,
+            Err(EditorError::Invalid(FormError {
+                kind: ErrorKind::TabTitleTemplate(TemplateProblem::Unknown),
+                ..
+            }))
+        ));
+        assert_eq!(store.sessions.load(sw.id).expect("load").into_value(), sw);
+
+        form.edit(Edit::TabTitle(TabTitleEdit::Template(
+            "{user}@{host}:{port}".to_owned(),
+        )))
+        .expect("template");
+        let saved = store.save(&form).expect("a valid template saves");
+
+        let stored = store.sessions.load(sw.id).expect("load").into_value();
+        assert_eq!(stored, saved);
+        assert_eq!(stored.terminal.tab_title.mode, TabTitleMode::Template);
+        assert_eq!(stored.terminal.tab_title.template, "{user}@{host}:{port}");
     }
 
     #[test]

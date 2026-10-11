@@ -13,6 +13,7 @@
 
 use transitus_core::model::{CredentialRef, FolderId, Session, SessionId, TerminalSettings};
 use transitus_core::settings::{LockedFields, LockedSessionField, locked_fields};
+use transitus_core::tab_title::TemplateProblem;
 use transitus_ssh::algorithms::AlgorithmKind;
 
 use super::general::{GeneralForm, JumpDraft};
@@ -20,6 +21,7 @@ use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKi
 use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
+use super::tab_title::TabTitleEdit;
 use super::terminal::TerminalEdit;
 use crate::panels::session_tree::NameError;
 use crate::settings_screen::RowState;
@@ -45,6 +47,8 @@ pub enum FieldId {
     TerminalHighlight,
     TerminalKeepalive,
     SessionLogging,
+    TabTitle,
+    TabTitleTemplate,
     // SSH tab
     SshAuthMethod,
     SshProfile,
@@ -110,6 +114,8 @@ impl FieldId {
                 | Self::TerminalHighlight
                 | Self::TerminalKeepalive
                 | Self::SessionLogging
+                | Self::TabTitle
+                | Self::TabTitleTemplate
         )
     }
 
@@ -205,6 +211,8 @@ pub enum ErrorKind {
     X11ScreenInvalid,
     /// The custom algorithm list of this kind has entries the client cannot use.
     Algorithms(AlgorithmKind),
+    /// The tab text template does not parse.
+    TabTitleTemplate(TemplateProblem),
 }
 
 /// A validation problem and the field it belongs to.
@@ -239,6 +247,8 @@ pub enum Edit {
     Proxy(ProxyEdit),
     /// A terminal choice of the General tab (SSH, Telnet and serial).
     Terminal(TerminalEdit),
+    /// The tab text choice of the General tab (every protocol).
+    TabTitle(TabTitleEdit),
     /// A field of the protocol tab.
     Protocol(ProtocolEdit),
 }
@@ -255,6 +265,7 @@ impl Edit {
             Self::Jump(_) | Self::JumpKind(_) => FieldId::Jump,
             Self::Proxy(edit) => edit.field(),
             Self::Terminal(edit) => edit.field(),
+            Self::TabTitle(edit) => edit.field(),
             Self::Protocol(edit) => edit.field(),
         }
     }
@@ -371,6 +382,7 @@ impl SessionForm {
             Edit::JumpKind(kind) => self.general.set_jump_kind(kind),
             Edit::Proxy(edit) => self.general.jump.edit_proxy(edit),
             Edit::Terminal(edit) => self.general.terminal.edit(edit),
+            Edit::TabTitle(edit) => self.general.tab_title.edit(edit),
             Edit::Protocol(edit) => self.protocols.edit(edit),
         }
         Ok(())

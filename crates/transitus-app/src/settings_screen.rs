@@ -22,11 +22,13 @@ use iced::font::Weight;
 use iced::widget::{Column, column, container, row, scrollable, text, text_input};
 use iced::{Border, Element, Font, Length, Theme};
 use transitus_core::broadcast::LineEnding;
+use transitus_core::model::TabTitleMode;
 use transitus_core::settings::{
     self, AdminPolicy, EffectiveSettings, LockedFields, Osc52Policy, PolicyIssue, SettingsError,
     ThemeChoice, TimeWindow, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
+use transitus_core::tab_title::{MAX_TEMPLATE_CHARS, TabTitleTemplate, TemplateError};
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
 use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
@@ -67,6 +69,10 @@ pub enum RowId {
     CopyOnSelect,
     ConfirmMultilinePaste,
     AlternateScroll,
+    /// What session tabs show unless a session chooses otherwise.
+    TabTitleMode,
+    /// Listed only while the tab text is a template.
+    TabTitleTemplate,
     /// The only update row while the administrator turned updates off.
     UpdatesOff,
     UpdateVersion,
@@ -109,6 +115,9 @@ impl RowId {
         Self::ConfirmMultilinePaste,
         Self::AlternateScroll,
     ];
+
+    /// The rows of the Session tab text section, in display order.
+    const TAB_TITLES: [Self; 2] = [Self::TabTitleMode, Self::TabTitleTemplate];
 
     /// The rows of the Updates section, in display order.
     const UPDATES: [Self; 11] = [
@@ -421,6 +430,8 @@ enum Edit {
     CopyOnSelect(bool),
     ConfirmMultilinePaste(bool),
     AlternateScroll(bool),
+    TabTitleMode(TabTitleMode),
+    TabTitleTemplate(String),
     UpdateChecks(bool),
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
@@ -441,6 +452,8 @@ impl Edit {
             Edit::CopyOnSelect(_) => RowId::CopyOnSelect,
             Edit::ConfirmMultilinePaste(_) => RowId::ConfirmMultilinePaste,
             Edit::AlternateScroll(_) => RowId::AlternateScroll,
+            Edit::TabTitleMode(_) => RowId::TabTitleMode,
+            Edit::TabTitleTemplate(_) => RowId::TabTitleTemplate,
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
@@ -460,6 +473,8 @@ impl Edit {
             Edit::CopyOnSelect(on) => user.terminal_input.copy_on_select = *on,
             Edit::ConfirmMultilinePaste(on) => user.terminal_input.confirm_multiline_paste = *on,
             Edit::AlternateScroll(on) => user.terminal_input.alternate_scroll = *on,
+            Edit::TabTitleMode(mode) => user.tab_title.mode = *mode,
+            Edit::TabTitleTemplate(template) => user.tab_title.template = template.clone(),
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
@@ -485,6 +500,10 @@ pub enum Message {
     CopyOnSelectToggled(bool),
     ConfirmMultilinePasteToggled(bool),
     AlternateScrollToggled(bool),
+    TabTitleModeSelected(TabTitleMode),
+    TabTitleTemplateEdited(String),
+    /// The template is saved when it parses; otherwise the row says why not.
+    TabTitleTemplateSubmitted,
     /// The background update checks switch.
     UpdateChecksToggled(bool),
     UpdateModeSelected(UpdateModeKind),
@@ -530,6 +549,9 @@ pub struct SettingsModel {
     load_error: Option<String>,
     save_error: Option<String>,
     pkcs11_draft: String,
+    /// The tab text template being typed, and why the last submitted one was not saved.
+    tab_title_draft: String,
+    tab_title_error: Option<TemplateError>,
     /// A window mode the user picked that the app has not handled yet.
     window_mode_request: Option<WindowMode>,
     /// What the Updates section shows of the update service.
@@ -575,6 +597,7 @@ impl SettingsModel {
         policy_issues: Vec<PolicyIssue>,
     ) -> Self {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
+        let tab_title_draft = effective.tab_title.template.clone();
         Self {
             config_dir,
             effective,
@@ -583,6 +606,8 @@ impl SettingsModel {
             load_error: None,
             save_error: None,
             pkcs11_draft,
+            tab_title_draft,
+            tab_title_error: None,
             window_mode_request: None,
             updates: UpdateInfo::default(),
             check_request: false,
@@ -680,6 +705,8 @@ impl SettingsModel {
             RowId::CopyOnSelect
             | RowId::ConfirmMultilinePaste
             | RowId::AlternateScroll
+            | RowId::TabTitleMode
+            | RowId::TabTitleTemplate
             | RowId::VaultIdleLock => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
@@ -843,6 +870,7 @@ impl SettingsModel {
             ),
         ]
         .into_iter()
+        .chain(self.tab_title_rows())
         .chain(self.locked.escape_strict_mode.then(|| {
             row(
                 RowId::EscapeStrict,
@@ -861,6 +889,43 @@ impl SettingsModel {
         .chain(self.panel_rows())
         .chain(self.host_key_rows())
         .collect()
+    }
+
+    /// The mode the tab text row shows: a settings file that names no choice shows the default.
+    fn tab_title_mode(&self) -> TabTitleMode {
+        match self.effective.tab_title.mode {
+            TabTitleMode::Inherit => TabTitleMode::NameAndHost,
+            mode => mode,
+        }
+    }
+
+    /// The Session tab text section: the mode, and the template while the mode is Template.
+    fn tab_title_rows(&self) -> Vec<Row> {
+        let choice = &self.effective.tab_title;
+        let mut rows = vec![Row {
+            id: RowId::TabTitleMode,
+            label: strings::LABEL_TAB_TITLE,
+            value: strings::tab_title_mode_label(self.tab_title_mode()).to_owned(),
+            state: self.row_state(RowId::TabTitleMode),
+            note: Some(strings::NOTE_TAB_TITLE),
+        }];
+        if choice.mode == TabTitleMode::Template {
+            let problem = self
+                .tab_title_error
+                .clone()
+                .or_else(|| TabTitleTemplate::parse(&choice.template).err())
+                .map(|error| error.problem());
+            rows.push(Row {
+                id: RowId::TabTitleTemplate,
+                label: strings::LABEL_TAB_TITLE_TEMPLATE,
+                value: choice.template.clone(),
+                state: self.row_state(RowId::TabTitleTemplate),
+                note: Some(
+                    problem.map_or(strings::TAB_TITLE_TEMPLATE_HELP, strings::tab_title_problem),
+                ),
+            });
+        }
+        rows
     }
 
     /// The Panels and sending section.
@@ -1092,6 +1157,26 @@ impl SettingsModel {
             Message::CopyOnSelectToggled(on) => Edit::CopyOnSelect(on),
             Message::ConfirmMultilinePasteToggled(on) => Edit::ConfirmMultilinePaste(on),
             Message::AlternateScrollToggled(on) => Edit::AlternateScroll(on),
+            Message::TabTitleModeSelected(mode) => Edit::TabTitleMode(mode),
+            Message::TabTitleTemplateEdited(draft) => {
+                if self.is_editable(RowId::TabTitleTemplate) {
+                    self.tab_title_draft = draft.chars().take(MAX_TEMPLATE_CHARS).collect();
+                    self.tab_title_error = None;
+                }
+                return;
+            }
+            Message::TabTitleTemplateSubmitted => {
+                match TabTitleTemplate::parse(&self.tab_title_draft) {
+                    Ok(_) => {
+                        self.tab_title_error = None;
+                        Edit::TabTitleTemplate(self.tab_title_draft.clone())
+                    }
+                    Err(error) => {
+                        self.tab_title_error = Some(error);
+                        return;
+                    }
+                }
+            }
             Message::UpdateChecksToggled(on) => Edit::UpdateChecks(on),
             Message::UpdateModeSelected(kind) => {
                 if kind == UpdateModeKind::of(&self.effective.update_mode) {
@@ -1203,6 +1288,7 @@ impl SettingsModel {
         })?;
         let (effective, locked, issues) = settings::load_effective(&self.config_dir)?;
         self.pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
+        self.tab_title_draft = effective.tab_title.template.clone();
         self.effective = effective;
         self.locked = locked;
         self.policy_issues = issues;
@@ -1264,6 +1350,7 @@ impl SettingsModel {
             section(strings::SECTION_SMART_CARD, &[RowId::Pkcs11Module]),
             section(strings::SECTION_AUTOMATION, &[RowId::LocalApi]),
             section(strings::SECTION_TERMINAL_INPUT, &RowId::TERMINAL_INPUT),
+            section(strings::SECTION_TAB_TITLES, &RowId::TAB_TITLES),
             section(strings::SECTION_UPDATES, &RowId::UPDATES),
             section(strings::SECTION_VAULT, &[RowId::VaultIdleLock]),
             section(strings::SECTION_PANELS_SENDING, &RowId::PANELS),
@@ -1415,6 +1502,36 @@ impl SettingsModel {
             (RowId::UpdateCheckNow, _) => key_button(text(strings::BUTTON_UPDATE_CHECK_NOW))
                 .on_press_maybe(editable.then_some(Message::CheckForUpdates))
                 .into(),
+            (RowId::TabTitleMode, true) => {
+                let choice = |value| Choice {
+                    value,
+                    label: strings::tab_title_mode_label(value),
+                };
+                key_select(
+                    [
+                        TabTitleMode::Name,
+                        TabTitleMode::NameAndHost,
+                        TabTitleMode::Host,
+                        TabTitleMode::Template,
+                    ]
+                    .map(choice),
+                    Some(choice(self.tab_title_mode())),
+                    |c| Message::TabTitleModeSelected(c.value),
+                )
+                .into()
+            }
+            (RowId::TabTitleTemplate, true) => row![
+                text_input(
+                    strings::TAB_TITLE_TEMPLATE_PLACEHOLDER,
+                    &self.tab_title_draft
+                )
+                .on_input(Message::TabTitleTemplateEdited)
+                .on_submit(Message::TabTitleTemplateSubmitted),
+                key_button(text(strings::BUTTON_APPLY))
+                    .on_press(Message::TabTitleTemplateSubmitted),
+            ]
+            .spacing(8)
+            .into(),
             (RowId::VaultIdleLock, true) => {
                 let current = IdleLockChoice(self.effective.vault_idle_lock_minutes);
                 key_select(
@@ -1471,6 +1588,15 @@ impl SettingsModel {
         let mut cell = column![line].spacing(2);
         if let Some(note) = row.note {
             cell = cell.push(text(note).size(12).style(secondary_text));
+        }
+        if row.id == RowId::TabTitleTemplate
+            && let Some(error) = &self.tab_title_error
+        {
+            cell = cell.push(
+                text(strings::tab_title_template_error(error))
+                    .size(12)
+                    .style(text::danger),
+            );
         }
         cell.into()
     }
@@ -1549,6 +1675,7 @@ fn resolve_defaults() -> EffectiveSettings {
 mod tests {
     use super::*;
     use transitus_core::settings::{SshHostKeySettings, TerminalInputSettings};
+    use transitus_core::tab_title::TemplateProblem;
 
     fn model_with(locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2090,6 +2217,185 @@ mod tests {
         assert_eq!(find(&model, RowId::CopyOnSelect).state, RowState::Fixed);
         assert!(!model.effective().terminal_input.copy_on_select);
         assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn the_tab_text_row_starts_on_the_name_and_host_title_with_no_template_row() {
+        let (model, _dir) = model_with(LockedFields::default());
+
+        let row = find(&model, RowId::TabTitleMode);
+
+        assert_eq!(row.value, "Session name and host title");
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.note, Some(strings::NOTE_TAB_TITLE));
+        assert!(
+            model.rows().iter().all(|r| r.id != RowId::TabTitleTemplate),
+            "the template row is listed only in Template mode"
+        );
+        assert!(!strings::LABEL_TAB_TITLE.contains("Panel"));
+        assert_ne!(strings::LABEL_TAB_TITLE, strings::LABEL_PANEL_TAB_TITLES);
+        assert_eq!(
+            RowId::TAB_TITLES,
+            [RowId::TabTitleMode, RowId::TabTitleTemplate]
+        );
+    }
+
+    #[test]
+    fn no_administrator_policy_locks_the_tab_text_rows() {
+        let (mut model, _dir) = model_with(LockedFields {
+            theme: true,
+            osc52_policy: true,
+            session_logging_default: true,
+            ..LockedFields::default()
+        });
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+
+        for id in RowId::TAB_TITLES {
+            assert_eq!(model.row_state(id), RowState::Editable, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_tab_text_mode_and_template_persist_and_survive_a_reload() {
+        let (mut model, dir) = saving_model();
+
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+        model.update(Message::TabTitleTemplateEdited(
+            "{user}@{host}:{port}".to_owned(),
+        ));
+        model.update(Message::TabTitleTemplateSubmitted);
+
+        assert!(model.save_error.is_none());
+        let row = find(&model, RowId::TabTitleTemplate);
+        assert_eq!(row.value, "{user}@{host}:{port}");
+        assert_eq!(row.note, Some(strings::TAB_TITLE_TEMPLATE_HELP));
+        let back = SettingsModel::load(dir.path());
+        assert_eq!(back.effective().tab_title.mode, TabTitleMode::Template);
+        assert_eq!(back.effective().tab_title.template, "{user}@{host}:{port}");
+        assert_eq!(find(&back, RowId::TabTitleMode).value, "Template");
+
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Host));
+
+        let kept = SettingsModel::load(dir.path());
+        assert_eq!(kept.effective().tab_title.mode, TabTitleMode::Host);
+        assert_eq!(
+            kept.effective().tab_title.template,
+            "{user}@{host}:{port}",
+            "the template is kept"
+        );
+        assert!(kept.rows().iter().all(|r| r.id != RowId::TabTitleTemplate));
+    }
+
+    #[test]
+    fn a_template_that_does_not_parse_is_not_saved_and_the_row_says_why() {
+        let (mut model, dir) = saving_model();
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+        model.update(Message::TabTitleTemplateEdited("{host}".to_owned()));
+        model.update(Message::TabTitleTemplateSubmitted);
+
+        for (source, problem) in [
+            (
+                "{vault:00000000-0000-0000-0000-000000000000}",
+                TemplateProblem::Unknown,
+            ),
+            ("{prompt:A}", TemplateProblem::Unknown),
+            ("{host", TemplateProblem::Braces),
+            ("", TemplateProblem::Empty),
+        ] {
+            model.update(Message::TabTitleTemplateEdited(source.to_owned()));
+            model.update(Message::TabTitleTemplateSubmitted);
+
+            assert!(model.tab_title_error.is_some(), "{source}");
+            assert_eq!(
+                find(&model, RowId::TabTitleTemplate).note,
+                Some(strings::tab_title_problem(problem)),
+                "{source}"
+            );
+            assert_eq!(model.effective().tab_title.template, "{host}", "{source}");
+            assert_eq!(
+                SettingsModel::load(dir.path())
+                    .effective()
+                    .tab_title
+                    .template,
+                "{host}",
+                "{source}"
+            );
+        }
+
+        model.update(Message::TabTitleTemplateEdited("{host}:{port}".to_owned()));
+        assert!(model.tab_title_error.is_none(), "typing clears the error");
+    }
+
+    #[test]
+    fn a_template_chosen_before_one_is_entered_asks_for_one() {
+        let (mut model, _dir) = saving_model();
+
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+
+        assert_eq!(
+            find(&model, RowId::TabTitleTemplate).note,
+            Some(strings::tab_title_problem(TemplateProblem::Empty))
+        );
+    }
+
+    #[test]
+    fn a_template_is_cut_to_the_limit_while_it_is_typed() {
+        let (mut model, _dir) = saving_model();
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Template));
+
+        model.update(Message::TabTitleTemplateEdited(
+            "a".repeat(MAX_TEMPLATE_CHARS + 30),
+        ));
+
+        assert_eq!(model.tab_title_draft.chars().count(), MAX_TEMPLATE_CHARS);
+    }
+
+    #[test]
+    fn the_tab_text_rows_cannot_be_edited_when_the_settings_failed_to_load() {
+        let (mut model, dir) = saving_model();
+        model.load_error = Some("unreadable".to_owned());
+
+        model.update(Message::TabTitleModeSelected(TabTitleMode::Host));
+
+        assert_eq!(find(&model, RowId::TabTitleMode).state, RowState::Fixed);
+        assert_eq!(model.effective().tab_title.mode, TabTitleMode::NameAndHost);
+        assert!(!settings_file_exists(&dir));
+    }
+
+    #[test]
+    fn a_settings_file_without_a_tab_title_shows_the_name_and_host_title() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = settings::open_store(dir.path()).expect("open");
+        store.save(&UserSettings::default()).expect("save");
+        let path = dir.path().join(settings::SETTINGS_FILE_NAME);
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.contains("tab_title") && !line.contains("name_and_host"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!old.contains("tab_title"), "{old}");
+        std::fs::write(&path, old).expect("write");
+
+        let model = SettingsModel::load(dir.path());
+
+        assert!(model.load_error.is_none());
+        assert_eq!(
+            find(&model, RowId::TabTitleMode).value,
+            "Session name and host title"
+        );
+    }
+
+    #[test]
+    fn a_settings_file_that_names_inherit_shows_the_name_and_host_title() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.effective.tab_title.mode = TabTitleMode::Inherit;
+
+        assert_eq!(
+            find(&model, RowId::TabTitleMode).value,
+            "Session name and host title"
+        );
+        drop(model.view(&ThemeCatalog::builtin()));
     }
 
     #[test]
@@ -2933,12 +3239,13 @@ mod tests {
         model.cards(themes).iter().map(|c| c.title).collect()
     }
 
-    const SECTION_TITLES: [&str; 10] = [
+    const SECTION_TITLES: [&str; 11] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_SECURITY,
         strings::SECTION_SMART_CARD,
         strings::SECTION_AUTOMATION,
         strings::SECTION_TERMINAL_INPUT,
+        strings::SECTION_TAB_TITLES,
         strings::SECTION_UPDATES,
         strings::SECTION_VAULT,
         strings::SECTION_PANELS_SENDING,
@@ -3029,6 +3336,8 @@ mod tests {
         /// Theme, window mode and OSC 52 lists, the PKCS#11 field, its Apply button, the local
         /// API switch and the three terminal input switches.
         const BASE_CONTROLS: usize = 9;
+        /// The session tab text list (the template field joins it in Template mode).
+        const TAB_TITLE_CONTROLS: usize = 1;
         /// The vault's idle lock list.
         const VAULT_CONTROLS: usize = 1;
         /// Then the panel tab titles switch, the send line ending list, the confirmation
@@ -3037,8 +3346,12 @@ mod tests {
         const HOST_KEY_CONTROLS: usize = 3;
         /// Then the Updates section in Notify mode: the checks switch, the mode list and the
         /// Check now button.
-        const CONTROLS: usize =
-            BASE_CONTROLS + 3 + VAULT_CONTROLS + PANEL_CONTROLS + HOST_KEY_CONTROLS;
+        const CONTROLS: usize = BASE_CONTROLS
+            + TAB_TITLE_CONTROLS
+            + 3
+            + VAULT_CONTROLS
+            + PANEL_CONTROLS
+            + HOST_KEY_CONTROLS;
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
         const AUTO_CONTROLS: usize = CONTROLS + 2 + 7;
 
@@ -3104,7 +3417,7 @@ mod tests {
                 messages[2]
             );
             // The PKCS#11 field, its button and every switch do nothing on Down.
-            for at in [3, 4, 5, 6, 7, 8, 9] {
+            for at in [3, 4, 5, 6, 7, 8] {
                 assert!(
                     messages[at].is_empty(),
                     "Down does nothing on control {at}: {:?}",
@@ -3113,27 +3426,40 @@ mod tests {
             }
             assert!(
                 matches!(
-                    messages[10][..],
-                    [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
+                    messages[9][..],
+                    [Message::TabTitleModeSelected(TabTitleMode::Host)]
                 ),
                 "{:?}",
+                messages[9]
+            );
+            assert!(
+                messages[10].is_empty(),
+                "Down does nothing on the checks switch: {:?}",
                 messages[10]
             );
             assert!(
-                messages[11].is_empty(),
-                "Down does nothing on Check now: {:?}",
+                matches!(
+                    messages[11][..],
+                    [Message::UpdateModeSelected(UpdateModeKind::Automatic)]
+                ),
+                "{:?}",
                 messages[11]
             );
             assert!(
+                messages[12].is_empty(),
+                "Down does nothing on Check now: {:?}",
+                messages[12]
+            );
+            assert!(
                 matches!(
-                    messages[12][..],
+                    messages[13][..],
                     [Message::VaultIdleLockSelected(IdleLockChoice(Some(30)))]
                 ),
                 "{:?}",
-                messages[12]
+                messages[13]
             );
             // The panel switch, the threshold field and its button do nothing on Down.
-            for at in [13, 15, 16] {
+            for at in [14, 16, 17] {
                 assert!(
                     messages[at].is_empty(),
                     "Down does nothing on control {at}: {:?}",
@@ -3142,17 +3468,17 @@ mod tests {
             }
             assert!(
                 matches!(
-                    messages[14][..],
+                    messages[15][..],
                     [Message::SendLineEndingSelected(LineEnding::Lf)]
                 ),
                 "{:?}",
-                messages[14]
+                messages[15]
             );
-            for (at, expected) in [(17, "Tofu"), (18, "StrictKex"), (19, "Legacy")] {
+            for (at, expected) in [(18, "Tofu"), (19, "StrictKex"), (20, "Legacy")] {
                 let ok = match (&messages[at][..], at) {
-                    ([Message::HostKeyTofuSelected(c)], 17)
-                    | ([Message::HostKeyStrictKexSelected(c)], 18)
-                    | ([Message::HostKeyLegacySelected(c)], 19) => c.0 == Some(true),
+                    ([Message::HostKeyTofuSelected(c)], 18)
+                    | ([Message::HostKeyStrictKexSelected(c)], 19)
+                    | ([Message::HostKeyLegacySelected(c)], 20) => c.0 == Some(true),
                     _ => false,
                 };
                 assert!(
@@ -3198,24 +3524,29 @@ mod tests {
                 messages[8]
             );
             assert!(
-                matches!(messages[9][..], [Message::UpdateChecksToggled(false)]),
-                "{:?}",
+                messages[9].is_empty(),
+                "Space does nothing on the tab text list: {:?}",
                 messages[9]
             );
             assert!(
-                matches!(messages[11][..], [Message::CheckForUpdates]),
+                matches!(messages[10][..], [Message::UpdateChecksToggled(false)]),
                 "{:?}",
-                messages[11]
+                messages[10]
             );
             assert!(
-                matches!(messages[13][..], [Message::PanelTabTitlesToggled(true)]),
+                matches!(messages[12][..], [Message::CheckForUpdates]),
                 "{:?}",
-                messages[13]
+                messages[12]
             );
             assert!(
-                matches!(messages[16][..], [Message::SendThresholdSubmitted]),
+                matches!(messages[14][..], [Message::PanelTabTitlesToggled(true)]),
                 "{:?}",
-                messages[16]
+                messages[14]
+            );
+            assert!(
+                matches!(messages[17][..], [Message::SendThresholdSubmitted]),
+                "{:?}",
+                messages[17]
             );
         }
 
@@ -3226,8 +3557,8 @@ mod tests {
 
             let messages = tap_each(&model, Named::ArrowDown, AUTO_CONTROLS);
 
-            let start = &messages[11];
-            let end = &messages[12];
+            let start = &messages[12];
+            let end = &messages[13];
             assert!(
                 matches!(&start[..], [Message::UpdateWindowStartSelected(c)] if c.to_string() == "02:30"),
                 "{start:?}"
@@ -3236,13 +3567,13 @@ mod tests {
                 matches!(&end[..], [Message::UpdateWindowEndSelected(c)] if c.to_string() == "04:30"),
                 "{end:?}"
             );
-            for (at, sent) in messages.iter().enumerate().take(20).skip(13) {
+            for (at, sent) in messages.iter().enumerate().take(21).skip(14) {
                 assert!(
                     sent.is_empty(),
                     "Down does nothing on a weekday box {at}: {sent:?}"
                 );
             }
-            assert!(messages[20].is_empty(), "Check now: {:?}", messages[20]);
+            assert!(messages[21].is_empty(), "Check now: {:?}", messages[21]);
         }
 
         #[test]
@@ -3254,15 +3585,15 @@ mod tests {
 
             for (at, day) in Weekday::ALL.into_iter().enumerate() {
                 assert!(
-                    matches!(&messages[13 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
+                    matches!(&messages[14 + at][..], [Message::UpdateWindowDayToggled(d)] if *d == day),
                     "box {at}: {:?}",
-                    messages[13 + at]
+                    messages[14 + at]
                 );
             }
             assert!(
-                matches!(messages[20][..], [Message::CheckForUpdates]),
+                matches!(messages[21][..], [Message::CheckForUpdates]),
                 "{:?}",
-                messages[20]
+                messages[21]
             );
         }
 
@@ -3324,7 +3655,26 @@ mod tests {
 
             assert_eq!(
                 focusable(&model),
-                BASE_CONTROLS + VAULT_CONTROLS + PANEL_CONTROLS + HOST_KEY_CONTROLS
+                BASE_CONTROLS
+                    + TAB_TITLE_CONTROLS
+                    + VAULT_CONTROLS
+                    + PANEL_CONTROLS
+                    + HOST_KEY_CONTROLS
+            );
+        }
+
+        #[test]
+        fn the_template_field_and_its_apply_button_are_tab_stops_in_template_mode() {
+            let (mut model, _dir) = first_options();
+            model.effective.tab_title.mode = TabTitleMode::Template;
+
+            let messages = tap_each(&model, Named::Space, CONTROLS + 2);
+
+            assert!(messages[10].is_empty(), "typing field: {:?}", messages[10]);
+            assert!(
+                matches!(messages[11][..], [Message::TabTitleTemplateSubmitted]),
+                "{:?}",
+                messages[11]
             );
         }
 

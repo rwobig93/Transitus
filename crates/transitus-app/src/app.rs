@@ -1464,6 +1464,8 @@ impl App {
         let (credentials, policy, index) = self.session_editor_inputs();
         self.session_editors
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+        self.session_editors
+            .set_app_tab_title(self.settings.effective().tab_title.clone());
         let (window, open) = self.windows.open_aux_window(
             WindowRole::SessionProperties,
             &SessionEditors::window_request(),

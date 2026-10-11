@@ -35,6 +35,7 @@ use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
 use super::store::{EditorContext, References, SessionInfo, jump_loops};
+use super::tab_title::{self, TabTitleForm};
 use super::terminal::{self, TerminalForm};
 use super::{EditorIds, Message};
 use crate::panels::session_tree::validate_name;
@@ -140,6 +141,7 @@ pub struct GeneralForm {
     pub credential: Option<CredentialRef>,
     pub jump: JumpDraft,
     pub terminal: TerminalForm,
+    pub tab_title: TabTitleForm,
 }
 
 impl GeneralForm {
@@ -155,6 +157,7 @@ impl GeneralForm {
             credential: None,
             jump: JumpDraft::None,
             terminal: TerminalForm::default(),
+            tab_title: TabTitleForm::default(),
         }
     }
 
@@ -170,6 +173,7 @@ impl GeneralForm {
             credential: session.protocol.credential(),
             jump: JumpDraft::of(session.protocol.proxy()),
             terminal: TerminalForm::from_session(session),
+            tab_title: TabTitleForm::from_session(session),
         }
     }
 
@@ -277,6 +281,12 @@ impl GeneralForm {
                 }
             }
         }
+        if let Some(error) = self.tab_title.template_error() {
+            report(
+                FieldId::TabTitleTemplate,
+                ErrorKind::TabTitleTemplate(error.problem()),
+            );
+        }
         errors
     }
 
@@ -314,6 +324,7 @@ impl GeneralForm {
             *proxy = stored;
         }
         self.terminal.apply(session, self.protocol, policy);
+        self.tab_title.apply(session, self.protocol);
     }
 }
 
@@ -613,6 +624,7 @@ pub fn view<'a>(
     if TerminalForm::applies_to(general.protocol) {
         content = content.push(terminal::view(fields, context));
     }
+    content = content.push(tab_title::view(fields, context));
 
     content.into()
 }

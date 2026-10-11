@@ -9,4 +9,5 @@ pub mod paths;
 pub mod profiles;
 pub mod settings;
 pub mod storage;
+pub mod tab_title;
 pub mod variables;

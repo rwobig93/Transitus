@@ -20,6 +20,8 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 | Copy selection when it is made | On, Off | Off | Under **Terminal input**. Also puts a finished selection on the normal clipboard. Stored as `copy_on_select` in the `[terminal_input]` table of `settings.toml` |
 | Ask before pasting several lines | On, Off | On | Under **Terminal input**. Stored as `confirm_multiline_paste`. See [keys and clipboard](sessions.md#keys-and-clipboard) |
 | Mouse wheel sends arrow keys on full-screen programs | On, Off | On | Under **Terminal input**. Stored as `alternate_scroll`. A program can still turn it on or off itself |
+| Show in tab | Session name, Session name and host title, Host title, Template | Session name and host title | Under **Session tab text**. What session tabs show unless a session chooses its own; see [Tab text](sessions.md#tab-text). Stored as `mode` in the `[tab_title]` table of `settings.toml`. Not the same as **Titles on panel tabs** |
+| Template | Text up to 200 characters | Empty | Under **Session tab text**, listed only when **Show in tab** is **Template**. Type the template and choose **Apply**; one that is empty or has an unknown or unpaired placeholder is not saved and the row says why. Stored as `template` in the `[tab_title]` table |
 | Lock after inactivity | Never, 5, 15, 30 or 60 minutes | 15 minutes | Under **Credential vault**. Locks an unlocked [vault](vault.md#locking) when no keyboard, mouse or touch input reached any Transitus window for that long. Stored as `vault_idle_lock_minutes` in `settings.toml`, `0` for never; another value written into the file is kept within 1 to 240 minutes and shown as it is |
 | Titles on panel tabs | On, Off | Off | Under **Panels and sending**. Shows each panel's name beside its icon on the left edge tabs; the bottom tabs always show it. Stored as `edge_labels` in `panel-layout.toml`, not in `settings.toml` |
 | Line ending of sent lines | CR, LF, CR+LF | CR | Under **Panels and sending**. The line ending the [send panel](broadcast.md#send-modes) starts from; raw sends add none. Stored in `command-panel.toml`, where the panel's own list changes the same value |
@@ -29,6 +31,8 @@ Choose **Settings** in the toolbar to change the theme, window mode, the termina
 | Accept legacy host key algorithms | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](sessions.md#host-keys) |
 
 The three **Terminal input** settings apply at once to every open and new session terminal; no administrator policy governs them
+
+The **Session tab text** settings are read when a tab connects or reconnects, so tabs that are already open keep their text. No administrator policy governs them
 
 The **Panels and sending** settings apply at once. The **SSH host keys** settings are read when Transitus starts, so they apply to sessions opened after a restart. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 

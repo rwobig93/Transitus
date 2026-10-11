@@ -8,7 +8,7 @@
 //! - [`general`] and [`protocol_tabs`] hold the draft and the view of each tab
 //!   ([`protocol_tabs`] has the protocol registry and how a protocol item adds fields);
 //! - [`profiles`] builds the "use default" profile selectors, and [`terminal`] holds the
-//!   General tab's terminal profile and logging choices;
+//!   General tab's terminal profile and logging choices and [`tab_title`] its tab text choice;
 //! - [`store`] loads the pickers' choices and saves through 2-2's typed stores;
 //! - [`state`] is the loaded dialog (tabs, save and cancel flow), free of iced;
 //! - this file is the thin shell: [`SessionEditor`] owns one editor, loads its data without
@@ -57,6 +57,7 @@ mod ssh_forwarding;
 mod ssh_smartcard;
 mod state;
 mod store;
+mod tab_title;
 mod terminal;
 
 use std::collections::BTreeMap;
@@ -66,7 +67,7 @@ use std::sync::Arc;
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, scrollable, space, text};
 use iced::{Element, Length, Size, Subscription, Task, window};
-use transitus_core::model::{FolderId, SessionId};
+use transitus_core::model::{FolderId, SessionId, TabTitle};
 use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
@@ -205,6 +206,8 @@ struct Dialog {
     generation: u64,
     target: Target,
     credentials: Vec<CredentialName>,
+    /// The app-wide tab text choice, which "Use the app setting" names.
+    app_tab_title: TabTitle,
     policy: FieldPolicy,
     state: DialogState,
     /// The edited session's stored name, once read (for the window title and notices).
@@ -240,6 +243,7 @@ pub struct SessionEditor {
     card_keys: KeyLister,
     /// The effective `pkcs11_module_path` setting, which the key picker reads cards through.
     pkcs11_module: Option<PathBuf>,
+    app_tab_title: TabTitle,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
     ids: EditorIds,
@@ -297,6 +301,7 @@ impl SessionEditor {
             generation,
             target,
             credentials,
+            app_tab_title: self.app_tab_title.clone(),
             policy,
             state: DialogState::Loading,
             saved_name: None,
@@ -531,6 +536,7 @@ pub struct Deleted {
 pub struct SessionEditors {
     data_dir: Option<PathBuf>,
     pkcs11_module: Option<PathBuf>,
+    app_tab_title: TabTitle,
     editors: BTreeMap<window::Id, SessionEditor>,
     /// How many editors were opened; numbers each one's focus ids.
     opened: u64,
@@ -545,6 +551,12 @@ impl SessionEditors {
     /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
     pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
         self.pkcs11_module = module;
+    }
+
+    /// The app-wide tab text choice that "Use the app setting" names in editors opened from now
+    /// on.
+    pub fn set_app_tab_title(&mut self, tab_title: TabTitle) {
+        self.app_tab_title = tab_title;
     }
 
     /// How a properties window opens: its size, and a close button that asks the app first.
@@ -586,6 +598,7 @@ impl SessionEditors {
         *editor = SessionEditor {
             data_dir: self.data_dir.clone(),
             pkcs11_module: self.pkcs11_module.clone(),
+            app_tab_title: self.app_tab_title.clone(),
             ids: EditorIds::numbered(self.opened),
             ..SessionEditor::default()
         };
@@ -730,6 +743,7 @@ impl Dialog {
                     Some(form) => {
                         let mut context = data.context.clone();
                         context.credentials = self.credentials.clone();
+                        context.app_tab_title = self.app_tab_title.clone();
                         DialogState::Ready(Box::new(EditorState::new(form, context)))
                     }
                     None => DialogState::Failed(strings::editor_error(&EditorError::Gone)),

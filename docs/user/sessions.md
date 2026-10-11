@@ -64,6 +64,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
 | Terminal type | Telnet | Defaults to `xterm` |
 | Color profile | SSH, Telnet, Serial | **Use default** or a saved [color profile](profiles.md#color-profiles) for this session's terminal colors. Without a profile the terminal follows the app theme |
+| Show in tab | all | What the session's tab shows: **Use the app setting** (the entry names the current app choice), **Session name**, **Session name and host title** and **Host title** (SSH, Telnet and Serial), or **Template**. See [Tab text](#tab-text) |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 
 Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
@@ -199,6 +200,39 @@ Clipboard write is allowed by default so remote editors can copy to your clipboa
 ### Session logging
 
 Transcript logging is off by default and has no switch in the window yet. To turn it on set `session_logging_default = true` in `settings.toml` (see [Settings](settings.md)). Logs are written to `session-logs` in the data folder as plain text, one file per connection named `{host}_{session}_{date}_{time}.log`, rotated at 16 MiB. A transcript is not redacted: it contains everything the host printed, including anything echoed. An administrator can force logging off
+
+### Tab text
+
+Each session chooses what its tab shows, under **Tab text** on the General tab. The app-wide choice that **Use the app setting** follows is under **Session tab text** in [Settings](settings.md); it starts as **Session name and host title**
+
+| Choice | The tab shows |
+| --- | --- |
+| Session name | The session's saved name |
+| Session name and host title | The name, then the title the remote host set, in a quieter style (the name alone until the host sets one) |
+| Host title | The title the remote host set, usually the prompt such as `admin@core:~`; the session name until the host sets one |
+| Template | Your own text, filled from the session's properties |
+
+RDP and VNC sessions have no host title, so they offer the app setting, **Session name** and **Template** only
+
+A template is up to 200 characters. These placeholders are replaced with the session's values
+
+| Placeholder | Value |
+| --- | --- |
+| `{session}` | The saved session name |
+| `{host}` | The host or device as saved in the session (an IP address if you typed one; the device for a serial session) |
+| `{port}` | The port, empty for a serial session |
+| `{user}` | The user name the connection uses, empty when none is known |
+| `{protocol}` | `ssh`, `telnet`, `serial`, `rdp` or `vnc` |
+| `{folder}` | The name of the folder that holds the session |
+| `{title}` | The title the remote host set |
+
+- Write `{{` and `}}` for a literal brace
+- A value that is not known is shown empty, and a template that ends up empty shows the session name
+- Examples: `{user}@{host}:{port}` shows `admin@10.0.0.1:22`, and `{session} ({title})` shows the name followed by the host title in brackets
+- Control characters and text direction marks are removed from every value, and the tab shows at most 100 characters
+- A tab title never contains a secret and never asks a question, so `{vault:..}`, `{prompt:..}`, `{key:..}`, `{date}`, `{time}` and any other name are refused. **Save** is refused while the template is empty or invalid, and the row names the placeholder or position that is wrong
+- The choice is applied when a tab connects or reconnects. Changing it does not relabel tabs that are already open. The window title, the send panel, button bar `{session}` and scripts keep using the session name
+- No administrator policy governs the tab text
 
 ## Troubleshooting
 
